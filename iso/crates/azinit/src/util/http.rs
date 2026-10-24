@@ -45,6 +45,18 @@ impl Reqwest {
         });
         Reqwest { client }
     }
+
+    /// The transport for Turso's Platform API (api.turso.tech), which mints node tokens: it is
+    /// served under the same Amazon roots as the databases, so it trusts only those.
+    pub fn turso_platform(timeout: Duration) -> Self {
+        Reqwest::trusting(timeout, None, &turso_platform_policy())
+    }
+}
+
+/// The roots the Turso Platform API is trusted under: the control plane's compiled-in Amazon
+/// roots (a self-hosted libSQL has no Platform API, so no override applies).
+pub fn turso_platform_policy() -> super::trust::TrustPolicy {
+    super::trust::control_plane_or_none(&[])
 }
 
 /// The HTTP client with the system's resolver (`getaddrinfo`): azctl and the tools.
@@ -282,53 +294,9 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// `url` with its scheme and authority replaced by `base`'s, the path kept:
-/// `https://b1.example/azlin-releases/v1/x` on `https://mirror.example` is
-/// `https://mirror.example/azlin-releases/v1/x` (a mirror serves the same paths).
-pub fn rebase(url: &str, base: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let (scheme, authority) = base.split_once("://")?;
-    if scheme.is_empty() || authority.trim_end_matches('/').is_empty() {
-        return None;
-    }
-    let path_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if path_at == 0 {
-        return None;
-    }
-    let path = rest.get(path_at..).filter(|p| !p.is_empty()).unwrap_or("/");
-    Some(format!("{}{path}", base.trim_end_matches('/')))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_url_moves_to_another_base_with_its_path() {
-        assert_eq!(
-            rebase(
-                "https://b1.s3.example/azlin-releases/v1/SHA256SUMS",
-                "https://mirror.example"
-            )
-            .as_deref(),
-            Some("https://mirror.example/azlin-releases/v1/SHA256SUMS")
-        );
-        assert_eq!(
-            rebase(
-                "https://b1.s3.example:8443/azlin-releases/v1/x?y=1",
-                "https://mirror.example/"
-            )
-            .as_deref(),
-            Some("https://mirror.example/azlin-releases/v1/x?y=1"),
-            "the port goes with the authority, the query stays"
-        );
-        assert_eq!(
-            rebase("https://b1.s3.example", "https://mirror.example").as_deref(),
-            Some("https://mirror.example/")
-        );
-        assert_eq!(rebase("not a url", "https://mirror.example"), None);
-        assert_eq!(rebase("https://b1.s3.example/x", "mirror.example"), None);
-    }
 
     #[test]
     fn the_host_of_a_url_is_lower_case_without_port_user_or_brackets() {

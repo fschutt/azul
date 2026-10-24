@@ -68,6 +68,33 @@ pub struct NodeToml {
     /// The off-site copy of the one-server stage: a WebDAV target at another provider.
     #[serde(default)]
     pub offsite: OffsiteToml,
+    /// How s3d shares the machine's memory: the object cache, the index caches, the reserve.
+    #[serde(default)]
+    pub memory: MemoryToml,
+}
+
+/// node.toml's `[memory]`: overrides of the memory budget s3d computes from `MemTotal` at start
+/// (`azinit::s3d::memory::budget`). Every field is optional; none set is the computed budget.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct MemoryToml {
+    /// The object cache's size in bytes; 0 turns it off. None: its share of the free budget.
+    #[serde(default)]
+    pub object_cache_bytes: Option<u64>,
+    /// The object cache's share of the free budget in percent (at most 90). None: 50.
+    #[serde(default)]
+    pub object_cache_percent: Option<u8>,
+    /// SQLite's page cache per index connection of a data disk, in MiB. None: from the budget,
+    /// between 16 and 256.
+    #[serde(default)]
+    pub index_cache_mib: Option<u32>,
+    /// The memory kept for the kernel, the connections, the requests and the disks' queues, in
+    /// bytes. None: computed from the machine.
+    #[serde(default)]
+    pub reserve_bytes: Option<u64>,
+    /// Below this much `MemAvailable` the object cache sheds half its bytes and admits nothing.
+    /// None: 1/32 of the RAM, at least 256 MiB.
+    #[serde(default)]
+    pub available_floor_bytes: Option<u64>,
 }
 
 /// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
@@ -86,6 +113,14 @@ pub struct OffsiteToml {
     /// The WebDAV password.
     #[serde(default)]
     pub password: Option<String>,
+    /// The roots (PEM) the target's certificate must chain to, replacing the compiled-in DigiCert
+    /// roots a Storage Box is served under: a WebDAV target under another CA. Empty: DigiCert's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    /// The group directory a restore starts at (`groups/000001-<id>/`, or "" for the copy's root):
+    /// that group and every newer one. None: every group of the copy, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<String>,
 }
 
 /// Shown without the password, so a logged node.toml never carries it.
@@ -95,6 +130,7 @@ impl std::fmt::Debug for OffsiteToml {
             .field("url", &self.url)
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "(set)"))
+            .field("roots", &self.roots.len())
             .finish()
     }
 }
@@ -461,6 +497,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -514,6 +551,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -566,6 +604,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         let text = n.to_toml();
         assert!(
@@ -638,6 +677,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

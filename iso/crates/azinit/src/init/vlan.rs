@@ -354,6 +354,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         }
     }
 

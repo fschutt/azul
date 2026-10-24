@@ -25,7 +25,7 @@ block store unless told otherwise.
 | `azctl test sim --seeds N [--layout 4+2]` | the block store's simulation on turmoil: the real state machine and Reed-Solomon code under seeded cuts, holds, bounces, corruption and loss | nothing |
 | `azctl test soak --minutes 240` | hours of random faults under a checker of every acknowledged object ([STORAGE-TESTS.md](STORAGE-TESTS.md) §5) | a running environment, or its own stage 0 |
 | `cargo +nightly fuzz run <target>` in `fuzz/` | SigV4, S3 XML, needles, Hrana, node.toml, credentials, SHA256SUMS, dates, vouchers | nightly Rust, cargo-fuzz |
-| `azctl test kernel [--target cloud-x86]` | boots the built kernel in QEMU: image size, config as specified, DHCP, data disk, s3d, a clean power-off; `--keep` leaves the console log under `dev/state/kernel-test/` | `azctl build --kernels --images`, QEMU |
+| `azctl test kernel [--profile qemu-x86-v1-virtio]` | boots the image of the VM profile's arch in QEMU: image size, config as specified, DHCP, data disk, s3d, a clean power-off; `--keep` leaves the console log under `dev/state/kernel-test/` | `azctl build --kernels --images`, QEMU |
 | `azctl test providers` | the Hetzner / Cloudflare commands against `fixtures/` (never the live APIs) | sqld |
 | `azctl test differential --ops 10000` | the same random operations against our cluster, `s3s-fs` and MinIO with a list of known differences | `azctl build fetch --only s3s-fs,minio` |
 | `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` (pytest) | Python, `AZLIN_TEST_HOOKS` builds |

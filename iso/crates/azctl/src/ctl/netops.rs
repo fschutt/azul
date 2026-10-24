@@ -803,7 +803,7 @@ mod tests {
             ipv4: Some(format!("203.0.113.{id}")),
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }

@@ -2,11 +2,18 @@
 # image/build.sh: kernels, initramfs, ISOs and disk images (§16 steps 3-6), driven by `azctl build`.
 # Runs natively on Debian/Ubuntu (the apt packages of image/Dockerfile) and inside the Dockerfile.
 #
-#   build.sh [all|kernels|images] [--target=qemu-arm64|cloud-x86|t640]...
+#   build.sh [all|kernels|images] --image=generic-x86-v1 [--image=generic-arm64-v80]...
+#
+# One image per arch (notes/plans/iso-images-in-turso.md section 2): azctl writes each image's merged kernel
+# fragment (common.config, the arch's platform, every hardware profile of the arch) to
+# out/images/<image>/fragment.config and the firmware it builds in to firmware.list; this script builds from
+# them and writes out/images/<image>/{kernel,kernel.config,files.txt,firmware.sums,iso,disk.img.zst}. The arch is
+# the second part of the image's slug.
 #
 # Inputs come from the cache ($AZLIN_BUILD_CACHE, default ~/.cache/azlin/build): the kernel tarball,
-# Limine and Zig, each checked against its pinned SHA-256 (the same table as crates/azctl/src/ctl/build.rs).
-# Every output is reproducible: SOURCE_DATE_EPOCH, sorted cpio, fixed mtimes, no build paths (D59).
+# Limine, Zig and Intel's microcode release, each checked against its pinned SHA-256 (the same table as
+# crates/azctl/src/ctl/build.rs). Every output is reproducible: SOURCE_DATE_EPOCH, sorted cpio, fixed mtimes,
+# no build paths (D59).
 set -euo pipefail
 
 ISO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,17 +28,20 @@ KERNEL_VERSION=7.2.12
 KERNEL_SHA256=bb18468a8dc8978aa00caa6446e753f7b6da3fee56b6b7f38b16f9430ba02d4f
 LIMINE_VERSION=12.9.4
 LIMINE_SHA256=4f75ffca8e11a1030e43e2b9ab82fac1a0f8985e1c40d429fea9fd2972693447
+# Intel's microcode release (intel/Intel-Linux-Processor-Microcode-Data-Files), for early loading from the kernel
+UCODE_VERSION=20260925
+UCODE_SHA256=0ec19023dad1e6dd0c5909174b8dff2555b91cf01671e36271a1ef36655c0cfc
 
 WHAT=all
-TARGETS=()
+IMAGES=()
 for a in "$@"; do
   case "$a" in
     all|kernels|images) WHAT="$a" ;;
-    --target=*) TARGETS+=("${a#--target=}") ;;
+    --image=*) IMAGES+=("${a#--image=}") ;;
     *) echo "unknown argument $a" >&2; exit 2 ;;
   esac
 done
-[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(qemu-arm64 cloud-x86 t640)
+[ ${#IMAGES[@]} -eq 0 ] && IMAGES=(generic-arm64-v80 generic-x86-v1)
 
 mkdir -p "$OUT" "$WORK"
 log() { echo "== $*"; }
@@ -60,6 +70,30 @@ prepare_kernel() {
   fi
 }
 
+# The firmware an image builds in (firmware.list: linux-firmware paths, today the profiles' CPU microcode)
+# copied out of the pinned microcode release into $1, with their SHA-256 into $2 for the manifest. The kernel's
+# early loader finds microcode built in before it looks for an initrd, which our slots never have.
+prepare_firmware() { # list dir sums
+  : > "$3"
+  rm -rf "$2" && mkdir -p "$2"
+  [ -s "$1" ] || return 0
+  need_input "microcode-$UCODE_VERSION.tar.gz" "$UCODE_SHA256"
+  local src="$WORK/microcode-$UCODE_VERSION"
+  if [ ! -d "$src" ]; then
+    rm -rf "$WORK/.extract-ucode" && mkdir -p "$WORK/.extract-ucode"
+    tar -xzf "$CACHE/microcode-$UCODE_VERSION.tar.gz" -C "$WORK/.extract-ucode" --strip-components=1
+    mv "$WORK/.extract-ucode" "$src"
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in intel-ucode/*) ;; *) echo "firmware $f: only intel-ucode/* is pinned (add its source first)" >&2; exit 1 ;; esac
+    [ -f "$src/$f" ] || { echo "firmware $f is not in microcode-$UCODE_VERSION" >&2; exit 1; }
+    mkdir -p "$2/$(dirname "$f")"
+    cp "$src/$f" "$2/$f"
+    echo "$(sha256sum "$2/$f" | cut -d' ' -f1)  $f" >> "$3"
+  done < "$1"
+}
+
 # The initramfs: /init (the static azinit binary), /sbin/mkfs.xfs (static, for init to format a
 # blank disk the operator confirmed), /dev/console, directories. Built from a cpio list
 # (CONFIG_INITRAMFS_SOURCE), so no root is needed for the device node and the result is reproducible.
@@ -80,60 +114,75 @@ file /sbin/mkfs.xfs $2 0755 0 0
 EOF
 }
 
-build_kernel() { # target
-  local target="$1" arch cross image_name image_out cpu
-  case "$target" in
-    qemu-arm64) arch=arm64; cpu=aarch64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image" ;;
-    cloud-x86)  arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage" ;;
-    t640)       arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/t640.bzImage" ;;
-    *) echo "unknown target $target" >&2; exit 2 ;;
+image_arch() { # image slug: the second part, x86 | arm64
+  echo "$1" | cut -d- -f2
+}
+
+build_kernel() { # image slug
+  local image="$1" arch cross image_name cpu kd
+  kd="$OUT/images/$image"
+  case "$(image_arch "$image")" in
+    arm64) arch=arm64; cpu=aarch64; cross=aarch64-linux-gnu-; image_name=Image ;;
+    x86)   arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage ;;
+    *) echo "image $image: no arch x86 or arm64 in its slug" >&2; exit 2 ;;
   esac
+  [ -f "$kd/fragment.config" ] || { echo "missing $kd/fragment.config: azctl build writes it (azctl build --kernels --image $image)" >&2; exit 1; }
   local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
   [ -f "$bin" ] || { echo "missing $bin: build the image binaries first (azctl build --image-binaries)" >&2; exit 1; }
   bash "$ISO_DIR/image/mkxfs.sh" "$OUT" "$cpu"
   prepare_kernel
-  local src="$WORK/linux-$KERNEL_VERSION" obj="$WORK/kobj-$target"
+  local src="$WORK/linux-$KERNEL_VERSION" obj="$WORK/kobj-$image"
   mkdir -p "$obj"
-  log "kernel $target ($arch)"
+  log "kernel $image ($arch)"
   local frag="$obj/fragments.config"
-  cat "$ISO_DIR/kernel/common.config" "$ISO_DIR/kernel/$target.config" > "$frag"
+  cp "$kd/fragment.config" "$frag"
+  prepare_firmware "$kd/firmware.list" "$obj/firmware" "$kd/firmware.sums"
   initramfs_list "$bin" "$mkfs" "$obj/initramfs.list"
   {
     echo "CONFIG_INITRAMFS_SOURCE=\"$obj/initramfs.list\""
     echo "CONFIG_INITRAMFS_COMPRESSION_ZSTD=y"
-    echo "CONFIG_CMDLINE=\"$(cmdline "$target")\""
+    echo "CONFIG_CMDLINE=\"$(cmdline)\""
     # x86 only: arm64 takes CONFIG_CMDLINE when the boot loader passes none (CMDLINE_FROM_BOOTLOADER)
     if [ "$arch" = x86_64 ]; then echo "CONFIG_CMDLINE_BOOL=y"; fi
+    if [ -s "$kd/firmware.sums" ]; then
+      echo "CONFIG_EXTRA_FIRMWARE=\"$(cut -d' ' -f3 "$kd/firmware.sums" | sort | tr '\n' ' ' | sed 's/ $//')\""
+      echo "CONFIG_EXTRA_FIRMWARE_DIR=\"$obj/firmware\""
+    fi
   } >> "$frag"
   make -C "$src" O="$obj" ARCH="$arch" ${cross:+CROSS_COMPILE=$cross} KCONFIG_ALLCONFIG="$frag" allnoconfig > "$obj/config.log" 2>&1
-  # Every option of the fragments must have survived (catches dependency drift, §16 step 4).
+  # Every option of the fragments must have survived (catches dependency drift, §16 step 4), every option
+  # turned off must have stayed off (another option's `select` can bring one back), and none may be named
+  # twice with two values (azctl refuses that before it writes the fragment; this is the second look).
   local missing=0
   while IFS= read -r line; do
     case "$line" in
       CONFIG_*=y|CONFIG_*=m|CONFIG_*=\"*\"|CONFIG_*=[0-9]*)
         key="${line%%=*}"
         grep -q "^${key}=" "$obj/.config" || { echo "fragment option $line did not take effect" >&2; missing=1; } ;;
+      CONFIG_*=n)
+        key="${line%%=*}"
+        if grep -q "^${key}=[ym]" "$obj/.config"; then echo "fragment option $line is on after all" >&2; missing=1; fi ;;
     esac
   done < "$frag"
+  local twice
+  twice="$(grep -E '^CONFIG_[A-Z0-9_]+=' "$frag" | sort -u | cut -d= -f1 | uniq -d)"
+  [ -z "$twice" ] || { echo "options set to two values: $twice" >&2; missing=1; }
   [ "$missing" = 0 ] || exit 1
   make -C "$src" O="$obj" ARCH="$arch" ${cross:+CROSS_COMPILE=$cross} -j"$(nproc)" "$image_name" > "$obj/build.log" 2>&1 || { tail -50 "$obj/build.log"; exit 1; }
-  cp "$obj/arch/$arch/boot/$image_name" "$image_out"
-  # for `azctl test kernel` (the config as specified) and `azctl build check-inputs --cves` (which files
-  # are compiled in)
-  cp "$obj/.config" "$OUT/$target.config"
-  (cd "$obj" && find . -name '*.o' -not -path './scripts/*' -not -path './tools/*' | sed 's|^\./||; s|\.o$|.c|' | sort) > "$OUT/$target.files.txt"
-  log "wrote $image_out ($(du -h "$image_out" | cut -f1))"
+  cp "$obj/arch/$arch/boot/$image_name" "$kd/kernel"
+  # for `azctl test kernel` and the manifest's drivers (the config as built) and `azctl build check-inputs
+  # --cves` (which files are compiled in)
+  cp "$obj/.config" "$kd/kernel.config"
+  (cd "$obj" && find . -name '*.o' -not -path './scripts/*' -not -path './tools/*' | sed 's|^\./||; s|\.o$|.c|' | sort) > "$kd/files.txt"
+  log "wrote $kd/kernel ($(du -h "$kd/kernel" | cut -f1))"
 }
 
-cmdline() { # target
-  # watchdog.stop_on_reboot=0: the watchdog core leaves the hardware timer running into a kexec, so a
-  # new kernel that hangs is reset into the cold-boot default slot (REVIEW-INIT-2026-10.md I2)
-  case "$1" in
-    qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=qemu-arm64" ;;
-    cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=cloud-x86" ;;
-    # iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: /dev/console
-    t640)       echo "console=tty0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=t640 console=ttyS1,115200" ;;
-  esac
+cmdline() {
+  # The image's built-in line, the same for every machine of the arch: a server's consoles come from its
+  # profile's boot_args through the boot loader (limine.conf on its ESP), a VM's from QEMU's -append.
+  # watchdog.stop_on_reboot=0: the watchdog core leaves the hardware timer running into a kexec, so a new
+  # kernel that hangs is reset into the cold-boot default slot (REVIEW-INIT-2026-10.md I2)
+  echo "panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0"
 }
 
 # ---------------------------------------------------------------------------------------------------
@@ -160,23 +209,24 @@ prepare_limine() {
   fi
 }
 
-build_images() { # target (cloud-x86 | t640)
-  local target="$1"
-  [ -f "$OUT/$target.bzImage" ] || build_kernel "$target"
+build_images() { # image slug (x86: the media are BIOS + BOOTX64; arm64 media come with an ARM server)
+  local image="$1" kd="$OUT/images/$1"
+  [ -f "$kd/kernel" ] || build_kernel "$image"
   prepare_limine
-  bash "$ISO_DIR/image/mkiso.sh" "$target" "$OUT" "$WORK/limine"
-  bash "$ISO_DIR/image/mkdisk.sh" "$target" "$OUT" "$WORK/limine"
+  bash "$ISO_DIR/image/mkiso.sh" "$kd/kernel" "$kd/iso" "$WORK/limine"
+  bash "$ISO_DIR/image/mkdisk.sh" "$kd/kernel" "$kd/disk.img.zst" "$WORK/limine"
 }
 
 build_data_blank() {
   bash "$ISO_DIR/image/mkdata.sh" "$OUT"
 }
 
-for t in "${TARGETS[@]}"; do
+for i in "${IMAGES[@]}"; do
+  mkdir -p "$OUT/images/$i"
   case "$WHAT" in
-    kernels) build_kernel "$t" ;;
-    images) [ "$t" = qemu-arm64 ] || build_images "$t" ;;
-    all) build_kernel "$t"; [ "$t" = qemu-arm64 ] || build_images "$t" ;;
+    kernels) build_kernel "$i" ;;
+    images) [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
+    all) build_kernel "$i"; [ "$(image_arch "$i")" = arm64 ] || build_images "$i" ;;
   esac
 done
 [ "$WHAT" = kernels ] || build_data_blank

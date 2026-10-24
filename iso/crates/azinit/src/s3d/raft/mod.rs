@@ -159,7 +159,14 @@ impl RaftNode {
             replication_lag_threshold: 100_000,
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,
-            ..Default::default()
+            // openraft's own defaults, written out: its `Default` runs clap's parser, which
+            // links clap into the image for nothing
+            snapshot_max_chunk_size: 3 * 1024 * 1024,
+            #[allow(deprecated)]
+            send_snapshot_timeout: 0,
+            enable_tick: true,
+            enable_heartbeat: true,
+            enable_elect: true,
         }
     }
 
@@ -288,6 +295,25 @@ mod tests {
             applied: 40,
             has_leader: true,
         })
+    }
+
+    /// openraft 0.9's `Config::default()` runs clap's argument parser, which links clap, byte-unit
+    /// and rust_decimal into the image for nothing. The config names every field instead, with
+    /// openraft's documented defaults where the node has no opinion; a field a new openraft adds
+    /// becomes a compile error here rather than a silent default.
+    #[test]
+    fn the_raft_config_names_every_field_and_never_runs_clap() {
+        let src = include_str!("mod.rs");
+        let body = &src[src.find("pub fn config(fast: bool)").unwrap()..];
+        let body = &body[..body.find("\n    }\n").unwrap()];
+        assert!(!body.contains("Default::default()"), "{body}");
+        let c = RaftNode::config(false);
+        assert_eq!(c.snapshot_max_chunk_size, 3 * 1024 * 1024);
+        assert!(c.enable_tick && c.enable_heartbeat && c.enable_elect);
+        #[allow(deprecated)]
+        let send = c.send_snapshot_timeout;
+        assert_eq!(send, 0);
+        assert!(c.clone().validate().is_ok());
     }
 
     #[test]

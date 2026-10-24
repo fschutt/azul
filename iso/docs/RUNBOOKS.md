@@ -160,13 +160,14 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
 
 ## The first server (stage 0)
 
-Designed and run end to end on the local stack only. The stage-0 server (a Dell T640 at Rack Rental) boots
-the `t640` target: `azctl build --kernels --images --target t640` (in the pinned container) gives
-`iso/out/t640.iso`, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual
-medium, a small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual
-console and its serial-over-LAN (COM2). Its driver list is from Dell's documentation until the first
-boot's probe narrows it (`kernel/probes/`); Rack Rental's answers to the questions in monetization5 §0.3
-item 7 are still open.
+Designed and run end to end on the local stack only. The stage-0 server (a Dell T640 at Rack Rental) is the
+profile `t640-x86-v4-xfs12disk` (a draft) and boots the x86 image `generic-x86-v1`: `azctl image media
+generic-x86-v1 <version> --iso` gives the active image's ISO from the control database, checked against its
+signed manifest, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual medium, a
+small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual console and its
+serial-over-LAN (COM2, last on the ISO's command line). Its driver list is from Dell's documentation until
+the first boot's capture confirms it (`kernel/probes/`); Rack Rental's answers to the questions in
+monetization5 §0.3 item 7 are still open.
 
 1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
    - Turso: a database `azlin-trial` in a group of its own; a token for `azctl` (`turso db tokens
@@ -185,26 +186,35 @@ item 7 are still open.
    azctl secrets set trial/token-server.turso_org <org slug>
    azctl secrets set trial/token-server.turso_database azlin-trial
    azctl secrets set trial/cloudflare.token ...   # and cloudflare.zone_id, cloudflare.account_id
-   azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: where `backup export --offsite` puts the Turso backups
+   azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: the node's off-site copy and `backup export --offsite`
    azctl --env trial schema apply
    azctl --env trial map key init  # the operator's map key (keychain); its public half anchors every node
    ```
-2. **A release** with the server's image: `azctl build --all`, then `azctl release prepare v1`, `release
-   sign v1`, `release publish v1` ([RELEASES.md](RELEASES.md)).
+2. **A release** with the server's image ([RELEASES.md](RELEASES.md)): the server's hardware profile registered
+   (`azctl profile register t640-x86-v4-xfs12disk`; a draft until the capture of step 5 confirms it), `azctl
+   release prepare v1 --floor v1 --min-from v1`, CI's unsigned image (`gh workflow run iso-image.yml -f tag=v1`),
+   then `azctl image import-ci`, `image reproduce`, `image sign`, `image upload`, `image verify` and `image
+   activate` with the phone's approval. Until the Developer ID and the paired phone exist only dev images
+   can be made, and a release build takes none of them.
 3. **Register the server:**
-   `azctl server add --name s1 --dc ams1 --provider rackrental --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
+   `azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider rackrental --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
    <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media --dry-run`, then without
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
    costs (for the books), and adds the server to the map draft.
-4. **The off-site copy:** add `--offsite` to `server add` and it writes `[offsite]` into that `node.toml`
-   from the secrets repo's `trial/offsite.*` (`url`, `user`, `password`; the password lives there and in
-   node.toml, never in Turso). Without it, fill `[offsite]` by hand.
+4. **The off-site copy:** `server add` wrote `[offsite]` into that `node.toml` from
+   `trial/offsite.url`, `.user` and `.password` (and `.roots` for a target not under DigiCert's roots);
+   without them it refused (`--no-offsite` is for a node that keeps no copy; `--offsite` takes the
+   target as `backup export --offsite` does, `AZLIN_OFFSITE_*` over the secrets repo). The password
+   lives only in node.toml and the secrets repo, never in Turso. Check the section is there before
+   making the config image: `grep -A3 '^\[offsite\]' <config>/trial/servers/s1/node.toml`.
 5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
    volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
    s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
-   RAM, clock, firewall). `boot.txt` names `azctl release status` for the ISO, which does not exist: the
-   release is the one published in step 2.
+   RAM, clock, firewall). The ISO comes from `azctl image media generic-x86-v1 v1 --iso`, which `boot.txt`
+   names: read from the control database and checked against its signed manifest. Before the first data:
+   run `iso/kernel/probes/capture.sh` on the server, correct the draft profile from it (`azctl profile
+   capture`), merge, and register it confirmed.
 6. **Disks:** `azctl server confirm s1` takes the admitted disks into the draft and starts their burn-in
    (3-4 days of writes, reads and self-tests; only an empty disk may start one). `azctl disk life s1`
    shows the progress. A disk without a file system: `azctl disk burnin s1 <serial> --format --confirm
@@ -221,6 +231,82 @@ item 7 are still open.
     `azctl prices apply <draft>` ([PRICES.md](PRICES.md)).
 11. **Check:** `azctl check` (green), `azctl offsite status --node n1` (lag in seconds), a test drive
     through the token server, `azctl backup export --offsite` and `azctl backup drill --from <file>`.
+12. **The restore drill, before the first real customer.** A backup nobody has restored is a hypothesis.
+    This proves both halves (Turso's export and the object copy) on a scratch server, with n1 kept
+    intact. It takes about an hour plus the scratch server's boot.
+
+    a. Test data on n1, one object deleted again (the restore must not bring it back):
+
+    ```sh
+    azctl --env trial bucket create --name drill-1 --block <n1's block, from `azctl node list`> --quota 1GB
+    azctl --env trial key create --bucket drill-1 --expires 7d     # prints the access key id and secret
+    export AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<secret> AWS_DEFAULT_REGION=us-east-1
+    E=https://n1.<domain>
+    head -c 67108864 /dev/urandom > d1.bin; head -c 1048576 /dev/urandom > d2.bin; echo gone > d3.bin
+    md5 -q d1.bin d2.bin > drill.md5   # Linux: md5sum d1.bin d2.bin | cut -d' ' -f1 > drill.md5
+    for f in d1.bin d2.bin d3.bin; do aws --endpoint-url $E s3 cp $f s3://drill-1/$f; done
+    aws --endpoint-url $E s3 rm s3://drill-1/d3.bin
+    ```
+
+    b. Wait until the copy has them: `azctl offsite status --node n1` prints `lag <n> s` with n under 60
+       and `last error null`. A lag that keeps growing, or an error, stops the drill: fix the copy first.
+
+    c. Turso's half:
+
+    ```sh
+    azctl backup export --offsite
+    # turso-trial-<date>.azlb: <n> tables, <rows> rows, <bytes> bytes, copied to https://<box>/azlin/backups/turso-trial-<date>.azlb
+    azctl backup drill --from turso-trial-<date>.azlb
+    # export of trial made <date>: restores   (and every table line ends in "ok"; exit code 0)
+    ```
+
+    d. The scratch server takes n1's place, exactly as after a real loss. Power n1 off first
+       (iDRAC: Power Control, Power Off System): the replace fences it, and one server must hold the
+       slot. Then register the scratch server as n1's replacement, under n1's name so the endpoint
+       stays (a Hetzner Cloud VM in its rescue system will do):
+
+    ```sh
+    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
+      --profile hcloud-x86-v3-virtio --public-ip <scratch ip> --boot rescue --dry-run   # the plan: fence n1, register in its block and slot
+    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
+      --profile hcloud-x86-v3-virtio --public-ip <scratch ip> --boot rescue
+    ```
+
+       n1's old rows are gone (it would refuse S3 if it came back), the new n1 is registered in the
+       same block and slot with a row signed by the token master, and the old server's disks are out
+       in the map draft. Its node.toml has the same `[offsite]`: the scratch server forms a new
+       metadata group, which copies into a directory of its own in the copy
+       (`groups/<generation>-<id>/`), so it never touches the lost group's files. Boot it as
+       `boot.txt` says, then `azctl server confirm n1` and `azctl map apply`, and `azctl lb sync`
+       (n1's name now points at the scratch server's address).
+
+    e. The object half, onto the scratch server, then the read-back through S3:
+
+    ```sh
+    azctl --env trial offsite restore --node n1 --wait --yes
+    # {"bytes":68157440,"done":2,"failed":[],"state":"done","total":2}
+    aws --endpoint-url $E s3 cp s3://drill-1/d1.bin back-d1.bin
+    aws --endpoint-url $E s3 cp s3://drill-1/d2.bin back-d2.bin
+    aws --endpoint-url $E s3api head-object --bucket drill-1 --key d3.bin   # must fail: 404 Not Found
+    md5 -q back-d1.bin back-d2.bin | diff - drill.md5 && cmp d1.bin back-d1.bin && cmp d2.bin back-d2.bin && echo READ-BACK OK
+    ```
+
+       Pass: the restore's `state` done, `failed` empty, `done` equal to `total`, `total` the number
+       of live objects n1 held (2 when drill-1 is the only bucket with data), `bytes` 67108864 +
+       1048576; then both objects come back through the same endpoint with the same bytes and MD5
+       (`READ-BACK OK`), and d3 answers 404. A `total` of 3, or a d3 that reads, means the deletion
+       was lost: the copy's newest metadata snapshot did not carry it. Then write one more object
+       (`aws --endpoint-url $E s3 cp d2.bin s3://drill-1/d4.bin`): `azctl offsite status --node n1`
+       shows the copied count grow within a minute, into the new group's directory.
+
+    f. Back onto the stage-0 server, the same way: `azctl server add --name n1 --replace n1 --dc
+       <dc> --provider rackrental --profile t640-x86-v4-xfs12disk --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
+       fenced in its turn; the T640's disks are formatted anew), boot it as `boot.txt` says with the
+       normal `[offsite]` login, `server confirm n1`, `map apply`, `lb sync`, then step e again: the
+       second restore and read-back on the real hardware (it reads the root and the scratch group's
+       directory, the newer group first, so d4 comes back too). Clean up: cancel the scratch server,
+       `azctl bucket delete drill-1`, the local *.bin files. Write the date and the outputs of c and
+       of both e runs into the operator log.
 
 ## A disk dies, or shows trouble
 
@@ -282,9 +368,27 @@ schedule's folder when the next one is made; the newest always stays.
 
 ## Losing the server
 
-Register and boot a new server as in "The first server" (steps 3-8), then `azctl offsite restore --node
-<new node> --wait`: every live object of the copy goes through the new server's normal write path.
-Objects written within the copier's lag are lost. Proven on the process stack only.
+Power the lost server off if it still runs, then register the new one in its place: `azctl server add
+--name <lost node> --replace <lost node> --dc <dc> --provider <provider> --public-ip <ip> --boot
+<virtual-media|rescue>` (any provider; `--dry-run` first shows the plan). It fences the lost node (its
+rows go, so it refuses S3, stops copying, and its peers stop trusting it), registers the new server in
+the same block and slot with a row the token master signs, and retires the lost server in the map
+draft. Boot it as `boot.txt` says, `azctl server confirm`, `azctl map apply`, `azctl lb sync`, then
+`azctl offsite restore --node <name> --wait`: every live object of the copy goes through the new
+server's normal write path, in the old block, so the buckets answer at the same endpoint again.
+Objects written within the copier's lag are lost. With more than one server the peers rebuild the
+slot instead of the restore.
+
+The replacement forms a new metadata group whose object versions restart (they are its Raft log's
+indexes). So every group copies into a directory of its own in the copy, `groups/<generation>-<id>/`
+(the root holds the groups from before, as generation 0), and never goes on from another group's
+cursor (it refuses one, which shows as an off-site error and pages through `offsite-lag`). A
+restore reads every group, the newer generation first and the version within one group second, so
+the lost group's higher numbers never beat the replacement's. `[offsite] restore_from` in
+node.toml starts a restore at one group's directory (and the newer ones), for a copy whose older
+groups should not come back. Proven on the process stack (`azctl test chaos --processes`, the
+`offsite-replace-drill` scenario), and by the restore drill (step 12 of "The first server") on
+real servers.
 
 The same window holds for a third dead disk at stage 0 (a known property, not a fault): a chunk written
 seconds before three disks of its group die together, before the copier has read it, exists nowhere else

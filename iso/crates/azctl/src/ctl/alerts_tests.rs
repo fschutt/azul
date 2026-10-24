@@ -186,3 +186,85 @@ fn a_channel_comes_from_the_environment_then_the_keychain_then_the_secrets_repo(
     assert!(!DISCORD_SOURCES.contains(&Source::Config));
     assert!(!WEBHOOK_SOURCES.contains(&Source::Config));
 }
+
+fn silence_offsite_missing() -> azlin_proto::alerts::Silence {
+    azlin_proto::alerts::Silence::new(
+        12,
+        vec![azlin_proto::alerts::Matcher::parse("alert=node-down").unwrap()],
+        NOW - 60,
+        14 * 86_400,
+        "replacing n7's power supply",
+        "felix",
+    )
+    .unwrap()
+}
+
+/// A silenced page is still in the list, open, with the silence that holds it back; the silence
+/// is listed with its matchers, end, reason and author (AzCtl's Alerts page reads both).
+#[test]
+fn a_silenced_alert_stays_listed_as_silenced_and_its_silence_is_listed() {
+    let s = silence_offsite_missing();
+    let d = alerts_doc_with(
+        &pages(),
+        &[],
+        std::slice::from_ref(&s),
+        &std::collections::BTreeMap::new(),
+        Some(NOW - 120),
+        ChannelsDoc::default(),
+        NOW,
+    );
+    let down = d.open.iter().find(|r| r.key == "node-down:n7").unwrap();
+    assert_eq!(down.silenced_by, Some(12));
+    assert!(down.muted, "held back");
+    let block = d.open.iter().find(|r| r.key == "block-down:b1").unwrap();
+    assert_eq!(block.silenced_by, None, "a non-matching alert still pages");
+    assert_eq!(d.silences.len(), 1);
+    assert_eq!(d.silences[0].id, 12);
+    assert_eq!(d.silences[0].matchers, vec!["alert=node-down".to_string()]);
+    assert_eq!(d.silences[0].ends_at, NOW - 60 + 14 * 86_400);
+    assert_eq!(d.silences[0].reason, "replacing n7's power supply");
+    assert_eq!(d.silences[0].author, "felix");
+    let text = alerts_text(&d);
+    assert!(text.contains("silenced by #12"), "{text}");
+    // an ended silence is neither listed nor holding anything back
+    let late = alerts_doc_with(
+        &pages(),
+        &[],
+        &[s],
+        &std::collections::BTreeMap::new(),
+        None,
+        ChannelsDoc::default(),
+        NOW + 15 * 86_400,
+    );
+    assert!(late.silences.is_empty());
+    assert!(late.open.iter().all(|r| r.silenced_by.is_none()));
+}
+
+/// The command line the owner asked for parses: `alert` and `alerts` both, repeated `--match`,
+/// a duration and a reason (both required).
+#[test]
+fn alert_silence_add_list_and_expire_parse() {
+    use clap::Parser;
+    let ok = [
+        "azctl alert silence add --match alert=offsite-missing --match node=7 --for 14d --reason stage-1",
+        "azctl alerts silence add --match site=ams1 --for 2h --reason maintenance",
+        "azctl alert silence list",
+        "azctl alert silence expire 12",
+    ];
+    for c in ok {
+        let r = crate::ctl::Cli::try_parse_from(c.split_whitespace());
+        assert!(r.is_ok(), "`{c}`: {:?}", r.err().map(|e| e.to_string()));
+    }
+    for c in [
+        "azctl alert silence add --match alert=offsite-missing --reason no-duration",
+        "azctl alert silence add --match alert=offsite-missing --for 14d",
+        "azctl alert silence add --for 14d --reason no-matcher",
+    ] {
+        assert!(
+            crate::ctl::Cli::try_parse_from(c.split_whitespace()).is_err(),
+            "`{c}` parses"
+        );
+    }
+    assert_eq!(silence_ends_at("90d", NOW), Ok(NOW + 90 * 86_400));
+    assert!(silence_ends_at("91d", NOW).is_err(), "the cap");
+}

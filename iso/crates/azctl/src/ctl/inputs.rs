@@ -177,8 +177,12 @@ const COMPILED_PREFIXES: &[&str] = &[
 fn compiled_files() -> Vec<String> {
     let Ok(out) = out_dir() else { return vec![] };
     let mut files = Vec::new();
-    for t in super::vm::Target::NAMES {
-        if let Ok(text) = std::fs::read_to_string(out.join(format!("{t}.files.txt"))) {
+    // every image line's kernel: build.sh lists its compiled files beside it
+    let lines = std::fs::read_dir(out.join("images"))
+        .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for dir in lines {
+        if let Ok(text) = std::fs::read_to_string(dir.join("files.txt")) {
             files.extend(text.lines().map(String::from));
         }
     }
@@ -348,6 +352,8 @@ pub async fn other_inputs(rep: &mut Report) {
         None => None,
     };
     let sqld = gh_latest_tag("tursodatabase/libsql", "libsql-server-v").await;
+    // Intel's microcode releases are tagged microcode-YYYYMMDD; a pin behind the newest is red
+    let ucode = gh_latest_tag("intel/Intel-Linux-Processor-Microcode-Data-Files", "microcode-").await;
     let debian = c
         .get(
             "https://hub.docker.com/v2/repositories/library/debian/tags?name=trixie-&page_size=100",
@@ -453,6 +459,16 @@ pub async fn other_inputs(rep: &mut Report) {
             sqld,
         ),
         (
+            "intel-ucode",
+            INPUTS
+                .iter()
+                .find(|i| i.name == "intel-ucode")
+                .map(|i| i.version)
+                .unwrap_or("")
+                .to_string(),
+            ucode,
+        ),
+        (
             "debian",
             super::build::DEBIAN_IMAGE
                 .trim_start_matches("debian:")
@@ -529,6 +545,7 @@ pub const WATCHED: &[&str] = &[
     "limine",
     "zig",
     "sqld",
+    "intel-ucode",
     "xfsprogs",
     "urcu",
     "util-linux",

@@ -513,3 +513,61 @@ fn a_run_that_could_not_deliver_a_due_notice_is_not_healthy() {
     assert!(!out.healthy(0));
     assert!(out.healthy(1));
 }
+
+/// A silence goes into `alert_silences` with its matchers, reason and author, comes back the same,
+/// and `silence expire` ends it now; a row whose matchers this watcher cannot read is skipped.
+#[test]
+fn silences_round_trip_through_their_rows_and_expire_ends_them_now() {
+    let s = alerts::Silence::new(
+        0,
+        vec![
+            alerts::Matcher::parse("alert=offsite-missing").unwrap(),
+            alerts::Matcher::parse("node=7").unwrap(),
+        ],
+        NOW,
+        14 * DAY,
+        "stage 1 keeps no copy",
+        "felix",
+    )
+    .unwrap();
+    let insert = silence_insert_stmt(&s, NOW);
+    assert!(
+        insert.sql.starts_with("insert into alert_silences"),
+        "{}",
+        insert.sql
+    );
+    let r = rows(
+        &["id", "matchers", "starts_at", "ends_at", "reason", "author"],
+        vec![
+            args![
+                5i64,
+                silence_matchers_json(&s.matchers),
+                NOW,
+                NOW + 14 * DAY,
+                "stage 1 keeps no copy",
+                "felix"
+            ],
+            args![6i64, "not json", NOW, NOW + DAY, "x", "y"],
+        ],
+    );
+    let back = silences_from(&r);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].id, 5);
+    assert_eq!(back[0].matchers, s.matchers);
+    assert_eq!(back[0].ends_at, NOW + 14 * DAY);
+    assert_eq!(back[0].author, "felix");
+    let expire = silence_expire_stmt(5, NOW + 60);
+    assert!(
+        expire.sql.contains("update alert_silences set ends_at"),
+        "{}",
+        expire.sql
+    );
+    // the sites the `site` matcher reads
+    let n = rows(
+        &["id", "site"],
+        vec![args![7i64, "ams1"], args![8i64, None::<String>]],
+    );
+    let sites = sites_from(&n);
+    assert_eq!(sites.get(&7).map(String::as_str), Some("ams1"));
+    assert!(!sites.contains_key(&8));
+}

@@ -1,4 +1,4 @@
-//! `azctl test kernel [--target all]` (§16.2): boot every built kernel target in QEMU with a throwaway
+//! `azctl test kernel [--profile all]` (§16.2): boot every VM profile's image in QEMU with a throwaway
 //! `node.toml` in fw_cfg and one blank data disk, wait for `/health` on the admin port (init mounted the
 //! disk, configured DHCP and started s3d), check the image size and the built config against the
 //! fragments, then press the power button (`system_powerdown`) and expect a clean exit.
@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::super::build::{iso_dir, out_dir};
+use super::super::build::out_dir;
 pub use super::super::vm::Target;
 use super::super::vm::{self, VmSpec};
 use super::Suite;
@@ -22,59 +22,45 @@ fn expect(cond: bool, msg: String) -> Result<String, String> {
     }
 }
 
-/// The options of the target's kernel as build.sh merges its fragments: the common one, then the
-/// target's, where a later value of an option replaces an earlier one (as Kconfig takes them).
-/// In the order each option first appears.
-pub fn merged_options(common: &str, target: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in common.lines().chain(target.lines()) {
-        let line = line.trim();
-        if !line.starts_with("CONFIG_") {
-            continue;
-        }
-        let Some((key, val)) = line.split_once('=') else {
-            continue;
-        };
-        match out.iter_mut().find(|(k, _)| k == key) {
-            Some(slot) => slot.1 = val.to_string(),
-            None => out.push((key.to_string(), val.to_string())),
-        }
-    }
-    out
-}
-
-/// Every `CONFIG_X=y` of the fragments must be in the built config (`out/<target>.config`).
+/// Every option of the image's merged fragments (common, the arch's platform, every profile of the
+/// arch: `profiles::merged_fragment`, which refuses an option set two ways) as the built
+/// `.config` (`out/images/<image>/kernel.config`) has it: `=n` options not built in, every other
+/// one present.
 pub fn check_config(target: &Target) -> Result<String, String> {
-    let iso = iso_dir().map_err(|e| e.to_string())?;
     let built = std::fs::read_to_string(
         out_dir()
             .map_err(|e| e.to_string())?
-            .join(format!("{}.config", target.name())),
+            .join("images")
+            .join(target.image_slug())
+            .join("kernel.config"),
     )
     .map_err(|e| {
         format!(
-            "no built config for {}: {e} (build.sh writes out/<target>.config)",
-            target.name()
+            "no built config for {}: {e} (build.sh writes out/images/<image>/kernel.config)",
+            target.image_slug()
         )
     })?;
-    let read = |frag: &str| {
-        std::fs::read_to_string(iso.join("kernel").join(frag)).map_err(|e| format!("{frag}: {e}"))
-    };
-    let common = read("common.config")?;
-    let own = read(&format!("{}.config", target.name()))?;
+    let arch = target.arch;
+    let slugs: Vec<String> = crate::ctl::profiles::of_arch(arch)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|p| p.slug)
+        .collect();
+    let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+    let merged = crate::ctl::profiles::merged_fragment(arch, &refs).map_err(|e| e.to_string())?;
     let mut missing = Vec::new();
     let mut checked = 0;
-    for (key, val) in merged_options(&common, &own) {
+    for (key, val) in crate::ctl::profiles::options(&merged) {
         checked += 1;
         if val == "n" {
             if built
                 .lines()
-                .any(|l| l == format!("{key}=y") || l == format!("{key}=m"))
+                .any(|l| l == format!("CONFIG_{key}=y") || l == format!("CONFIG_{key}=m"))
             {
-                missing.push(format!("{key}={val} (built =y)"));
+                missing.push(format!("CONFIG_{key}={val} (built =y)"));
             }
-        } else if !built.lines().any(|l| l.starts_with(&format!("{key}="))) {
-            missing.push(format!("{key}={val}"));
+        } else if !built.lines().any(|l| l.starts_with(&format!("CONFIG_{key}="))) {
+            missing.push(format!("CONFIG_{key}={val}"));
         }
     }
     expect(
@@ -119,6 +105,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         map: Default::default(),
         meta: Default::default(),
         offsite: Default::default(),
+        memory: Default::default(),
     };
     let p = dir.join("node.toml");
     std::fs::write(&p, toml.to_toml())?;
@@ -342,29 +329,4 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         let _ = std::fs::remove_dir_all(&dir);
     }
     suite
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// build.sh hands the kernel the common fragment and then the target's, and the later value
-    /// of an option wins: the T640 turns on the USB that the common fragment leaves out. The
-    /// check of a built kernel judges it by the merged options, not by each fragment alone.
-    #[test]
-    fn a_target_s_fragment_overrides_the_common_one() {
-        let common = "# x\nCONFIG_USB_SUPPORT=n\nCONFIG_SMP=y\n";
-        let target = "CONFIG_USB_SUPPORT=y\nCONFIG_TIGON3=y\n";
-        let merged = merged_options(common, target);
-        let get = |k: &str| {
-            merged
-                .iter()
-                .filter(|(key, _)| key == k)
-                .map(|(_, v)| v.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(get("CONFIG_USB_SUPPORT"), ["y"], "once, the target's value");
-        assert_eq!(get("CONFIG_SMP"), ["y"]);
-        assert_eq!(get("CONFIG_TIGON3"), ["y"]);
-    }
 }

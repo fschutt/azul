@@ -1,13 +1,12 @@
 //! The pure parts of TRIAL17 (the first dedicated server, iso/docs/RUNBOOKS.md): the boot disk and its data
 //! partition, the provisioning script's environment, the TLS of a provisioned node and where its
-//! health is probed before DNS, where a release's image comes from and the release rows that
-//! `node provision` finds. No Turso, no network.
+//! health is probed before DNS, and that the image goes to the rescue system over SSH, never as a
+//! URL. No Turso, no network.
 
 use azlin_proto::node_toml::Tls;
-use azlin_proto::release::SumEntry;
 
-use super::fleet::{self, BootDisk, ImageSource, Server};
-use super::{providers, release, secrets};
+use super::fleet::{self, BootDisk, Server};
+use super::{providers, secrets};
 
 fn robot() -> Server {
     Server::Robot("2345003".into())
@@ -77,19 +76,19 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
         data: true,
     };
     let sha = "ab".repeat(32);
-    let env = fleet::script_env(&b, false, Some(&sha));
+    let env = fleet::script_env(&b, false, &sha, "console=ttyS1,115200");
     assert_eq!(
         env,
-        format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}'")
+        format!("BOOT_DISK='/dev/sda' BOOT_DATA=1 KEEP_DATA=0 IMAGE_SHA256='{sha}' BOOT_ARGS='console=ttyS1,115200'")
     );
     let quoted = BootDisk {
         device: "/dev/disk/by-id/it's".into(),
         data: false,
     };
-    let env = fleet::script_env(&quoted, true, None);
+    let env = fleet::script_env(&quoted, true, "", "");
     assert_eq!(
         env,
-        "BOOT_DISK='/dev/disk/by-id/it'\\''s' BOOT_DATA=0 KEEP_DATA=1 IMAGE_SHA256=''"
+        "BOOT_DISK='/dev/disk/by-id/it'\\''s' BOOT_DATA=0 KEEP_DATA=1 IMAGE_SHA256='' BOOT_ARGS=''"
     );
 }
 
@@ -172,95 +171,25 @@ fn health_is_probed_at_the_nodes_ip_before_dns_names_it() {
 
 // ---- releases and images --------------------------------------------------------------------------
 
-fn sums() -> Vec<SumEntry> {
-    [
-        ("azinit-x86_64", "11"),
-        ("cloud-x86.bzImage", "22"),
-        ("cloud-x86.img.zst", "33"),
-        ("cloud-x86.iso", "44"),
-        ("qemu-arm64.Image", "55"),
-        ("data-blank.img.zst", "88"),
-    ]
-    .iter()
-    .map(|(f, h)| SumEntry {
-        sha256: h.to_string(),
-        file: f.to_string(),
-    })
-    .collect()
-}
 
+/// A new server is written from the control database's verified copy, carried over SSH: the
+/// rescue system is never handed a URL, and the image is checked there against the signed hash
+/// before a byte is written.
 #[test]
-fn a_release_has_a_row_per_kernel_and_per_disk_image_named_as_node_provision_looks_it_up() {
-    let base = "https://b1.s3-trial.azlin.io/azlin-releases/v1";
-    let rows = release::release_rows(&sums(), base);
-    let find = |t: &str| rows.iter().find(|r| r.0 == t).cloned();
-    assert_eq!(
-        find("cloud-x86"),
-        Some((
-            "cloud-x86".into(),
-            format!("{base}/cloud-x86.bzImage"),
-            "22".into()
-        ))
-    );
-    assert_eq!(
-        find("cloud-x86.img"),
-        Some((
-            "cloud-x86.img".into(),
-            format!("{base}/cloud-x86.img.zst"),
-            "33".into()
-        ))
-    );
-    assert_eq!(find("qemu-arm64").map(|r| r.2), Some("55".into()));
-    assert_eq!(
-        rows.len(),
-        3,
-        "no rows for the binary, the ISO or the blank data disk: {rows:?}"
-    );
-    // the row `node provision` asks for (`<target>.img`, fleet::image_url_for)
-    assert!(rows.iter().any(|r| r.0 == format!("{}.img", "cloud-x86")));
-}
-
-#[test]
-fn the_rows_point_where_the_bytes_went() {
-    let block = "https://b1.s3-trial.azlin.io";
-    let r2 = "https://acct.r2.cloudflarestorage.com";
-    assert_eq!(
-        release::publish_base("v1", Some((block, true)), Some((r2, true))),
-        Some(format!("{block}/azlin-releases/v1"))
-    );
-    assert_eq!(
-        release::publish_base("v1", Some((block, false)), Some((r2, true))),
-        Some(format!("{r2}/azlin-releases/v1")),
-        "the first server: no block serves yet, R2 has it"
-    );
-    assert_eq!(
-        release::publish_base("v1", None, Some((r2, true))),
-        Some(format!("{r2}/azlin-releases/v1"))
-    );
-    assert_eq!(
-        release::publish_base("v1", Some((block, false)), None),
-        None
-    );
-    assert_eq!(release::publish_base("v1", None, None), None);
-}
-
-#[test]
-fn an_image_on_r2_is_presigned_one_on_a_block_is_fetched_as_it_is() {
-    let blocks = vec!["https://b1.s3-trial.azlin.io".to_string()];
-    let r2 = Some("https://acct.r2.cloudflarestorage.com");
-    let on_block = "https://b1.s3-trial.azlin.io/azlin-releases/v1/cloud-x86.img.zst";
-    assert_eq!(
-        fleet::image_source(on_block, &blocks, r2),
-        ImageSource::Block
-    );
-    let on_r2 = "https://acct.r2.cloudflarestorage.com/azlin-releases/v1/cloud-x86.img.zst";
-    assert_eq!(fleet::image_source(on_r2, &blocks, r2), ImageSource::R2);
-    let github = "https://github.com/fschutt/azul-apps/releases/download/v1/cloud-x86.img.zst";
-    assert_eq!(fleet::image_source(github, &blocks, r2), ImageSource::Other);
-    assert_eq!(
-        fleet::image_source(on_r2, &blocks, None),
-        ImageSource::Other
-    );
+fn node_provision_never_hands_the_rescue_system_a_url() {
+    let boot = BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+    };
+    let env = fleet::script_env(&boot, false, "ab12", "console=tty0 console=ttyS1,115200");
+    assert!(env.contains("IMAGE_SHA256='ab12'"), "{env}");
+    assert!(env.contains("BOOT_ARGS="), "{env}");
+    let script = include_str!("../../../../image/provision-rescue.sh");
+    assert!(!script.contains("curl"), "the rescue system fetches nothing");
+    assert!(script.contains("IMAGE_SHA256:?"), "the hash is required");
+    let src = include_str!("fleet.rs");
+    assert!(!src.contains("azlin-releases/current"), "no unpinned fallback URL");
+    assert!(!src.contains("presign_get"), "no R2 presigning");
 }
 
 // ---- the Cloudflare load balancer ---------------------------------------------------------------
@@ -280,7 +209,7 @@ fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Nod
         ipv4: ipv4.map(String::from),
         ipv6: None,
         site: None,
-        target: None,
+        profile: None,
         datacenter: None,
     }
 }

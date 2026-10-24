@@ -29,29 +29,29 @@ that 6.18 does not know, or knows under another name, stops the build with
   with nf_tables, BBR and fq, virtio, `KEXEC_FILE`, `EFI_STUB`, the hardening set
   (`STRICT_KERNEL_RWX`, `RANDOMIZE_BASE`, `STACKPROTECTOR_STRONG`). None of these was introduced
   after 6.18. Expected change: none, confirmed by the build's own check.
-- `kernel/cloud-x86.config` (28 lines): KVM guest, 8250 serial, CMOS RTC, the i6300esb
-  watchdog. All present in 6.18. Expected change: none.
-- `kernel/qemu-arm64.config` (20 lines): PL011, PL031, PL061, PSCI, the generic PCI host,
-  virtio-mmio. All present in 6.18. Expected change: none.
-- No bare-metal fragment exists: the Hetzner one (AMD-only) was removed, and the T640's comes
-  with its hardware profile. It is written against the series in use, so 6.18 or 7.2 is the
-  same work for it.
+- `kernel/x86.config` (the x86 platform: KVM guest, 8250 serial, CMOS RTC) and
+  `kernel/arm64.config` (PL011, PL031, PL061, PSCI, the generic PCI host, virtio-mmio). All present
+  in 6.18. Expected change: none.
+- `kernel/profiles/<slug>.config`, one per hardware profile: the QEMU watchdog for the VMs, and the
+  T640's draft (EDAC_SKX, MEGARAID_SAS, SCSI_MPT3SAS, TIGON3, BNXT, I40E, IXGBE, IPMI, iTCO, the VGA
+  console, FW_LOADER for the microcode). Written against the series in use, so 6.18 or 7.2 is the
+  same work for them.
 
 The one place a difference is plausible is where 7.x renamed or split an option that a
 fragment names. The build's check finds that on the first run; the fix is the fragment line.
 
 ## What it costs
 
-- One kernel build per target (`azctl build --kernels --images --target <t>`) and one boot
-  round (`azctl test kernel --target <t>`, 5 of 5 expected) on the Linux build host, for
-  `cloud-x86` and `qemu-arm64`; a bare-metal target, once it exists, needs a real machine for the driver check,
-  which `kernel/probes/README.md` already asks for.
+- One kernel build per image line (`azctl build --kernels --images --image <line>`) and one boot
+  round (`azctl test kernel --profile <slug>`, 5 of 5 expected) on the Linux build host, for
+  `qemu-x86-v1-virtio` and `qemu-arm64-v80-virtio`; the T640 needs the real machine for the driver
+  check, which `kernel/probes/capture.sh` asks for.
 - `r-build-01-kernel-config` (51 checks) re-run against the built 6.18 configs.
 - The `KEXEC_FILE` hand-over across series: a node on 7.2 kexecs into a 6.18 kernel once. That
   is the ordinary upgrade path (`init/upgrade.rs`), but it should be part of the boot round:
   stage a 6.18 release on a 7.2 node and check it comes back.
 - The CVE matching in `check-inputs` is series-agnostic (it matches announced files against
-  `out/<target>.files.txt`), so it keeps working unchanged.
+  `out/images/<line>/files.txt`), so it keeps working unchanged.
 - In return, the recurring cost of a series migration every few months becomes a patch bump.
 
 ## What 6.18 gives up

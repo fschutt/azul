@@ -1,0 +1,22 @@
+id = "res-5xx-per-file-retry"
+class = "resilience"
+title = "The server fails 30 % of all requests: each request is retried with backoff, a failing file never stops the others, three passes get everything up"
+rules = ["E6"]
+sources = ["SYNCCOM-009"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["global-stall"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "batch", count = 40, text_prefix = "item" },
+  { do = "fault", error_rate = 0.3, seed = 7 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "remote_count", glob = "batch/*", count = 40 },
+  { check = "remote_consistent" },
+]

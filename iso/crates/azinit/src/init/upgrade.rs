@@ -179,21 +179,97 @@ pub fn pending_handoff() -> Option<String> {
     }
 }
 
-/// Reads and checks the kernel s3d handed over in `dir`, the same way s3d checked it, and decides
-/// the version itself: not below `running` or `floor` without a release key's permission in
-/// `downgrade.sig`, and never a version that cannot be ordered
-/// (`azlin_proto::release::handover_allowed`). `SHA256SUMS` must be signed for `version` by one
-/// of `keys` (the image's release keys), and it must list the file named in `file` with the
-/// kernel's SHA-256. s3d runs as uid 1000 and faces the internet, so init does not kexec a
-/// kernel on its word.
+/// init's evidence in the ESP besides the release floor: the highest floor a signed manifest set
+/// (`image-floor`: no downgrade permission goes below it) and the newest approver list it accepted
+/// (`approvers`: the document itself, so the next list is checked against its approvers).
+const IMAGE_FLOOR_FILE: &str = "image-floor";
+const APPROVERS_FILE_ESP: &str = "approvers";
+/// What a staged image will add to the ESP's evidence once it is promoted (JSON).
+const PENDING_EVIDENCE: &str = "pending-evidence";
+
+/// What init holds in the ESP to judge a hand-over: the release floor, the signed floor and the
+/// approver list. A file that exists and does not read refuses every hand-over.
+#[derive(Debug, Clone)]
+pub struct EspEvidence {
+    /// The highest release this node promoted ([`esp_floor`]).
+    pub floor: HandoverFloor,
+    /// The highest manifest floor seen.
+    pub signed_floor: Option<String>,
+    /// The newest approver list accepted.
+    pub approvers: Option<azlin_proto::approval::ApproverSet>,
+}
+
+/// The ESP's evidence; an `Err` names a file that exists and does not read.
+pub fn esp_evidence(esp: Option<&Path>) -> Result<EspEvidence, String> {
+    let floor = esp_floor(esp);
+    let Some(esp) = esp else {
+        return Ok(EspEvidence { floor, signed_floor: None, approvers: None });
+    };
+    let read = |name: &str, cap: u64| match safe_fs::read_regular_string(&esp.join(name), cap) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}/{name}: {e}", esp.display())),
+    };
+    let signed_floor = match read(IMAGE_FLOOR_FILE, SMALL_CAP)? {
+        None => None,
+        Some(t) if azlin_proto::release::version_key(t.trim()).is_some() => Some(t.trim().to_string()),
+        Some(t) => return Err(format!("{IMAGE_FLOOR_FILE}: {:?} is not a release version", t.trim())),
+    };
+    let approvers = match read(APPROVERS_FILE_ESP, 1 << 20)? {
+        None => None,
+        Some(doc) => Some(azlin_proto::approval::ApproverSet::parse(&doc).map_err(|e| format!("{APPROVERS_FILE_ESP}: {e}"))?),
+    };
+    Ok(EspEvidence { floor, signed_floor, approvers })
+}
+
+/// What this machine is, for checks 2, 4 and 5: its arch (compiled in), its CPU level and the
+/// drivers bound to its disk and NIC controllers. `cpu` and `pci` are None where nothing was read.
+pub struct Machine {
+    pub arch: Option<azlin_proto::profile::Arch>,
+    pub cpu: Option<azlin_proto::profile::CpuLevel>,
+    pub pci: Option<Vec<azlin_proto::profile::PciFunction>>,
+}
+
+impl Machine {
+    /// The machine init runs on.
+    pub fn this() -> Machine {
+        let arch = azlin_proto::profile::Arch::of_this_build();
+        Machine {
+            arch,
+            cpu: arch.and_then(crate::s3d::upgrade::cpu_level),
+            pci: Some(crate::s3d::upgrade::pci_functions(Path::new("/sys"))),
+        }
+    }
+}
+
+/// A hand-over that passed: the kernel to stage and what the ESP keeps once it is promoted.
+#[derive(Debug)]
+pub struct Handover {
+    pub kernel: Vec<u8>,
+    /// The signed floor after this image ([`azlin_proto::image::next_signed_floor`]).
+    pub signed_floor: Option<String>,
+    /// The approver list the approval was checked against, to keep.
+    pub approvers: Option<azlin_proto::approval::ApproverSet>,
+}
+
+/// Reads and checks the image s3d handed over in `dir`, the same way s3d checked it, and decides
+/// itself: checks 1-6 of the signed manifest against this machine and the ESP's floors (a version
+/// below what runs or the promoted floor only with a release key's permission in `downgrade.sig`,
+/// below a signed floor never), check 7 (the phone's approval against the approver chain, walked
+/// from the list the ESP holds) for every release image and on a release build, and the kernel's
+/// bytes against the manifest. s3d runs as uid 1000 and faces the internet, so init does not kexec
+/// a kernel on its word.
 pub fn verify_handover(
     dir: &Path,
     version: &str,
     keys: &[String],
     running: &str,
-    floor: &HandoverFloor,
-    target: Option<&str>,
-) -> Result<Vec<u8>, String> {
+    esp: &EspEvidence,
+    machine: &Machine,
+    release_build: bool,
+    now: i64,
+) -> Result<Handover, String> {
+    use crate::s3d::upgrade::{APPROVALS_FILE, APPROVERS_FILE, MANIFEST_FILE, MANIFEST_SIG_FILE};
     // the version goes into the ESP's `pending` and into log lines: a plain token only
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
     if version.is_empty() || version.len() > 64 || !version.chars().all(plain) || version == ".." {
@@ -203,61 +279,96 @@ pub fn verify_handover(
         let p = dir.join(name);
         safe_fs::read_regular(&p, cap).map_err(|e| format!("{}: {e}", p.display()))
     };
-    let permission = match safe_fs::read_regular_string(&dir.join(DOWNGRADE_FILE), 4096) {
-        Ok(p) => Some(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{DOWNGRADE_FILE}: {e}")),
+    let optional = |name: &str, cap: u64| match safe_fs::read_regular_string(&dir.join(name), cap) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{name}: {e}")),
     };
-    azlin_proto::release::handover_allowed(version, running, floor, permission.as_deref(), keys)?;
-    let sums = read("SHA256SUMS", 1 << 20)?;
-    let sig = String::from_utf8(read("SHA256SUMS.sig", 4096)?)
-        .map_err(|_| "SHA256SUMS.sig is not text".to_string())?;
-    let file = String::from_utf8(read("file", SMALL_CAP)?)
-        .map_err(|_| "`file` is not text".to_string())?;
-    let file = file.trim();
-    azlin_proto::release::kernel_is_for(file, target)?;
-    azlin_proto::release::verify_release(keys, version, &sums, &sig)
-        .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
-    let listed = azlin_proto::release::parse_sums(&String::from_utf8_lossy(&sums))
-        .into_iter()
-        .find(|e| e.file == file)
-        .ok_or_else(|| format!("{file} is not in the signed SHA256SUMS"))?;
-    let kernel = read("kernel", KERNEL_CAP)?;
-    let got = crate::util::sha256_hex(&kernel);
-    if !azlin_proto::ct_eq(got.as_bytes(), listed.sha256.as_bytes()) {
-        return Err(format!(
-            "{file}: SHA-256 {got} is not the signed {}",
-            listed.sha256
-        ));
+    let permission = optional(DOWNGRADE_FILE, 4096)?;
+    let manifest = read(MANIFEST_FILE, 1 << 20)?;
+    let sig = String::from_utf8(read(MANIFEST_SIG_FILE, 4096)?)
+        .map_err(|_| "manifest.sig is not text".to_string())?;
+    let view = azlin_proto::image::NodeView {
+        arch: machine.arch,
+        cpu: machine.cpu,
+        pci: machine.pci.as_deref(),
+        running,
+        floor: &esp.floor,
+        signed_floor: esp.signed_floor.as_deref(),
+        permission: permission.as_deref(),
+        release_build,
+    };
+    let checked = azlin_proto::image::check_manifest(&manifest, &sig, keys, &view)?;
+    let m = &checked.manifest;
+    if m.version != version {
+        return Err(format!("s3d handed over {version}, the signed manifest is {}", m.version));
     }
-    Ok(kernel)
+    let approvers = if m.channel == azlin_proto::image::Channel::Release || release_build {
+        let lists: Vec<azlin_proto::approval::ListRow> = match optional(APPROVERS_FILE, 4 << 20)? {
+            None => Vec::new(),
+            Some(t) => serde_json::from_str::<Vec<serde_json::Value>>(&t)
+                .map_err(|e| format!("{APPROVERS_FILE}: {e}"))?
+                .iter()
+                .map(|v| azlin_proto::approval::ListRow {
+                    seq: v["seq"].as_u64().unwrap_or(0),
+                    doc: v["doc"].as_str().unwrap_or("").to_string(),
+                    sigs: v["sigs"].as_str().unwrap_or("").to_string(),
+                })
+                .collect(),
+        };
+        let set = azlin_proto::approval::walk_chain(esp.approvers.as_ref(), &lists, keys, m.approvers_min)
+            .map_err(|e| format!("check 7: {e}"))?;
+        let approvals = azlin_proto::approval::split_approvals(&optional(APPROVALS_FILE, 1 << 20)?.unwrap_or_default());
+        azlin_proto::approval::check_activation(&approvals, &manifest, m, &checked.key_id, &set, now)?;
+        Some(set)
+    } else {
+        None
+    };
+    let kernel = read("kernel", KERNEL_CAP)?;
+    azlin_proto::image::check_kernel(m, &kernel)?;
+    Ok(Handover {
+        kernel,
+        signed_floor: azlin_proto::image::next_signed_floor(esp.signed_floor.as_deref(), m),
+        approvers,
+    })
 }
 
 /// Checks the hand-over ([`verify_handover`] with the image's release `keys`), copies the kernel
-/// into the other slot, records the pending promotion and loads it for kexec.
+/// into the other slot, records the pending promotion and what the ESP keeps after it, and loads
+/// the kernel for kexec.
 pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     // Read once, with a size cap. The bytes that are checked are the bytes that are staged and
     // loaded, whatever s3d does to its files afterwards.
     let esp = esp();
-    let floor = esp_floor(esp.as_deref());
-    if let HandoverFloor::Unreadable(why) = &floor {
+    let evidence = esp_evidence(esp.as_deref())
+        .map_err(|e| format!("the ESP's evidence does not read ({e}): nothing is installed"))?;
+    if let HandoverFloor::Unreadable(why) = &evidence.floor {
         initwarn!("upgrade: the release floor does not read ({why}): hand-overs need a release key's downgrade permission");
     }
-    let bytes = verify_handover(
+    let handover = verify_handover(
         Path::new(NEXT_DIR),
         version,
         keys,
         azlin_proto::version(),
-        &floor,
-        crate::s3d::upgrade::image_target().as_deref(),
+        &evidence,
+        &Machine::this(),
+        !crate::s3d::dev_build(),
+        crate::util::now(),
     )?;
+    let bytes = handover.kernel;
     let cur = current_slot();
     let next = other_slot(&cur);
     if let Some(esp) = esp {
+        let pending_evidence = serde_json::json!({
+            "signed_floor": handover.signed_floor,
+            "approvers": handover.approvers.as_ref().map(|a| a.doc.clone()),
+        })
+        .to_string();
         let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
             .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
+            .and_then(|_| safe_fs::write_atomic(&esp.join(PENDING_EVIDENCE), pending_evidence.as_bytes()))
             .and_then(|_| {
                 safe_fs::write_atomic(
                     &esp.join("pending"),
@@ -481,6 +592,9 @@ pub fn after_boot() {
                         if let Err(e) = record_floor(&esp, &version) {
                             initwarn!("upgrade: recording {version} as the release floor: {e}");
                         }
+                        if let Err(e) = record_evidence(&esp) {
+                            initwarn!("upgrade: recording {version}'s signed floor and approver list: {e}");
+                        }
                         super::status::set_upgrade(Some(format!("promoted:{version}")));
                         return;
                     }
@@ -499,6 +613,37 @@ pub fn after_boot() {
     if let Err(e) = spawned {
         initwarn!("upgrade: no promotion thread ({e}): slot {cur} stays pending");
     }
+}
+
+/// Moves the staged image's evidence (`pending-evidence`) into the ESP once it is promoted: the
+/// signed floor only ever rises, the approver list only moves to a higher `seq`.
+fn record_evidence(esp: &Path) -> Result<(), String> {
+    let p = esp.join(PENDING_EVIDENCE);
+    let text = match safe_fs::read_regular_string(&p, 2 << 20) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let held = esp_evidence(Some(esp))?;
+    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    if let Some(f) = v["signed_floor"].as_str() {
+        let higher = held
+            .signed_floor
+            .as_deref()
+            .is_none_or(|h| azlin_proto::release::is_downgrade(h, f));
+        if higher {
+            safe_fs::write_atomic(&esp.join(IMAGE_FLOOR_FILE), format!("{f}\n").as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(doc) = v["approvers"].as_str() {
+        let set = azlin_proto::approval::ApproverSet::parse(doc)?;
+        if held.approvers.as_ref().is_none_or(|h| h.seq < set.seq) {
+            safe_fs::write_atomic(&esp.join(APPROVERS_FILE_ESP), doc.as_bytes()).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::remove_file(&p).map_err(|e| e.to_string())
 }
 
 /// Makes `slot` the cold-boot default in limine.conf and clears the pending promotion.
@@ -604,100 +749,85 @@ mod tests {
         (k, public)
     }
 
-    /// A hand-over as s3d leaves it: the kernel, SHA256SUMS, its signature and the file name.
-    fn handover(dir: &Path, version: &str, kernel: &[u8], signer: &ed25519_dalek::SigningKey) {
-        let file = "cloud-x86.bzImage".to_string();
-        let sums = azlin_proto::release::format_sums(&[
-            azlin_proto::release::SumEntry {
-                sha256: crate::util::sha256_hex(kernel),
-                file: file.clone(),
-            },
-            azlin_proto::release::SumEntry {
-                sha256: crate::util::sha256_hex(b"other"),
-                file: "azlin-other.kernel".into(),
-            },
-        ]);
+    use azlin_proto::image::{Artifact, Channel, CoveredProfile, ImageManifest, FORMAT};
+
+    /// A hand-over as s3d leaves it: the kernel, the signed manifest of a `channel` image at
+    /// `version`, no approval.
+    fn handover(dir: &Path, version: &str, kernel: &[u8], signer: &ed25519_dalek::SigningKey, channel: Channel) -> Vec<u8> {
+        let m = ImageManifest {
+            format: FORMAT.into(),
+            image_slug: "generic-x86-v1".into(),
+            version: version.into(),
+            arch: "x86".into(),
+            cpu_baseline: "v1".into(),
+            commit: "c".into(),
+            source_date_epoch: 1,
+            inputs: Default::default(),
+            channel,
+            approvers_min: 1,
+            floor: (channel == Channel::Release).then(|| "v1".to_string()),
+            min_from: None,
+            drivers: vec!["virtio-pci".into()],
+            firmware: vec![],
+            profiles: vec![CoveredProfile { slug: "qemu-x86-v1-virtio".into(), devices_sha256: "0".repeat(64) }],
+            artifacts: vec![Artifact::of("kernel", kernel)],
+        };
+        let bytes = m.to_bytes();
+        for f in ["approvals", "approvers.json", DOWNGRADE_FILE] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
         std::fs::write(dir.join("kernel"), kernel).unwrap();
-        std::fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
-        let sig = azlin_proto::release::sign_release(signer, version, sums.as_bytes());
-        std::fs::write(dir.join("SHA256SUMS.sig"), sig).unwrap();
-        std::fs::write(dir.join("file"), &file).unwrap();
+        std::fs::write(dir.join("manifest.json"), &bytes).unwrap();
+        std::fs::write(dir.join("manifest.sig"), azlin_proto::image::sign_image(signer, &bytes)).unwrap();
+        bytes
+    }
+
+    fn open_esp() -> EspEvidence {
+        EspEvidence { floor: HandoverFloor::Open, signed_floor: None, approvers: None }
+    }
+
+    fn machine() -> Machine {
+        Machine {
+            arch: Some(azlin_proto::profile::Arch::X86),
+            cpu: Some(azlin_proto::profile::CpuLevel::V2),
+            pci: Some(vec![azlin_proto::profile::PciFunction {
+                class: "0x020000".into(),
+                driver: Some("virtio-pci".into()),
+            }]),
+        }
     }
 
     #[test]
     fn init_kexecs_only_a_kernel_the_release_key_signed_for_that_version() {
         let d = tempfile::tempdir().unwrap();
         let (k, public) = key();
-        handover(d.path(), "v2.1.0", b"the kernel", &k);
         let keys = vec![public.clone()];
-        assert_eq!(
-            verify_handover(
-                d.path(),
-                "v2.1.0",
-                &keys,
-                "v1",
-                &HandoverFloor::Open,
-                Some("cloud-x86")
-            )
-            .as_deref(),
-            Ok(&b"the kernel"[..])
-        );
+        let esp = open_esp();
+        handover(d.path(), "v2.1.0", b"the kernel", &k, Channel::Dev);
+        let ok = verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).unwrap();
+        assert_eq!(ok.kernel, b"the kernel");
         // the kernel s3d leaves is not the one listed
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
-        assert!(verify_handover(
-            d.path(),
-            "v2.1.0",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
-        // signed for another version
-        handover(d.path(), "v2.0.9", b"the kernel", &k);
-        assert!(verify_handover(
-            d.path(),
-            "v2.1.0",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
-        // a key the image does not trust
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        // s3d names another version than the signed manifest
+        handover(d.path(), "v2.0.9", b"the kernel", &k, Channel::Dev);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        // a key the image does not trust, or none at all
         let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
-        handover(d.path(), "v2.1.0", b"the kernel", &other);
-        assert!(verify_handover(
-            d.path(),
-            "v2.1.0",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
-        // no trusted key at all
-        handover(d.path(), "v2.1.0", b"the kernel", &k);
-        assert!(verify_handover(
-            d.path(),
-            "v2.1.0",
-            &[],
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
-        // a file name SHA256SUMS does not list
-        std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
-        assert!(verify_handover(
-            d.path(),
-            "v2.1.0",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
+        handover(d.path(), "v2.1.0", b"the kernel", &other, Channel::Dev);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        handover(d.path(), "v2.1.0", b"the kernel", &k, Channel::Dev);
+        assert!(verify_handover(d.path(), "v2.1.0", &[], "v1", &esp, &machine(), false, 0).is_err());
+        // this machine is arm64: an x86 image is refused (check 2)
+        let arm = Machine { arch: Some(azlin_proto::profile::Arch::Arm64), cpu: None, pci: None };
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &arm, false, 0).is_err());
+        // its disk controller's driver is not in the image (check 5)
+        let hba = Machine {
+            pci: Some(vec![azlin_proto::profile::PciFunction { class: "0x010400".into(), driver: Some("megaraid_sas".into()) }]),
+            ..machine()
+        };
+        let why = verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &hba, false, 0).unwrap_err();
+        assert!(why.contains("megaraid_sas"), "{why}");
     }
 
     /// s3d is the half that asks; init has the last word on which version runs. A validly signed
@@ -708,56 +838,91 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (k, public) = key();
         let keys = vec![public];
-        handover(d.path(), "v2.0.9", b"the old kernel", &k);
-        let open = HandoverFloor::Open;
-        let why = verify_handover(
-            d.path(),
-            "v2.0.9",
-            &keys,
-            "v2.1.0",
-            &open,
-            Some("cloud-x86"),
-        )
-        .unwrap_err();
+        handover(d.path(), "v2.0.9", b"the old kernel", &k, Channel::Dev);
+        let esp = open_esp();
+        // a release build judges the version of any image
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &esp, &machine(), true, 0).unwrap_err();
+        assert!(why.contains("check 1"), "a dev image on a release build is refused first: {why}");
+        let floor = EspEvidence { floor: HandoverFloor::At("v2.1.0".into()), ..open_esp() };
+        handover(d.path(), "v2.0.9", b"the old kernel", &k, Channel::Release);
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.0.0", &floor, &machine(), false, 0).unwrap_err();
         assert!(why.contains("below"), "{why}");
-        let floor = HandoverFloor::At("v2.1.0".into());
-        assert!(verify_handover(
-            d.path(),
-            "v2.0.9",
-            &keys,
-            "v2.0.0",
-            &floor,
-            Some("cloud-x86")
-        )
-        .is_err());
-        std::fs::write(
-            d.path().join(DOWNGRADE_FILE),
-            azlin_proto::release::sign_downgrade(&k, "v2.0.9"),
-        )
-        .unwrap();
-        assert_eq!(
-            verify_handover(
-                d.path(),
-                "v2.0.9",
-                &keys,
-                "v2.1.0",
-                &floor,
-                Some("cloud-x86")
-            )
-            .as_deref(),
-            Ok(&b"the old kernel"[..])
+        std::fs::write(d.path().join(DOWNGRADE_FILE), azlin_proto::release::sign_downgrade(&k, "v2.0.9")).unwrap();
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &floor, &machine(), false, 0).unwrap_err();
+        assert!(why.contains("check 7"), "the permission passes check 3; the approval is next: {why}");
+        // a signed floor holds against the permission
+        let signed = EspEvidence { signed_floor: Some("v2.1.0".into()), ..floor };
+        handover(d.path(), "v2.0.9", b"the old kernel", &k, Channel::Release);
+        std::fs::write(d.path().join(DOWNGRADE_FILE), azlin_proto::release::sign_downgrade(&k, "v2.0.9")).unwrap();
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &signed, &machine(), false, 0).unwrap_err();
+        assert!(why.contains("no permission lifts it"), "{why}");
+    }
+
+    #[test]
+    fn a_dev_image_needs_no_approval_on_a_dev_build() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        handover(d.path(), "v-chaos-3", b"k", &k, Channel::Dev);
+        assert!(verify_handover(d.path(), "v-chaos-3", &[public], "v2", &open_esp(), &machine(), false, 0).is_ok());
+    }
+
+    #[test]
+    fn a_release_build_refuses_a_dev_image_before_check_7() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        handover(d.path(), "v3", b"k", &k, Channel::Dev);
+        let why = verify_handover(d.path(), "v3", &[public], "v2", &open_esp(), &machine(), true, 0).unwrap_err();
+        assert!(why.starts_with("check 1"), "{why}");
+    }
+
+    /// The phone's approval and the approver chain travel with the hand-over, and init checks them
+    /// itself: with them the release image is staged, without them it is not, and the list it
+    /// accepted is what the ESP keeps once the image is promoted.
+    #[test]
+    fn a_node_refuses_an_image_without_a_phone_approval() {
+        use azlin_proto::approval::*;
+        let d = tempfile::tempdir().unwrap();
+        let (current, current_pk) = key();
+        let next = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let next_pk = azlin_proto::b64(next.verifying_key().as_bytes());
+        let keys = vec![current_pk.clone(), next_pk];
+        let bytes = handover(d.path(), "v3", b"k", &current, Channel::Release);
+        let why = verify_handover(d.path(), "v3", &keys, "v2", &open_esp(), &machine(), true, 100).unwrap_err();
+        assert!(why.contains("check 7"), "{why}");
+        let phone = approval_key_from_seed([5; 32]).unwrap();
+        let doc = format!(
+            "{APPROVERS_FORMAT}\nseq=1\nprev_sha256=none\napprover=phone-1 p256-ecdsa {} 1 the phone\n",
+            approver_public_key(&phone)
         );
-        // a label the floor cannot order, even signed
-        handover(d.path(), "v-chaos-3", b"k", &k);
-        assert!(verify_handover(
-            d.path(),
-            "v-chaos-3",
-            &keys,
-            "v2.1.0",
-            &open,
-            Some("cloud-x86")
-        )
-        .is_err());
+        let sigs = format!("{}{}", sign_approvers_release(&current, &doc), sign_approvers_release(&next, &doc));
+        let lists = serde_json::json!([{"seq": 1, "doc": doc, "sigs": sigs}]);
+        let m = ImageManifest::parse(&bytes).unwrap();
+        let unsigned = statement(&[
+            ("image_slug", m.image_slug.clone()),
+            ("version", m.version.clone()),
+            ("arch", m.arch.clone()),
+            ("channel", "release".into()),
+            ("floor", "v1".into()),
+            ("manifest_sha256", ImageManifest::sha256_of(&bytes)),
+            ("image_sig_key_id", azlin_proto::release::key_id(&current_pk)),
+            ("not_after", "1000".into()),
+            ("nonce", "0".repeat(64)),
+            ("created", "1".into()),
+            ("expires", "121".into()),
+            ("requester", "mac".into()),
+            ("approver", "phone-1".into()),
+            ("approver_set", "1".into()),
+            ("method", "face".into()),
+            ("tier", "strong".into()),
+            ("approved_at", "5".into()),
+        ]);
+        std::fs::write(d.path().join("approvals"), sign_activation(&phone, &unsigned)).unwrap();
+        std::fs::write(d.path().join("approvers.json"), lists.to_string()).unwrap();
+        let ok = verify_handover(d.path(), "v3", &keys, "v2", &open_esp(), &machine(), true, 100).unwrap();
+        assert_eq!(ok.approvers.map(|a| a.seq), Some(1));
+        assert_eq!(ok.signed_floor.as_deref(), Some("v1"));
+        // past not_after, no new install starts
+        assert!(verify_handover(d.path(), "v3", &keys, "v2", &open_esp(), &machine(), true, 1001).is_err());
     }
 
     #[test]
@@ -779,42 +944,27 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (k, public) = key();
         let keys = vec![public];
-        handover(d.path(), "v3", b"k", &k);
-        std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
-        assert!(verify_handover(
-            d.path(),
-            "v3",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
-        handover(d.path(), "v3", b"k", &k);
-        std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
-        assert!(verify_handover(
-            d.path(),
-            "v3",
-            &keys,
-            "v1",
-            &HandoverFloor::Open,
-            Some("cloud-x86")
-        )
-        .is_err());
+        let esp = open_esp();
+        handover(d.path(), "v3", b"k", &k, Channel::Dev);
+        std::fs::remove_file(d.path().join("manifest.sig")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &esp, &machine(), false, 0).is_err());
+        handover(d.path(), "v3", b"k", &k, Channel::Dev);
+        std::fs::remove_file(d.path().join("manifest.json")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &esp, &machine(), false, 0).is_err());
         for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
-            handover(d.path(), bad, b"k", &k);
-            assert!(
-                verify_handover(
-                    d.path(),
-                    bad,
-                    &keys,
-                    "v1",
-                    &HandoverFloor::Open,
-                    Some("cloud-x86")
-                )
-                .is_err(),
-                "{bad:?}"
-            );
+            handover(d.path(), "v3", b"k", &k, Channel::Dev);
+            assert!(verify_handover(d.path(), bad, &keys, "v1", &esp, &machine(), false, 0).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_esp_evidence_keeps_the_higher_floor_and_refuses_one_that_does_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let e = esp_evidence(Some(d.path())).unwrap();
+        assert_eq!((e.signed_floor, e.approvers), (None, None));
+        std::fs::write(d.path().join(IMAGE_FLOOR_FILE), "v1.1.0\n").unwrap();
+        assert_eq!(esp_evidence(Some(d.path())).unwrap().signed_floor.as_deref(), Some("v1.1.0"));
+        std::fs::write(d.path().join(IMAGE_FLOOR_FILE), "garbage").unwrap();
+        assert!(esp_evidence(Some(d.path())).is_err(), "an unreadable signed floor refuses everything");
     }
 }

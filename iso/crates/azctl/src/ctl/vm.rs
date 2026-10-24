@@ -6,92 +6,140 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use azlin_proto::profile::{image_line, Arch};
+
 use super::build::out_dir;
 
 pub const SLIRP_HOST: &str = "10.0.2.2";
 
+/// The machine a VM is: one of the virtual hardware profiles (`qemu-arm64-v80-virtio`,
+/// `qemu-x86-v1-virtio`), or for `test kernel` any profile, the T640's too. It boots the generic
+/// image of its arch, as a real server of that arch would, with its profile's console on the
+/// command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    CloudX86,
-    /// A Dell PowerEdge T640 (Rack Rental's stage 0 server), or a generic x86_64 server of its
-    /// kind: Intel Xeon, an LSI HBA or a PERC in HBA mode, Broadcom or Intel 10 Gbit, iDRAC.
-    T640,
-    QemuArm64,
+pub struct Target {
+    /// The profile's slug.
+    pub slug: &'static str,
+    pub arch: Arch,
+    /// The profile's boot arguments (its console), the boot loader's part of the command line.
+    pub boot_args: String,
 }
 
 impl Target {
-    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
-    /// it, so the help never offers what the code refuses. The one bare-metal target is the
-    /// stage-0 server's (`t640`); others come with the hardware profiles of the servers rented.
-    pub const NAMES: [&'static str; 3] = ["cloud-x86", "qemu-arm64", "t640"];
-
-    /// Every target, in [`Target::NAMES`]' order: every list of targets (the build, the CVE
-    /// check's compiled files, `test kernel`) is this one.
-    pub const ALL: [Target; 3] = [Target::CloudX86, Target::QemuArm64, Target::T640];
-
-    /// The arch of the `azinit` the target's kernel embeds.
-    pub fn arch(&self) -> &'static str {
-        match self {
-            Target::QemuArm64 => "aarch64",
-            Target::CloudX86 | Target::T640 => "x86_64",
-        }
+    /// The profiles a VM can be: those of QEMU, which vm.rs's command line builds.
+    pub fn names() -> Vec<&'static str> {
+        super::profiles::slugs()
+            .into_iter()
+            .filter(|s| s.starts_with("qemu-"))
+            .collect()
     }
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        Target::ALL
+        let slug = Target::names().into_iter().find(|n| *n == s).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{s} is not a VM profile (the VM profiles: {})",
+                Target::names().join(", ")
+            )
+        })?;
+        let p = super::profiles::get(slug)?;
+        Ok(Target {
+            slug,
+            arch: p.arch,
+            boot_args: p.boot_args,
+        })
+    }
+
+    /// Any checked-in profile booted in QEMU (`test kernel --profile t640-x86-v4-xfs12disk`): the
+    /// image of its arch with the profile's consoles, so the kernel a server boots is tried with
+    /// the console it writes to.
+    pub fn for_profile(s: &str) -> anyhow::Result<Target> {
+        let slug = super::profiles::slugs()
             .into_iter()
-            .find(|t| t.name() == s)
-            .ok_or_else(|| anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", ")))
+            .find(|n| *n == s)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown profile {s} (the profiles: {})",
+                    super::profiles::slugs().join(", ")
+                )
+            })?;
+        let p = super::profiles::get(slug)?;
+        Ok(Target {
+            slug,
+            arch: p.arch,
+            boot_args: p.boot_args,
+        })
     }
+
+    /// The serial port (0 for COM1, 1 for COM2) the profile's last serial console is: the one the
+    /// kernel's /dev/console is, and so the VM's console log.
+    pub fn console_port(&self) -> usize {
+        self.boot_args
+            .split_whitespace()
+            .filter_map(|a| a.strip_prefix("console=ttyS"))
+            .filter_map(|r| r.split(',').next()?.parse::<usize>().ok())
+            .last()
+            .unwrap_or(0)
+    }
+
+    /// Every VM profile.
+    pub fn all() -> Vec<Target> {
+        Target::names()
+            .into_iter()
+            .filter_map(|n| Target::parse(n).ok())
+            .collect()
+    }
+
     pub fn name(&self) -> &'static str {
-        match self {
-            Target::CloudX86 => "cloud-x86",
-            Target::T640 => "t640",
-            Target::QemuArm64 => "qemu-arm64",
-        }
+        self.slug
     }
-    /// The native target of this machine (what `dev up --vms` picks by default).
+
+    /// The VM profile of this machine's own arch (what `dev up --vms` picks by default).
     pub fn native() -> Target {
-        if std::env::consts::ARCH == "aarch64" {
-            Target::QemuArm64
-        } else {
-            Target::CloudX86
-        }
+        let arch = Arch::of_this_build().unwrap_or(Arch::X86);
+        Target::all()
+            .into_iter()
+            .find(|t| t.arch == arch)
+            .unwrap_or_else(|| Target {
+                slug: "qemu-x86-v1-virtio",
+                arch: Arch::X86,
+                boot_args: "console=ttyS0,115200".into(),
+            })
     }
+
+    /// The generic image line of this VM's arch (`generic-arm64-v80`).
+    pub fn image_slug(&self) -> String {
+        image_line(self.arch, self.arch.baseline())
+    }
+
+    /// The kernel the build wrote for this VM's image line.
     pub fn kernel(&self) -> anyhow::Result<PathBuf> {
-        let out = out_dir()?;
-        let p = match self {
-            Target::QemuArm64 => out.join("qemu-arm64.Image"),
-            other => out.join(format!("{}.bzImage", other.name())),
-        };
+        let p = out_dir()?.join("images").join(self.image_slug()).join("kernel");
         anyhow::ensure!(
             p.exists(),
-            "missing {}: build it with `azctl build --kernels --target {}` or download the CI artifact",
+            "missing {}: build it with `azctl build --kernels --image {}` or download the CI artifact",
             p.display(),
-            self.name()
+            self.image_slug()
         );
         Ok(p)
     }
-    pub fn cmdline(&self) -> &'static str {
-        match self {
-            Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
-            Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
-            // iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: the
-            // last console= is /dev/console, where init writes
-            Target::T640 => "console=tty0 panic=10 loglevel=5 init=/init azlin.target=t640 console=ttyS1,115200 azlin.slot=a",
-        }
+
+    /// The command line QEMU hands the kernel: the profile's console, then what the boot loader
+    /// of a real server passes (limine.conf), slot A.
+    pub fn cmdline(&self) -> String {
+        format!("{} panic=10 loglevel=5 init=/init azlin.slot=a", self.boot_args)
     }
+
     pub fn qemu(&self) -> &'static str {
-        match self {
-            Target::QemuArm64 => "qemu-system-aarch64",
-            _ => "qemu-system-x86_64",
+        match self.arch {
+            Arch::Arm64 => "qemu-system-aarch64",
+            Arch::X86 => "qemu-system-x86_64",
         }
     }
 }
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native = *t == Target::native() || t.arch() == std::env::consts::ARCH;
+    let native = Arch::of_this_build() == Some(t.arch);
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {
@@ -183,11 +231,12 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
 }
 
 /// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
-/// crash, a drill's) keeps what came before it. It is the serial port the target's kernel writes
-/// its console to: COM1, or COM2 on the T640 (iDRAC's serial-over-LAN), whose COM1 stays empty.
+/// crash, a drill's) keeps what came before it. It is the serial port the profile's kernel writes
+/// its console to ([`Target::console_port`]): COM1, or COM2 on the T640 (iDRAC's
+/// serial-over-LAN), whose COM1 stays empty.
 fn console_args(target: &Target, dir: &Path) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
-    if *target == Target::T640 {
+    for _ in 0..target.console_port() {
         a.push("-serial".to_string());
         a.push("null".to_string());
     }
@@ -205,8 +254,8 @@ fn console_args(target: &Target, dir: &Path) -> Vec<String> {
 pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     let kernel = spec.target.kernel()?;
     let mut c = Command::new(spec.target.qemu());
-    match spec.target {
-        Target::QemuArm64 => {
+    match spec.target.arch {
+        Arch::Arm64 => {
             c.args(["-M", "virt,gic-version=3"]);
             c.args([
                 "-cpu",
@@ -217,7 +266,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
                 },
             ]);
         }
-        _ => {
+        Arch::X86 => {
             c.args(["-M", "q35"]);
             c.args([
                 "-cpu",
@@ -241,7 +290,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
-    c.args(["-append", spec.target.cmdline()]);
+    c.args(["-append", &spec.target.cmdline()]);
     c.arg("-fw_cfg").arg(format!(
         "name=opt/azlin/node.toml,file={}",
         spec.node_toml.display()
@@ -313,27 +362,27 @@ pub fn qemu_available(t: &Target) -> bool {
 mod tests {
     use super::*;
 
-    /// The Dell T640 (stage 0's server) is an image target of its own: an x86_64 kernel
-    /// `t640.bzImage`, its console on iDRAC's serial-over-LAN (COM2) last, and every list of
-    /// targets (build, CVE files, `test kernel`) knows it from this one table.
+    /// The Dell T640 (stage 0's server) boots the x86 image with its own consoles: iDRAC's VGA and
+    /// its serial-over-LAN (COM2), which is last, so /dev/console; `test kernel` takes it as any
+    /// profile, `dev up --vms` only the QEMU ones.
     #[test]
-    fn the_t640_is_an_image_target_of_its_own() {
-        let t = Target::parse("t640").expect("a target");
-        assert_eq!(t.name(), "t640");
+    fn the_t640_boots_the_x86_image_with_its_console_on_com2() {
+        let t = Target::for_profile("t640-x86-v4-xfs12disk").expect("a profile");
+        assert_eq!((t.arch, t.image_slug().as_str()), (Arch::X86, "generic-x86-v1"));
         assert_eq!(t.qemu(), "qemu-system-x86_64");
-        assert!(t.cmdline().contains("azlin.target=t640"));
-        assert!(t.cmdline().ends_with("console=ttyS1,115200 azlin.slot=a"));
-        let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
-        assert_eq!(names, Target::NAMES);
-        assert_eq!(Target::parse("t640").unwrap().arch(), "x86_64");
-        assert_eq!(Target::parse("qemu-arm64").unwrap().arch(), "aarch64");
+        assert_eq!(t.console_port(), 1);
+        let line = t.cmdline();
+        let last = line.split_whitespace().filter(|a| a.starts_with("console=")).last();
+        assert_eq!(last, Some("console=ttyS1,115200"), "{line}");
+        assert_eq!(Target::parse("qemu-x86-v1-virtio").unwrap().console_port(), 0);
+        assert!(Target::for_profile("t641-x86-disk").is_err());
     }
 
-    /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
-    /// no kernel command line, built-in or written by the image scripts, turns them off.
+    /// CPU vulnerability mitigations stay on for every VM (microcode ships with the image): no
+    /// kernel command line, built-in or written by the image scripts, turns them off.
     #[test]
     fn no_target_boots_with_cpu_mitigations_off() {
-        for t in Target::ALL {
+        for t in Target::all() {
             assert!(!t.cmdline().contains("mitigations=off"), "{}", t.name());
         }
         let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
@@ -343,11 +392,11 @@ mod tests {
         }
     }
 
-    /// The help never offers a target the code refuses, and the code refuses the retired ones
-    /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
-    /// `site create` needs one, and the generated command reference names no other.
+    /// The help never offers a profile the code refuses: every `--profile` lists exactly the
+    /// checked-in profiles, `site create` needs one, the VM profiles are the QEMU ones, and the
+    /// retired target names parse nowhere.
     #[test]
-    fn every_target_the_help_names_parses_and_no_other_does() {
+    fn every_profile_the_help_names_parses_and_no_other_does() {
         use clap::{CommandFactory, Parser};
         let cli = crate::ctl::Cli::command();
         for path in [
@@ -357,6 +406,7 @@ mod tests {
             &["node", "move"],
             &["node", "set-site"],
             &["node", "add"],
+            &["server", "add"],
         ] {
             let mut c = &cli;
             for p in path {
@@ -364,20 +414,22 @@ mod tests {
             }
             let arg = c
                 .get_arguments()
-                .find(|a| a.get_id() == "target")
-                .unwrap_or_else(|| panic!("{path:?} has --target"));
+                .find(|a| a.get_id() == "profile")
+                .unwrap_or_else(|| panic!("{path:?} has --profile"));
             let shown: Vec<String> = arg
                 .get_possible_values()
                 .iter()
                 .map(|v| v.get_name().to_string())
                 .collect();
-            assert_eq!(shown, Target::NAMES, "{path:?}");
+            assert_eq!(shown, crate::ctl::profiles::slugs(), "{path:?}");
+            assert!(c.get_arguments().all(|a| a.get_id() != "target"), "{path:?} still has --target");
         }
-        for n in Target::NAMES {
+        assert_eq!(Target::names(), ["qemu-arm64-v80-virtio", "qemu-x86-v1-virtio"]);
+        for n in Target::names() {
             assert_eq!(Target::parse(n).unwrap().name(), n);
         }
-        for retired in ["sx65", "generic-x86"] {
-            assert!(Target::parse(retired).is_err(), "{retired}");
+        for retired in ["sx65", "generic-x86", "cloud-x86", "qemu-arm64", "t640-x86-v4-xfs12disk"] {
+            assert!(Target::parse(retired).is_err(), "{retired} is no VM profile");
         }
         let parse = |args: &[&str]| {
             let argv: Vec<String> = std::iter::once("azctl")
@@ -391,16 +443,17 @@ mod tests {
             create
                 .iter()
                 .map(|a| a.to_string())
-                .chain(["--target".to_string(), t.to_string()])
+                .chain(["--profile".to_string(), t.to_string()])
                 .collect()
         };
-        let refs =
-            |v: &Vec<String>| -> bool { parse(&v.iter().map(String::as_str).collect::<Vec<_>>()) };
-        assert!(!refs(&with("generic-x86")), "refused at parse time");
-        assert!(!parse(&create), "site create needs --target");
-        assert!(refs(&with("cloud-x86")));
+        let refs = |v: &Vec<String>| -> bool {
+            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert!(!refs(&with("cloud-x86")), "refused at parse time");
+        assert!(!parse(&create), "site create needs --profile");
+        assert!(refs(&with("t640-x86-v4-xfs12disk")));
         let docs = include_str!("../../../../docs/COMMANDS.md");
-        for retired in ["sx65", "generic-x86"] {
+        for retired in ["sx65", "generic-x86 ", "--target cloud-x86", "--target qemu-arm64"] {
             assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
         }
     }
@@ -409,7 +462,7 @@ mod tests {
     /// starting empty, so what led up to it is still there to read.
     #[test]
     fn the_console_log_is_appended_to_over_restarts() {
-        let a = console_args(&Target::CloudX86, Path::new("/x"));
+        let a = console_args(&Target::parse("qemu-x86-v1-virtio").unwrap(), Path::new("/x"));
         assert_eq!(
             a,
             [
@@ -426,7 +479,7 @@ mod tests {
     /// test read nothing init said.
     #[test]
     fn the_t640_s_console_log_is_its_second_serial_port() {
-        let a = console_args(&Target::T640, Path::new("/x"));
+        let a = console_args(&Target::for_profile("t640-x86-v4-xfs12disk").unwrap(), Path::new("/x"));
         assert_eq!(
             a,
             [

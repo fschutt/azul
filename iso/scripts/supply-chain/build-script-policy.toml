@@ -39,49 +39,49 @@
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads CARGO_CFG_TARGET_OS/ARCH and the rustc channel (version_check) and emits feature cfgs (runtime-rng, folded_multiply, specialize on nightly); no files, no processes besides rustc"
 reviewed = ["0.7.8:f147b0f818adbab3c4cc6881837f3235152ba738a2fe49d92c8068039d4ed530"]
 
 [crate."anyhow"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version and trial-compiles its own src/nightly.rs into OUT_DIR/probe (deleted after) to detect the unstable Error APIs; reads RUSTC*, TARGET, CARGO_ENCODED_RUSTFLAGS only"
 reviewed = ["1.0.104:f9c1c73d31cfb9e0cde53cbd412e382191a6f789cf609a9f1226ced0ce466903"]
 
 [crate."asn1-rs-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving BER/DER encode/decode impls for asn1-rs; pure syn/quote token rewriting, no file, env or process access"
 reviewed = ["0.6.0:6118b6cc2a29e3a717873b3078dac653f3687e49d99fdb4e2f9b643047c2877a"]
 
 [crate."asn1-rs-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro that encodes OID literals into DER bytes at compile time (oid!); pure token rewriting, no file, env or process access"
 reviewed = ["0.2.0:2338dd4c7527f2316b7cc528008e10bc5fb237622fe15f9299fecf0e4996161c"]
 
 [crate."async-trait"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro desugaring async fn in traits into boxed futures; pure syn/quote, no file, env or process access"
 reviewed = ["0.1.92:f02d3511fc10f87f63d18d5d1a8b7cfb1f6458f17054fa5154e586e3b00593e2"]
 
 [crate."async_io_stream"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs asks rustc_version for the channel and emits one stable/beta/nightly cfg; nothing else; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.3.3:7a768539ac50180e9ad20c39ce9add855057847d1e6ab0378b6193a83f40eba3"]
 
 [crate."atomic-polyfill"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs matches TARGET against a table of embedded targets and emits polyfill_* cfgs; no files, no processes; only built for other targets (not Linux or macOS) (embedded)"
 reviewed = ["1.0.3:36aee49e066fe78c35a0284b0b780a77f0aba90c009301a984a40de82994474b"]
 
 [crate."autocfg"]  # build-dependency
@@ -95,35 +95,35 @@ reviewed = ["1.5.1:764383bb693153f49f5bb28828d145bcc88737d92890b85507c423a61e6f7
 allow = true
 risk = "high"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs checks its fips/non-fips features, reads its own AWS_LC_RS_* test knobs, and re-exports the DEP_AWS_LC_<ver>_* links metadata of aws-lc-sys; to find that prefix it iterates the whole environment but prints only DEP_AWS_LC_* names (risk high for that loop; read, it emits nothing else)"
 reviewed = ["1.18.1:ca6976f2fc39cb7cc354449b8732dc783a17c5c2cc6a655a134b03825b516690"]
 
 [crate."aws-lc-sys"]  # build-script
 allow = true
 risk = "high"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "builds the bundled AWS-LC C/asm with cc (cmake only for FIPS or on request), copies the shipped pregenerated bindings and headers into OUT_DIR, compiles and runs one memcmp miscompilation probe from its own test sources; reads AWS_LC_SYS_* knobs and the usual CC/CFLAGS/CMAKE; no network"
 reviewed = ["0.45.0:6646230187cf3b7d498e31e69c5307714c07805ec900f36164a695f233bb02fa"]
 
 [crate."blake3"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs cc-compiles its bundled SIMD asm/C (CFLAGS gets -fno-lto, BLAKE3_CI turns warnings into errors). Accepted limitation: on Windows-gnu targets it deletes four named .asm files that clang-cl leaves in its package root, a write outside OUT_DIR; no node target is Windows, so Linux and macOS builds never take that branch"
 reviewed = ["1.8.7:63fe760143201b02b68fcde1a7e23cb7e8414d21aba534387f06d15375fef372"]
 
 [crate."borsh"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (hash_collections from its own features); no files, env or processes"
 reviewed = ["1.8.1:d1acb5bd25ed9a984e726d24f90c4c56d848ab0caf91248d171ed502118e20d5"]
 
 [crate."borsh-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving BorshSerialize/BorshDeserialize/BorshSchema; proc-macro-crate reads the caller's Cargo.toml to find the borsh alias; no env, network or processes"
 reviewed = ["1.8.1:6b08a94dd9ca1be67c0ee29c89a4a0364b185408b02db35e38bb07f34c32717d"]
 
 [crate."bumpalo"]  # build-dependency
@@ -158,7 +158,7 @@ reviewed = ["0.2.2:b1a9ebe6af98bb8f0d26f02bfb758fef4ddc8bddb29bd923f2c716951dce3
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro building clap Command/Args from types and doc comments; reads CARGO_PKG_NAME/DESCRIPTION/AUTHORS/VERSION of the crate being compiled; the Command::new hits are generated clap code, not processes"
 reviewed = ["4.6.7:3e1364c9f90cb500824f4892c437531233172b0c77b1b1f363f5d048ddd6c16f"]
 
 [crate."cmake"]  # build-dependency
@@ -168,60 +168,74 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.1.58:d6f07898ed6d6ff4c97533fb4932299c9eb7550cad1010281221421f8fcfebeb"]
 
+[crate."crc32fast"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs runs $RUSTC --version and sets two cfgs (stable ARM CRC32 and x86 VPCLMULQDQ intrinsics) by the minor version; nothing else (read 1.5.3)"
+reviewed = ["1.5.3:fcf2c2fc19f120808849109b865131a2527f4411607053e72d26b4a117ec697a"]
+
 [crate."curve25519-dalek"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs picks 32/64-bit limbs and the serial/simd/avx512 backend from CARGO_CFG_* (target arch, pointer width, target features, curve25519_dalek_* cfgs) and probes the rustc version via rustc_version; no files"
 reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.0.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
 
 [crate."curve25519-dalek-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "attribute macro that clones functions per target feature (#[unsafe_target_feature]) for dalek's SIMD backends; pure syn/quote, x86_64 only"
 reviewed = ["0.1.1:0e322f57df58ff7c52152cff41986c34da28d76e571b9a8e6a0e6ca53424a784"]
 
 [crate."data-encoding-macro-internal"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro building data-encoding specifications and decoding constant literals at compile time; pure source, no file, env or network access"
 reviewed = ["0.1.19:a9645f2fa679b8483b8f47a560c710a309dfcfd03861432b7250f2c0f9c97b35"]
+
+[crate."default-boxed-derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derive(DefaultBoxed) for azlin-preflate (vendored preflate-rs): syn 1 / quote over the struct, no I/O, no environment, no processes (read 0.2.0)"
+reviewed = ["0.2.0:09ccde9cb1c7b986f5276504da03b49575fc744bd4bb99737412f2f81f09e6b2"]
 
 [crate."defmt"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs copies its own defmt.x.in linker script to OUT_DIR/defmt.x, adds OUT_DIR to the link search path and sets no_cas on a list of embedded targets; reached only through jiff's optional defmt support"
 reviewed = ["1.1.1:974ef1d8245ca6b299737bed54a7a7243eff5adf4074ec110a16d4a6fe61205e"]
 
 [crate."defmt-macros"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs only emits rerun-if-env-changed=DEFMT_LOG; the proc macros read CARGO_PKG_NAME, CARGO_CRATE_NAME and DEFMT_LOG (its log filter); no files, network or processes"
 reviewed = ["1.1.1:92cae574075d7c70216e982eac8a6739768eb778914b38aedd7fe1ae6570dc62"]
 
 [crate."derive-new"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro generating new() constructors; pure syn/quote, no file, env or process access"
 reviewed = ["0.7.0:b6d7260ecc2b926adbd6474bf25bf7aebf47158229379e37e7874430b0fc10df"]
 
 [crate."derive_more-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro backend for derive_more (Display, From, Deref, arithmetic...); pure syn/quote; its include_str! calls are its own doc pages"
 reviewed = ["1.0.0:41647d090b3f1ee43432a2c6690a71793529d359e0762aecfacac6c5be02f221", "2.1.1:534b243d12940aa7cc9f4a2690bd1ad290cdb397671afd791d747f6a25155422"]
 
 [crate."displaydoc"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro building Display impls from doc comments; pure syn/quote, no file, env or process access"
 reviewed = ["0.2.7:82fc39dfd1d789ced3afd52cd43cd7cb1610f172a00c7f295faa7eefdff0cb05"]
 
 [crate."dunce"]  # build-dependency
@@ -235,14 +249,14 @@ reviewed = ["1.0.5:6de579e4e8cacb0aa767c5a5349ae629a26d13fe3b036e21ca8c44ad32760
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs emits one cfg (slow_mm_packus_epi16) when rustversion says rustc is 1.96-1.98; nothing else"
 reviewed = ["0.8.42:173b17455fe3e5808f48d4f6c122073eb67c3853478bd45637fde6048cd8c860"]
 
 [crate."enum-assoc"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro generating associated const/fn tables for enum variants; pure source; include_str! only pulls its own README for docs"
 reviewed = ["1.4.1:d1cbadb2b7b64738ec7e31f2cde2cedd5785de3082acbcad56e710b4f080fce5"]
 
 [crate."find-msvc-tools"]  # build-dependency
@@ -284,7 +298,7 @@ reviewed = ["0.3.34:365e8d66c0bb15a5d2cf34726103b5255b321ebb1bd6924cb4175c17da52
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro behind futures' join!/select!/stream_select! and #[test]; pure syn/quote rewriting"
 reviewed = ["0.3.34:60e34402b1ca4f5b2cd79319209c246179acdcc7fb512e7109e88c9cbb105b0d"]
 
 [crate."futures-sink"]  # build-dependency
@@ -312,140 +326,147 @@ reviewed = ["0.3.34:91bd28b25c157a476b5b356f237d2a15c5541161174a2103185aa498af28
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs emits the nightly cfg (rustversion) and cc-compiles its bundled ppc64le context-switch .S only on powerpc64; only built for other targets (not Linux or macOS)"
 reviewed = ["0.8.10:abb91802cb404cd1de46270f4b278856419dbc84d510b48ffa09d59b13a39c5b"]
 
 [crate."generic-array"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "0.14 build.rs asks version_check whether rustc >= 1.41 and emits cfg(relaxed_coherence); nothing else"
 reviewed = ["0.14.7:420bf749af19079a86c6261d5133f305fd4b935a8ce6188e0de2050df20c9087"]
 
 [crate."getrandom"]  # build-dependency/build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "0.3/0.4 build.rs read CARGO_CFG_SANITIZE (msan cfg); 0.3 also runs $RUSTC -vV (through RUSTC_WRAPPER) on Windows targets to pick the legacy RNG backend; 0.2 has no build script and is only linked into others' build code"
 reviewed = ["0.2.17:c512e046c289f7974ab75d17226b9d0e9a73aabe5bab0795ce802c8c8c9489ed", "0.3.4:e36395cd6efe5a932a346dd888f8cb9b0b384974729c5936cc5b946583f9b88f", "0.4.3:7f34d75edfac24afb8207c85830c3cd7df93ce6270a6f3a591ca522670cc0922"]
+
+[crate."git-version-macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "git_version! for lepton_jpeg: runs `git -C $CARGO_MANIFEST_DIR describe --abbrev=40 --always --dirty=M` with fallback '0' (no shell). lepton_jpeg parses the result as a u32, which a 40-digit hash never is, so nothing of it reaches the Lepton header. git_submodule_versions! (git submodule foreach through a shell) is not used by anything in the tree (read 0.3.9)"
+reviewed = ["0.3.9:0195e991d2ee1851c1290b16cdf98d03b0ff8e8081073282fa38aa0f7468b6d0"]
 
 [crate."heapless"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "0.7 build.rs maps TARGET prefixes (thumbv*, armv7*, avr, riscv32...) to arch and atomic cfgs and asks rustc_version for the channel; no files, no other processes"
 reviewed = ["0.7.17:ccec70fcead425a4254f5132d4bc66edfd51986ea2f9aba3706e1e9d96ca12bc"]
 
 [crate."httparse"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version and reads CARGO_FEATURE_STD, CARGO_CFG_MIRI, CARGO_CFG_TARGET_FEATURE and its HTTPARSE_DISABLE_SIMD cfgs to enable SIMD cfgs; writes nothing"
 reviewed = ["1.10.1:4fff40cac8de2e90a516e9647aa914cacd01ede6a354e6fb1637700e96b283d3"]
 
 [crate."i18n-embed-fl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro (fl!) that checks Fluent message ids at compile time: reads the calling crate's i18n.toml and .ftl files via i18n-config; used by age; no network or processes"
 reviewed = ["0.10.1:677bdb68646f1d189a1b67b65bd2085ac66e1c84443b48ccf991efa8d8a26a6a"]
 
 [crate."i18n-embed-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macros for i18n-embed loaders: read the calling crate's i18n.toml (path from CARGO_MANIFEST_DIR, crate from CARGO_PKG_NAME); used by age; no network or processes"
 reviewed = ["0.8.4:b1468f10a8018884cd9409c573a2407f795308f9aba446577489a392b3710c34"]
 
 [crate."iana-time-zone-haiku"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs cc-compiles a 67-line C++ shim around Haiku's BTimeZone and links libbe on Haiku; only built for other targets (not Linux or macOS) (Haiku)"
 reviewed = ["0.1.2:3e778f990373f395bb1e452c4f703070c923a4ce32e59c00898ed17422fd82dc"]
 
 [crate."icu_normalizer_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR (its own knob) is set; nothing else"
 reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."icu_properties_data"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs sets cfg(icu4x_custom_data) when ICU4X_DATA_DIR (its own knob) is set; nothing else"
 reviewed = ["2.3.0:bf68e21004d0826bbee3562716b3649908ad284314dbfa16468c0d9902f8ff75"]
 
 [crate."ipconfig"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs emits cargo:rustc-link-lib=iphlpapi and nothing else; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.3.4:1d6e7b2d38b546cbce37768ad402ccb89198c8279eacac8238d68eed0385b75a"]
 
 [crate."iroh"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser, with_crypto_provider from its tls-* features); no files, env or processes"
 reviewed = ["1.3.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
 
 [crate."iroh-dns"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser, with_crypto_provider); no files, env or processes"
 reviewed = ["1.3.0:f9d0df102f398c4d0dd3d8d103b541d3638e66866e0a8813c1e4f26fddab52cd"]
 
 [crate."iroh-metrics-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving iroh metric group structs; pure source, no file, env or process access"
 reviewed = ["1.0.1:41bc6ead56b81d93d0019fe507541d8e820e6904b938e8bb19d112812c438351"]
 
 [crate."iroh-relay"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser, with_crypto_provider); no files, env or processes"
 reviewed = ["1.3.0:2639b4ef83b1829a220c7c5417219727b3c0b415f160542c8f44e4d78533d3cd"]
 
 [crate."jiff-static"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro: tz::include!(path) reads the TZif file the caller names, tz::get!(id) the bundled jiff-tzdb, and quotes it into a static TimeZone; no env, network or processes"
 reviewed = ["0.2.37:147b68f71a078e9534c5f95704ff3f612a6e84bacfbf7ed73fc22c56f4f44956"]
 
 [crate."jni"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads CARGO_CFG_TARGET_OS and its own _JNI_WINDOWS_FORCE_USE_TLS knob to pick the TLS or FLS thread-attach guard cfg; only built for other targets (not Linux or macOS) (Android)"
 reviewed = ["0.22.4:016600fae53cbb1ec79fe844b6829c213c02ea8c9f7b5d41c480e49a2f62dd53"]
 
 [crate."jni-macros"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macros generating JNI glue; build.rs asks rustc_version whether rustc >= 1.82 for cfg(has_unsafe_attr); only built for other targets (not Linux or macOS) (Android)"
 reviewed = ["0.22.4:b290149fe6988cb16b26b4f1685f64e4a26220b014188862c31656e191c84021"]
 
 [crate."jni-sys"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs emits two rerun-if-env-changed lines; only when its own _JNI_SYS_TEST knob was set at compile time does it read JAVA_HOME/PATH to link libjvm for its tests; only built for other targets (not Linux or macOS) (Android)"
 reviewed = ["0.3.1:301010e7920913efc952154c2c6537132cb1246e284ec5d2d22ab76b097217f1"]
 
 [crate."jni-sys-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "attribute macro turning a versioned JNI fn-pointer struct into the ABI union; pure syn/quote; only built for other targets (not Linux or macOS) (Android)"
 reviewed = ["0.4.1:e5dd270de4af378d22fa6105956dde1ad559e0b32869075949e341c855485c28"]
 
 [crate."jobserver"]  # build-dependency
@@ -466,28 +487,28 @@ reviewed = ["0.3.106:d0f0f3b48cf05365d3e820e3e4a85ce401163066f4d20217831f30ae4f0
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version (through RUSTC_WRAPPER), reads target cfgs and its RUST_LIBC_UNSTABLE_* knobs to emit platform cfgs; runs freebsd-version / emcc only for FreeBSD / emscripten targets"
 reviewed = ["0.2.190:5922785c192348fcdcdc37336bd489a4adf5f494d25b2727477c7a4fd4e841a9"]
 
 [crate."libm"]  # build-script
 allow = true
 risk = "high"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs and configure.rs derive feature, opt-level, arch and f16/f128 cfgs from cargo's env; collects CARGO_FEATURE_* by listing the environment's variable NAMES (values dropped), hence risk high"
 reviewed = ["0.2.16:f8327dc3fc4214e010062a921bda0e8cd97e92d67d6fdaaa430ac4dc257f4741"]
 
 [crate."libmimalloc-sys"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs cc-compiles the bundled mimalloc C sources (v3, or v2 by feature) with flags from its own features and emits platform link libs; writes only into OUT_DIR"
 reviewed = ["0.1.49:b55de46737251b9b31e56a54b8159e4332a17d3ffc808434ed8a8b9beb41cd87"]
 
 [crate."libsqlite3-sys"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "bundled: cc-compiles the shipped sqlite3.c and copies the shipped bindgen bindings into OUT_DIR (bindgen runs only under buildtime_bindgen); without bundled it finds a system sqlite via pkg-config/vcpkg; reads SQLITE_MAX_*, LIBSQLITE3_* knobs; no network"
 reviewed = ["0.38.2:43403a6333e1abb9e07690fa0741a6e88924bc3270c0dc1a17239772590f0ede"]
 
 [crate."memchr"]  # build-dependency
@@ -501,98 +522,98 @@ reviewed = ["2.8.3:44cbfe2fe9693c7efa5c6a4ae808ed9afde0deab51ca5c07c643bb66c22a3
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs writes the extension->MIME map from its own src/mime_types.rs as phf code into OUT_DIR and points MIME_TYPES_GENERATED_PATH at it; reached via rust-embed-impl (age)"
 reviewed = ["2.0.5:5144139a733231058cbd01706010d716e5f486c4b62096275453d1b676ddb1f1"]
 
 [crate."multiversion_no_op"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro that accepts the multiversion attributes and emits the function unchanged (encoding_rs's simd-free path); pure token passthrough"
 reviewed = ["1.0.0:e44d0a58abfb9f7da3f243e1202a32f256143053093cd73a3baa60ca8015d0fb"]
 
 [crate."n0-dns-resolver"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads its own CARGO_FEATURE_* (transport_tls/https, tls_ring, tls_aws_lc_rs) and emits matching cfgs; nothing else"
 reviewed = ["0.1.0:05c2c558e2477bedb2734c4b5b0622cf4003bb3e9d25b9e6fa2b586f7affa702"]
 
 [crate."n0-error-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving n0-error stack-error enums; pure source, no file, env or process access"
 reviewed = ["1.0.1:d5eb04104df6a72626a4b4070266453ddf62da01f5f7d6fa482f6540546dc3f3"]
 
 [crate."n0-future"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser); no files, env or processes"
 reviewed = ["0.3.2:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
 
 [crate."netdev"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs links the SystemConfiguration framework on macOS/iOS and does nothing else; 0.45 is only resolved for Android/other targets"
 reviewed = ["0.45.1:d7f6466c93eb70358c49a16d68a88fec70072dc123d02ecde589b7d3755e01b4", "0.46.3:d7f6466c93eb70358c49a16d68a88fec70072dc123d02ecde589b7d3755e01b4"]
 
 [crate."netwatch"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser, posix_minimal, netdev, bsd); no files, env or processes"
 reviewed = ["0.19.3:1a72fe58a155171b221a3c614e65ba46701d29c913f2a595320764ea9a7f6cf7"]
 
 [crate."noq"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (wasm_browser); no files, env or processes"
 reviewed = ["1.3.0:84adb829fa789e5f746626f7ad072207289ec32addd9027e1ab666929fb91966"]
 
 [crate."noq-udp"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs is one cfg_aliases! call (apple, bsd, solarish, apple datapath, wasm_browser, posix_minimal); no files, env or processes"
 reviewed = ["1.3.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e1122815c"]
 
 [crate."num-bigint-dig"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs unconditionally prints cfg has_i128; nothing else (only via rsa)"
 reviewed = ["0.8.6:d616ca59ee325bb56bb19cd9b1925ed8032827182c7d4adcc7bdaf5cb05ebf9a"]
 
 [crate."num-traits"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs uses autocfg to trial-compile f64::total_cmp and emit cfg(has_total_cmp); nothing else"
 reviewed = ["0.2.19:339783bc220bd9836bf28c7100b15c81b9c6bd7ab3310bc1fa95b7ca1950d5fe"]
 
 [crate."num_enum_derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derives integer<->enum conversions; proc-macro-crate reads the caller's Cargo.toml to find the num_enum alias; no env, network or processes"
 reviewed = ["0.7.6:250b5c7186b275dad4a9927ef8d54abee581d4694cc48c236008becfd6fa0d0d"]
 
 [crate."objc2"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "0.6 build.rs emits target_abi_macabi / target_simulator cfgs from TARGET and CARGO_CFG_TARGET_ABI; macOS host builds only"
 reviewed = ["0.6.5:46be90f0f35eb1ed8c457d2020e0157169facd5e4d3e52820a7cada5e3cb1000"]
 
 [crate."oid-registry"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs parses its own assets/oid_db.txt (src/load.rs) and writes the OID table as Rust into OUT_DIR/oid_db.rs; nothing else"
 reviewed = ["0.8.1:0c170bf4f44323af8cf785351888f70a3ae75c98465edb1c9924cc8777249d0f"]
 
 [crate."once_cell"]  # build-dependency
@@ -606,35 +627,35 @@ reviewed = ["1.21.4:be9ec63e970d443bf25553d130929715ef02bdbb25a5f7cf52c79c5d9c08
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macros for openraft (add_async_trait, since, expand!); pure syn/quote; include_str! is its own README"
 reviewed = ["0.9.25:cb1df8323e07ab5afdc45cf4cac2d05834813953d306a198a8c4b9cf678e64f0"]
 
 [crate."parking_lot_core"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs emits cfg(tsan_enabled) when CARGO_CFG_SANITIZE contains thread; nothing else"
 reviewed = ["0.8.6:baf91a285200a6355dba34f11390661e2f1eb1c91d6eb510a1be90168af0912b", "0.9.12:2d64bd445513370ab0721f2aa3b82badc45b06fda14f4aa25c2aa20d69a59cda"]
 
 [crate."paste"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version to emit the no_literal_fromstr cfg; the proc macro pastes identifiers, pure token rewriting"
 reviewed = ["1.0.15:363c68f73f1d17fb48370ef1c21b1f93f5fc1d7e87a01cadb78b02cb33fb55a2"]
 
 [crate."pharos"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs asks rustc_version for the channel and emits one stable/beta/nightly cfg; nothing else; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.5.3:7a768539ac50180e9ad20c39ce9add855057847d1e6ab0378b6193a83f40eba3"]
 
 [crate."pin-project-internal"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro behind #[pin_project]; pure syn/quote, no file, env or process access"
 reviewed = ["1.1.13:7bc75415d85fe9fc90381116e444cd1e50bd5f388fca6312a8b62811854ea19a"]
 
 [crate."pin-project-lite"]  # build-dependency
@@ -655,42 +676,42 @@ reviewed = ["0.3.34:1107321879e9ab1205efaf108054437da814aaff1c190308c4eeda089d83
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC -vV (version.rs) and reads target cfgs and target features from CARGO_ENCODED_RUSTFLAGS to pick atomic backend cfgs; no file writes"
 reviewed = ["1.15.0:3ac00b74e8c1bddc76acd5d5d4721ff8080842721f3b50012c4fe5bd4e66365e"]
 
 [crate."portable-atomic-util"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC -vV (through RUSTC_WRAPPER) for rustc-version cfgs and reads CARGO_CFG_SANITIZE; no file writes; only built for other targets (not Linux or macOS)"
 reviewed = ["0.2.8:c90b480a36cb38b1046af2a169c971dc2f2313b651ed6f94f2708ae573806d8b"]
 
 [crate."postcard-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving postcard's MaxSize/Schema; pure source, no file, env or process access"
 reviewed = ["0.2.2:abeacbb1e907fa97f8b888816ee38817c56f099017699c337e81321aa6e6d2df"]
 
 [crate."proc-macro-error-attr3"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "attribute macro that wraps a proc-macro entry point for proc-macro-error3; pure token rewriting"
 reviewed = ["3.1.1:467b1891ff1ae384a0eec8672889368a3168cb31218f5e05b7bf12a9705556ff"]
 
 [crate."proc-macro2"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version and trial-compiles its own src/probe files into OUT_DIR/probe (deleted after) to pick proc_macro cfgs; reads RUSTC*, TARGET, CARGO_ENCODED_RUSTFLAGS"
 reviewed = ["1.0.107:5396bb864a858291c92945de720160a2b22e5c6039707f0f16caea4055e5a3c8"]
 
 [crate."quote"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version to gate the #[diagnostic] namespace cfg; nothing else"
 reviewed = ["1.0.47:3f0c039e1283f2dc09cd59efc748c7f5c8666dc8b1db8e3a02c221fa2d983ccd"]
 
 [crate."r-efi"]  # build-dependency
@@ -711,56 +732,56 @@ reviewed = ["0.10.1:95d8db372c93b21d50c45c642debd6d66f78b5b61c9a194015b2549c2515
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs rewrites its own README.md into OUT_DIR/README-rustdocified.md for its crate docs; nothing else"
 reviewed = ["0.1.1:dffe796f170181a0e96f84f9af9b5049f0808703ed61ac6531480bd91b68bf3d"]
 
 [crate."reed-solomon-erasure"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs computes the GF(2^8) log/exp/multiplication tables and writes them as Rust into OUT_DIR/table.rs; the cc SIMD path is off (no simd-accel, no cc in the lock)"
 reviewed = ["6.0.0:67b8e0d43024245035c77d6251fdd12af552faa56b82ced6deeca38456ed28b0"]
 
 [crate."reed-solomon-simd"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs rewrites its own README.md into OUT_DIR/README-rustdocified.md (readme-rustdocifier) for its crate docs; nothing else"
 reviewed = ["3.1.0:e9f06dc18a11ff62340cdb66f3d63c0a37e97253673fb496e1ee9aacfd8694ea"]
 
 [crate."ref-cast"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs writes a version-suffixed private module to OUT_DIR and runs $RUSTC --version for two compatibility cfgs"
 reviewed = ["1.0.27:2b13f66bd179b45ff497c7ba69123cc559535d5db1d6fbec4d393830657b3c01"]
 
 [crate."ref-cast-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving RefCast (#[repr(transparent)] reference casts); pure syn/quote"
 reviewed = ["1.0.27:4a5c0520e01d5236677ddc8030a635f6249a20c12316ac62373a5dba4cea9250"]
 
 [crate."ring"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs cc-compiles ring's C and the shipped pregenerated per-arch assembly, and writes symbol-prefix headers into OUT_DIR; perl/nasm and writes into its package only in a git checkout or under its own RING_PREGENERATE_ASM knob"
 reviewed = ["0.17.14:937a3690c0454a0746e74e2d4373ea0118c25d146114e92939e26923f888cb15"]
 
 [crate."rust-embed-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro embedding the files of a folder the caller names (relative to CARGO_MANIFEST_DIR) into the binary; used by age for its translations; the env-expanding interpolate-folder-path feature is off (no shellexpand in the lock)"
 reviewed = ["8.12.0:ab728b6d74dac0099a32e0d924d18bd07d97148e2524e159242e46478ea3d363"]
 
 [crate."rust_decimal"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs rewrites its own README.md into OUT_DIR/README-lib.md for crate docs; nothing else"
 reviewed = ["1.43.0:1916db7baacdc7d3b89e5728f25a3e208ade72c16820652b4147a729ea2b8e3e"]
 
 [crate."rustc_version"]  # build-dependency
@@ -774,21 +795,21 @@ reviewed = ["0.4.1:1109ac9ac0aff223f80ef7113566da4990ef3b6f7f602f05b2814a45c2c56
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads target cfgs and its own rustix_* cfgs, runs $RUSTC (through RUSTC_WRAPPER) to trial-compile feature probes into OUT_DIR (probe file deleted after), and picks the linux_raw or libc backend"
 reviewed = ["1.1.5:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
 
 [crate."rustls"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "one-line build script: cfg(read_buf) only with the read_buf feature on nightly (rustversion); otherwise empty"
 reviewed = ["0.23.45:253b9987f6beaf9c80f7cc7f237ee5e0ce83cceec26350f9fb4dcae235e4cb39"]
 
 [crate."rustversion"]  # build-script+proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version (through RUSTC_WRAPPER) and writes OUT_DIR/version.expr; the proc macros compare against it"
 reviewed = ["1.0.23:e0676d433d40bf221d0906e05e169a15ee9d1c4b2bd4d4493582a820bf93521d"]
 
 [crate."same-file"]  # build-dependency
@@ -809,28 +830,28 @@ reviewed = ["1.0.28:659ead38ad6ceab85f760cdb25f7a196292ecf80e9eee987df4c41872197
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs writes a version-suffixed __private module to OUT_DIR and runs $RUSTC --version for compatibility cfgs"
 reviewed = ["1.0.229:f0efb827301cc5a938c876ceb44d12adf7d24fb9acc2e8edd47899e48cda7cfd"]
 
 [crate."serde_core"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs writes a version-suffixed private.rs to OUT_DIR and runs $RUSTC --version for compatibility cfgs"
 reviewed = ["1.0.229:37d392af7c209fd418d83e399513aa1ecdcf29f6e6c63a76160df1145fb0c195"]
 
 [crate."serde_derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving Serialize/Deserialize; pure source, no precompiled binary in this version"
 reviewed = ["1.0.229:2cf914245209ad1ba415d9f28e7dca5a877f8f521a1e55e345bebf828bc0c429"]
 
 [crate."serde_json"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs picks the 32- or 64-bit limb width cfg for the float parser from CARGO_CFG_TARGET_ARCH/POINTER_WIDTH; nothing else"
 reviewed = ["1.0.151:299064d15d127affcd8d2452afe1fa77462ed8183207b6b6fbe4c390be305066"]
 
 [crate."shlex"]  # build-dependency
@@ -851,63 +872,63 @@ reviewed = ["0.4.12:08d6c7dd750fb4811e07b364128c5df76ad8426e5c84b91ae14475b79658
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs cc-compiles the bundled sqlite3.c with a musl libc shim for wasm32; its bindgen path (which can copy into its own src/) needs the optional bindgen dependency, absent from the lock; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.5.5:bb9eec1cec93ab887eb3d1ba42c5cad2ef5f1395a769e1967ed88c9fd020b26b"]
 
 [crate."strum_macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macros deriving enum<->string traits; reads STRUM_DEBUG only to print its own expansion"
 reviewed = ["0.28.0:20bec2cf4d64f029a269b515065e4e3b268abc3789b76e15de4c7d5e6feb816c"]
 
-[crate."syn"]  # build-dependency
+[crate."syn"]  # build-script
 allow = true
 risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.6:a2cbab4f2a0ee232aa71a24316509c388e196d6a9efc8c3c8237d8e1c9d71505"]
+review = "audited"
+reason = "1.0.109 (through default-boxed-derive) has a build.rs that runs $RUSTC --version and sets syn_* cfgs by the minor version and nightly; 2.x and 3.x have none and run only as the library of proc macros (read 1.0.109)"
+reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.6:a2cbab4f2a0ee232aa71a24316509c388e196d6a9efc8c3c8237d8e1c9d71505", "1.0.109:b46c8b60b3087ce87dcf923fd0f282690b868740eb20e5a11663581bdc1ea550"]
 
 [crate."system-configuration-sys"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs links the SystemConfiguration framework on apple targets; nothing else (macOS host builds only)"
 reviewed = ["0.6.0:3134edddf0c2e21a16292825057acc8d62b207c94f82c73b212ed64569def17c"]
 
 [crate."thiserror"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs writes a version-suffixed private module to OUT_DIR (2.x) and trial-compiles its own build/probe.rs into OUT_DIR/probe (deleted after) to detect error_generic_member_access; runs $RUSTC --version"
 reviewed = ["1.0.69:b98e56a3134b92e0e7142ff26899b12a8fbe2bb1569a8bc5922eed6caccaaf7b", "2.0.21:b090ec9bde078d53271fd8933accdf4bba90686cc6d83ffb05f8bd43de529d1f"]
 
 [crate."thiserror-impl"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving std::error::Error from #[error(...)] attributes; pure syn/quote"
 reviewed = ["1.0.69:12f0d2137a3f01246dcf5f2e59d0a00446e086abc55aa966d274e2ee3880060d", "2.0.21:12937cfbf7dfa561211bc5d486360840a9e18055b45ce3269a4a74f6fe16f8dc"]
 
 [crate."time-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macros parsing date/time/format-description literals at compile time; pure source"
 reviewed = ["0.2.32:a0b6d2b0797a5fd4c79c32adcfb365cd10a074ae2bcd72bdd9aaebe6c0e19b14"]
 
 [crate."tokio-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro behind #[tokio::main]/#[tokio::test]; pure source"
 reviewed = ["2.7.2:3799c1a0ef0a84777e0a982d054fa11839f3e017c242d72a977012c04f335c39"]
 
 [crate."tracing-attributes"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "#[instrument] rewrites function bodies to open tracing spans; pure syn/quote"
 reviewed = ["0.1.31:9db0393d52624760ac8a29f35e261a949c3da0cb6e8c7431357696ca18e6cbc0"]
 
 [crate."unicase"]  # build-dependency
@@ -928,7 +949,7 @@ reviewed = ["1.0.26:7d67edbaae1c0d21bb4f7569365cb44edd373a7f2c4f9ce40853df13688e
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs matches TARGET against its bundled no_atomic.rs target lists and emits valuable_no_atomic* cfgs; only built for other targets (not Linux or macOS)"
 reviewed = ["0.1.1:7e3a6e8f415519a0afe23579276c8ac46b0a1102a2d344dc5a34605d51dc207b"]
 
 [crate."vcpkg"]  # build-dependency
@@ -956,14 +977,14 @@ reviewed = ["2.5.0:8fa6756c27690ba1829bf674d7ee968d388e3d24d2a331a0e8b82a76510f9
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads target arch/os/features to emit cfgs (rustversion) and one emscripten link arg; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.2.129:6b10d86c8fa74a1ed3649a7b8bafd04412d73ad7d7f362a73c558e960862dd7d"]
 
 [crate."wasm-bindgen-macro"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro behind #[wasm_bindgen]: encodes the Rust<->JS binding descriptor into a custom section and reads JS snippet files the caller names; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.2.129:f70200bd67eb5153ad34e806b9ee8b69b675a2db1fb4e09a597f25f027db2a5f"]
 
 [crate."wasm-bindgen-macro-support"]  # build-dependency
@@ -977,21 +998,21 @@ reviewed = ["0.2.129:8e87ceb9d124f40ffcaa75aeef54bf4aea1f3d25b25939c9f7aedf12c4b
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs hashes its own schema files into SCHEMA_FILE_HASH. Accepted limitation: it also runs `git rev-parse HEAD` in its package dir, which inside a vendor tree resolves to the enclosing repository, and puts 9 chars of that HEAD into WBG_VERSION; it is built only for wasm targets, none of which is a node target"
 reviewed = ["0.2.129:6ad7e16e46cbb21c4a509582da0c3870fd8704b07a17a5c309561a82c157d88b"]
 
 [crate."winapi"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs resolves winapi's header feature graph and emits feature cfgs and rustc-link-lib lines for Windows targets; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.3.9:e7c41ef0cb0d21f0769924ac9d5508617353eeb4785f0683a939f0438e1a89ba"]
 
 [crate."winapi-i686-pc-windows-gnu"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds its bundled MinGW import-library dir to the link search path on i686-pc-windows-gnu (off with WINAPI_NO_BUNDLED_LIBRARIES); only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.4.0:649ed8d3e7cb4200380e683309d6775a27d52bea65f4356df8c2f4c1e4910563"]
 
 [crate."winapi-util"]  # build-dependency
@@ -1005,21 +1026,21 @@ reviewed = ["0.1.11:d6f1a098631e491725217950b6b960fcb27c48f184bd26f00408b8487aa2
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds its bundled MinGW import-library dir to the link search path on x86_64-pc-windows-gnu (off with WINAPI_NO_BUNDLED_LIBRARIES); only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.4.0:fa3742e0b1f07afe82fa6c9317f62d5a5969ef97bac27c1dbb7d9cc344eac8f1"]
 
 [crate."windows-implement"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro generating COM vtable and IUnknown impls; the rustfmt spawn in tests.rs is #[cfg(test)] only; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.60.2:24e77dbdebc3b9a04d21bc93d6ddbc34c993e64790ffa2b2288fe3fb67f71c6c"]
 
 [crate."windows-interface"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro expanding #[interface(GUID)] into the COM vtable, IUnknown impl and method wrappers; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.59.3:b6132b5fad5db85a14925344201bc1487ceb80ae67558fd12092fd5c5c7746f6"]
 
 [crate."windows-link"]  # build-dependency
@@ -1040,117 +1061,131 @@ reviewed = ["0.45.0:19fe52ab7ed3b640e070cd7cd494c5a34563ec598d544797902510dd1de7
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:5d8c544b694ccd2d005f03f8affa91885bba42c06031ea6822d2adf8449803e8", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_aarch64_msvc"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:1b4ac78c12f8eea56fbbc37fd4ec900972b30568b0a5eb207d01d70f9bb71e1f", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_i686_gnu"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:80a139fff6b02eea682401de17a62af620e721a2740baf5a2575b5802985edf8", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_i686_gnullvm"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_i686_msvc"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:34d5889b819715eb0d55306e77d3394440ee47eed4bc89d2b75b50120b1fee9e", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_x86_64_gnu"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:96e355c8f6819b697a52be83263fc940b2906e7a4bec3e4b2b05939642e7b18f", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_x86_64_gnullvm"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:4d1418115fb5ff002aeb381f7938dbab30e8ec4a389f164853af4df63614bacd", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."windows_x86_64_msvc"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs adds the crate's bundled Windows import library (lib/, link thunks only) to the link search path; 0.42 only on its own target triple; only built for other targets (not Linux or macOS) (Windows)"
 reviewed = ["0.42.2:648a2c85ad55de6c6478ce22ec7fd492bfd5760c4e61928b2f66937dab94f889", "0.52.6:ede6125cf9720739f7dcfecef56faa11245ba61787c472cf7057efa8ca85b32c"]
 
 [crate."wit-bindgen"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs copies the bundled cabi_realloc wasm static archive into OUT_DIR and emits link flags, on wasm32 only; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.57.1:441b6d71c1a175273667ed15926b4e381dcf6a7f8034017647d1afa7c19f6557"]
 
 [crate."ws_stream_wasm"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs asks rustc_version for the channel and emits one stable/beta/nightly cfg; nothing else; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.7.5:67d6454a73735dd17cde93031c89fa57c53873c66ee573f9bfd0a2815c27bc49"]
 
 [crate."yoke-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derives ICU4X's Yokeable by lifetime-folding the type with syn; pure token rewriting"
 reviewed = ["0.8.4:51848004352012323da6fe04aa4f234579404f426f4f1d23366e285e1f7fddef"]
 
 [crate."zerocopy"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs reads the MSRV table in its own Cargo.toml and runs $RUSTC --version to emit version-gate cfgs; nothing else"
 reviewed = ["0.8.59:d8007d1f905b04d9c0182f9e9a315c8899e4cce3aa5b7587fafec7873cc613c2"]
 
 [crate."zerocopy-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "proc macro deriving FromBytes/IntoBytes/KnownLayout with layout checks; the ZEROCOPY_BLESS file write is in #[cfg(test)] output_tests only"
 reviewed = ["0.8.59:3da107cb9be8a4be25599bb7aa49924dc44374615addce78eb1caa8b0caa8fa7"]
 
 [crate."zerofrom-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro generating zero-copy ZeroFrom impls with lifetime substitution; pure syn/quote"
 reviewed = ["0.1.8:24ff481fba39c48924f175a9d400d99d367d2f502f11253b38899d46afaedaf2"]
 
 [crate."zeroize_derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derive macro emitting per-field zeroize() and Drop impls; pure syn/quote"
 reviewed = ["1.5.0:76c60c8bcb178e3075869fcfbb8aac0299490e47148e0336157cfcf28422b3af"]
 
 [crate."zerovec-derive"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "derives ICU4X ULE/VarULE zero-copy layout impls and their packed companion types; pure syn/quote"
 reviewed = ["0.11.6:c166c041bac0af6852eea4f7a0665ae22035fe6d071b2d7557ab215d632a97f4"]
 
 [crate."zmij"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO: why does this crate run code at build time?"
+reason = "build.rs runs $RUSTC --version and reads OPT_LEVEL to emit the select_unpredictable and size-profile (opt_level=s) cfgs; nothing else"
 reviewed = ["1.0.23:3609ee996f9b3c6e7f39fdb2a8d534b77bf806bf6379353b847cc8452a7ee505"]
+
+[crate."zstd-safe"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs reads CARGO_CFG_TARGET_ARCH / _OS and enables the std cfg on wasm32 and hermit; nothing else (read 7.3.0)"
+reviewed = ["7.3.0:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331"]
+
+[crate."zstd-sys"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "links = 'zstd': build.rs compiles the bundled libzstd 1.5.7 C sources with cc (pkg-config only when ZSTD_SYS_USE_PKG_CONFIG is set, which this tree never does), no network, no shell; the C library azul-storage already links (read 2.1.2+zstd.1.5.7)"
+reviewed = ["2.1.2+zstd.1.5.7:dcc14b3b93362d856cc77a70c6d4118361469069b2b72db6c1d3e06320188cc0"]

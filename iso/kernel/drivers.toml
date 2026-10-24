@@ -1,0 +1,21 @@
+# Every kernel driver a hardware profile may name (profiles/<slug>.toml, `driver` of a [[device]]), and the
+# Kconfig symbols (without CONFIG_) that build it in. A profile naming a driver missing here fails the build, and
+# so does a symbol that is not =y in the merged fragments of its arch. The names are the PCI drivers sysfs shows
+# (`/sys/bus/pci/devices/*/driver`), which is what a node compares an image's `drivers` list against.
+
+# QEMU and Hetzner Cloud: every virtio device binds virtio-pci; its function drivers (virtio_blk, virtio_net,
+# virtio_scsi) are in common.config.
+virtio-pci = ["VIRTIO_PCI"]
+# storage
+ahci = ["ATA", "SATA_AHCI"]
+megaraid_sas = ["SCSI_LOWLEVEL", "MEGARAID_SAS"]
+mpt3sas = ["SCSI_LOWLEVEL", "SCSI_MPT3SAS"]
+nvme = ["BLK_DEV_NVME"]
+# network
+tg3 = ["NET_VENDOR_BROADCOM", "TIGON3"]
+bnxt_en = ["NET_VENDOR_BROADCOM", "BNXT"]
+i40e = ["NET_VENDOR_INTEL", "I40E"]
+ixgbe = ["NET_VENDOR_INTEL", "IXGBE"]
+ice = ["NET_VENDOR_INTEL", "ICE"]
+igb = ["NET_VENDOR_INTEL", "IGB"]
+e1000e = ["NET_VENDOR_INTEL", "E1000E"]

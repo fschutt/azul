@@ -103,11 +103,13 @@ override them (CI).
 
 ## Image and kernel
 
-`azctl build --kernels --images` (Linux, or inside the Debian container on macOS) produces per target the
-kernel with the static `azinit` (and a static `mkfs.xfs`) as its initramfs, the Limine hybrid ISO (BIOS +
-UEFI), the raw GPT disk image for `dd` (BIOS boot partition, ESP `AZLINESP` with slots A/B and
-`limine.conf`) and blank data disks. The targets are `qemu-arm64` (the local VMs) and `cloud-x86`
-(Hetzner Cloud's); no bare-metal target exists, and the stage-0 server has none yet ([NEXT.md](NEXT.md)). `init` (PID 1) mounts, logs to kmsg
+`azctl build --kernels --images` (Linux, or inside the Debian container on macOS) produces one image per arch
+(`generic-x86-v1`, `generic-arm64-v80`, in `out/images/<line>/`), carrying the drivers of every hardware profile
+of that arch (`kernel/profiles/`): the kernel with the static `azinit` (and a static `mkfs.xfs`) as its
+initramfs, the Limine hybrid ISO (BIOS + UEFI), the raw GPT disk image for `dd` (BIOS boot partition, ESP
+`AZLINESP` with slots A/B and `limine.conf`), the signed-to-be manifest, and blank data disks. The profiles are
+`qemu-arm64-v80-virtio` and `qemu-x86-v1-virtio` (the local VMs), and the drafts `hcloud-x86-v3-virtio` and
+`t640-x86-v4-xfs12disk` (the stage-0 server, [NEXT.md](NEXT.md)); see [docs/RELEASES.md](docs/RELEASES.md). `init` (PID 1) mounts, logs to kmsg
 and Turso, reads `node.toml` from fw_cfg, the ESP or a cloud metadata service, runs DHCP or a static setup,
 SNTP, mounts the `azlin-data*` XFS disks (and formats a blank disk when s3d asks), kicks the watchdog and
 supervises `s3d` as uid 1000; the power button or SIGTERM drains and powers off.
@@ -143,7 +145,7 @@ crates/azctl         the control plane: ctl, the native token server, lb, the fa
 crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh transport
 schema/control.sql   the control plane's tables (and the token server's); schema/tax.sql the books'
 image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf, provision-rescue.sh
-kernel/              config fragments per target, probes/, initramfs.list
+kernel/              config fragments per target, probes/ (build.sh writes the initramfs list)
 azworker/token       the production token server (workers-rs)
 azworker/watcher     paging, dead-man's switch, status.json
 fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`

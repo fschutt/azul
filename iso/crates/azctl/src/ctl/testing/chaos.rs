@@ -1366,15 +1366,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(3)).await;
             let ctl = dev.ctl();
             let version = format!("v-chaos-{}", azinit::util::now() % 100_000);
-            let cfg = super::super::config::CtlConfig::load().ok();
             suite
                 .run(
-                    "a test release signed with the dev key is published",
+                    "a test image signed with this run's key is published and active",
                     || async {
-                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
-                        super::super::release::publish_test_release(
-                            cfg, "dev", &ctl, &version, false,
-                        )
+                        super::super::release::publish_test_image(&ctl, &version, false)
                         .await
                         .map_err(|e| e.to_string())?;
                         Ok(version.clone())
@@ -1428,15 +1424,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(2)).await;
             let ctl = dev.ctl();
             let version = format!("v-bad-{}", azinit::util::now() % 100_000);
-            let cfg = super::super::config::CtlConfig::load().ok();
             suite
                 .run(
-                    "a release signed with an untrusted key is published",
+                    "an image signed with an untrusted key is published and active",
                     || async {
-                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
-                        super::super::release::publish_test_release(
-                            cfg, "dev", &ctl, &version, true,
-                        )
+                        super::super::release::publish_test_image(&ctl, &version, true)
                         .await
                         .map_err(|e| e.to_string())?;
                         Ok(version.clone())
@@ -1770,7 +1762,6 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(3)).await;
             let ctl = dev.ctl();
             let version = format!("v-{behaviour}-{}", azinit::util::now() % 100_000);
-            let cfg = super::super::config::CtlConfig::load().ok();
             let canary = dev
                 .nodes
                 .iter()
@@ -1781,10 +1772,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .run(
                     &format!("a release that {behaviour}s on start is published"),
                     || async {
-                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
-                        super::super::release::publish_test_release(
-                            cfg, "dev", &ctl, &version, false,
-                        )
+                        super::super::release::publish_test_image(&ctl, &version, false)
                         .await
                         .map_err(|e| e.to_string())?;
                         ctl.node_config_set(&format!("dev_release_behaviour:{version}"), behaviour)
@@ -1880,15 +1868,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             tokio::time::sleep(cx.hold(3)).await;
             let ctl = dev.ctl();
             let version = format!("v-mixed-{}", azinit::util::now() % 100_000);
-            let cfg = super::super::config::CtlConfig::load().ok();
             suite
                 .run(
                     "a test release is published and the canary alone moves to it",
                     || async {
-                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
-                        super::super::release::publish_test_release(
-                            cfg, "dev", &ctl, &version, false,
-                        )
+                        super::super::release::publish_test_image(&ctl, &version, false)
                         .await
                         .map_err(|e| e.to_string())?;
                         super::super::release::rollout(&ctl, &version, None, false, true, None)

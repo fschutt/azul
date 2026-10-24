@@ -1,0 +1,20 @@
+id = "sec-device-file"
+class = "security"
+title = "A character device (the numbers of /dev/zero) in the root is never opened: the pass ends, the file is listed"
+rules = ["S9"]
+sources = []
+platforms = ["linux"]
+mode = "vm"
+status = "runnable"
+linux_round = "local/sync-chaos/run.sh --vm linux --scenario sec-device-file"
+catches = ["special-open"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "ok.txt", text = "ok" },
+  { do = "mknod", device = "a", path = "zero" },
+  { do = "sync", device = "a", timeout = 10 },
+]
+expect = [
+  { check = "problem", device = "a", code = "special-file", key = "zero" },
+  { check = "remote_count", count = 1 },
+]

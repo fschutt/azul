@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# provision-rescue.sh DISK_IMAGE_URL NODE_TOML_PATH [DATA_DISKS...]: runs inside the Hetzner rescue system
-# (§7.5, M8), driven by `azctl node provision` / `node move` over SSH. Writes the GPT disk image to the
-# boot disk, puts node.toml into the ESP, creates XFS on every data disk (labels azlin-data0..), and
-# reboots.
+# provision-rescue.sh DISK_IMAGE NODE_TOML_PATH [DATA_DISKS...]: runs inside the Hetzner rescue system
+# (§7.5, M8), driven by `azctl node provision` / `node move` over SSH. azctl copies the disk image there
+# first, from its own copy read out of the control database and checked against the signed manifest
+# (`azctl image media`): this script fetches nothing. It checks the file against IMAGE_SHA256, writes
+# it to the boot disk, puts node.toml and the profile's boot arguments into the ESP, creates XFS on
+# every data disk (labels azlin-data0..), and reboots.
 #
 # Environment (azctl sets all of them; nothing is guessed):
 #   BOOT_DISK=/dev/sdX     the disk the image goes to (required: the rescue system's disk order is not
@@ -13,31 +15,34 @@
 #                          300 MiB image). The data disks are numbered from 1 then.
 #   KEEP_DATA=1            `node move --keep-data` (§7.14): a filesystem that already carries an
 #                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it).
-#   IMAGE_SHA256=<hex>     the SHA-256 of the compressed image (the release row's); checked before a
-#                          byte is written.
+#   IMAGE_SHA256=<hex>     the SHA-256 of the compressed image, as the signed manifest lists it (required);
+#                          checked before a byte is written.
+#   BOOT_ARGS="..."        the server's profile's boot arguments (its consoles): they replace the console
+#                          arguments of the ESP's limine.conf, so this model's console shows the boot.
 #
 # Destructive by design: `azctl node provision` asks for confirmation before calling this (§7.9).
 set -euo pipefail
 die() { echo "provision-rescue: $*" >&2; exit 1; }
 
-IMAGE_URL="$1"; NODE_TOML="$2"; shift 2
+IMAGE="$1"; NODE_TOML="$2"; shift 2
 DATA_DISKS=("$@")
 BOOT_DISK="${BOOT_DISK:?BOOT_DISK is required: the disk the image goes to (azctl --boot-disk); nothing is guessed}"
 BOOT_DATA="${BOOT_DATA:-0}"
 KEEP_DATA="${KEEP_DATA:-0}"
-IMAGE_SHA256="${IMAGE_SHA256:-}"
+IMAGE_SHA256="${IMAGE_SHA256:?IMAGE_SHA256 is required: the disk image is checked against its signed hash}"
+BOOT_ARGS="${BOOT_ARGS:-}"
 # GPT partition 3 of the boot disk starts at 1 GiB (sector 2097152 of 512 bytes): the same start on
 # every run, so `node move --keep-data` finds the filesystem where it left it.
 DATA_START=2097152
 
 # the rescue system is a Debian with most of these; whatever is missing comes from its mirror
 need=()
-for tool in curl zstd sgdisk partprobe mkfs.xfs blkid lsblk sha256sum; do
+for tool in zstd sgdisk partprobe mkfs.xfs blkid lsblk sha256sum; do
   command -v "$tool" >/dev/null || need+=("$tool")
 done
 if [ "${#need[@]}" -gt 0 ]; then
   echo "== installing what the rescue system lacks: ${need[*]}"
-  apt-get update -qq && apt-get install -y -qq curl zstd gdisk parted xfsprogs coreutils util-linux >/dev/null
+  apt-get update -qq && apt-get install -y -qq zstd gdisk parted xfsprogs coreutils util-linux >/dev/null
 fi
 
 [ -b "$BOOT_DISK" ] || die "BOOT_DISK $BOOT_DISK is not a block device"
@@ -53,14 +58,10 @@ lsblk -d -o NAME,SIZE,ROTA,TRAN,MODEL,SERIAL
 echo "== boot disk $BOOT_DISK ($BOOT_REAL), data partition on it: $BOOT_DATA; data disks ${DATA_DISKS[*]:-none}"
 [ -d /sys/firmware/efi ] && echo "== firmware: UEFI" || echo "== firmware: legacy BIOS (Limine handles both)"
 
-# the image, checked before anything is written
-IMG=/tmp/azlin-image.img.zst
-curl -fsSL --retry 3 -o "$IMG" "$IMAGE_URL"
-if [ -n "$IMAGE_SHA256" ]; then
-  echo "$IMAGE_SHA256  $IMG" | sha256sum -c - || die "the image's SHA-256 is not the release's"
-else
-  echo "== no IMAGE_SHA256: the image is not checked (an --image-url without --image-sha256)"
-fi
+# the image azctl copied here, checked before anything is written
+IMG="$IMAGE"
+[ -f "$IMG" ] || die "no disk image at $IMG"
+echo "$IMAGE_SHA256  $IMG" | sha256sum -c - || die "the image's SHA-256 is not the signed manifest's"
 
 # the boot disk's data partition: kept on KEEP_DATA=1 when it is there already
 part_by_label() { # disk partlabel
@@ -89,6 +90,12 @@ ESP="$(part_by_label "$BOOT_REAL" AZLINESP)"
 [ -n "$ESP" ] || die "no AZLINESP partition on $BOOT_DISK"
 mkdir -p /mnt/esp && mount "$ESP" /mnt/esp
 mkdir -p /mnt/esp/azlin && install -m 0600 "$NODE_TOML" /mnt/esp/azlin/node.toml
+# this model's consoles (the profile's boot_args) in place of the image's default console
+if [ -n "$BOOT_ARGS" ]; then
+  conf=/mnt/esp/boot/limine/limine.conf
+  args="$(printf '%s' "$BOOT_ARGS" | sed 's/[&|\\]/\\&/g')"
+  sed -i "s|^\(    cmdline: \)console=[^ ]* |\1$args |" "$conf"
+fi
 umount /mnt/esp
 
 i=0

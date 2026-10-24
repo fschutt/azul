@@ -27,8 +27,7 @@ pub struct Auth {
 /// Who is calling, as the operations see it.
 #[derive(Debug, Clone)]
 pub struct Caller {
-    /// The checked temporary credential, with its prefix. None for a long-lived key, and for an
-    /// anonymous read of the releases bucket.
+    /// The checked temporary credential, with its prefix. None for a long-lived key.
     pub principal: Option<Principal>,
     /// The bucket the credential is for: from the temporary credential, or from the long-lived
     /// key's row.
@@ -242,9 +241,6 @@ pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
     dev_build && env_set
 }
 
-/// The bucket release artifacts are published to; anonymous reads are allowed on it.
-pub const RELEASES_BUCKET: &str = "azlin-releases";
-
 /// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
 /// a stale control cache and a draining node refuse.
 pub fn is_write(op: &str) -> bool {
@@ -283,33 +279,30 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
     tokens.next().is_none().then_some(token)
 }
 
+/// The fence of a replaced node: once its `nodes` row is gone (`server add --replace`, `node
+/// replace`) it answers every S3 request with ServiceUnavailable, so a lost server that comes back
+/// never serves, nor takes writes for, the block its replacement now holds. A Turso outage does
+/// not fence: only a poll that read the table and found no row sets `removed`.
+pub fn fence(removed: bool, rid: &str) -> S3Result<()> {
+    if removed {
+        return Err(errors::plain(
+            S3ErrorCode::ServiceUnavailable,
+            "this node left its block (replaced); use the block's endpoint",
+            rid,
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl S3Access for Auth {
     async fn check(&self, cx: &mut S3AccessContext<'_>) -> S3Result<()> {
         let node = self.node.clone();
         let rid = node.next_request_id();
+        fence(node.control.removed(), &rid)?;
         let alt = node.alt_endpoints();
         let Some(creds) = cx.credentials() else {
-            // The releases bucket is public for reads: nodes fetch kernels and SHA256SUMS from it
-            // without credentials. The signature is what makes a release trustworthy.
-            let public_read = matches!(
-                cx.s3_op().name(),
-                "GetObject" | "HeadObject" | "ListObjectsV2" | "ListObjects"
-            ) && match cx.s3_path() {
-                S3Path::Bucket { bucket } | S3Path::Object { bucket, .. } => {
-                    bucket.to_string() == RELEASES_BUCKET
-                }
-                S3Path::Root => false,
-            };
-            if public_read {
-                cx.extensions_mut().insert(Caller {
-                    principal: None,
-                    bucket: RELEASES_BUCKET.to_string(),
-                    perms: Perms::Ro,
-                });
-                cx.extensions_mut().insert(RequestId(rid));
-                return Ok(());
-            }
+            // No bucket is public: release images live in the control database, never in a bucket.
             return Err(errors::plain(
                 S3ErrorCode::AccessDenied,
                 "anonymous access is not allowed",

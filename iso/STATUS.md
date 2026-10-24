@@ -63,12 +63,12 @@ cluster map. It is still the default of `azctl dev up` (2+1 on three nodes) and 
 | Part | State |
 |---|---|
 | `azinit` as PID 1 (mounts, network, SNTP, disks, watchdog, supervises `s3d`, logs to Turso) | built, proven in QEMU |
-| `qemu-arm64` kernel | built, boots under HVF on the Mac (rebuilt 2026-10-17 with the v1 `azinit` and a static `mkfs.xfs`) |
-| `cloud-x86` kernel | built, booted under QEMU TCG (2026-10-05) |
-| bare-metal kernel target | none: the Hetzner target was removed (its kernel was AMD-only); the T640's comes with its hardware profile |
-| A kernel for the stage-0 server (Rack Rental's Dell T640: its HBA and 10 Gbit/s NIC drivers) | not started |
+| Hardware profiles (`iso/kernel/profiles/`: `qemu-arm64-v80-virtio`, `qemu-x86-v1-virtio`, drafts `hcloud-x86-v3-virtio` and `t640-x86-v4-xfs12disk`) and one image per arch (`generic-x86-v1`, `generic-arm64-v80`) | written 2026-10-22; the images not built with them yet (the Linux round) |
+| `qemu-arm64` kernel | built, boots under HVF on the Mac (rebuilt 2026-10-17 with the v1 `azinit` and a static `mkfs.xfs`), before the profiles |
+| `cloud-x86` kernel | built, booted under QEMU TCG (2026-10-05), before the profiles |
+| The stage-0 server's drivers (Rack Rental's Dell T640) | a draft profile from Dell's specification with its microcode; confirmed by a capture once rented |
 | Signed kexec upgrades with rollback | built, proven in process mode only (the node re-executes itself); the real kexec has not run |
-| Release images stored in Turso only, pulled by the nodes (no bucket, no R2 mirror) | designed only (decision of 2026-10-21, R2 dropped the same day; plan: `notes/plans/iso-images-in-turso.md`); `release publish` still writes the `azlin-releases` bucket, and R2 when its secrets are set |
+| Release images stored in Turso only, pulled by the nodes (no bucket, no R2 mirror) | written 2026-10-22, not run yet: `azctl image ...`, the signed manifest `azlin-image-v1`, the node's checks 1-7, the tables with their triggers, `iso-image.yml` (manual only); the bucket, the R2 path and the URL fallback are gone. Only the dev key exists until the Developer ID; no release image installs without a paired phone's approval |
 
 ## 4. Token server, Workers, control plane
 

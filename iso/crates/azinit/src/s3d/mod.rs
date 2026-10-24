@@ -15,6 +15,7 @@ pub mod health;
 pub mod ingest;
 pub mod inventory;
 pub mod map;
+pub mod memory;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
@@ -210,6 +211,14 @@ pub struct Node {
     pub meta_paths: placed::MetaPaths,
     /// The off-site copier's and restore's state, for `/admin/status` and `/admin/offsite`.
     pub offsite: offsite::Offsite,
+    /// The memory budget computed at start: the index caches' size when the shard store opens,
+    /// the object cache's limit, the pressure guard's floor; shown in `/admin/status`.
+    pub memory: memory::budget::Budget,
+    /// Object bytes as GETs read them (`memory::cache`): every chunk a GET streams goes through
+    /// it. The state machine holds the same cache to give an overwritten name's blocks back.
+    pub cache: Arc<memory::cache::ObjectCache>,
+    /// Shrinks the object cache when the machine runs short of memory (`memory::pressure::run`).
+    pub pressure: memory::pressure::Guard,
 }
 
 impl Node {
@@ -1301,6 +1310,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // store
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
+    // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
+    let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
+    log::info!(target: "azlin::memory", "{}", budget.log_line());
+    let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
     // cluster transport
     let pins = Arc::new(Pins::default());
@@ -1345,6 +1358,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         snap_mirror.as_deref(),
         log.purged_index(),
     )?;
+    // every applied entry reaches the object cache, so a changed name gives its blocks back
+    let sm = sm.with_cache(cache.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -1435,6 +1450,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         meta_log: log,
         meta_paths,
         offsite: offsite::Offsite::default(),
+        memory: budget,
+        cache,
+        pressure: memory::pressure::Guard::new(budget.available_floor),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1479,6 +1497,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::scrub_loop(node.clone()));
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
+    // the object cache gives memory back before the machine runs short
+    tokio::spawn(memory::pressure::run(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
     tokio::spawn(disklife::run(node.clone()));
@@ -1656,6 +1676,9 @@ async fn bootstrap_loop(node: Arc<Node>) {
         match decision {
             raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
                 Ok(()) => {
+                    // the new group's founding entry: its id keeps its off-site copy apart
+                    // from every other group's
+                    tokio::spawn(offsite::found_group(node.clone()));
                     let ids: Vec<u64> = members.keys().copied().collect();
                     crate::event!(
                         log::Level::Warn,
@@ -2248,7 +2271,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }

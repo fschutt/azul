@@ -104,6 +104,16 @@ pub const INPUTS: &[Input] = &[
         file: "zig-x86_64-macos-0.17.0.tar.xz",
         host: Some("x86_64-darwin"),
     },
+    // Intel's CPU microcode, built into the x86 kernel for early loading (the profiles' `firmware`):
+    // a release of github.com/intel/Intel-Linux-Processor-Microcode-Data-Files, published 2026-09-25
+    Input {
+        name: "intel-ucode",
+        version: "20260925",
+        url: "https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-20260925.tar.gz",
+        sha256: "0ec19023dad1e6dd0c5909174b8dff2555b91cf01671e36271a1ef36655c0cfc",
+        file: "microcode-20260925.tar.gz",
+        host: None,
+    },
     Input {
         name: "sqld",
         version: "0.24.32",
@@ -373,8 +383,29 @@ pub struct BuildOpts {
     pub kernels: bool,
     pub images: bool,
     pub offline: bool,
-    pub targets: Vec<String>,
+    /// The image lines to build (`generic-x86-v1`); empty: every line a profile needs.
+    pub image_slugs: Vec<String>,
     pub release: bool,
+}
+
+/// The image lines to build: the ones named, else one per arch that has profiles, each built for
+/// its arch's baseline. A name that is not an image slug is refused.
+pub fn image_lines(named: &[String]) -> anyhow::Result<Vec<String>> {
+    if named.is_empty() {
+        let mut v: Vec<String> = Vec::new();
+        for p in super::profiles::all()? {
+            let line = azlin_proto::profile::image_line(p.arch, p.arch.baseline());
+            if !v.contains(&line) {
+                v.push(line);
+            }
+        }
+        v.sort();
+        return Ok(v);
+    }
+    for n in named {
+        azlin_proto::profile::parse_image_slug(n).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    Ok(named.to_vec())
 }
 
 /// `SOURCE_DATE_EPOCH` for reproducibility: the commit time of HEAD (D59).
@@ -504,33 +535,18 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             .arg(&zigbuild_root);
             run(&mut cmd, &iso, &env2)?;
         }
+        let lines = image_lines(&o.image_slugs)?;
         for (target, arch) in [
             ("x86_64-unknown-linux-musl", "x86_64"),
             ("aarch64-unknown-linux-musl", "aarch64"),
         ] {
-            if !o.targets.is_empty()
-                && !o
-                    .targets
-                    .iter()
-                    .any(|t| t == arch || t == target || image_target_arch(t) == Some(arch))
-            {
+            if !lines.iter().any(|l| image_line_machine(l) == Some(arch)) {
                 continue;
             }
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
             let mut cmd = Command::new(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            // the image node serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it
-            // and falls back to HTTPS
-            cmd.args([
-                "zigbuild",
-                "--release",
-                "-p",
-                "azinit",
-                "--features",
-                "iroh",
-                "--target",
-                target,
-            ]);
+            cmd.args(image_cargo_args(target));
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
@@ -541,6 +557,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             release_keys_ok(
                 std::env::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
                 control_url.is_some(),
+                super::relkey::dev_public_key(&super::dev::state_dir()).as_deref(),
             )
             .map_err(|e| anyhow::anyhow!(e))?;
             if let Some(url) = control_url {
@@ -553,12 +570,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
+            env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
-            let built = iso
-                .join("target")
-                .join(target)
-                .join("release")
-                .join("azinit");
+            let built = image_binary(&iso, target);
             static_pie_check(&std::fs::read(&built)?)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
@@ -575,14 +589,57 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         } else {
             args.push("all".to_string());
         }
-        for t in &o.targets {
-            args.push(format!("--target={t}"));
+        let lines = image_lines(&o.image_slugs)?;
+        for line in &lines {
+            write_image_inputs(&out, line)?;
+            args.push(format!("--image={line}"));
         }
         run_image_build(&iso, &cache, &args, &env)?;
+        for line in &lines {
+            let release_build = std::env::var("AZLIN_CONTROL_URL").is_ok_and(|u| !u.is_empty());
+            let m = write_image_manifest(&out, &iso, line, sde, release_build)?;
+            say!("   {}/images/{line}/manifest.json: {} {}", out.display(), m.version, m.channel.as_str());
+        }
     }
-    write_sums(&out, &iso, sde)?;
     say!("done: {}", out.display());
     Ok(())
+}
+
+/// The cargo arguments of the image binary for `target`: azinit with the `image` profile
+/// (iso/Cargo.toml: release, optimised for size, the hot crates at full speed). The image node
+/// serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it and falls back to
+/// HTTPS.
+pub fn image_cargo_args(target: &str) -> Vec<String> {
+    [
+        "zigbuild",
+        "--profile",
+        "image",
+        "-p",
+        "azinit",
+        "--features",
+        "iroh",
+        "--target",
+        target,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Where cargo puts the image binary of `target` (the profile's directory is named after it).
+pub fn image_binary(iso: &Path, target: &str) -> PathBuf {
+    iso.join("target").join(target).join("image").join("azinit")
+}
+
+/// The C flags of the image binary's C dependencies (aws-lc, SQLite, mimalloc, blake3): no unwind
+/// tables, as for the Rust code ([`image_rustflags`]). The cc crate reads `CFLAGS_<target>` in
+/// both spellings, and the hyphenated one first, so both are set to the same value.
+pub fn image_c_env(target: &str) -> Vec<(String, String)> {
+    let flags = "-fno-asynchronous-unwind-tables -fno-unwind-tables".to_string();
+    vec![
+        (format!("CFLAGS_{target}"), flags.clone()),
+        (format!("CFLAGS_{}", target.replace('-', "_")), flags),
+    ]
 }
 
 /// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
@@ -590,7 +647,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 /// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
 /// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
 /// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
-/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us.
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. No
+/// unwind tables: with `panic = "abort"` nothing unwinds, and init's panic hook prints no
+/// backtrace (1.0-1.4 MB of `.eh_frame` otherwise).
 pub fn image_rustflags(triple: &str, remap: &str) -> String {
     let cpu = if triple.starts_with("aarch64") {
         "generic"
@@ -599,7 +658,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     };
     format!(
         "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
-         -C link-arg=-Wl,-z,pack-relative-relocs"
+         -C link-arg=-Wl,-z,pack-relative-relocs -C force-unwind-tables=no"
     )
 }
 
@@ -653,8 +712,10 @@ pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
 /// Whether a build may compile in `pubkeys` (`AZLIN_RELEASE_PUBKEY`, comma-separated) as the
 /// release keys. A release build (one with a control URL) needs two distinct keys, the current one
 /// and the next: the image trusts only what it was built with, so a rotation without a second key
-/// already in the field means trusting the first one to sign its own replacement.
-pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(), String> {
+/// already in the field means trusting the first one to sign its own replacement. The dev key
+/// (`dev_public`, this machine's) is never among them: it is sealed with a passphrase only, and a
+/// release build trusts nothing it signed.
+pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool, dev_public: Option<&str>) -> Result<(), String> {
     if !release_build {
         return Ok(());
     }
@@ -663,9 +724,14 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
         if k.is_empty() {
             continue;
         }
-        azlin_proto::keys::ed::verifying_key_from_b64(k).map_err(|e| {
-            format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}")
-        })?;
+        azlin_proto::keys::ed::verifying_key_from_b64(k)
+            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        if dev_public == Some(k) {
+            return Err(format!(
+                "AZLIN_RELEASE_PUBKEY names the dev key ({}): a release build never trusts it",
+                azlin_proto::release::key_id(k)
+            ));
+        }
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -673,18 +739,20 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
     if keys.len() < 2 {
         return Err(format!(
             "AZLIN_RELEASE_PUBKEY names {} distinct release key(s); a release build carries the \
-             current and the next one (`azctl release keygen` on an offline machine for the next; \
-             only its public half goes into the variable)",
+             current and the next one (`azctl release key new --offline-export <file>` on the offline \
+             machine makes the next; only its public half goes into the variable)",
             keys.len()
         ));
     }
     Ok(())
 }
 
-/// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
-/// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
-fn image_target_arch(target: &str) -> Option<&'static str> {
-    super::vm::Target::parse(target).ok().map(|t| t.arch())
+/// The machine (`x86_64`, `aarch64`) of the `azinit` an image line embeds, so that
+/// `--image-binaries --kernels --image generic-arm64-v80` builds the binary its kernel needs.
+fn image_line_machine(image_slug: &str) -> Option<&'static str> {
+    azlin_proto::profile::parse_image_slug(image_slug)
+        .ok()
+        .map(|(arch, _)| arch.machine())
 }
 
 fn host_suffix() -> &'static str {
@@ -792,74 +860,189 @@ fn run_image_build(
     run(&mut cmd, iso, &[])
 }
 
-/// `SHA256SUMS` over everything in `out/` (sorted, reproducible) and `manifest.json`.
-pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
-    let mut entries = Vec::new();
-    let mut artifacts = Vec::new();
-    let mut names: Vec<_> = std::fs::read_dir(out)?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    names.sort();
-    for name in names {
-        if name.starts_with("SHA256SUMS") || name == "manifest.json" {
-            continue;
-        }
-        let p = out.join(&name);
-        if !p.is_file() {
-            continue;
-        }
-        let sha = sha256_file(&p)?;
-        entries.push(azlin_proto::release::SumEntry {
-            sha256: sha.clone(),
-            file: name.clone(),
-        });
-        artifacts.push(azlin_proto::release::Artifact {
-            file: name.clone(),
-            target: target_of(&name),
-            sha256: sha,
-            size: p.metadata()?.len(),
-        });
-    }
+/// The inputs of an image line's kernel build, written next to its outputs before `image/build.sh`
+/// runs: the merged kernel fragment of every profile of its arch (drafts included: their drivers
+/// are built and tested) and the firmware the profiles build in.
+pub fn write_image_inputs(out: &Path, image_slug: &str) -> anyhow::Result<()> {
+    let (arch, _) = azlin_proto::profile::parse_image_slug(image_slug).map_err(|e| anyhow::anyhow!(e))?;
+    let profiles = super::profiles::of_arch(arch)?;
+    let slugs: Vec<&str> = profiles.iter().map(|p| p.slug.as_str()).collect();
+    let fragment = super::profiles::merged_fragment(arch, &slugs)?;
+    let mut firmware: Vec<String> = profiles.iter().flat_map(|p| p.all_firmware()).collect();
+    firmware.sort();
+    firmware.dedup();
+    let dir = out.join("images").join(image_slug);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("fragment.config"), fragment)?;
     std::fs::write(
-        out.join("SHA256SUMS"),
-        azlin_proto::release::format_sums(&entries),
-    )?;
-    let manifest = azlin_proto::release::Manifest {
-        version: azlin_proto::version().into(),
-        commit: git_commit(iso),
-        built_at: azinit::util::now(),
-        source_date_epoch: sde,
-        artifacts,
-        signer_key_id: None,
-    };
-    std::fs::write(
-        out.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
+        dir.join("firmware.list"),
+        firmware.iter().map(|f| format!("{f}\n")).collect::<String>(),
     )?;
     Ok(())
 }
 
-fn target_of(file: &str) -> String {
-    for t in super::vm::Target::NAMES {
-        if file.starts_with(t) {
-            return t.into();
+/// The pinned inputs a manifest names: every source by version and SHA-256, the toolchain by
+/// version. The same table builds in CI and on the owner's machine, so both write the same.
+pub fn manifest_inputs() -> std::collections::BTreeMap<String, String> {
+    let mut m = std::collections::BTreeMap::new();
+    for i in INPUTS.iter().filter(|i| i.host.is_none()) {
+        m.insert(i.name.to_string(), format!("{} {}", i.version, i.sha256));
+    }
+    if let Some(zig) = INPUTS.iter().find(|i| i.name == "zig") {
+        m.insert("zig".into(), zig.version.to_string());
+    }
+    m.insert("rust".into(), RUST_VERSION.into());
+    m.insert("cargo-zigbuild".into(), ZIGBUILD_VERSION.into());
+    m.insert("debian".into(), DEBIAN_IMAGE.into());
+    m
+}
+
+/// The version an image built at `iso`'s commit carries: `AZLIN_IMAGE_VERSION` (CI passes the
+/// tag), else the tag on the commit, else a dev label `v-dev-<commit>` that no release build
+/// takes.
+pub fn image_version(iso: &Path) -> String {
+    if let Ok(v) = std::env::var("AZLIN_IMAGE_VERSION") {
+        if !v.is_empty() {
+            return v;
         }
     }
-    if file.contains("aarch64") {
-        "aarch64".into()
-    } else if file.contains("x86_64") {
-        "x86_64".into()
-    } else {
-        "any".into()
+    let tag = Command::new("git")
+        .args(["describe", "--tags", "--exact-match", "HEAD"])
+        .current_dir(iso)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|t| azlin_proto::release::version_key(t).is_some());
+    tag.unwrap_or_else(|| {
+        let c = git_commit(iso);
+        format!("v-dev-{}", c.get(..12).unwrap_or(&c))
+    })
+}
+
+/// What [`assemble_manifest`] builds a manifest from.
+pub struct ManifestParts<'a> {
+    pub image_slug: &'a str,
+    pub version: &'a str,
+    pub commit: &'a str,
+    pub source_date_epoch: i64,
+    /// A release build (one with a control URL): the release channel.
+    pub release_build: bool,
+    /// `iso/releases/<version>/release.toml`, when the tag has one.
+    pub release_file: Option<&'a str>,
+    /// The kernel's `.config` as built.
+    pub kernel_config: &'a str,
+    /// `firmware.sums`: `<sha256>  <path>` per built-in file.
+    pub firmware_sums: &'a str,
+    pub artifacts: Vec<azlin_proto::image::Artifact>,
+}
+
+/// The manifest of an image from its build's outputs: the drivers its `.config` builds in, the
+/// firmware, the confirmed profiles of its arch it covers (a draft's drivers are built in, but
+/// it is not covered), and the release decisions of the release file. A release build needs an
+/// ordered version and its release file.
+pub fn assemble_manifest(p: ManifestParts<'_>) -> anyhow::Result<azlin_proto::image::ImageManifest> {
+    use azlin_proto::image::{Channel, CoveredProfile, ImageManifest, ReleaseFile, FORMAT};
+    let (arch, cpu) = azlin_proto::profile::parse_image_slug(p.image_slug).map_err(|e| anyhow::anyhow!(e))?;
+    let release = match (p.release_build, p.release_file) {
+        (_, Some(text)) => Some(ReleaseFile::parse(text, p.version).map_err(|e| anyhow::anyhow!(e))?),
+        (true, None) => anyhow::bail!(
+            "a release image needs iso/releases/{}/release.toml (floor, min_from, approvers_min), \
+             committed with the tag",
+            p.version
+        ),
+        (false, None) => None,
+    };
+    let profiles: Vec<CoveredProfile> = super::profiles::of_arch(arch)?
+        .into_iter()
+        .filter(|pr| !pr.draft)
+        .map(|pr| CoveredProfile {
+            devices_sha256: pr.devices_sha256(),
+            slug: pr.slug,
+        })
+        .collect();
+    let mut firmware: Vec<String> = p
+        .firmware_sums
+        .lines()
+        .filter_map(|l| {
+            let (sha, path) = l.split_once("  ")?;
+            Some(format!("{} {sha}", path.trim()))
+        })
+        .collect();
+    firmware.sort();
+    let m = ImageManifest {
+        format: FORMAT.into(),
+        image_slug: p.image_slug.into(),
+        version: p.version.into(),
+        arch: arch.as_str().into(),
+        cpu_baseline: cpu.as_str().into(),
+        commit: p.commit.into(),
+        source_date_epoch: p.source_date_epoch,
+        inputs: manifest_inputs(),
+        channel: if p.release_build { Channel::Release } else { Channel::Dev },
+        approvers_min: release.as_ref().map(|r| r.approvers_min).unwrap_or(0),
+        floor: release.as_ref().map(|r| r.floor.clone()),
+        min_from: release.as_ref().map(|r| r.min_from.clone()),
+        drivers: super::profiles::drivers()?.built_in(p.kernel_config),
+        firmware,
+        profiles,
+        artifacts: p.artifacts,
+    };
+    // the bytes are what is signed: they must read back as they are
+    ImageManifest::parse(&m.to_bytes()).map_err(|e| anyhow::anyhow!(e))?;
+    Ok(m)
+}
+
+/// `out/images/<image>/manifest.json` and `SHA256SUMS` from what `image/build.sh` wrote there:
+/// the kernel, and for x86 the ISO and the disk image.
+pub fn write_image_manifest(
+    out: &Path,
+    iso: &Path,
+    image_slug: &str,
+    sde: i64,
+    release_build: bool,
+) -> anyhow::Result<azlin_proto::image::ImageManifest> {
+    let dir = out.join("images").join(image_slug);
+    let version = image_version(iso);
+    let release_file = std::fs::read_to_string(iso.join("releases").join(&version).join("release.toml")).ok();
+    let mut artifacts = Vec::new();
+    for (name, file) in [("kernel", "kernel"), ("iso", "iso"), ("disk", "disk.img.zst")] {
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            artifacts.push(azlin_proto::image::Artifact::of(name, &bytes));
+        }
     }
+    let m = assemble_manifest(ManifestParts {
+        image_slug,
+        version: &version,
+        commit: &git_commit(iso),
+        source_date_epoch: sde,
+        release_build,
+        release_file: release_file.as_deref(),
+        kernel_config: &std::fs::read_to_string(dir.join("kernel.config")).unwrap_or_default(),
+        firmware_sums: &std::fs::read_to_string(dir.join("firmware.sums")).unwrap_or_default(),
+        artifacts,
+    })?;
+    let bytes = m.to_bytes();
+    std::fs::write(dir.join("manifest.json"), &bytes)?;
+    let mut sums = Vec::new();
+    for file in ["kernel", "iso", "disk.img.zst", "manifest.json"] {
+        let p = dir.join(file);
+        if p.is_file() {
+            sums.push(azlin_proto::release::SumEntry {
+                sha256: sha256_file(&p)?,
+                file: file.to_string(),
+            });
+        }
+    }
+    std::fs::write(dir.join("SHA256SUMS"), azlin_proto::release::format_sums(&sums))?;
+    Ok(m)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, target_of,
-        DEBIAN_IMAGE, INPUTS, RUST_VERSION,
+        image_binary, image_c_env, image_cargo_args, image_line_machine, image_lines, image_rustflags,
+        manifest_inputs, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS, RUST_VERSION,
     };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
@@ -910,7 +1093,7 @@ mod tests {
     fn the_image_scripts_pin_what_the_table_pins() {
         let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
         for (script, names) in [
-            ("build.sh", &["kernel", "limine"][..]),
+            ("build.sh", &["kernel", "limine", "intel-ucode"][..]),
             ("mkxfs.sh", &["xfsprogs", "urcu", "inih", "util-linux"][..]),
         ] {
             let text = std::fs::read_to_string(image.join(script)).expect(script);
@@ -962,16 +1145,28 @@ mod tests {
         };
         let (current, next) = (key(1), key(2));
         let two = format!("{current},{next}");
-        assert_eq!(release_keys_ok(Some(&two), true), Ok(()));
-        assert!(release_keys_ok(Some(&current), true).is_err(), "one key");
+        assert_eq!(release_keys_ok(Some(&two), true, None), Ok(()));
+        assert!(release_keys_ok(Some(&current), true, None).is_err(), "one key");
         assert!(
-            release_keys_ok(Some(&format!("{current}, {current}")), true).is_err(),
+            release_keys_ok(Some(&format!("{current}, {current}")), true, None).is_err(),
             "the same key twice"
         );
-        assert!(release_keys_ok(Some(&format!("{current},not-a-key")), true).is_err());
-        assert!(release_keys_ok(None, true).is_err(), "none at all");
+        assert!(release_keys_ok(Some(&format!("{current},not-a-key")), true, None).is_err());
+        assert!(release_keys_ok(None, true, None).is_err(), "none at all");
         // a dev build (no control URL) trusts what node.toml names
-        assert_eq!(release_keys_ok(None, false), Ok(()));
+        assert_eq!(release_keys_ok(None, false, None), Ok(()));
+    }
+
+    #[test]
+    fn a_release_build_refuses_the_dev_key_among_its_release_keys() {
+        let key = |n: u8| {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+            azlin_proto::b64(k.verifying_key().as_bytes())
+        };
+        let (current, dev) = (key(1), key(3));
+        let why = release_keys_ok(Some(&format!("{current},{dev}")), true, Some(&dev)).unwrap_err();
+        assert!(why.contains("dev key"), "{why}");
+        assert_eq!(release_keys_ok(Some(&format!("{current},{}", key(2))), true, Some(&dev)), Ok(()));
     }
 
     /// `azctl build` sets RUSTFLAGS, which replaces any `target.<triple>.rustflags`: the cargo
@@ -1051,11 +1246,424 @@ mod tests {
     }
 
     #[test]
-    fn an_image_target_names_the_azinit_its_kernel_embeds() {
-        assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
-        assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
-        assert_eq!(image_target_arch("t640"), Some("x86_64"));
-        assert_eq!(image_target_arch("aarch64"), None);
-        assert_eq!(target_of("t640.bzImage"), "t640");
+    fn an_image_line_names_the_azinit_its_kernel_embeds() {
+        assert_eq!(image_line_machine("generic-arm64-v80"), Some("aarch64"));
+        assert_eq!(image_line_machine("generic-x86-v1"), Some("x86_64"));
+        assert_eq!(image_line_machine("cloud-x86"), None);
+        assert_eq!(image_lines(&[]).unwrap(), ["generic-arm64-v80", "generic-x86-v1"]);
+        assert!(image_lines(&["cloud-x86".into()]).is_err(), "a retired target is no image line");
+    }
+
+    /// The microcode is an input like the kernel: pinned by version and SHA-256 in the table and in
+    /// build.sh's own copy, fetched and checked by `build fetch`, named in every manifest, and
+    /// compared with Intel's newest release by `check-inputs`.
+    #[test]
+    fn the_microcode_pin_is_checked_like_the_kernel() {
+        let ucode = INPUTS.iter().find(|i| i.name == "intel-ucode").expect("pinned");
+        assert_eq!(ucode.version, "20260925");
+        assert!(ucode.url.ends_with(&format!("microcode-{}.tar.gz", ucode.version)));
+        assert_eq!(ucode.sha256.len(), 64);
+        assert!(ucode.host.is_none(), "every build host fetches it");
+        let inputs = manifest_inputs();
+        assert_eq!(
+            inputs.get("intel-ucode").map(String::as_str),
+            Some(format!("20260925 {}", ucode.sha256).as_str())
+        );
+        assert!(inputs.get("kernel").unwrap().starts_with("7.2.12 "));
+        assert!(!inputs.contains_key("sqld"), "a host tool is no image input");
+        let checked = include_str!("inputs.rs");
+        assert!(
+            checked.contains("\"intel/Intel-Linux-Processor-Microcode-Data-Files\""),
+            "check-inputs compares the pin with Intel's newest release"
+        );
+    }
+
+    /// The build writes, for each profile that names firmware, its files into the kernel
+    /// (CONFIG_EXTRA_FIRMWARE from the pinned release), and the manifest lists them by hash.
+    #[test]
+    fn the_build_embeds_the_microcode_each_profile_names() {
+        let dir = tempfile::tempdir().unwrap();
+        super::write_image_inputs(dir.path(), "generic-x86-v1").unwrap();
+        let list = std::fs::read_to_string(dir.path().join("images/generic-x86-v1/firmware.list")).unwrap();
+        assert_eq!(list, "intel-ucode/06-55-04\n");
+        let frag = std::fs::read_to_string(dir.path().join("images/generic-x86-v1/fragment.config")).unwrap();
+        assert!(frag.lines().any(|l| l == "CONFIG_FW_LOADER=y"));
+        super::write_image_inputs(dir.path(), "generic-arm64-v80").unwrap();
+        let arm = std::fs::read_to_string(dir.path().join("images/generic-arm64-v80/firmware.list")).unwrap();
+        assert!(arm.is_empty(), "no arm64 profile names firmware");
+        let script = include_str!("../../../../image/build.sh");
+        assert!(script.contains("CONFIG_EXTRA_FIRMWARE=") && script.contains("CONFIG_EXTRA_FIRMWARE_DIR="));
+        let m = super::assemble_manifest(parts("v-dev-0", false, None, "CONFIG_FW_LOADER=y\n", "b75a  intel-ucode/06-55-04\n")).unwrap();
+        assert_eq!(m.firmware, ["intel-ucode/06-55-04 b75a"]);
+    }
+
+    fn parts<'a>(
+        version: &'a str,
+        release_build: bool,
+        release_file: Option<&'a str>,
+        config: &'a str,
+        firmware: &'a str,
+    ) -> super::ManifestParts<'a> {
+        super::ManifestParts {
+            image_slug: "generic-x86-v1",
+            version,
+            commit: "c0ffee",
+            source_date_epoch: 1_792_237_172,
+            release_build,
+            release_file,
+            kernel_config: config,
+            firmware_sums: firmware,
+            artifacts: vec![azlin_proto::image::Artifact::of("kernel", b"the kernel")],
+        }
+    }
+
+    /// CI and the owner's machine assemble the same manifest from the same outputs: no build time,
+    /// the release decisions from the release file, drafts built but not covered.
+    #[test]
+    fn ci_and_local_builds_write_the_same_manifest() {
+        let config = "CONFIG_VIRTIO_PCI=y\nCONFIG_NET_VENDOR_BROADCOM=y\nCONFIG_TIGON3=y\n";
+        let release = "floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n";
+        let a = super::assemble_manifest(parts("v1.2.0", true, Some(release), config, "")).unwrap();
+        let b = super::assemble_manifest(parts("v1.2.0", true, Some(release), config, "")).unwrap();
+        assert_eq!(a.to_bytes(), b.to_bytes());
+        assert_eq!(a.channel, azlin_proto::image::Channel::Release);
+        assert_eq!((a.floor.as_deref(), a.min_from.as_deref(), a.approvers_min), (Some("v1.1.0"), Some("v1.0.0"), 1));
+        assert_eq!(a.drivers, ["tg3", "virtio-pci"]);
+        let covered: Vec<&str> = a.profiles.iter().map(|p| p.slug.as_str()).collect();
+        assert_eq!(covered, ["qemu-x86-v1-virtio"], "the drafts are built, not covered");
+        assert!(super::assemble_manifest(parts("v1.2.0", true, None, config, "")).is_err(), "a release needs its release file");
+        let dev = super::assemble_manifest(parts("v-dev-c0ffee", false, None, config, "")).unwrap();
+        assert_eq!((dev.channel, dev.floor.clone(), dev.approvers_min), (azlin_proto::image::Channel::Dev, None, 0));
+    }
+
+    /// CI builds images only when the owner asks, holds no secret, and runs only actions pinned by
+    /// their commit: a tag of an action can move, a commit cannot.
+    #[test]
+    fn the_image_workflow_runs_by_hand_with_pinned_actions_and_no_secrets() {
+        let wf = include_str!("../../../../../.github/workflows/iso-image.yml");
+        let on = wf.split("\non:").nth(1).and_then(|r| r.split("\npermissions:").next()).unwrap();
+        assert!(on.contains("workflow_dispatch"), "{on}");
+        for trigger in ["push", "pull_request", "schedule", "workflow_run"] {
+            assert!(!on.contains(&format!("  {trigger}")), "{trigger} triggers it");
+        }
+        assert!(!wf.contains("secrets."), "no secret in the job");
+        for line in wf.lines().filter(|l| l.trim_start().starts_with("- uses:") || l.trim_start().starts_with("uses:")) {
+            let at = line.split('@').nth(1).unwrap_or("");
+            let sha = at.split_whitespace().next().unwrap_or("");
+            assert!(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()), "not pinned by commit: {line}");
+        }
+        assert!(wf.contains(DEBIAN_IMAGE), "the pinned Debian container");
+        assert!(!wf.contains("attest-build-provenance"), "the plan does not rely on attestations");
+    }
+
+    /// The second copy of the kernel in slot B costs almost nothing with a 128 MiB window: the disk
+    /// image is compressed with `zstd --long=27`, the largest window a stock `zstd -d` takes.
+    #[test]
+    fn the_disk_images_second_slot_costs_almost_nothing() {
+        let mkdisk = include_str!("../../../../image/mkdisk.sh");
+        let zstd = mkdisk.lines().find(|l| l.trim_start().starts_with("zstd ")).expect("a zstd line");
+        assert!(zstd.contains("--long=27"), "{zstd}");
+        assert!(mkdisk.contains("slot-b/kernel"), "both slots carry the kernel");
+    }
+
+    fn iso_file(rel: &str) -> String {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    /// The crates whose loops set the node's throughput: hashing, erasure coding, the TLS and
+    /// AEAD provider, the allocator, SQLite, the HTTP server stack and s3d itself.
+    const HOT: [&str; 14] = [
+        "azinit",
+        "blake3",
+        "sha2",
+        "md-5",
+        "crc-fast",
+        "reed-solomon-simd",
+        "aws-lc-sys",
+        "aws-lc-rs",
+        "rustls",
+        "libmimalloc-sys",
+        "libsqlite3-sys",
+        "hyper",
+        "h2",
+        "tokio",
+    ];
+
+    /// The image binary is built for size (`opt-level = "s"`): the boot file every upgrade
+    /// transfers shrinks, while the hot crates stay at full speed through per-package overrides.
+    /// azctl and the host tools keep the plain release profile.
+    #[test]
+    fn the_image_binaries_build_for_size_with_the_hot_crates_at_full_speed() {
+        let manifest: toml::Value = toml::from_str(&iso_file("Cargo.toml")).unwrap();
+        let image = &manifest["profile"]["image"];
+        assert_eq!(image["inherits"].as_str(), Some("release"));
+        assert_eq!(image["opt-level"].as_str(), Some("s"));
+        for c in HOT {
+            assert_eq!(
+                image["package"][c]["opt-level"].as_integer(),
+                Some(3),
+                "{c} is not kept at opt-level 3"
+            );
+        }
+        assert_eq!(
+            manifest["profile"]["release"]["opt-level"].as_integer(),
+            Some(3)
+        );
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let args = image_cargo_args(t);
+            assert!(
+                args.windows(2).any(|w| w == ["--profile", "image"]),
+                "{args:?}"
+            );
+            assert!(!args.iter().any(|a| a == "--release"), "{args:?}");
+            assert!(
+                args.windows(2).any(|w| w == ["--features", "iroh"]),
+                "{args:?}"
+            );
+            let bin = image_binary(std::path::Path::new("/iso"), t);
+            assert_eq!(
+                bin,
+                std::path::Path::new("/iso/target")
+                    .join(t)
+                    .join("image/azinit")
+            );
+        }
+    }
+
+    /// With `panic = "abort"` nothing unwinds and init's panic hook prints no backtrace, so the
+    /// image carries no unwind tables: none for the Rust code, none for the C dependencies.
+    #[test]
+    fn the_image_binaries_carry_no_unwind_tables() {
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let f = image_rustflags(t, "");
+            assert!(f.contains("-C force-unwind-tables=no"), "{f}");
+            let env = image_c_env(t);
+            for name in [
+                format!("CFLAGS_{t}"),
+                format!("CFLAGS_{}", t.replace('-', "_")),
+            ] {
+                let v = env
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or_else(|| panic!("{name} not set"));
+                assert!(
+                    v.contains("-fno-asynchronous-unwind-tables")
+                        && v.contains("-fno-unwind-tables"),
+                    "{name}={v}"
+                );
+            }
+        }
+        // what would read them: a backtrace, which init never captures or prints
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src");
+        let mut stack = vec![manifest];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    assert!(
+                        !text.contains("Backtrace::") && !text.contains("RUST_BACKTRACE"),
+                        "{} reads a backtrace",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+
+    /// One TLS provider in the node: iroh on aws-lc-rs like everything else, so `ring` is not in
+    /// the image and two providers can never race for `install_default`.
+    #[test]
+    fn iroh_uses_the_one_crypto_provider() {
+        for c in ["crates/azinit/Cargo.toml", "crates/azlin-client/Cargo.toml"] {
+            let m: toml::Value = toml::from_str(&iso_file(c)).unwrap();
+            let feats: Vec<&str> = m["dependencies"]["iroh"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|f| f.as_str())
+                .collect();
+            assert!(feats.contains(&"tls-aws-lc-rs"), "{c}: {feats:?}");
+            assert!(!feats.contains(&"tls-ring"), "{c}: {feats:?}");
+        }
+    }
+
+    /// mkfs.xfs links all of libxfs and uses a part of it: built for size, with dead sections
+    /// dropped by the linker. libblkid stays (the guard against overwriting a file system).
+    #[test]
+    fn mkfs_xfs_is_built_for_size_and_drops_unused_sections() {
+        let s = iso_file("image/mkxfs.sh");
+        let cflags = s
+            .lines()
+            .find(|l| l.starts_with("export CFLAGS="))
+            .expect("export CFLAGS");
+        for want in [
+            "-Os",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wl,--gc-sections",
+        ] {
+            assert!(cflags.contains(want), "{cflags} lacks {want}");
+        }
+        assert!(!cflags.contains("-O2"), "{cflags}");
+        assert!(s.contains("libblkid"));
+    }
+
+    /// The fragments as one list of (option, value) per image, as build.sh gets them
+    /// (`profiles::merged_fragment`: common.config, the arch's platform, every profile of the arch).
+    fn kernel_options() -> Vec<(String, Vec<(String, String)>)> {
+        azlin_proto::profile::Arch::ALL
+            .into_iter()
+            .map(|arch| {
+                let slugs: Vec<String> = crate::ctl::profiles::of_arch(arch)
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| p.slug)
+                    .collect();
+                let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+                let text = crate::ctl::profiles::merged_fragment(arch, &refs).unwrap();
+                let opts = text
+                    .lines()
+                    .filter_map(|l| l.trim().split_once('='))
+                    .filter(|(k, _)| k.starts_with("CONFIG_"))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                (arch.as_str().to_string(), opts)
+            })
+            .collect()
+    }
+
+    /// The last value a target's fragments give `option` (a later line wins in Kconfig).
+    fn value<'a>(opts: &'a [(String, String)], option: &str) -> Option<&'a str> {
+        opts.iter()
+            .rev()
+            .find(|(k, _)| k == option)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The kernel's hardening, kept in every image and named in the fragments, so build.sh
+    /// fails when a dependency change would quietly drop one. VMAP_STACK and INIT_STACK_ALL_ZERO
+    /// were defaults until now; named, they are checked like the rest.
+    #[test]
+    fn every_kernel_keeps_its_hardening_options() {
+        for (t, opts) in kernel_options() {
+            for on in [
+                "CONFIG_STRICT_KERNEL_RWX",
+                "CONFIG_RANDOMIZE_BASE",
+                "CONFIG_STACKPROTECTOR",
+                "CONFIG_STACKPROTECTOR_STRONG",
+                "CONFIG_SECCOMP",
+                "CONFIG_VMAP_STACK",
+                "CONFIG_INIT_STACK_ALL_ZERO",
+            ] {
+                assert_eq!(value(&opts, on), Some("y"), "{t}: {on}");
+            }
+            // no runtime code loading
+            assert_eq!(value(&opts, "CONFIG_MODULES"), Some("n"), "{t}");
+        }
+        // build.sh checks the options turned off too, so a `select` cannot bring one back
+        let build = iso_file("image/build.sh");
+        assert!(
+            build.contains("CONFIG_*=n)"),
+            "build.sh does not check the =n options"
+        );
+    }
+
+    /// The memory-pressure guard reads /proc/pressure/memory, which exists only with PSI.
+    /// Transparent hugepages stay off: their compaction stalls are latency spikes the guard would
+    /// read as pressure, and the node's allocator does not need them.
+    #[test]
+    fn the_kernel_reports_memory_pressure_and_keeps_transparent_hugepages_off() {
+        for (t, opts) in kernel_options() {
+            assert_eq!(value(&opts, "CONFIG_PSI"), Some("y"), "{t}");
+            assert_eq!(
+                value(&opts, "CONFIG_TRANSPARENT_HUGEPAGE"),
+                Some("n"),
+                "{t}"
+            );
+        }
+    }
+
+    /// The node mounts XFS (data disks), FAT (the ESP with node.toml) and the kernel's own
+    /// pseudo file systems; every other file system is parsing code for disks it never sees.
+    #[test]
+    fn no_unused_filesystem_is_enabled() {
+        let allowed = [
+            "CONFIG_XFS_FS",
+            "CONFIG_VFAT_FS",
+            "CONFIG_PROC_FS",
+            "CONFIG_SYSFS",
+            "CONFIG_TMPFS",
+        ];
+        for (t, opts) in kernel_options() {
+            for (k, v) in &opts {
+                if k.ends_with("_FS") && v == "y" && value(&opts, k) == Some("y") {
+                    assert!(allowed.contains(&k.as_str()), "{t}: {k} is enabled");
+                }
+            }
+            for off in ["CONFIG_EXT4_FS", "CONFIG_BTRFS_FS", "CONFIG_ISO9660_FS"] {
+                assert_eq!(value(&opts, off), Some("n"), "{t}: {off}");
+            }
+        }
+    }
+
+    /// Interfaces nothing on the node calls stay out of the kernel: raw packet sockets (DHCP
+    /// uses a UDP socket bound to the interface), legacy AIO, io_uring, file handles
+    /// (open_by_handle_at), inotify, signalfd and timerfd (tokio uses epoll and eventfd). Each is
+    /// attack surface, and AF_PACKET and io_uring have a history of local privilege escalations.
+    #[test]
+    fn the_kernel_leaves_out_interfaces_the_node_never_calls() {
+        let off = [
+            "CONFIG_PACKET",
+            "CONFIG_AIO",
+            "CONFIG_IO_URING",
+            "CONFIG_FHANDLE",
+            "CONFIG_INOTIFY_USER",
+            "CONFIG_SIGNALFD",
+            "CONFIG_TIMERFD",
+        ];
+        for (t, opts) in kernel_options() {
+            for o in off {
+                assert_eq!(value(&opts, o), Some("n"), "{t}: {o}");
+            }
+        }
+        // the node's code does not call them either
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src");
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for call in [
+                        "AF_PACKET",
+                        "io_submit",
+                        "io_uring_setup",
+                        "open_by_handle_at",
+                        "inotify_init",
+                        "signalfd(",
+                        "timerfd_create",
+                    ] {
+                        assert!(!text.contains(call), "{} calls {call}", p.display());
+                    }
+                }
+            }
+        }
+    }
+
+    /// build.sh writes the initramfs list it builds with; a second, hand-kept copy only drifts.
+    #[test]
+    fn the_initramfs_list_exists_only_as_build_sh_writes_it() {
+        let stale =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/initramfs.list");
+        assert!(!stale.exists(), "{}", stale.display());
     }
 }

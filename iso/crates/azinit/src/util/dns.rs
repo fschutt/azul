@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use super::trust::TrustPolicy;
 use serde_json::json;
 
 /// The file on the first data disk that keeps the last good answers across restarts.
@@ -254,6 +256,23 @@ pub fn fallback_servers(configured: &[String]) -> Result<(Vec<Server>, Vec<Serve
     Ok((encrypted, plain))
 }
 
+/// What the encrypted fallback tier's TLS trusts: the default servers (Quad9 and Cloudflare) are
+/// known, so their CAs' roots only ([`TrustPolicy::public_dns`]); servers the operator names are
+/// not, so the public set. A `dns_fallback` that does not parse means the default servers.
+pub fn fallback_policy(configured: &[String]) -> TrustPolicy {
+    let default = match fallback_servers(configured) {
+        Ok(servers) => servers == default_fallback(),
+        Err(_) => true,
+    };
+    if !default {
+        return TrustPolicy::WebPki;
+    }
+    TrustPolicy::public_dns().unwrap_or_else(|e| {
+        log::error!(target: "azlin::dns", "the DNS fallback's trusted roots do not load ({e}): its DoT and DoH are not trusted");
+        TrustPolicy::Pinned(Vec::new())
+    })
+}
+
 /// The public resolvers of the default fallback: Quad9 first (no logging, Swiss), then Cloudflare.
 /// Each with the name its certificate carries.
 const PUBLIC: [(&str, [Ipv4Addr; 2]); 2] = [
@@ -306,15 +325,22 @@ struct N0Tier {
 }
 
 impl N0Tier {
-    /// `servers`, or the system's configuration (`/etc/resolv.conf`) when `system`.
-    fn new(label: &str, servers: &[Server], system: bool, min_ttl_secs: i64) -> N0Tier {
+    /// `servers`, or the system's configuration (`/etc/resolv.conf`) when `system`; DoT and DoH
+    /// trust what `trust` names.
+    fn new(
+        label: &str,
+        servers: &[Server],
+        system: bool,
+        min_ttl_secs: i64,
+        trust: &TrustPolicy,
+    ) -> N0Tier {
         let mut b = n0_dns_resolver::DnsResolver::builder()
             .nameservers(servers.iter().map(to_n0))
             .cache_min_ttl(Duration::from_secs(min_ttl_secs.max(0) as u64));
         if system {
             b = b.use_system_config();
         }
-        if let Some(tls) = tls_client_config() {
+        if let Some(tls) = tls_client_config(trust) {
             b = b.tls_client_config(tls);
         }
         N0Tier {
@@ -340,11 +366,9 @@ fn to_n0(s: &Server) -> n0_dns_resolver::Nameserver {
     }
 }
 
-/// DoT and DoH trust the public web PKI, with the node's crypto provider (aws-lc-rs).
-fn tls_client_config() -> Option<rustls::ClientConfig> {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
+/// The TLS of DoT and DoH: the roots `trust` names, with the node's crypto provider (aws-lc-rs).
+pub(crate) fn tls_client_config(trust: &TrustPolicy) -> Option<rustls::ClientConfig> {
+    let roots = super::trust::roots_for(trust);
     match rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -620,11 +644,13 @@ impl NodeResolver {
                 default_fallback()
             }
         };
+        // the primary's servers are the operator's (or the system's): their CA is not known
         let mut tiers: Vec<Box<dyn Upstream>> = vec![Box::new(N0Tier::new(
             "primary",
             &primary,
             primary.is_empty(),
             opts.min_ttl_secs,
+            &TrustPolicy::WebPki,
         ))];
         if !encrypted.is_empty() {
             tiers.push(Box::new(N0Tier::new(
@@ -632,6 +658,7 @@ impl NodeResolver {
                 &encrypted,
                 false,
                 opts.min_ttl_secs,
+                &fallback_policy(fallback),
             )));
         }
         if !plain.is_empty() {
@@ -640,6 +667,7 @@ impl NodeResolver {
                 &plain,
                 false,
                 opts.min_ttl_secs,
+                &TrustPolicy::WebPki,
             )));
         }
         NodeResolver::with_options(tiers, cache, opts)
@@ -1693,5 +1721,22 @@ mod tests {
         let (enc, plain) = fallback_servers(&strings(&["off"])).unwrap();
         assert!(enc.is_empty() && plain.is_empty());
         assert!(fallback_servers(&strings(&["nonsense"])).is_err());
+    }
+
+    /// The default fallback's far ends are known, so its TLS trusts their CAs only; servers the
+    /// operator names (a fallback or the primary tier) are unknown and keep the public set.
+    #[test]
+    fn the_encrypted_fallback_pins_its_providers_roots_only_when_it_is_the_default() {
+        use crate::util::trust::TrustPolicy;
+        assert_eq!(fallback_policy(&[]), TrustPolicy::public_dns().unwrap());
+        assert_eq!(
+            fallback_policy(&strings(&["tls://9.9.9.9#dns.quad9.net"])),
+            TrustPolicy::WebPki
+        );
+        // a broken entry falls back to the default servers, and with them to their roots
+        assert_eq!(
+            fallback_policy(&strings(&["nonsense"])),
+            TrustPolicy::public_dns().unwrap()
+        );
     }
 }

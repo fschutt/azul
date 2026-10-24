@@ -1,0 +1,26 @@
+id = "srv-restore-onto-replacement"
+class = "server"
+title = "The server is lost and rebuilt from the off-site copy on a replacement (HARDEN25's server add --replace and its drill): the client converges, deletes nothing, every file reads back"
+rules = ["V4", "D3", "S15"]
+sources = ["MAGENTA-001"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-restore-onto-replacement"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+# offsite-replace-drill is on local/harden25 (not on main yet): merge it first.
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 30, text_prefix = "doc" },
+  { do = "sync", device = "a" },
+  { do = "run", cmd = "{harness}/dc/server.sh offsite-wait-caught-up 600", timeout = 700 },
+  { do = "run", cmd = "{harness}/dc/server.sh chaos offsite-replace-drill", timeout = 3600 },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+  { check = "trash_empty", device = "a" },
+  { check = "files_count", device = "a", count = 30 },
+]

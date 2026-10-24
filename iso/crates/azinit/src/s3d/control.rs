@@ -250,17 +250,17 @@ fn signer_of(trust: &Trust, row: &AccessKeyFields<'_>, sig: Option<&str>) -> Opt
     trust.trusted.iter().find(signed).map(|p| p.gen)
 }
 
-/// One `releases` row: where one target's kernel of a version is.
+/// One active image for this node's profile and arch (`images` joined with `image_profiles`).
+/// Nothing in it is trusted: the node checks the manifest's signature and its own facts.
 #[derive(Debug, Clone)]
-pub struct ReleaseRow {
-    /// The image target, like `cloud-x86`.
-    pub target: String,
-    /// Where the kernel file is.
-    pub url: String,
-    /// The kernel's SHA-256 (hex), checked against the signed `SHA256SUMS` too.
-    pub sha256: String,
-    /// The signature of the version's `SHA256SUMS`.
-    pub sig: String,
+pub struct ImageRow {
+    /// `images.id`: names its signatures and approvals.
+    pub id: i64,
+    /// The image line (`generic-x86-v1`): the prefix of its chunks' target in `release_blobs`.
+    pub image_slug: String,
+    pub version: String,
+    /// The manifest, byte-exact as signed.
+    pub manifest: String,
 }
 
 /// The node's connection to the control plane and what it knows from it.
@@ -789,42 +789,81 @@ impl Control {
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
     }
 
-    /// The `releases` rows of one version, for the node-side upgrade; empty without a control
-    /// plane.
-    pub async fn release_rows(&self, version: &str) -> Result<Vec<ReleaseRow>, ControlError> {
+    /// The active images covering `profile` for `arch`; empty without a control plane.
+    pub async fn active_images(&self, profile: &str, arch: &str) -> Result<Vec<ImageRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
         let rows = c
             .query(
-                "select target, url, sha256, sig from releases where version = ?",
-                args![version],
+                "select i.id, i.image_slug, i.version, i.manifest from images i join image_profiles p \
+                 on p.image_id = i.id where p.slug = ? and i.arch = ? and i.state = 'active'",
+                args![profile, arch],
             )
             .await?;
         Ok(rows
             .iter()
-            .map(|r| ReleaseRow {
-                target: r.str("target"),
-                url: r.str("url"),
-                sha256: r.str("sha256"),
-                sig: r.str("sig"),
+            .map(|r| ImageRow {
+                id: r.i64("id"),
+                image_slug: r.str("image_slug"),
+                version: r.str("version"),
+                manifest: r.str("manifest"),
             })
             .collect())
     }
 
-    /// Release `version`'s file for `target` as the control database stores it
-    /// (`release_blobs`), at most `cap` bytes; an error when there is no control plane, it does
-    /// not answer, or it holds no such file.
-    pub async fn release_blob(
+    /// An image's signatures (`image_sigs.sig`) and its phones' approvals (`image_approvals`).
+    pub async fn image_evidence(&self, image_id: i64) -> Result<(Vec<String>, Vec<String>), ControlError> {
+        let Some(c) = &self.client else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let sigs = c
+            .query("select sig from image_sigs where image_id = ?", args![image_id])
+            .await?
+            .iter()
+            .map(|r| r.str("sig"))
+            .collect();
+        let approvals = c
+            .query(
+                "select approval_text from image_approvals where image_id = ?",
+                args![image_id],
+            )
+            .await?
+            .iter()
+            .map(|r| r.str("approval_text"))
+            .collect();
+        Ok((sigs, approvals))
+    }
+
+    /// Every approver list (`approver_sets`), oldest first: the node walks them from the one it holds.
+    pub async fn approver_lists(&self) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
+        let Some(c) = &self.client else {
+            return Ok(Vec::new());
+        };
+        Ok(c
+            .query("select seq, doc, sigs from approver_sets order by seq", vec![])
+            .await?
+            .iter()
+            .map(|r| azlin_proto::approval::ListRow {
+                seq: u64::try_from(r.i64("seq")).unwrap_or(0),
+                doc: r.str("doc"),
+                sigs: r.str("sigs"),
+            })
+            .collect())
+    }
+
+    /// An image's `artifact` from the control database, every chunk checked against the manifest
+    /// as it arrives (`azlin_proto::image::read_artifact`).
+    pub async fn image_artifact(
         &self,
+        image_slug: &str,
         version: &str,
-        target: &str,
-        cap: usize,
+        artifact: &azlin_proto::image::Artifact,
     ) -> Result<Vec<u8>, String> {
         let Some(c) = &self.client else {
             return Err("no control plane".into());
         };
-        azlin_proto::release::read_blob(c, version, target, cap).await
+        azlin_proto::image::read_artifact(c, image_slug, version, artifact).await
     }
 
     pub async fn poll_once(&self) -> Result<(), ControlError> {
@@ -1311,6 +1350,50 @@ mod tests {
             c.get().block_key.is_none(),
             "not the signed blocks.box_pubkey"
         );
+    }
+
+    /// `server add --replace`: the replacement's row takes the lost node's block and slot, and the
+    /// node joins that block (and so serves its buckets) only when a trusted generation signed
+    /// the row. An unsigned or forged row never moves a fresh node into a block.
+    #[test]
+    fn a_replacement_takes_the_lost_node_s_block_only_when_the_operator_signed_its_row() {
+        let f = fx();
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let (sign, boxk) = f.seed.public_keys();
+        let replacement = azlin_proto::control::Node {
+            id: 1,
+            block_id: 7,
+            slot: 0,
+            name: "s1".into(),
+            sign_pubkey: sign,
+            box_pubkey: boxk,
+            cluster_addr: "10.0.0.2:7000".into(),
+            public_url: "http://10.0.0.2:9000".into(),
+            desired_release: None,
+            created_at: f.now,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            profile: None,
+            datacenter: None,
+        };
+        let signed = |by: &MasterKey| rowsig::RowSig {
+            sig: Some(by.sign_row(&rowsig::node_msg(&replacement, 1))),
+            version: 1,
+        };
+        assert_eq!(
+            c.own_block(&gens, replacement.clone(), signed(&m0)).ok(),
+            Some(7)
+        );
+        let unsigned = rowsig::RowSig {
+            sig: None,
+            version: 1,
+        };
+        assert!(c.own_block(&gens, replacement.clone(), unsigned).is_err());
+        let forged = signed(&evil);
+        assert!(c.own_block(&gens, replacement, forged).is_err(), "forged");
     }
 
     #[test]

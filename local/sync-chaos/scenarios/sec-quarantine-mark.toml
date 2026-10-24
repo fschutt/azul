@@ -1,0 +1,12 @@
+id = "sec-quarantine-mark"
+class = "security"
+title = "Files from someone else's device in a shared folder get the system's quarantine mark (com.apple.quarantine, Windows Mark of the Web), so Gatekeeper and SmartScreen check them"
+rules = ["S18", "M1"]
+sources = []
+platforms = ["macos", "windows"]
+mode = "host"
+status = "pending"
+pending = "the reference sets no attributes; the v1 engine does, per the plan's S18"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "An executable downloaded from a share participant carries the quarantine mark; one from the user's own devices does not need it."

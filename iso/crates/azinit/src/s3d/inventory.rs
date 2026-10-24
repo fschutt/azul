@@ -277,7 +277,7 @@ pub fn blank_disks() -> Vec<String> {
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
-    let process_mode = super::upgrade::image_target().is_none();
+    let process_mode = !super::upgrade::under_init();
     let mut disks = Vec::new();
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();
@@ -358,8 +358,49 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
             Some(time_failed.is_none())
         },
         firewall: Some(node.cfg.firewall.enabled && firewall_failed.is_none()),
+        arch: azlin_proto::profile::Arch::of_this_build().map(|a| a.as_str().to_string()),
+        cpu_level: azlin_proto::profile::Arch::of_this_build()
+            .and_then(super::upgrade::cpu_level)
+            .map(|l| l.as_str().to_string()),
+        // the machine's own controllers: a process-mode node's host is none of the fleet's
+        devices: if process_mode {
+            Vec::new()
+        } else {
+            device_lines(Path::new("/sys"))
+        },
     };
     (inv, serials)
+}
+
+/// This machine's storage, network and IPMI functions as profile device lines (sysfs), sorted;
+/// one without a driver is an error event, since the node cannot use what it does not drive.
+fn device_lines(sys: &Path) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(sys.join("bus/pci/devices")) else {
+        return Vec::new();
+    };
+    let read = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default();
+    let mut out: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let driver = std::fs::read_link(p.join("driver"))
+                .ok()
+                .and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
+            azlin_proto::profile::sysfs_device_line(
+                &read(&p, "vendor"),
+                &read(&p, "device"),
+                &read(&p, "subsystem_vendor"),
+                &read(&p, "subsystem_device"),
+                &read(&p, "class"),
+                driver.as_deref(),
+            )
+        })
+        .collect();
+    out.sort();
+    for l in out.iter().filter(|l| l.ends_with(" -") && !l.contains(" 0c07 ")) {
+        crate::event!(log::Level::Error, "hardware", "no driver bound to {l}: the image cannot use it");
+    }
+    out
 }
 
 /// The signed row of what the node finds now.

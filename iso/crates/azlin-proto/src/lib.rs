@@ -25,6 +25,8 @@
 
 pub mod acme;
 pub mod alerts;
+#[cfg(feature = "approvals")]
+pub mod approval;
 pub mod claim;
 pub mod control;
 pub mod creds;
@@ -34,6 +36,7 @@ pub mod disklife;
 pub mod errors;
 pub mod hrana;
 pub mod hwcheck;
+pub mod image;
 pub mod ingest;
 pub mod inventory;
 pub mod keys;
@@ -46,12 +49,15 @@ pub mod paging;
 pub mod pghealth;
 pub mod placement;
 pub mod prices;
+pub mod profile;
 pub mod raft;
 pub mod receipt;
 pub mod release;
 pub mod retry;
 pub mod rowsig;
 pub mod rpc;
+#[cfg(feature = "shares")]
+pub mod shamir;
 pub mod s3req;
 pub mod shard;
 pub mod share;

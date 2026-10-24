@@ -154,8 +154,10 @@ pub fn mount_data(uid: u32) -> Vec<String> {
     mount_data_returning(uid, &[])
 }
 
-/// The mount options of a data disk: noatime (reads cause no metadata writes), logbsize=256k
-/// (larger XFS log buffers, for the many small metadata updates of an object store). A disk
+/// The mount options of a data disk: noatime (reads cause no metadata writes, so cached inodes
+/// stay clean), logbsize=256k (larger XFS log buffers, for the many small metadata updates of an
+/// object store). XFS's own defaults (inode64, 8 log buffers) already suit metadata caching; its
+/// inode cache is kept by vm.vfs_cache_pressure (`s3d::memory::kernel`). A disk
 /// whose dead mount was just let go of (`returning`) also gets `nouuid`: the shut-down file
 /// system stays in the kernel while anything still holds a file on it, and XFS refuses a second
 /// file system with its UUID until then. It cannot be the same disk mounted twice: init mounts

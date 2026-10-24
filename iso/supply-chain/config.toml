@@ -31,6 +31,12 @@ audit-as-crates-io = false
 [policy.azlin-client]
 audit-as-crates-io = false
 
+[policy.azlin-compress]
+audit-as-crates-io = false
+
+[policy.azlin-preflate]
+audit-as-crates-io = false
+
 [policy.azlin-proto]
 audit-as-crates-io = false
 
@@ -39,6 +45,11 @@ audit-as-crates-io = false
 
 [policy.azlin-token]
 audit-as-crates-io = false
+
+[[exemptions.adler2]]
+version = "2.0.1"
+criteria = "safe-to-deploy"
+notes = "Adler-32 for miniz_oxide (flate2, the deflate decoder azlin-compress and its tests use); new with azlin-compress; not read."
 
 [[exemptions.aead]]
 version = "0.5.2"
@@ -260,6 +271,11 @@ criteria = "safe-to-deploy"
 version = "5.2.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.bytemuck]]
+version = "1.25.2"
+criteria = "safe-to-deploy"
+notes = "POD casts for wide / safe_arch, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); its unsafe is the casting itself; not read."
+
 [[exemptions.byteorder]]
 version = "1.5.0"
 criteria = "safe-to-deploy"
@@ -380,6 +396,11 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.cpu-time]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "per-thread CPU time (libc / winapi calls), through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform), on Windows only in this tree; not read."
+
 [[exemptions.cpubits]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -395,6 +416,11 @@ criteria = "safe-to-deploy"
 [[exemptions.crc-fast]]
 version = "1.10.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.crc32fast]]
+version = "1.5.3"
+criteria = "safe-to-deploy"
+notes = "CRC-32 for azlin-compress (PNG chunk and gzip trailer checks) and flate2; SIMD paths are unsafe; build.rs read (build-script-policy.toml); library not read."
 
 [[exemptions.critical-section]]
 version = "1.2.0"
@@ -463,6 +489,16 @@ criteria = "safe-to-deploy"
 [[exemptions.data-encoding-macro-internal]]
 version = "0.1.19"
 criteria = "safe-to-deploy"
+
+[[exemptions.default-boxed]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "heap-allocated Default for large structs, used by azlin-preflate (vendored preflate-rs) and lepton_jpeg; a few unsafe pointer writes; not read."
+
+[[exemptions.default-boxed-derive]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "the derive of default-boxed; proc macro read (build-script-policy.toml)."
 
 [[exemptions.defmt]]
 version = "1.1.1"
@@ -628,6 +664,11 @@ criteria = "safe-to-deploy"
 version = "0.5.7"
 criteria = "safe-to-deploy"
 
+[[exemptions.flate2]]
+version = "1.1.10"
+criteria = "safe-to-deploy"
+notes = "deflate / zlib / gzip for azlin-compress (the deflate checks of the containers transform), azlin-preflate and lepton_jpeg; the default rust_backend (miniz_oxide); not read."
+
 [[exemptions.fluent]]
 version = "0.17.0"
 criteria = "safe-to-deploy"
@@ -727,6 +768,16 @@ criteria = "safe-to-deploy"
 [[exemptions.ghash]]
 version = "0.5.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.git-version]]
+version = "0.3.9"
+criteria = "safe-to-deploy"
+notes = "the version string through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); a re-export of git-version-macro; no unsafe."
+
+[[exemptions.git-version-macro]]
+version = "0.3.9"
+criteria = "safe-to-deploy"
+notes = "proc macro running git describe for lepton_jpeg's version string; read (build-script-policy.toml): its output does not reach the Lepton header."
 
 [[exemptions.gloo-timers]]
 version = "0.3.0"
@@ -1036,6 +1087,11 @@ criteria = "safe-to-deploy"
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.lepton_jpeg]]
+version = "0.5.8"
+criteria = "safe-to-deploy"
+notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (iso/docs/COMPRESSION-FORMAT.md); not read beyond its API and header writer."
+
 [[exemptions.libc]]
 version = "0.2.190"
 criteria = "safe-to-deploy"
@@ -1119,6 +1175,11 @@ criteria = "safe-to-deploy"
 [[exemptions.minimal-lexical]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.miniz_oxide]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "flate2's pure-Rust deflate backend; new with azlin-compress; not read."
 
 [[exemptions.mio]]
 version = "1.2.4"
@@ -1712,6 +1773,11 @@ criteria = "safe-to-deploy"
 version = "0.17.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.safe_arch]]
+version = "0.9.3"
+criteria = "safe-to-deploy"
+notes = "SIMD intrinsics behind safe functions for wide, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); unsafe is the intrinsics; not read."
+
 [[exemptions.salsa20]]
 version = "0.10.2"
 criteria = "safe-to-deploy"
@@ -1844,6 +1910,11 @@ criteria = "safe-to-deploy"
 version = "3.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.simd-adler32]]
+version = "0.3.10"
+criteria = "safe-to-deploy"
+notes = "SIMD Adler-32 for miniz_oxide; new with azlin-compress; not read."
+
 [[exemptions.simd_cesu8]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -1929,6 +2000,11 @@ version = "2.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.syn]]
+version = "1.0.109"
+criteria = "safe-to-deploy"
+notes = "syn 1 for default-boxed-derive (proc macro, build time only); build.rs read (build-script-policy.toml)."
+
+[[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-deploy"
 
@@ -1975,6 +2051,11 @@ criteria = "safe-to-deploy"
 [[exemptions.thiserror-impl]]
 version = "2.0.21"
 criteria = "safe-to-deploy"
+
+[[exemptions.thread-priority]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "thread priority calls (libc / winapi), through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform), on Linux and Windows only; not read."
 
 [[exemptions.thread_local]]
 version = "1.1.10"
@@ -2246,6 +2327,11 @@ version = "1.0.10"
 criteria = "safe-to-deploy"
 notes = "1.0.9 -> 1.0.10 read with cargo vet diff: the emSign ECC Root CA - G3 anchor removed (RUSTSEC-2026-0381/0383) and the version and rust-version bumped; no code changed."
 
+[[exemptions.wide]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "portable SIMD types for Lepton's DCT, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); not read."
+
 [[exemptions.widestring]]
 version = "1.2.1"
 criteria = "safe-to-deploy"
@@ -2478,6 +2564,26 @@ criteria = "safe-to-deploy"
 version = "0.11.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.zlib-rs]]
+version = "0.6.8"
+criteria = "safe-to-deploy"
+notes = "in the lock only through flate2's weak feature runtime_detection = [\"zlib-rs?/std\"]; flate2's zlib-rs backend is enabled by nothing in this tree, so it is never built."
+
 [[exemptions.zmij]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.zstd]]
+version = "0.13.3"
+criteria = "safe-to-deploy"
+notes = "the zstd binding azlin-compress uses (the version azul-storage pins); not read."
+
+[[exemptions.zstd-safe]]
+version = "7.3.0"
+criteria = "safe-to-deploy"
+notes = "zstd's safe layer over zstd-sys; build.rs read (build-script-policy.toml); library not read."
+
+[[exemptions.zstd-sys]]
+version = "2.1.2+zstd.1.5.7"
+criteria = "safe-to-deploy"
+notes = "libzstd 1.5.7 (C) compiled by build.rs with cc, as in azul-storage; build.rs read (build-script-policy.toml); the C library not read."

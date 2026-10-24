@@ -220,14 +220,9 @@ mod file {
         std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
     }
 
+    /// The file's key: the derivation the release keys' sealed files use too (ctl/relkey.rs).
     fn key(pass: &str, salt: &[u8]) -> Result<[u8; 32], String> {
-        let mut out = [0u8; 32];
-        let params = argon2::Params::new(64 * 1024, 3, 1, Some(32))
-            .map_err(|e| format!("argon2 parameters: {e}"))?;
-        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-            .hash_password_into(pass.as_bytes(), salt, &mut out)
-            .map_err(|e| format!("argon2: {e}"))?;
-        Ok(out)
+        super::super::relkey::derive_key(pass, salt, super::super::relkey::COST).map(|k| *k)
     }
 
     fn load() -> Result<(Vec<u8>, BTreeMap<String, String>), String> {

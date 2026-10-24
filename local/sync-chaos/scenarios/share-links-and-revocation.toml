@@ -1,0 +1,12 @@
+id = "share-links-and-revocation"
+class = "security"
+title = "Shares: new files in a shared folder readable by every recipient at once, links that expire revoke only the link, revocation ends access, only the owner creates a share"
+rules = ["M1", "S14"]
+sources = ["FILEN-028", "SYNCCOM-024", "MBOX-007", "MBOX-012", "ICLOUD-014", "TERABOX-015", "KOOFR-025", "SYNCCOM-022"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "needs share-key distribution in the upload transaction (azul-storage sharing.rs today shares chosen files by link)"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A file uploaded into a shared folder is wrapped for every recipient in the same commit; an expiring link deletes nothing; a revoked share key reads nothing new; link abuse is handled per link on a domain apart from the app."

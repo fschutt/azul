@@ -1,0 +1,19 @@
+id = "srv-s3-conformance"
+class = "server"
+title = "S3 compatibility as rclone, the AWS CLI and the Ceph s3-tests use it (what 'rclone works' means: plain drives byte for byte; encrypted drives store AZL1 objects only AzDrive reads)"
+rules = ["V1"]
+sources = ["INFOMANIAK-006", "INFOMANIAK-004", "MBOX-004"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-s3-conformance"
+adapters = ["azcloud"]
+needs = ["stack"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "run", cmd = "{harness}/dc/server.sh azctl test e2e --processes --no-up --only aws --only rclone", timeout = 3600 },
+  { do = "run", cmd = "{harness}/dc/server.sh azctl test s3tests", timeout = 3600 },
+]
+expect = [
+  { check = "run_ok", cmd = "true" },
+]
