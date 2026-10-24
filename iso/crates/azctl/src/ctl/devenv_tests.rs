@@ -745,3 +745,24 @@ fn the_dev_token_server_sells_through_the_payment_sandbox() {
         ["http://127.0.0.1:8081/v1/webhook/{provider}"]
     );
 }
+
+/// The plan names the database the control plane runs on: AzCtl's own stand-in for Turso by
+/// default, sqld when the settings choose it.
+#[test]
+fn the_up_plan_names_the_database_the_control_plane_runs_on() {
+    use crate::localcfg::{DbEngine, LocalConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = LocalConfig::default();
+    cfg.paths.state_dir = Some(dir.path().to_path_buf());
+    let io = || crate::ctx::Io::new(Vec::new(), Vec::new());
+    let (_run, entered) = crate::ctx::begin(io().with_local(cfg.clone()));
+    let builtin = up_plan(&opts(0, "2+1"), false, None).unwrap().steps.join("\n");
+    drop(entered);
+    assert!(builtin.contains("stand-in for Turso"), "{builtin}");
+    assert!(builtin.contains("127.0.0.1:8080"), "{builtin}");
+    cfg.db.engine = Some(DbEngine::Sqld);
+    let (_run, entered) = crate::ctx::begin(io().with_local(cfg));
+    let sqld = up_plan(&opts(0, "2+1"), false, None).unwrap().steps.join("\n");
+    drop(entered);
+    assert!(sqld.contains("sqld on 127.0.0.1:8080"), "{sqld}");
+}
