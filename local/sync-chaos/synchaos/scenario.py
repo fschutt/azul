@@ -18,13 +18,14 @@ STEPS = {
     "kill_loop", "clock", "fault", "tamper", "detach", "attach", "mount_inside",
     "unmount_inside", "bind_inside", "racer", "racer_stop", "sleep", "unpair", "pair",
     "wipe_state", "corrupt_state", "replace_root", "remove_root", "repeat", "run",
-    "alias_file", "check",
+    "alias_file", "check", "grow", "wait_growers", "soak",
 }
 CHECKS = {
     "file", "link", "outside_untouched", "remote_never_has", "remote_file", "remote_consistent",
     "problem", "conflict_copies", "kept_live", "kept", "trash_has", "trash_empty",
     "no_temp_files", "converged", "max_ops", "retry_after_respected", "files_count",
-    "remote_count", "run_ok", "free_at_least", "last_pass_quiet",
+    "remote_count", "run_ok", "free_at_least", "last_pass_quiet", "kept_soak", "state_private",
+    "mtime", "remote_puts",
 }
 REQUIRED = ("id", "class", "title", "rules", "platforms", "mode", "status")
 
@@ -44,7 +45,8 @@ class Scenario:
         self.cls = doc["class"]
         self.title = doc["title"]
         self.rules = list(doc["rules"])
-        self.refs = list(doc.get("refs", []))
+        # Catalogue ids of the competitors' reported bugs this scenario stands for.
+        self.sources = list(doc.get("sources", []))
         self.platforms = list(doc["platforms"])
         self.mode = doc["mode"]
         self.status = doc["status"]
@@ -71,6 +73,8 @@ class Scenario:
             raise ScenarioError(f"{p}: status {self.status!r}")
         if self.status == "pending" and not self.pending:
             raise ScenarioError(f"{p}: a pending scenario says why (pending = ...)")
+        if "refs" in self.doc:
+            raise ScenarioError(f"{p}: the catalogue ids go into sources = [...]")
         if self.mode != "host" and not self.linux_round:
             raise ScenarioError(f"{p}: a {self.mode} scenario names its exact command (linux_round = ...)")
         if not self.rules:

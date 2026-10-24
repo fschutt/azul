@@ -54,6 +54,8 @@ def segment_problem(seg):
         return "bytes that are not UTF-8 (an overlong or broken sequence)"
     if any(_is_control(c) for c in seg):
         return "a control character"
+    if any(0xFDD0 <= ord(c) <= 0xFDEF or (ord(c) & 0xFFFE) == 0xFFFE for c in seg):
+        return "a Unicode noncharacter"
     if len(seg.encode("utf-8")) > COMPONENT_MAX_BYTES:
         return f"a name longer than {COMPONENT_MAX_BYTES} bytes"
     return None

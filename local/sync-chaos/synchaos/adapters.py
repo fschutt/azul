@@ -94,6 +94,8 @@ class ReferenceClient(SyncClient):
                 "--reserve", str(dev.reserve), "--max-file", str(dev.max_file)]
         if dev.here:
             argv += ["--here", dev.here]
+        if dev.settle_ms:
+            argv += ["--settle-ms", str(dev.settle_ms)]
         subprocess.run(argv, env=self._env(world, dev), check=True, capture_output=True)
 
     def command(self, world, dev, confirm=False, env=None):

@@ -32,6 +32,7 @@ import signal
 import stat
 import sys
 import time
+import unicodedata
 import uuid
 import zlib
 from collections import defaultdict
@@ -73,6 +74,8 @@ MUTANTS = {
     "no-cas": "writes the index without checking that nobody committed meanwhile",
     "no-change-check": "uploads a file without checking it did not change while it was read",
     "no-journal": "keeps no journal, so a crash leaves temp files and repeats a conflict",
+    "drop-bad-entries": "drops remote entries it cannot read, as if the drive had deleted them",
+    "no-save-detect": "takes a file an app is saving (renamed to a temp name for a moment) for a delete",
 }
 UNSAFE = {m for m in os.environ.get("REFSYNC_UNSAFE", "").split(",") if m}
 
@@ -94,8 +97,10 @@ NAME_RULES = [
 ]
 DIR_RULES = [
     ".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100",
-    "$RECYCLE.BIN", "System Volume Information", ".git",
+    "$RECYCLE.BIN", "System Volume Information", ".git", "lost+found", ".Trash-*",
 ]
+# The format features this engine reads (none yet): an index that names another is left alone.
+KNOWN_FEATURES = set()
 
 
 def unsafe(name):
@@ -140,6 +145,12 @@ class HashMismatch(Exception):
     pass
 
 
+def private_open(path, flags):
+    """State files (the base, the journal, the logs) are readable by their owner only: they
+    name every file of the folder."""
+    return os.open(path, flags, 0o600)
+
+
 def read_json(path, default=None):
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as f:
@@ -150,7 +161,8 @@ def read_json(path, default=None):
 
 def write_json(path, doc):
     tmp = f"{path}.tmp-{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+    fd = private_open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
         json.dump(doc, f, indent=1, sort_keys=True, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
@@ -225,20 +237,32 @@ def zlib_chunks(f, cap):
             return
 
 
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
 class Rules:
+    """Names compare in NFC, so a rule typed on one system matches a name written decomposed
+    on another."""
+
     def __init__(self, extra):
-        self.extra = extra
+        self.extra = [nfc(p) for p in extra]
+
+    def _dir_rule(self, seg):
+        return any(fnmatch.fnmatchcase(seg, p) for p in DIR_RULES) or any(
+            fnmatch.fnmatchcase(seg, p.rstrip("/")) for p in self.extra if p.endswith("/"))
 
     def excluded(self, key, is_dir):
         if unsafe("no-ignore-rules"):
             return False
-        segs = key.split("/")
+        segs = nfc(key).split("/")
+        key = "/".join(segs)
         for seg in segs[:-1]:
-            if seg in DIR_RULES or any(fnmatch.fnmatchcase(seg, p.rstrip("/")) for p in self.extra if p.endswith("/")):
+            if self._dir_rule(seg):
                 return True
         name = segs[-1]
         if is_dir:
-            return name in DIR_RULES or any(fnmatch.fnmatchcase(name, p.rstrip("/")) for p in self.extra if p.endswith("/"))
+            return self._dir_rule(name)
         if name.startswith(TMP_PREFIX):
             return True
         if any(fnmatch.fnmatchcase(name, p) for p in NAME_RULES):
@@ -252,6 +276,10 @@ class Scan:
         self.unreadable = set()
         self.links = {}
         self.blocked = set()
+        # Folders seen, and the temp files an app is saving through (Word's ~WRL0002.tmp holds
+        # the old document for a moment): a delete whose bytes sit in one of them is a save.
+        self.dirs = set()
+        self.temps = []
         self.excluded = 0
         self.started_ns = time.time_ns()
 
@@ -285,13 +313,15 @@ class Engine:
     def journal(self, rec):
         if unsafe("no-journal"):
             return
-        with open(self._s("journal.jsonl"), "a", encoding="utf-8", errors="surrogateescape") as f:
+        fd = private_open(self._s("journal.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with open(fd, "a", encoding="utf-8", errors="surrogateescape") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
 
     def oplog(self, op, key, **more):
-        with open(self._s("ops.jsonl"), "a", encoding="utf-8", errors="surrogateescape") as f:
+        fd = private_open(self._s("ops.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with open(fd, "a", encoding="utf-8", errors="surrogateescape") as f:
             f.write(json.dumps(dict(t=now(), op=op, key=key, **more), ensure_ascii=False) + "\n")
 
     def finish(self, code):
@@ -308,6 +338,8 @@ class Engine:
         for attempt in range(RETRIES + 1):
             try:
                 return fn()
+            except rem.Unauthorized:
+                raise
             except rem.RateLimited as e:
                 if attempt == RETRIES:
                     raise
@@ -451,14 +483,22 @@ class Engine:
             d = self.ops.open_dir(rel)
         except (ThroughLink, CrossesMount):
             return
+        except OSError as e:
+            self.problem("unreadable", rel.rstrip("/"), f"the folder cannot be opened ({e.strerror}); nothing in it is taken for deleted")
+            if not unsafe("skip-unreadable"):
+                out.unreadable.add(rel.rstrip("/"))
+            return
+        if rel:
+            out.dirs.add(rel.rstrip("/"))
         try:
             try:
                 entries = self.ops.scandir(d)
             except OSError as e:
                 if rel == "":
                     raise
-                self.problem("unreadable", rel, f"the folder cannot be read ({e.strerror}); nothing in it is taken for deleted")
-                out.unreadable.add(rel.rstrip("/"))
+                self.problem("unreadable", rel.rstrip("/"), f"the folder cannot be read ({e.strerror}); nothing in it is taken for deleted")
+                if not unsafe("skip-unreadable"):
+                    out.unreadable.add(rel.rstrip("/"))
                 return
             for e in sorted(entries, key=lambda e: e.name):
                 self.scan_entry(d, rel, e.name, out, by_local, scanned_at, rules)
@@ -510,6 +550,14 @@ class Engine:
             return
         if rules.excluded(key, False):
             out.excluded += 1
+            out.temps.append(key)
+            return
+        settle = self.cfg.get("settle_ms", 0)
+        if settle and st.st_mtime_ns > time.time_ns() - settle * 1_000_000:
+            # Still being written (a download, an export, a copy): taken once it is quiet, and
+            # never a delete meanwhile.
+            out.unreadable.add(key)
+            self.problem("settling", key, "it changed moments ago; it is taken once it is quiet", "info")
             return
         why = names.key_problem(key)
         if why:
@@ -585,6 +633,13 @@ class Engine:
                     self.problem("remote-index-unreadable", "", f"{e}; nothing here is changed or deleted")
                     return self.finish(2)
                 gen, files, deleted = base["generation"], {}, {}
+            except rem.Unauthorized:
+                self.problem("sign-in-needed", "", "the drive refused this device's credentials; nothing changed here, edits wait until you sign in again")
+                return self.finish(0)
+            unknown = set(self.remote.features) - KNOWN_FEATURES
+            if unknown:
+                self.problem("update-needed", "", f"the drive uses format features this version does not know ({', '.join(sorted(unknown))}); it is left as it is until the app is updated")
+                return self.finish(2)
             if gen < base["generation"] and not unsafe("no-rollback-check"):
                 self.problem("remote-rollback", "", f"the drive answered generation {gen}, older than {base['generation']} seen before: a rolled-back or replayed index; nothing changed")
                 return self.finish(2)
@@ -593,9 +648,12 @@ class Engine:
                 self.report["held"] = True
                 return self.finish(3)
             try:
-                committed, uploaded = self.upload_and_commit(plan, gen, scan)
+                committed, uploaded = self.upload_and_commit(plan, gen, scan, files)
             except rem.CasConflict:
                 continue
+            except rem.Unauthorized:
+                self.problem("sign-in-needed", "", "the drive refused this device's credentials during the pass; nothing names what went up yet")
+                return self.finish(0)
             except rem.Offline:
                 self.problem("remote-offline", "", "the connection dropped during the pass; what is up stays up, nothing names it yet", "warning")
                 return self.finish(0)
@@ -615,7 +673,23 @@ class Engine:
             return key
         return names.fold(key, self.cfg["case_insensitive"], self.cfg["norm_insensitive"])
 
+    def entry_readable(self, entry):
+        """Whether a remote entry says what it is; one that does not (it failed to decrypt, it
+        names no content) is unknown, never a delete."""
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("kind", "file") == "link":
+            return isinstance(entry.get("target"), str)
+        h, b, size = entry.get("hash"), entry.get("blob"), entry.get("size")
+        return (isinstance(h, str) and len(h) == 64 and isinstance(b, str) and len(b) == 64
+                and isinstance(size, int) and size >= 0)
+
     def remote_ok(self, key, entry, scan, rules, frozen):
+        if not self.entry_readable(entry):
+            if not unsafe("drop-bad-entries"):
+                self.problem("remote-entry-unreadable", key, "the drive's entry for it cannot be read; it is left as it is here")
+                frozen.add(self.fold(key))
+            return False
         if not unsafe("no-name-check"):
             why = names.key_problem(key)
             if why:
@@ -627,6 +701,7 @@ class Engine:
             if why:
                 self.problem("invalid-here", key, f"this system cannot hold it ({why}); it stays on the drive, not renamed")
                 frozen.add(self.fold(key))
+                self.invalid_hashes.add(entry.get("hash"))
                 return False
             for risk in names.display_risks(key):
                 self.problem("display-risk", key, f"its name has {risk}", "warning")
@@ -651,10 +726,19 @@ class Engine:
                     self.problem("through-link", key, f"{prefix} here is a link or another disk; nothing is written through it")
                     frozen.add(self.fold(key))
                     return False
+                if prefix in scan.files:
+                    self.problem("type-conflict", key, f"{prefix} is a file here and a folder on the drive; both are kept as they are")
+                    frozen.add(self.fold(key))
+                    return False
+        if key in scan.dirs:
+            self.problem("type-conflict", key, "it is a folder here and a file on the drive; both are kept as they are")
+            frozen.add(self.fold(key))
+            return False
         return True
 
     def plan(self, base, scan, files, deleted, rules):
         frozen = set()
+        self.invalid_hashes = set()
         valid = {k: e for k, e in files.items() if self.remote_ok(k, e, scan, rules, frozen)}
         groups = defaultdict(lambda: {"local": [], "remote": [], "base": []})
         for k in scan.files:
@@ -664,7 +748,11 @@ class Engine:
         for k in base["files"]:
             groups[self.fold(k)]["base"].append(k)
         tombs = {self.fold(k): t for k, t in deleted.items()}
+        # What could not be seen is unknown, and nothing is deleted below it: unreadable files
+        # and folders, files still settling, links and mounted disks where a synced folder was.
         unreadable = {self.fold(k) for k in scan.unreadable}
+        if not unsafe("follow-symlinks"):
+            unreadable |= {self.fold(k) for k in scan.links} | {self.fold(k) for k in scan.blocked}
         # A synced key that the rules leave out now was let out by a change of the ignore file
         # (which syncs, so anyone the folder is shared with can change it): it is neither sent
         # nor deleted, and the user is told instead of the folder quietly stopping to sync.
@@ -747,7 +835,40 @@ class Engine:
                 actions.append({"op": "conflict", "key": R, "local": L, "copy": copy})
         if not unsafe("no-move-detect"):
             self.find_moves(actions, scan, valid, base)
+        if not unsafe("no-save-detect"):
+            self.find_saves(actions, scan, base)
+        for a in actions:
+            if a["op"] == "delete_local" and scan.files.get(a["local"], {}).get("hash") in self.invalid_hashes:
+                a["op"] = "keep"
+                self.problem("renamed-to-invalid", a["local"], "another device renamed it to a name this system cannot hold; this copy is kept under its old name")
         return actions
+
+    def find_saves(self, actions, scan, base):
+        """A file gone from its folder while an ignored temp file there holds its bytes is being
+        saved by an app (write the new version aside, rename the old one away, rename the new
+        one in): not a delete."""
+        hashes = {}
+        for a in actions:
+            if a["op"] != "delete_remote":
+                continue
+            old = base["files"].get(a["key"], {}).get("hash")
+            folder = split(a["key"])[0]
+            for t in scan.temps:
+                if split(t)[0] != folder:
+                    continue
+                if t not in hashes:
+                    try:
+                        d = self.ops.open_dir(folder)
+                        try:
+                            hashes[t] = self.hash_of(d, split(t)[1])
+                        finally:
+                            self.ops.close_dir(d)
+                    except (OSError, ThroughLink, CrossesMount):
+                        hashes[t] = None
+                if hashes[t] == old:
+                    a["op"] = "keep"
+                    self.problem("save-in-progress", a["key"], f"an app is saving it (its old version is in {split(t)[1]}); the next pass takes the result", "info")
+                    break
 
     def find_moves(self, actions, scan, valid, base):
         """A download whose content a delete here frees is a move: renamed, not trashed and
@@ -793,9 +914,12 @@ class Engine:
 
     # --- upload and commit ------------------------------------------------------------------
 
-    def upload_and_commit(self, plan, gen, scan):
+    def upload_and_commit(self, plan, gen, scan, files):
         changes = {}
         uploaded = set()
+        # Content the drive already holds (a moved or re-paired file) is named again, not sent.
+        known = {e.get("hash"): e.get("blob") for e in files.values()
+                 if isinstance(e, dict) and e.get("kind", "file") == "file" and e.get("codec", "raw") == "raw"}
         sends = [a for a in plan if a["op"] in ("upload", "conflict")]
         if unsafe("commit-first"):
             for a in sends:
@@ -809,6 +933,8 @@ class Engine:
             try:
                 if loc["kind"] == "link":
                     blob = None
+                elif loc.get("hash") in known and self.remote.has_blob(known[loc["hash"]]):
+                    blob = known[loc["hash"]]
                 else:
                     blob = self.call(lambda: self.put_file(a["local"], loc, target))
             except Changed:
@@ -829,6 +955,8 @@ class Engine:
                 self.problem("rate-limited", a["local"], "the drive asked to slow down; the next pass tries again", "warning")
                 a["failed"] = True
                 continue
+            except rem.Unauthorized:
+                raise
             changes[target] = self.entry_of(loc, blob)
             uploaded.add(target)
             step("after-blob")
@@ -888,6 +1016,10 @@ class Engine:
             if check:
                 f1 = os.fstat(fd)
                 if h.hexdigest() != loc["hash"] or (f1.st_size, f1.st_mtime_ns, f1.st_ctime_ns) != (f0.st_size, f0.st_mtime_ns, f0.st_ctime_ns):
+                    raise Changed()
+                if f1.st_nlink == 0:
+                    # Deleted while it was read: the open descriptor still reads it, but the user
+                    # no longer has it.
                     raise Changed()
             return blob
         finally:
@@ -1047,6 +1179,11 @@ class Engine:
                         mode = int(entry["mode"]) & 0o7777
                     if hasattr(os, "fchmod"):
                         os.fchmod(fd, mode)
+                    mtime = entry.get("mtime")
+                    if isinstance(mtime, int) and mtime > 0 and os.utime in os.supports_fd:
+                        # The writer's modification time comes along; the merge never decides by
+                        # it, people and other tools do.
+                        os.utime(fd, ns=(mtime, mtime))
                     os.fsync(fd)
                 finally:
                     os.close(fd)
@@ -1242,7 +1379,8 @@ def here():
 
 
 def cmd_pair(args):
-    os.makedirs(args.state, exist_ok=True)
+    os.makedirs(args.state, mode=0o700, exist_ok=True)
+    os.chmod(args.state, 0o700)
     os.makedirs(os.path.join(args.root, META), exist_ok=True)
     marker_path = os.path.join(args.root, META, "root-id")
     marker = read_json(marker_path)
@@ -1255,6 +1393,7 @@ def cmd_pair(args):
         "root_id": marker["id"], "case_insensitive": ci, "norm_insensitive": ni, "here": args.here or here(),
         "links": args.links, "reserve_bytes": args.reserve, "max_file_bytes": args.max_file,
         "windows_names": probe_windows_names(args.root),
+        "settle_ms": args.settle_ms,
     }
     write_json(os.path.join(args.state, "config.json"), cfg)
     return 0
@@ -1286,6 +1425,7 @@ def main(argv=None):
     p.add_argument("--reserve", type=int, default=0)
     p.add_argument("--max-file", type=int, default=1 << 40)
     p.add_argument("--here", choices=["macos", "linux", "windows"])
+    p.add_argument("--settle-ms", type=int, default=0)
     s = sub.add_parser("sync")
     s.add_argument("--state", required=True)
     s.add_argument("--confirm-deletes", action="store_true")

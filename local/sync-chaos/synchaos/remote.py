@@ -49,6 +49,12 @@ class QuotaExceeded(RemoteError):
     status = 507
 
 
+class Unauthorized(RemoteError):
+    """The device's credentials were revoked or expired: nothing works until it signs in."""
+
+    status = 401
+
+
 class CasConflict(Exception):
     """Another device committed since this one read the index."""
 
@@ -72,6 +78,7 @@ def _write_atomic(path, data):
 
 class Remote:
     def __init__(self, path, device="harness", now=time.time):
+        self.features = []
         self.path = os.path.abspath(path)
         self.device = device
         self.now = now
@@ -142,6 +149,12 @@ class Remote:
         f = self.faults()
         if f.get("latency_ms"):
             time.sleep(f["latency_ms"] / 1000)
+        if f.get("auth_failed"):
+            self._log(op, key, 401)
+            raise Unauthorized("the credentials are no longer valid")
+        if op in f.get("refuse_ops", []):
+            self._log(op, key, 503)
+            raise Transient(f"the server refuses {op} requests for now")
         part = f.get("partition")
         if part is True or (isinstance(part, list) and self.device in part):
             self._log(op, key, 0)
@@ -194,6 +207,9 @@ class Remote:
             gen = int(doc["generation"])
             files = dict(doc["files"])
             deleted = dict(doc.get("deleted", {}))
+            # The format features a newer writer used; a reader that does not know one must
+            # leave the drive as it is.
+            self.features = list(doc.get("features", []))
         except (ValueError, KeyError, TypeError) as e:
             raise IndexCorrupt(f"the index cannot be read ({e})") from e
         return gen, files, deleted
@@ -356,6 +372,33 @@ class Remote:
                 data = bytearray(f.read())
             data[len(data) // 2] ^= 0x01
             _write_atomic(path, bytes(data))
+
+    def _edit_index(self, fn):
+        with self._locked():
+            with open(self._p("index.json"), "rb") as f:
+                doc = json.loads(f.read().decode("utf-8", "surrogateescape"))
+            fn(doc)
+            doc["generation"] = int(doc["generation"]) + 1
+            data = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8", "surrogateescape")
+            _write_atomic(self._p("index-history", f"{doc['generation']}.json"), data)
+            _write_atomic(self._p("index.json"), data)
+
+    def tamper_entry(self, key, entry):
+        """Writes an entry as it comes, however malformed: an entry that fails to decrypt or
+        names no content looks like this to a client."""
+        self._edit_index(lambda doc: doc["files"].__setitem__(key, entry))
+
+    def tamper_features(self, features):
+        self._edit_index(lambda doc: doc.__setitem__("features", features))
+
+    def tamper_truncate_blob(self, key, keep):
+        """The server answers a short body for one file (a cut transfer it reports as complete)."""
+        with self._locked():
+            _, files, _ = self._read_unlocked()
+            path = self.blob_path(files[key]["blob"])
+            with open(path, "rb") as f:
+                data = f.read()
+            _write_atomic(path, data[: int(keep)])
 
     def tamper_raw_key(self, key_bytes, data):
         """A key whose bytes are not UTF-8 (an overlong "/" is C0 AF): written into the index

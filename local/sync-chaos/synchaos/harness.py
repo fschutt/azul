@@ -59,6 +59,7 @@ class Device:
         self.max_file = int(spec.get("max_file", 1 << 40))
         self.here = spec.get("here")
         self.clock = float(spec.get("clock", 0))
+        self.settle_ms = int(spec.get("settle_ms", 0))
         self.fs = spec.get("fs", "any")
         self.volume = None
         self.proc = None
@@ -93,6 +94,7 @@ class World:
         self.timings = {}
         self.texts = set()
         self.seen_problems = {}
+        self.soak_texts = set()
 
     def make_outside(self):
         o = self.outside
@@ -546,6 +548,89 @@ def st_kill_loop(w, s):
         p.wait()
 
 
+class Grower(threading.Thread):
+    """Appends to a file while passes run: a download in progress, an export, a log."""
+
+    def __init__(self, path, seconds, interval, chunk):
+        super().__init__(daemon=True)
+        self.path, self.seconds, self.interval, self.chunk = path, seconds, interval, chunk
+        self.halt = threading.Event()
+
+    def run(self):
+        end = time.monotonic() + self.seconds
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "ab") as f:
+            while time.monotonic() < end and not self.halt.is_set():
+                f.write(self.chunk)
+                f.flush()
+                time.sleep(self.interval)
+
+    def stop(self):
+        self.halt.set()
+        self.join(10)
+
+
+def st_grow(w, s):
+    g = Grower(w.path(s), float(s["seconds"]), float(s.get("interval", 0.1)), s.get("text", "line\n").encode())
+    w.racers.append(g)
+    g.start()
+
+
+def st_wait_growers(w, s):
+    for r in w.racers:
+        if isinstance(r, Grower):
+            r.join(float(s.get("timeout", 60)))
+
+
+def st_soak(w, s):
+    """Seeded random work on several devices: edits of a small set of files, passes, passes
+    killed at random moments, devices cut off and back. Nothing is deleted by the user, so
+    nothing may disappear: every text that was in a folder when one of its passes completed
+    must still exist at the end, live, in a trash or in the drive's versions."""
+    rnd = random.Random(s.get("seed", 1))
+    devs = [w.by_name[n] for n in s.get("devices", [d.name for d in w.devices])]
+    files = [f"soak/f{i:02d}.txt" for i in range(int(s.get("files", 12)))]
+    offline = set()
+    for n in range(int(s["ops"])):
+        d = rnd.choice(devs)
+        roll = rnd.random()
+        if roll < 0.45:
+            path = os.path.join(d.root, rnd.choice(files))
+            _write(path, f"soak {d.name} {n}".encode())
+        elif roll < 0.8:
+            argv, env = w.client.command(w, d)
+            p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=SYNC_TIMEOUT)
+            if p.returncode == 0 and d.name not in offline:
+                _soak_seen(w, d)
+            elif p.returncode not in (0, 2, 3):
+                raise StepFailed(f"a soak pass of {d.name} failed ({p.returncode}): {p.stderr.strip()[-300:]}")
+        elif roll < 0.93:
+            argv, env = w.client.command(w, d)
+            p = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(rnd.uniform(0.005, 0.15))
+            p.kill()
+            p.wait()
+        else:
+            offline ^= {d.name}
+            w.remote.set_faults({"partition": sorted(offline)} if offline else {})
+    w.remote.set_faults({})
+    for _ in range(3):
+        for d in devs:
+            argv, env = w.client.command(w, d)
+            p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=SYNC_TIMEOUT)
+            if p.returncode != 0:
+                raise StepFailed(f"the closing pass of {d.name} ended with {p.returncode}: {p.stderr.strip()[-300:]}")
+            _soak_seen(w, d)
+
+
+def _soak_seen(w, d):
+    for _, p in _all_files(d.root):
+        try:
+            w.soak_texts.add(_read(p).decode("utf-8", "replace"))
+        except OSError:
+            pass
+
+
 def st_clock(w, s):
     _need(w, "clock")
     w.dev(s).clock = float(s["offset"])
@@ -598,6 +683,15 @@ def st_tamper(w, s):
         r.tamper_corrupt_blob(s["key"])
     elif op == "raw_key":
         r.tamper_raw_key(bytes.fromhex(s["key_hex"]), content_of(s))
+    elif op == "raw_entry":
+        r.tamper_entry(s["key"], json.loads(s["entry_json"]))
+    elif op == "features":
+        r.tamper_features(list(s["features"]))
+    elif op == "truncate_blob":
+        r.tamper_truncate_blob(s["key"], int(s.get("keep", 0)))
+    elif op == "delete_all":
+        for key in list(r.snapshot()[1]):
+            r.tamper_delete(key)
     else:
         raise StepFailed(f"no tamper op {op}")
 
@@ -949,6 +1043,36 @@ def ck_last_pass_quiet(w, c):
     r = w.client.last_report(w, w.dev(c))
     busy = {k: r.get(k) for k in ("uploaded", "downloaded", "trashed", "deleted_remote", "conflicts", "moved") if r.get(k)}
     return (not busy, f"{w.dev(c).name}'s last pass still changed things: {busy}")
+
+
+def ck_kept_soak(w, c):
+    return ck_kept(w, {"texts": sorted(w.soak_texts)})
+
+
+def ck_state_private(w, c):
+    d = w.dev(c)
+    loose = []
+    for dirpath, dirnames, filenames in os.walk(d.state):
+        if stat.S_IMODE(os.stat(dirpath).st_mode) & 0o077:
+            loose.append(dirpath)
+        for n in filenames:
+            p = os.path.join(dirpath, n)
+            if stat.S_IMODE(os.stat(p).st_mode) & 0o077:
+                loose.append(p)
+    return (not loose, f"{d.name}'s state is readable by others: {[os.path.relpath(p, d.state) for p in loose][:5]}")
+
+
+def ck_mtime(w, c):
+    st = os.stat(w.path(c))
+    want = int(c["ns"])
+    tolerance = int(c.get("tolerance_ns", 0))
+    return (abs(st.st_mtime_ns - want) <= tolerance, f"{c['path']} has mtime {st.st_mtime_ns}, expected {want}")
+
+
+def ck_remote_puts(w, c):
+    name = w.dev(c).name
+    puts = [r for r in w.remote.requests() if r["device"] == name and r["op"] == "put" and r["status"] == 200]
+    return (len(puts) <= int(c["max"]), f"{name} sent {len(puts)} blobs, at most {c['max']} expected")
 
 
 def ck_run_ok(w, c):
