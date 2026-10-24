@@ -17,6 +17,7 @@ pub mod abroad;
 pub mod acme;
 pub mod alerts;
 pub mod api;
+pub mod api_golive;
 pub mod approvers;
 pub mod audit;
 pub mod authority;
@@ -33,13 +34,20 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod devsim;
+// the local stack's Workers under wrangler dev (the go-live deploys are `workers`)
+pub mod devworkers;
+pub mod drill;
 pub mod disklife;
 pub mod drives;
 pub mod eric;
 pub mod failover;
+pub mod fatimg;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod git;
+pub mod github;
+pub mod golive;
 pub mod health;
 pub mod hetzner_dns;
 pub mod http;
@@ -50,6 +58,7 @@ pub mod keychain;
 pub mod localrun;
 pub mod locate;
 pub mod map;
+pub mod mapedit;
 pub mod net;
 pub mod netops;
 pub mod node_admin;
@@ -59,9 +68,12 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
 pub mod profiles;
+// the local environment's processes by pid: system calls, no kill, ps or sysctl
+pub mod procs;
 pub mod providers;
 pub mod rebalance;
 pub mod release;
@@ -69,15 +81,21 @@ pub mod relkey;
 pub mod secrets;
 pub mod servers;
 pub mod settlement;
+pub mod setup;
 pub mod sites;
 pub mod speed;
+// the whole local stack from one call (`dev stack`, the GUI's Local stack card)
+pub mod stack;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
+pub mod tools;
 pub mod trial;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
+// the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
+pub mod workers;
 
 #[cfg(test)]
 mod disklife_tests;
@@ -93,6 +111,12 @@ mod map_tests;
 mod prices_tests;
 #[cfg(test)]
 mod review_tests;
+// a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
+#[cfg(test)]
+pub(crate) mod stub_http;
+// a writer a test reads a run's output back from
+#[cfg(test)]
+pub(crate) mod test_io;
 #[cfg(test)]
 mod trial_tests;
 
@@ -1113,7 +1137,7 @@ pub enum ApproversCmd {
 pub enum ImageCmd {
     /// The images in the control database, newest first, with their state and approvals.
     List,
-    /// A CI artifact (`gh run download`, or a directory) into the staging directory, checked:
+    /// A CI artifact (a run's, from GitHub, or a directory) into the staging directory, checked:
     /// SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered
     /// profiles with equal device sets, the size cap, every chunk's hash.
     ImportCi {
@@ -3125,6 +3149,13 @@ pub enum DevCmd {
     /// keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or
     /// `all`. How a running environment takes a rebuild; the payment sandbox starts empty.
     Restart { part: String },
+    /// The whole local stack: the databases, the relay, the storage and its services, the
+    /// Workers, the operator's first steps, a check that it works, AzDrive on test profiles
+    /// (`up`, `down`, `wipe`, `status`, `restart <part>`, `check`, `open-azdrive`).
+    Stack {
+        #[command(subcommand)]
+        cmd: stack::StackCmd,
+    },
     /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
     OpenAzdrive {
         /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
@@ -4709,6 +4740,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let a = devenv::open_azdrive(azul.as_deref(), dry_run)?;
                 out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
             }
+            DevCmd::Stack { cmd } => {
+                return stack::run(cmd, &cfg, yes).await;
+            }
         },
         Cmd::Test { cmd } => match cmd {
             TestCmd::E2e {
@@ -5269,7 +5303,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Err(out::err(out::USAGE, why));
                     };
                     live_guard_unless(dry_run, &e, yes)?;
-                    secrets::push(&cfg, &e, target, dry_run)?;
+                    secrets::push(&cfg, &e, target, dry_run).await?;
                 }
                 SecretsCmd::Rotate {
                     name,
@@ -5328,52 +5362,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Err(out::needs_confirmation(q));
                     }
                     live_guard_unless(dry_run, &e, yes)?;
-                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run)
-                        .await
-                        .map_err(|err| api.halfway(err, "azctl lb sync --yes"))?;
-                    let logged = if dry_run {
-                        None
-                    } else {
-                        let detail = format!(
-                            "{} creates, {} updates, {} deletes",
-                            plan.creates.len(),
-                            plan.updates.len(),
-                            plan.deletes.len()
-                        );
-                        ctl.log_done("ctl", "lb-sync", Some(&detail)).await
-                    };
-                    let mut a = Action::new(
-                        "lb sync",
-                        dry_run,
-                        format!(
-                            "Make Cloudflare match Turso: {} creates, {} updates, {} deletes",
-                            plan.creates.len(),
-                            plan.updates.len(),
-                            plan.deletes.len()
-                        ),
-                    );
-                    a.destructive = !plan.deletes.is_empty();
-                    a.warnings.extend(logged);
-                    for c in &plan.creates {
-                        a.steps.push(format!("create {c}"));
-                    }
-                    for u in &plan.updates {
-                        a.steps.push(format!("update {u}"));
-                    }
-                    for d in &plan.deletes {
-                        a.steps.push(format!("delete {d}"));
-                    }
-                    a.finish(json!({"creates": plan.creates, "updates": plan.updates, "deletes": plan.deletes}));
+                    let a = golive::dns_sync(&cfg, &e, &ctl, dry_run, yes).await?;
                     out::emit(&a, |a| {
                         let mut t = String::new();
-                        for c in &plan.creates {
+                        let list = |k: &str| -> Vec<String> {
+                            a.details[k]
+                                .as_array()
+                                .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                                .unwrap_or_default()
+                        };
+                        for c in list("creates") {
                             t.push_str(&format!("created {c}\n"));
                         }
-                        for u in &plan.updates {
+                        for u in list("updates") {
                             t.push_str(&format!("updated {u}\n"));
                         }
-                        for d in &plan.deletes {
+                        for d in list("deletes") {
                             t.push_str(&format!("deleted {d}\n"));
                         }
                         if a.dry_run {
@@ -5424,25 +5428,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 DnsCmd::Rdns { dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let records = providers::rdns_records(&api, &ctl).await?;
-                    let mut a = Action::new(
-                        "dns rdns",
-                        dry_run,
-                        format!("Set {} PTR records at Hetzner", records.len()),
-                    );
-                    for (ip, ptr) in &records {
-                        a.steps.push(format!("PTR {ip} -> {ptr}"));
-                    }
-                    a.details = json!({
-                        "records": records.iter().map(|(ip, ptr)| json!({"ip": ip, "ptr": ptr})).collect::<Vec<_>>(),
-                    });
-                    if !dry_run {
-                        let n = providers::rdns(&api, &ctl)
-                            .await
-                            .map_err(|err| api.halfway(err, "azctl dns rdns --yes"))?;
-                        a.finish(json!({ "set": n }));
-                    }
+                    let a = golive::dns_rdns(&cfg, &e, &ctl, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
                             format!(
@@ -5758,6 +5744,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     share_c,
                                     offline_export,
                                     pass: passphrase_of(passphrase_stdin),
+                                    passphrases: None,
                                     dry_run,
                                 },
                             )?;
@@ -6270,24 +6257,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
-                    let mut v = offsite::restore(&ops, &node, wait).await?;
+                    // with --wait, the devices of every restored bucket take its older index as
+                    // this restore (V3)
+                    let v = if wait {
+                        offsite::restore_announced(&ops, &node, azinit::util::now()).await?
+                    } else {
+                        offsite::restore(&ops, &node, false).await?
+                    };
                     let failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
                         .is_some_and(|f| !f.is_empty());
-                    if wait {
-                        // the devices of every restored bucket take its older index as this
-                        // restore (V3); a failed restore is announced too, its files are older
-                        let buckets = offsite::restored_buckets(&v);
-                        let t = azinit::util::now();
-                        v["announced"] = offsite::announce(
-                            &ops.ctl,
-                            &buckets,
-                            azlin_proto::announce::KIND_OFFSITE,
-                            t,
-                        )
-                        .await?;
-                    }
                     out::emit(&v, |v| format!("{v}\n"))?;
                     if wait {
                         return Ok(finding(!failed && v.get("error").is_none()));
@@ -6352,62 +6332,33 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     to,
                 } => {
                     let ctl = ctl_for(&cfg, &e)?;
-                    let t = azinit::util::now();
-                    let ex = backup::export(&ctl, &e, t).await?;
-                    let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
-                    let packed = backup::encode(&ex)?;
-                    let repo = secrets::repo(&cfg, false)?;
-                    let sealed = secrets::encrypt(&repo, &packed)?;
-                    let name = backup::file_name(&e, t);
-                    let path = match (&dir, file) {
-                        (Some(d), _) => {
-                            std::fs::create_dir_all(d)?;
-                            d.join(&name)
-                        }
-                        (None, f) => f.unwrap_or_else(|| std::path::PathBuf::from(&name)),
+                    let o = backup::ExportTo {
+                        out: file,
+                        dir,
+                        offsite: upload,
+                        to,
                     };
-                    config::write_private(&path, &sealed)?;
-                    let (mut uploaded, mut pruned_offsite) = (None, Vec::new());
-                    if upload {
-                        let (url, gone) =
-                            offsite::upload_export(&cfg, &e, to, &name, sealed.clone(), t).await?;
-                        uploaded = Some(url);
-                        pruned_offsite = gone;
-                    }
-                    let pruned = match &dir {
-                        Some(d) => backup::prune_dir(d, &e, t, cfg.backup_keep_days(&e))?,
-                        None => Vec::new(),
-                    };
-                    let doc = json!({
-                        "file": path,
-                        "tables": ex.tables.len(),
-                        "rows": rows,
-                        "bytes": sealed.len(),
-                        "offsite": uploaded,
-                        "pruned": pruned,
-                        "pruned_offsite": pruned_offsite,
-                    });
-                    out::emit(&doc, |d| {
-                        let deleted = |k: &str, place: &str| {
-                            let n = d[k].as_array().map_or(0, Vec::len);
-                            if n == 0 {
+                    let d = backup::export_to(&cfg, &e, &ctl, o, azinit::util::now()).await?;
+                    out::emit(&d, |d| {
+                        let deleted = |names: &[String], place: &str| {
+                            if names.is_empty() {
                                 String::new()
                             } else {
-                                format!("; {n} older export(s) deleted {place}")
+                                format!("; {} older export(s) deleted {place}", names.len())
                             }
                         };
                         format!(
                             "{}: {} tables, {} rows, {} bytes{}{}{}\n",
-                            d["file"].as_str().unwrap_or_default(),
-                            d["tables"],
-                            d["rows"],
-                            d["bytes"],
-                            d["offsite"]
-                                .as_str()
+                            d.file,
+                            d.tables,
+                            d.rows,
+                            d.bytes,
+                            d.offsite
+                                .as_deref()
                                 .map(|u| format!(", copied to {u}"))
                                 .unwrap_or_default(),
-                            deleted("pruned", "here"),
-                            deleted("pruned_offsite", "off site")
+                            deleted(&d.pruned, "here"),
+                            deleted(&d.pruned_offsite, "off site")
                         )
                     })?;
                 }
@@ -7267,7 +7218,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     };
                     let spec = servers::AddSpec {
                         out_dir: out_dir.unwrap_or_else(|| {
-                            config::config_dir().join(&e).join("servers").join(&name)
+                            golive::server_dir(&e, &name)
                         }),
                         name,
                         cluster,

@@ -145,6 +145,17 @@ pub enum Field {
     PriceChangeTo,
     /// Prices, Changes: when they pay them.
     PriceChangeEffective,
+    /// The map editor's new datacenter: its name, and its metro region (may stay empty).
+    MapDcName,
+    MapDcMetro,
+    /// The map editor's Custom rule: at most this many pieces of a chunk per server, and per
+    /// datacenter (picked, 1 to a chunk's pieces).
+    MapPerServer,
+    MapPerDc,
+    /// The link speed the map preview estimates the moves' time at, Gbit/s (empty: azctl's).
+    MapLink,
+    /// The word typed to apply a map change that lowers protection.
+    MapConfirm,
     /// The Add-server wizard: `server add --name`.
     SrvName,
     /// `--dc`: a datacenter of the map, or a new one.
@@ -218,6 +229,9 @@ pub enum Field {
     OffsiteNode,
     OffsiteBucket,
     OffsiteKey,
+    /// The Add-server wizard: the server whose place the new one takes (`server add --replace`,
+    /// under the same name): a lost server's, or the restore drill's stand-in and back.
+    SrvReplace,
     /// Settings > Local testing: a program's or folder's path (blank: found by itself).
     LtAzinit,
     LtVmImage,
@@ -225,8 +239,6 @@ pub enum Field {
     LtQemuX86,
     LtQemuArm,
     LtSqld,
-    LtNode,
-    LtWrangler,
     LtIrohRelay,
     LtAzDrive,
     LtStateDir,
@@ -264,6 +276,8 @@ pub enum Field {
     LtClusterDisks,
     LtClusterK,
     LtClusterM,
+    /// The Local stack card's Wipe: the word typed to confirm it (`crate::stackcard`).
+    StackWipeWord,
 }
 
 /// Every on / off choice of the pages.
@@ -299,6 +313,8 @@ pub enum Toggle {
     NodeLogFollow,
     /// Settings > Local testing: a local service on or off.
     Service(azctl::localcfg::Role),
+    /// Settings > Local testing: the stack's database and its parts beside the services.
+    Lt(crate::localtest::LtSwitch),
 }
 
 /// The fields' and toggles' values.
@@ -326,6 +342,9 @@ pub struct Forms {
     /// Settings > Local testing: the services' switches as the page shows them (a role not
     /// here is at its default).
     pub services_on: std::collections::BTreeMap<azctl::localcfg::Role, bool>,
+    /// Settings > Local testing: the stack's database and parts as the page shows them (a switch
+    /// not here is at its default).
+    pub lt_switches: std::collections::BTreeMap<crate::localtest::LtSwitch, bool>,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -348,6 +367,7 @@ impl Default for Forms {
             node_log_follow: false,
             replace_dead: false,
             services_on: std::collections::BTreeMap::new(),
+            lt_switches: std::collections::BTreeMap::new(),
         };
         for (field, value) in [
             (Field::OrderCount, "3"),
@@ -430,6 +450,7 @@ impl Forms {
             Toggle::NodeLogFollow => self.node_log_follow,
             Toggle::ReplaceDead => self.replace_dead,
             Toggle::Service(r) => self.services_on.get(&r).copied().unwrap_or(r.on_by_default()),
+            Toggle::Lt(w) => self.lt_switches.get(&w).copied().unwrap_or(w.default_on()),
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
             }
@@ -452,6 +473,10 @@ impl Forms {
             Toggle::Service(r) => {
                 let on = self.toggle(t, false);
                 self.services_on.insert(r, !on);
+            }
+            Toggle::Lt(w) => {
+                let on = self.toggle(t, false);
+                self.lt_switches.insert(w, !on);
             }
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }

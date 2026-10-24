@@ -225,9 +225,14 @@ pub fn read_only_refusal(why: azlin_proto::control::ReadOnlyWhy) -> (AzlinError,
             "drive is read-only: its recovery code was used, the lockdown's notice runs"
         }
         ReadOnlyWhy::Operator | ReadOnlyWhy::Unknown => "drive is read-only for now",
+        ReadOnlyWhy::Archived => ARCHIVED,
     };
     (why.code(), sentence)
 }
+
+/// What a request to a locked bucket is told.
+pub const ARCHIVED: &str =
+    "drive is locked: unpaid past its read-only time, its files are in offline storage";
 
 /// What the members of an operator's credential start with (`azctl` issues them, e.g. for
 /// `drives delete-objects`): a banned drive's deletes of reported objects come from these. A

@@ -58,8 +58,6 @@ pub fn words(tool: Tool) -> &'static str {
         Tool::QemuX86 => "QEMU for x86 VMs",
         Tool::QemuArm => "QEMU for Arm VMs",
         Tool::Sqld => "the database server (sqld)",
-        Tool::Node => "Node.js",
-        Tool::Wrangler => "wrangler",
         Tool::IrohRelay => "the relay program (iroh-relay)",
         Tool::AzDrive => "AzDrive",
         Tool::StateDir => "the state folder",
@@ -81,14 +79,12 @@ fn cli_hint(tool: Tool) -> &'static str {
     match tool {
         Tool::Azinit => "build it with `cargo build -p azinit --features dev`",
         Tool::VmImage => "build it with `azctl build --kernels`, or download the CI artifact",
-        Tool::VmDisks => {
-            "build them with `azctl build --images` (Linux), or download the CI artifact"
+        Tool::VmDisks => "build them with `azctl build --images` (Linux), or download the CI artifact",
+        Tool::QemuX86 | Tool::QemuArm => "install it with Homebrew (brew install qemu) or your system's qemu package",
+        Tool::Sqld => {
+            "install sqld (on x86-64 Linux `azctl build fetch --only sqld`), or keep the built-in database: unset AZLIN_DEV_DB"
         }
-        Tool::QemuX86 | Tool::QemuArm => "install QEMU",
-        Tool::Sqld => "run `azctl build fetch`, or install `turso`",
-        Tool::Node => "install Node.js",
-        Tool::Wrangler => "install it with `npm install -g wrangler`",
-        Tool::IrohRelay => "install it with `local/relay.sh up`",
+        Tool::IrohRelay => "install it with `local/relay.sh install` (cargo install iroh-relay --features server)",
         Tool::AzDrive => "build it in the azul checkout, or pass --azul",
         Tool::StateDir => "set a folder",
     }
@@ -98,6 +94,12 @@ fn cli_hint(tool: Tool) -> &'static str {
 pub fn missing(m: &Missing) -> anyhow::Error {
     let gui = from_gui();
     let message = match m {
+        Missing::NotFound(Tool::QemuArm | Tool::QemuX86) if gui => super::tools::QEMU_MISSING.to_string(),
+        // sqld is a choice: the built-in database needs nothing
+        Missing::NotFound(Tool::Sqld) if gui => format!(
+            "AzCtl cannot find {}. Choose it under Settings > Local testing, or use the built-in database there.",
+            words(Tool::Sqld)
+        ),
         Missing::NotFound(t) if gui => format!(
             "AzCtl cannot find {}. Choose it under Settings > Local testing.",
             words(*t)
@@ -148,15 +150,20 @@ pub fn report() -> LocalReport {
                 used,
                 version,
                 need: match tool {
-                    Tool::Azinit => Need::Processes,
+                    // azctl runs a process-mode node itself: a node program is a choice
+                    Tool::Azinit => Need::Optional,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
-                    Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler | Tool::AzDrive => {
+                    Tool::QemuX86 | Tool::QemuArm | Tool::AzDrive => {
                         Need::Optional
                     }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
-                    Tool::Sqld | Tool::StateDir => Need::Always,
+                    Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => {
+                        Need::Always
+                    }
+                    Tool::Sqld => Need::Optional,
+                    Tool::StateDir => Need::Always,
                 },
             }
         })

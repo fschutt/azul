@@ -9,7 +9,7 @@ status = "runnable"
 linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-copy-audit"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
-# The server half is the store's chaos scenario offsite-copy-audit: mockdav loses an object and
+# The server half is the store's chaos scenario offsite-copy-audit: the WebDAV stand-in loses an object and
 # a sidecar and rots another, the audit (node_config offsite_audit_secs = 30) raises offsite_gap
 # and writes each one again, and a restore drill afterwards has an empty failed list. The client
 # half: the files synced before the damage are all there afterwards, byte for byte.

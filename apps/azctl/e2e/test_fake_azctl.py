@@ -140,26 +140,16 @@ class FakeAzctl(unittest.TestCase):
             self.assertEqual(done["command"], " ".join(words[:2]))
             self.assertTrue(done["done"], words)
 
-    def test_the_node_firewall_goes_on_or_off_after_a_plan_and_the_plan_follows_the_switch(self):
-        on = ("firewall", "set", "--node", "n3", "--enabled", "true")
-        plan = self.run_fake(*on, "--dry-run")
-        self.assertEqual(plan["action"], "firewall set")
-        self.assertTrue(plan["dry_run"])
-        self.assertIn("on: n3", plan["summary"])
-        self.assertFalse(plan["destructive"])
-        done = self.run_fake(*on, "--yes")
-        self.assertTrue(done["done"])
-        self.assertEqual(done["result"]["nodes"][0]["state"], "on")
-        off = self.run_fake("firewall", "set", "--node", "n2", "--enabled", "false", "--dry-run")
-        self.assertIn("off: n2", off["summary"])
-        self.assertTrue(off["destructive"], "Confirm wears the danger face")
-        gone = self.run_fake("firewall", "set", "--node", "n2", "--enabled", "false", "--yes")
-        self.assertEqual(gone["result"]["nodes"][0], {"node": "n2", "state": "off",
-                                                      "admin_from": [], "peers": 0,
-                                                      "error": None})
-        asked = self.run_fake(*on)
-        self.assertEqual(asked["error"]["kind"], "needs_confirmation")
-        self.assertEqual(self.run_fake("firewall", "status")["command"], "firewall status")
+    def test_the_node_firewall_is_shown_and_never_switched(self):
+        # the node firewall is always on (owner, 2026-10-21): the Firewalls card shows each node's
+        # state and where its admin port answers from; the window has no Enable/Disable, so the
+        # fake answers no `firewall set`
+        status = self.run_fake("firewall", "status")
+        self.assertEqual(status["command"], "firewall status")
+        n2 = next(n for n in status["nodes"] if n["node"] == "n2")
+        self.assertEqual((n2["node_state"], n2["admin_from"]), ("on", ["198.51.100.7/32"]))
+        asked = self.run_fake("firewall", "set", "--node", "n3", "--enabled", "true", "--dry-run")
+        self.assertEqual(asked["error"]["kind"], "usage")
 
     def test_the_health_page_reads_the_check_and_its_triggers_answer_at_once(self):
         check = self.run_fake("check")
@@ -265,6 +255,21 @@ class FakeAzctl(unittest.TestCase):
         plan = self.run_fake(*words, "--dry-run")
         self.assertTrue(plan["dry_run"] and plan["destructive"])
         self.assertTrue(self.run_fake(*words, "--yes")["done"])
+
+    def test_the_map_editors_calls_answer_its_view_a_step_the_preview_and_the_moves(self):
+        view = self.run_fake("map", "editor")
+        self.assertEqual(view["command"], "map editor")
+        self.assertEqual(view["draft_epoch"], 4)
+        step = json.dumps({"edit": "set_rule", "rule": {"kind": "three-servers"}},
+                          separators=(",", ":"))
+        edited = self.run_fake("map", "edit", step)
+        self.assertEqual(edited["rule"], {"kind": "three-servers"})
+        preview = self.run_fake("map", "preview", "--link-mbps", "8000")
+        self.assertEqual(preview["confirm_word"], "eu1")
+        self.assertTrue(preview["ok"] and preview["drops"])
+        self.assertEqual(self.run_fake("map", "moves")["map_epoch"], 4)
+        self.assertTrue(self.run_fake("map", "key", "status")["present"])
+        self.assertTrue(self.run_fake("map", "apply", "--yes")["done"])
 
 
 if __name__ == "__main__":

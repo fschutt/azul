@@ -15,15 +15,32 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
 /// for an operation that signs ([`Io::with_keyring`]).
 pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
-pub use super::ops::{
-    thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds,
+/// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
+/// `map_preview`), and what a layout survives, computed here without Turso.
+pub use super::mapedit::{
+    capacity, confirmed, next_states, rule_needs, rule_options, survival, Capacity, Change,
+    DcTile, DiskTile, Edit, EditError, EditorDoc, KeyState, Mark, Preview, Problem, RuleChoice,
+    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap,
 };
+pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
+pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
 pub use super::out::Action;
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
-pub use super::secrets::{RecoveryKey, SecretsInit};
+pub use super::secrets::{ListDoc as SecretsListDoc, RecoveryKey, RepoFile, SecretsInit};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
+/// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
+/// the restore drill, vouchers.
+pub use super::api_golive::*;
+pub use super::setup::{
+    control_url_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState, EncryptionCheck, EncryptionDoc,
+    EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
+};
+/// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
+pub use super::github::{repo_name_ok, repo_of_remote, TOKEN_SECRET as CI_TOKEN};
+pub use super::alerts::RuleRow;
+pub use super::profiles::ProfileView;
 
 use crate::ctx::{self, Halt, Io};
 
@@ -59,7 +76,7 @@ impl Failure {
 /// `f` as one run with `io`: what [`crate::run`] does before a ctl command (the HTTP client, the
 /// dev port base, the configuration), then `f` with the configuration and the environment it
 /// works on (`env`, else the configured default).
-fn call<T, F>(
+pub(super) fn call<T, F>(
     io: Io,
     env: Option<&str>,
     f: impl FnOnce(super::config::CtlConfig, String) -> F,
@@ -116,7 +133,7 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
 
 /// The secrets the commands on `env` use: the local environment's are its own throwaway repo and
 /// test identity, as the CLI's `secrets` commands take them.
-fn secrets_env(env: &str) {
+pub(super) fn secrets_env(env: &str) {
     if super::dev::is_dev(env) {
         super::dev::dev_secret_env_public();
     }
@@ -140,6 +157,248 @@ pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsIni
     })
 }
 
+// ---- setting an environment up ----------------------------------------------------------------------
+
+/// What `env` has set up, for a Setup page: the control database (asked once), the secrets
+/// store (each file opened once), the keys, what is encrypted. Changes nothing.
+pub fn setup_status(io: Io, env: Option<&str>) -> Result<SetupDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        Ok(super::setup::status(&cfg, &env).await)
+    })
+}
+
+/// Connects the environment to the control database at `url`; its token comes in the run's
+/// [`SECRET_VAR`] (none: a stored one stays). Its plan (`dry_run`) changes nothing.
+pub fn setup_connect(io: Io, env: Option<&str>, url: &str, dry_run: bool) -> Result<Action, Failure> {
+    let url = url.to_string();
+    call(io, env, move |mut cfg, env| async move {
+        let token = crate::ctx::var(SECRET_VAR).ok();
+        super::setup::connect(&mut cfg, &env, &url, token.as_deref(), dry_run)
+    })
+}
+
+/// Creates the control database's missing tables and columns (`schema apply`); its plan
+/// (`dry_run`) lists them and changes nothing.
+pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::schema_apply(&ctl, dry_run).await
+    })
+}
+
+/// Makes the environment's first cluster-map key (`map key init`); its plan (`dry_run`) unlocks
+/// nothing and changes nothing.
+pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::map_key_init(&ctl, &env, dry_run).await
+    })
+}
+
+/// What is encrypted in the environment, each thing checked ([`EncryptionDoc`]). Changes
+/// nothing, unlocks nothing.
+pub fn setup_encryption(io: Io, env: Option<&str>) -> Result<EncryptionDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        Ok(super::setup::encryption_status(&cfg, &env).await)
+    })
+}
+
+/// Changes the setting `key` of azctl's configuration to `value`, checked as `config set` checks
+/// it, and keeps it.
+pub fn setup_config_set(io: Io, key: &str, value: &str) -> Result<Action, Failure> {
+    let (key, value) = (key.to_string(), value.to_string());
+    call(io, None, move |mut cfg, _env| async move { super::setup::config_set(&mut cfg, &key, &value) })
+}
+
+/// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`], the one importing a CI
+/// run reads too); it comes in the run's
+/// [`SECRET_VAR`].
+pub fn setup_ci_token(io: Io) -> Result<Action, Failure> {
+    call(io, None, |_cfg, _env| async move {
+        let token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::ci_token_set(&token)
+    })
+}
+
+/// Starts the image build of the release `tag` in CI (`profile`: one hardware type, none for
+/// every type that is not a draft); its plan (`dry_run`) changes nothing.
+pub fn setup_ci_build(io: Io, tag: &str, profile: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    let (tag, profile) = (tag.to_string(), profile.map(str::to_string));
+    call(io, None, move |cfg, _env| async move {
+        super::setup::ci_build(&cfg, &tag, profile.as_deref(), dry_run).await
+    })
+}
+
+/// Prepares the release `tag` in the system's source folder (`release prepare`): servers never go
+/// back below `floor`, a server on `min_from` or newer updates to it directly, servers accept
+/// approver lists from number `approvers_min` on. Its plan (`dry_run`) changes nothing.
+pub fn setup_release_prepare(
+    io: Io,
+    tag: &str,
+    floor: &str,
+    min_from: &str,
+    approvers_min: u64,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (tag, floor, min_from) = (tag.to_string(), floor.to_string(), min_from.to_string());
+    call(io, None, move |_cfg, _env| async move {
+        super::release::prepare_action(&tag, &floor, &min_from, approvers_min, dry_run)
+    })
+}
+
+/// `profile list`: every hardware type of this version with its registration and its servers.
+pub fn profiles(io: Io, env: Option<&str>) -> Result<Vec<ProfileView>, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::profiles::list(&ctl).await
+    })
+}
+
+/// `profile register <slug>...`: the hardware types into the control database; its plan
+/// (`dry_run`) changes nothing.
+pub fn profile_register(io: Io, env: Option<&str>, slugs: &[String], dry_run: bool) -> Result<Action, Failure> {
+    let slugs = slugs.to_vec();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::profiles::register(&ctl, &slugs, dry_run).await
+    })
+}
+
+/// The hardware type file a server's capture describes, under `slug`; why not when it does not
+/// (no CPU flags, no storage or network device, a slug the CPU contradicts). Reads nothing else.
+///
+/// # Errors
+/// What the capture lacks or contradicts, in words.
+pub fn profile_from_capture(capture: &str, slug: &str) -> Result<String, String> {
+    super::profiles::capture_to_profile(capture, slug.trim())
+}
+
+/// The alert types the watcher knows, in order (what a silence can name).
+#[must_use]
+pub fn alert_rules() -> Vec<RuleRow> {
+    super::alerts::rules()
+}
+
+/// Silences the alerts that match every one of `matchers` (`alert=<type>`, `node=<id>`,
+/// `block=<id>`) for `duration` (`2h`, `14d`, at most 90 days), with `reason`.
+pub fn silence_add(
+    io: Io,
+    env: Option<&str>,
+    matchers: &[String],
+    duration: &str,
+    reason: &str,
+) -> Result<Action, Failure> {
+    let (matchers, duration, reason) = (matchers.to_vec(), duration.to_string(), reason.to_string());
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::alerts::silence_add(&ctl, &matchers, &duration, &reason, None).await
+    })
+}
+
+/// A test alert: the watcher sends it through every channel it has on its next run.
+pub fn alert_test(io: Io, env: Option<&str>) -> Result<Action, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        let http = super::http::shared();
+        super::alerts::test(&ctl, &cfg, &env, &http, false).await
+    })
+}
+
+/// Makes the environment's control database `database` in the `group` of the organisation `org`
+/// at Turso and connects it; the Platform API token comes in the run's [`SECRET_VAR`]. Its plan
+/// (`dry_run`) changes nothing.
+pub fn setup_turso_create(
+    io: Io,
+    env: Option<&str>,
+    org: &str,
+    database: &str,
+    group: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (org, database, group) = (org.to_string(), database.to_string(), group.to_string());
+    call(io, env, move |mut cfg, env| async move {
+        let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        if api_token.trim().is_empty() && !dry_run {
+            return Err(super::out::err(super::out::USAGE, "the Platform API token is missing"));
+        }
+        let p = azlin_token::upkeep::TursoPlatform {
+            api_token: api_token.trim().to_string(),
+            org: org.trim().to_string(),
+            database: database.trim().to_string(),
+            // a stand-in for Turso's Platform API (the tests', a local one)
+            base: crate::ctx::var("AZLIN_TURSO_PLATFORM_API").ok(),
+        };
+        super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
+    })
+}
+
+/// Stores the secret `key` (`file.key`) of the environment in the secrets store; its value comes
+/// in the run's [`SECRET_VAR`].
+pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, Failure> {
+    let key = key.to_string();
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        let value = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::secret_set(&cfg, &env, &key, &value)
+    })
+}
+
+/// `secrets list`: the secrets store's files with when each last changed, and why the history
+/// could not be read when it could not.
+pub fn secrets_list(io: Io, env: Option<&str>) -> Result<SecretsListDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        super::secrets::list_doc(&cfg)
+    })
+}
+
+/// Stores several secrets of the environment in one run; they come in the run's [`SECRET_VAR`]
+/// as a JSON object of `file.key` to value.
+pub fn setup_secrets_set(io: Io, env: Option<&str>) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        let values = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::secrets_set(&cfg, &env, &values)
+    })
+}
+
+/// The release keys of this computer and this version, and the environment's approvers.
+/// Unlocks nothing.
+pub fn release_keys(io: Io, env: Option<&str>) -> Result<ReleaseKeysDoc, Failure> {
+    call(io, env, |cfg, env| async move { Ok(super::setup::release_keys(&cfg, &env).await) })
+}
+
+/// Makes the development release key with its shares: share B sealed into the file `share_b`,
+/// share C's text into `share_c`; the two passphrases come in the run's [`SECRET_VAR`] as
+/// `{"key": .., "share": ..}`. Its plan (`dry_run`) changes nothing.
+pub fn release_key_new(io: Io, share_b: &str, share_c: &str, dry_run: bool) -> Result<Action, Failure> {
+    let (share_b, share_c) = (share_b.to_string(), share_c.to_string());
+    call(io, None, move |_cfg, _env| async move {
+        let values = crate::ctx::var(SECRET_VAR).ok();
+        super::setup::release_key_new(&share_b, &share_c, values.as_deref(), dry_run)
+    })
+}
+
+/// Ends the silence `id` now: what it held back pages on the watcher's next run.
+pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::alerts::silence_expire(&ctl, id).await
+    })
+}
+
+/// Replaces the environment's cluster-map key and signs `cluster`'s published map again with it;
+/// its plan (`dry_run`) changes nothing.
+pub fn setup_map_key_rotate(io: Io, env: Option<&str>, cluster: &str, dry_run: bool) -> Result<Action, Failure> {
+    let cluster = cluster.to_string();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::map_key_rotate(&ctl, &env, &cluster, dry_run).await
+    })
+}
+
 // ---- the local environment ------------------------------------------------------------------------
 
 /// The local settings the run was handed (else the CLI's) as a settings page shows them: every
@@ -148,6 +407,18 @@ pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsIni
 pub fn local_report(io: Io) -> crate::localcfg::LocalReport {
     let (_run, _entered) = ctx::begin(io);
     super::localrun::report()
+}
+
+/// Why the servers cannot run as VMs on this computer under `cfg`, in plain words with how to get
+/// QEMU; none: they can. Only looks for the program (no `--version`), so a GUI asks it while it
+/// draws the Start.
+pub fn vms_unavailable(cfg: &crate::localcfg::LocalConfig) -> Option<String> {
+    // a profile that is no VM profile is the settings page's problem, said there
+    let target = super::vm::Target::chosen(None, cfg.vms.profile.as_deref()).ok()?;
+    let places = crate::localcfg::Places::of_this_machine(|n| std::env::var(n).ok(), None, None);
+    crate::localcfg::resolve(target.qemu_tool(), cfg, &places, &crate::localcfg::OnDisk)
+        .err()
+        .map(|_| super::tools::QEMU_MISSING.to_string())
 }
 
 /// This machine's memory, MB (none where it cannot be read).
@@ -357,6 +628,145 @@ pub fn approval_request(io: Io, env: Option<&str>, ask: AskFor) -> Result<Approv
 pub fn approval_wait(io: Io, session: &ApprovalSession) -> Result<AskOutcome, Failure> {
     let (_run, _entered) = ctx::begin(io);
     session.wait().map_err(|e| Failure::of(&e))
+}
+
+// ---- the whole local stack ------------------------------------------------------------------------
+
+/// A computer AzDrive runs as on the local stack.
+pub use super::stack::TestProfile;
+/// The local stack's plan, parts and states, as the GUI's Local stack card shows them.
+pub use crate::localstack::{
+    CheckOutcome, CheckStep, Component, CustomStart, LocalStack, PartState, PartStatus,
+    StackProblem, StackRequest, StackState, StackStatus,
+};
+
+/// The plan of `req` under the run's local settings on this machine: each part on or off (with
+/// why), in order, on its port. Nothing starts.
+pub fn stack_plan(io: Io, req: &StackRequest) -> Result<LocalStack, Failure> {
+    let req = req.clone();
+    call(io, None, |_, _| async move { super::stack::plan(&req) })
+}
+
+/// `dev stack up`: every part of `req`'s plan in order, the operator's first steps, the check
+/// when asked. Its progress goes to the run's stderr line by line; the answer is the stack's
+/// status (with the check's outcome).
+pub fn stack_up(io: Io, req: &StackRequest) -> Result<StackStatus, Failure> {
+    let req = req.clone();
+    call(io, None, |cfg, _| async move {
+        super::stack::up(&cfg, &req).await
+    })
+}
+
+/// `dev stack down`: every part stops; the data stays until the next start.
+pub fn stack_down(io: Io) -> Result<Action, Failure> {
+    call(io, None, |_, _| async move {
+        super::devenv::down(false, false, true).await
+    })
+}
+
+/// `dev stack wipe`: its plan (`dry_run`), or the run the person confirmed (the GUI asks for the
+/// typed word before it calls this without `dry_run`): every part stops and the state goes.
+pub fn stack_wipe(io: Io, dry_run: bool) -> Result<Action, Failure> {
+    call(io, None, move |_, _| async move {
+        super::devenv::down(true, dry_run, true).await
+    })
+}
+
+/// `dev stack status`: each part's state from its processes; `ask`: each part that runs is asked
+/// whether it answers.
+pub fn stack_status(io: Io, ask: bool) -> Result<StackStatus, Failure> {
+    call(io, None, move |_, _| async move {
+        Ok(super::stack::status(ask).await)
+    })
+}
+
+/// `dev stack restart <part>`: the part again, with what it started with; the status after.
+pub fn stack_restart(io: Io, part: Component) -> Result<StackStatus, Failure> {
+    call(io, None, move |_, _| async move {
+        super::stack::restart(part).await?;
+        Ok(super::stack::status(false).await)
+    })
+}
+
+/// `dev stack check`: "Check it works", step by step.
+pub fn stack_check(io: Io) -> Result<CheckOutcome, Failure> {
+    call(io, None, |_, _| async move { super::stack::check().await })
+}
+
+/// `dev stack open-azdrive --profile a|b`: AzDrive as a test profile on the running stack, its
+/// secrets in the profile's keyring file.
+pub fn open_azdrive(io: Io, profile: TestProfile) -> Result<Action, Failure> {
+    call(io, None, move |_, _| async move {
+        super::stack::open_azdrive(profile, false)
+    })
+}
+
+// ---- the cluster-map editor -----------------------------------------------------------------------
+
+/// The speed a preview estimates its time at when the caller names none, bytes a second.
+pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = super::map::DEFAULT_LINK_BYTES_PER_SEC;
+
+/// What the cluster-map editor shows of `env`: the published map and the draft on this computer
+/// as a picture, the rules with what each survives, the space, the changes, the steps, what
+/// stands in the way. Reads Turso; changes nothing.
+pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::load(&ctl, &env, None).await
+    })
+}
+
+/// One step on `env`'s draft (`Edit::Discard` drops it, `Edit::Undo` takes the newest step
+/// back); the editor's view after it. A step the editor refuses changes nothing and comes back
+/// as [`EditorDoc::refused`].
+pub fn map_edit(io: Io, env: Option<&str>, edit: &Edit) -> Result<EditorDoc, Failure> {
+    let edit = edit.clone();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::edit(&ctl, &env, &edit).await
+    })
+}
+
+/// The preview of publishing `env`'s draft (`map plan`): what moves, how long it takes at
+/// `link_bytes_per_sec` (none: [`DEFAULT_LINK_BYTES_PER_SEC`]), the protection before, during
+/// and after, what stops it. May wait up to a minute for a passed disk test's record.
+pub fn map_preview(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Preview, Failure> {
+    let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::preview_of(&ctl, &env, link).await
+    })
+}
+
+/// Signs `env`'s draft with this computer's cluster-map key and publishes it (`map apply
+/// --yes`): the caller showed its preview and the operator confirmed it.
+pub fn map_apply(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Action, Failure> {
+    let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::apply(&ctl, &env, link).await
+    })
+}
+
+/// `env`'s cluster-map key on this computer; with `create`, made when there is none. Reading
+/// the key store may ask the operator, so a window calls this only on a button.
+pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::key(&ctl, &env, create).await
+    })
+}
+
+/// One look at how `env`'s data moves after a change: the local environment's nodes, else the
+/// servers' heartbeats. The caller keeps a [`Tracker`] for the rate and the time to go.
+pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        if super::dev::is_dev(&env) {
+            return super::rebalance::rebalance().await;
+        }
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::progress(&ctl, &env).await
+    })
 }
 
 #[cfg(test)]

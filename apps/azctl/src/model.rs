@@ -60,6 +60,9 @@ pub enum Parsed {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     Status(StatusDoc),
+    /// What a call of the Go-live page's screens answered (crate::golive), a change's action
+    /// document aside (that one is an [`Body::Action`]).
+    GoLive(Box<crate::golive::Reply>),
     /// `dev settings`: the local settings as Settings > Local testing shows them.
     LocalReport(azctl::localcfg::LocalReport),
     Connections(ConnectionsDoc),
@@ -88,6 +91,8 @@ pub enum Body {
     Hetzner(HetznerDoc),
     Config(ConfigDoc),
     DevStatus(DevStatusDoc),
+    /// `dev stack status`: each part of the local stack (the library's struct, azctl::api).
+    StackStatus(azctl::api::StackStatus),
     DevKeys(DevKeysDoc),
     DevLogs(DevLogsDoc),
     /// `finance ...` (crate::finance).
@@ -144,8 +149,13 @@ pub enum Body {
     Servers(Box<crate::servers::ServersBody>),
     /// `check`, `repair status` (crate::health).
     Health(Box<crate::health::HealthDoc>),
-    /// `dev rebalance`: how the local environment's data moves (the library's struct).
+    /// `dev rebalance`: how the local environment's data moves (the library's struct); also the
+    /// cluster-map editor's look at the moves after a change.
     Rebalance(azctl::api::RebalanceDoc),
+    /// What the Setup page reads (crate::setup::calls): the setup status and its screens' own.
+    Setup(Box<crate::setup::calls::SetupBody>),
+    /// The cluster-map editor's view and its preview (crate::mapedit).
+    MapEditor(Box<crate::mapedit::MapBody>),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1221,6 +1231,8 @@ pub struct RepoFile {
 pub struct SecretsListDoc {
     pub repo: String,
     pub files: Vec<RepoFile>,
+    /// Why the store's history could not be read (the files then have no `changed_at`).
+    pub history_error: Option<String>,
 }
 
 // ==== providers ====
@@ -1916,10 +1928,11 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "hetzner status" => Body::Hetzner(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
+        "dev stack status" => Body::StackStatus(read(v)?),
         "dev settings" => Body::LocalReport(read(v)?),
         "dev keys" => Body::DevKeys(read(v)?),
         "dev logs" => Body::DevLogs(read(v)?),
-        "dev rebalance" => Body::Rebalance(read(v)?),
+        "dev rebalance" | "map moves" => Body::Rebalance(read(v)?),
         "audit" => Body::Audit(read(v)?),
         "drives bans" => Body::Bans(read(v)?),
         "payments cash list" => Body::CashList(read(v)?),
@@ -1943,6 +1956,10 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
             Body::Servers(Box::new(crate::servers::read_body(c, v)?))
         }
         c if crate::health::handles(c) => Body::Health(Box::new(crate::health::read_body(c, v)?)),
+        c if crate::setup::calls::handles(c) => Body::Setup(Box::new(crate::setup::calls::read_body(c, v)?)),
+        c if crate::mapedit::handles(c) => {
+            Body::MapEditor(Box::new(crate::mapedit::read_body(c, v)?))
+        }
         _ => Body::Other(v),
     })
 }
@@ -2029,7 +2046,15 @@ pub fn of_answer(
                     serde_json::to_value(&n).unwrap_or(Value::Null),
                 )),
                 Answer::Rebalance(d) => Body::Rebalance(d),
+                Answer::MapEditor(d) => Body::MapEditor(Box::new(crate::mapedit::MapBody::Editor(*d))),
+                Answer::MapPreview(p) => Body::MapEditor(Box::new(crate::mapedit::MapBody::Preview(*p))),
+                Answer::MapKey(k) => Body::MapEditor(Box::new(crate::mapedit::MapBody::Key(k))),
                 Answer::LocalReport(r) => Body::LocalReport(r),
+                Answer::GoLive(r) => match *r {
+                    crate::golive::Reply::Action(a) => Body::Action(action_of(a)),
+                    other => Body::GoLive(Box::new(other)),
+                },
+                Answer::Setup(b) => Body::Setup(b),
                 // the private key is the recovery step's alone (`crate::recovery`)
                 Answer::SecretsInit(d) => Body::Action(done_of(
                     command,

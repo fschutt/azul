@@ -68,7 +68,8 @@ azctl secrets set trial/token-server.webhook_secret ...  # the payment provider'
 azctl secrets set trial/token-server.turso_api_token ...  # node tokens: a Turso Platform API token
                                                # (the trial group, db:mint-token); turso_org, turso_database
 azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
-azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
+azctl secrets push token-server --env trial    # installs the Worker's secrets through Cloudflare's API
+                                               # (trial/cloudflare.token and account_id)
 azctl secrets push watcher --env trial         # the watcher Worker's (watcher.yaml)
 ```
 

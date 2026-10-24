@@ -99,14 +99,22 @@ fn confirm_names_the_disks_it_took_and_the_ones_it_refused() {
 }
 
 #[test]
-fn the_page_fetches_the_map_the_plan_the_spread_the_profiles_and_the_wizards_server() {
+fn the_page_fetches_the_map_editor_its_moves_the_disks_the_profiles_and_the_wizards_server() {
     let mut f = Filters::default();
     let keys: Vec<String> = Page::Servers
         .fetches(&f)
         .into_iter()
         .map(|x| x.key)
         .collect();
-    assert_eq!(keys, [MAP_KEY, PLAN_KEY, PROGRESS_KEY, LIFE_KEY, PROFILES_KEY]);
+    assert_eq!(
+        keys,
+        [
+            crate::mapedit::EDITOR_KEY,
+            crate::mapedit::MOVES_KEY,
+            LIFE_KEY,
+            PROFILES_KEY
+        ]
+    );
     f.servers_server = "4".into();
     let all = Page::Servers.fetches(&f);
     let status = all
@@ -384,13 +392,4 @@ fn a_disks_smart_counters_are_named_not_numbered() {
         smart_text(&m),
         "Replaced sectors 0, waiting 2, unreadable 0 (in the offline scan: 1), 34 °C, 812 h in use"
     );
-}
-
-/// A map disk's weight reads as its share of a full share for its size.
-#[test]
-fn a_disks_weight_reads_as_its_share() {
-    crate::l10n::in_english();
-    assert_eq!(share_text(1000), "100 %");
-    assert_eq!(share_text(250), "25 %");
-    assert_eq!(share_text(125), "12.5 %");
 }

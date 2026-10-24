@@ -85,11 +85,21 @@ pub mod runbooks;
 pub mod prices;
 pub mod format;
 pub mod forms;
+pub mod golive;
+pub mod golive_backups;
+pub mod golive_boot;
+pub mod golive_certs;
+pub mod golive_cloud;
+pub mod golive_dns;
+pub mod golive_drill;
+pub mod golive_payments;
+pub mod golive_vouchers;
 pub mod ids;
 pub mod l10n;
 pub mod local;
 pub mod localtest;
 pub mod look;
+pub mod mapedit;
 pub mod model;
 pub mod moves;
 pub mod plain;
@@ -98,6 +108,10 @@ pub mod pages;
 pub mod recovery;
 pub mod runner;
 pub mod servers;
+pub mod setup;
+// the Local page's Local stack card: its model, and its view and buttons
+pub mod stackcard;
+pub mod stackview;
 pub mod ui;
 pub mod view;
 
@@ -140,7 +154,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 20] = [
+pub const SCREENS: [&str; 21] = [
     "overview",
     "connections",
     "capacity",
@@ -158,6 +172,7 @@ pub const SCREENS: [&str; 20] = [
     "local",
     "finance",
     "prices",
+    "setup",
     "settings",
     "runbooks",
     "help",
@@ -459,6 +474,15 @@ pub struct AzCtl {
     pub local_cfg: azctl::localcfg::LocalConfig,
     /// What Save refused on Settings > Local testing (cleared by a Save that kept the fields).
     pub lt_problems: Vec<azctl::localcfg::Problem>,
+    /// The Go-live page's fields and choices ([`golive`]): what its forms hold between layouts.
+    pub golive: golive::State,
+    /// The Setup page's fields and open editor ([`setup`]).
+    pub setup: setup::SetupState,
+    /// The Local page's Local stack card: its checkboxes, Wipe's typed confirmation, the log that
+    /// shows ([`stackcard`]).
+    pub stack: stackcard::StackCard,
+    /// The cluster-map editor's own state: its preview shown, the moves it watches ([`mapedit`]).
+    pub map: mapedit::EditorState,
 }
 
 impl AzCtl {
@@ -625,6 +649,8 @@ impl RunbookRun {
 /// A button's or a row's act.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
+    /// A button of the Local page's Local stack card.
+    Stack(stackcard::StackAct),
     Page(Page),
     /// A sub-page of a page (the sidebar's row under it).
     Section(Page, usize),
@@ -852,6 +878,8 @@ pub enum Act {
     PlanDiskReplace,
     /// Pending changes' Confirm: `map apply`, planned.
     PlanMapApply,
+    /// The cluster-map editor's buttons ([`mapedit`]).
+    Map(mapedit::MapAct),
     /// A disk's Burn in: `disk burnin <node> <disk> --confirm <serial>` with the serial typed
     /// into the page's field, planned.
     PlanDiskBurnin { node: String, disk: String },
@@ -892,6 +920,10 @@ pub enum Act {
     SaveProviderProject,
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
+    /// A button of the Go-live page's screens ([`golive::GAct`]).
+    GoLive(golive::GAct),
+    /// A button of the Setup page: the checklist's, or a setup screen's ([`setup::act`]).
+    Setup(setup::SetupAct),
 }
 
 /// The app and an act (a button's or a row's data).
@@ -979,16 +1011,23 @@ struct JobSpec {
 /// Runs `spec` on the linked azctl on a Thread of its own; the job's id.
 fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> u64 {
     let env = if spec.with_env { s.env.clone() } else { None };
+    // the commands the library answers typed run as typed calls, the rest as command lines
+    let work = match runner::Call::of_args(&spec.args) {
+        Some(call) if spec.stdin.is_none() => runner::Work::Call { call, env },
+        _ => runner::Work::Args(actions::full_args(env.as_deref(), &spec.args)),
+    };
+    start_work(app, s, info, spec, work)
+}
+
+/// Runs `work` for `spec` on a Thread of its own (a typed call a page made itself, or what
+/// [`start_job`] made of the spec's arguments); the job's id.
+fn start_work(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec, work: runner::Work) -> u64 {
+    let env = if spec.with_env { s.env.clone() } else { None };
     let args = actions::full_args(env.as_deref(), &spec.args);
     let id = s.next_job;
     s.next_job += 1;
     let cancel = Arc::new(AtomicBool::new(false));
     println!("AZCTL_RUN {id} {}", args.join(" "));
-    // the commands the library answers typed run as typed calls, the rest as command lines
-    let work = match runner::Call::of_args(&spec.args) {
-        Some(call) if spec.stdin.is_none() => runner::Work::Call { call, env },
-        _ => runner::Work::Args(args),
-    };
     let typed = match &work {
         runner::Work::Call { call, env } => Some((call.command(), env.clone())),
         runner::Work::Args(_) => None,
@@ -1216,6 +1255,9 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         // handed to the run: AzCtl keeps no copy
         s.forms.clear(Field::SrvIpmiPassword);
     }
+    if let ActionKind::Setup(label) = c.request.kind {
+        setup::forget_secret(s, label);
+    }
 }
 
 /// The variables an action's plan and run get: the secrets its form holds, which never go on
@@ -1223,6 +1265,7 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
 fn request_vars(s: &AzCtl, request: &ActionRequest) -> Vec<(String, String)> {
     match request.kind {
         ActionKind::ServerAdd => servers::add_vars(&s.forms),
+        ActionKind::Setup(label) => setup::vars_of(s, label),
         _ => Vec::new(),
     }
 }
@@ -1390,6 +1433,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }) if key == moves::REBALANCE_KEY => Some(d.clone()),
                 _ => None,
             };
+            let fresh_map_moves = mapedit::fresh_moves(&key, &parsed);
             let _ = s
                 .slots
                 .entry(key.clone())
@@ -1411,6 +1455,9 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
             if let Some(d) = fresh_moves {
                 s.moves_view = Some(s.moves.push(d));
+            }
+            if let Some(d) = fresh_map_moves {
+                mapedit::took_moves(s, d);
             }
             // the environment came up or went down: the Local page's keys and logs again
             // (on any page: a keys slot holding only an error would not be fetched again)
@@ -1458,7 +1505,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
         }
         Purpose::Run(request) => {
-            if request.kind == ActionKind::SecretsInit {
+            if matches!(request.kind, ActionKind::SecretsInit | ActionKind::Setup(setup::SECRETS_INIT)) {
                 // a new identity's private key: its own step, never the outcome or a log
                 let step = recovery::RecoveryStep::of_answer(done.answer.as_ref())
                     .or_else(|| recovery::RecoveryStep::take_from(&mut parsed));
@@ -1789,6 +1836,8 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         poll_light(&handle, s, &mut info.callback_info);
         follow_node_log(&handle, s, &mut info.callback_info);
         poll_moves(&handle, s, &mut info.callback_info);
+        stackview::poll(&handle, s, &mut info.callback_info);
+        mapedit::poll(&handle, s, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -2483,6 +2532,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanMapApply => plan(app, s, info, Ok(servers::apply_request())),
+        Act::Map(a) => mapedit::act(app, s, info, a),
         Act::PlanDiskBurnin { node, disk } => {
             let request = servers::burnin_request(&node, &disk, s.forms.get(Field::BurninConfirm));
             plan(app, s, info, request);
@@ -2612,6 +2662,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 }
             }
         }
+        Act::Stack(a) => stackview::act(app, s, info, a),
         Act::LocalPreset(index) => {
             s.forms.local_preset = index.min(local::StartChoice::ALL.len() - 1);
         }
@@ -2665,9 +2716,13 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::Browse { field, folder } => browse(app, field, folder),
         Act::LocalSettingsUse { field, path } => s.forms.set(field, &path),
+        Act::GoLive(a) => golive::act(app, s, info, a),
+        Act::Setup(a) => setup::act(app, s, info, a),
         Act::RecoveryClose => {
             if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
-                s.recovery = None;
+                if let Some(r) = s.recovery.take() {
+                    setup::recovery_closed(s, info, &r.public_key);
+                }
                 println!("AZCTL_RECOVERY_CLOSED");
             }
         }
@@ -3016,10 +3071,12 @@ pub extern "C" fn on_confirm_closed(mut data: RefAny, _info: CallbackInfo, _stat
 
 /// The recovery step's close button: as its Close, only once the key is stored (the step stays
 /// open otherwise; it is drawn open on the next layout).
-pub extern "C" fn on_recovery_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+pub extern "C" fn on_recovery_closed(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
     if let Some(mut s) = data.downcast_mut::<AzCtl>() {
         if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
-            s.recovery = None;
+            if let Some(r) = s.recovery.take() {
+                setup::recovery_closed(&s, &mut info, &r.public_key);
+            }
             println!("AZCTL_RECOVERY_CLOSED");
         }
     }
@@ -3227,12 +3284,17 @@ pub fn start() {
             .and_then(|k| k.settings.get(key).map(str::to_string))
     };
     let remembered = setting(ENV_KEY).filter(|e| args::env_name_ok(e));
+    // the first start (no environment chosen yet, none asked for) opens the Setup page
+    let first_start = remembered.is_none() && parsed.env.is_none();
     let local_cfg = localtest::load(setting(localtest::SETTINGS_KEY).as_deref());
     let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| args::env_name_ok(e));
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
     let state = AzCtl {
         kit: kit_ref.clone(),
-        page: screen.as_deref().and_then(Page::named).unwrap_or_default(),
+        page: screen
+            .as_deref()
+            .and_then(Page::named)
+            .unwrap_or(if first_start { Page::Setup } else { Page::default() }),
         env,
         env_source,
         backend: runner::Backend::of_this_process(),
@@ -3266,6 +3328,10 @@ pub fn start() {
         recovery: None,
         local_cfg: local_cfg.clone(),
         lt_problems: Vec::new(),
+        golive: golive::State::default(),
+        setup: setup::SetupState::default(),
+        stack: stackcard::StackCard::default(),
+        map: mapedit::EditorState::default(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

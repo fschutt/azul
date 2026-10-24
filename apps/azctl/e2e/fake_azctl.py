@@ -27,6 +27,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   jurisdictions --code CC` the one with a checklist (its code set); `--year` sets the year of the
   books' documents, and `--xml`, `--csv` and `--out` the paths the documents say they wrote;
   `finance yearend` is a read, and an action only with `--post`;
+- the cluster-map editor's typed calls run here as their command lines: `map editor` answers the
+  editor's view, `map edit <step as JSON>` the view after a rule change, `map preview` a preview
+  that lowers protection (the word to type is the cluster's name), `map moves` the moves after
+  an Apply, `map key status|init` the key's state; `map apply --yes` is the action's run;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
   the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
@@ -35,7 +39,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   progress on stderr for a second and a half; `dev keys` lists the fixture's test drive and every
   one `dev drive create` made (d_9c41, d_9c42, ...) and not deleted, their secrets masked unless
   `--show-secrets`; what the apps use follows `dev use-local --yes` / `dev use-default --yes`
-  ($AZCTL_FAKE_APPS=local or production, the default, before either); `dev rebalance` answers
+  ($AZCTL_FAKE_APPS=local or production, the default, before either); `dev stack status`
+  answers the stack's running or stopped status, `dev stack up` its progress and done document
+  (it then runs), `dev stack down` and `dev stack wipe --yes` stop it, `dev stack restart`,
+  `check` and `open-azdrive` their done documents while it runs; `dev rebalance` answers
   the moves' fixture (n1 rebalancing onto its new disk), `dev disk add` and `dev node add` their
   done documents after a few progress lines, and `dev disk evacuate` is an action (plan, then
   confirm).
@@ -190,6 +197,13 @@ READS = [
     (("prices", "show"), "prices-show.json"),
     (("prices", "compute"), "prices-compute.json"),
     (("prices", "plan"), "prices-plan.json"),
+    # the cluster-map editor (Servers & disks / Map): its view, a step's answer (the view after
+    # it), the preview, the moves after an Apply, the map key
+    (("map", "editor"), "map-editor.json"),
+    (("map", "edit"), "map-editor-edited.json"),
+    (("map", "preview"), "map-preview.json"),
+    (("map", "moves"), "map-moves.json"),
+    (("map", "key"), "map-key.json"),
     # the cluster map (Servers & disks); `server status` waits for the report first (below)
     (("map", "show"), "map-show.json"),
     (("map", "plan"), "map-plan.json"),
@@ -348,9 +362,12 @@ def dev_running():
     for words, flags in dev_calls():
         if "--dry-run" in flags:
             continue
-        if words[:2] == ["dev", "up"]:
+        if words[:2] == ["dev", "up"] or words[:3] == ["dev", "stack", "up"]:
             running = True
         elif words[:2] == ["dev", "down"] and ("--wipe" not in flags or "--yes" in flags):
+            running = False
+        elif words[:3] == ["dev", "stack", "down"] or (
+                words[:3] == ["dev", "stack", "wipe"] and "--yes" in flags):
             running = False
     return running
 
@@ -477,6 +494,8 @@ def dev(env, words, flags):
     if words[:3] == ["dev", "node", "add"]:
         progress("server-dev1-2: started, 12 disks burned in")
         return load("dev-node-add-done.json"), 0
+    if what == "stack":
+        return stack(env, words, flags)
     if words[:3] == ["dev", "disk", "evacuate"]:
         if "--dry-run" in flags:
             return load("dev-disk-evacuate-plan.json"), 0
@@ -484,6 +503,39 @@ def dev(env, words, flags):
             error("dev disk evacuate", env, "needs_confirmation",
                   "dev disk evacuate asks first: plan it with --dry-run, then run it with --yes")
         return load("dev-disk-evacuate-done.json"), 0
+    return None, 0
+
+
+def stack(env, words, flags):
+    """A `dev stack ...` command's document and exit code: the whole local stack."""
+    sub = words[2] if len(words) > 2 else ""
+    if sub == "status":
+        return load("dev-stack-status.json" if dev_running() else "dev-stack-status-stopped.json"), 0
+    if sub == "up":
+        if "--dry-run" in flags:
+            doc = load("dev-stack-up-done.json")
+            doc.update({"dry_run": True, "done": False, "result": None})
+            return doc, 0
+        for step in ("the local stack: the control plane's database, the storage servers, the token server",
+                     "step 1 of 5: the stack's keys", "step 2 of 5: the storage and its services",
+                     "step 3 of 5: the apps' database", "step 4 of 5: the Workers (watcher)",
+                     "step 5 of 5: the operator's first steps"):
+            progress(step)
+            time.sleep(0.2)
+        return load("dev-stack-up-done.json"), 0
+    if sub in ("down", "wipe"):
+        if sub == "wipe" and "--yes" not in flags:
+            error("dev stack wipe", env, "needs_confirmation",
+                  "dev stack wipe deletes the stack's state: run it with --yes")
+        return load("dev-down-wipe-done.json" if sub == "wipe" else "dev-down-done.json"), 0
+    if not dev_running():
+        error("dev stack " + sub, env, "no_environment", "the local stack does not run: start it first")
+    if sub == "restart":
+        return load("dev-stack-restart-done.json"), 0
+    if sub == "check":
+        return load("dev-stack-check-done.json"), 0
+    if sub == "open-azdrive":
+        return load("dev-open-azdrive-done.json"), 0
     return None, 0
 
 

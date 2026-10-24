@@ -39,7 +39,7 @@ cd iso
 cargo run -p azctl --features dev -- dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12
 ```
 
-`dev up` starts the WebDAV stand-in (`local/mockdav.py` on 8797, its fault admin on 8798) as the off-site
+`dev up` starts the WebDAV stand-in (the mock host's, `azctl mock-host`, on 8797, its fault admin on 8798) as the off-site
 target unless `AZLIN_DEV_DAV` names another one.
 
 `dev up` with one node and a larger layout makes a one-slot block, starts n1 with 12 directory disks, burns

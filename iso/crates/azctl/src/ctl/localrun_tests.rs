@@ -5,7 +5,7 @@ use super::*;
 use crate::ctl::dev::{self, UpOpts};
 use crate::ctl::out::kind_of;
 use crate::ctx::{begin, Io};
-use crate::localcfg::{LocalConfig, Need, Role, Tool};
+use crate::localcfg::{DbEngine, LocalConfig, Missing, Need, Role, Tool};
 
 fn io() -> Io {
     Io::new(Vec::new(), Vec::new())
@@ -146,6 +146,7 @@ fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() 
     }
     let mut cfg = in_dir(dir.path());
     cfg.paths.sqld = Some(sqld.clone());
+    cfg.db.engine = Some(DbEngine::Sqld);
     cfg.paths.azinit = Some(dir.path().join("gone"));
     cfg.services.relay.enabled = Some(true);
     cfg.services.relay.port = Some(9001);
@@ -165,7 +166,11 @@ fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() 
         a.used.is_none(),
         "the chosen one is gone: nothing is used in its place"
     );
-    assert_eq!(a.need, Need::Processes);
+    assert_eq!(
+        a.need,
+        Need::Optional,
+        "azctl runs a process-mode node itself"
+    );
     let relay = r.items.iter().find(|i| i.tool == Tool::IrohRelay).unwrap();
     assert_eq!(relay.need, Need::Always, "the relay is on");
     let fields: Vec<&str> = r.problems.iter().map(|p| p.field.as_str()).collect();
@@ -181,4 +186,46 @@ fn without_the_load_balancer_the_first_servers_address_is_the_endpoint() {
     assert_eq!(dev::endpoint_url(true), "http://127.0.0.1:9000");
     assert_eq!(dev::endpoint_url(false), "http://127.0.0.1:9001");
     drop(entered);
+}
+
+/// The built-in database is the default: sqld is a program the settings may name, needed only
+/// when they choose it.
+#[test]
+fn sqld_is_needed_only_when_the_settings_choose_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_run, entered) = begin(io().with_local(in_dir(dir.path())));
+    let r = report();
+    drop(entered);
+    let s = r.items.iter().find(|i| i.tool == Tool::Sqld).unwrap();
+    assert_eq!(
+        s.need,
+        Need::Optional,
+        "the built-in database needs no sqld"
+    );
+    let mut chosen = in_dir(dir.path());
+    chosen.db.engine = Some(DbEngine::Sqld);
+    let (_run, entered) = begin(io().with_local(chosen));
+    let r = report();
+    drop(entered);
+    let s = r.items.iter().find(|i| i.tool == Tool::Sqld).unwrap();
+    assert_eq!(s.need, Need::Always);
+}
+
+/// `azctl build fetch` has sqld only for x86-64 Linux: a missing sqld points at the built-in
+/// database first.
+#[test]
+fn a_missing_sqld_points_at_the_built_in_database() {
+    let (_run, entered) = begin(io());
+    let cli = missing(&Missing::NotFound(Tool::Sqld)).to_string();
+    drop(entered);
+    assert!(
+        cli.contains("AZLIN_DEV_DB") && cli.contains("AZLIN_SQLD"),
+        "{cli}"
+    );
+    assert!(!cli.contains("run `azctl build fetch`, or"), "{cli}");
+    let (_run, entered) = begin(io().with_local(LocalConfig::default()));
+    let gui = missing(&Missing::NotFound(Tool::Sqld)).to_string();
+    drop(entered);
+    assert!(gui.contains("built-in"), "{gui}");
+    assert!(!gui.contains('`'), "no terminal advice in the GUI: {gui}");
 }

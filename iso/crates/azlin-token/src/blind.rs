@@ -795,6 +795,8 @@ async fn redeem_other_tier<H: HttpPost>(
         period_until: Rfc3339::from_unix(until),
         tier: changed,
         credited_days: credited_days.filter(|_| change),
+        // this token server locks no drive yet (ARCHIVE25 brings the archive): no archive to say
+        archive: None,
     };
     Ok(Response::answer(200, &answer))
 }

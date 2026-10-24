@@ -242,9 +242,7 @@ fn one_more_server_counts_what_runs_already() {
 }
 
 #[test]
-fn the_machines_memory_reads_from_sysctl_and_from_proc_meminfo() {
-    assert_eq!(memsize_mb("8589934592\n"), Some(8192));
-    assert_eq!(memsize_mb("hw.memsize: nonsense"), None);
+fn the_machines_memory_reads_from_proc_meminfo() {
     assert_eq!(
         meminfo_mb("MemTotal:       16253180 kB\nMemFree:          812300 kB\n"),
         Some(15_872)

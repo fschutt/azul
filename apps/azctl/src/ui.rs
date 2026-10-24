@@ -907,6 +907,7 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
             Some(Body::Alerts(d)) => crate::alerts::nav_count(d),
             _ => None,
         },
+        Page::Setup => crate::setup::nav_count(s),
         Page::Customers => {
             if let Some(Body::Authority(a)) = s.doc("authority").map(|d| &d.body) {
                 if a.summary.overdue > 0 {
@@ -1076,6 +1077,10 @@ fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
     let shown = s.filters.section(page);
     let mut group = div(look::NAV_SUBLIST).with_id(ids::id(&page.tab_id()));
     for (i, section) in sections.iter().enumerate() {
+        // a setup screen of a provider this environment does not use is not listed
+        if page == Page::Setup && !crate::setup::section_shown(s, i) {
+            continue;
+        }
         let css = if i == shown {
             format!("{} {}", look::NAV_SUBROW, look::NAV_SUBROW_CURRENT)
         } else {
@@ -1170,6 +1175,12 @@ pub fn action_words(label: &str) -> String {
         "dev drive create" => "azctl-job-dev-drive-create",
         "dev open-azdrive" => "azctl-job-dev-open-azdrive",
         "dev up" => "azctl-job-dev-up",
+        "dev stack up" => "azctl-job-dev-stack-up",
+        "dev stack down" => "azctl-job-dev-stack-down",
+        "dev stack wipe" => "azctl-job-dev-stack-wipe",
+        "dev stack restart" => "azctl-job-dev-stack-restart",
+        "dev stack check" => "azctl-job-dev-stack-check",
+        "dev stack open-azdrive" => "azctl-job-dev-stack-open-azdrive",
         "alerts mute" => "azctl-job-alerts-mute",
         "alerts silence expire" => "azctl-job-alerts-silence-expire",
         "alerts test" => "azctl-job-alerts-test",
@@ -1188,7 +1199,9 @@ pub fn action_words(label: &str) -> String {
         "server confirm" => "azctl-job-server-confirm",
         "reports add" => "azctl-job-reports-add",
         "authority add" => "azctl-job-authority-add",
-        _ => return label.to_string(),
+        l if l.starts_with("setup ") => return crate::setup::action_words(l),
+        // the go-live screens' changes have words of their own
+        _ => return crate::golive::action_words(label).unwrap_or_else(|| label.to_string()),
     };
     t(key)
 }
@@ -1204,6 +1217,10 @@ pub fn confirm_title(label: &str) -> String {
 #[must_use]
 pub fn job_name(job: &Job) -> String {
     match &job.purpose {
+        // a call of the Go-live page the operator started says what it does
+        Purpose::Fetch { key } if crate::golive::job_words(key).is_some() => {
+            crate::golive::job_words(key).unwrap_or_default()
+        }
         Purpose::Fetch { .. } => t_args(
             "azctl-job-fetching",
             &[("page", Arg::from(t(job.page.title())))],

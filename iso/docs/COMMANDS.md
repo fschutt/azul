@@ -805,6 +805,7 @@ Commands:
   use-local     Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
   use-default   Points the Azlin apps on this computer back where they were before `dev use-local`
   restart       Restarts parts of the running environment with this azctl and the azinit beside it, keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or `all`. How a running environment takes a rebuild; the payment sandbox starts empty
+  stack         The whole local stack: the databases, the relay, the storage and its services, the Workers, the operator's first steps, a check that it works, AzDrive on test profiles (`up`, `down`, `wipe`, `status`, `restart <part>`, `check`, `open-azdrive`)
   open-azdrive  Starts AzDrive of the azul checkout on the local environment (with its own data folder)
 
 Options:
@@ -1176,6 +1177,165 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
+```
+
+#### `azctl dev stack`
+
+The whole local stack: the databases, the relay, the storage and its services, the Workers, the operator's first steps, a check that it works, AzDrive on test profiles (`up`, `down`, `wipe`, `status`, `restart <part>`, `check`, `open-azdrive`)
+
+```
+azctl dev stack [OPTIONS] <COMMAND>
+
+Commands:
+  up            Starts the whole local stack in order (the databases, the relay, the storage servers and their services, the Workers), then the operator's first steps (the map key, the price ladder, the secrets repo, a backup drill); `--check` buys storage through the payment sandbox once everything runs. The parts are what Local testing turns on (the CLI: its variables), with `--with` and `--without` on top
+  down          Stops every part of the stack; its data stays until the next start
+  wipe          Stops every part of the stack and deletes its state: the databases, the servers' data, the keys, the drives, the logs (asks first; --yes does not)
+  status        Each part: running, stopped, starting or failed, its address, its pids, its log
+  restart       Starts one part of the running stack again, with what it started with: control-db, relay, fault-proxy, storage, load-balancer, local-ca, payment-sandbox, token-server, apps-db, watcher, meet
+  check         "Check it works": a purchase through the payment sandbox on the running stack (a card on the sandbox's page, the webhook, the period tokens, a file in and out of the new drive)
+  open-azdrive  Starts AzDrive (the Local testing setting, else the one found) as test profile a or b on the running stack: its own data and its secrets in the profile's keyring file, never the login keychain
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack up`
+
+Starts the whole local stack in order (the databases, the relay, the storage servers and their services, the Workers), then the operator's first steps (the map key, the price ladder, the secrets repo, a backup drill); `--check` buys storage through the payment sandbox once everything runs. The parts are what Local testing turns on (the CLI: its variables), with `--with` and `--without` on top
+
+```
+azctl dev stack up [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment: trial | live (dev commands use their own `dev` environment)
+      --preset <PRESET>
+          The storage's starting shape: single, stage0 (the default), cluster; Local testing may change their numbers
+      --nodes <NODES>
+          A shape of one's own instead of a preset: the servers
+      --yes
+          Answer yes to confirmations (scripted tests against a test account only)
+      --json
+          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --layout <LAYOUT>
+          A shape of one's own: k+m
+      --disks-per-node <DISKS_PER_NODE>
+          A shape of one's own: the data disks per server
+      --processes
+          
+      --vms
+          The servers as VMs (QEMU) instead of processes
+      --with <WITH>
+          Parts to run whatever the settings say, comma-separated (relay,fault-proxy,...)
+      --without <WITHOUT>
+          Parts to leave out whatever the settings say, comma-separated
+      --port-base <PORT_BASE>
+          Every port keeps its distance to this one (the control plane's database's), so a second stack with its own state folder runs beside the first
+      --token-worker
+          The token server as the Worker build (in workerd, through wrangler)
+      --token-native
+          The token server as azctl's own, which starts at once
+      --check
+          Buy storage through the payment sandbox once everything runs
+      --dry-run
+          The plan: each part in order on its port, what is left out and why (nothing starts)
+  -h, --help
+          Print help
+```
+
+##### `azctl dev stack down`
+
+Stops every part of the stack; its data stays until the next start
+
+```
+azctl dev stack down [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack wipe`
+
+Stops every part of the stack and deletes its state: the databases, the servers' data, the keys, the drives, the logs (asks first; --yes does not)
+
+```
+azctl dev stack wipe [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack status`
+
+Each part: running, stopped, starting or failed, its address, its pids, its log
+
+```
+azctl dev stack status [OPTIONS]
+
+Options:
+      --ask        Ask each part that runs whether it answers (a Worker that builds runs and does not)
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack restart`
+
+Starts one part of the running stack again, with what it started with: control-db, relay, fault-proxy, storage, load-balancer, local-ca, payment-sandbox, token-server, apps-db, watcher, meet
+
+```
+azctl dev stack restart [OPTIONS] <PART>
+
+Arguments:
+  <PART>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack check`
+
+"Check it works": a purchase through the payment sandbox on the running stack (a card on the sandbox's page, the webhook, the period tokens, a file in and out of the new drive)
+
+```
+azctl dev stack check [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl dev stack open-azdrive`
+
+Starts AzDrive (the Local testing setting, else the one found) as test profile a or b on the running stack: its own data and its secrets in the profile's keyring file, never the login keychain
+
+```
+azctl dev stack open-azdrive [OPTIONS]
+
+Options:
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --profile <PROFILE>  [default: a]
+      --dry-run            
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
 ```
 
 #### `azctl dev open-azdrive`
@@ -5646,7 +5806,7 @@ azctl image [OPTIONS] <COMMAND>
 
 Commands:
   list       The images in the control database, newest first, with their state and approvals
-  import-ci  A CI artifact (`gh run download`, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
+  import-ci  A CI artifact (a run's, from GitHub, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
   reproduce  The local build at the tag (`azctl build --image <slug>`) against CI's artifact
   sign       Every check again from the files, then the signature (`--dev`: the sealed dev key)
   upload     The signed image's chunks into release_blobs, then its rows (state uploaded)
@@ -5682,7 +5842,7 @@ Options:
 
 #### `azctl image import-ci`
 
-A CI artifact (`gh run download`, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
+A CI artifact (a run's, from GitHub, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
 
 ```
 azctl image import-ci [OPTIONS] <IMAGE_SLUG> <VERSION>

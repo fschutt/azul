@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 
 use azctl::localcfg::{
-    Candidate, LocalConfig, LocalReport, Need, Preset, Problem, Role, Shape, Source, Tool,
-    ToolReport,
+    Candidate, DbEngine, DbStorage, LocalConfig, LocalReport, Need, Preset, Problem, Role, Shape,
+    Source, Tool, ToolReport,
 };
 use azul::prelude::*;
 
@@ -26,6 +26,87 @@ use crate::ui::{
     badge, button, card_help, field, form_row, hrow, info, note, pick, primary, quiet, toggle, vcol, Tone,
 };
 use crate::{Act, AzCtl};
+
+/// A switch of the page's stack card: the stack's database and the parts the Local stack card
+/// starts by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LtSwitch {
+    /// The external sqld instead of the database built into AzCtl.
+    DbSqld,
+    /// The built-in database keeps its data in memory only.
+    DbMemory,
+    AppsDb,
+    Watcher,
+    Meet,
+    /// The token server as the Worker build.
+    TokenWorker,
+}
+
+impl LtSwitch {
+    pub const ALL: [LtSwitch; 6] = [
+        LtSwitch::DbSqld,
+        LtSwitch::DbMemory,
+        LtSwitch::AppsDb,
+        LtSwitch::Watcher,
+        LtSwitch::Meet,
+        LtSwitch::TokenWorker,
+    ];
+
+    /// Its value when the settings leave it open.
+    #[must_use]
+    pub fn default_on(self) -> bool {
+        matches!(self, LtSwitch::AppsDb | LtSwitch::Watcher | LtSwitch::Meet)
+    }
+
+    /// Its value in `cfg`.
+    #[must_use]
+    pub fn of(self, cfg: &LocalConfig) -> bool {
+        match self {
+            LtSwitch::DbSqld => cfg.db.engine() == DbEngine::Sqld,
+            LtSwitch::DbMemory => cfg.db.storage() == DbStorage::Memory,
+            LtSwitch::AppsDb => cfg.stack.apps_db_on(),
+            LtSwitch::Watcher => cfg.stack.watcher_on(),
+            LtSwitch::Meet => cfg.stack.meet_on(),
+            LtSwitch::TokenWorker => cfg.stack.token_worker(),
+        }
+    }
+
+    /// Its label (a key of the resources); its tooltip is [`LtSwitch::tip`].
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            LtSwitch::DbSqld => "azctl-lt-db-sqld",
+            LtSwitch::DbMemory => "azctl-lt-db-memory",
+            LtSwitch::AppsDb => "azctl-lt-stack-apps-db",
+            LtSwitch::Watcher => "azctl-lt-stack-watcher",
+            LtSwitch::Meet => "azctl-lt-stack-meet",
+            LtSwitch::TokenWorker => "azctl-lt-stack-token-worker",
+        }
+    }
+
+    #[must_use]
+    pub fn tip(self) -> &'static str {
+        match self {
+            LtSwitch::DbSqld => "azctl-lt-db-sqld-tip",
+            LtSwitch::DbMemory => "azctl-lt-db-memory-tip",
+            LtSwitch::AppsDb => "azctl-lt-stack-apps-db-tip",
+            LtSwitch::Watcher => "azctl-lt-stack-watcher-tip",
+            LtSwitch::Meet => "azctl-lt-stack-meet-tip",
+            LtSwitch::TokenWorker => "azctl-lt-stack-token-worker-tip",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            LtSwitch::DbSqld => "lt-db-sqld",
+            LtSwitch::DbMemory => "lt-db-memory",
+            LtSwitch::AppsDb => "lt-stack-apps-db",
+            LtSwitch::Watcher => "lt-stack-watcher",
+            LtSwitch::Meet => "lt-stack-meet",
+            LtSwitch::TokenWorker => "lt-stack-token-worker",
+        }
+    }
+}
 
 /// The settings file's key the settings are kept under (as JSON).
 pub const SETTINGS_KEY: &str = "local-testing";
@@ -59,8 +140,6 @@ pub fn path_field(tool: Tool) -> Field {
         Tool::QemuX86 => Field::LtQemuX86,
         Tool::QemuArm => Field::LtQemuArm,
         Tool::Sqld => Field::LtSqld,
-        Tool::Node => Field::LtNode,
-        Tool::Wrangler => Field::LtWrangler,
         Tool::IrohRelay => Field::LtIrohRelay,
         Tool::AzDrive => Field::LtAzDrive,
         Tool::StateDir => Field::LtStateDir,
@@ -150,6 +229,9 @@ pub fn fill(forms: &mut Forms, cfg: &LocalConfig) {
         forms.set(port_field(role), &number_text(cfg.services.get(role).port));
         forms.services_on.insert(role, cfg.services.on(role));
     }
+    for w in LtSwitch::ALL {
+        forms.lt_switches.insert(w, w.of(cfg));
+    }
     forms.set(Field::LtVmMemory, &number_text(cfg.vms.memory_mb));
     forms.set(Field::LtVmCpus, &number_text(cfg.vms.cpus));
     forms.set(Field::LtVmProfile, cfg.vms.profile.as_deref().unwrap_or_default());
@@ -209,6 +291,15 @@ pub fn config_of(forms: &Forms) -> Result<LocalConfig, Vec<Problem>> {
         s.port = port;
         s.enabled = (on != role.on_by_default()).then_some(on);
     }
+    let on = |w: LtSwitch| forms.toggle(Toggle::Lt(w), false);
+    c.db.engine = on(LtSwitch::DbSqld).then_some(DbEngine::Sqld);
+    c.db.storage = on(LtSwitch::DbMemory).then_some(DbStorage::Memory);
+    // a part at its default stays open, as a service does
+    let part = |w: LtSwitch| (on(w) != w.default_on()).then_some(on(w));
+    c.stack.apps_db = part(LtSwitch::AppsDb);
+    c.stack.watcher = part(LtSwitch::Watcher);
+    c.stack.meet = part(LtSwitch::Meet);
+    c.stack.token_worker = part(LtSwitch::TokenWorker);
     c.vms.memory_mb = number(forms, Field::LtVmMemory, "vms.memory_mb", &mut problems);
     c.vms.cpus = number(forms, Field::LtVmCpus, "vms.cpus", &mut problems);
     let profile = forms.get(Field::LtVmProfile).trim();
@@ -248,8 +339,6 @@ pub fn tool_label(tool: Tool) -> &'static str {
         Tool::QemuX86 => "azctl-lt-qemu-x86",
         Tool::QemuArm => "azctl-lt-qemu-arm",
         Tool::Sqld => "azctl-lt-sqld",
-        Tool::Node => "azctl-lt-node",
-        Tool::Wrangler => "azctl-lt-wrangler",
         Tool::IrohRelay => "azctl-lt-iroh-relay",
         Tool::AzDrive => "azctl-lt-azdrive",
         Tool::StateDir => "azctl-lt-state-dir",
@@ -264,8 +353,6 @@ fn tool_tip(tool: Tool) -> &'static str {
         Tool::QemuX86 => "azctl-lt-qemu-x86-tip",
         Tool::QemuArm => "azctl-lt-qemu-arm-tip",
         Tool::Sqld => "azctl-lt-sqld-tip",
-        Tool::Node => "azctl-lt-node-tip",
-        Tool::Wrangler => "azctl-lt-wrangler-tip",
         Tool::IrohRelay => "azctl-lt-iroh-relay-tip",
         Tool::AzDrive => "azctl-lt-azdrive-tip",
         Tool::StateDir => "azctl-lt-state-dir-tip",
@@ -376,6 +463,7 @@ pub fn page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     col.add_child(paths_card(s, app, report));
     col.add_child(services_card(s, app));
+    col.add_child(stack_card(s, app));
     col.add_child(vms_card(s, app, report));
     col.add_child(shapes_card(s, app));
 }
@@ -512,6 +600,21 @@ fn services_card(s: &AzCtl, app: &RefAny) -> Dom {
     }
     body.add_child(quiet(tr("azctl-lt-services-note")));
     card_help("azctl-lt-services", "azctl-lt-services-tip", Vec::new(), body)
+}
+
+/// The stack's databases (built in or the external sqld; on disk or in memory) and the parts
+/// the Local stack card starts by default.
+fn stack_card(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    for w in LtSwitch::ALL {
+        let on = s.forms.toggle(Toggle::Lt(w), false);
+        body.add_child(form_row(vec![
+            toggle(w.label(), on, w.key(), app, Toggle::Lt(w)),
+            info(w.tip()),
+        ]));
+    }
+    body.add_child(quiet(tr("azctl-lt-stack-note")));
+    card_help("azctl-lt-stack", "azctl-lt-stack-tip", Vec::new(), body)
 }
 
 /// The VMs: memory, cores, which kind, a new disk's size.

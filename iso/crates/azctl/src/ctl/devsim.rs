@@ -404,12 +404,8 @@ pub fn effective_vm_memory_mb(var: Option<u32>, sized: Option<u32>, disks: u32) 
         .unwrap_or_else(|| dev::vm_memory_mb(None, disks))
 }
 
-/// macOS `sysctl -n hw.memsize` (bytes) in MB.
-pub fn memsize_mb(text: &str) -> Option<u64> {
-    text.trim().parse::<u64>().ok().map(|b| b / (1024 * 1024))
-}
-
-/// Linux `/proc/meminfo`'s `MemTotal` (kB) in MB.
+/// Linux `/proc/meminfo`'s `MemTotal` (kB) in MB (ctl/procs.rs; macOS asks sysctlbyname).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn meminfo_mb(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
     let kb: u64 = line
@@ -423,17 +419,7 @@ pub fn meminfo_mb(text: &str) -> Option<u64> {
 
 /// This machine's memory, MB; none where it cannot be read.
 pub fn host_memory_mb() -> Option<u64> {
-    if cfg!(target_os = "macos") {
-        let out = crate::ctx::command("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()?;
-        memsize_mb(&String::from_utf8_lossy(&out.stdout))
-    } else if cfg!(target_os = "linux") {
-        meminfo_mb(&std::fs::read_to_string("/proc/meminfo").ok()?)
-    } else {
-        None
-    }
+    super::procs::host_memory_mb()
 }
 
 /// Whether a fresh `dev up` of `opts` with `sizing` fits a machine of `total_mb`.

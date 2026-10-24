@@ -217,12 +217,29 @@ pub enum Call {
     },
     /// `dev rebalance`: one look at the moves.
     Rebalance,
+    /// The cluster-map editor's view of the environment ([`crate::mapedit`]).
+    MapEditor,
+    /// A step on the map draft; the answer is the editor's view after it.
+    MapEdit(azctl::api::Edit),
+    /// The preview of publishing the draft, the time estimated at `link` bytes a second (none:
+    /// azctl's speed).
+    MapPreview { link: Option<u64> },
+    /// Publishing the draft after the editor's confirm.
+    MapApply { link: Option<u64> },
+    /// One look at how the data moves after a map change (any environment).
+    MapMoves,
+    /// This computer's cluster-map key: looked at, or with `create` made when there is none.
+    MapKey { create: bool },
     /// `secrets init [--local] --yes`: the run after the confirm (its plan stays a command line).
     /// A new identity's private key comes back as data, never as a line of the job's output.
     SecretsInit { local: bool },
     /// `dev settings`: the local settings as Settings > Local testing shows them (what is found
     /// where, the versions, the problems).
     LocalReport,
+    /// A call of the Go-live page's screens (`golive ...`, [`crate::golive::Call`]).
+    GoLive(crate::golive::Call),
+    /// A call of the Setup page (`setup <what> ...`, crate::setup::calls).
+    Setup(crate::setup::calls::SetupCall),
 }
 
 /// The flags after a command's words: `--name value` for the names it takes a value of, lone
@@ -293,6 +310,15 @@ fn owned(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// `words` with the link speed a map preview or apply estimates at, in Mbit/s as the CLI takes
+/// it (none: azctl's own).
+fn with_link(mut words: Vec<String>, link: Option<u64>) -> Vec<String> {
+    if let Some(bytes) = link {
+        words.extend(["--link-mbps".to_string(), (bytes / 125_000).to_string()]);
+    }
+    words
+}
+
 impl Call {
     /// The typed call a page's command line is, if the library answers it typed.
     #[must_use]
@@ -329,7 +355,11 @@ impl Call {
                 })
             }
             ["dev", "rebalance"] => Some(Call::Rebalance),
+            ["map", "editor"] => Some(Call::MapEditor),
+            ["map", "moves"] => Some(Call::MapMoves),
             ["dev", "settings"] => Some(Call::LocalReport),
+            ["golive", rest @ ..] => crate::golive::Call::of_words(rest).map(Call::GoLive),
+            ["setup", rest @ ..] => crate::setup::calls::SetupCall::of_args(rest).map(Call::Setup),
             ["secrets", "init", rest @ ..] => {
                 let f = Flags::of(rest, &[], &["--local", "--yes"])?;
                 f.has("--yes").then_some(Call::SecretsInit {
@@ -387,7 +417,20 @@ impl Call {
                 if *dry_run { "--dry-run" } else { "--yes" },
             ]),
             Call::Rebalance => owned(&["dev", "rebalance"]),
+            Call::MapEditor => owned(&["map", "editor"]),
+            Call::MapEdit(e) => vec![
+                "map".to_string(),
+                "edit".to_string(),
+                serde_json::to_string(e).unwrap_or_default(),
+            ],
+            Call::MapPreview { link } => with_link(owned(&["map", "preview"]), *link),
+            Call::MapApply { link } => with_link(owned(&["map", "apply", "--yes"]), *link),
+            Call::MapMoves => owned(&["map", "moves"]),
+            Call::MapKey { create: false } => owned(&["map", "key", "status"]),
+            Call::MapKey { create: true } => owned(&["map", "key", "init"]),
             Call::LocalReport => owned(&["dev", "settings"]),
+            Call::GoLive(c) => c.args(),
+            Call::Setup(c) => c.args(),
             Call::SecretsInit { local } => {
                 let mut w = owned(&["secrets", "init"]);
                 if *local {
@@ -411,8 +454,16 @@ impl Call {
             Call::DevNodeAdd => "dev node add",
             Call::DevDiskEvacuate { .. } => "dev disk evacuate",
             Call::Rebalance => "dev rebalance",
+            Call::MapEditor => "map editor",
+            Call::MapEdit(_) => "map edit",
+            Call::MapPreview { .. } => "map preview",
+            Call::MapApply { .. } => "map apply",
+            Call::MapMoves => "map moves",
+            Call::MapKey { .. } => "map key",
             Call::SecretsInit { .. } => "secrets init",
             Call::LocalReport => "dev settings",
+            Call::GoLive(c) => c.command(),
+            Call::Setup(c) => c.command(),
         }
     }
 
@@ -434,10 +485,20 @@ impl Call {
                 dry_run,
             } => azctl::api::dev_disk_evacuate(io, node, disk, *dry_run).map(Answer::Action),
             Call::Rebalance => azctl::api::rebalance(io).map(Answer::Rebalance),
+            Call::MapEditor => azctl::api::map_editor(io, env).map(|d| Answer::MapEditor(Box::new(d))),
+            Call::MapEdit(e) => azctl::api::map_edit(io, env, e).map(|d| Answer::MapEditor(Box::new(d))),
+            Call::MapPreview { link } => {
+                azctl::api::map_preview(io, env, *link).map(|p| Answer::MapPreview(Box::new(p)))
+            }
+            Call::MapApply { link } => azctl::api::map_apply(io, env, *link).map(Answer::Action),
+            Call::MapMoves => azctl::api::map_progress(io, env).map(Answer::Rebalance),
+            Call::MapKey { create } => azctl::api::map_key(io, env, *create).map(Answer::MapKey),
             Call::SecretsInit { local } => {
                 azctl::api::secrets_init(io, env, *local).map(Answer::SecretsInit)
             }
             Call::LocalReport => Ok(Answer::LocalReport(azctl::api::local_report(io))),
+            Call::GoLive(c) => c.run(io, env).map(|r| Answer::GoLive(Box::new(r))),
+            Call::Setup(c) => c.run(io, env),
         }
     }
 }
@@ -456,10 +517,20 @@ pub enum Answer {
     NodeAdded(azctl::api::NodeAdded),
     /// One look at the moves.
     Rebalance(azctl::api::RebalanceDoc),
+    /// The cluster-map editor's view (after a step, when it took one).
+    MapEditor(Box<azctl::api::EditorDoc>),
+    /// The preview of publishing the map draft.
+    MapPreview(Box<azctl::api::Preview>),
+    /// This computer's cluster-map key.
+    MapKey(azctl::api::KeyState),
     /// What `secrets init` did, a new identity's private key with it.
     SecretsInit(azctl::api::SecretsInit),
     /// The local settings as a settings page shows them.
     LocalReport(azctl::localcfg::LocalReport),
+    /// What a call of the Go-live page's screens answered.
+    GoLive(Box<crate::golive::Reply>),
+    /// What a setup call that is no change answered (a change answers [`Answer::Action`]).
+    Setup(Box<crate::setup::calls::SetupBody>),
 }
 
 /// What a job runs.

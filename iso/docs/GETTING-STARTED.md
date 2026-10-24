@@ -26,7 +26,7 @@ built. `azctl build --host` does this for you and copies the binaries into `out/
 
 **Stage 0**, the production layout of storage v1: one node, 4+2 over 12 disks (directories in process mode).
 `dev up` burns every disk in, signs a one-server cluster map with a dev map key, applies it, and starts the
-WebDAV stand-in `local/mockdav.py` on `:8797` as the off-site target (`AZLIN_DEV_DAV` names another one):
+WebDAV stand-in (on a thread of `azctl mock-host`) on `:8797` as the off-site target (`AZLIN_DEV_DAV` names another one):
 
 ```sh
 ./target/debug/azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12
@@ -62,7 +62,7 @@ lists every value that used to point elsewhere and what replaces it.
 | sqld (Turso's stand-in, JWT auth) | `http://127.0.0.1:8080` (`libsql://127.0.0.1:8080?tls=0`) | `azctl dev up` |
 | token server (native `azctl token`) | `http://127.0.0.1:8081` (its `pay_url` / `account_url` say so: `--base-url`) | `azctl dev up` |
 | S3 load balancer over the nodes | `http://127.0.0.1:9000` (admin `:9090`; node n at `:900n`, its admin at `:910n`) | `azctl dev up --processes`, or `--vms --target <t>` for QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
-| the off-site target of stage 0 (WebDAV stand-in) | `http://127.0.0.1:8797/` (fault admin `:8798`) | `azctl dev up` at stage 0 (`local/mockdav.py`) |
+| the off-site target of stage 0 (WebDAV stand-in) | `http://127.0.0.1:8797/` (fault admin `:8798`) | `azctl dev up` at stage 0 (the mock host) |
 | Let's Encrypt and the challenge zone (ACME stand-in) | `http://127.0.0.1:8785` | `azctl dev up` (`azctl acme-mock`) |
 | meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
 | iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |

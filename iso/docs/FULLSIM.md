@@ -1,7 +1,15 @@
 # The whole system on one machine
 
+AzCtl's Local page starts it with one button: the **Local stack** card's Start all (the stage-0
+preset), then **Check it works**, then **Open AzDrive (test profile A)** to buy with the test card
+and upload and **(test profile B)** to read it back; from a terminal `azctl dev stack up --check`
+does the same ([../../local/README.md](../../local/README.md)). `local/fullsim.sh` is the
+command-line wrapper this page follows: it builds, runs `azctl dev stack up --check` for stage 0
+and starts AzCtl.
+
 `local/fullsim.sh` starts every part of Azlin on this computer, the way production runs them, with
-fake money only: the control plane and payment database (sqld, Turso's server), the environment's
+fake money only: the control plane and payment database (AzCtl's own stand-in for Turso, or sqld
+when Local testing chooses it), the environment's
 own secrets repo, the operator's keys and a signed price ladder, the payment sandbox (Stripe-,
 GoCardless-, dLocal- and EBANX-shaped test providers, loopback only), the token server selling
 through it, the stage 0 storage server with 12 simulated disks under the signed 4 + 2 map, the
@@ -15,7 +23,7 @@ with 12 sparse disk images (`--vms`, the default there). Everything else is the 
 
 ## Start it
 
-Once, the tools: sqld (`brew install sqld`, on Linux the release binary), wrangler 4, Python 3.11+,
+Once, the tools: Node.js (the Workers; wrangler comes through npx), Python 3.11+ (the scripts),
 a Rust toolchain; on Linux also QEMU with KVM and the image (`cd iso && cargo run -p azctl
 --features dev -- build --image-binaries --kernels --images`). The azul checkout sits next to this
 repository (`../azul`) for AzDrive and AzCtl.
@@ -197,7 +205,7 @@ reasons, a renewal at the locked price, refunds, a provider that hangs, a sancti
 books recomputed from the journal).
 
 The watcher evaluates its rules every five minutes, as in production (the loop beside its
-Worker: `local/workers.sh status watcher`); `curl -s '127.0.0.1:8783/__scheduled?cron=*/5+*+*+*+*'`
+Worker: `azctl dev stack status`); `curl -s '127.0.0.1:8783/__scheduled?cron=*/5+*+*+*+*'`
 runs it at once.
 
 ## Rebuilt something?

@@ -657,6 +657,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
+        Page::Setup => crate::setup::view(s, app),
         Page::Settings => settings(s, app),
         Page::Images => images(s, app),
         Page::Runbooks => runbooks_page(s, app),
@@ -3018,6 +3019,9 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
             repo.add_child(quiet(t_args("azctl-keys-repository", &[("path", Arg::from(&l.repo))])));
+            if let Some(why) = &l.history_error {
+                repo.add_child(quiet(t_args("azctl-keys-history-error", &[("why", Arg::from(why))])));
+            }
             let rows = l
                 .files
                 .iter()
@@ -4800,6 +4804,8 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     let light = s.light();
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
     col.add_child(local_state(s, app, &light));
+    // the whole local stack: the databases, the relay, the Workers beside the storage
+    col.add_child(crate::stackview::card(s, app));
     if light.state.runs() {
         col.add_child(local_storage(s, app));
     }
@@ -4912,10 +4918,24 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if s.host_mb.is_none() {
         col.add_child(quiet(tr("azctl-local-memory-unknown")));
     }
+    // without QEMU the servers run as processes only: VMs say why, in plain words
+    let vm_block = s
+        .forms
+        .local_vms
+        .then(|| azctl::api::vms_unavailable(&s.local_cfg))
+        .flatten();
+    if let Some(why) = &vm_block {
+        col.add_child(ui::note(why.clone(), Tone::Warn));
+    }
     let create = match picked_option {
         _ if !light.state.startable() => {
             unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
         }
+        _ if vm_block.is_some() => unable(
+            "azctl-local-create",
+            vm_block.as_deref().unwrap_or_default(),
+            ids::LOCAL_CREATE,
+        ),
         Some(o) if !o.fits => unable(
             "azctl-local-create",
             o.why.as_deref().unwrap_or_default(),
@@ -5396,6 +5416,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         3 => crate::cover::knobs(&mut col, s, app),
         4 => settings_appearance(&mut col, s, app),
         5 => crate::localtest::page(&mut col, s, app),
+        crate::pages::SETTINGS_SETUP => crate::setup::settings_page(&mut col, s, app),
         _ => settings_azctl(&mut col, s, app),
     }
     col

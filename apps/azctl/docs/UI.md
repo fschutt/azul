@@ -98,8 +98,20 @@ button lists what a disk holds; a row's menu locates that chunk.
 
 ![Servers & disks / Map](screenshots/16g-servers.png)
 
-Map: the cluster map as a tree (datacenter, server, disks by state), the rule, what the layout
-survives, the draft's pending changes with Apply, and Drain / Remove on a server's row.
+Map: the cluster-map editor. Protection stays at the top: the chunk's shape (4 + 2, fixed for
+now), what the layout survives (a disk, a server, a datacenter) before and after the changes and
+why, and a glossary of its words. The picture draws each datacenter with its servers and their
+disks as tiles (state colour, bay, size, share, test progress, fill; new things dashed, things
+leaving struck through); hovering shows the facts, a click the actions (a disk's state and share;
+a server's Empty, Remove once empty, This server is dead; Add a server per datacenter; Add
+datacenter). The placement rules each say what this map would survive under them; Custom takes
+its own limits. The unpublished changes read as sentences with who made each step, with Undo,
+Discard all changes and Preview; the preview says what moves, how long it takes, the protection
+now, during the move and after, and asks for the cluster's name before a change that lowers
+protection is applied. After Apply the moves show until the servers settled; the space (raw,
+usable, stored) shows now and after.
+
+![Servers & disks / Map, the preview](screenshots/16g3-servers-preview.png)
 
 ![Servers & disks / Disks](screenshots/16g1-servers-disks.png)
 
@@ -202,9 +214,26 @@ Unmute, the history, and Send a test through every channel.
 
 ![Local environment](screenshots/15b-local.png)
 
-The local test environment on this computer: Start / Stop, the processes with their addresses
-and logs, the access keys (Reveal, copy), the test drives (Create, Delete), and the switch that
-points every Azlin app on this computer at it (Use locally / Back to default, planned).
+The local test environment on this computer. The **Local stack** card, under the Start, starts
+and stops everything a test of Azlin needs, in order: the control plane's database, the
+relay, the fault proxy, the storage servers, the load balancer, the local certificate authority,
+the payment sandbox, the token server, the apps' database, the watcher and AzMeet's server. Each
+is a checkbox that follows Settings > Local testing until it is changed; one this computer cannot
+run is greyed out with the reason (the Workers without the azul-apps checkout or Node.js, VMs
+without QEMU). **Start all** starts the ticked parts with the shape the Start above it is set to (a
+preset or Custom, processes or VMs) and then sets up the price list, the secrets and a first
+backup; **Stop** keeps the data; **Wipe…** deletes it once the word is typed. Each part shows its
+state, its address, Show log (its last lines) and Restart. **Check it works** buys a test drive
+with the test card, stores a file and reads it back, and says in a sentence whether it worked or
+which step failed. **Open AzDrive (test profile A)** and **(test profile B)** start AzDrive as two
+separate test computers whose passwords stay in their own test file, never in the login
+keychain: pay with 4242 4242 4242 4242 in A and upload, download in B. Every button has a
+tooltip; no command line shows. The card runs `dev stack up | down | wipe | restart | check |
+open-azdrive` in-process and reads `dev stack status` on every poll.
+
+The storage alone: Start / Stop on the Start card above, the processes with their addresses and logs, the access
+keys (Reveal, copy), the test drives (Create, Delete), and the switch that points every Azlin app
+on this computer at it (Use locally / Back to default, planned).
 
 Start as: Quick test (one server, three small disks, the block store), one server with twelve
 disks (4+2 across them, the cluster map's store, as the first rented server runs), a cluster of
@@ -254,14 +283,18 @@ config, Appearance (theme and the language: English or German, every word of the
 follows) and Local testing.
 
 Local testing configures the local test environment, with no fixed paths: the programs and
-folders it uses (the server program for process mode, the VMs' system image and blank disks,
-QEMU for Intel/AMD and Arm, the database server, Node.js, wrangler, the relay program, the data
-folder), each with what AzCtl found and where (next to AzCtl, inside its app, built in the source
+folders it uses (a server program of one's own for process mode, else AzCtl runs the servers
+itself; the VMs' system image and blank disks, QEMU for Intel/AMD and Arm, the external sqld,
+the relay program, AzDrive, the data folder), each with what AzCtl found and where (next to
+AzCtl, inside its app, built in the source
 folder, a folder of programs, Homebrew, its downloads), its version, Found / Missing / Not needed,
 Browse and Use for another place it was found; the services (the first port, each service on or
 off with its own port); the VMs (memory, cores, which kind of machine, a new disk's size); and the
-starts' shapes (servers, disks per server, data and spare pieces). An empty field is found by
-itself or the default. Save keeps them in AzCtl's settings when every field reads and passes the
+starts' shapes (servers, disks per server, data and spare pieces); and the stack (its databases:
+built into AzCtl, or the external sqld, which is closest to Turso; the built-in one on disk or in
+memory only; which of the apps' database, the watcher and AzMeet's server the Local stack card
+starts by default; the token server as its Worker build). An empty field is found by itself or the
+default. Save keeps them in AzCtl's settings when every field reads and passes the
 checks (else it says what is wrong); every command AzCtl runs from then on, the Local page's
 Start among them, uses them.
 
