@@ -98,11 +98,44 @@ pub use ctl::api;
 /// operator's Cloudflare command; the local balancer is `dev-lb`).
 const SERVER_ROLES: [&str; 5] = ["token", "dev-lb", "proxy", "acme-mock", "pay-sandbox"];
 
+/// The stack a run works on: the size of the CLI's main thread. clap's parsers of the whole
+/// command tree take more than the 2 MiB of a spawned thread in a debug build, and a command's
+/// future lives on the stack while the runtime drives it.
+const RUN_STACK: usize = 8 * 1024 * 1024;
+
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
-/// [`CANCELLED`] run printed no document.
+/// [`CANCELLED`] run printed no document. The run works on a thread of its own with
+/// [`RUN_STACK`], so any thread of the caller may start it.
 pub fn run(args: Vec<String>, io: Io) -> i32 {
-    let (_run, _entered) = ctx::begin(io);
-    dispatch(args)
+    // the run is handed over once its thread exists, so a thread the system refuses can still
+    // be told on the run's own stderr
+    let (hand, take) = std::sync::mpsc::channel::<(Vec<String>, Io)>();
+    let worker = std::thread::Builder::new()
+        .name("azctl run".to_string())
+        .stack_size(RUN_STACK)
+        .spawn(move || {
+            let Ok((args, io)) = take.recv() else {
+                return 2;
+            };
+            let (_run, _entered) = ctx::begin(io);
+            dispatch(args)
+        });
+    match worker {
+        Ok(handle) => {
+            // the receiver lives until the thread has it: a send fails only if the thread died
+            let _ = hand.send((args, io));
+            match handle.join() {
+                Ok(code) => code,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Err(e) => {
+            use std::io::Write;
+            let mut io = io;
+            let _ = writeln!(io.stderr, "error: no thread for the run: {e}");
+            1
+        }
+    }
 }
 
 /// The role `args` names, run.
