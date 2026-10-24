@@ -1640,8 +1640,8 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             // redemption must not date the drive either
             let (mut drive, token) = pool::take(svc, &t.id, now).await?;
             // the voucher spent, the drive's period and the answer kept in one transaction: a
-            // failure spends nothing (the drive taken stays unused), a voucher spent meanwhile
-            // adds nothing; the answer keeps only the drive and its family, rotated on a repeat
+            // failure spends nothing, a voucher spent meanwhile adds nothing; the answer keeps
+            // only the drive and its family, rotated on a repeat
             let until = drive.period_until.unwrap_or(0) + days * 86_400;
             let spend: Vec<Stmt> = hash
                 .iter()
@@ -1668,12 +1668,20 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 status: 201,
                 body: json!({ "drive": drive.id }),
             };
-            match once.commit(svc, spend, guard, period, &kept, now).await? {
-                Committed::Written(_) => {}
-                Committed::Repeat(kept) => return drives::signup_again(svc, &once, kept, now).await,
-                Committed::GuardFailed => {
-                    log_err(&format!("voucher: spent meanwhile; drive {} stays unused", drive.id));
+            // nothing written: the drive goes back to the pool
+            match once.commit(svc, spend, guard, period, &kept, now).await {
+                Ok(Committed::Written(_)) => {}
+                Ok(Committed::Repeat(kept)) => {
+                    pool::give_back(svc, &drive, &token, now).await;
+                    return drives::signup_again(svc, &once, kept, now).await;
+                }
+                Ok(Committed::GuardFailed) => {
+                    pool::give_back(svc, &drive, &token, now).await;
                     return Err(voucher_invalid());
+                }
+                Err(e) => {
+                    pool::give_back(svc, &drive, &token, now).await;
+                    return Err(e);
                 }
             }
             drive.period_until = Some(until);
