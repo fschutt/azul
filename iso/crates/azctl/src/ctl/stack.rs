@@ -591,15 +591,29 @@ async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<In
     })
 }
 
-/// Waits until `url` answers, or says where `log` is.
-async fn wait_for(what: &str, url: &str, wait: Duration, log: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        dev::wait_http(url, wait).await,
-        "{what} did not answer at {url} within {} s; its log: {}",
-        wait.as_secs(),
-        log.display()
-    );
-    Ok(())
+/// Waits until `url` answers while the process `process` of `dir` runs; else says where its
+/// log is. A process that ended is not waited for: a Worker whose runtime does not start leaves
+/// wrangler ended and the port silent for good.
+async fn wait_for(
+    what: &str,
+    url: &str,
+    wait: Duration,
+    dir: &Path,
+    process: &str,
+) -> anyhow::Result<()> {
+    let log = dir.join(format!("{process}.log"));
+    match dev::wait_http_while(url, wait, || dev::process_runs(dir, process)).await {
+        dev::WaitEnd::Answered => Ok(()),
+        dev::WaitEnd::Ended => Err(anyhow::anyhow!(
+            "{what} ended before it answered at {url}; its log says why: {}",
+            log.display()
+        )),
+        dev::WaitEnd::TimedOut => Err(anyhow::anyhow!(
+            "{what} did not answer at {url} within {} s; its log: {}",
+            wait.as_secs(),
+            log.display()
+        )),
+    }
 }
 
 /// Starts the apps' database of `s` and checks its key: the Workers' token gets in, a request
@@ -618,7 +632,8 @@ async fn start_apps_db(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Re
         "the apps' database",
         &format!("{url}/health"),
         DB_WAIT,
-        &dir.join("apps-db.log"),
+        dir,
+        "apps-db",
     )
     .await?;
     let token = text_of(&p.apps_db_token()).unwrap_or_default();
@@ -718,7 +733,8 @@ async fn start_mocks(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
         "the stack's test stand-ins",
         &admin,
         DB_WAIT,
-        &dir.join("mocks.log"),
+        dir,
+        dev::MOCKS,
     )
     .await?;
     crate::ctx::set_var(
@@ -746,6 +762,17 @@ async fn start_workers(
         )
     })?;
     let runner = Runner::find().ok_or_else(|| out::err(out::NOT_CONFIGURED, super::tools::NODE_MISSING))?;
+    if let Runner::Wrangler(w) = &runner {
+        let version = devworkers::wrangler_version(w);
+        if version.as_deref() != Some(devworkers::WRANGLER_VERSION) {
+            say!(
+                "warning: wrangler {} ({}) is not the pinned {}, and no npx is there to fetch that one: a Worker may not start (install Node.js, whose npx fetches it)",
+                version.as_deref().unwrap_or("of no known version"),
+                w.display(),
+                devworkers::WRANGLER_VERSION
+            );
+        }
+    }
     let path = path_with(
         &runner
             .dir()
@@ -764,12 +791,12 @@ async fn start_workers(
     }
     for w in ws {
         let url = format!("http://127.0.0.1:{}{}", worker_port(s, *w), w.health_path());
-        let log = dir.join(format!("{}.log", w.process()));
         wait_for(
             &format!("the {} Worker", w.name()),
             &url,
             devworkers::START_WAIT,
-            &log,
+            dir,
+            w.process(),
         )
         .await?;
         say!(
@@ -949,12 +976,12 @@ pub async fn restart(c: Component) -> anyhow::Result<()> {
     let devjson = dev::load_dev()?;
     dev::dev_secret_env_public();
     let p = StackPaths::of(&dir);
-    let wait = |what: &'static str, log: &'static str| {
+    let wait = |what: &'static str, process: &'static str| {
         let dir = dir.clone();
         let s = s.clone();
         async move {
             match health_url(&s, c) {
-                Some(url) => wait_for(what, &url, DB_WAIT, &dir.join(log)).await,
+                Some(url) => wait_for(what, &url, DB_WAIT, &dir, process).await,
                 None => Ok(()),
             }
         }
@@ -963,7 +990,7 @@ pub async fn restart(c: Component) -> anyhow::Result<()> {
         Component::ControlDb => {
             dev::stop(&dir, "sqld");
             dev::spawn_sqld(&dir)?;
-            wait("the control plane's database", "sqld.log").await?;
+            wait("the control plane's database", "sqld").await?;
         }
         Component::Storage => {
             dev::restart(&[dev::Part::Nodes]).await?;
@@ -992,7 +1019,7 @@ pub async fn restart(c: Component) -> anyhow::Result<()> {
         }
         Component::LocalCa => {
             dev::spawn_acme(&dir)?;
-            wait("the local certificate authority", "acme.log").await?;
+            wait("the local certificate authority", "acme").await?;
         }
         Component::FaultProxy => {
             dev::stop(&dir, "proxy");
@@ -1000,7 +1027,7 @@ pub async fn restart(c: Component) -> anyhow::Result<()> {
         }
         Component::Relay => {
             dev::spawn_relay(&dir)?;
-            wait("the relay", "relay.log").await?;
+            wait("the relay", "relay").await?;
         }
     }
     say!("{}: started again", c.words());

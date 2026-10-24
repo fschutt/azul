@@ -510,21 +510,47 @@ async fn wait_answer(url: &str, timeout: Duration) -> bool {
     }
 }
 
-pub async fn wait_http(url: &str, timeout: Duration) -> bool {
+/// How a wait for an address ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitEnd {
+    /// It answered with a success.
+    Answered,
+    /// The process that was to answer ended first.
+    Ended,
+    /// Neither within the time.
+    TimedOut,
+}
+
+/// Waits until `url` answers with a success, while `alive` says the process that serves it
+/// runs: a process that ended never answers, so its wait ends at once.
+pub async fn wait_http_while(url: &str, timeout: Duration, alive: impl Fn() -> bool) -> WaitEnd {
     let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let probe = client.get(url).timeout(Duration::from_secs(2));
         if let Ok(r) = probe.send().await {
             if r.status().is_success() {
-                return true;
+                return WaitEnd::Answered;
             }
         }
+        if !alive() {
+            return WaitEnd::Ended;
+        }
         if tokio::time::Instant::now() >= deadline {
-            return false;
+            return WaitEnd::TimedOut;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+pub async fn wait_http(url: &str, timeout: Duration) -> bool {
+    wait_http_while(url, timeout, || true).await == WaitEnd::Answered
+}
+
+/// Whether the process `what` of `dir` runs; one without a pid file counts as running (there
+/// is nothing to watch, so a wait for it waits its time).
+pub fn process_runs(dir: &Path, what: &str) -> bool {
+    read_pid(dir, what).is_none_or(pid_alive)
 }
 
 #[derive(Debug, Clone)]
@@ -2870,6 +2896,30 @@ mod db_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A part whose process ended before it answered is waited for no longer: a Worker whose
+    /// runtime did not start leaves wrangler ended and its port silent, and the stack's start
+    /// waited the Worker's whole 15 minutes for it.
+    #[tokio::test]
+    async fn a_wait_for_a_process_that_ended_ends_at_once() {
+        // a port nothing listens on
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}/health");
+        let started = std::time::Instant::now();
+        let end = wait_http_while(&url, Duration::from_secs(6), || false).await;
+        assert_eq!(end, WaitEnd::Ended);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "ended after {:?}",
+            started.elapsed()
+        );
+        let end = wait_http_while(&url, Duration::from_millis(700), || true).await;
+        assert_eq!(end, WaitEnd::TimedOut, "a process that runs is waited for");
+    }
 
     /// A VM that serves stage 0 (one server with its twelve data disks under 4+2) needs about
     /// 2.5 GB: at 1.5 GB a heal under the soak was OOM-killed on the drill VM. A VM of the 2+1

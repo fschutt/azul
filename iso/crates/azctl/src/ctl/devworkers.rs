@@ -91,20 +91,37 @@ pub enum Runner {
 }
 
 impl Runner {
-    /// A wrangler in one of `dirs` (in their order), else an npx in one of them; `exists` looks
-    /// at the disk.
-    pub fn find_in(dirs: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Option<Runner> {
+    /// The first wrangler in `dirs` (in their order) when it is the pinned version, else the
+    /// first npx, which fetches the pinned one, else that wrangler of another version: an older
+    /// one's workerd may not run the Rust Workers' wasm at all. `exists` looks at the disk,
+    /// `version` asks a wrangler for its version.
+    pub fn find_in(
+        dirs: &[PathBuf],
+        exists: &dyn Fn(&Path) -> bool,
+        version: &dyn Fn(&Path) -> Option<String>,
+    ) -> Option<Runner> {
         let first = |p: Program| tools::find_in(&p.file_name(), dirs, exists, false);
-        first(Program::Wrangler)
-            .map(Runner::Wrangler)
-            .or_else(|| first(Program::Npx).map(Runner::Npx))
+        let wrangler = first(Program::Wrangler);
+        if let Some(w) = wrangler
+            .as_ref()
+            .filter(|w| version(w).as_deref() == Some(WRANGLER_VERSION))
+        {
+            return Some(Runner::Wrangler(w.clone()));
+        }
+        first(Program::Npx)
+            .map(Runner::Npx)
+            .or_else(|| wrangler.map(Runner::Wrangler))
     }
 
     /// The runner of this computer: the run's PATH, then the usual places (Homebrew's folders:
     /// AzCtl started from Finder has a PATH without them), as [`tools::find`] looks.
     pub fn find() -> Option<Runner> {
         // wrangler and npx are looked for in the same places (Node.js's)
-        Runner::find_in(&tools::search_dirs(Program::Wrangler), &|p: &Path| p.is_file())
+        Runner::find_in(
+            &tools::search_dirs(Program::Wrangler),
+            &|p: &Path| p.is_file(),
+            &wrangler_version,
+        )
     }
 
     /// Its folder: node is beside npx (and usually beside wrangler), and wrangler, a Node.js
@@ -129,6 +146,39 @@ impl Runner {
             ),
         }
     }
+}
+
+/// The version `wrangler --version` says (the last word of its answer that is a version).
+pub fn version_in(answer: &str) -> Option<String> {
+    let is_version = |w: &&str| {
+        let parts: Vec<&str> = w.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    answer
+        .split_whitespace()
+        .filter(is_version)
+        .last()
+        .map(str::to_string)
+}
+
+/// The version of the wrangler at `path`, asked with Node.js from beside it on the PATH (a
+/// wrangler is a Node.js program); none when it does not answer.
+pub fn wrangler_version(path: &Path) -> Option<String> {
+    let mut dirs: Vec<PathBuf> = path.parent().map(Path::to_path_buf).into_iter().collect();
+    if let Some(p) = crate::ctx::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    let out = crate::ctx::command(path)
+        .arg("--version")
+        .env("PATH", std::env::join_paths(dirs).ok()?)
+        .env("WRANGLER_SEND_METRICS", "false")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    version_in(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// What the stack hands the Workers: its addresses and its keys.
