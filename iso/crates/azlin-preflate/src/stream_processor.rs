@@ -353,6 +353,13 @@ pub fn recreate_whole_deflate_stream(
     let (recompressed, _) =
         state.recompress(&mut Cursor::new(&plain_text), prediction_corrections)?;
 
+    // The blocks are checked as they are written; the last partial byte comes with the flush.
+    if recompressed.len() > max_len {
+        return Err(PreflateError::new(
+            ExitCode::InvalidCompressedWrapper,
+            "the corrections are damaged: the rebuilt stream runs past its length",
+        ));
+    }
     Ok(recompressed)
 }
 
