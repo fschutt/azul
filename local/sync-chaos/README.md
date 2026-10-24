@@ -84,6 +84,26 @@ corrupt_blob, truncate_blob, raw_key, raw_entry, features), `pair`, `unpair`, `w
 (code or code_any, key, absent, when = "last"), `max_ops`, `retry_after_respected`,
 `free_at_least`, `last_pass_quiet`, `state_private`, `mtime`, `run_ok`.
 
+## AzDrive's E2E scenarios
+
+The same scenarios also run inside AzDrive itself, through azul's E2E runner: AzDrive registers
+`drive_*` commands (azul `examples/azul-drive/e2e/COMMANDS.md`) that make remotes and devices,
+pair folders through AzDrive's own pairing, run passes through its own sync jobs, crash or pause
+a pass at the engine's named points, inject the faults above, tamper with a remote and run the
+checks above by the same names and fields. One JSON file per scenario or catalogue entry lives
+in azul `examples/azul-drive/e2e/sync/`, named after it:
+
+```sh
+# in the azul checkout, after building libazul with the debug server and AzDrive
+examples/azul-drive/scripts/e2e_sync.sh                     # every scenario
+examples/azul-drive/scripts/e2e_sync.sh examples/azul-drive/e2e/sync/res-crash-after-commit.json
+```
+
+A step `{ do = "write", device = "a", path = "x", text = "y" }` is `{ "op": "drive_write",
+"device": "a", "path": "x", "text": "y" }`; a check `{ check = "converged" }` is
+`{ "op": "drive_check", "check": "converged" }`. What only a process can do (`kill -9`, a real
+power cut, volumes, a shell) stays here.
+
 ## Where each mode runs
 
 - **host**: this Mac (APFS, plus FAT32, exFAT and case-sensitive APFS volumes from hdiutil) and any
