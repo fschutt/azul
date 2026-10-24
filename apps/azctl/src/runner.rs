@@ -1,19 +1,28 @@
-//! The runner: one azctl subprocess per job, on an azul `Thread`.
+//! The runner: one azctl command per job, on an azul `Thread`, in AzCtl's own process.
 //!
-//! [`job_thread`] spawns `azctl` with the job's arguments (stdin closed, or fed the job's text
-//! once and closed; stdout and stderr piped), reads both pipes on two plain threads into a channel, and every [`POLL_MS`] hands the
-//! window what arrived as ONE write-back ([`JobMsg`]): the stderr lines (a person's progress
-//! under `--json`), and for a streaming job (`logs --follow`) the stdout lines as they come. The
-//! last write-back carries the exit code, the whole stdout (the document), the stderr's tail,
-//! the time it took and whether it was cancelled. The window cancels through the job's
-//! [`JobInit::cancel`] flag (and azul's `TerminateThread` when the window goes): the child is
-//! killed.
+//! AzCtl links azctl as a library. [`job_thread`] runs `azctl::run` with the job's arguments on a
+//! thread of its own, with writers that turn what azctl prints into chunks on a channel (and the
+//! job's text, a passphrase, as its stdin), and every [`POLL_MS`] hands the window what arrived as
+//! ONE write-back ([`JobMsg`]): the stderr lines (a person's progress under `--json`), and for a
+//! streaming job (`logs --follow`) the stdout lines as they come. The last write-back carries the
+//! exit code, the whole stdout (the document), the stderr's tail, the time it took and whether it
+//! was cancelled. The window cancels through the job's [`JobInit::cancel`] flag, which is the
+//! run's own cancel flag (azul's `TerminateThread`, when the window goes, sets it too): the
+//! command stops at its next await.
+//!
+//! The commands a job runs start azctl again for what must outlive the job (the local
+//! environment's servers, the scheduled jobs): as AzCtl itself, `AzCtl --cli <args>`
+//! ([`self_command`]).
+//!
+//! The E2E (apps/azctl/e2e/azctl_gui_e2e.py) has no infrastructure behind it: it names its fake
+//! azctl in [`FAKE_VAR`], and only then a job spawns that program instead ([`Backend::Fake`]).
 //!
 //! The pure half (tested without a window): bytes become lines across reads ([`LineBuffer`]),
-//! the last lines of a stream are kept ([`Tail`]).
+//! the last lines of a stream are kept ([`Tail`]), a job from start to end ([`drive`]).
 
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     io::{Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
@@ -30,7 +39,7 @@ use azul::{
     task::{ThreadReceiveMsg, ThreadReceiver, ThreadSendMsg, ThreadSender, ThreadWriteBackMsg},
 };
 
-/// How often the job thread looks at its child, its pipes and the cancel flag, ms.
+/// How often the job thread looks at its command, its output and the cancel flag, ms.
 pub const POLL_MS: u64 = 50;
 
 /// The least time between two progress write-backs, ms (a chatty command does not rebuild
@@ -39,6 +48,21 @@ pub const BATCH_MS: u64 = 200;
 
 /// How many stderr lines a job keeps for the window.
 pub const TAIL_LINES: usize = 40;
+
+/// How long the output may still come after the command ended (the fake's grandchild holding a
+/// pipe; work azctl left behind holding a writer).
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// How long a cancelled command may take to stop before the job ends without it: a command
+/// stops at its next await, and only blocking work that never returns takes longer.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// The stack of the thread azctl runs on: the CLI's main thread has 8 MB, and a command's
+/// future lives on that stack while the runtime drives it.
+const RUN_STACK: usize = 16 * 1024 * 1024;
+
+/// The variable naming the E2E's fake azctl (apps/azctl/e2e/fake_azctl.py). Only the E2E sets it.
+pub const FAKE_VAR: &str = "AZCTL_E2E_FAKE";
 
 /// Splits a byte stream into lines across reads (`\n`, a `\r` before it dropped; invalid UTF-8
 /// replaced, never lost).
@@ -117,27 +141,57 @@ impl Tail {
     }
 }
 
-// ==== the job thread (azul types from here on) ====
-
-/// What a job thread is handed.
-pub struct JobInit {
-    pub id: u64,
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    /// Hand stdout over line by line (JSON lines) instead of whole at the end.
-    pub stream: bool,
-    /// Text written to the child's stdin, then closed (a passphrase; never logged).
-    pub stdin: Option<String>,
-    /// Set by the window to cancel the job.
-    pub cancel: Arc<AtomicBool>,
-    /// The window's write-back for every [`JobMsg`].
-    pub on_event: WriteBackCallbackType,
+/// Where a job's azctl runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Backend {
+    /// The azctl library linked into AzCtl, on a thread of the job.
+    Library,
+    /// The E2E's fake azctl, spawned per job ([`FAKE_VAR`]).
+    Fake(PathBuf),
 }
+
+impl Backend {
+    /// The library, unless `fake` (the value of [`FAKE_VAR`]) names the E2E's fake.
+    #[must_use]
+    pub fn from_var(fake: Option<OsString>) -> Backend {
+        match fake.filter(|p| !p.is_empty()) {
+            Some(p) => Backend::Fake(PathBuf::from(p)),
+            None => Backend::Library,
+        }
+    }
+
+    /// [`Backend::from_var`] of this process.
+    #[must_use]
+    pub fn of_this_process() -> Backend {
+        Backend::from_var(std::env::var_os(FAKE_VAR))
+    }
+
+    /// The word on stdout for scripts (`AZCTL_READY <word>`): `library`, or the fake's path.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Backend::Library => "library".to_string(),
+            Backend::Fake(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// AzCtl itself as azctl, for the children a command starts: the running program with
+/// [`crate::args::CLI_SWITCH`] (`AzCtl --cli lb ...`), so no binary named azctl is needed.
+#[must_use]
+pub fn self_command() -> azctl::SelfCommand {
+    azctl::SelfCommand {
+        program: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("AzCtl")),
+        prefix: vec![crate::args::CLI_SWITCH.to_string()],
+    }
+}
+
+// ==== the job ====
 
 /// How a job ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobDone {
-    /// The exit code; `None` when the child was killed (or never ran).
+    /// The exit code; `None` when the job was cancelled (or azctl never ran, or panicked).
     pub exit: Option<i32>,
     /// The whole stdout (of a job that does not stream).
     pub stdout: String,
@@ -145,7 +199,7 @@ pub struct JobDone {
     pub stderr_tail: Vec<String>,
     pub millis: u64,
     pub cancelled: bool,
-    /// The child could not be started (no binary, not executable).
+    /// azctl could not be started: its thread (or the E2E's fake) did not start, or it panicked.
     pub spawn_error: Option<String>,
 }
 
@@ -159,27 +213,47 @@ pub enum JobEvent {
     Done(JobDone),
 }
 
-/// One write-back: a job's events, oldest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct JobMsg {
-    pub id: u64,
-    pub events: Vec<JobEvent>,
-}
-
-/// Which pipe a chunk came from.
+/// Which stream a chunk came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pipe {
     Out,
     Err,
 }
 
-/// A chunk of a pipe, or its end.
+/// A chunk of a stream, or its end.
 enum Chunk {
     Bytes(Pipe, Vec<u8>),
     End(Pipe),
 }
 
-/// Reads `pipe` to its end into `tx` (on a plain thread: a blocking read).
+/// One of azctl's writers inside AzCtl: what azctl writes becomes the job's chunks. Its end (the
+/// run is over and dropped its writers) is the stream's end.
+struct ChunkWriter {
+    pipe: Pipe,
+    tx: mpsc::Sender<Chunk>,
+}
+
+impl Write for ChunkWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // the job thread is gone: azctl reads a closed stdout as "nobody listens" and stops
+        self.tx
+            .send(Chunk::Bytes(self.pipe, buf.to_vec()))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for ChunkWriter {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Chunk::End(self.pipe));
+    }
+}
+
+/// Reads `pipe` to its end into `tx` (on a plain thread: a blocking read; the fake only).
 fn read_pipe<R: Read + Send + 'static>(mut reader: R, pipe: Pipe, tx: mpsc::Sender<Chunk>) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -195,6 +269,286 @@ fn read_pipe<R: Read + Send + 'static>(mut reader: R, pipe: Pipe, tx: mpsc::Send
         }
         let _ = tx.send(Chunk::End(pipe));
     });
+}
+
+/// A job's azctl while it runs.
+enum Running {
+    /// `azctl::run` on its own thread: its exit code arrives on `done` (`None`: it panicked).
+    Library {
+        done: mpsc::Receiver<Option<i32>>,
+        cancel: Arc<AtomicBool>,
+    },
+    /// The E2E's fake as a child process.
+    Fake(std::process::Child),
+}
+
+/// How a running job ended, once it did.
+enum Ended {
+    /// With this exit code (`None`: killed by a signal).
+    Exit(Option<i32>),
+    /// azctl panicked; the message went to AzCtl's stderr.
+    Panicked,
+}
+
+impl Running {
+    /// Starts `args` on `backend`; its output goes to `tx`.
+    fn start(
+        backend: &Backend,
+        args: Vec<String>,
+        stdin: Option<String>,
+        cancel: &Arc<AtomicBool>,
+        tx: &mpsc::Sender<Chunk>,
+    ) -> Result<Running, String> {
+        match backend {
+            Backend::Library => {
+                let out = ChunkWriter {
+                    pipe: Pipe::Out,
+                    tx: tx.clone(),
+                };
+                let err = ChunkWriter {
+                    pipe: Pipe::Err,
+                    tx: tx.clone(),
+                };
+                let mut io = azctl::Io::new(out, err)
+                    .with_cancel(cancel.clone())
+                    .with_self_command(self_command());
+                if let Some(text) = stdin {
+                    io = io.with_stdin(std::io::Cursor::new(text.into_bytes()));
+                }
+                let (done_tx, done) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("azctl job".to_string())
+                    .stack_size(RUN_STACK)
+                    .spawn(move || {
+                        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            azctl::run(args, io)
+                        }))
+                        .ok();
+                        let _ = done_tx.send(code);
+                    })
+                    .map_err(|e| format!("azctl's thread: {e}"))?;
+                Ok(Running::Library {
+                    done,
+                    cancel: cancel.clone(),
+                })
+            }
+            Backend::Fake(program) => {
+                let mut child = Command::new(program)
+                    .args(&args)
+                    .stdin(if stdin.is_some() {
+                        Stdio::piped()
+                    } else {
+                        Stdio::null()
+                    })
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("{}: {e}", program.display()))?;
+                if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+                    // written on its own thread: a child that reads nothing must not block us
+                    std::thread::spawn(move || {
+                        let _ = pipe.write_all(text.as_bytes());
+                    });
+                }
+                if let Some(out) = child.stdout.take() {
+                    read_pipe(out, Pipe::Out, tx.clone());
+                }
+                if let Some(err) = child.stderr.take() {
+                    read_pipe(err, Pipe::Err, tx.clone());
+                }
+                Ok(Running::Fake(child))
+            }
+        }
+    }
+
+    /// How it ended, once it did.
+    fn try_wait(&mut self) -> Option<Ended> {
+        match self {
+            Running::Library { done, .. } => match done.try_recv() {
+                Ok(Some(code)) => Some(Ended::Exit(Some(code))),
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => Some(Ended::Panicked),
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+            Running::Fake(child) => match child.try_wait() {
+                Ok(Some(status)) => Some(Ended::Exit(status.code())),
+                Ok(None) => None,
+                Err(_) => Some(Ended::Exit(None)),
+            },
+        }
+    }
+
+    /// Asks it to stop: azctl's cancel flag, the fake's kill.
+    fn stop(&mut self) {
+        match self {
+            Running::Library { cancel, .. } => cancel.store(true, Ordering::Relaxed),
+            Running::Fake(child) => {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+/// Runs `args` on `backend` from start to end: hands the events to `deliver` in batches (at most
+/// every [`BATCH_MS`], `false` back: the window is gone, the job stops), the last batch ending in
+/// [`JobEvent::Done`]. `terminate` says whether azul asked the thread to end; `cancel` is set from
+/// outside (the window's Cancel) and by this when the window goes.
+pub fn drive(
+    backend: &Backend,
+    args: Vec<String>,
+    stream: bool,
+    stdin: Option<String>,
+    cancel: &Arc<AtomicBool>,
+    mut deliver: impl FnMut(Vec<JobEvent>) -> bool,
+    mut terminate: impl FnMut() -> bool,
+) {
+    let started = Instant::now();
+    let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (tx, rx) = mpsc::channel::<Chunk>();
+    let mut running = match Running::start(backend, args, stdin, cancel, &tx) {
+        Ok(r) => r,
+        Err(why) => {
+            let done = JobDone {
+                spawn_error: Some(why),
+                millis: elapsed(started),
+                ..JobDone::default()
+            };
+            let _ = deliver(vec![JobEvent::Done(done)]);
+            return;
+        }
+    };
+    drop(tx);
+
+    let mut out_lines = LineBuffer::default();
+    let mut err_lines = LineBuffer::default();
+    let mut stdout = String::new();
+    let mut tail = Tail::new(TAIL_LINES);
+    let mut progress: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut last_batch = Instant::now();
+    let mut cancelled_at: Option<Instant> = None;
+    let mut ended = (false, false);
+    let mut exit: Option<i32> = None;
+    let mut panicked = false;
+    let mut exited_at: Option<Instant> = None;
+
+    loop {
+        // what the streams brought
+        loop {
+            match rx.try_recv() {
+                Ok(Chunk::Bytes(Pipe::Out, bytes)) => {
+                    if stream {
+                        lines.extend(out_lines.push(&bytes));
+                    } else {
+                        stdout.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                }
+                Ok(Chunk::Bytes(Pipe::Err, bytes)) => {
+                    for l in err_lines.push(&bytes) {
+                        tail.push(l.clone());
+                        progress.push(l);
+                    }
+                }
+                Ok(Chunk::End(Pipe::Out)) => ended.0 = true,
+                Ok(Chunk::End(Pipe::Err)) => ended.1 = true,
+                Err(_) => break,
+            }
+        }
+        // the window's wishes
+        if cancelled_at.is_none() && (cancel.load(Ordering::Relaxed) || terminate()) {
+            cancelled_at = Some(Instant::now());
+            running.stop();
+        }
+        // the command
+        if exited_at.is_none() {
+            match running.try_wait() {
+                Some(Ended::Exit(code)) => {
+                    exit = code;
+                    exited_at = Some(Instant::now());
+                }
+                Some(Ended::Panicked) => {
+                    panicked = true;
+                    exited_at = Some(Instant::now());
+                }
+                None => {}
+            }
+        }
+        let streams_done = ended.0 && ended.1;
+        let drained = exited_at.is_some_and(|at| streams_done || at.elapsed() > DRAIN);
+        // a command that does not stop for its cancel is left behind, the job ends
+        let given_up = cancelled_at.is_some_and(|at| at.elapsed() > CANCEL_GRACE);
+        if drained || given_up {
+            break;
+        }
+        if (!progress.is_empty() || !lines.is_empty())
+            && last_batch.elapsed() >= Duration::from_millis(BATCH_MS)
+        {
+            let mut events = Vec::new();
+            if !progress.is_empty() {
+                events.push(JobEvent::Progress(std::mem::take(&mut progress)));
+            }
+            if !lines.is_empty() {
+                events.push(JobEvent::Lines(std::mem::take(&mut lines)));
+            }
+            last_batch = Instant::now();
+            if !deliver(events) {
+                // the window is gone
+                running.stop();
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+    }
+    if let Some(last) = out_lines.finish() {
+        if stream {
+            lines.push(last);
+        }
+    }
+    if let Some(last) = err_lines.finish() {
+        tail.push(last.clone());
+        progress.push(last);
+    }
+    let cancelled = cancelled_at.is_some();
+    let mut events = Vec::new();
+    if !progress.is_empty() {
+        events.push(JobEvent::Progress(progress));
+    }
+    if !lines.is_empty() {
+        events.push(JobEvent::Lines(lines));
+    }
+    events.push(JobEvent::Done(JobDone {
+        exit: if cancelled || panicked { None } else { exit },
+        stdout,
+        stderr_tail: tail.lines(),
+        millis: elapsed(started),
+        cancelled,
+        spawn_error: (panicked && !cancelled).then(|| "azctl panicked".to_string()),
+    }));
+    let _ = deliver(events);
+}
+
+// ==== the job thread (azul types from here on) ====
+
+/// What a job thread is handed.
+pub struct JobInit {
+    pub id: u64,
+    /// Where azctl runs: the linked library (the E2E's fake only under the E2E).
+    pub backend: Backend,
+    pub args: Vec<String>,
+    /// Hand stdout over line by line (JSON lines) instead of whole at the end.
+    pub stream: bool,
+    /// Text azctl reads as its stdin (a passphrase; never logged).
+    pub stdin: Option<String>,
+    /// Set by the window to cancel the job: the run's own cancel flag.
+    pub cancel: Arc<AtomicBool>,
+    /// The window's write-back for every [`JobMsg`].
+    pub on_event: WriteBackCallbackType,
+}
+
+/// One write-back: a job's events, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobMsg {
+    pub id: u64,
+    pub events: Vec<JobEvent>,
 }
 
 /// Sends `events` of job `id` to the window; `false` when the window is gone.
@@ -221,13 +575,13 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
     asked
 }
 
-/// The job thread: the child, its pipes, the write-backs, the cancel.
+/// The job thread: [`drive`] with azul's sender and receiver.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, program, args, stream, stdin, cancel, on_event)) =
+    let Some((id, backend, args, stream, stdin, cancel, on_event)) =
         init.downcast_mut::<JobInit>().map(|mut i| {
             (
                 i.id,
-                std::mem::take(&mut i.program),
+                i.backend.clone(),
                 std::mem::take(&mut i.args),
                 i.stream,
                 std::mem::take(&mut i.stdin),
@@ -238,146 +592,15 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
     else {
         return;
     };
-    let started = Instant::now();
-    let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let spawned = Command::new(&program)
-        .args(&args)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(c) => c,
-        Err(e) => {
-            let done = JobDone {
-                spawn_error: Some(format!("{}: {e}", program.display())),
-                millis: elapsed(started),
-                ..JobDone::default()
-            };
-            let _ = deliver(&mut sender, on_event, id, vec![JobEvent::Done(done)]);
-            return;
-        }
-    };
-    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        // written on its own thread: a child that reads nothing must not block us
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(text.as_bytes());
-        });
-    }
-    let (tx, rx) = mpsc::channel::<Chunk>();
-    if let Some(out) = child.stdout.take() {
-        read_pipe(out, Pipe::Out, tx.clone());
-    }
-    if let Some(err) = child.stderr.take() {
-        read_pipe(err, Pipe::Err, tx.clone());
-    }
-    drop(tx);
-
-    let mut out_lines = LineBuffer::default();
-    let mut err_lines = LineBuffer::default();
-    let mut stdout = String::new();
-    let mut tail = Tail::new(TAIL_LINES);
-    let mut progress: Vec<String> = Vec::new();
-    let mut lines: Vec<String> = Vec::new();
-    let mut last_batch = Instant::now();
-    let mut cancelled = false;
-    let mut ended = (false, false);
-    let mut exit: Option<i32> = None;
-    let mut exited_at: Option<Instant> = None;
-
-    loop {
-        // what the pipes brought
-        loop {
-            match rx.try_recv() {
-                Ok(Chunk::Bytes(Pipe::Out, bytes)) => {
-                    if stream {
-                        lines.extend(out_lines.push(&bytes));
-                    } else {
-                        stdout.push_str(&String::from_utf8_lossy(&bytes));
-                    }
-                }
-                Ok(Chunk::Bytes(Pipe::Err, bytes)) => {
-                    for l in err_lines.push(&bytes) {
-                        tail.push(l.clone());
-                        progress.push(l);
-                    }
-                }
-                Ok(Chunk::End(Pipe::Out)) => ended.0 = true,
-                Ok(Chunk::End(Pipe::Err)) => ended.1 = true,
-                Err(_) => break,
-            }
-        }
-        // the window's wishes
-        if !cancelled && (cancel.load(Ordering::Relaxed) || terminate_asked(&mut receiver)) {
-            cancelled = true;
-            let _ = child.kill();
-        }
-        // the child
-        if exited_at.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    exit = status.code();
-                    exited_at = Some(Instant::now());
-                }
-                Ok(None) => {}
-                Err(_) => exited_at = Some(Instant::now()),
-            }
-        }
-        let pipes_done = ended.0 && ended.1;
-        // a grandchild may hold a pipe open: give the pipes a second after the exit
-        let finished = exited_at.is_some_and(|at| pipes_done || at.elapsed() > Duration::from_secs(1));
-        if finished {
-            break;
-        }
-        if (!progress.is_empty() || !lines.is_empty())
-            && last_batch.elapsed() >= Duration::from_millis(BATCH_MS)
-        {
-            let mut events = Vec::new();
-            if !progress.is_empty() {
-                events.push(JobEvent::Progress(std::mem::take(&mut progress)));
-            }
-            if !lines.is_empty() {
-                events.push(JobEvent::Lines(std::mem::take(&mut lines)));
-            }
-            last_batch = Instant::now();
-            if !deliver(&mut sender, on_event, id, events) {
-                // the window is gone
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(POLL_MS));
-    }
-    if let Some(last) = out_lines.finish() {
-        if stream {
-            lines.push(last);
-        }
-    }
-    if let Some(last) = err_lines.finish() {
-        tail.push(last.clone());
-        progress.push(last);
-    }
-    let mut events = Vec::new();
-    if !progress.is_empty() {
-        events.push(JobEvent::Progress(progress));
-    }
-    if !lines.is_empty() {
-        events.push(JobEvent::Lines(lines));
-    }
-    events.push(JobEvent::Done(JobDone {
-        exit: if cancelled { None } else { exit },
-        stdout,
-        stderr_tail: tail.lines(),
-        millis: elapsed(started),
-        cancelled,
-        spawn_error: None,
-    }));
-    let _ = deliver(&mut sender, on_event, id, events);
+    drive(
+        &backend,
+        args,
+        stream,
+        stdin,
+        &cancel,
+        |events| deliver(&mut sender, on_event, id, events),
+        || terminate_asked(&mut receiver),
+    );
 }
 
 #[cfg(test)]

@@ -28,8 +28,8 @@
 //! merchants of record; [`finance`]), Prices (the ladder new customers buy from and each
 //! tier's capacity state, the drafts with their plan and a signed Apply, the ladder function with
 //! its charts against the competitors, the changes for existing customers; [`prices`]), Settings
-//! (the azctl binary and a path for it, the
-//! environment, the Turso URL azctl uses, the dev environment, appearance). A status light for
+//! (azctl's configuration, the environment, the Turso URL azctl uses, the dev environment,
+//! appearance). A status light for
 //! the local environment stays in the sidebar on every page, with Start / Stop beside it
 //! (polled with `dev status --quick`).
 //!
@@ -40,29 +40,31 @@
 //! the failover domain (D36) and its switch, the runtime knobs, the buckets, the cold archive, the
 //! drive pool.
 //!
-//! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
-//! subprocess on an azul Thread ([`runner`]) and renders the document it prints
-//! (iso/docs/AZCTL-JSON.md, [`model`]). A paid or destructive action is PLANNED first (its
+//! AZCTL STAYS THE ONE IMPLEMENTATION, LINKED: AzCtl and the azctl CLI share the azctl library.
+//! Every page runs `azctl --json --env <env> ...` in this process, on an azul Thread per job
+//! ([`runner`]), and renders the document it writes (iso/docs/AZCTL-JSON.md, [`model`]). No
+//! azctl binary has to be installed, and the window never asks the operator to type a command.
+//! The commands that must outlive a job (the local environment's servers, the scheduled jobs)
+//! start AzCtl itself as `AzCtl --cli <args>`. A paid or destructive action is PLANNED first (its
 //! arguments and `--dry-run`), its plan shown in a confirm (azul's MessageBox: what it costs or
 //! destroys, LIVE when it is, the warnings, the steps numbered, Confirm red when it costs money,
 //! cannot be undone or runs on LIVE), and RUN with `--yes` only after the operator's confirm
 //! ([`actions`]). The DataTables (Logs, Disks) sort by a header click and order a refetch's or a
 //! follow line's rows by that sort again. Long commands show their progress (azctl's stderr) and
-//! can be cancelled (the child is killed). AzCtl never sees a secret: azctl reads them from the
-//! keychain and the secrets repo.
+//! can be cancelled (the run's cancel flag stops the command at its next await). AzCtl's pages
+//! never see a secret: azctl reads them from the keychain and the secrets repo.
 //!
 //! Switches: azul-appkit's (`--screen <page>`, `--size`, `--theme`, `--mode`, `--shot`,
-//! `--data-dir`), and `--azctl <path>` (else `AZCTL_BIN`, else the path set on the Settings page,
-//! else `azctl` next to AzCtl, else `azctl` on PATH, else the repository's
-//! `iso/target/{release,debug}/azctl`), `--env dev|trial|live` (else the setting, else dev).
+//! `--data-dir`), `--env dev|trial|live` (else the setting, else dev), and as the first argument
+//! only, `--cli <azctl arguments>`: one azctl command without a window ([`run_cli`]).
 //!
 //! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the confirm
 //! (else cancels the page's running command), Mod+, the settings, F1 the shortcuts; Tab walks
 //! the sidebar and the page, Enter / Space act on the focused row or button.
 //!
-//! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <azctl path|none>`
-//! when the window is up, `AZCTL_AZCTL <rule>` (how the binary was found), `AZCTL_ENV <env>
-//! <source>`, `AZCTL_LAYOUT <n>` for every layout, `AZCTL_PAGE <page>`, `AZCTL_SECTION <page>
+//! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <library|fake path>`
+//! when the window is up (the linked azctl, or the E2E's fake, [`runner::FAKE_VAR`]), `AZCTL_ENV
+//! <env> <source>`, `AZCTL_LAYOUT <n>` for every layout, `AZCTL_PAGE <page>`, `AZCTL_SECTION <page>
 //! <sub-page>` when a sub-page is chosen, `AZCTL_RUN <job> <args>`
 //! when a command starts, `AZCTL_DONE <job> <exit|cancelled|killed> <label>` when it ends,
 //! `AZCTL_LOADED <page> <slot>` / `AZCTL_FINDINGS <page> <slot>` / `AZCTL_ERROR <page> <kind>`
@@ -123,7 +125,7 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
     l10n::{t, t_args, t_label, Arg},
-    args::{Lookup, AZCTL_KEY, ENVS},
+    args::ENVS,
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
     pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE, QUICK, QUICK_KEY},
@@ -171,8 +173,8 @@ pub const ABOUT: AboutInfo = AboutInfo {
     version: env!("CARGO_PKG_VERSION"),
     summary: "The Azlin fleet at a glance and every azctl workflow a click away: status, \
               connections, capacity and orders, logs, disks, the network, a self-test, keys, \
-              customers' reports and releases. AzCtl drives azctl itself (`azctl --json`) and \
-              asks before anything that costs money or cannot be undone.",
+              customers' reports and releases. AzCtl has azctl built in, runs its commands \
+              itself and asks before anything that costs money or cannot be undone.",
     license: "MIT",
     app_folder: "azctl",
 };
@@ -398,10 +400,8 @@ pub struct AzCtl {
     /// The environment every command runs against (`None` until azctl said its default).
     pub env: Option<String>,
     pub env_source: EnvSource,
-    /// The azctl binary and how it was found.
-    pub lookup: Lookup,
-    /// `--azctl` (it wins over a path set on the Settings page).
-    pub azctl_flag: Option<std::path::PathBuf>,
+    /// Where every job's azctl runs: the linked library (the E2E's fake only under the E2E).
+    pub backend: runner::Backend,
     /// The latest document of every command, by slot.
     pub slots: BTreeMap<String, Slot>,
     pub jobs: Vec<Job>,
@@ -477,7 +477,7 @@ impl AzCtl {
         let error = slot.and_then(|s| s.error.as_ref());
         let starting = self.jobs.iter().any(|j| local::is_start(&j.label));
         let stopping = self.jobs.iter().any(|j| local::is_stop(&j.label));
-        local::light(quick, error, starting, stopping, self.lookup.path.is_some())
+        local::light(quick, error, starting, stopping)
     }
 
     /// The latest `dev status --quick` document, if any.
@@ -737,8 +737,6 @@ pub enum Act {
     PlanUseDefault,
     /// `dev open-azdrive`.
     OpenAzDrive,
-    /// The azctl path typed on the Settings page.
-    SetAzctl,
     /// `dns failover enable` (true) or `disable`, planned (D36).
     PlanFailover(bool),
     /// `cert schedule`, planned.
@@ -882,19 +880,12 @@ struct JobSpec {
     long: bool,
     /// `--env <env>` before the arguments (not for the first `config show`).
     with_env: bool,
-    /// Text for the child's stdin (a passphrase): never printed, never kept.
+    /// Text azctl reads as its stdin (a passphrase): never printed, never kept.
     stdin: Option<String>,
 }
 
-/// Starts azctl with `spec` on a Thread; the job's id, `None` when there is no azctl.
-fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> Option<u64> {
-    let Some(program) = s.lookup.path.clone() else {
-        s.say(t_args(
-            "azctl-notice-no-azctl",
-            &[("rule", Arg::from(t(s.lookup.rule.key())))],
-        ));
-        return None;
-    };
+/// Runs `spec` on the linked azctl on a Thread of its own; the job's id.
+fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> u64 {
     let env = if spec.with_env { s.env.clone() } else { None };
     let args = actions::full_args(env.as_deref(), &spec.args);
     let id = s.next_job;
@@ -906,7 +897,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
         Thread::create(
             RefAny::new(JobInit {
                 id,
-                program,
+                backend: s.backend.clone(),
                 args,
                 stream: matches!(spec.purpose, Purpose::Follow),
                 stdin: spec.stdin.clone(),
@@ -927,7 +918,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
         progress: Tail::new(runner::TAIL_LINES),
         long: spec.long,
     });
-    Some(id)
+    id
 }
 
 /// Fetches the slot of `fetch` for `page` (a running fetch of it is left alone).
@@ -944,9 +935,8 @@ fn fetch(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, f: Fetch, page: P
         with_env: true,
         stdin: None,
     };
-    if let Some(id) = start_job(app, s, info, spec) {
-        s.slots.entry(f.key).or_default().begin(id, f.args);
-    }
+    let id = start_job(app, s, info, spec);
+    s.slots.entry(f.key).or_default().begin(id, f.args);
 }
 
 /// Fetches what `page` shows: its stale slots, or with `force` all of them (and its on-demand
@@ -1084,7 +1074,7 @@ fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<Ac
         with_env: true,
         stdin: None,
     };
-    let _ = start_job(app, s, info, spec);
+    start_job(app, s, info, spec);
 }
 
 /// The confirm's Confirm: the plan's arguments with `--yes`.
@@ -1102,7 +1092,7 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         with_env: true,
         stdin: None,
     };
-    let _ = start_job(app, s, info, spec);
+    start_job(app, s, info, spec);
 }
 
 /// The confirm's Cancel (and Escape, and its close button): nothing runs.
@@ -1113,7 +1103,7 @@ fn decline(s: &mut AzCtl) {
     }
 }
 
-/// Cancels job `id`: its child is killed.
+/// Cancels job `id`: its run's cancel flag stops the command at its next await.
 fn cancel_job(s: &mut AzCtl, id: u64) {
     if let Some(job) = s.jobs.iter().find(|j| j.id == id) {
         job.cancel.store(true, Ordering::Relaxed);
@@ -1144,7 +1134,7 @@ fn start_follow(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
     };
     let id = start_job(app, s, info, spec);
     s.follow = Follow {
-        job: id,
+        job: Some(id),
         ..Follow::default()
     };
 }
@@ -1245,7 +1235,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     let parsed = match &done.spawn_error {
         Some(e) => Parsed::Error(Failure {
             kind: "failed".to_string(),
-            message: format!("azctl did not start: {e}"),
+            message: format!("the command did not run to its end: {e}"),
             ..Failure::default()
         }),
         None => with_stderr(model::parse(&done.stdout, done.exit), &done.stderr_tail),
@@ -1410,7 +1400,7 @@ fn submit(
         with_env: true,
         stdin: None,
     };
-    let _ = start_job(app, s, info, spec);
+    start_job(app, s, info, spec);
 }
 
 /// A short command of `page` that needs no confirm (it deletes nothing): it runs at once, its
@@ -1434,11 +1424,11 @@ fn submit_on(
         with_env: true,
         stdin: None,
     };
-    let _ = start_job(app, s, info, spec);
+    start_job(app, s, info, spec);
 }
 
-/// [`submit_on`] with text on the child's stdin: the passphrase an image signature needs while
-/// the dev key is sealed by one (never printed, never kept past the spawn).
+/// [`submit_on`] with text on azctl's stdin: the passphrase an image signature needs while
+/// the dev key is sealed by one (never printed, never kept past the job).
 fn submit_stdin(
     app: &RefAny,
     s: &mut AzCtl,
@@ -1459,7 +1449,7 @@ fn submit_stdin(
         with_env: true,
         stdin: Some(stdin),
     };
-    let _ = start_job(app, s, info, spec);
+    start_job(app, s, info, spec);
 }
 
 /// A form that does not check out: why, on `page`.
@@ -1485,38 +1475,9 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
     s.say(t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]));
 }
 
-/// The azctl path typed on the Settings page: kept (empty: forgotten) and looked up again.
-fn set_azctl(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
-    let typed = s.forms.get(Field::AzctlPath).trim().to_string();
-    let path = std::path::PathBuf::from(&typed);
-    if !typed.is_empty() && !path.is_file() {
-        form_error(s, Page::Settings, &format!("there is no file {typed}"));
-        return;
-    }
-    let kit_ref = s.kit.clone();
-    kit::set_value(&kit_ref, info, AZCTL_KEY, &typed);
-    let setting = (!typed.is_empty()).then_some(path.as_path());
-    s.lookup = args::lookup_now(s.azctl_flag.as_deref(), setting);
-    println!("AZCTL_AZCTL {}", s.lookup.rule.describe());
-    let found = s
-        .lookup
-        .path
-        .as_ref()
-        .map_or_else(|| t("azctl-sidebar-no-azctl"), |p| format::home(&p.display().to_string()));
-    s.say(t_args(
-        "azctl-notice-azctl",
-        &[("found", Arg::from(found)), ("rule", Arg::from(t(s.lookup.rule.key())))],
-    ));
-    let page = s.page;
-    fetch_page(app, s, info, page, true);
-    poll_light(app, s, info);
-}
-
 /// The status light asks `dev status --quick` (not while it asks already).
 fn poll_light(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
-    if s.lookup.path.is_some() {
-        fetch(app, s, info, Fetch::new(QUICK_KEY, &QUICK), Page::Local, false);
-    }
+    fetch(app, s, info, Fetch::new(QUICK_KEY, &QUICK), Page::Local, false);
     note_light(s);
 }
 
@@ -1536,7 +1497,7 @@ fn follow_node_log(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
     if s.page != Page::Logs || !s.forms.node_log_follow || node.is_empty() {
         return;
     }
-    if s.lookup.path.is_none() || s.env.is_none() {
+    if s.env.is_none() {
         return;
     }
     let f = Fetch::new("node-logs", &["node", "logs", node.as_str()]);
@@ -1880,10 +1841,9 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     with_env: true,
                     stdin: None,
                 };
-                if start_job(app, s, info, spec).is_some() {
-                    for f in [Field::AddUrl, Field::AddReason, Field::AddEmail] {
-                        s.forms.clear(f);
-                    }
+                start_job(app, s, info, spec);
+                for f in [Field::AddUrl, Field::AddReason, Field::AddEmail] {
+                    s.forms.clear(f);
                 }
             }
             Err(why) => {
@@ -2142,18 +2102,17 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     with_env: true,
                     stdin: None,
                 };
-                if start_job(app, s, info, spec).is_some() {
-                    for f in [
-                        Field::AuthAuthority,
-                        Field::AuthLegalBasis,
-                        Field::AuthScope,
-                        Field::AuthDeadline,
-                        Field::AuthNotes,
-                    ] {
-                        s.forms.clear(f);
-                    }
-                    s.forms.gag_order = false;
+                start_job(app, s, info, spec);
+                for f in [
+                    Field::AuthAuthority,
+                    Field::AuthLegalBasis,
+                    Field::AuthScope,
+                    Field::AuthDeadline,
+                    Field::AuthNotes,
+                ] {
+                    s.forms.clear(f);
                 }
+                s.forms.gag_order = false;
             }
             Err(why) => {
                 s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
@@ -2524,7 +2483,6 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanUseLocal => plan(app, s, info, Ok(actions::dev_use_local())),
         Act::PlanUseDefault => plan(app, s, info, Ok(actions::dev_use_default())),
         Act::OpenAzDrive => submit(app, s, info, local::open_azdrive_args(), "dev open-azdrive", false),
-        Act::SetAzctl => set_azctl(app, s, info),
     }
 }
 
@@ -2792,14 +2750,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    println!(
-        "AZCTL_READY {}",
-        s.lookup
-            .path
-            .as_ref()
-            .map_or_else(|| "none".to_string(), |p| p.display().to_string())
-    );
-    println!("AZCTL_AZCTL {}", s.lookup.rule.describe());
+    println!("AZCTL_READY {}", s.backend.describe());
     let config = JobSpec {
         purpose: Purpose::Fetch {
             key: "config".to_string(),
@@ -2812,12 +2763,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         stdin: None,
     };
     let args = config.args.clone();
-    if let Some(id) = start_job(&handle, s, &mut info, config) {
-        s.slots.entry("config".to_string()).or_default().begin(id, args);
-    } else if s.env.is_none() {
-        s.env = Some("dev".to_string());
-        s.env_source = EnvSource::Fallback;
-    }
+    let id = start_job(&handle, s, &mut info, config);
+    s.slots.entry("config".to_string()).or_default().begin(id, args);
     if let Some(env) = s.env.clone() {
         println!("AZCTL_ENV {env} {}", s.env_source.describe());
         let page = s.page;
@@ -2875,7 +2822,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         )
 }
 
-/// The app's start: switches, the kit (flora pinned), the azctl binary, the window.
+/// `AzCtl --cli <args>` ([`args::cli_args`]): one azctl command in this process without a
+/// window, as the azctl CLI would run it, its exit code. The commands AzCtl runs start AzCtl
+/// this way for what must outlive them (the local environment's servers, the scheduled jobs).
+#[must_use]
+pub fn run_cli(args: Vec<String>) -> i32 {
+    azctl::run(args, azctl::Io::stdio().with_self_command(runner::self_command()))
+}
+
+/// The app's start: switches, the kit (flora pinned), the window. azctl is linked: every page's
+/// command runs in this process.
 pub fn start() {
     let parsed = match args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
@@ -2898,25 +2854,18 @@ pub fn start() {
     };
     let remembered = setting(ENV_KEY).filter(|e| ENVS.contains(&e.as_str()));
     let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| ENVS.contains(&e.as_str()));
-    let azctl_setting = setting(AZCTL_KEY).filter(|p| !p.trim().is_empty());
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
-    let mut forms = Forms::default();
-    if let Some(p) = &azctl_setting {
-        forms.set(Field::AzctlPath, p);
-    }
-    let azctl_path = azctl_setting.as_ref().map(std::path::PathBuf::from);
     let state = AzCtl {
         kit: kit_ref.clone(),
         page: screen.as_deref().and_then(Page::named).unwrap_or_default(),
         env,
         env_source,
-        lookup: args::lookup_now(parsed.azctl.as_deref(), azctl_path.as_deref()),
-        azctl_flag: parsed.azctl.clone(),
+        backend: runner::Backend::of_this_process(),
         slots: BTreeMap::new(),
         jobs: Vec::new(),
         next_job: 1,
         filters: Filters::default(),
-        forms,
+        forms: Forms::default(),
         confirm: None,
         tables: BTreeMap::new(),
         follow: Follow::default(),

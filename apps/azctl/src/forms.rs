@@ -61,8 +61,6 @@ pub enum Field {
     DriveTier,
     /// `dev drive create --name`.
     DriveName,
-    /// The azctl binary set on the Settings page.
-    AzctlPath,
     /// Finance, Returns: the UStVA's month (YYYY-MM).
     FinanceMonth,
     /// Finance, Returns: the OSS return's quarter (YYYY-Qn).

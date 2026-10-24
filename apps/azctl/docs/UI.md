@@ -1,7 +1,7 @@
 # AzCtl, page by page
 
-The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`) against the fake
-`azctl` and its fixtures: every number, name and amount is made up (the provider order under
+The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`), whose jobs run the
+fake `azctl` and its fixtures instead of the built-in one: every number, name and amount is made up (the provider order under
 Capacity is the fake's suggestion, nothing was ordered). Light mode, English; the last picture is
 dark mode. Beneath each picture: what the page shows, what you do there, and what to look at.
 
@@ -215,7 +215,8 @@ Schedule).
 
 ![Settings](screenshots/15-settings.png)
 
-azctl (the binary, where it was found, the places tried - the home directory shown as ~), the
+azctl (its configuration: the Turso URL, the domain, the default environment, its files; azctl
+is built into AzCtl, so there is no binary to find), the
 Environment (dev / trial / live, the configuration per environment), DNS (the API in use), Node
 config and Appearance (theme and the language: English or German, every word of the GUI
 follows).

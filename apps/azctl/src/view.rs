@@ -639,38 +639,6 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     for job in s.long_jobs(s.page) {
         pane.add_child(ui::progress_panel(job, app));
     }
-    if s.lookup.path.is_none() && s.page != Page::Settings {
-        pane.add_child(
-            ShellEmptyState::create(t("azctl-frame-no-azctl"))
-                .with_icon("terminal")
-                .with_detail(t_args(
-                    "azctl-frame-no-azctl-detail",
-                    &[
-                        ("rule", Arg::from(t(s.lookup.rule.key()))),
-                        (
-                            "tried",
-                            Arg::from(
-                                s.lookup
-                                    .tried
-                                    .iter()
-                                    .map(|p| format::home(&p.display().to_string()))
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                            ),
-                        ),
-                    ],
-                ))
-                .dom()
-                .with_id(ids::id(ids::EMPTY)),
-        );
-        pane.add_child(form_row(vec![primary(
-            "azctl-frame-set-path",
-            ids::AZCTL_MISSING,
-            app,
-            Act::Page(Page::Settings),
-        )]));
-        return pane;
-    }
     let body = match s.page {
         Page::Overview => overview(s, app),
         Page::Connections => connections(s, app),
@@ -4734,12 +4702,11 @@ fn light_badge(state: LocalState) -> Dom {
     let tone = match state {
         LocalState::Running => Tone::Ok,
         LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
-        LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
+        LocalState::Failed => Tone::Bad,
         LocalState::Stopped | LocalState::Unknown => Tone::Muted,
     };
     let words = match state {
         LocalState::Unknown => "azctl-light-checking",
-        LocalState::NoAzctl => "azctl-light-none",
         LocalState::Stopped => "azctl-light-stopped",
         LocalState::Starting => "azctl-light-starting",
         LocalState::Stopping => "azctl-light-stopping",
@@ -5100,7 +5067,7 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
 
 // ==== Settings ====
 
-/// The Settings page: azctl (the binary, its configuration), Environment (the one AzCtl works
+/// The Settings page: azctl (its configuration), Environment (the one AzCtl works
 /// on, the dev environment), DNS (Hetzner's API), Node config (the runtime knobs) or
 /// Appearance (the language, the kit's settings page).
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
@@ -5115,48 +5082,8 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The azctl binary and its configuration.
+/// azctl's configuration (`config show`): what the commands work with.
 fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let tried: Vec<String> = s.lookup.tried.iter().map(|p| format::home(&p.display().to_string())).collect();
-    col.add_child(
-        ui::card_help(
-            "azctl-settings-binary",
-            "azctl-settings-binary-tip",
-            Vec::new(),
-            vcol(
-                "min-width: 0px;",
-                vec![
-                    facts(vec![
-                        (
-                            "azctl-settings-binary-label",
-                            s.lookup.path.as_ref().map_or_else(
-                                || t("azctl-word-not-found"),
-                                |p| format::home(&p.display().to_string()),
-                            ),
-                        ),
-                        ("azctl-settings-found-by", t(s.lookup.rule.key())),
-                        (
-                            "azctl-settings-places",
-                            if tried.is_empty() { "-".to_string() } else { tried.join(", ") },
-                        ),
-                    ]),
-                    form_row(vec![
-                        field(
-                            "azctl-settings-path",
-                            Field::AzctlPath,
-                            s,
-                            app,
-                            ids::AZCTL_PATH_FIELD,
-                            "/path/to/azctl",
-                            380.0,
-                        ),
-                        button("azctl-settings-use", ids::AZCTL_SET, app, Act::SetAzctl),
-                    ]),
-                ],
-            ),
-        )
-        .with_id(ids::id(ids::AZCTL_PATH)),
-    );
     let mut cfg = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CONFIG));
     if let Some(Body::Config(c)) = slot(s, "config", "azctl-settings-config-slot", &mut cfg).map(|d| &d.body) {
         cfg.add_child(facts(vec![

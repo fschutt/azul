@@ -864,7 +864,7 @@ fn light_tone(state: LocalState) -> Tone {
     match state {
         LocalState::Running => Tone::Ok,
         LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
-        LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
+        LocalState::Failed => Tone::Bad,
         LocalState::Stopped | LocalState::Unknown => Tone::Muted,
     }
 }
@@ -901,12 +901,6 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         );
     let mut buttons = Vec::new();
     match light.state {
-        LocalState::NoAzctl => buttons.push(button(
-            "azctl-light-find-azctl",
-            ids::LOCAL_FIND,
-            app,
-            Act::Page(Page::Settings),
-        )),
         st if st.busy() => {
             buttons.push(unable("azctl-light-start", "azctl-light-busy", ids::LOCAL_START));
         }
@@ -953,22 +947,12 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     if s.is_live() {
         env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));
     }
-    let azctl = s
-        .lookup
-        .path
-        .as_ref()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-        .map_or_else(
-            || t("azctl-sidebar-no-azctl"),
-            |n| t_args("azctl-sidebar-drives", &[("azctl", Arg::from(n))]),
-        );
     let light = s.light();
     let head = vcol(
         look::SIDEBAR_HEAD,
         vec![
             para("AzCtl".to_string(), look::SIDEBAR_TITLE),
             env_line,
-            quiet(azctl),
             local_light(s, app, &light),
         ],
     );
