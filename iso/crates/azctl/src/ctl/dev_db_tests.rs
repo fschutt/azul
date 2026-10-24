@@ -93,3 +93,30 @@ fn the_local_environments_secrets_need_no_git_and_its_keys_come_first() {
     assert!(repo.join(".age-recipients").is_file(), "the repo is laid out");
     assert!(!repo.join(".git").exists(), "the throwaway repo keeps no history");
 }
+
+/// A shipped AzCtl has no second binary: a process-mode node runs as azctl itself (`s3d` is a
+/// role of the library, which links the node's code). A node program the settings name (a build
+/// to try) runs instead, and one that is gone is said.
+#[test]
+fn a_node_runs_as_azctl_itself_unless_the_settings_name_a_node_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = LocalConfig::default();
+    cfg.paths.state_dir = Some(dir.path().to_path_buf());
+    let (_run, entered) = begin(io().with_local(cfg.clone()));
+    let own = node_program().unwrap();
+    drop(entered);
+    assert_eq!(own, None, "azctl itself");
+    let azinit = dir.path().join("azinit");
+    std::fs::write(&azinit, b"").unwrap();
+    cfg.paths.azinit = Some(azinit.clone());
+    let (_run, entered) = begin(io().with_local(cfg.clone()));
+    let chosen = node_program().unwrap();
+    drop(entered);
+    assert_eq!(chosen, Some(azinit));
+    cfg.paths.azinit = Some(dir.path().join("gone"));
+    let (_run, entered) = begin(io().with_local(cfg));
+    let gone = node_program();
+    drop(entered);
+    assert!(gone.is_err(), "a chosen program that is gone is said, never replaced");
+    assert_eq!(NODE_ROLE, "s3d");
+}

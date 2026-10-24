@@ -153,7 +153,7 @@ fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() 
     assert_eq!(s.need, Need::Always);
     let a = r.items.iter().find(|i| i.tool == Tool::Azinit).unwrap();
     assert!(a.used.is_none(), "the chosen one is gone: nothing is used in its place");
-    assert_eq!(a.need, Need::Processes);
+    assert_eq!(a.need, Need::Optional, "azctl runs a process-mode node itself");
     let relay = r.items.iter().find(|i| i.tool == Tool::IrohRelay).unwrap();
     assert_eq!(relay.need, Need::Always, "the relay is on");
     let fields: Vec<&str> = r.problems.iter().map(|p| p.field.as_str()).collect();
