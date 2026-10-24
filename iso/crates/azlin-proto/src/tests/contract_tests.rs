@@ -52,7 +52,10 @@ fn the_proto_codes_are_the_contracts() {
     // server and the apps.
     let code: crate::AzlinError = azlin_contract::AzlinError::QuotaExceeded;
     assert_eq!(code.as_str(), "quota_exceeded");
-    assert_eq!(crate::errors::AzlinError::parse("map_stale"), Some(crate::AzlinError::MapStale));
+    assert_eq!(
+        crate::errors::AzlinError::parse("map_stale"),
+        Some(crate::AzlinError::MapStale)
+    );
 }
 
 #[test]
@@ -62,8 +65,14 @@ fn the_payment_crates_are_azuls_public_ones() {
     let iso = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifest = std::fs::read_to_string(iso.join("Cargo.toml")).expect("iso/Cargo.toml");
     for name in ["azul-pay-methods", "azul-pay-sandbox"] {
-        assert!(!iso.join("crates").join(name).exists(), "iso/crates/{name} is a private copy of azul's crate");
+        assert!(
+            !iso.join("crates").join(name).exists(),
+            "iso/crates/{name} is a private copy of azul's crate"
+        );
         let dep = format!("{name} = {{ path = \"../../azul/examples/{name}\" }}");
-        assert!(manifest.contains(&dep), "iso/Cargo.toml does not take {name} from azul: want `{dep}`");
+        assert!(
+            manifest.contains(&dep),
+            "iso/Cargo.toml does not take {name} from azul: want `{dep}`"
+        );
     }
 }

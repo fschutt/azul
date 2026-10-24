@@ -10,7 +10,7 @@ use crate::drives::pending_tests::{
     body_of, bucket_read_only, call, rows, rows_of, writes, PENDING, T,
 };
 use crate::grant_tests::{
-    after_first, family_in, family_of_insert, generation_in, keyed, kept_row, plain, run, sent_any,
+    after_first, family_in, family_of_insert, generation_in, kept_row, keyed, plain, run, sent_any,
     statement, KEY,
 };
 use crate::tests::{post, ready, scripted, scripted_sent, Fail, Row};
@@ -703,7 +703,6 @@ fn the_recovery_routes_are_rate_limited_per_address() {
 
 // ---- a recovery call whose answer was lost ----
 
-
 #[test]
 fn a_recovery_key_whose_answer_was_lost_is_added_once() {
     let (kit, passkey) = (key(1), key(2));
@@ -716,11 +715,14 @@ fn a_recovery_key_whose_answer_was_lost_is_added_once() {
     let fault = Some(("insert into recovery_keys", Fail::LostAnswer));
     let (r, first) = run(answers("owner", false, Some(&kit), vec![]), fault, add(), T);
     assert_eq!(r.status, 503, "{}", body_of(&r));
-    let stored = statement(&first, "insert into recovery_keys")
-        .expect("the key was stored");
+    let stored = statement(&first, "insert into recovery_keys").expect("the key was stored");
     let id = plain(&stored["args"][0]);
     // the drive has the key now; the same request again is answered as the first was
-    let table = vec![key_row(id.as_str().unwrap_or_default(), &passkey, "passkey")];
+    let table = vec![key_row(
+        id.as_str().unwrap_or_default(),
+        &passkey,
+        "passkey",
+    )];
     let mut a = answers("owner", false, Some(&kit), table);
     a.insert(0, ("from idempotent_answers where", vec![kept_row(&first)]));
     let (r, again) = run(a, None, add(), T + 5);
@@ -736,7 +738,10 @@ fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_sign
     let (r, first) = run(
         answers("owner", false, Some(&kit), vec![]),
         Some(("insert into drive_tokens", Fail::LostAnswer)),
-        keyed(post("/v1/drives/d_x/lockdown", &lockdown_body(&kit, None)), KEY),
+        keyed(
+            post("/v1/drives/d_x/lockdown", &lockdown_body(&kit, None)),
+            KEY,
+        ),
         T,
     );
     assert_eq!(r.status, 503, "{}", body_of(&r));
@@ -746,16 +751,31 @@ fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_sign
     let nonce = "nonce-another-0123456789";
     let sig = keys::ed::sign_b64(&kit, format!("lockdown:d_x:{nonce}").as_bytes());
     let body = json!({"nonce": nonce, "signature": sig}).to_string();
-    let a = after_first(answers("owner", true, Some(&kit), vec![]), kept_row(&first), &granted);
-    let (r, again) = run(a, None, keyed(post("/v1/drives/d_x/lockdown", &body), KEY), T + 60);
+    let a = after_first(
+        answers("owner", true, Some(&kit), vec![]),
+        kept_row(&first),
+        &granted,
+    );
+    let (r, again) = run(
+        a,
+        None,
+        keyed(post("/v1/drives/d_x/lockdown", &body), KEY),
+        T + 60,
+    );
     let answer = body_of(&r);
     assert_eq!(r.status, 202, "{answer}");
     let token = answer["drive_token"].as_str().unwrap_or_default();
     assert_eq!(family_in(token), granted.family, "{answer}");
     assert_eq!(generation_in(token), 1, "{answer}");
     assert!(answer["pending_until"].is_string(), "{answer}");
-    assert!(!sent_any(&again, "insert into drive_tokens"), "no second pending family");
-    assert!(sent_any(&again, "insert into recovery_nonces"), "the new nonce counts once");
+    assert!(
+        !sent_any(&again, "insert into drive_tokens"),
+        "no second pending family"
+    );
+    assert!(
+        sent_any(&again, "insert into recovery_nonces"),
+        "the new nonce counts once"
+    );
 }
 
 /// The bucket row says why the drive is read-only, so a node answers the owner's devices with
@@ -784,14 +804,25 @@ fn a_cancelled_recovery_lockdown_writes_why_the_bucket_is_still_read_only() {
         let update = sent
             .iter()
             .rev()
-            .find(|s| s["sql"].as_str().unwrap_or("").starts_with("update buckets set"))
+            .find(|s| {
+                s["sql"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("update buckets set")
+            })
             .expect("the bucket row is written");
         assert!(
-            update["sql"].as_str().unwrap().contains("read_only_reason = ?"),
+            update["sql"]
+                .as_str()
+                .unwrap()
+                .contains("read_only_reason = ?"),
             "{update}"
         );
         let args = update["args"].to_string();
-        assert!(!args.contains("lockdown_pending"), "{status}: the freeze is over: {args}");
+        assert!(
+            !args.contains("lockdown_pending"),
+            "{status}: the freeze is over: {args}"
+        );
         if let Some(why) = why {
             assert!(args.contains(why), "{status}: {args}");
         }

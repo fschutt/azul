@@ -28,21 +28,41 @@ fn a_drive_unpaid_past_its_read_only_time_is_closed_and_its_bucket_marked_delete
     let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
     let query = sent
         .iter()
-        .find(|s| s["sql"].as_str().unwrap_or("").contains("from drives d join buckets"))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .contains("from drives d join buckets")
+        })
         .expect("the tick looks for lapsed drives");
     let cutoff = T - azlin_contract::WRITABLE_GRACE_SECS - azlin_contract::READ_ONLY_SECS;
-    assert_eq!(query["args"][0]["value"], json!(cutoff.to_string()), "{query}");
+    assert_eq!(
+        query["args"][0]["value"],
+        json!(cutoff.to_string()),
+        "{query}"
+    );
     assert_eq!(cutoff, T - 104 * DAY);
     let closed = sql
         .iter()
         .find(|s| s.starts_with("update drives set status = 'closed'"))
         .expect("the drive is closed");
-    assert!(closed.contains("period_until < ?"), "never one paid meanwhile: {closed}");
+    assert!(
+        closed.contains("period_until < ?"),
+        "never one paid meanwhile: {closed}"
+    );
     let bucket = sent
         .iter()
-        .find(|s| s["sql"].as_str().unwrap_or("").starts_with("update buckets set"))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("update buckets set")
+        })
         .expect("the bucket is marked deleted");
     assert_eq!(bucket["args"][6]["value"], json!(T.to_string()), "{bucket}");
-    assert!(sql.iter().any(|s| s.contains("into revocations")), "{sql:#?}");
+    assert!(
+        sql.iter().any(|s| s.contains("into revocations")),
+        "{sql:#?}"
+    );
     assert!(actions.iter().any(|a| a == "lapsed_closed"), "{actions:?}");
 }

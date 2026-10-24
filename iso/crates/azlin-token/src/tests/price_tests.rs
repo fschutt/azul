@@ -418,7 +418,12 @@ fn a_voucher_of_whole_months_redeems_without_a_price_and_one_of_an_amount_waits_
 fn opened_signup(sent: &[Value], checkout_id: &str, secret: &[u8; 32]) -> Value {
     let handoff = sent
         .iter()
-        .find(|s| s["sql"].as_str().unwrap_or("").contains("into signup_handoff"))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .contains("into signup_handoff")
+        })
         .expect("the sign-up is handed over");
     let sealed = handoff["args"][1]["value"].as_str().expect("sealed");
     let plain = azlin_proto::claim::open(secret, checkout_id, sealed).expect("opens");
@@ -447,12 +452,18 @@ fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
     assert!(done.is_ok(), "{done:?}");
     let sent = sent.lock().unwrap().clone();
     let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
-    assert!(!sql.iter().any(|s| s.contains("drive_pool")), "no pool drive: {sql:#?}");
+    assert!(
+        !sql.iter().any(|s| s.contains("drive_pool")),
+        "no pool drive: {sql:#?}"
+    );
     let signup: azlin_contract::RenewalSignup =
         serde_json::from_value(opened_signup(&sent, "ck_tok", &secret)).expect("a renewal's");
     assert_eq!(signup.renewal_of, None);
     assert_eq!(signup.grant, azlin_contract::GrantKind::PeriodTokens);
-    assert_eq!((signup.tier.as_str(), signup.period_tokens.months), ("1TB", 1));
+    assert_eq!(
+        (signup.tier.as_str(), signup.period_tokens.months),
+        ("1TB", 1)
+    );
 }
 
 /// R1: a monthly plan's sign-up says it is one, so the app keeps its issue key for the months
@@ -494,9 +505,21 @@ fn a_tokens_only_order_is_stored_as_one() {
     let sent = sent.lock().unwrap().clone();
     let insert = sent
         .iter()
-        .find(|s| s["sql"].as_str().unwrap_or("").starts_with("insert into checkouts"))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into checkouts")
+        })
         .expect("the checkout is stored");
     let sql = insert["sql"].as_str().unwrap_or("");
     assert!(sql.contains("tokens_only"), "{sql}");
-    assert_eq!(insert["args"].as_array().and_then(|a| a.last()).map(|v| v["value"].clone()), Some(json!("1")), "{insert}");
+    assert_eq!(
+        insert["args"]
+            .as_array()
+            .and_then(|a| a.last())
+            .map(|v| v["value"].clone()),
+        Some(json!("1")),
+        "{insert}"
+    );
 }

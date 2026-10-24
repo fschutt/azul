@@ -38,14 +38,20 @@ fn a_request_reads_its_hello() {
 
 #[test]
 fn a_hello_below_the_minimum_answers_426_and_says_what_to_reach() {
-    let older = format!("azdrive/0.3.0; contract={}", azlin_contract::MIN_CONTRACT - 1);
+    let older = format!(
+        "azdrive/0.3.0; contract={}",
+        azlin_contract::MIN_CONTRACT - 1
+    );
     for hello in ["azdrive/0.1", "AzDrive/0.2", older.as_str()] {
         let r = ready(service(false).handle(health(Some(hello)), 1_792_540_800));
         assert_eq!(r.status, 426, "{hello}");
         let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(body["error"], "client_too_old", "{hello}: {body}");
         assert_eq!(body["min_contract"], azlin_contract::MIN_CONTRACT, "{body}");
-        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()), "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{body}"
+        );
     }
 }
 
@@ -60,16 +66,29 @@ fn no_hello_this_contract_s_and_a_newer_one_are_answered() {
 
 #[test]
 fn only_a_hello_of_another_contract_or_an_unreadable_one_is_noted() {
-    assert_eq!(hello_note(&health(None)), None, "not every caller is an app (webhooks, pages)");
+    assert_eq!(
+        hello_note(&health(None)),
+        None,
+        "not every caller is an app (webhooks, pages)"
+    );
     assert_eq!(hello_note(&health(Some(&current()))), None);
     let old = format!("azdrive/0.0.1; contract={}", CONTRACT_VERSION + 7);
     let note = hello_note(&health(Some(&old))).unwrap();
-    assert!(note.contains(&old) && note.contains(&CONTRACT_VERSION.to_string()), "{note}");
+    assert!(
+        note.contains(&old) && note.contains(&CONTRACT_VERSION.to_string()),
+        "{note}"
+    );
     let garbled = hello_note(&health(Some("AzDrive/0.2\u{7}"))).unwrap();
     assert!(garbled.contains("unreadable"), "{garbled}");
-    assert!(!garbled.contains('\u{7}'), "no control characters reach the log: {garbled}");
+    assert!(
+        !garbled.contains('\u{7}'),
+        "no control characters reach the log: {garbled}"
+    );
     let long = "x".repeat(500);
-    assert!(hello_note(&health(Some(&long))).unwrap().len() < 200, "the note stays short");
+    assert!(
+        hello_note(&health(Some(&long))).unwrap().len() < 200,
+        "the note stays short"
+    );
     // No address of the client, ever.
     for note in [note, garbled] {
         assert!(!note.contains("192.0.2.7"), "{note}");
@@ -91,10 +110,23 @@ fn the_router_writes_the_note_to_the_log() {
 #[test]
 fn the_token_worker_keeps_no_request_logs() {
     let toml = include_str!("../../../../azworker/token/wrangler.toml");
-    let lines: Vec<&str> = toml.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
-    let first_table = lines.iter().position(|l| l.starts_with('[')).unwrap_or(lines.len());
-    assert!(lines[..first_table].contains(&"logpush = false"), "logpush is a top-level key");
-    let observability = lines.iter().position(|l| *l == "[observability]").expect("[observability]");
+    let lines: Vec<&str> = toml
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    let first_table = lines
+        .iter()
+        .position(|l| l.starts_with('['))
+        .unwrap_or(lines.len());
+    assert!(
+        lines[..first_table].contains(&"logpush = false"),
+        "logpush is a top-level key"
+    );
+    let observability = lines
+        .iter()
+        .position(|l| *l == "[observability]")
+        .expect("[observability]");
     let table_end = lines[observability + 1..]
         .iter()
         .position(|l| l.starts_with('['))

@@ -201,7 +201,10 @@ fn a_placed_write_commits_with_its_proof_and_a_block_write_puts() {
         RaftRequest::Commit { proof, quota, .. } => {
             assert_eq!(proof.session, [7; 16]);
             assert!(!proof.checked, "the leader sets it after its check");
-            assert_eq!(quota, placed.quota, "the commit carries the session's check");
+            assert_eq!(
+                quota, placed.quota,
+                "the commit carries the session's check"
+            );
         }
         other => panic!("{other:?}"),
     }

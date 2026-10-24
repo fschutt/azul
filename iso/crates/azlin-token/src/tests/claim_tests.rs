@@ -109,10 +109,19 @@ fn each_pick_up_of_a_paid_drive_is_its_own_device() {
             .lock()
             .unwrap()
             .iter()
-            .find(|s| s["sql"].as_str().unwrap_or("").starts_with("insert into drive_members"))
+            .find(|s| {
+                s["sql"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("insert into drive_members")
+            })
             .cloned()
             .expect("the pick-up's member");
-        assert_eq!(member_insert["args"][1]["value"], json!(member), "{member_insert}");
+        assert_eq!(
+            member_insert["args"][1]["value"],
+            json!(member),
+            "{member_insert}"
+        );
         assert_eq!(body["claims_left"], CLAIMS_MAX - taken - 1, "{body}");
         let token = body["drive_token"].as_str().unwrap_or("").to_string();
         assert!(token.starts_with("dt_") && token != FIRST, "{body}");

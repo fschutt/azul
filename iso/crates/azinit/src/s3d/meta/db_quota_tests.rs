@@ -103,10 +103,18 @@ fn open(session: u8, reserved: u64) -> RaftRequest {
 #[test]
 fn the_parts_of_an_unfinished_upload_count_against_the_quota() {
     let mut db = MetaDb::open_memory().unwrap();
-    assert!(written(&apply(&mut db, 1, put("have", Q - 6 * MIB, quota()))));
+    assert!(written(&apply(
+        &mut db,
+        1,
+        put("have", Q - 6 * MIB, quota())
+    )));
     apply(&mut db, 2, create("u"));
     assert!(written(&apply(&mut db, 3, part("u", 1, 5 * MIB))));
-    assert_eq!(db.held(B).unwrap(), Q - MIB, "the stored bytes and the part");
+    assert_eq!(
+        db.held(B).unwrap(),
+        Q - MIB,
+        "the stored bytes and the part"
+    );
     assert_eq!(
         apply(&mut db, 4, part("u", 2, 5 * MIB)),
         RaftResponse::QuotaExceeded,
@@ -151,10 +159,7 @@ fn two_writes_that_each_fit_alone_do_not_both_land() {
     let before = Q - 3 * MIB / 2;
     assert!(written(&apply(&mut db, 1, put("have", before, quota()))));
     assert_eq!(apply(&mut db, 2, open(1, MIB)), RaftResponse::Ok);
-    assert_eq!(
-        apply(&mut db, 3, open(2, MIB)),
-        RaftResponse::QuotaExceeded
-    );
+    assert_eq!(apply(&mut db, 3, open(2, MIB)), RaftResponse::QuotaExceeded);
     let mut db = MetaDb::open_memory().unwrap();
     assert!(written(&apply(&mut db, 1, put("have", before, quota()))));
     assert!(written(&apply(&mut db, 2, put("one", MIB, quota()))));
@@ -170,14 +175,22 @@ fn two_writes_that_each_fit_alone_do_not_both_land() {
 #[test]
 fn a_completion_holds_its_parts_once_and_an_abort_frees_them() {
     let mut db = MetaDb::open_memory().unwrap();
-    assert!(written(&apply(&mut db, 1, put("have", Q - 16 * MIB, quota()))));
+    assert!(written(&apply(
+        &mut db,
+        1,
+        put("have", Q - 16 * MIB, quota())
+    )));
     apply(&mut db, 2, create("u"));
     assert!(written(&apply(&mut db, 3, part("u", 1, 5 * MIB))));
     assert!(written(&apply(&mut db, 4, part("u", 2, 5 * MIB))));
     assert!(written(&apply(&mut db, 5, part("u", 3, 5 * MIB))));
     assert_eq!(db.held(B).unwrap(), Q - MIB);
     assert!(written(&apply(&mut db, 6, complete("u", &[1, 2]))));
-    assert_eq!(db.held(B).unwrap(), Q - 6 * MIB, "the left-out part went with the upload");
+    assert_eq!(
+        db.held(B).unwrap(),
+        Q - 6 * MIB,
+        "the left-out part went with the upload"
+    );
     apply(&mut db, 7, create("v"));
     assert!(written(&apply(&mut db, 8, part("v", 1, 5 * MIB))));
     assert_eq!(
@@ -249,10 +262,21 @@ fn open_replacing(session: u8, reserved: u64, key: &str) -> RaftRequest {
 fn a_session_for_an_overwrite_holds_only_what_it_adds_over_the_version_it_replaces() {
     let mut db = MetaDb::open_memory().unwrap();
     assert!(written(&apply(&mut db, 1, put("index", 4 * MIB, quota()))));
-    assert!(written(&apply(&mut db, 2, put("fill", Q - 4 * MIB, quota()))));
+    assert!(written(&apply(
+        &mut db,
+        2,
+        put("fill", Q - 4 * MIB, quota())
+    )));
     assert_eq!(db.held(B).unwrap(), Q, "the drive is full");
-    assert_eq!(apply(&mut db, 3, open_replacing(1, 4 * MIB, "index")), RaftResponse::Ok);
-    assert_eq!(db.reserved(B).unwrap(), 0, "a same-size rewrite holds nothing");
+    assert_eq!(
+        apply(&mut db, 3, open_replacing(1, 4 * MIB, "index")),
+        RaftResponse::Ok
+    );
+    assert_eq!(
+        db.reserved(B).unwrap(),
+        0,
+        "a same-size rewrite holds nothing"
+    );
     assert_eq!(
         apply(&mut db, 4, open_replacing(2, 4 * MIB, "index")),
         RaftResponse::Ok,

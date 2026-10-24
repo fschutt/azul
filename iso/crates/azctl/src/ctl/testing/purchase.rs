@@ -353,9 +353,16 @@ pub(super) fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
 /// `n` period tokens of `checkout` issued with its issue key (a prepay's months come one a
 /// month: at its approval only the first is due), the first redeemed on `drive`: the drive's
 /// `period_until`.
-async fn tokens(s: &Stack, checkout: &str, issue_key: &str, n: usize, drive: Option<(&str, &str)>) -> Result<String, String> {
+async fn tokens(
+    s: &Stack,
+    checkout: &str,
+    issue_key: &str,
+    n: usize,
+    drive: Option<(&str, &str)>,
+) -> Result<String, String> {
     let r = tokens_of(s, TIER, checkout, issue_key, n, drive, false).await?;
-    Ok(r.get("period_until").map_or_else(|| format!("{n} issued"), Value::to_string))
+    Ok(r.get("period_until")
+        .map_or_else(|| format!("{n} issued"), Value::to_string))
 }
 
 /// [`tokens`] of `tier`, the first redeemed on `drive` - as a change of its tier with `change`:
@@ -403,7 +410,8 @@ async fn tokens_of(
     let (Some(first), Some(sig)) = (client.first(), sigs.first()) else {
         return Err("no token to redeem".into());
     };
-    let (signature, randomizer) = azlin_token::blind::client_finalize(&pem, tier, year, first, sig)?;
+    let (signature, randomizer) =
+        azlin_token::blind::client_finalize(&pem, tier, year, first, sig)?;
     let mut body = json!({"tier": tier, "year": year, "nonce": first.nonce_hex, "signature": signature, "randomizer": randomizer});
     if change {
         body["change_tier"] = json!(true);
@@ -596,14 +604,21 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
     let first = first.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
-    s.run("the paid months' first period token is issued (one a month) and redeemed on the new drive", || async {
-        let (p, su) = first.clone().ok_or("no paid checkout")?;
-        let key = su["period_tokens"]["issue_key"].as_str().ok_or_else(|| format!("{}", su["period_tokens"]))?;
-        let drive = su["drive"]["id"].as_str().unwrap_or("");
-        let token = su["drive_token"].as_str().unwrap_or("");
-        let until = tokens(st, &p.id, key, 1, Some((drive, token))).await?;
-        Ok(format!("1 of {MONTHS} issued, the drive runs until {until}"))
-    })
+    s.run(
+        "the paid months' first period token is issued (one a month) and redeemed on the new drive",
+        || async {
+            let (p, su) = first.clone().ok_or("no paid checkout")?;
+            let key = su["period_tokens"]["issue_key"]
+                .as_str()
+                .ok_or_else(|| format!("{}", su["period_tokens"]))?;
+            let drive = su["drive"]["id"].as_str().unwrap_or("");
+            let token = su["drive_token"].as_str().unwrap_or("");
+            let until = tokens(st, &p.id, key, 1, Some((drive, token))).await?;
+            Ok(format!(
+                "1 of {MONTHS} issued, the drive runs until {until}"
+            ))
+        },
+    )
     .await;
 
     s.run("the new drive takes a file and gives it back", || async {
@@ -688,37 +703,93 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 2b. a tier change (decision 5): period tokens only, redeemed as the drive's new tier
-    s.run("a bigger tier bought for the drive moves it at once with its remaining days credited", || async {
-        let (_, su) = first.clone().ok_or("no paid checkout")?;
-        let drive = su["drive"]["id"].as_str().unwrap_or("").to_string();
-        let token = su["drive_token"].as_str().unwrap_or("").to_string();
-        let p = st.checkout("fake-stripe", "card", "page", json!({"tier": BIGGER, "months": 1, "grant": "period_tokens", "upgrade": true})).await?;
-        st.pay_card_page(&p, "4242424242424242").await?;
-        let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-        let tok = signup(&p, &poll)?;
-        expect(tok["grant"] == "period_tokens" && tok["drive"].is_null() && tok["renewal_of"].is_null(), format!("{tok}"))?;
-        let key = tok["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
-        let answer = tokens_of(st, BIGGER, &p.id, &key, 1, Some((&drive, &token)), true).await?;
-        expect(answer["tier"] == BIGGER && answer["credited_days"].is_number(), format!("{answer}"))?;
-        let (_, info) = st.json(st.http.get(format!("{}/v1/drives/{drive}", st.token)).bearer_auth(&token)).await?;
-        expect(info["tier"] == BIGGER, format!("the drive's tier: {info}"))?;
-        Ok(format!("{drive} on {BIGGER}, {} days credited", answer["credited_days"]))
-    })
+    s.run(
+        "a bigger tier bought for the drive moves it at once with its remaining days credited",
+        || async {
+            let (_, su) = first.clone().ok_or("no paid checkout")?;
+            let drive = su["drive"]["id"].as_str().unwrap_or("").to_string();
+            let token = su["drive_token"].as_str().unwrap_or("").to_string();
+            let p = st
+                .checkout(
+                    "fake-stripe",
+                    "card",
+                    "page",
+                    json!({"tier": BIGGER, "months": 1, "grant": "period_tokens", "upgrade": true}),
+                )
+                .await?;
+            st.pay_card_page(&p, "4242424242424242").await?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let tok = signup(&p, &poll)?;
+            expect(
+                tok["grant"] == "period_tokens"
+                    && tok["drive"].is_null()
+                    && tok["renewal_of"].is_null(),
+                format!("{tok}"),
+            )?;
+            let key = tok["period_tokens"]["issue_key"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let answer =
+                tokens_of(st, BIGGER, &p.id, &key, 1, Some((&drive, &token)), true).await?;
+            expect(
+                answer["tier"] == BIGGER && answer["credited_days"].is_number(),
+                format!("{answer}"),
+            )?;
+            let (_, info) = st
+                .json(
+                    st.http
+                        .get(format!("{}/v1/drives/{drive}", st.token))
+                        .bearer_auth(&token),
+                )
+                .await?;
+            expect(info["tier"] == BIGGER, format!("the drive's tier: {info}"))?;
+            Ok(format!(
+                "{drive} on {BIGGER}, {} days credited",
+                answer["credited_days"]
+            ))
+        },
+    )
     .await;
 
-    s.run("a smaller tier bought for the drive waits for the end of its paid period", || async {
-        let (_, su) = first.clone().ok_or("no paid checkout")?;
-        let drive = su["drive"]["id"].as_str().unwrap_or("").to_string();
-        let token = su["drive_token"].as_str().unwrap_or("").to_string();
-        let p = st.checkout("fake-stripe", "card", "page", json!({"tier": SMALLER, "months": 1, "grant": "period_tokens"})).await?;
-        st.pay_card_page(&p, "4242424242424242").await?;
-        let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-        let tok = signup(&p, &poll)?;
-        let key = tok["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
-        let answer = tokens_of(st, SMALLER, &p.id, &key, 1, Some((&drive, &token)), true).await?;
-        expect(answer["error"] == "change_not_due" && answer["from"].is_string(), format!("{answer}"))?;
-        Ok(format!("{SMALLER} from {}", answer["from"]))
-    })
+    s.run(
+        "a smaller tier bought for the drive waits for the end of its paid period",
+        || async {
+            let (_, su) = first.clone().ok_or("no paid checkout")?;
+            let drive = su["drive"]["id"].as_str().unwrap_or("").to_string();
+            let token = su["drive_token"].as_str().unwrap_or("").to_string();
+            let p = st
+                .checkout(
+                    "fake-stripe",
+                    "card",
+                    "page",
+                    json!({"tier": SMALLER, "months": 1, "grant": "period_tokens"}),
+                )
+                .await?;
+            st.pay_card_page(&p, "4242424242424242").await?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let tok = signup(&p, &poll)?;
+            let key = tok["period_tokens"]["issue_key"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let answer =
+                tokens_of(st, SMALLER, &p.id, &key, 1, Some((&drive, &token)), true).await?;
+            expect(
+                answer["error"] == "change_not_due" && answer["from"].is_string(),
+                format!("{answer}"),
+            )?;
+            Ok(format!("{SMALLER} from {}", answer["from"]))
+        },
+    )
     .await;
 
     // 3. a monthly plan: the free month, then the next month paid when the sandbox advances it

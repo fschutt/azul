@@ -32,7 +32,12 @@ pub(crate) fn keyed(mut r: Request, key: &str) -> Request {
 
 /// One request on a database answering `a` (`fault`: the statement that fails, and how), at
 /// `now`: the answer and what the database was sent and kept.
-pub(crate) fn run(a: Answers, fault: Option<(&'static str, Fail)>, req: Request, now: i64) -> (Response, Probe) {
+pub(crate) fn run(
+    a: Answers,
+    fault: Option<(&'static str, Fail)>,
+    req: Request,
+    now: i64,
+) -> (Response, Probe) {
     let mut db = Scripted::new(a);
     if let Some((prefix, how)) = fault {
         db = db.fail_with(prefix, 1, how);
@@ -138,7 +143,13 @@ pub(crate) fn family_row(f: &FamilyRow) -> Row {
 /// `a` after a first try: its kept answer `kept`, and the family it granted `granted`.
 pub(crate) fn after_first(mut a: Answers, kept: Row, granted: &FamilyRow) -> Answers {
     a.insert(0, ("from idempotent_answers where", vec![kept]));
-    a.insert(0, ("from drive_tokens where drive = ? and family", vec![family_row(granted)]));
+    a.insert(
+        0,
+        (
+            "from drive_tokens where drive = ? and family",
+            vec![family_row(granted)],
+        ),
+    );
     a
 }
 
@@ -151,7 +162,11 @@ pub(crate) fn family_in(token: &str) -> &str {
 }
 
 pub(crate) fn generation_in(token: &str) -> i64 {
-    token.split('.').nth(1).and_then(|g| g.parse().ok()).unwrap_or(-1)
+    token
+        .split('.')
+        .nth(1)
+        .and_then(|g| g.parse().ok())
+        .unwrap_or(-1)
 }
 
 // ---- the lockdown from a device ----
@@ -177,9 +192,17 @@ fn lockdown(key: &str) -> Request {
 #[test]
 fn a_lockdown_whose_writes_fail_after_the_revocation_answers_the_same_device_again() {
     // the revocation stands, a write after it fails: the device holds only its revoked token
-    let (r, first) = run(rows("owner", false), Some(("update buckets", Fail::Stmt)), lockdown(KEY), T);
+    let (r, first) = run(
+        rows("owner", false),
+        Some(("update buckets", Fail::Stmt)),
+        lockdown(KEY),
+        T,
+    );
     assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(wrote(&first, "revoked_reason"), "the lockdown revoked the families");
+    assert!(
+        wrote(&first, "revoked_reason"),
+        "the lockdown revoked the families"
+    );
     assert!(
         wrote(&first, "insert into idempotent_answers"),
         "the revocation is written with the answer it owes: {:#?}",
@@ -188,15 +211,29 @@ fn a_lockdown_whose_writes_fail_after_the_revocation_answers_the_same_device_aga
     let granted = family_of_insert(&first);
     assert!(!granted.current_used, "{granted:?}");
     // the same device asks again with its revoked token and the same key
-    let a = after_first(revoked_caller(rows("owner", false), T), kept_row(&first), &granted);
+    let a = after_first(
+        revoked_caller(rows("owner", false), T),
+        kept_row(&first),
+        &granted,
+    );
     let (r, again) = run(a, None, lockdown(KEY), T + 60);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     let token = body["drive_token"].as_str().unwrap_or_default();
-    assert_eq!(family_in(token), granted.family, "the grant of the first try: {body}");
+    assert_eq!(
+        family_in(token),
+        granted.family,
+        "the grant of the first try: {body}"
+    );
     assert_eq!(generation_in(token), 1, "rotated once more: {body}");
-    assert!(body["credentials"]["access_key_id"].is_string(), "a whole grant: {body}");
-    assert!(!sent_any(&again, "insert into drive_tokens"), "no second family");
+    assert!(
+        body["credentials"]["access_key_id"].is_string(),
+        "a whole grant: {body}"
+    );
+    assert!(
+        !sent_any(&again, "insert into drive_tokens"),
+        "no second family"
+    );
     assert!(
         sent_any(&again, "update buckets"),
         "the writes after the revocation are done now: {:#?}",
@@ -212,14 +249,27 @@ fn a_lockdown_whose_transaction_fails_revokes_nobody_and_makes_no_family() {
     ] {
         let (r, probe) = run(rows("owner", false), Some((prefix, how)), lockdown(KEY), T);
         assert_eq!(r.status, 503, "{prefix}: {}", body_of(&r));
-        assert!(!wrote(&probe, "revoked_reason"), "{prefix}: {:#?}", probe.applied());
-        assert!(!wrote(&probe, "insert into drive_tokens"), "{prefix}: {:#?}", probe.applied());
+        assert!(
+            !wrote(&probe, "revoked_reason"),
+            "{prefix}: {:#?}",
+            probe.applied()
+        );
+        assert!(
+            !wrote(&probe, "insert into drive_tokens"),
+            "{prefix}: {:#?}",
+            probe.applied()
+        );
     }
 }
 
 #[test]
 fn a_lockdown_asked_again_after_its_grant_was_used_is_refused() {
-    let (_, first) = run(rows("owner", false), Some(("update buckets", Fail::Stmt)), lockdown(KEY), T);
+    let (_, first) = run(
+        rows("owner", false),
+        Some(("update buckets", Fail::Stmt)),
+        lockdown(KEY),
+        T,
+    );
     let granted = family_of_insert(&first);
     // its token presented, or refreshed (its next one not presented yet)
     let used = FamilyRow {
@@ -233,31 +283,55 @@ fn a_lockdown_asked_again_after_its_grant_was_used_is_refused() {
         ..granted.clone()
     };
     for family in [used, refreshed] {
-        let a = after_first(revoked_caller(rows("owner", false), T), kept_row(&first), &family);
+        let a = after_first(
+            revoked_caller(rows("owner", false), T),
+            kept_row(&first),
+            &family,
+        );
         let (r, again) = run(a, None, lockdown(KEY), T + 60);
         assert_eq!(r.status, 409, "{family:?}: {}", body_of(&r));
         assert_eq!(body_of(&r)["error"], ALREADY_ANSWERED);
-        assert!(!sent_any(&again, "update drive_tokens set current_hash"), "nothing rotated");
+        assert!(
+            !sent_any(&again, "update drive_tokens set current_hash"),
+            "nothing rotated"
+        );
     }
 }
 
 #[test]
 fn a_lockdown_asked_again_ten_minutes_later_or_with_another_key_grants_nothing() {
-    let (_, first) = run(rows("owner", false), Some(("update buckets", Fail::Stmt)), lockdown(KEY), T);
+    let (_, first) = run(
+        rows("owner", false),
+        Some(("update buckets", Fail::Stmt)),
+        lockdown(KEY),
+        T,
+    );
     let granted = family_of_insert(&first);
     let cases = [(KEY, T + 601, 401), (OTHER, T + 60, 401)];
     for (key, at, status) in cases {
-        let a = after_first(revoked_caller(rows("owner", false), T), kept_row(&first), &granted);
+        let a = after_first(
+            revoked_caller(rows("owner", false), T),
+            kept_row(&first),
+            &granted,
+        );
         let (r, again) = run(a, None, lockdown(key), at);
         assert_eq!(r.status, status, "{key} at +{}: {}", at - T, body_of(&r));
-        assert!(!sent_any(&again, "update drive_tokens set current_hash"), "{key}");
+        assert!(
+            !sent_any(&again, "update drive_tokens set current_hash"),
+            "{key}"
+        );
         assert!(!sent_any(&again, "insert into drive_tokens"), "{key}");
     }
 }
 
 #[test]
 fn a_kept_answer_a_database_writer_planted_grants_nothing() {
-    let (_, first) = run(rows("owner", false), Some(("update buckets", Fail::Stmt)), lockdown(KEY), T);
+    let (_, first) = run(
+        rows("owner", false),
+        Some(("update buckets", Fail::Stmt)),
+        lockdown(KEY),
+        T,
+    );
     let granted = family_of_insert(&first);
     let mut kept = kept_row(&first);
     kept[1].1 = json!(format!("g0:{}", "00".repeat(32)));
@@ -274,7 +348,11 @@ fn a_key_that_does_not_read_is_refused_before_anything_is_written() {
     let writes: Vec<String> = probe
         .applied()
         .into_iter()
-        .filter(|s| ["insert", "update", "delete", "create"].iter().any(|w| s.starts_with(w)))
+        .filter(|s| {
+            ["insert", "update", "delete", "create"]
+                .iter()
+                .any(|w| s.starts_with(w))
+        })
         .collect();
     assert!(writes.is_empty(), "{writes:#?}");
 }
@@ -285,18 +363,32 @@ fn a_key_that_does_not_read_is_refused_before_anything_is_written() {
 #[test]
 fn an_app_s_grant_without_its_key_is_refused_before_anything_is_written() {
     let mut unnamed = call("POST", "/v1/drives/d_x/lockdown", "{}");
-    let hello = format!("azdrive/0.3.0; contract={}", azlin_contract::CONTRACT_VERSION);
-    unnamed.headers.push((azlin_contract::CLIENT_HEADER.into(), hello));
+    let hello = format!(
+        "azdrive/0.3.0; contract={}",
+        azlin_contract::CONTRACT_VERSION
+    );
+    unnamed
+        .headers
+        .push((azlin_contract::CLIENT_HEADER.into(), hello));
     let (r, probe) = run(rows("owner", false), None, unnamed, T);
     assert_eq!(r.status, 400, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], azlin_contract::IDEMPOTENCY_REQUIRED);
     let writes: Vec<String> = probe
         .applied()
         .into_iter()
-        .filter(|s| ["insert", "update", "delete", "create"].iter().any(|w| s.starts_with(w)))
+        .filter(|s| {
+            ["insert", "update", "delete", "create"]
+                .iter()
+                .any(|w| s.starts_with(w))
+        })
         .collect();
     assert!(writes.is_empty(), "{writes:#?}");
-    let (tool, _) = run(rows("owner", false), None, call("POST", "/v1/drives/d_x/lockdown", "{}"), T);
+    let (tool, _) = run(
+        rows("owner", false),
+        None,
+        call("POST", "/v1/drives/d_x/lockdown", "{}"),
+        T,
+    );
     assert_ne!(tool.status, 400, "{}", body_of(&tool));
 }
 
@@ -326,18 +418,35 @@ fn claim(key: &str) -> Request {
 #[test]
 fn a_claim_whose_family_cannot_be_made_counts_no_pick_up() {
     for how in [Fail::Stmt, Fail::Transport] {
-        let (r, probe) = run(claim_rows(0), Some(("insert into drive_tokens", how)), claim(KEY), T);
+        let (r, probe) = run(
+            claim_rows(0),
+            Some(("insert into drive_tokens", how)),
+            claim(KEY),
+            T,
+        );
         assert_eq!(r.status, 503, "{how:?}: {}", body_of(&r));
-        assert!(!wrote(&probe, "claims = claims + 1"), "{how:?}: {:#?}", probe.applied());
+        assert!(
+            !wrote(&probe, "claims = claims + 1"),
+            "{how:?}: {:#?}",
+            probe.applied()
+        );
         assert!(!wrote(&probe, "insert into lockdown_log"), "{how:?}");
     }
 }
 
 #[test]
 fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again() {
-    let (r, first) = run(claim_rows(0), Some(("insert into drive_tokens", Fail::LostAnswer)), claim(KEY), T);
+    let (r, first) = run(
+        claim_rows(0),
+        Some(("insert into drive_tokens", Fail::LostAnswer)),
+        claim(KEY),
+        T,
+    );
     assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(wrote(&first, "claims = claims + 1"), "the first try was written whole");
+    assert!(
+        wrote(&first, "claims = claims + 1"),
+        "the first try was written whole"
+    );
     let mut granted = family_of_insert(&first);
     let mut kept = kept_row(&first);
     for n in 1..=2 {
@@ -345,13 +454,26 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
         let (r, again) = run(a, None, claim(KEY), T + 5 * n);
         let body = body_of(&r);
         assert_eq!(r.status, 201, "repeat {n}: {body}");
-        assert_eq!(body["member"], "pickup-1", "the first pick-up's member: {body}");
-        assert_eq!(body["claims_left"], CLAIMS_MAX - 1, "one pick-up counted: {body}");
+        assert_eq!(
+            body["member"], "pickup-1",
+            "the first pick-up's member: {body}"
+        );
+        assert_eq!(
+            body["claims_left"],
+            CLAIMS_MAX - 1,
+            "one pick-up counted: {body}"
+        );
         let token = body["drive_token"].as_str().unwrap_or_default();
         assert_eq!(family_in(token), granted.family, "repeat {n}: {body}");
         assert_eq!(generation_in(token), n, "repeat {n}: {body}");
-        assert!(!sent_any(&again, "claims = claims + 1"), "repeat {n} counted again");
-        assert!(!sent_any(&again, "insert into drive_tokens"), "repeat {n}: a second family");
+        assert!(
+            !sent_any(&again, "claims = claims + 1"),
+            "repeat {n} counted again"
+        );
+        assert!(
+            !sent_any(&again, "insert into drive_tokens"),
+            "repeat {n}: a second family"
+        );
         granted = family_after_rotation(&again, &granted);
         kept = rekept_row(&again);
     }
@@ -376,7 +498,11 @@ fn a_claim_is_counted_with_its_family_and_its_log_in_one_transaction() {
     let seen = probe.seen();
     let at = |needle: &str| seen.iter().position(|s| s.contains(needle));
     let (begin, commit) = (at("BEGIN"), at("COMMIT"));
-    for needle in ["claims = claims + 1", "insert into drive_tokens", "insert into lockdown_log"] {
+    for needle in [
+        "claims = claims + 1",
+        "insert into drive_tokens",
+        "insert into lockdown_log",
+    ] {
         let i = at(needle);
         assert!(
             begin < i && i < commit && begin.is_some(),
@@ -388,7 +514,10 @@ fn a_claim_is_counted_with_its_family_and_its_log_in_one_transaction() {
 // ---- a member's family, a restore ----
 
 fn add_member(key: &str) -> Request {
-    keyed(call("POST", "/v1/drives/d_x/members", r#"{"member": "laptop"}"#), key)
+    keyed(
+        call("POST", "/v1/drives/d_x/members", r#"{"member": "laptop"}"#),
+        key,
+    )
 }
 
 #[test]
@@ -404,7 +533,10 @@ fn a_member_whose_answer_was_lost_is_the_same_member_when_asked_again() {
     assert_eq!(body["member"], "laptop", "{body}");
     let token = body["drive_token"].as_str().unwrap_or_default();
     assert_eq!(family_in(token), granted.family, "{body}");
-    assert!(!sent_any(&again, "insert into drive_tokens"), "no second device");
+    assert!(
+        !sent_any(&again, "insert into drive_tokens"),
+        "no second device"
+    );
 }
 
 fn restore(key: &str) -> Request {
@@ -425,7 +557,10 @@ fn a_restore_whose_answer_was_lost_is_queued_once() {
     let body = body_of(&r);
     assert_eq!(r.status, 202, "{body}");
     assert_eq!(body["request_id"], id, "the same request: {body}");
-    assert!(!sent_any(&again, "insert into restore_requests"), "queued once");
+    assert!(
+        !sent_any(&again, "insert into restore_requests"),
+        "queued once"
+    );
 }
 
 #[test]
@@ -433,7 +568,10 @@ fn kept_answers_go_after_their_30_days() {
     let now = 1_791_590_400;
     let gone = crate::retention(now)
         .into_iter()
-        .find(|s| s.sql.starts_with("delete from idempotent_answers where day < ?"))
+        .find(|s| {
+            s.sql
+                .starts_with("delete from idempotent_answers where day < ?")
+        })
         .expect("a retention rule for the kept answers");
     assert_eq!(
         gone.args[0],

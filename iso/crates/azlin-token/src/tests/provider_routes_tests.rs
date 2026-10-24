@@ -922,26 +922,46 @@ fn abandoning_expires_the_provider_session_and_then_the_checkout() {
     // refused, not answered "pending": an app that read a 200 as abandoned would throw away the
     // key the paid drive is sealed to
     let body = body_of(&r);
-    assert_eq!((r.status, body["error"].as_str()), (409, Some("checkout_paid")), "{body}");
+    assert_eq!(
+        (r.status, body["error"].as_str()),
+        (409, Some("checkout_paid")),
+        "{body}"
+    );
     let refused: CheckoutRefusal = serde_json::from_value(body).expect("the contract's refusal");
     assert_eq!(refused, CheckoutRefusal::CheckoutPaid);
-    assert!(!sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'expired'")));
+    assert!(!sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("update checkouts set status = 'expired'")));
 }
 
 #[test]
 fn an_abandon_answers_what_the_contract_says_for_every_status() {
     let answered = |status: &str| {
         let (svc, sent, seen) = server(
-            vec![("select * from checkouts where id", vec![row(status, "stripe", "card", false)])],
+            vec![(
+                "select * from checkouts where id",
+                vec![row(status, "stripe", "card", false)],
+            )],
             vec![],
         );
         let r = ready(svc.handle(post("/v1/checkout/ck_routes/abandon", "{}"), T0));
-        assert!(seen.lock().unwrap().is_empty(), "{status}: no provider asked");
-        assert!(!sqls(&sent).iter().any(|s| s.starts_with("update checkouts")), "{status}");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{status}: no provider asked"
+        );
+        assert!(
+            !sqls(&sent)
+                .iter()
+                .any(|s| s.starts_with("update checkouts")),
+            "{status}"
+        );
         r
     };
     let paid = answered("approved");
-    assert_eq!((paid.status, body_of(&paid)["error"].as_str()), (409, Some("checkout_paid")));
+    assert_eq!(
+        (paid.status, body_of(&paid)["error"].as_str()),
+        (409, Some("checkout_paid"))
+    );
     for (status, answer) in [
         ("expired", AbandonAnswer::Expired),
         ("declined", AbandonAnswer::Declined),
@@ -963,31 +983,53 @@ fn a_poll_runs_none_of_the_periodic_work_and_asks_no_provider() {
     let pending = row("pending", "stripe", "card", false);
     let (svc, sent, seen) = server(
         vec![
-            ("where status = 'pending' and provider is not null and provider_session", vec![pending.clone()]),
+            (
+                "where status = 'pending' and provider is not null and provider_session",
+                vec![pending.clone()],
+            ),
             ("where provider = ? and provider_ref", vec![pending.clone()]),
             ("from checkouts where id = ?", vec![pending]),
         ],
-        vec![("checkout/sessions/cs_a", 200, json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
-                                                     "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999}))],
+        vec![(
+            "checkout/sessions/cs_a",
+            200,
+            json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
+                                                     "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999}),
+        )],
     );
-    svc.state.lock().unwrap().pending_approvals.insert("ck_other".into(), T0 - 1);
+    svc.state
+        .lock()
+        .unwrap()
+        .pending_approvals
+        .insert("ck_other".into(), T0 - 1);
     sent.lock().unwrap().clear();
     let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     let answer: CheckoutAnswer = serde_json::from_value(body).expect("the contract's answer");
     assert!(matches!(answer.status, CheckoutStatusWire::Pending { .. }));
-    assert!(seen.lock().unwrap().is_empty(), "no provider asked: {:?}", seen.lock().unwrap());
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no provider asked: {:?}",
+        seen.lock().unwrap()
+    );
     let stmts = sent.lock().unwrap().clone();
     assert!(!stmts.is_empty());
     for stmt in &stmts {
         let names_it = stmt["args"]
             .as_array()
             .is_some_and(|args| args.iter().any(|a| a["value"] == "ck_routes"));
-        assert!(names_it, "a statement outside the checkout's own rows: {stmt}");
+        assert!(
+            names_it,
+            "a statement outside the checkout's own rows: {stmt}"
+        );
     }
     assert!(
-        svc.state.lock().unwrap().pending_approvals.contains_key("ck_other"),
+        svc.state
+            .lock()
+            .unwrap()
+            .pending_approvals
+            .contains_key("ck_other"),
         "another checkout's delayed approval is the scheduler's"
     );
 }
@@ -1006,7 +1048,8 @@ fn the_tiers_read_as_the_contract_s_and_a_yearly_only_tier_names_its_periods() {
     let (svc, _, _) = server_with(ladder, vec![], vec![]);
     let r = ready(svc.handle(get("/v1/tiers", "country=DE"), T0));
     assert_eq!(r.status, 200);
-    let answer: TiersAnswer = serde_json::from_value(body_of(&r)).expect("the contract's tier list");
+    let answer: TiersAnswer =
+        serde_json::from_value(body_of(&r)).expect("the contract's tier list");
     let offer = answer
         .tiers
         .iter()
@@ -1017,8 +1060,12 @@ fn the_tiers_read_as_the_contract_s_and_a_yearly_only_tier_names_its_periods() {
     assert_eq!(months, [12, 24]);
     assert!(offer.yearly_only && offer.price_cents_month.is_none());
     // a month of it is refused with the periods it is sold for
-    let r = ready(svc.handle(checkout(json!({"tier": yearly, "months": 1, "method": "sepa"})), T0));
-    let refused: CheckoutRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    let r = ready(svc.handle(
+        checkout(json!({"tier": yearly, "months": 1, "method": "sepa"})),
+        T0,
+    ));
+    let refused: CheckoutRefusal =
+        serde_json::from_value(body_of(&r)).expect("the contract's refusal");
     match refused {
         CheckoutRefusal::BadMonths { allowed } => {
             let allowed: Vec<u32> = allowed.iter().map(|m| m.get()).collect();
@@ -1033,7 +1080,8 @@ fn a_country_azlin_does_not_sell_to_is_refused_in_the_contract_s_words() {
     let (svc, _, _) = server(vec![], vec![]);
     let r = ready(svc.handle(get("/v1/tiers", "country=KP"), T0));
     assert_eq!(r.status, 403, "{}", body_of(&r));
-    let refused: CheckoutRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    let refused: CheckoutRefusal =
+        serde_json::from_value(body_of(&r)).expect("the contract's refusal");
     assert_eq!(refused, CheckoutRefusal::BlockedCountry);
 }
 
@@ -1160,7 +1208,11 @@ fn the_hourly_reconcile_finds_a_payment_whose_webhook_was_lost() {
         )],
     );
     ready(svc.tick(T0, &crate::SchedulerToken::scheduler()));
-    assert!(seen.lock().unwrap().iter().any(|(m, u, _)| m == "GET" && u.ends_with("/v1/checkout/sessions/cs_a")));
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(m, u, _)| m == "GET" && u.ends_with("/v1/checkout/sessions/cs_a")));
     let all = sqls(&sent);
     assert!(
         all.iter()

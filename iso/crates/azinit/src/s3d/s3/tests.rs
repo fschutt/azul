@@ -297,10 +297,16 @@ fn a_quota_check_never_overflows_and_a_zero_quota_holds_nothing() {
     assert!(quota(100).refuses(u64::MAX - 1, 10, 0));
     assert!(quota(100).refuses(95, 10, 0));
     assert!(!quota(100).refuses(10, 10, 0));
-    assert!(!quota(100).refuses(95, 10, 5), "the replaced version's bytes are freed");
+    assert!(
+        !quota(100).refuses(95, 10, 5),
+        "the replaced version's bytes are freed"
+    );
     assert!(quota(0).refuses(0, 1, 0), "0 is no room, not no quota");
     assert!(quota(-1).refuses(0, 1, 0));
-    assert!(QuotaCheck::of_quota(None).refuses(0, 1, 0), "an unknown bucket has no room");
+    assert!(
+        QuotaCheck::of_quota(None).refuses(0, 1, 0),
+        "an unknown bucket has no room"
+    );
     let restore = QuotaCheck::Exempt(azlin_proto::raft::ExemptReason::OffsiteRestore);
     assert!(!restore.refuses(u64::MAX, u64::MAX, 0));
 }
@@ -367,8 +373,14 @@ fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
     );
     assert_eq!(AzlinError::CredentialsStale.as_str(), "credentials_stale");
     assert_eq!(AzlinError::CredentialsStale.s3(), (403, "AccessDenied"));
-    assert_eq!(auth::stale_credentials_refusal(&caller(Some("shared/"), Some("owner"))), None);
-    assert_eq!(auth::stale_credentials_refusal(&caller(None, Some("ctl:ops"))), None);
+    assert_eq!(
+        auth::stale_credentials_refusal(&caller(Some("shared/"), Some("owner"))),
+        None
+    );
+    assert_eq!(
+        auth::stale_credentials_refusal(&caller(None, Some("ctl:ops"))),
+        None
+    );
     assert_eq!(auth::stale_credentials_refusal(&caller(None, None)), None);
     let long_lived = auth::Caller {
         principal: None,
@@ -383,12 +395,18 @@ fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
 #[test]
 fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
     use azlin_proto::control::ReadOnlyWhy;
-    assert_eq!(auth::read_only_refusal(ReadOnlyWhy::Unpaid).0, AzlinError::ReadOnlyUnpaid);
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::Unpaid).0,
+        AzlinError::ReadOnlyUnpaid
+    );
     assert_eq!(
         auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
         AzlinError::ReadOnlyLockdown
     );
-    assert_eq!(auth::read_only_refusal(ReadOnlyWhy::Operator).0, AzlinError::ReadOnlyOperator);
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::Operator).0,
+        AzlinError::ReadOnlyOperator
+    );
     let e = errors::azlin(
         auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
         "frozen",
@@ -405,7 +423,10 @@ fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
 /// it was a plain AccessDenied the client could not tell from any other.
 #[test]
 fn the_delete_pause_answers_delete_paused_and_how_long_it_still_holds() {
-    assert_eq!(auth::delete_pause_left(Some(1_000 + 86_400), 1_000), Some(86_400));
+    assert_eq!(
+        auth::delete_pause_left(Some(1_000 + 86_400), 1_000),
+        Some(86_400)
+    );
     assert_eq!(auth::delete_pause_left(Some(1_000), 1_000), None);
     assert_eq!(auth::delete_pause_left(None, 1_000), None);
     let e = errors::azlin_after(AzlinError::DeletePaused, "paused", 86_400, &[], "n1-2");
@@ -423,13 +444,19 @@ fn a_hello_below_the_minimum_is_answered_426_and_no_hello_goes_on() {
     for old in ["azdrive/0.1", "azdrive/0.3.0; contract=0"] {
         let resp = client_too_old(Some(&header(old))).expect(old);
         assert_eq!(resp.status().as_u16(), 426, "{old}");
-        assert_eq!(resp.headers().get("x-azlin-error").unwrap(), "client_too_old");
+        assert_eq!(
+            resp.headers().get("x-azlin-error").unwrap(),
+            "client_too_old"
+        );
         assert_eq!(
             resp.headers().get("x-azlin-min-contract").unwrap(),
             azlin_proto::errors::MIN_CONTRACT.to_string().as_str()
         );
     }
-    let ours = format!("azdrive/0.3.0; contract={}", azlin_proto::errors::MIN_CONTRACT);
+    let ours = format!(
+        "azdrive/0.3.0; contract={}",
+        azlin_proto::errors::MIN_CONTRACT
+    );
     assert!(client_too_old(Some(&header(&ours))).is_none());
     assert!(client_too_old(None).is_none());
     assert_eq!(AzlinError::ClientTooOld.s3(), (426, "AzlinClientTooOld"));

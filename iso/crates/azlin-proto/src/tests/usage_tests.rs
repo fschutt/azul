@@ -36,7 +36,12 @@ fn a_nodes_statement_of_a_buckets_bytes_is_taken_only_as_it_signed_it() {
     );
     let other = Seed::generate();
     assert_eq!(
-        UsageProof::verify(&signed(&other, "drive-a", 1_600, NOW), "drive-a", NOW, key_of),
+        UsageProof::verify(
+            &signed(&other, "drive-a", 1_600, NOW),
+            "drive-a",
+            NOW,
+            key_of
+        ),
         Err(UsageRefused::Unsigned)
     );
     assert_eq!(
@@ -46,9 +51,15 @@ fn a_nodes_statement_of_a_buckets_bytes_is_taken_only_as_it_signed_it() {
 
     // too old, from the future, not a statement
     let old = signed(&seed, "drive-a", 1_600, NOW - USAGE_PROOF_MAX_AGE_SECS - 1);
-    assert_eq!(UsageProof::verify(&old, "drive-a", NOW, key_of), Err(UsageRefused::Stale));
+    assert_eq!(
+        UsageProof::verify(&old, "drive-a", NOW, key_of),
+        Err(UsageRefused::Stale)
+    );
     let ahead = signed(&seed, "drive-a", 1_600, NOW + 3_600);
-    assert_eq!(UsageProof::verify(&ahead, "drive-a", NOW, key_of), Err(UsageRefused::Stale));
+    assert_eq!(
+        UsageProof::verify(&ahead, "drive-a", NOW, key_of),
+        Err(UsageRefused::Stale)
+    );
     for bad in ["", "3.1.2", "x.1.2.sig", "3.1.-5.sig", "3.1.2."] {
         assert_eq!(
             UsageProof::verify(bad, "drive-a", NOW, key_of),

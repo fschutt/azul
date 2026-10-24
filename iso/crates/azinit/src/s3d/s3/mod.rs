@@ -62,11 +62,7 @@ struct Ctx {
 /// object's size as it arrived, after the client's compression and encryption, and the parts of
 /// unfinished uploads) and the quota, `x-azlin-used-bytes` / `x-azlin-quota-bytes`, with the
 /// node's signed statement of the bytes ([`usage_proof`]) when it has one.
-pub fn usage_headers(
-    used: u64,
-    quota: i64,
-    proof: Option<String>,
-) -> Vec<(&'static str, String)> {
+pub fn usage_headers(used: u64, quota: i64, proof: Option<String>) -> Vec<(&'static str, String)> {
     let mut headers = vec![
         ("x-azlin-used-bytes", used.to_string()),
         ("x-azlin-quota-bytes", quota.max(0).to_string()),
@@ -237,7 +233,10 @@ impl AzlinS3 {
         incoming: u64,
     ) -> S3Result<()> {
         let freed = replaces.map_or(0, |key| self.node.object_size(bucket, key));
-        if self.quota_of(bucket).refuses(self.node.held(bucket), incoming, freed) {
+        if self
+            .quota_of(bucket)
+            .refuses(self.node.held(bucket), incoming, freed)
+        {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
@@ -1744,7 +1743,10 @@ fn client_too_old(hello: Option<&http::HeaderValue>) -> Option<s3s::HttpResponse
         "x-azlin-error",
         http::HeaderValue::from_static(AzlinError::ClientTooOld.as_str()),
     );
-    headers.insert("x-azlin-min-contract", http::HeaderValue::from(old.min_contract));
+    headers.insert(
+        "x-azlin-min-contract",
+        http::HeaderValue::from(old.min_contract),
+    );
     if let Some(version) = old.min_version {
         if let Ok(v) = http::HeaderValue::from_str(&version.to_string()) {
             headers.insert("x-azlin-min-version", v);
@@ -1762,8 +1764,7 @@ impl Front {
         &self,
         req: http::Request<s3s::Body>,
     ) -> Result<s3s::HttpResponse, s3s::HttpError> {
-        if let Some(refused) =
-            client_too_old(req.headers().get(azlin_proto::errors::CLIENT_HEADER))
+        if let Some(refused) = client_too_old(req.headers().get(azlin_proto::errors::CLIENT_HEADER))
         {
             return Ok(refused);
         }

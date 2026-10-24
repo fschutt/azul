@@ -146,8 +146,12 @@ impl Response {
     }
     /// An order refused as the contract words it (`error` and its details), at its status, with
     /// an English sentence for logs and old apps (the apps show their own text per refusal).
-    pub fn refused(refusal: azlin_contract::CheckoutRefusal, message: impl Into<String>) -> Response {
-        let mut v = serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    pub fn refused(
+        refusal: azlin_contract::CheckoutRefusal,
+        message: impl Into<String>,
+    ) -> Response {
+        let mut v =
+            serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
         v["message"] = json!(message.into());
         Response::json(refusal.status(), v)
     }
@@ -994,7 +998,8 @@ impl<H: HttpPost> Service<H> {
             log_err(&note);
         }
         // An app below the minimum is told to update before anything is read or written.
-        if let Some(old) = azlin_contract::client_too_old(req.header(azlin_contract::CLIENT_HEADER)) {
+        if let Some(old) = azlin_contract::client_too_old(req.header(azlin_contract::CLIENT_HEADER))
+        {
             return client_too_old(&old);
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
@@ -1165,11 +1170,7 @@ fn recovery_limited() -> Response {
 /// never its address.
 pub fn hello_note(req: &Request) -> Option<String> {
     let raw = req.header(azlin_contract::CLIENT_HEADER)?;
-    let shown: String = raw
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(80)
-        .collect();
+    let shown: String = raw.chars().filter(|c| !c.is_control()).take(80).collect();
     match azlin_contract::ClientHello::parse(raw) {
         Ok(hello) if hello.contract == azlin_contract::CONTRACT_VERSION => None,
         Ok(hello) => Some(format!(
@@ -1479,7 +1480,10 @@ mod tests {
 
     impl Scripted {
         pub(crate) fn new(answers: Vec<(&'static str, Vec<Row>)>) -> Scripted {
-            Scripted { answers, ..Scripted::default() }
+            Scripted {
+                answers,
+                ..Scripted::default()
+            }
         }
 
         /// The `nth` statement (from 1) starting with `prefix` is refused ([`Fail::Stmt`]).
@@ -1489,21 +1493,37 @@ mod tests {
 
         /// The `nth` statement (from 1) starting with `prefix` fails as `how`.
         pub(crate) fn fail_with(self, prefix: &'static str, nth: usize, how: Fail) -> Scripted {
-            let fault = FailAt { needle: prefix, anywhere: false, nth, how, matched: 0 };
+            let fault = FailAt {
+                needle: prefix,
+                anywhere: false,
+                nth,
+                how,
+                matched: 0,
+            };
             self.faults.lock().unwrap().push(fault);
             self
         }
 
         /// Every statement containing `needle` is refused ([`Fail::Stmt`]).
         pub(crate) fn fail_containing(self, needle: &'static str) -> Scripted {
-            let fault = FailAt { needle, anywhere: true, nth: 0, how: Fail::Stmt, matched: 0 };
+            let fault = FailAt {
+                needle,
+                anywhere: true,
+                nth: 0,
+                how: Fail::Stmt,
+                matched: 0,
+            };
             self.faults.lock().unwrap().push(fault);
             self
         }
 
         /// The handles to what it was sent and what it wrote.
         pub(crate) fn probe(&self) -> Probe {
-            Probe { seen: self.seen.clone(), sent: self.sent.clone(), applied: self.applied.clone() }
+            Probe {
+                seen: self.seen.clone(),
+                sent: self.sent.clone(),
+                applied: self.applied.clone(),
+            }
         }
 
         /// How `sql` fails, if a fault takes it (each fault counts the statements it matches).
@@ -1576,7 +1596,11 @@ mod tests {
                 // the ROLLBACK after a COMMIT that succeeded does not run
                 out[n - 1] = Value::Null;
             }
-            (json!({"step_results": out, "step_errors": errors}), wrote, transport)
+            (
+                json!({"step_results": out, "step_errors": errors}),
+                wrote,
+                transport,
+            )
         }
     }
 
@@ -1616,7 +1640,9 @@ mod tests {
                 results.push(json!({"type": "ok", "response": response}));
             }
             if transport == Some(Fail::Transport) {
-                return Box::pin(async { Err("scripted: the database was not reached".to_string()) });
+                return Box::pin(async {
+                    Err("scripted: the database was not reached".to_string())
+                });
             }
             self.applied.lock().unwrap().extend(wrote);
             if transport == Some(Fail::LostAnswer) {
@@ -1665,7 +1691,9 @@ mod tests {
         std::sync::Arc<Mutex<Vec<Value>>>,
         std::sync::Arc<Mutex<Vec<String>>>,
     ) {
-        let db = fail.into_iter().fold(Scripted::new(answers), Scripted::fail_containing);
+        let db = fail
+            .into_iter()
+            .fold(Scripted::new(answers), Scripted::fail_containing);
         let (seen, sent, applied) = (db.seen.clone(), db.sent.clone(), db.applied.clone());
         (service_on(db), seen, sent, applied)
     }

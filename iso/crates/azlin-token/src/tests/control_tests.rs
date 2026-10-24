@@ -667,6 +667,9 @@ fn only_the_scheduler_makes_the_token_the_periodic_work_takes() {
         }
     }
     let mut found = Vec::new();
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
     assert_eq!(found, ["lib.rs"], "made outside the scheduler's places");
 }

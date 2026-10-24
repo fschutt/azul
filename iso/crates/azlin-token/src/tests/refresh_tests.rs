@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::drives::pending_tests::{body_of, rows_of, writes, T};
-use crate::tests::{ready, Fail, Row, Scripted, service_on};
+use crate::tests::{ready, service_on, Fail, Row, Scripted};
 
 const DAY: i64 = 86_400;
 /// The token the device holds (the answer of its last refresh, or its first).
@@ -103,7 +103,10 @@ fn text_of(v: &J) -> String {
 }
 
 fn int_of(v: &J) -> i64 {
-    v["value"].as_str().and_then(|n| n.parse().ok()).unwrap_or(-1)
+    v["value"]
+        .as_str()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(-1)
 }
 
 /// The family as the rotation `sent` left it: `rowsig::family_rotate` sets `current_hash`,
@@ -144,7 +147,10 @@ fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
     let (r, sent, seen) = refresh_once(&start, HELD);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
-    let lost = body["drive_token"].as_str().expect("the next token").to_string();
+    let lost = body["drive_token"]
+        .as_str()
+        .expect("the next token")
+        .to_string();
     let after = rotated(&sent, &start);
     assert!(!after.current_used, "nobody presented the new token yet");
     assert!(!revoked(&seen));
@@ -153,7 +159,10 @@ fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
     let body = body_of(&r);
     assert_eq!(r.status, 200, "a lost answer, not a reuse: {body}");
     assert!(!revoked(&seen), "the family stays");
-    let next = body["drive_token"].as_str().expect("a new token").to_string();
+    let next = body["drive_token"]
+        .as_str()
+        .expect("a new token")
+        .to_string();
     assert_ne!(next, lost);
     let again = rotated(&sent, &after);
     assert_eq!(again.current_hash, token_hash(&next));
@@ -162,7 +171,10 @@ fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
         Some(token_hash(HELD).as_str()),
         "the held token stays the one rotated from last"
     );
-    assert!(again.used_hashes.contains(&token_hash(&lost)), "the lost one is spent");
+    assert!(
+        again.used_hashes.contains(&token_hash(&lost)),
+        "the lost one is spent"
+    );
     // lost twice: still the same token
     let (r, _, seen) = refresh_once(&again, HELD);
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -215,7 +227,12 @@ fn a_grant_with_the_token_of_a_lost_refresh_is_no_reuse() {
     let db = Scripted::new(answers(&after, "active", T + 30 * DAY));
     let probe = db.probe();
     let svc = service_on(db);
-    let caller = ready(crate::drives::authenticate(&svc, "d_x", &refresh_with(HELD), T));
+    let caller = ready(crate::drives::authenticate(
+        &svc,
+        "d_x",
+        &refresh_with(HELD),
+        T,
+    ));
     let refused = caller.as_ref().err().map(body_of);
     assert_eq!(
         caller.as_ref().map(|(f, m)| (f.as_str(), m.as_str())).ok(),
@@ -264,7 +281,10 @@ fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["spent"], json!(false), "{body}");
     let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
-    assert!(said.spent_nothing(), "the contract reads it as not spent: {said:?}");
+    assert!(
+        said.spent_nothing(),
+        "the contract reads it as not spent: {said:?}"
+    );
     let rotated = probe
         .seen()
         .iter()
@@ -285,7 +305,11 @@ fn a_rotation_whose_answer_the_database_lost_is_retried_with_the_same_token() {
     let r = ready(svc.handle(refresh_with(HELD), T));
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
-    assert_ne!(body["spent"], json!(false), "it may have been spent: {body}");
+    assert_ne!(
+        body["spent"],
+        json!(false),
+        "it may have been spent: {body}"
+    );
     let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
     assert!(!said.spent_nothing(), "{said:?}");
     // it was: the device's next refresh with the same token is answered
@@ -327,7 +351,12 @@ fn a_family_idle_for_91_days_on_a_paid_drive_still_refreshes() {
     let paid = idle_refresh(T + 10 * DAY);
     assert_eq!(paid.status, 200, "paid: {}", body_of(&paid));
     let grace = idle_refresh(T - 5 * DAY);
-    assert_eq!(grace.status, 200, "in its read-only grace: {}", body_of(&grace));
+    assert_eq!(
+        grace.status,
+        200,
+        "in its read-only grace: {}",
+        body_of(&grace)
+    );
     let lapsed = idle_refresh(T - 30 * DAY);
     assert_eq!(lapsed.status, 401, "lapsed: {}", body_of(&lapsed));
     assert_eq!(body_of(&lapsed)["error"], "credentials_revoked");

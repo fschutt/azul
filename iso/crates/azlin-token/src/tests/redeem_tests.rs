@@ -251,7 +251,9 @@ fn a_voucher_whose_days_cannot_be_added_stays_unspent() {
     assert_eq!(r.status, 503, "{}", body_of(&r));
     let committed = committed.lock().unwrap();
     assert!(
-        !committed.iter().any(|q| q.contains("update vouchers set redeemed = 1")),
+        !committed
+            .iter()
+            .any(|q| q.contains("update vouchers set redeemed = 1")),
         "{committed:#?}"
     );
 }
@@ -266,7 +268,10 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
     let (r, first) = run(a, None, voucher_on_drive(&code, Some(KEY)), T);
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["days_added"], 30);
-    assert!(wrote(&first, "insert into idempotent_answers"), "the answer is kept with the spend");
+    assert!(
+        wrote(&first, "insert into idempotent_answers"),
+        "the answer is kept with the spend"
+    );
     // the voucher is spent now: its lookup finds it redeemed
     let (_, mut a) = voucher_answers(until + 86_400);
     a.retain(|(needle, _)| *needle != "from vouchers where code_hash");
@@ -275,9 +280,16 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     assert_eq!(body["days_added"], 30, "{body}");
-    assert_eq!(body["period_until"], json!(azlin_proto::time::rfc3339(until + 86_400)), "{body}");
+    assert_eq!(
+        body["period_until"],
+        json!(azlin_proto::time::rfc3339(until + 86_400)),
+        "{body}"
+    );
     assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
-    assert!(!wrote(&again, "update drives set period_until"), "nothing added twice");
+    assert!(
+        !wrote(&again, "update drives set period_until"),
+        "nothing added twice"
+    );
 }
 
 /// A voucher that makes a new drive, its answer lost: the same request again (the same key) gets
@@ -285,7 +297,9 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
 /// spent or taken twice. Without it the voucher was spent on a drive nobody could open.
 #[test]
 fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
-    use crate::grant_tests::{after_first, family_in, generation_in, kept_row, sent_any, wrote, KEY};
+    use crate::grant_tests::{
+        after_first, family_in, generation_in, kept_row, sent_any, wrote, KEY,
+    };
     use crate::price_tests::{decided, priced_answers, prices_cfg, sold, with_price};
     use crate::tests::{service_on, Scripted};
     const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
@@ -299,7 +313,11 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
         ("voided", json!(0)),
     ];
     let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
-    let slot: Row = vec![("slot", json!("p_1")), ("gen", json!(0)), ("sealed", json!(sealed))];
+    let slot: Row = vec![
+        ("slot", json!("p_1")),
+        ("gen", json!(0)),
+        ("sealed", json!(sealed)),
+    ];
     let script = |spent: bool| {
         let ladder = with_price(decided(1, 0), "100GB", 299, 2_990);
         let mut a = priced_answers(&[(ladder, true)]);
@@ -319,7 +337,8 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
             let mut cfg = svc.cfg.lock().unwrap();
             let year = cfg.year;
             for id in crate::tiers::known_tier_ids() {
-                cfg.issuer_keys.insert(format!("{id}/{year}"), "a key".into());
+                cfg.issuer_keys
+                    .insert(format!("{id}/{year}"), "a key".into());
             }
         }
         let svc = svc.with_prices(prices_cfg());
@@ -330,7 +349,11 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
     let (r, first) = run(script(false), T);
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
-    assert!(wrote(&first, "update vouchers set redeemed = 1"), "{:#?}", first.applied());
+    assert!(
+        wrote(&first, "update vouchers set redeemed = 1"),
+        "{:#?}",
+        first.applied()
+    );
     assert!(
         wrote(&first, "insert into idempotent_answers"),
         "the answer is kept with the spend: {:#?}",
@@ -354,10 +377,25 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     let token = body["drive_token"].as_str().unwrap_or_default();
-    assert_eq!(family_in(token), "f_first", "the drive of the first try: {body}");
-    assert_eq!(generation_in(token), 1, "its family rotated once more: {body}");
-    assert_eq!(body["claim"]["ticket"], json!(crate::pool::claim_ticket(token)), "{body}");
-    assert!(wrote(&again, "update drive_claims set ticket_hash"), "the new ticket counts");
+    assert_eq!(
+        family_in(token),
+        "f_first",
+        "the drive of the first try: {body}"
+    );
+    assert_eq!(
+        generation_in(token),
+        1,
+        "its family rotated once more: {body}"
+    );
+    assert_eq!(
+        body["claim"]["ticket"],
+        json!(crate::pool::claim_ticket(token)),
+        "{body}"
+    );
+    assert!(
+        wrote(&again, "update drive_claims set ticket_hash"),
+        "the new ticket counts"
+    );
     assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
     assert!(!sent_any(&again, "drive_pool"), "no second drive");
 }
@@ -393,7 +431,13 @@ fn a_banned_drive_spends_no_voucher() {
     );
     let (svc, _, _, committed) = scripted_failing(a, vec![]);
     let r = ready(svc.handle(voucher_on_drive(&code, None), T));
-    assert_eq!((r.status, body_of(&r)["error"].clone()), (403, json!("drive_banned")));
+    assert_eq!(
+        (r.status, body_of(&r)["error"].clone()),
+        (403, json!("drive_banned"))
+    );
     let committed = committed.lock().unwrap();
-    assert!(!committed.iter().any(|q| q.contains("update vouchers")), "{committed:#?}");
+    assert!(
+        !committed.iter().any(|q| q.contains("update vouchers")),
+        "{committed:#?}"
+    );
 }

@@ -753,7 +753,13 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
     let checkout_id = CheckoutId::parse(id)
         .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
     let answered = |answer: AbandonAnswer| {
-        Response::answer(200, &AbandonWire { checkout_id: checkout_id.clone(), answer })
+        Response::answer(
+            200,
+            &AbandonWire {
+                checkout_id: checkout_id.clone(),
+                answer,
+            },
+        )
     };
     let paid = || {
         let why = "the checkout was paid: its drive comes with the payment's confirmation";
@@ -781,7 +787,9 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
         match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
             // paid meanwhile: the checkout stays pending, its webhook approves it
-            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => return Err(paid()),
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
+                return Err(paid())
+            }
             // not expired: the app may ask again, the checkout stays as it is
             Err(e) => return Err(unavailable(p, "a session was not expired", &e)),
         }
@@ -1516,15 +1524,18 @@ const STRIPE_FIELDS_CSP: &str = "default-src 'none'; \
 fn static_page(body: &str, content_type: &str) -> Response {
     let mut r = Response::text(200, body, content_type);
     r.headers.push(("cache-control".into(), "no-store".into()));
-    r.headers.push(("x-content-type-options".into(), "nosniff".into()));
+    r.headers
+        .push(("x-content-type-options".into(), "nosniff".into()));
     r
 }
 
 /// `GET /fields/stripe/v1`.
 pub fn stripe_fields_page() -> Response {
     let mut r = static_page(STRIPE_FIELDS_HTML, "text/html; charset=utf-8");
-    r.headers.push(("content-security-policy".into(), STRIPE_FIELDS_CSP.into()));
-    r.headers.push(("referrer-policy".into(), "no-referrer".into()));
+    r.headers
+        .push(("content-security-policy".into(), STRIPE_FIELDS_CSP.into()));
+    r.headers
+        .push(("referrer-policy".into(), "no-referrer".into()));
     r
 }
 
@@ -1536,7 +1547,11 @@ pub fn stripe_fields_script() -> Response {
 /// `GET /_bridge/{message}`: a fields page's message to the app. The app cancels these before
 /// they load; a browser showing the page gets nothing and the page stays.
 pub fn bridge_answer() -> Response {
-    Response { status: 204, headers: vec![("cache-control".into(), "no-store".into())], body: Vec::new() }
+    Response {
+        status: 204,
+        headers: vec![("cache-control".into(), "no-store".into())],
+        body: Vec::new(),
+    }
 }
 
 /// The pay site's page at `path` (a GET): the fields page and its script, the bridge's answer
@@ -1547,7 +1562,10 @@ pub fn pay_page(path: &str) -> Option<Response> {
         "/fields/stripe/v1.js" => return Some(stripe_fields_script()),
         _ => {}
     }
-    if path.strip_prefix("/_bridge/").is_some_and(|m| !m.is_empty() && !m.contains('/')) {
+    if path
+        .strip_prefix("/_bridge/")
+        .is_some_and(|m| !m.is_empty() && !m.contains('/'))
+    {
         return Some(bridge_answer());
     }
     let page = return_page(path.strip_prefix("/return/")?);

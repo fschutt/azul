@@ -686,7 +686,9 @@ pub async fn update_bucket<H: HttpPost>(
             values.push(crate::hrana::Value::from(b.read_only_reason.as_str()));
         }
         values.extend(args![next, sig, name, version]);
-        let statement = format!("update buckets set {sets}, version = ?, sig = ? where name = ? and version = ?");
+        let statement = format!(
+            "update buckets set {sets}, version = ?, sig = ? where name = ? and version = ?"
+        );
         if db.execute(&statement, values).await? == 1 {
             return Ok(true);
         }
@@ -1589,7 +1591,13 @@ mod tests {
         let unpaid = frozen(crate::control::ReadOnlyWhy::Unpaid);
         assert_eq!(
             bucket_msg(&unpaid, 7),
-            bucket_msg(&Bucket { read_only: true, ..bucket("d-x") }, 7)
+            bucket_msg(
+                &Bucket {
+                    read_only: true,
+                    ..bucket("d-x")
+                },
+                7
+            )
         );
         assert_ne!(
             bucket_msg(&frozen(crate::control::ReadOnlyWhy::LockdownPending), 7),
@@ -2178,13 +2186,19 @@ mod tests {
             Value::Text("a1b2".into()),
             Value::Integer(3),
         ];
-        let row = Row { cols: &cols, values: &values };
+        let row = Row {
+            cols: &cols,
+            values: &values,
+        };
         assert!(row_family(&row).current_used, "the safe side: no grace");
         let mut cols = cols.clone();
         cols.push("current_used".into());
         let mut values = values.clone();
         values.push(Value::Integer(0));
-        let row = Row { cols: &cols, values: &values };
+        let row = Row {
+            cols: &cols,
+            values: &values,
+        };
         assert!(!row_family(&row).current_used);
     }
 
@@ -2206,18 +2220,31 @@ mod tests {
         let filter = sql.split(" where ").nth(1).expect("a where clause");
         assert!(filter.contains("current_hash = ?"), "{sql}");
         assert!(filter.contains("generation = ?"), "{sql}");
-        assert!(update.args.contains(&Value::Text(f.current_hash.clone())), "the hash it saw");
-        assert!(update.args.contains(&Value::Integer(f.generation)), "the generation it saw");
+        assert!(
+            update.args.contains(&Value::Text(f.current_hash.clone())),
+            "the hash it saw"
+        );
+        assert!(
+            update.args.contains(&Value::Integer(f.generation)),
+            "the generation it saw"
+        );
         let set = sql.split(" where ").next().unwrap_or_default();
         assert!(set.contains("current_used = ?"), "{sql}");
-        assert!(update.args.contains(&Value::Integer(0)), "the new token is not used yet");
+        assert!(
+            update.args.contains(&Value::Integer(0)),
+            "the new token is not used yet"
+        );
         // the first use of a fresh token: flagged, MAC'd again, only on the row it saw
-        let fresh = VerifiedFamily::check(&held, new.clone(), Some(&row_mac(&m1, &family_msg(&new))))
-            .expect("its own MAC");
+        let fresh =
+            VerifiedFamily::check(&held, new.clone(), Some(&row_mac(&m1, &family_msg(&new))))
+                .expect("its own MAC");
         let mark = family_mark_used(&m1, &fresh);
         let sql = mark.sql.to_ascii_lowercase();
         assert!(sql.contains("current_used = 1"), "{sql}");
-        assert!(sql.contains("current_hash = ?") && sql.contains("generation = ?"), "{sql}");
+        assert!(
+            sql.contains("current_hash = ?") && sql.contains("generation = ?"),
+            "{sql}"
+        );
         let used = FamilyRow {
             current_used: true,
             ..new

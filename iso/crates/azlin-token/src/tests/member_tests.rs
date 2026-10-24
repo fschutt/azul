@@ -12,7 +12,12 @@ use crate::tests::Row;
 const MEMBERS: &str = "from drive_members m left join drive_tokens t";
 
 /// A member's row joined with one of its families (`family` `None`: it has none).
-fn member(name: &str, removed_at: Option<i64>, family: Option<&str>, revoked_at: Option<i64>) -> Row {
+fn member(
+    name: &str,
+    removed_at: Option<i64>,
+    family: Option<&str>,
+    revoked_at: Option<i64>,
+) -> Row {
     vec![
         ("member", json!(name)),
         ("role", json!("member")),
@@ -40,7 +45,10 @@ fn owner_and_laptop() -> Vec<Row> {
 }
 
 fn args_of(stmt: &J) -> Vec<J> {
-    stmt["args"].as_array().map(|a| a.iter().map(plain).collect()).unwrap_or_default()
+    stmt["args"]
+        .as_array()
+        .map(|a| a.iter().map(plain).collect())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -53,14 +61,18 @@ fn removing_one_member_revokes_its_families_and_credentials_and_sets_removed_at(
     let removed = statement(&probe, "update drive_members set removed_at")
         .expect("the member is marked removed");
     assert!(args_of(&removed).contains(&json!("laptop")), "{removed}");
-    let revoked = statement(&probe, "update drive_tokens set revoked_at")
-        .expect("its families are revoked");
+    let revoked =
+        statement(&probe, "update drive_tokens set revoked_at").expect("its families are revoked");
     let a = args_of(&revoked);
     assert!(a.contains(&json!("laptop")), "only its families: {revoked}");
     assert!(!a.contains(&json!("owner")), "{revoked}");
-    let revocation = statement(&probe, "insert into revocations")
-        .expect("a signed revocation for the nodes");
-    assert_eq!(args_of(&revocation)[1], json!("laptop"), "its credentials only: {revocation}");
+    let revocation =
+        statement(&probe, "insert into revocations").expect("a signed revocation for the nodes");
+    assert_eq!(
+        args_of(&revocation)[1],
+        json!("laptop"),
+        "its credentials only: {revocation}"
+    );
 }
 
 #[test]
@@ -85,7 +97,12 @@ fn the_member_list_shows_only_members_with_a_live_family() {
         member("old-phone", None, Some("f_o"), Some(T - 7200)),
         member("tablet", None, Some("f_t"), None),
     ];
-    let (r, _) = run(with_members(members), None, call("GET", "/v1/drives/d_x", ""), T);
+    let (r, _) = run(
+        with_members(members),
+        None,
+        call("GET", "/v1/drives/d_x", ""),
+        T,
+    );
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     let listed: Vec<&str> = body["members"]
@@ -99,7 +116,14 @@ fn the_member_list_shows_only_members_with_a_live_family() {
 fn the_device_limit_counts_live_families_only() {
     let many = |revoked: Option<i64>| -> Vec<Row> {
         let mut m: Vec<Row> = (0..64)
-            .map(|i| member(&format!("m_{i}"), None, Some(format!("f_{i}").as_str()), revoked))
+            .map(|i| {
+                member(
+                    &format!("m_{i}"),
+                    None,
+                    Some(format!("f_{i}").as_str()),
+                    revoked,
+                )
+            })
             .collect();
         m.push(member("owner", None, Some("f_p"), None));
         m
@@ -109,5 +133,10 @@ fn the_device_limit_counts_live_families_only() {
     assert_eq!(r.status, 409, "65 live families: {}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "too_many_devices");
     let (r, _) = run(with_members(many(Some(T - 60))), None, req(), T);
-    assert_eq!(r.status, 201, "64 revoked families leave room: {}", body_of(&r));
+    assert_eq!(
+        r.status,
+        201,
+        "64 revoked families leave room: {}",
+        body_of(&r)
+    );
 }

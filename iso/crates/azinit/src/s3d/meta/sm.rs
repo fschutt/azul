@@ -838,9 +838,9 @@ mod tests {
                 },
                 if_match: None,
                 if_none_match_any: false,
-                quota: azlin_proto::raft::QuotaCheck::Enforce(
-                    azlin_proto::raft::StoredBytes(u64::MAX),
-                ),
+                quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(
+                    u64::MAX,
+                )),
             }),
         }
     }

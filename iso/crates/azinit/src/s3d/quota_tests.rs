@@ -153,6 +153,9 @@ fn an_operator_s_exemption_stays_and_other_entries_carry_no_quota() {
         at: 0,
         if_match: None,
     };
-    assert!(stamp_quota(&mut delete, &st).is_ok(), "a delete adds nothing");
+    assert!(
+        stamp_quota(&mut delete, &st).is_ok(),
+        "a delete adds nothing"
+    );
     assert!(delete.quota_mut().is_none());
 }

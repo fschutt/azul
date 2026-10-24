@@ -21,10 +21,17 @@ fn the_nth_statement_with_the_prefix_fails_and_the_others_go_through() {
     assert!(ready(c.execute("select 1", args![])).is_ok());
     let failed = ready(c.execute("update drives set a = 2", args![]));
     assert!(matches!(failed, Err(HranaError::Stmt(..))), "{failed:?}");
-    assert!(ready(c.execute("update drives set a = 3", args![])).is_ok(), "only the second");
+    assert!(
+        ready(c.execute("update drives set a = 3", args![])).is_ok(),
+        "only the second"
+    );
     assert_eq!(
         probe.applied(),
-        vec!["update drives set a = 1", "select 1", "update drives set a = 3"]
+        vec![
+            "update drives set a = 1",
+            "select 1",
+            "update drives set a = 3"
+        ]
     );
 }
 
@@ -43,10 +50,21 @@ fn a_failing_step_of_a_transaction_applies_none_of_it_and_runs_no_step_after_it(
         matches!(&failed, Err(HranaError::Stmt(_, sql)) if sql.starts_with("insert into drive_tokens")),
         "{failed:?}"
     );
-    assert!(probe.applied().is_empty(), "rolled back: {:?}", probe.applied());
+    assert!(
+        probe.applied().is_empty(),
+        "rolled back: {:?}",
+        probe.applied()
+    );
     let seen = probe.seen();
-    assert!(seen.iter().any(|s| s.starts_with("insert into drive_tokens")), "{seen:?}");
-    assert!(!seen.iter().any(|s| s.starts_with("insert into drive_log")), "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|s| s.starts_with("insert into drive_tokens")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|s| s.starts_with("insert into drive_log")),
+        "{seen:?}"
+    );
     let sent = probe.sent();
     assert!(
         sent.iter().any(|s| s["args"][0]["value"] == "f_x"),
@@ -64,7 +82,10 @@ fn without_a_transaction_the_statements_before_the_failure_stay_written() {
         Stmt::new("insert into drive_tokens(family) values(?)", args!["f_x"]),
     ];
     assert!(ready(c.execute_many(&stmts)).is_err());
-    assert_eq!(probe.applied(), vec!["update drive_claims set claims = claims + 1"]);
+    assert_eq!(
+        probe.applied(),
+        vec!["update drive_claims set claims = claims + 1"]
+    );
 }
 
 #[test]
@@ -97,7 +118,10 @@ fn a_transport_failure_writes_nothing_of_its_request() {
         Stmt::new("select 1", args![]),
         Stmt::new("update drives set period_until = 1", args![]),
     ]));
-    assert!(matches!(failed, Err(HranaError::Transport(_))), "{failed:?}");
+    assert!(
+        matches!(failed, Err(HranaError::Transport(_))),
+        "{failed:?}"
+    );
     assert!(probe.applied().is_empty(), "{:?}", probe.applied());
 }
 

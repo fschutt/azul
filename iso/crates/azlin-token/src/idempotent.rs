@@ -95,7 +95,11 @@ pub(crate) fn already_answered() -> Response {
 impl Once {
     /// The request `req` of `scope` by `caller` (a name of what the caller proved: its family,
     /// its claim ticket's hash, its recovery key). A header that is no key is refused.
-    pub(crate) fn of(req: &Request, scope: IdempotentScope, caller: &str) -> Result<Once, Response> {
+    pub(crate) fn of(
+        req: &Request,
+        scope: IdempotentScope,
+        caller: &str,
+    ) -> Result<Once, Response> {
         let (key, named) = match req.header(IDEMPOTENCY_HEADER) {
             Some(text) => {
                 let key = IdempotencyKey::parse(text).map_err(|_| {
@@ -152,7 +156,12 @@ impl Once {
         };
         let answer = row.str("answer");
         let mac = row.opt_str("mac");
-        let msg = answer_msg(self.scope.as_str(), &self.key_hash, &self.caller_hash, &answer);
+        let msg = answer_msg(
+            self.scope.as_str(),
+            &self.key_hash,
+            &self.caller_hash,
+            &answer,
+        );
         if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
             crate::log_err("idempotent answer: a row no master MAC'd");
             return Err(Response::error(401, "unauthorized", "unknown request"));

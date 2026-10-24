@@ -369,7 +369,10 @@ pub async fn refuse_country<H: HttpPost>(db: &Client<H>, country: Country) -> Re
     } else {
         format!("Azlin Storage is not sold to {country} yet")
     };
-    Err(Response::refused(azlin_contract::CheckoutRefusal::BlockedCountry, why))
+    Err(Response::refused(
+        azlin_contract::CheckoutRefusal::BlockedCountry,
+        why,
+    ))
 }
 
 /// `POST /v1/checkout`, after the checkout is stored: its evidence rows, and its provisional

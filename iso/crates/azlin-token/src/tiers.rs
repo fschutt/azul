@@ -32,8 +32,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use azlin_contract::{
-    Currency, LadderRef, Legal, Months, Prepay, RetentionAddon, Rfc3339, ScheduledChange, StoredBytes,
-    TierClosed, TierId, TierOffer, TierPriceWire, TiersAnswer,
+    Currency, LadderRef, Legal, Months, Prepay, RetentionAddon, Rfc3339, ScheduledChange,
+    StoredBytes, TierClosed, TierId, TierOffer, TierPriceWire, TiersAnswer,
 };
 
 use crate::{log_err, Config, Problem, Response, Service};
@@ -541,12 +541,23 @@ fn tier_offer(t: &LadderTier, currency: &str, cash: bool) -> Option<TierOffer> {
     };
     let prepay = months
         .iter()
-        .filter_map(|m| u32::try_from(*m).ok().and_then(|m| Months::try_from(m).ok()))
+        .filter_map(|m| {
+            u32::try_from(*m)
+                .ok()
+                .and_then(|m| Months::try_from(m).ok())
+        })
         .collect();
-    let (id, currency, prepay) = match (TierId::parse(&t.id), Currency::parse(currency), Prepay::new(prepay)) {
+    let (id, currency, prepay) = match (
+        TierId::parse(&t.id),
+        Currency::parse(currency),
+        Prepay::new(prepay),
+    ) {
         (Ok(id), Ok(currency), Ok(prepay)) => (id, currency, prepay),
         _ => {
-            log_err(&format!("prices: the tier {:?} in {currency:?} is not offered: no contract id", t.id));
+            log_err(&format!(
+                "prices: the tier {:?} in {currency:?} is not offered: no contract id",
+                t.id
+            ));
             return None;
         }
     };
@@ -554,7 +565,9 @@ fn tier_offer(t: &LadderTier, currency: &str, cash: bool) -> Option<TierOffer> {
     Some(TierOffer {
         id,
         quota: StoredBytes(u64::try_from(t.quota_bytes).unwrap_or(0)),
-        price_cents_month: p.filter(|_| !t.yearly_only).and_then(|p| cents(p.month_cents)),
+        price_cents_month: p
+            .filter(|_| !t.yearly_only)
+            .and_then(|p| cents(p.month_cents)),
         price_cents_year: p.and_then(|p| cents(p.year_cents)),
         currency,
         prices: prices_wire(&t.prices),
@@ -589,11 +602,15 @@ fn scheduled_changes(view: &PriceView, now: i64) -> Vec<ScheduledChange> {
             let to = view.book.version(c.to_version);
             let mut moves = BTreeMap::new();
             for t in from.map(|l| l.tiers.as_slice()).unwrap_or(&[]) {
-                let Ok(id) = TierId::parse(&t.id) else { continue };
+                let Ok(id) = TierId::parse(&t.id) else {
+                    continue;
+                };
                 if !c.covers(&t.id) {
                     continue;
                 }
-                let next = to.and_then(|l| l.tier(&t.id)).map(|n| prices_wire(&n.prices));
+                let next = to
+                    .and_then(|l| l.tier(&t.id))
+                    .map(|n| prices_wire(&n.prices));
                 moves.insert(id, next);
             }
             ScheduledChange {
@@ -630,7 +647,11 @@ pub fn legal() -> serde_json::Value {
 /// else the declared country's own) where the signed ladder has a frozen row in it, else in the
 /// ladder's own, and names the periods it is sold for; a country Azlin does not sell to is 403
 /// `blocked_country`.
-pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i64) -> Result<Response, Response> {
+pub async fn answer<H: HttpPost>(
+    svc: &Service<H>,
+    req: &crate::Request,
+    now: i64,
+) -> Result<Response, Response> {
     let country = req
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));
@@ -654,8 +675,16 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i6
         unavailable_reason: None,
         methods: all_methods(cash).into_iter().map(String::from).collect(),
         retention_addons: vec![
-            RetentionAddon { id: String::from("90d"), days: 90, cents_per_tb_month: 99 },
-            RetentionAddon { id: String::from("1y"), days: 365, cents_per_tb_month: 199 },
+            RetentionAddon {
+                id: String::from("90d"),
+                days: 90,
+                cents_per_tb_month: 99,
+            },
+            RetentionAddon {
+                id: String::from("1y"),
+                days: 365,
+                cents_per_tb_month: 199,
+            },
         ],
         legal: legal_wire(),
         scheduled_changes: scheduled_changes(&view, now),
@@ -671,7 +700,9 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i6
             .as_deref()
             .filter(|w| t.price(w).is_some())
             .unwrap_or(ladder.currency.as_str());
-        let Some(mut offer) = tier_offer(t, currency, cash) else { continue };
+        let Some(mut offer) = tier_offer(t, currency, cash) else {
+            continue;
+        };
         match gate.state(&t.id) {
             TierState::Open => out.tiers.push(offer),
             TierState::Closed(why) => {
@@ -682,11 +713,13 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i6
             }
         }
     }
-    out.ladder = Currency::parse(&ladder.currency).ok().map(|currency| LadderRef {
-        version: ladder.version,
-        currency,
-        active_from: ladder.active_from.map(Rfc3339::from_unix),
-    });
+    out.ladder = Currency::parse(&ladder.currency)
+        .ok()
+        .map(|currency| LadderRef {
+            version: ladder.version,
+            currency,
+            active_from: ladder.active_from.map(Rfc3339::from_unix),
+        });
     Ok(Response::answer(200, &out))
 }
 

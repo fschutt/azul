@@ -575,7 +575,13 @@ mod tests {
         assert!(q.refuses(90, 11, 0));
         assert!(!q.refuses(90, 11, 1), "the replaced bytes are freed");
         assert!(q.refuses(u64::MAX, u64::MAX, 0), "no overflow");
-        assert_eq!(QuotaCheck::of_quota(None), QuotaCheck::Enforce(StoredBytes(0)));
-        assert_eq!(QuotaCheck::of_quota(Some(-1)), QuotaCheck::Enforce(StoredBytes(0)));
+        assert_eq!(
+            QuotaCheck::of_quota(None),
+            QuotaCheck::Enforce(StoredBytes(0))
+        );
+        assert_eq!(
+            QuotaCheck::of_quota(Some(-1)),
+            QuotaCheck::Enforce(StoredBytes(0))
+        );
     }
 }

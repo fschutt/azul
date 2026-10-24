@@ -227,7 +227,11 @@ async fn recovery_once<H: HttpPost>(
     family: &str,
     now: i64,
 ) -> Result<Asked, Response> {
-    let once = Once::of(req, IdempotentScope::RecoveryKey, &format!("family:{family}"))?;
+    let once = Once::of(
+        req,
+        IdempotentScope::RecoveryKey,
+        &format!("family:{family}"),
+    )?;
     Ok(match once.kept(svc, now).await? {
         Some(kept) => Asked::Again(kept_response(kept)),
         None => Asked::First(once),

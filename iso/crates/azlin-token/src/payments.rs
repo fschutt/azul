@@ -166,7 +166,10 @@ struct Priced {
 
 /// A checkout refused for its period: `allowed` the periods the order may name instead.
 fn bad_months(allowed: &[u32], why: &str) -> Response {
-    let allowed = allowed.iter().filter_map(|m| Months::try_from(*m).ok()).collect();
+    let allowed = allowed
+        .iter()
+        .filter_map(|m| Months::try_from(*m).ok())
+        .collect();
     Response::refused(CheckoutRefusal::BadMonths { allowed }, why)
 }
 
@@ -174,7 +177,8 @@ fn bad_months(allowed: &[u32], why: &str) -> Response {
 /// operator's view): the buyer may join the waitlist.
 fn tier_unavailable(why: impl Serialize) -> Response {
     let refusal = CheckoutRefusal::TierUnavailable { waitlist: true };
-    let mut v = serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    let mut v =
+        serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
     v["message"] = json!("temporarily unavailable");
     v["reason"] = json!(why);
     Response::json(refusal.status(), v)
@@ -314,7 +318,9 @@ async fn renewal_price<H: HttpPost>(
 ) -> Result<Priced, Response> {
     let currency = lock.currency.clone();
     let earlier = lock.earlier.clone();
-    let locked = lock.version.and_then(|v| view.book.locked(v, tier_id, &currency, now));
+    let locked = lock
+        .version
+        .and_then(|v| view.book.locked(v, tier_id, &currency, now));
     let bad_months = || bad_months(&[12, 24], "this tier is sold for 12 or 24 months");
     let (amount, paid_version, lock) = match &locked {
         Some(l) => (
@@ -462,7 +468,11 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     // that grows a drive.
     let tokens_only =
         lock.is_none() && body.get("grant").and_then(|g| g.as_str()) == Some("period_tokens");
-    let gated = !tokens_only || body.get("upgrade").and_then(|u| u.as_bool()).unwrap_or(false);
+    let gated = !tokens_only
+        || body
+            .get("upgrade")
+            .and_then(|u| u.as_bool())
+            .unwrap_or(false);
     let currencies = match &lock {
         Some(l) => vec![l.currency.clone()],
         None => payer_currencies(svc, &view, &body, &tier_id, &base, now),
@@ -480,15 +490,24 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             .to_string(),
     };
     if !azlin_proto::prices::METHODS.contains(&method.as_str()) {
-        return Err(Response::refused(CheckoutRefusal::BadMethod, "unknown payment method"));
+        return Err(Response::refused(
+            CheckoutRefusal::BadMethod,
+            "unknown payment method",
+        ));
     }
     let months = body.get("months").and_then(|m| m.as_i64()).unwrap_or(1);
     let recurring = choice.as_ref().is_some_and(|c| c.recurring);
     if recurring && months != 1 {
-        return Err(bad_months(&[1], "a monthly plan is paid one month at a time"));
+        return Err(bad_months(
+            &[1],
+            "a monthly plan is paid one month at a time",
+        ));
     }
     if !azlin_proto::prices::PREPAY_MONTHS.contains(&months) {
-        return Err(bad_months(&[1, 3, 6, 12, 24], "prepay 1, 3, 6, 12 or 24 months"));
+        return Err(bad_months(
+            &[1, 3, 6, 12, 24],
+            "prepay 1, 3, 6, 12 or 24 months",
+        ));
     }
     if !crate::providers::offer::months_allowed(&method, months) {
         let why = "bank transfer is for yearly plans";
@@ -559,9 +578,17 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         Ok(_) => {}
         // a database `schema apply` has not reached yet: the columns, then once more
         Err(HranaError::Stmt(msg, _))
-            if ["claim_key", "ladder_version", "currency", "renews", "provider", "recurring", "tokens_only"]
-                .iter()
-                .any(|c| msg.contains(c)) =>
+            if [
+                "claim_key",
+                "ladder_version",
+                "currency",
+                "renews",
+                "provider",
+                "recurring",
+                "tokens_only",
+            ]
+            .iter()
+            .any(|c| msg.contains(c)) =>
         {
             for column in [
                 "claim_key text",
@@ -951,8 +978,7 @@ pub async fn approve_with<H: HttpPost>(
     let months = row.i64("months");
     // a monthly plan's key stays with the app for the months each payment adds
     let recurring = row.opt_i64("recurring") == Some(1);
-    signup["period_tokens"] =
-        json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
+    signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
     // each computer that opens it claims a token family of its own (CASHBAN17)
     if let Some((_, token)) = &taken {
         signup["claim"] = pool::claim_fields(token);
@@ -1109,9 +1135,17 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let mut decline = None;
     if let Some(provider) = row.opt_str("provider") {
         let days = row.opt_str("provider_method").as_deref() == Some("sepa_debit");
-        let paid = if status == "approved" { row.i64("months") } else { 0 };
+        let paid = if status == "approved" {
+            row.i64("months")
+        } else {
+            0
+        };
         out.provider = Some(provider);
-        out.settles = Some(if days { Settles::Days } else { Settles::Instant });
+        out.settles = Some(if days {
+            Settles::Days
+        } else {
+            Settles::Instant
+        });
         out.months_paid = Some(u32::try_from(paid).unwrap_or(0));
         out.recurring = Some(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
         // why the last attempt failed, while the payer may still try again (or it closed the
@@ -1120,7 +1154,10 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
             let sql =
                 "select decline_reason, decline_code, decline_text from checkouts where id = ?";
             if let Ok(found) = svc.db.query(sql, args![id]).await {
-                if let Some(d) = found.first().filter(|d| d.opt_str("decline_reason").is_some()) {
+                if let Some(d) = found
+                    .first()
+                    .filter(|d| d.opt_str("decline_reason").is_some())
+                {
                     decline = Some(DeclineWire {
                         reason: d.opt_str("decline_reason"),
                         code: d.opt_str("decline_code"),
@@ -1136,27 +1173,45 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         s if s == cash::AWAITING => {
             let code = svc.config().cash.and_then(|c| {
                 let code = c.code_for(id, amount)?;
-                Some((code, MailTo { name: c.mail_to.name.clone(), lines: c.mail_to.lines.clone() }))
+                Some((
+                    code,
+                    MailTo {
+                        name: c.mail_to.name.clone(),
+                        lines: c.mail_to.lines.clone(),
+                    },
+                ))
             });
             let (activation_code, mail_to) = match code {
                 Some((code, mail_to)) => (Some(code), Some(mail_to)),
                 None => (None, None),
             };
-            CheckoutStatusWire::AwaitingCash { activation_code, mail_to }
+            CheckoutStatusWire::AwaitingCash {
+                activation_code,
+                mail_to,
+            }
         }
         // the sealed text only; the row stays for the next poll (the app may crash before it
         // saves the drive) until purge_handoffs removes it
-        "approved" => CheckoutStatusWire::Approved { sealed_signup: sealed_signup(svc, id).await? },
-        "declined" => CheckoutStatusWire::Declined { decline, reason: None },
+        "approved" => CheckoutStatusWire::Approved {
+            sealed_signup: sealed_signup(svc, id).await?,
+        },
+        "declined" => CheckoutStatusWire::Declined {
+            decline,
+            reason: None,
+        },
         "reversed" => CheckoutStatusWire::Reversed { reason: None },
         s if s == cash::REJECTED => {
             let sql = "select reason from payment_events where checkout_id = ? and kind = 'cash_rejected' order by id desc limit 1";
             let found = svc.db.query(sql, args![id]).await.map_err(db_err)?;
-            CheckoutStatusWire::Rejected { reason: found.first().map(|r| r.str("reason")) }
+            CheckoutStatusWire::Rejected {
+                reason: found.first().map(|r| r.str("reason")),
+            }
         }
         "expired" => CheckoutStatusWire::Expired { reason: None },
         other => {
-            log_err(&format!("a checkout has the status {other:?}, which no app reads"));
+            log_err(&format!(
+                "a checkout has the status {other:?}, which no app reads"
+            ));
             CheckoutStatusWire::Unknown
         }
     };
@@ -1483,11 +1538,18 @@ fn voucher_too_small() -> Response {
 /// bucket is made writable again too: a first try whose bucket change failed heals with it.
 async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: Kept) -> ApiResult {
     let Kept::Answer { status, mut body } = kept else {
-        return Err(Response::error(500, "internal", "a voucher's kept answer holds a family"));
+        return Err(Response::error(
+            500,
+            "internal",
+            "a voucher's kept answer holds a family",
+        ));
     };
     let until = svc
         .db
-        .query("select period_until from drives where id = ?", args![d.id.clone()])
+        .query(
+            "select period_until from drives where id = ?",
+            args![d.id.clone()],
+        )
         .await
         .map_err(db_err)?
         .first()
@@ -1562,7 +1624,11 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     )
                 })
                 .collect();
-            let guard = if spend.is_empty() { Guard::Always } else { Guard::Changed };
+            let guard = if spend.is_empty() {
+                Guard::Always
+            } else {
+                Guard::Changed
+            };
             let until_at = spend.len() + 1;
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
             let add = vec![
@@ -1655,7 +1721,11 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     )
                 })
                 .collect();
-            let guard = if spend.is_empty() { Guard::Always } else { Guard::Changed };
+            let guard = if spend.is_empty() {
+                Guard::Always
+            } else {
+                Guard::Changed
+            };
             let period = vec![Stmt::new(
                 "update drives set period_until = ? where id = ?",
                 args![until, drive.id.clone()],
