@@ -81,7 +81,9 @@ fn cli_hint(tool: Tool) -> &'static str {
         Tool::VmImage => "build it with `azctl build --kernels`, or download the CI artifact",
         Tool::VmDisks => "build them with `azctl build --images` (Linux), or download the CI artifact",
         Tool::QemuX86 | Tool::QemuArm => "install QEMU",
-        Tool::Sqld => "run `azctl build fetch`, or install `turso`",
+        Tool::Sqld => {
+            "install sqld (on x86-64 Linux `azctl build fetch --only sqld`), or keep the built-in database: unset AZLIN_DEV_DB"
+        }
         Tool::Node => "install Node.js",
         Tool::Wrangler => "install it with `npm install -g wrangler`",
         Tool::IrohRelay => "install it with `local/relay.sh up`",
@@ -94,6 +96,11 @@ fn cli_hint(tool: Tool) -> &'static str {
 pub fn missing(m: &Missing) -> anyhow::Error {
     let gui = from_gui();
     let message = match m {
+        // sqld is a choice: the built-in database needs nothing
+        Missing::NotFound(Tool::Sqld) if gui => format!(
+            "AzCtl cannot find {}. Choose it under Settings > Local testing, or use the built-in database there.",
+            words(Tool::Sqld)
+        ),
         Missing::NotFound(t) if gui => format!(
             "AzCtl cannot find {}. Choose it under Settings > Local testing.",
             words(*t)
@@ -152,7 +159,9 @@ pub fn report() -> LocalReport {
                     }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
-                    Tool::Sqld | Tool::StateDir => Need::Always,
+                    Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => Need::Always,
+                    Tool::Sqld => Need::Optional,
+                    Tool::StateDir => Need::Always,
                 },
             }
         })

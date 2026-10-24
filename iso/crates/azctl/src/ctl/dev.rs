@@ -197,6 +197,10 @@ pub struct DevJson {
     /// server's address and nothing follows the node list). True in a dev.json from before.
     #[serde(default = "yes")]
     pub load_balancer: bool,
+    /// The engine the control plane's database started with, so a restart serves it the same
+    /// way whatever the settings say now; none in a dev.json from before (the settings then).
+    #[serde(default)]
+    pub db: Option<crate::localcfg::DbSettings>,
 }
 
 fn yes() -> bool {
@@ -305,8 +309,9 @@ pub fn control_url() -> String {
     format!("libsql://127.0.0.1:{}?tls=0", port(SQLD_PORT))
 }
 
-/// The sqld binary: the local settings' (the CLI: `$AZLIN_SQLD`), else the first found in PATH,
-/// Homebrew or azctl's download (`ctl build fetch`).
+/// The sqld binary, when the settings choose sqld over the built-in database: the local
+/// settings' (the CLI: `$AZLIN_SQLD`), else the first found in PATH, Homebrew or azctl's
+/// download (`ctl build fetch`, x86-64 Linux only).
 ///
 /// # Errors
 /// None chosen and none found, or the chosen one gone (`not_configured`).
@@ -580,7 +585,8 @@ pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 
 /// The local environment's secrets repo and age test identity in `dir`, made once: the backup
 /// export is encrypted to the repo's recipients and its drill and restore open it with the
-/// identity, all without the operator's repo or keychain.
+/// identity, all without the operator's repo or keychain. A plain folder (the commands find it
+/// through `secrets::REPO_ENV`), no git repository.
 pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
     if !id_path.exists() {
@@ -596,15 +602,8 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
-    if !repo.join(".git").exists() {
-        let st = crate::ctx::command("git")
-            .args(["init", "-q"])
-            .arg(&repo)
-            .status()?;
-        anyhow::ensure!(st.success(), "git init {}", repo.display());
-    }
+    // no git: nobody reads a throwaway repo's history, and AzCtl may run where git is not
     super::secrets::lay_out(&repo, &id.to_public().to_string())?;
-    super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
 
@@ -697,12 +696,7 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     made_once(&zone_token_path, &|| {
         format!("zone_{}", azlin_proto::b64url(&azlin_proto::random_vec(24)))
     })?;
-    let (repo, identity) = throwaway_vault(dir)?;
-    crate::ctx::set_var(super::secrets::REPO_ENV, &repo);
-    crate::ctx::set_var(
-        super::keychain::env_name(super::secrets::IDENTITY_SECRET),
-        identity,
-    );
+    // the keys first: a secrets repo that cannot be made must not hide the control plane's key
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
@@ -724,6 +718,12 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
             v,
         );
     }
+    let (repo, identity) = throwaway_vault(dir)?;
+    crate::ctx::set_var(super::secrets::REPO_ENV, &repo);
+    crate::ctx::set_var(
+        super::keychain::env_name(super::secrets::IDENTITY_SECRET),
+        identity,
+    );
     Ok(())
 }
 
@@ -806,13 +806,21 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     record_own_ports(&dir, &local.services)?;
     let relay = iroh_relay_url(run.relay);
 
-    // 1. sqld with JWT auth
-    let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| anyhow::anyhow!("dev jwt seed"))?;
+    // 1. the control plane's database (azctl's stand-in for Turso, or sqld) with JWT auth
+    let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the local environment's control-plane key is missing; see the warning above about {}",
+            dir.display()
+        )
+    })?;
     std::fs::write(dir.join("jwt.pub.pem"), control::jwt_public_pem(&seed))?;
-    let sqld = sqld_binary()?;
-    stop(&dir, "sqld");
-    spawn_sqld_at(&dir, &sqld)?;
-    say!("sqld: starting on 127.0.0.1:{}", port(SQLD_PORT));
+    let db = local.db.clone();
+    spawn_control_db(&dir, &db)?;
+    say!(
+        "the control plane's database: starting on 127.0.0.1:{} ({})",
+        port(SQLD_PORT),
+        db_words(&db)
+    );
     if !wait_http(
         &format!("http://127.0.0.1:{}/health", port(SQLD_PORT)),
         Duration::from_secs(30),
@@ -820,7 +828,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     .await
     {
         anyhow::bail!(
-            "sqld did not come up; see {}",
+            "the control plane's database did not come up; see {}",
             dir.join("sqld.log").display()
         );
     }
@@ -937,6 +945,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
             sizing.disk_bytes
         },
         load_balancer: run.lb,
+        db: Some(db),
     };
 
     // 3. the fault proxy and the relay, then the nodes
@@ -1671,24 +1680,101 @@ pub async fn lb_follow(dev: &DevJson) {
     }
 }
 
-fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
-    let mut cmd = crate::ctx::command(sqld);
-    cmd.args([
-        "--db-path",
-        &dir.join("sqld").to_string_lossy(),
-        "--http-listen-addr",
-        &format!("127.0.0.1:{}", port(SQLD_PORT)),
-        "--auth-jwt-key-file",
-        &dir.join("jwt.pub.pem").to_string_lossy(),
-    ])
-    .env("RUST_LOG", "warn");
-    spawn(dir, "sqld", cmd).map(|_| ())
+/// The arguments that serve a database of the stack on `port` with its data in `data` and its
+/// tokens checked against `key_file`: azctl's own `local-db` role (after azctl's own program),
+/// or sqld's (after the sqld program). The flags are sqld's in both; sqld keeps its data on
+/// disk whatever `storage` says.
+pub fn db_args(
+    engine: crate::localcfg::DbEngine,
+    storage: crate::localcfg::DbStorage,
+    data: &Path,
+    key_file: &Path,
+    port: u16,
+) -> Vec<String> {
+    use crate::localcfg::{DbEngine, DbStorage};
+    let listen = format!("127.0.0.1:{port}");
+    let data = data.display().to_string();
+    let key = key_file.display().to_string();
+    let mut a: Vec<String> = Vec::new();
+    match engine {
+        DbEngine::Builtin => {
+            a.extend(["local-db".into(), "--http-listen-addr".into(), listen]);
+            match storage {
+                DbStorage::Disk => a.extend(["--db-path".into(), data]),
+                DbStorage::Memory => a.push("--memory".into()),
+            }
+        }
+        DbEngine::Sqld => {
+            a.extend(["--db-path".into(), data, "--http-listen-addr".into(), listen]);
+        }
+    }
+    a.extend(["--auth-jwt-key-file".into(), key]);
+    a
 }
 
-/// (Re)starts sqld for a dev environment that `up` created.
+/// The database a running environment serves: what it started with, else (a dev.json from
+/// before the record, or none yet) the settings.
+pub fn db_of(
+    dev: Option<&DevJson>,
+    settings: &crate::localcfg::DbSettings,
+) -> crate::localcfg::DbSettings {
+    dev.and_then(|d| d.db.clone())
+        .unwrap_or_else(|| settings.clone())
+}
+
+/// The database in words: which program, and where its data lives.
+pub fn db_words(db: &crate::localcfg::DbSettings) -> &'static str {
+    use crate::localcfg::{DbEngine, DbStorage};
+    match (db.engine(), db.storage()) {
+        (DbEngine::Builtin, DbStorage::Disk) => "azctl's own stand-in for Turso, on disk",
+        (DbEngine::Builtin, DbStorage::Memory) => "azctl's own stand-in for Turso, in memory",
+        (DbEngine::Sqld, _) => "sqld",
+    }
+}
+
+/// Starts a database of the stack as the process `what` of `dir` (its pid file and log there):
+/// `db`'s engine on `port`, its data in `data`, its tokens checked against `key_file`.
+///
+/// # Errors
+/// sqld chosen and not found (`not_configured`), or the process does not start.
+pub fn spawn_db(
+    dir: &Path,
+    what: &str,
+    db: &crate::localcfg::DbSettings,
+    data: &Path,
+    key_file: &Path,
+    port: u16,
+) -> anyhow::Result<()> {
+    use crate::localcfg::DbEngine;
+    let args = db_args(db.engine(), db.storage(), data, key_file, port);
+    let mut cmd = match db.engine() {
+        DbEngine::Builtin => crate::ctx::self_command(),
+        DbEngine::Sqld => crate::ctx::command(sqld_binary()?),
+    };
+    cmd.args(&args).env("RUST_LOG", "warn");
+    stop(dir, what);
+    spawn(dir, what, cmd).map(|_| ())
+}
+
+/// Starts the control plane's database of the environment in `dir` with `db`: its data in
+/// `sqld/`, its key `jwt.pub.pem`, its process `sqld` (whichever engine serves it).
+fn spawn_control_db(dir: &Path, db: &crate::localcfg::DbSettings) -> anyhow::Result<()> {
+    spawn_db(
+        dir,
+        "sqld",
+        db,
+        &dir.join("sqld"),
+        &dir.join("jwt.pub.pem"),
+        port(SQLD_PORT),
+    )
+}
+
+/// (Re)starts the control plane's database for a dev environment that `up` created, with the
+/// engine it started with.
 pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
-    let sqld = sqld_binary()?;
-    spawn_sqld_at(dir, &sqld)
+    let dev = load_dev().ok();
+    let db = db_of(dev.as_ref(), &super::localrun::settings().db);
+    spawn_control_db(dir, &db)
 }
 
 /// A process-mode node's disk size in bytes, when a test wants small disks to fill
@@ -2648,6 +2734,10 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
 pub fn is_dev(env: &str) -> bool {
     env == DEV_ENV
 }
+
+#[cfg(test)]
+#[path = "dev_db_tests.rs"]
+mod db_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

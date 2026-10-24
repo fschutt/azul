@@ -215,10 +215,18 @@ pub fn up_plan(
         format!("Start a local environment: block b1 ({k}+{m}) on {n} nodes as {mode}")
     };
     let mut a = Action::new("dev up", true, summary);
-    a.steps.push(format!(
-        "sqld on 127.0.0.1:{} (the control plane, standing in for Turso)",
-        dev::port(dev::SQLD_PORT)
-    ));
+    let db = super::localrun::settings().db;
+    a.steps.push(match db.engine() {
+        crate::localcfg::DbEngine::Sqld => format!(
+            "sqld on 127.0.0.1:{} (the control plane, standing in for Turso)",
+            dev::port(dev::SQLD_PORT)
+        ),
+        crate::localcfg::DbEngine::Builtin => format!(
+            "the control plane's database on 127.0.0.1:{} ({})",
+            dev::port(dev::SQLD_PORT),
+            dev::db_words(&db)
+        ),
+    });
     a.steps.push(format!(
         "block b1 ({k}+{m}) with nodes n1 to n{n}: S3 on 127.0.0.1:{}-{}, admin on {}-{}",
         dev::port(9001),
