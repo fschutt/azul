@@ -1255,6 +1255,21 @@ fn a_node_without_an_off_site_copy_pages_the_operator() {
     );
 }
 
+/// A gap the copy's audit found (a provider that lost or changed copied files) pages as data at
+/// risk: the copy is the only backup at one server, and the gap would show only at restore time.
+#[test]
+fn a_gap_in_the_off_site_copy_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].offsite_gap_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["offsite-gap:n2"]));
+    let rule = Class::OffsiteGap.rule();
+    assert_eq!(rule.id, "offsite-gap");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.todo.contains("azctl offsite status"), "{}", rule.todo);
+    f.nodes[1].offsite_gap_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
 /// one sign of a mis-issued certificate anything in the stack would see.
 #[test]

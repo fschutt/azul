@@ -384,12 +384,23 @@ impl Mem {
     }
 
     fn put(&self, key: &str, body: &[u8], at: i64) -> u64 {
+        self.put_etag(key, body, at, "e")
+    }
+
+    /// A version whose ETag is the MD5 of its bytes, as a single-part upload's is.
+    fn put_md5(&self, key: &str, body: &[u8], at: i64) -> u64 {
+        let mut md5 = crate::util::Md5::default();
+        md5.update(body);
+        self.put_etag(key, body, at, &azlin_proto::hex(&md5.finish()))
+    }
+
+    fn put_etag(&self, key: &str, body: &[u8], at: i64, etag: &str) -> u64 {
         let r = self.apply(RaftRequest::Put {
             bucket: "b".into(),
             key: key.into(),
             meta: ObjectMeta {
                 size: body.len() as u64,
-                etag: "e".into(),
+                etag: etag.into(),
                 created_at: at,
                 ..Default::default()
             },
@@ -1249,4 +1260,202 @@ async fn the_copy_works_on_every_known_server_quirk() {
             );
         }
     }
+}
+
+// ---- the audit of the copy -----------------------------------------------------------------------
+
+/// A plan that audits at once and reads every version back.
+fn audit_all() -> audit::Plan {
+    audit::Plan {
+        every_secs: 1,
+        sample_one_in: 1,
+        ..audit::Plan::default()
+    }
+}
+
+/// Runs audit steps until a pass ends; panics after many.
+async fn audit_pass(src: &Mem, c: &DavClient, st: &mut CopyState, now: i64, plan: &audit::Plan) -> audit::Summary {
+    for _ in 0..100 {
+        if let Some(s) = audit::step(src, c, st, now, plan).await.unwrap() {
+            return s;
+        }
+    }
+    panic!("the pass did not end");
+}
+
+/// A provider that lost a copied file (srv-offsite-copy-audit): the audit sees the copy no
+/// longer lists it, writes it again from the server and names it. Before, the copier never read
+/// back what it copied and the gap showed only in a restore's failed list.
+#[tokio::test]
+async fn the_audit_finds_a_file_the_target_lost_and_writes_it_again() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put_md5("a", b"one", 100);
+    let lost = src.put_md5("b", b"two", 101);
+    src.put_md5("c", b"three", 102);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let path = object_path("b", "b", lost);
+    dav.lock().unwrap().files.remove(&format!("/copy/{path}"));
+    let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
+    assert_eq!((s.checked, s.found, s.rewritten), (3, 1, 1), "{s:?}");
+    assert_eq!(s.gaps[0].path, path);
+    assert_eq!(s.gaps[0].kind, audit::GapKind::Missing);
+    assert_eq!(
+        c.get(&path, None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"two")),
+        "written again"
+    );
+    let again = audit_pass(&src, &c, &mut st, 400, &audit_all()).await;
+    assert_eq!(again.found, 0, "the next pass finds the copy whole: {again:?}");
+}
+
+/// A sidecar the provider lost is a gap too: a restore finds objects by their sidecars.
+#[tokio::test]
+async fn a_lost_sidecar_is_a_gap() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v = src.put_md5("a", b"one", 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let side = sidecar_path(&object_path("b", "a", v));
+    dav.lock().unwrap().files.remove(&format!("/copy/{side}"));
+    let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
+    assert_eq!(s.found, 1, "{s:?}");
+    assert_eq!(s.gaps[0].kind, audit::GapKind::NoSidecar);
+    assert!(c.get(&side, None, 1 << 20).await.unwrap().is_some());
+}
+
+/// Rot at the provider: a changed byte and a cut file are found by the read-back (the MD5 the
+/// version's ETag is, the size) and the version is written again whole.
+#[tokio::test]
+async fn the_read_back_finds_changed_and_cut_files() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let flipped = src.put_md5("a", b"0123456789", 100);
+    let cut = src.put_md5("b", b"abcdefghij", 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    {
+        let mut d = dav.lock().unwrap();
+        let f = d.files.get_mut(&format!("/copy/{}", object_path("b", "a", flipped))).unwrap();
+        f[3] ^= 0x01;
+        let g = d.files.get_mut(&format!("/copy/{}", object_path("b", "b", cut))).unwrap();
+        g.truncate(4);
+    }
+    let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
+    assert_eq!((s.found, s.rewritten, s.read_back), (2, 2, 0), "{s:?}");
+    assert!(s.gaps.iter().all(|g| matches!(g.kind, audit::GapKind::Damaged(_))), "{s:?}");
+    assert_eq!(
+        c.get(&object_path("b", "a", flipped), None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"0123456789"))
+    );
+    assert_eq!(
+        c.get(&object_path("b", "b", cut), None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"abcdefghij"))
+    );
+}
+
+/// The read-back checks placed chunks against their BLAKE3, wherever the stream's pieces fall.
+#[tokio::test]
+async fn the_read_back_checks_each_chunk_s_blake3() {
+    let a = vec![1u8; 10];
+    let b = vec![2u8; 7];
+    let meta = ObjectMeta {
+        size: 17,
+        etag: "x-2".into(),
+        chunks: vec![
+            azlin_proto::raft::ChunkRef::placed([1; 16], 10, *blake3::hash(&a).as_bytes(), 1),
+            azlin_proto::raft::ChunkRef::placed([2; 16], 7, *blake3::hash(&b).as_bytes(), 1),
+        ],
+        ..Default::default()
+    };
+    let whole: Vec<u8> = a.iter().chain(b.iter()).copied().collect();
+    let pieces = |bytes: Vec<u8>| -> BodyStream {
+        let (x, y) = bytes.split_at(13);
+        Box::pin(futures::stream::iter(vec![
+            Ok(Bytes::copy_from_slice(x)),
+            Ok(Bytes::copy_from_slice(y)),
+        ]))
+    };
+    assert_eq!(audit::verify_stream(pieces(whole.clone()), &meta).await.unwrap(), Ok(17));
+    let mut bad = whole.clone();
+    bad[12] ^= 0x80;
+    let why = audit::verify_stream(pieces(bad), &meta).await.unwrap().unwrap_err();
+    assert!(why.contains("chunk 1"), "{why}");
+    let mut long = whole;
+    long.push(0);
+    assert!(audit::verify_stream(pieces(long), &meta).await.unwrap().is_err());
+}
+
+/// What the copier has not reached, and what it set aside as unreadable here, are no gaps: the
+/// lag and the set-aside list say so already.
+#[tokio::test]
+async fn versions_the_copier_has_not_copied_are_no_gaps() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put_md5("a", b"one", 100);
+    let bad = src.put_md5("b", b"two", 101);
+    src.broken.lock().unwrap().insert(bad);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    assert_eq!(st.unreadable.len(), 1);
+    src.put_md5("c", b"three", 300);
+    let s = audit_pass(&src, &c, &mut st, 310, &audit_all()).await;
+    assert_eq!((s.checked, s.found), (1, 0), "{s:?}");
+}
+
+/// A pass is due only once its period has passed since the last one ended, works in bounded
+/// steps (each moves on by at least one version), and a target that fails mid-pass keeps the
+/// pass where it was.
+#[tokio::test]
+async fn the_audit_runs_when_due_in_steps_and_survives_a_failing_target() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    for (i, k) in ["a", "b", "c"].iter().enumerate() {
+        src.put_md5(k, b"x", 100 + i as i64);
+    }
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let plan = audit::Plan {
+        every_secs: 1000,
+        sample_one_in: 1,
+        step_time: Duration::ZERO,
+        ..audit::Plan::default()
+    };
+    assert!(audit::step(&src, &c, &mut st, 300, &plan).await.unwrap().is_none());
+    assert_eq!(st.audit.running.checked, 1, "one version per step");
+    dav.lock().unwrap().refuse = Some(503);
+    assert!(audit::step(&src, &c, &mut st, 301, &plan).await.is_err());
+    assert_eq!(st.audit.running.checked, 1, "the failed step checked nothing");
+    dav.lock().unwrap().refuse = None;
+    let s = audit_pass(&src, &c, &mut st, 302, &plan).await;
+    assert_eq!((s.checked, s.found), (3, 0), "{s:?}");
+    assert!(audit::step(&src, &c, &mut st, 900, &plan).await.unwrap().is_none());
+    assert!(st.audit.cursor.is_none(), "not due before its period");
+    assert!(audit::step(&src, &c, &mut st, 1302, &plan).await.unwrap().is_none());
+    assert!(st.audit.cursor.is_some(), "due after it");
+}
+
+/// The sample is a hash of the pass and the version: the same pass picks the same versions,
+/// about one in `one_in`.
+#[test]
+fn the_sample_picks_about_one_in_n_and_the_same_ones_within_a_pass() {
+    let row = |v: u64| VersionRow {
+        bucket: "b".into(),
+        key: format!("k{v}"),
+        version: v,
+        size: 1,
+        created_at: 0,
+        deleted_at: None,
+    };
+    let picked = (0..10_000u64).filter(|v| audit::sampled(7, &row(*v), 100)).count();
+    assert!((50..200).contains(&picked), "{picked}");
+    assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 100) == audit::sampled(7, &row(v), 100)));
+    assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 1)));
 }

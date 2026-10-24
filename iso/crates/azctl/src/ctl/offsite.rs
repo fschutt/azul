@@ -197,20 +197,83 @@ pub fn status_text(v: &Value) -> String {
             .unwrap_or_else(|| "-".into())
     };
     format!(
-        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\nrestore {}\n",
+        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}restore {}\n",
         get("target"),
         get("lag_secs"),
         get("copied_objects"),
         get("copied_bytes"),
         get("snapshot_index"),
         get("last_error"),
+        audit_text(v.get("audit")),
         get("restore")
     )
+}
+
+/// The audit's lines of `offsite status`: the last pass, and every gap it could not write again.
+pub fn audit_text(a: Option<&Value>) -> String {
+    let Some(a) = a.filter(|a| !a.is_null()) else {
+        return "audit -\n".into();
+    };
+    let running = if a.get("running").and_then(Value::as_bool) == Some(true) {
+        " (a pass is running)"
+    } else {
+        ""
+    };
+    let Some(last) = a.get("last").filter(|l| !l.is_null()) else {
+        return format!("audit: no pass finished yet{running}\n");
+    };
+    let n = |k: &str| last.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let done = last
+        .get("done_at")
+        .and_then(Value::as_i64)
+        .map(azlin_proto::time::rfc3339)
+        .unwrap_or_else(|| "-".into());
+    let mut out = format!(
+        "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
+        n("checked"),
+        n("read_back"),
+        n("read_bytes"),
+        n("found"),
+        n("rewritten")
+    );
+    for g in last.get("gaps").and_then(Value::as_array).into_iter().flatten() {
+        if g.get("rewritten").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        out.push_str(&format!(
+            "  open gap {} (version {}): {}\n",
+            g.get("path").and_then(Value::as_str).unwrap_or("-"),
+            g.get("version").and_then(Value::as_u64).unwrap_or(0),
+            g.get("kind").map(|k| k.to_string()).unwrap_or_default()
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `offsite status` says what the last audit found, and names each gap it could not write
+    /// again (the ones a restore would miss).
+    #[test]
+    fn the_status_names_the_last_audit_and_its_open_gaps() {
+        assert_eq!(audit_text(None), "audit -\n");
+        let none_yet = json!({ "running": true, "checked": 3, "last": null });
+        assert!(audit_text(Some(&none_yet)).contains("no pass finished yet (a pass is running)"));
+        let a = json!({ "running": false, "last": {
+            "started_at": 1000, "done_at": 1060, "checked": 40, "read_back": 2, "read_bytes": 10,
+            "found": 2, "rewritten": 1,
+            "gaps": [
+                { "path": "objects/a/1.obj", "version": 1, "kind": "Missing", "rewritten": true },
+                { "path": "objects/a/2.obj", "version": 2, "kind": "NoSidecar", "rewritten": false },
+            ],
+        }});
+        let t = audit_text(Some(&a));
+        assert!(t.contains("40 versions checked, 2 read back (10 bytes), 2 gaps found, 1 written again"), "{t}");
+        assert!(t.contains("open gap objects/a/2.obj (version 2)"), "{t}");
+        assert!(!t.contains("objects/a/1.obj"), "a gap written again is closed: {t}");
+    }
 
     #[test]
     fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {

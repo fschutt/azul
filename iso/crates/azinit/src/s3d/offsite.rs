@@ -961,6 +961,9 @@ pub struct CopyState {
     /// from before the ids.
     #[serde(default)]
     pub group: Option<String>,
+    /// Where the audit of the copy stands ([`audit`]).
+    #[serde(default)]
+    pub audit: audit::AuditState,
 }
 
 /// A version the copier could not read, waiting for another try.
@@ -1568,9 +1571,18 @@ pub async fn copier_loop(node: Arc<Node>) {
         // `keep`: the state holds a real cursor, so the next round goes on from it
         let (state, outcome, keep) = match loaded {
             Ok((mut state, gdav)) => {
-                let r = step(&*node, &gdav, &mut state, since, t).await;
+                let r = match step(&*node, &gdav, &mut state, since, t).await {
+                    // the audit works between rounds, never while a backlog waits
+                    Ok(done) if !done.more => {
+                        audit::step(&*node, &gdav, &mut state, t, &audit::Plan::of(&node))
+                            .await
+                            .map(|_| false)
+                            .map_err(|e| format!("the audit of the copy: {e}"))
+                    }
+                    other => other.map(|done| done.more),
+                };
                 group_dav = Some(gdav);
-                (state, r.map(|done| done.more), true)
+                (state, r, true)
             }
             Err(e) => {
                 // not even the cursor: what the copy has is not known, so every version counts
@@ -1690,6 +1702,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "snapshot_index": copy.as_ref().and_then(|c| c.snapshot_index),
         "unreadable": copy.as_ref().map(|c| c.unreadable.len()),
         "updated_at": copy.as_ref().map(|c| c.updated_at),
+        "audit": copy.as_ref().map(|c| audit::status(&c.audit)),
         "restore": restore,
     })
 }
@@ -2118,9 +2131,13 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
 #[path = "offsite_tests.rs"]
 mod tests;
 
+#[path = "offsite_audit.rs"]
+pub mod audit;
+
 /// Whether the copy holds the newest version of `bucket`/`key`: one byte of its file is asked
-/// for. `POST /admin/offsite/locate`; `present` is null when this node has no `[offsite]` url or
-/// the target did not answer (then `detail` says so).
+/// for, in this server's group directory (versions number within a group). `path` is the file
+/// under the target's base URL. `POST /admin/offsite/locate`; `present` is null when this node
+/// has no `[offsite]` url or the target did not answer (then `detail` says so).
 pub async fn locate_object(
     node: &Node,
     bucket: &str,
@@ -2132,7 +2149,7 @@ pub async fn locate_object(
         .object(bucket, key, true)
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
-    let Some(dav) = client(node) else {
+    let Some(root) = client(node) else {
         return Ok(json!({
             "target": null,
             "version": meta.version,
@@ -2142,15 +2159,23 @@ pub async fn locate_object(
         }));
     };
     let path = object_path(bucket, key, meta.version);
-    let (present, detail) = match dav.get(&path, Some((0, 0)), 1).await {
-        Ok(Some(_)) => (Some(true), String::new()),
-        Ok(None) => (Some(false), String::new()),
-        Err(e) => (None, e.to_string()),
+    // a server of this release copies into its group's directory, never into the root
+    let (dir, present, detail) = match copy_groups(&root).await {
+        Ok(groups) => {
+            let id = Source::group_id(node);
+            let dir = dir_for(&groups, id.as_deref()).dir;
+            match root.at(&dir).get(&path, Some((0, 0)), 1).await {
+                Ok(Some(_)) => (dir, Some(true), String::new()),
+                Ok(None) => (dir, Some(false), String::new()),
+                Err(e) => (dir, None, e.to_string()),
+            }
+        }
+        Err(e) => (String::new(), None, e),
     };
     Ok(json!({
-        "target": dav.target(),
+        "target": root.target(),
         "version": meta.version,
-        "path": path,
+        "path": format!("{dir}{path}"),
         "present": present,
         "detail": detail,
     }))

@@ -112,6 +112,8 @@ pub mod kind {
     /// The off-site copier failed to copy, or its lag passed the threshold.
     pub const OFFSITE_ERROR: &str = "offsite_error";
     pub const OFFSITE_LAG: &str = "offsite_lag";
+    /// The copy's audit found objects the target lost or damaged (each written again).
+    pub const OFFSITE_GAP: &str = "offsite_gap";
     /// Chunks were restored from the off-site copy.
     pub const OFFSITE_REPAIR: &str = "offsite_repair";
     /// Admission refused a disk (SMR, SMART, not on the allow list); the node's disk monitor
@@ -269,6 +271,8 @@ pub struct OffsiteStatus {
     pub target: Option<String>,
     /// A restore from the copy: running, or how it ended.
     pub restore: Option<Value>,
+    /// The audit of the copy: whether a pass runs, and the last one (its counts and gaps).
+    pub audit: Option<Value>,
 }
 
 impl StoreStatus {

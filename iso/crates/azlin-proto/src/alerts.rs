@@ -77,6 +77,7 @@ pub enum Class {
     MetaCorrupt,
     OffsiteLag,
     OffsiteMissing,
+    OffsiteGap,
     ControlStale,
     TokenServerErrors,
     TokenServerStalled,
@@ -99,7 +100,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 44] = [
+    pub const ALL: [Class; 45] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -126,6 +127,7 @@ impl Class {
         Class::MetaCorrupt,
         Class::OffsiteLag,
         Class::OffsiteMissing,
+        Class::OffsiteGap,
         Class::ControlStale,
         Class::TokenServerErrors,
         Class::TokenServerStalled,
@@ -256,7 +258,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 44] = [
+pub static RULES: [Rule; 45] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -591,6 +593,19 @@ pub static RULES: [Rule; 44] = [
         cleared: "",
         todo: "With one server the off-site copy is the only backup: a lost server now loses every customer's data. Add the [offsite] section to node {node}'s node.toml (url, user, password from `<env>/offsite.*` in the secrets repo), then `azctl offsite status --node {node}` until the first round is copied, and run a restore drill (`azctl offsite restore`).",
         when: "the node that leads its metadata group reported in the last 24 hours that no [offsite] is configured (it says so every hour)",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::OffsiteGap,
+        id: "offsite-gap",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the off-site copy lost or damaged objects",
+        cleared: "",
+        todo: "The copy's audit found files the WebDAV target no longer lists, sidecars gone, or bytes that do not match their hashes; it wrote each one again from the server. `azctl offsite status --node {node}` shows the last audit and the gaps it could not write again. A target that keeps losing files is not a backup: ask the provider, and run a restore drill (`azctl offsite restore`) once the next audit finds nothing.",
+        when: "the node reported a gap in the off-site copy in the last 24 hours (the audit runs every 6 hours, the node_config knob `offsite_audit_secs`)",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: true,
@@ -1082,6 +1097,9 @@ pub struct NodeFacts {
     /// The node's newest `offsite_missing` event: it leads its metadata group and has no off-site
     /// copy configured at all, so a lost server loses everything.
     pub offsite_missing_at: Option<i64>,
+    /// The node's newest `offsite_gap` event: the copy's audit found objects the target lost or
+    /// damaged.
+    pub offsite_gap_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1458,6 +1476,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.offsite_missing_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::OffsiteMissing));
+    }
+    if within(n.offsite_gap_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::OffsiteGap));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
