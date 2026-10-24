@@ -539,7 +539,8 @@ impl Dav {
                 Ok(())
             } else if mode != "delete" {
                 std::fs::read(&path).and_then(|mut data| {
-                    if let Some(b) = data.get_mut(data.len() / 2) {
+                    let mid = data.len() / 2;
+                    if let Some(b) = data.get_mut(mid) {
                         *b ^= 0x01;
                     }
                     std::fs::write(&path, data)
