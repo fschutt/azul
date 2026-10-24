@@ -14,7 +14,7 @@ use super::{
 };
 use crate::l10n::{t, t_args, tr, Arg};
 use crate::pages::{Fetch, Filters};
-use crate::ui::{badge, card_help, facts_words, form_row, note, quiet, table, text, vcol, Row, Tone};
+use crate::ui::{badge, card_help, facts_words, form_row, note, quiet, table, vcol, Row, Tone};
 use crate::AzCtl;
 use azctl::api::ReleaseKeysDoc;
 

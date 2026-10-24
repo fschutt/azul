@@ -224,18 +224,20 @@ pub fn schema_gap(have: &[(String, String)]) -> (Vec<String>, Vec<String>) {
         super::control::SCHEMA_SQL,
         super::control::TAX_SQL
     ));
-    let has_table = |t: &str| have.iter().any(|(x, _)| x == t);
+    let has_table = |t: &str| have.iter().any(|(x, _)| x.as_str() == t);
+    let has_column = |t: &str, c: &str| have.iter().any(|(x, y)| x.as_str() == t && y.as_str() == c);
     let mut tables: Vec<String> = Vec::new();
     for (t, _, _) in &wanted {
-        if !has_table(t) && !tables.contains(t) {
+        if !has_table(t.as_str()) && !tables.contains(t) {
             tables.push(t.clone());
         }
     }
-    let columns = super::control::MIGRATIONS
-        .iter()
-        .filter(|(t, c, _)| has_table(t) && !have.iter().any(|(x, y)| x == t && y == c))
-        .map(|(t, c, _)| format!("{t}.{c}"))
-        .collect();
+    let mut columns = Vec::new();
+    for &(t, c, _) in super::control::MIGRATIONS {
+        if has_table(t) && !has_column(t, c) {
+            columns.push(format!("{t}.{c}"));
+        }
+    }
     (tables, columns)
 }
 

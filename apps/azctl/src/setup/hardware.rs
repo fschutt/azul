@@ -335,7 +335,7 @@ fn capture(s: &mut AzCtl) {
     };
     match azctl::api::profile_from_capture(&text, &slug) {
         Ok(file) => {
-            let saved = FileDialog::save_bytes(&format!("{slug}.toml"), "text/plain", file.into_bytes());
+            let saved = FileDialog::save_bytes(format!("{slug}.toml"), "text/plain", file.into_bytes());
             s.say(t(if saved { "azctl-setup-hw-capture-saved" } else { "azctl-setup-hw-capture-not-saved" }));
         }
         Err(why) => super::refuse(s, &why),
