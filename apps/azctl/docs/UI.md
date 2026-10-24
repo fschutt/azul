@@ -203,6 +203,23 @@ The local test environment on this computer: Start / Stop, the processes with th
 and logs, the access keys (Reveal, copy), the test drives (Create, Delete), and the switch that
 points every Azlin app on this computer at it (Use locally / Back to default, planned).
 
+Start as: Single node (one node, three small disks), Stage 0 (4+2) (one server, 4+2 across twelve
+disks, the cluster map's store), Cluster (6 nodes) (4+2 across six nodes) or Custom (nodes and
+layout as typed), as processes or VMs. Under the row the picked preset says what it starts; a
+preset this computer's memory cannot hold is greyed out, its reason under the row and in its
+tooltip (six VMs on an 8 GB Mac: use the Linux PC). The facts of a running environment name its
+preset and its store.
+
+While it runs, Storage and its moves shows the moves - Idle, Rebalancing or Evacuating, what
+moved and what is left, the rate and the time to go, a progress bar for the run, the map epoch -
+and each node with its fill bar, its state and Add disk, and each of its disks with its fill bar,
+its bytes, its state and Evacuate (the plan first, then Confirm). Add node is there on the stage 0
+store when one more server fits this computer, greyed out with the reason otherwise (the block
+store keeps its nodes); a VM's new disk takes the size typed beside it. The page asks the nodes
+every few seconds and measures the rate itself where the nodes give none. Everything runs as the
+library's typed calls (`azctl::api::dev_up`, `dev_disk_add`, `dev_node_add`,
+`dev_disk_evacuate`, `rebalance`); no command is shown.
+
 ## Finance
 
 ![Finance](screenshots/14b-finance.png)

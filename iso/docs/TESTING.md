@@ -8,8 +8,8 @@ The v1 store's own layers (the simulation `sim --store`, the 84 chaos scenarios 
 drills, the soak, the production canary) are in [STORAGE-TESTS.md](STORAGE-TESTS.md); their last results
 are in [../STATUS.md](../STATUS.md). This file lists every suite, and the block store's chaos catalogue.
 Most suites run against either store: `--no-up` against a stage-0 environment
-(`azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12`), or their own `dev up`, which is the
-block store unless told otherwise.
+(`azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12`; `--preset stage0` is the same
+with 1 GiB directory disks), or their own `dev up`, which is the block store unless told otherwise.
 
 | Command | What it proves | Needs |
 |---|---|---|
@@ -36,6 +36,44 @@ block store unless told otherwise.
 | `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `examples/azcloud-api`) |
 | `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
 | `azctl test release v2` | signature and bytes of a published release against the local build, then the suites | a published release |
+
+## Watching the storage grow on this computer
+
+`azctl dev up --preset <name> [--vms]` starts the local environment in one of three shapes sized
+for this computer; the AzCtl GUI's Local page offers the same and greys out one that does not fit.
+
+| Preset | Nodes | Layout | Disks per node | Store | Memory per VM | A directory disk (processes) |
+|---|---|---|---|---|---|---|
+| `single` | 1 | 1+0 | 3 | block | 1 GB | 1 GiB |
+| `stage0` | 1 | 4+2 across its disks | 12 | v1 (cluster map) | 2.5 GB | 1 GiB |
+| `cluster` | 6 | 4+2 across the nodes | 2 | block | 1 GB | 1 GiB |
+
+The memory check: each VM's guest memory and about 150 MB of QEMU beside it (or about 384 MB per
+node process), and 512 MB for the local services, against the machine's total less the 2.5 GB it
+keeps for itself. On the 8 GB Mac `single` and `stage0` fit as VMs and every preset as processes;
+`cluster` as VMs (6 GB of guests, 7.4 GB in all) needs the Linux PC, and `dev up` refuses it with
+that reason before anything starts.
+
+While it runs, `azctl dev disk add --node n1 [--size 8GiB]` gives a node one more disk (a new
+directory, or a blank disk hot-plugged into its VM through the QEMU monitor): the block store
+spreads the node's pieces over its disks, the v1 store burns the disk in and publishes the next
+map epoch with it. `azctl dev node add` (the v1 store only) adds a server with its disks burned
+in, and the epoch that takes it in. `azctl dev rebalance --watch` shows the moves - per disk and
+per node the fill, what moved and what is left, the rate, the time to go, the state - until they
+rest; `azctl dev disk evacuate --node n1 --disk azlin-data0` empties a disk after its plan.
+
+The integration round's manual check, "start stage 0, add a disk, watch it rebalance" (the Linux
+PC with KVM for the VMs; on the Mac with `--processes` instead of `--vms`):
+
+1. `azctl dev up --preset stage0 --vms`: one VM, twelve disks burned in, map epoch 1 published.
+2. Data to move: `azctl test e2e --vms --no-up --keep --only azdrive`.
+3. `azctl dev disk add --node n1`: the VM takes `azlin-blank12`, the node formats it as
+   `azlin-data12` and burns it in, map epoch 2 takes it in.
+4. `azctl dev rebalance --watch`: `rebalancing`, `azlin-data12`'s fill rises while the bytes left
+   fall, the rate and the time to go show, then `idle`; `azctl repair status` says settled.
+5. AzCtl, Local page: the same with fill bars; Add disk on n1 again; Add node (on the 8 GB Mac as
+   VMs refused with the reason, on the Linux PC a second server joins and its disks fill);
+   Evacuate on a disk: the plan, Confirm, the disk drains to empty.
 
 ## The block store's chaos scenarios
 

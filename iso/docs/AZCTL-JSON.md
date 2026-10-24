@@ -949,6 +949,43 @@ is the dev environment's local sqld. `dev` is null when no dev environment is ru
   the apps' built-in profile is `local`), `names_local` (the file itself names this environment's
   token server: what `dev use-local` writes, the GUI's "use local everywhere" is on), `backup`
   (`dev use-local`'s copy of the file before it), `problem` (the file is no JSON object).
+- `preset`: the preset `dev up --preset` started (`single`, `stage0`, `cluster`; null: nodes and
+  layout as given), `store`: `block` or `v1` (stage 0 and the servers added to it; `""` when
+  nothing runs), `hotplug`: its VMs take a new disk while they run (`dev disk add`; a preset's VMs
+  do), `disks_per_node`, `vm_memory_mb` (each VM's guest memory: what one more server takes).
+
+### `dev rebalance [--watch]`
+
+How the local environment's data moves: per disk and per node the fill, what moved and what is
+left, the rate, the time to go, and the state. The library answers the same struct typed
+(`azctl::api::rebalance`; `rebalance_watch` streams it with a tracker's rate).
+
+```json
+{"contract":1,"command":"dev rebalance","env":"dev","at":1759900000,
+ "at_ms":1759900000000,"store":"block","state":"rebalancing",
+ "nodes":[{"name":"n1","used":67645734912,"total":206158430208,"fill_permille":328,"state":"rebalancing",
+   "disks":[{"label":"azlin-data0","used":32212254720,"total":68719476736,"fill_permille":468,
+     "failed":false,"evacuating":false,"moved_bytes":null}],
+   "moved_bytes":3221225472,"moved_pieces":120,"remaining_bytes":16106127360,"rate":null,"error":null}],
+ "moved_bytes":3221225472,"moved_pieces":120,"remaining_bytes":16106127360,"rate":null,
+ "eta_secs":null,"map_epoch":null,"settled":null}
+```
+
+- `state`: `idle` | `rebalancing` | `evacuating`, the busiest node's. A node's state, moves and
+  bytes left come from its `GET /admin/disks`: the block store's running rebalance (its pieces and
+  bytes so far, since it reports them while it runs) or its evacuations; in the v1 store from its
+  PG engine (`GET /admin/pg/status`: `bytes_left`, `rate`, `bytes_moved`, `repaired` as
+  `moved_pieces`), and a disk the published map drains is `evacuating`.
+- `remaining_bytes`: the v1 store's PG engines' own; the block store's an estimate - for a
+  rebalance the bytes above the mean fill plus its 5 % slack over the writable disks (the node's
+  own stop rule, so it reaches 0 when the node stops), for an evacuation the evacuating disk's
+  bytes that did not move yet.
+- `rate` (bytes a second) and `eta_secs`: the v1 store's nodes' together; null from the block
+  store, whose rate a watcher measures over successive looks (`--watch`, AzCtl's storage view).
+- A node that did not answer has `error` and zero figures, left out of the sums.
+- `--watch [--every 3]`: a look every few seconds until the moves rest again, with the measured
+  rate and time to go; under `--json` one document per look (JSON lines), each the look under
+  `doc` with `rate`, `eta_secs`, `moved_run_bytes` (what this run moved) and `done_permille`.
 
 ### `dev keys [--show-secrets]`
 
@@ -1511,6 +1548,7 @@ Each answers with the action document; `details` and `result` per command:
 | `dns rdns` | `{"records":[{"ip","ptr"}]}` | `{"set":n}` |
 | `dev down --wipe` | `{"wipe":true,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":true,"state_dir"}` |
 | `dev drive delete <id>` | `{"id","name","bucket","access_key_id"}` | `{"deleted","bucket"}` |
+| `dev disk evacuate --node <n> --disk <label>` | the block store: `disk evacuate`'s; the v1 store: `{"node","disk","map_disk","epoch","store":"v1"}` (destructive; refused when fewer than six disks would stay in) | the block store: `disk evacuate`'s; the v1 store: `{"epoch","map_disk"}` |
 | `dev use-local` | `{"path","existed","backup","before":<endpoints or null>,"after":<endpoints>,"variables":[{"name","value"}]}` | `{"changed":bool,"path","backup"}` |
 | `dev use-default` | `{"path","backup":path or null,"before","after":<endpoints or null>}` | `{"changed":bool,"path"}` |
 
@@ -1526,12 +1564,14 @@ answer `changed` false (and `steps` empty, no confirmation) when there is nothin
 that is no JSON object is refused (kind `refused`) and left alone; `AZLIN_CONFIG=off` is
 `not_configured`.
 
-Four `dev` commands change only the local, throwaway environment and need no confirmation; they
-answer with an action document with `done` true (`--dry-run` plans each):
+Six `dev` commands change only the local, throwaway environment and need no confirmation; they
+answer with an action document with `done` true (`--dry-run` plans each but `dev node add`):
 
 | command | details | result |
 |---|---|---|
-| `dev up [--processes \| --vms] [--nodes N] [--layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","state_dir"}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
+| `dev up [--processes \| --vms] [--preset single\|stage0\|cluster \| --nodes N --layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","state_dir","preset","memory":{"total_mb","budget_mb","nodes_mb","need_mb","fits","reason"}}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
+| `dev disk add --node <n> [--size 4GiB]` | `--dry-run`: the plan's `{"node","bay","label","store","vm","dir","image","size_bytes","serial","monitor","monitor_commands":[..],"steps":[..]}` | `{"node","label","bay","tag","size_bytes","store","rebalancing":bool,"map_epoch"}` |
+| `dev node add [--dc dev1]` | - | `{"name","id","dc","disks","map_epoch"}` |
 | `dev down` (without `--wipe`) | `{"wipe":false,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":false,"state_dir"}` |
 | `dev drive create [--tier 100GB] [--name ..] [--show-secrets]` | `{"tier","name","token_url"}` | `{"drive":<a dev keys drive>,"secrets_shown":bool}` |
 | `dev open-azdrive [--azul <dir>]` | `{"binary","data_dir","variables":[{"name","value"}]}` | `{"pid","binary","log","data_dir"}` |
@@ -1539,7 +1579,18 @@ answer with an action document with `done` true (`--dry-run` plans each):
 While they run, `dev up` and `dev down` print their progress on stderr, one line per step
 (`sqld: starting on 127.0.0.1:8080`, `n1: starting`, `n1: healthy (s3 :9001, admin :9101)`,
 `load balancer: starting on 127.0.0.1:9000`, `n1: stopping`, ...): the AzCtl GUI shows them as they
-come. `dev drive create` is a development sign-up (`POST /v1/drives` at the local token server, no
+come; so do `dev disk add` and `dev node add` (`n1: a blank 4.0 GiB disk in bay 12 (azlin-blank12)`,
+`n1: the burn-in of azlin-data12 passed`, `cluster map eu1 epoch 3: 1 servers, 13 disks in`). A
+`dev up --preset` sizes the VMs' memory and the directory disks and gives the VMs the disk
+controller that takes a new disk while they run; a fresh start this machine's memory cannot hold
+(the VMs' guest memory, QEMU's beside each, the local services, against the total less a 2.5 GB
+reserve) is refused with `refused` and the reason before anything starts, and its plan shows the
+memory as a step and the refusal as a warning. `dev disk add` makes the next directory disk, or
+hot-plugs a sparse blank image into the VM through its QEMU monitor (refused on VMs started
+without a preset's controller); the node picks it up, and the block store spreads its pieces
+over its disks, while the v1 store burns it in and publishes the next map epoch with it (as
+`dev node add` publishes one with the new server and its disks; the v1 store only, refused when
+it does not fit beside what runs). An epoch waits while two are unsettled, as `map apply`. `dev drive create` is a development sign-up (`POST /v1/drives` at the local token server, no
 payment) plus a long-lived S3 key for the drive's bucket; it fails with `refused` when the
 environment runs without a token server. `dev open-azdrive` starts AzDrive from the azul checkout's
 `target/release` (the checkout as `azctl test gui` finds it: `--azul`, `$AZUL_DIR`, `../azul` next to

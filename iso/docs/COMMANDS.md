@@ -792,7 +792,9 @@ Commands:
   down          
   status        
   logs          
-  node          One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`
+  node          One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`; `add` (no name): one more server joins the v1 store's cluster map (stage 0) with its disks burned in, and the servers move onto it the shards the next map epoch places there (`dev rebalance` shows the moves)
+  disk          The running environment's disks: `add` one to a node while it runs, `evacuate` one
+  rebalance     How the data moves: per disk and per node the fill, what moved and what is left, the rate, the time to go, and the state (idle, rebalancing, evacuating). `--watch`: a look every `--every` seconds until the moves are done (with --json one document per line)
   replace-node  `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until the newcomer is ready, then stops); without it the old node is stopped first (a dead node)
   add-block     A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1` (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM)
   keys          What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
@@ -832,16 +834,18 @@ Options:
           Answer yes to confirmations (scripted tests against a test account only)
       --json
           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --preset <PRESET>
+          A shape sized for this machine: `single` (one node, 1+0, three small disks), `stage0` (one server, 4+2 across twelve disks), `cluster` (six nodes, 4+2 across them). It sets the nodes, the layout and the disks; one this machine's memory cannot hold is refused
       --nodes <NODES>
-          [default: 0]
+          Default: as many as the layout has slots
       --layout <LAYOUT>
-          [default: 2+1]
+          Default: 2+1
       --no-token
           
       --fast-raft
           
       --disks-per-node <DISKS_PER_NODE>
-          [default: 2]
+          Default: 2
       --fault-proxy
           Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests
       --canary-release <CANARY_RELEASE>
@@ -899,20 +903,73 @@ Options:
 
 #### `azctl dev node`
 
-One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`
+One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`; `add` (no name): one more server joins the v1 store's cluster map (stage 0) with its disks burned in, and the servers move onto it the shards the next map epoch places there (`dev rebalance` shows the moves)
 
 ```
-azctl dev node [OPTIONS] <ACTION> <NAME>
+azctl dev node [OPTIONS] <ACTION> [NAME]
 
 Arguments:
-  <ACTION>  
-  <NAME>    
+  <ACTION>
+  [NAME]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --dc <DC>    `add`: the datacenter the server stands in (default: stage 0's first server's, dev1)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
+```
+
+`dev node add` works on the v1 store (the `stage0` preset) and is refused on the block store (a node
+never joins a block) and when one more server does not fit this machine's memory beside what runs.
+
+#### `azctl dev disk`
+
+The running environment's disks: `add` one to a node while it runs, `evacuate` one
+
+```
+azctl dev disk [OPTIONS] <COMMAND>
+
+Commands:
+  add       One more disk for a node while it runs: a new directory disk (processes), or a blank disk hot-plugged into its VM through the QEMU monitor (the VMs of a preset). The node picks it up and takes it in as its store does: the block store spreads the node's pieces over its disks; the v1 store burns it in (a VM's blank disk is formatted first) and the next map epoch places shards on it
+  evacuate  Everything off a disk: the block store's evacuation on its node, or in the v1 store the next map epoch with the disk draining (its shards are copied away while it serves reads)
+```
+
+#### `azctl dev disk add`
+
+```
+azctl dev disk add [OPTIONS] --node <NODE>
+
+Options:
+      --node <NODE>
+      --size <SIZE>  A VM's new disk: its size (default 4GiB, sparse)
+      --dry-run      The plan: the bay, the directory or the image, the monitor's commands
+  -h, --help         Print help
+```
+
+#### `azctl dev disk evacuate`
+
+```
+azctl dev disk evacuate [OPTIONS] --node <NODE> --disk <DISK>
+
+Options:
+      --node <NODE>
+      --disk <DISK>  Its label (`azlin-data3`)
+      --dry-run
+  -h, --help         Print help
+```
+
+#### `azctl dev rebalance`
+
+How the data moves: per disk and per node the fill, what moved and what is left, the rate, the time to go, and the state (idle, rebalancing, evacuating). `--watch`: a look every `--every` seconds until the moves are done (with --json one document per line)
+
+```
+azctl dev rebalance [OPTIONS]
+
+Options:
+      --watch
+      --every <EVERY>  [default: 3]
+  -h, --help           Print help
 ```
 
 #### `azctl dev replace-node`
