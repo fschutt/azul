@@ -25,6 +25,9 @@ default = ["dev"]
 # The local test environment's commands (`dev up` and the servers it starts as `AzCtl --cli`:
 # the load balancer, the fault proxy, the mock CA, the payment sandbox).
 dev = ["azctl/dev"]
+# A release that loads libazul.dylib at run time instead of linking it in (build.rs): quick to
+# relink while working on AzCtl, never what is signed and shipped.
+dynamic-dev = []
 
 [dependencies]
 azul.workspace = true
