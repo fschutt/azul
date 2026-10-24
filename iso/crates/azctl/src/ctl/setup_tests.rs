@@ -241,3 +241,27 @@ fn no_approver_list_is_no_list() {
     assert_eq!(l.seq, 1);
     assert!(!l.valid && l.problem.is_some() && l.approvers.is_empty());
 }
+
+/// CI's repository comes from the source folder's own git configuration, read as a file: no git
+/// program is needed to show where the images are built.
+#[test]
+fn the_origin_remote_is_read_from_the_git_configuration_itself() {
+    let config = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@github.com:other/x.git\n\
+                  [remote \"origin\"]\n\turl = git@github.com:acme/azul-apps.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+    assert_eq!(remote_url(config, "origin").as_deref(), Some("git@github.com:acme/azul-apps.git"));
+    assert_eq!(remote_url(config, "upstream").as_deref(), Some("git@github.com:other/x.git"));
+    assert_eq!(remote_url("[core]\n", "origin"), None);
+    // a worktree's .git is a file naming its git folder, whose commondir holds the config
+    let dir = std::env::temp_dir().join(format!("azctl-setup-origin-{}", std::process::id()));
+    let main = dir.join("main");
+    let wt = dir.join("wt");
+    std::fs::create_dir_all(main.join(".git").join("worktrees").join("wt")).unwrap();
+    std::fs::create_dir_all(wt.join("iso")).unwrap();
+    std::fs::write(main.join(".git").join("config"), config).unwrap();
+    std::fs::write(main.join(".git").join("worktrees").join("wt").join("commondir"), "../..\n").unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git").join("worktrees").join("wt").display())).unwrap();
+    assert_eq!(origin_url(&wt.join("iso")).as_deref(), Some("git@github.com:acme/azul-apps.git"));
+    std::fs::create_dir_all(main.join("iso")).unwrap();
+    assert_eq!(origin_url(&main.join("iso")).as_deref(), Some("git@github.com:acme/azul-apps.git"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
