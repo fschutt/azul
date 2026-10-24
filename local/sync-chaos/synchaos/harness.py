@@ -22,6 +22,7 @@ import time
 
 from . import platform as plat
 from .adapters import Pending
+from .names import BOOKKEEPING
 from .remote import Remote
 
 SYNC_TIMEOUT = 60
@@ -832,12 +833,10 @@ def _read(p):
 
 def _all_files(top, skip_meta=True):
     """The regular files under `top`; without the engines' bookkeeping folders unless asked
-    (the reference's .azsync, azcloud-kit's .azlin: the root marker, the trash, the spool)."""
+    (the reference's `.azsync`, the engines' `.azlin`: the root marker, the trash, the spool)."""
     for dirpath, dirnames, filenames in os.walk(top):
         if skip_meta and dirpath == top:
-            for meta in (".azsync", ".azlin"):
-                if meta in dirnames:
-                    dirnames.remove(meta)
+            dirnames[:] = [n for n in dirnames if n not in BOOKKEEPING]
         for n in filenames:
             p = os.path.join(dirpath, n)
             if os.path.isfile(p) and not os.path.islink(p):
@@ -1010,9 +1009,37 @@ def ck_trash_empty(w, c):
     return True, ""
 
 
+def _is_temp(name):
+    """A download's temp file: the reference's, or the v1 engine's (azul-storage's
+    `.<name>.azul-storage-<pid>-<n>.tmp`)."""
+    return name.startswith(".azsync-tmp-") or (name.startswith(".") and ".azul-storage-" in name and name.endswith(".tmp"))
+
+
+def _quarantined(path):
+    """Whether the system's "downloaded from elsewhere" mark is on the file: macOS's
+    com.apple.quarantine attribute, Windows's Zone.Identifier stream."""
+    if plat.system() == "macos":
+        return subprocess.run(["xattr", "-p", "com.apple.quarantine", path], capture_output=True).returncode == 0
+    if plat.system() == "windows":
+        try:
+            with open(path + ":Zone.Identifier", encoding="utf-8") as f:
+                return "ZoneId=3" in f.read()
+        except OSError:
+            return False
+    return False
+
+
+def ck_quarantined(w, c):
+    p = w.path(c)
+    marked = _quarantined(p)
+    if c.get("absent"):
+        return (not marked, f"{c['path']} on {w.dev(c).name} carries the quarantine mark")
+    return (marked, f"{c['path']} on {w.dev(c).name} has no quarantine mark")
+
+
 def ck_no_temp_files(w, c):
     d = w.dev(c)
-    left = [r for r, _ in _all_files(d.root) if os.path.basename(r).startswith(".azsync-tmp-")]
+    left = [r for r, _ in _all_files(d.root) if _is_temp(os.path.basename(r))]
     return (not left, f"{d.name} has temp files left: {left[:5]}")
 
 
@@ -1021,7 +1048,7 @@ def ck_converged(w, c):
     trees = []
     for n in names:
         d = w.by_name[n]
-        trees.append({r: sha(_read(p)) for r, p in _all_files(d.root) if not r.startswith(".azsync")})
+        trees.append({r: sha(_read(p)) for r, p in _all_files(d.root) if r.split(os.sep)[0] not in BOOKKEEPING})
     for n, t in zip(names[1:], trees[1:]):
         if t != trees[0]:
             diff = sorted(set(t.items()) ^ set(trees[0].items()))[:6]
