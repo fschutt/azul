@@ -245,6 +245,16 @@ pub async fn announce(
     Ok(Value::Array(out))
 }
 
+/// `offsite restore --node N --wait`: the restore to its end, then every bucket it wrote
+/// announced to its devices ([`announce`], one epoch up), its report with `announced` added. A
+/// failed restore is announced too: the files it did write are older than the devices' index.
+pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Value> {
+    let mut v = restore(ops, node, true).await?;
+    let buckets = restored_buckets(&v);
+    v["announced"] = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
+    Ok(v)
+}
+
 /// The buckets of node `node`'s block that are not deleted: what a restore of that server holds.
 pub async fn block_buckets(ops: &Ops, node: &str) -> anyhow::Result<Vec<(String, Option<i64>)>> {
     let n = ops.ctl.node_by_name(node).await?;

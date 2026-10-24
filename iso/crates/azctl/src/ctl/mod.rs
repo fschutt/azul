@@ -5926,24 +5926,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
-                    let mut v = offsite::restore(&ops, &node, wait).await?;
+                    // with --wait, the devices of every restored bucket take its older index as
+                    // this restore (V3)
+                    let v = if wait {
+                        offsite::restore_announced(&ops, &node, azinit::util::now()).await?
+                    } else {
+                        offsite::restore(&ops, &node, false).await?
+                    };
                     let failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
                         .is_some_and(|f| !f.is_empty());
-                    if wait {
-                        // the devices of every restored bucket take its older index as this
-                        // restore (V3); a failed restore is announced too, its files are older
-                        let buckets = offsite::restored_buckets(&v);
-                        let t = azinit::util::now();
-                        v["announced"] = offsite::announce(
-                            &ops.ctl,
-                            &buckets,
-                            azlin_proto::announce::KIND_OFFSITE,
-                            t,
-                        )
-                        .await?;
-                    }
                     out::emit(&v, |v| format!("{v}\n"))?;
                     if wait {
                         return Ok(finding(!failed && v.get("error").is_none()));

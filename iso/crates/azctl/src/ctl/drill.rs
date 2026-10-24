@@ -427,10 +427,9 @@ pub fn restore_passes(report: &Value) -> (bool, String) {
 pub async fn restore(ops: &super::ops::Ops, env: &str, now: i64) -> anyhow::Result<DrillState> {
     let mut s = need(env)?;
     let id = ops.ctl.node_by_name(&s.node).await?.id;
-    let report = super::offsite::restore(ops, &s.node, true).await?;
-    let buckets = super::offsite::restored_buckets(&report);
-    super::offsite::announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
-    say!("announced the restore of {} buckets to their devices", buckets.len());
+    let report = super::offsite::restore_announced(ops, &s.node, now).await?;
+    let announced = report.get("announced").and_then(Value::as_array).map_or(0, Vec::len);
+    say!("announced the restore of {announced} buckets to their devices");
     let (ok, detail) = restore_passes(&report);
     s.record(Step::Restore, now, ok, detail, Some(id));
     save(&s)?;
