@@ -309,22 +309,26 @@ impl GitHub {
         }
         std::fs::create_dir_all(to)?;
         let zip_path = to.join(format!(".artifact-{}.zip", artifact.id));
-        let fetched = async {
-            let mut file = std::fs::File::create(&zip_path)?;
-            while let Some(chunk) = r
-                .chunk()
-                .await
-                .map_err(|e| anyhow::anyhow!("the download of {what} broke off: {e}"))?
-            {
-                file.write_all(&chunk)?;
-            }
-            file.flush()?;
-            unzip(&zip_path, to)
-        }
-        .await;
+        let fetched = save_body(&mut r, &zip_path, &what)
+            .await
+            .and_then(|()| unzip(&zip_path, to));
         let _ = std::fs::remove_file(&zip_path);
         fetched
     }
+}
+
+/// Writes the body of `r` (`what`, for an error) to the file `path` as it arrives.
+async fn save_body(r: &mut reqwest::Response, path: &Path, what: &str) -> anyhow::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    while let Some(chunk) = r
+        .chunk()
+        .await
+        .map_err(|e| anyhow::anyhow!("the download of {what} broke off: {e}"))?
+    {
+        file.write_all(&chunk)?;
+    }
+    file.flush()?;
+    Ok(())
 }
 
 /// Unpacks the ZIP at `zip_path` into the folder `to`. Every member's name is checked before a
