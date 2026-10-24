@@ -345,7 +345,7 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
         let (r, again) = run(a, None, claim(KEY), T + 5 * n);
         let body = body_of(&r);
         assert_eq!(r.status, 201, "repeat {n}: {body}");
-        assert_eq!(body["member"], "owner", "{body}");
+        assert_eq!(body["member"], "pickup-1", "the first pick-up's member: {body}");
         assert_eq!(body["claims_left"], CLAIMS_MAX - 1, "one pick-up counted: {body}");
         let token = body["drive_token"].as_str().unwrap_or_default();
         assert_eq!(family_in(token), granted.family, "repeat {n}: {body}");
