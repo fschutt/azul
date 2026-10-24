@@ -137,3 +137,44 @@ fn a_tooltip_is_the_nodes_title_and_waits_for_the_hover_delay() {
     assert!(ui.contains("AttributeType::Title"), "tooltips are titles");
     assert!(!ui.contains("HoverEventFilter::MouseEnter"), "no tooltip opens on MouseEnter");
 }
+
+/// Every action's label (`ActionKind::label`, the changes submitted without a confirm): azctl's
+/// command path, which the window never shows.
+fn action_labels() -> Vec<String> {
+    let mut out: Vec<String> = include_str!("../actions.rs")
+        .lines()
+        .filter_map(|l| {
+            let rest = l.trim().strip_prefix("ActionKind::")?;
+            let (_, label) = rest.split_once(" => \"")?;
+            Some(label.strip_suffix("\",")?.to_string())
+        })
+        .collect();
+    out.extend(
+        [
+            "dev up", "dev down", "dev disk add", "dev node add", "dev drive create",
+            "dev open-azdrive", "alerts mute", "alerts unmute", "alerts test",
+            "alerts silence expire", "config set", "disk compact --abort", "image import-ci",
+            "image reproduce", "image sign", "image upload", "image verify", "repair now",
+            "repair pause", "repair resume", "scrub start", "server confirm", "reports add",
+            "authority add",
+        ]
+        .map(String::from),
+    );
+    out
+}
+
+/// A confirm's title, the status bar, a progress panel and a notice name an action in words,
+/// never by the command a terminal would run.
+#[test]
+fn an_action_is_named_in_words_never_by_its_command() {
+    crate::l10n::in_english();
+    assert_eq!(action_words("disk evacuate"), "Move data off a disk");
+    assert_eq!(action_words("disk compact --abort"), "Stop cleaning up a disk");
+    assert_eq!(confirm_title("map apply"), "Publish the cluster map: check the plan");
+    let labels = action_labels();
+    assert!(labels.len() > 70, "{}", labels.len());
+    for label in labels {
+        assert_ne!(action_words(&label), label, "{label} has no words");
+    }
+    assert_eq!(action_words("something new"), "something new", "an unknown label stays");
+}
