@@ -476,7 +476,7 @@ fn evacuating_a_v1_disk_is_the_next_epoch_with_it_draining_and_six_disks_left() 
     assert_eq!(d.state, DiskState::Draining);
     let e = with_draining(&stage0_map(6), 1, "tag-0", 0).unwrap_err();
     assert_eq!(kind_of(&e), "refused");
-    assert!(e.to_string().contains("six disks"), "{e}");
+    assert!(e.to_string().contains(&format!("{SHARDS} disks")), "{e}");
     assert_eq!(kind_of(&with_draining(&m, 1, "nope", 0).unwrap_err()), "not_found");
 }
 

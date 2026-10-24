@@ -1197,7 +1197,8 @@ pub fn with_server(
 /// disks the epoch places them on, and it serves reads until they are copied.
 ///
 /// # Errors
-/// No such disk (`not_found`), one draining already, or fewer than six disks left in (`refused`).
+/// No such disk (`not_found`), one draining already, or fewer disks left in than a chunk has
+/// pieces (`refused`).
 pub fn with_draining(map: &ClusterMap, server: ServerId, tag: &str, now: i64) -> anyhow::Result<ClusterMap> {
     let disk = map
         .disks_of(server)
@@ -1215,7 +1216,7 @@ pub fn with_draining(map: &ClusterMap, server: ServerId, tag: &str, now: i64) ->
     if left < SHARDS {
         return Err(out::err(
             out::REFUSED,
-            format!("draining it leaves {left} disks in: a placement group needs six disks of its own"),
+            format!("draining it leaves {left} disks in: a placement group needs {SHARDS} disks of its own, one per piece of a chunk"),
         ));
     }
     let mut next = map.successor(now);
@@ -1273,7 +1274,8 @@ async fn publish_next(ctl: &Ctl, key: &MapKey, next: &ClusterMap) -> anyhow::Res
 /// map epoch.
 ///
 /// # Errors
-/// No running environment, no such node or disk, a drain that would leave fewer than six disks.
+/// No running environment, no such node or disk, a drain that would leave fewer disks than a
+/// chunk has pieces.
 pub async fn disk_evacuate(
     ops: &super::ops::Ops,
     node: &str,

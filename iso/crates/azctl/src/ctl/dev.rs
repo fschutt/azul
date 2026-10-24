@@ -1769,9 +1769,9 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
-/// The disks from which a VM serves as a server of the v1 store (stage 0: twelve under 4+2),
-/// not as a node of the 2+1 block layout.
-const SERVER_DISKS: u32 = 6;
+/// The disks from which a VM serves as a server of the v1 store that holds every piece of a
+/// chunk itself (stage 0), not as a node of a block or one of several servers: one per piece.
+const SERVER_DISKS: u32 = azlin_proto::placement::SHARDS as u32;
 
 /// A VM's memory: `AZLIN_VM_MEMORY_MB` at `up` when set; else 2.5 GB for a VM that serves the
 /// v1 store's disks (a heal under load needs about 2 GiB: at 1.5 GB it was OOM-killed), 1 GiB for
