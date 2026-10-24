@@ -1922,7 +1922,7 @@ pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
         });
     };
     // the window shows azctl's words, never the commands it quotes for a terminal
-    strip_commands(&mut v);
+    strip_document(&mut v);
     let head: Head = match read(v.clone()) {
         Ok(h) => h,
         Err(e) => return Parsed::Bad(format!("no envelope: {e}")),
@@ -2056,7 +2056,7 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
         return None;
     }
     let mut v: Value = serde_json::from_str(line).ok()?;
-    strip_commands(&mut v);
+    strip_document(&mut v);
     let head: Head = read(v.clone()).ok()?;
     if head.contract != CONTRACT {
         return None;
@@ -2616,6 +2616,18 @@ pub fn next_words(next: &str) -> Option<String> {
         .collect();
     let words = without_commands(&kept.join("; "));
     (!words.is_empty()).then_some(words)
+}
+
+/// [`strip_commands`] over a whole document, except its error's `next`: that field is the command
+/// that finishes a run that stopped halfway, kept as it is (as a typed call's failure keeps it)
+/// and turned into words where the window shows it ([`next_words`]). Stripped here, a `next`
+/// that is nothing but a command became an empty string.
+fn strip_document(v: &mut Value) {
+    let next = v.pointer_mut("/error/next").map(Value::take);
+    strip_commands(v);
+    if let (Some(next), Some(slot)) = (next, v.pointer_mut("/error/next")) {
+        *slot = next;
+    }
 }
 
 /// Every string of `v` through [`without_commands`] (only those that quote a command change);

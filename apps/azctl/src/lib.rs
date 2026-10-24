@@ -313,7 +313,8 @@ impl Outcome {
                 .iter()
                 .map(|c| t_args("azctl-outcome-halfway", &[("step", Arg::from(c))])),
         );
-        if let Some(n) = &f.next {
+        // azctl names the command that finishes it; the window says it in words
+        if let Some(n) = f.next.as_deref().and_then(model::next_words) {
             lines.push(t_args("azctl-frame-finishes", &[("next", Arg::from(n))]));
         }
         lines.push(t(model::hint(&f.kind)));
