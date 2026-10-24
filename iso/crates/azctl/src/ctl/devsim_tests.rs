@@ -549,3 +549,32 @@ fn a_new_disk_and_a_new_server_say_what_happens_next() {
         n.summary()
     );
 }
+
+#[test]
+fn the_settings_new_disk_size_is_what_add_disk_gives_a_vm_and_a_directory_disk_takes_none() {
+    assert_eq!(new_disk_size(true, None, Some(8)), Some(8 << 30), "the settings' size");
+    assert_eq!(new_disk_size(true, Some(2 << 30), Some(8)), Some(2 << 30), "the asked one wins");
+    assert_eq!(new_disk_size(true, None, None), None, "none: the library's default");
+    assert_eq!(
+        new_disk_size(false, None, Some(8)),
+        None,
+        "a directory disk reports its node's size"
+    );
+}
+
+#[test]
+fn a_vm_is_the_profile_asked_for_else_the_settings_else_this_machines() {
+    let x86 = "qemu-x86-v1-virtio";
+    assert_eq!(crate::ctl::vm::Target::chosen(Some(x86), None).unwrap().name(), x86);
+    let arm = crate::ctl::vm::Target::names()
+        .into_iter()
+        .find(|n| n.contains("arm64"))
+        .unwrap();
+    assert_eq!(crate::ctl::vm::Target::chosen(None, Some(arm)).unwrap().name(), arm);
+    assert_eq!(crate::ctl::vm::Target::chosen(Some(x86), Some(arm)).unwrap().name(), x86);
+    assert_eq!(
+        crate::ctl::vm::Target::chosen(None, None).unwrap(),
+        crate::ctl::vm::Target::native()
+    );
+    assert!(crate::ctl::vm::Target::chosen(None, Some("not-a-profile")).is_err());
+}
