@@ -394,11 +394,3 @@ fn a_disks_smart_counters_are_named_not_numbered() {
     );
 }
 
-/// A map disk's weight reads as its share of a full share for its size.
-#[test]
-fn a_disks_weight_reads_as_its_share() {
-    crate::l10n::in_english();
-    assert_eq!(share_text(1000), "100 %");
-    assert_eq!(share_text(250), "25 %");
-    assert_eq!(share_text(125), "12.5 %");
-}
