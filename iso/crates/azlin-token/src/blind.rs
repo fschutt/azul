@@ -439,6 +439,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     drives::not_pending(&drive, &member)?;
     // a banned drive cannot use the month, so it does not spend the token on it
     crate::ban::not_banned(&drive)?;
+    // a locked drive comes back only to its owner: the proof first, the token kept until then
+    crate::archive::may_pay(svc, &drive).await?;
+    let locked = crate::archive::is_locked(&drive.status);
     let body = req.json();
     let tier = body
         .get("tier")
@@ -465,6 +468,12 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     // a token of another tier changes the drive's tier when asked to (decision 5), else buys
     // its worth in the drive's tier; a tier the server cannot size is none
     let other_tier = tier != drive.tier;
+    if other_tier && locked {
+        return Err(redeem_refused(
+            RedeemRefusal::WrongTier,
+            "a locked drive comes back in its own tier; change the tier once it is back",
+        ));
+    }
     if other_tier && (tiers::quota_of(&tier).is_none() || tiers::quota_of(&drive.tier).is_none()) {
         return Err(redeem_refused(
             RedeemRefusal::WrongTier,
@@ -520,18 +529,15 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     }
     // The spend and the month are one transaction: a failure in between keeps the token. The
     // month is added by the database to the row as it stands, so two tokens redeemed at once are
-    // two months. From a day's start (D37): a lapsed drive's new period says nothing finer.
+    // two months. From a day's start (D37): a lapsed drive's new period says nothing finer. A
+    // locked drive's month counts from its old period end (archive::add_period).
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
     let stmts = [
         Stmt::new(
             "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
             args![nonce_hash.clone(), tier.clone(), id],
         ),
-        Stmt::new(
-            "update drives set period_until = max(coalesce(period_until, 0), ?) + 2592000, \
-             status = 'active' where id = ?",
-            args![tomorrow, id],
-        ),
+        crate::archive::add_period(id, tomorrow, 2_592_000),
         Stmt::new("select period_until from drives where id = ?", args![id]),
     ];
     let until = match svc.db.transaction(&stmts).await {
@@ -569,6 +575,26 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         }
     };
     let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
+    if locked {
+        // a locked drive stays locked until it is proven and paid through the day it was
+        // locked; then it comes back (at once when its files never left the servers). A retry
+        // runs this again, so a failure here heals with it.
+        let archive = crate::archive::restore_due(svc, id, now).await?;
+        let until = match &archive {
+            Some(_) => until,
+            None => drives::load_drive(svc, id)
+                .await?
+                .period_until
+                .unwrap_or(until),
+        };
+        let answer = RedeemAnswer {
+            period_until: Rfc3339::from_unix(until),
+            tier: None,
+            credited_days: None,
+            archive,
+        };
+        return Ok(Response::answer(200, &answer));
+    }
     // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
     // this again, so a failure here heals with it.
     let frozen = drive.lockdown_pending_until.is_some();
@@ -672,7 +698,7 @@ async fn redeem_other_tier<H: HttpPost>(
         let credited = scaled(until_now - tomorrow, old, new);
         let until = tomorrow + credited + MONTH;
         let days = u32::try_from(credited / 86_400).unwrap_or(u32::MAX);
-        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ? and coalesce(period_until, 0) = ?";
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ? and coalesce(period_until, 0) = ? and status not in ('archived', 'restore_pending')";
         let stmt = Stmt::new(
             sql,
             args![tier, quota_new, until, id, drive.tier.clone(), until_now],
@@ -700,7 +726,7 @@ async fn redeem_other_tier<H: HttpPost>(
                 "free space before the smaller tier",
             ));
         }
-        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?";
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ? and status not in ('archived', 'restore_pending')";
         let stmt = Stmt::new(
             sql,
             args![tier, quota_new, tomorrow, MONTH, id, drive.tier.clone()],
@@ -709,7 +735,7 @@ async fn redeem_other_tier<H: HttpPost>(
     } else {
         let (token, own) = worths(svc, tier, &drive.tier, now).await;
         let secs = scaled(MONTH, token, own).max(86_400);
-        let sql = "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ?";
+        let sql = "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and status not in ('archived', 'restore_pending')";
         (Stmt::new(sql, args![tomorrow, secs, id]), None)
     };
     let stmts = [
@@ -795,7 +821,6 @@ async fn redeem_other_tier<H: HttpPost>(
         period_until: Rfc3339::from_unix(until),
         tier: changed,
         credited_days: credited_days.filter(|_| change),
-        // this token server locks no drive yet (ARCHIVE25 brings the archive): no archive to say
         archive: None,
     };
     Ok(Response::answer(200, &answer))

@@ -778,6 +778,54 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("POST", "/admin/purge-archived") => {
+            // The live copy of a locked bucket whose files an operator exported to offline
+            // storage and read back there, purged through Raft by this block's leader. The
+            // archive holds every object: a move, not a deletion.
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let bucket = v
+                .get("bucket")
+                .and_then(|b| b.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            let st = node.control.get();
+            let knob = st.config(&azlin_proto::control::bucket_archive_key(&bucket));
+            if let Err(why) = purge_archived_allowed(st.bucket(&bucket), knob) {
+                return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
+            }
+            let purge = azlin_proto::raft::RaftRequest::BucketPurge {
+                bucket: bucket.clone(),
+                at: now(),
+            };
+            match node.propose(purge).await {
+                Ok(azlin_proto::raft::RaftResponse::Purged { objects, bytes }) => {
+                    status_event(
+                        "bucket_archive",
+                        format!("dropped the live copy of {bucket}, its files on offline storage: {objects} versions, {bytes} bytes"),
+                    );
+                    let body =
+                        json!({"bucket": bucket, "objects": objects, "bytes": bytes}).to_string();
+                    reply(StatusCode::OK, body, "application/json")
+                }
+                Ok(other) => reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{other:?}\n"),
+                    "text/plain",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         (m, p) if p.starts_with("/admin/pg/") => {
             let (status, body) = super::pg::admin::handle(&node, m, p, &body).await;
             reply(status, body, "application/json")
@@ -1545,6 +1593,38 @@ pub fn purge_moved_allowed(
     }
 }
 
+/// Whether `/admin/purge-archived` may drop a bucket's live copy here: only a locked bucket
+/// (unpaid past its read-only time), and only with the signed knob that says an operator
+/// exported its files to offline storage and read every one of them back
+/// ([`azlin_proto::control::bucket_archive_key`]). The files live on the archive disk, so this is
+/// not a deletion of data.
+pub fn purge_archived_allowed(
+    bucket: Option<&azlin_proto::control::Bucket>,
+    knob: Option<&str>,
+) -> Result<(), String> {
+    let Some(b) = bucket else {
+        return Err("no such bucket on this block".into());
+    };
+    if b.deleted_at.is_some() {
+        return Err("the bucket is deleted".into());
+    }
+    if !b.is_archived() {
+        return Err(
+            "the bucket is not locked: only a locked drive's live copy moves to offline storage"
+                .into(),
+        );
+    }
+    let Some(v) = knob else {
+        return Err(
+            "no verified export: `azctl archive verify`, then `azctl archive release-live`".into(),
+        );
+    };
+    if azlin_proto::control::parse_bucket_archive(v).is_none() {
+        return Err(format!("the archive knob does not read: {v:?}"));
+    }
+    Ok(())
+}
+
 /// How many events wait for Turso at most; past it the oldest go, counted.
 pub const EVENT_QUEUE_MAX: usize = 2000;
 /// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
@@ -1937,6 +2017,44 @@ mod tests {
             purge_moved_allowed(true, None, 8 * day, false).is_err(),
             "no switch time"
         );
+    }
+
+    #[test]
+    fn only_a_locked_bucket_with_a_verified_export_drops_its_live_copy() {
+        use azlin_proto::control::{bucket_archive_value, Bucket, ReadOnlyWhy};
+        let open = Bucket {
+            name: "d-x".into(),
+            block_id: 1,
+            quota_bytes: 1,
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
+        };
+        let mut locked = open.clone();
+        locked.lock_archived();
+        let knob = bucket_archive_value(1_800_000_000, &"cd".repeat(32));
+        assert!(purge_archived_allowed(Some(&locked), Some(&knob)).is_ok());
+        assert!(
+            purge_archived_allowed(Some(&locked), None).is_err(),
+            "no verified export, no purge"
+        );
+        assert!(
+            purge_archived_allowed(Some(&open), Some(&knob)).is_err(),
+            "an open drive's files are live data"
+        );
+        let mut unpaid = open.clone();
+        unpaid.set_read_only(Some(ReadOnlyWhy::Unpaid));
+        assert!(
+            purge_archived_allowed(Some(&unpaid), Some(&knob)).is_err(),
+            "read-only is not locked"
+        );
+        assert!(purge_archived_allowed(None, Some(&knob)).is_err());
+        assert!(purge_archived_allowed(Some(&locked), Some("v1:1:short")).is_err());
     }
 
     #[test]

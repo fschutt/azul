@@ -5,8 +5,10 @@
 //! - **Unpaid:** the period ends, then [`GRACE_SECS`] of grace, then the drive is read-only: reads
 //!   and the owner's deletes still work, writes wait for a payment. Each step is a numbered notice
 //!   in every refresh and in the drive's info, and the step to read-only is in the drive's log.
-//!   When the read-only time of the contract is over, the drive goes to an operator's review
-//!   (`drives::review_lapsed`), still read-only: only an operator who reviewed it deletes it.
+//!   When the read-only time of the contract is over, the drive is locked
+//!   (`archive::lock_lapsed`): nothing is read or written, and the operator moves its files to
+//!   offline storage, a move that keeps every file (`azctl archive`). Its owner who proves it is
+//!   theirs and pays gets it back; nothing deletes it by age.
 //! - **Over quota, or a smaller plan:** the nodes refuse the writes that do not fit; reads and
 //!   deletes go on. No tier change lowers a drive's quota here, and no usage counter changes a
 //!   drive's status, so a counter that lags can never push an active drive anywhere. Only a
@@ -38,7 +40,7 @@ pub const BAN_PURGE_SECS: i64 = 30 * 86_400;
 pub struct Notice {
     /// 1, 2, 3 ...: the app shows "notice 2" and so on, so a customer can tell how far it went.
     pub n: u32,
-    /// `period_ends_soon`, `period_ended`, `read_only`, `banned`, `ban_locked`.
+    /// `period_ends_soon`, `period_ended`, `read_only`, `archived`, `banned`, `ban_locked`.
     pub kind: &'static str,
     /// When this step began.
     pub since: i64,
@@ -102,15 +104,30 @@ pub fn notices(
         });
     }
     if now > read_only_at || status == "read_only" {
-        // read-only waits for a payment, never for a deletion
+        // read-only waits for a payment; past the read-only time the drive is locked and its
+        // files moved to offline storage, never deleted
         out.push(Notice {
             n: 3,
             kind: "read_only",
             since: read_only_at.min(now),
-            next: None,
+            next: Some((
+                "archived",
+                read_only_at.saturating_add(azlin_contract::READ_ONLY_SECS),
+            )),
         });
     }
     out
+}
+
+/// The notice of a locked drive (the step after read-only), since the day it was locked. Nothing
+/// comes next on its own: its owner who proves it and pays gets it back.
+pub fn locked_notices(locked_at: i64) -> Vec<Notice> {
+    vec![Notice {
+        n: 4,
+        kind: "archived",
+        since: locked_at,
+        next: None,
+    }]
 }
 
 /// The notices as an answer carries them (`notices`).

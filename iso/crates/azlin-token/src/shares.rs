@@ -81,10 +81,12 @@ fn bad(why: impl Into<String>) -> Response {
     Response::error(400, "bad_request", why.into())
 }
 
-/// The drive may give or take shares now: not pending a recovery hand-over, not banned.
+/// The drive may give or take shares now: not pending a recovery hand-over, not banned, not
+/// locked.
 fn may_share(drive: &Drive, member: &str) -> Result<(), Response> {
     drives::not_pending(drive, member)?;
-    crate::ban::not_banned(drive)
+    crate::ban::not_banned(drive)?;
+    crate::archive::not_locked(drive)
 }
 
 /// The other drive of a share (its owner or its grantee), read for what a share needs of it:

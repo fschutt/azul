@@ -436,6 +436,43 @@ fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
     assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
 }
 
+/// A locked drive (unpaid past its read-only time) serves nothing to its own devices, its links
+/// or a long-lived key - no read, no listing, no write - while the operator's credential reads
+/// its files out to offline storage and writes them back in.
+#[test]
+fn a_locked_bucket_serves_nothing_but_the_operator_who_moves_its_files() {
+    use auth::WriteGate;
+    use azlin_proto::control::ReadOnlyWhy;
+    let locked = Some(ReadOnlyWhy::Archived);
+    assert_eq!(auth::archived_refusal(locked, false), Some(auth::ARCHIVED));
+    assert_eq!(auth::archived_refusal(locked, true), None, "the operator moves its files");
+    // every other read-only reason still reads
+    for why in [
+        ReadOnlyWhy::Unpaid,
+        ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Operator,
+        ReadOnlyWhy::Unknown,
+    ] {
+        assert_eq!(auth::archived_refusal(Some(why), false), None, "{why:?}");
+    }
+    assert_eq!(auth::archived_refusal(None, false), None);
+    // the operator's writes bring the files back; nobody else's pass the gate
+    assert_eq!(auth::gate_reason(locked, true), None);
+    assert_eq!(auth::gate_reason(locked, false), locked);
+    assert_eq!(
+        auth::write_gate("PutObject", auth::gate_reason(locked, false), None, 0),
+        WriteGate::ReadOnly(ReadOnlyWhy::Archived)
+    );
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::Archived).0,
+        AzlinError::DriveArchived
+    );
+    let e = errors::azlin(AzlinError::DriveArchived, auth::ARCHIVED, &[], "n1-1");
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "drive_archived");
+    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
+}
+
 /// An unpaid drive takes no new data, but its owner still deletes (rule V7): DeleteObject (a
 /// version too, the same operation), DeleteObjects and a multipart abort pass, every other write
 /// keeps its reason's code. The owner's credential, minted read-only while the drive is unpaid,

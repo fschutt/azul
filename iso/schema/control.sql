@@ -47,7 +47,7 @@ create table if not exists buckets (
   retention_days integer not null default 14,   -- D48 / D58: 14 included, 60 / 90, 365+ cold
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
   ban_until integer,                    -- CONTRACT ban v1: no writes, no presigned links; nothing after it
-  read_only_reason text,                -- why read_only: unpaid (also null) | lockdown_pending | operator
+  read_only_reason text,                -- why read_only: unpaid (also null) | lockdown_pending | operator | archived (locked: no reads either)
   created_at integer not null, deleted_at integer,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text);                            -- a token-master generation's signature (rowsig.rs)
@@ -330,7 +330,7 @@ create table if not exists node_config (       -- changes that need no reboot (�
 -- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
 create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
-  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | closed (unpaid past its read-only time) | cancelled | retired
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | archived (locked: unpaid past its read-only time) | restore_pending (proven and paid, the operator brings its files back) | closed (rows from before the archive) | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
   recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
@@ -463,6 +463,33 @@ create table if not exists client_error_rollups (  -- opt-in diagnostics (§13.9
 create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
   id integer primary key, drive text not null, at integer not null, action text not null,
   authorized_by text not null, detail text);
+create table if not exists drive_archives (    -- the cold archive's index: a drive locked unpaid past its read-only time, where its files went; nothing deletes a row or an archive by age; times are day starts (D37)
+  drive text not null references drives(id), bucket text not null,
+  locked_at integer not null,                    -- when it was locked (its period end + grace + read-only time); a drive locked again later gets a row of its own
+  period_until integer,                          -- its period when it was locked
+  state text not null default 'locked',          -- locked | restore_pending | restored
+  keep_until integer not null,                   -- locked_at + 10 years at the least; then an operator reviews it, never a deletion by age
+  disk_label text, disk_path text,               -- the offline disk and the folder on it (azctl archive export)
+  exported_at integer, exported_by text,
+  objects integer, bytes integer,                -- what the archive holds
+  manifest_blake3 text,                          -- BLAKE3 of the archive's manifest as written
+  verified_at integer,                           -- azctl archive verify read every object back against the manifest
+  released_at integer,                           -- the live copy dropped after the verified export: a move, the archive holds every object
+  mac text,                                      -- a token master's MAC of the export's facts (azctl archive::export_msg): release-live trusts no other
+  proof_at integer, proof_key text,              -- the owner's proof: when, and which key (recovery_key:<id> | device_key:<id>)
+  restore_requested_at integer,                  -- proven and paid through the day it was locked: the operator's task
+  restored_at integer, restored_by text,
+  primary key (drive, locked_at));
+create index if not exists drive_archives_state on drive_archives(state);
+create table if not exists device_keys (       -- a device's Ed25519 key for a drive: it proves the owner when a locked drive comes back
+  id text primary key,                           -- dk_<random>
+  drive text not null references drives(id),
+  family text not null,                          -- the token family (device) that registered it: a revoked family's key proves nothing
+  pubkey text not null,                          -- Ed25519, standard base64 with padding
+  created_at integer not null,                   -- a day start (D37)
+  mac text);                                     -- a token master's MAC of (id, drive, family, pubkey): azlin_token::archive::device_key_msg
+create index if not exists device_keys_drive on device_keys(drive);
+create unique index if not exists device_keys_drive_pubkey on device_keys(drive, pubkey);
 create table if not exists restore_requests (  -- "restore the drive as of ..." (D38); the nodes work the queue
   id text primary key, bucket text not null, prefix text not null, as_of integer not null,
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed

@@ -52,7 +52,7 @@ impl RecoveryKey {
     }
 
     /// Whether a master this server holds MAC'd it.
-    fn verified(&self, held: &[MasterKey]) -> bool {
+    pub(crate) fn verified(&self, held: &[MasterKey]) -> bool {
         rowsig::mac_ok(held, &self.msg(), self.mac.as_deref())
     }
 

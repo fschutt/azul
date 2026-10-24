@@ -102,12 +102,19 @@ fn the_month_is_added_by_the_database_not_written_as_a_value_read_earlier() {
         })
         .expect("the extension");
     let sql = update["sql"].as_str().unwrap();
+    // computed from the row as it stands: from tomorrow for a lapsed drive, from its old period
+    // end for a locked one (whose time kept unpaid is paid first)
     assert!(
-        sql.contains("period_until = max(coalesce(period_until, 0), ?) + 2592000"),
+        sql.contains("else max(coalesce(period_until, 0), ?) end + ?"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("when status in ('archived', 'restore_pending') then coalesce(period_until, 0)"),
         "{sql}"
     );
     let tomorrow = azlin_proto::time::day_start(T) + 86_400;
     assert_eq!(update["args"][0]["value"], json!(tomorrow.to_string()));
+    assert_eq!(update["args"][1]["value"], json!("2592000"), "a month of 30 days");
 }
 
 #[test]
@@ -212,7 +219,7 @@ fn a_voucher_s_days_are_added_by_the_database_too() {
         .find(|q| q.starts_with("update drives set period_until"))
         .expect("the extension");
     assert!(
-        update.contains("period_until = max(coalesce(period_until, 0), ?) + ?"),
+        update.contains("else max(coalesce(period_until, 0), ?) end + ?"),
         "{update}"
     );
 }

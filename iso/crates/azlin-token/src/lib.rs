@@ -23,6 +23,7 @@
     clippy::large_enum_variant
 )]
 
+pub mod archive;
 pub mod ban;
 pub mod blind;
 pub mod cash;
@@ -909,9 +910,10 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = ban::lock_bans(self, now).await {
             fail(format!("bans: {}", error_code(&e)));
         }
-        // unpaid drives past their read-only time: to an operator's review (the documented
-        // expiry under the account policy, which deletes nothing)
-        if let Err(e) = drives::review_lapsed(self, now).await {
+        // unpaid drives past their read-only time: locked, their files moved to offline storage
+        // by the operator (the documented expiry under the account policy, which deletes
+        // nothing)
+        if let Err(e) = archive::lock_lapsed(self, now).await {
             fail(format!("expiry: {}", error_code(&e)));
         }
         // TAX-PLAN §11: the payment events into the journal, at most a tick behind
@@ -1117,6 +1119,15 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "ban"]) => ban::dev_ban(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "unban"]) => ban::dev_unban(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "redeem"]) => blind::redeem(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "archive", "challenge"]) => {
+                archive::challenge(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "archive", "proof"]) => {
+                archive::proof(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "device_keys"]) => {
+                archive::register_device_key(self, id, &req, now).await
+            }
             ("POST", ["v1", "drives", id, "recovery"]) => {
                 recovery::set_only(self, id, &req, now).await
             }

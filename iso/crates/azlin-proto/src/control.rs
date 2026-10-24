@@ -122,10 +122,35 @@ pub struct Bucket {
 }
 
 impl Bucket {
-    /// Read-only for `why`, or writable again (`None`).
+    /// Read-only for `why`, or writable again (`None`). A locked bucket stays locked: a payment,
+    /// a lockdown or an operator's freeze cannot open it by the way, because its files may be
+    /// in offline storage and not here; only [`Bucket::unlock_archived`] opens it.
     pub fn set_read_only(&mut self, why: Option<ReadOnlyWhy>) {
+        if self.is_archived() {
+            return;
+        }
         self.read_only = why.is_some();
         self.read_only_reason = why.unwrap_or_default();
+    }
+
+    /// Locked: an unpaid drive past its read-only time. Nodes serve nothing of it to anyone
+    /// but the operator who moves its files to offline storage and back.
+    pub fn lock_archived(&mut self) {
+        self.read_only = true;
+        self.read_only_reason = ReadOnlyWhy::Archived;
+    }
+
+    /// Open again after its files are back and checked: writable, as its paid drive is.
+    pub fn unlock_archived(&mut self) {
+        if self.is_archived() {
+            self.read_only = false;
+            self.read_only_reason = ReadOnlyWhy::default();
+        }
+    }
+
+    /// Whether it is locked ([`Bucket::lock_archived`]).
+    pub fn is_archived(&self) -> bool {
+        self.read_only && self.read_only_reason == ReadOnlyWhy::Archived
     }
 }
 
@@ -690,6 +715,34 @@ pub fn bucket_move_value(src: i64, at: i64, dst: i64) -> String {
     format!("{src}:{at}:{dst}")
 }
 
+/// The `node_config` key that lets a block's leader drop the live copy of a locked bucket:
+/// an operator exported its files to offline storage and read every one of them back there
+/// (`azctl archive release-live`). Signed as every knob; a node takes no other permission.
+pub fn bucket_archive_key(bucket: &str) -> String {
+    format!("bucket_archive:{bucket}")
+}
+
+/// The value of [`bucket_archive_key`]: `v1:<verified at>:<the archive manifest's BLAKE3>`,
+/// what the export was checked against.
+pub fn bucket_archive_value(verified_at: i64, manifest_blake3: &str) -> String {
+    format!("v1:{verified_at}:{manifest_blake3}")
+}
+
+/// `(verified at, manifest BLAKE3)` of a [`bucket_archive_value`]; `None` for anything else.
+pub fn parse_bucket_archive(v: &str) -> Option<(i64, String)> {
+    let mut it = v.split(':');
+    if it.next()? != "v1" {
+        return None;
+    }
+    let at = it.next()?.parse::<i64>().ok().filter(|t| *t > 0)?;
+    let hash = it.next()?;
+    let hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex || it.next().is_some() {
+        return None;
+    }
+    Some((at, hash.to_ascii_lowercase()))
+}
+
 /// `(source, time, destination)` of a knob; a knob from before RC4 has no destination.
 pub fn parse_bucket_move(v: &str) -> Option<(i64, i64, Option<i64>)> {
     let mut it = v.split(':');
@@ -867,6 +920,45 @@ mod tests {
             ban_until: None,
             read_only_reason: ReadOnlyWhy::Unpaid,
         }
+    }
+
+    #[test]
+    fn the_archive_knob_names_when_the_export_was_verified_and_against_which_manifest() {
+        let hash = "ab".repeat(32);
+        let v = bucket_archive_value(1_800_000_000, &hash);
+        assert_eq!(parse_bucket_archive(&v), Some((1_800_000_000, hash.clone())));
+        assert_eq!(bucket_archive_key("d-x"), "bucket_archive:d-x");
+        assert_eq!(parse_bucket_archive("v1:0:ab"), None);
+        assert_eq!(parse_bucket_archive(&format!("v2:1:{hash}")), None);
+        assert_eq!(parse_bucket_archive(&format!("v1:1:{hash}:x")), None);
+        assert_eq!(parse_bucket_archive("v1:1:not-hex"), None);
+    }
+
+    #[test]
+    fn a_locked_bucket_stays_locked_until_it_is_unlocked_on_purpose() {
+        let mut b = bucket("d-x");
+        b.lock_archived();
+        assert!(b.is_archived());
+        // a payment, a lockdown, an operator's freeze: none opens it by the way, because its
+        // files may be in offline storage and not on the block
+        for why in [
+            None,
+            Some(ReadOnlyWhy::Unpaid),
+            Some(ReadOnlyWhy::LockdownPending),
+            Some(ReadOnlyWhy::Operator),
+        ] {
+            b.set_read_only(why);
+            assert!(b.is_archived(), "{why:?}");
+            assert_eq!(b.read_only_reason, ReadOnlyWhy::Archived);
+        }
+        b.unlock_archived();
+        assert!(!b.read_only && !b.is_archived());
+        // an open bucket takes its flags as before, and an unlock of one that is not locked
+        // changes nothing
+        b.set_read_only(Some(ReadOnlyWhy::Operator));
+        b.unlock_archived();
+        assert!(b.read_only);
+        assert_eq!(b.read_only_reason, ReadOnlyWhy::Operator);
     }
 
     fn revocation(drive: &str) -> Revocation {

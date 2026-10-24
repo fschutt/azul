@@ -48,9 +48,13 @@ fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() 
         ]
     );
     assert_eq!(
-        late[2].next, None,
-        "read-only waits for a payment, never for a deletion"
+        late[2].next,
+        Some(("archived", p + GRACE_SECS + azlin_contract::READ_ONLY_SECS)),
+        "read-only waits for a payment, then the drive is locked and moved, never deleted"
     );
+    let locked = policy::locked_notices(p + GRACE_SECS + azlin_contract::READ_ONLY_SECS);
+    assert_eq!(kinds(&locked), vec![(4, "archived")]);
+    assert_eq!(locked[0].next, None, "nothing comes on its own: no deletion");
     // a paid drive says nothing; a drive already read-only is not turned again
     assert!(at(p - 30 * DAY).is_empty());
     assert!(!policy::read_only_due("read_only", Some(p), p + 400 * DAY));
@@ -198,12 +202,15 @@ fn inactivity_forgets_devices_never_drives() {
     }
 }
 
-/// Every place in the token server that can mark data deleted, lower a quota or turn a drive
-/// read-only. Today: an operator's ban at the end of its grace, a pool drive nobody took, the
-/// unpaid refresh above, and a share's cap taken from the grantee's quota. A new one fails here until it is shown to keep V7 and listed.
+/// Every place in the token server that can mark data deleted, lower a quota, turn a drive
+/// read-only or lock it. Today: an operator's ban at the end of its grace, a pool drive nobody
+/// took, the unpaid refresh above, the lock of a drive unpaid past its read-only time (its files
+/// moved to offline storage, never deleted), and a share's cap taken from the grantee's quota.
+/// A new one fails here until it is shown to keep V7 and listed.
 #[test]
 fn no_policy_path_deletes_an_active_drive_s_data() {
     const SOURCES: &[(&str, &str)] = &[
+        ("archive.rs", include_str!("../archive.rs")),
         ("ban.rs", include_str!("../ban.rs")),
         ("blind.rs", include_str!("../blind.rs")),
         ("cash.rs", include_str!("../cash.rs")),
@@ -243,7 +250,7 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("tiers.rs", include_str!("../tiers.rs")),
         ("upkeep.rs", include_str!("../upkeep.rs")),
     ];
-    // what marks data deleted, purges it, lowers a quota or takes writes away
+    // what marks data deleted, purges it, lowers a quota, takes writes away or locks a drive
     const SIGNS: &[&str] = &[
         "deleted_at = Some(",
         "deleted_at = ?",
@@ -254,6 +261,8 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         "BucketPurge",
         "quota_bytes = ",
         "status = 'read_only'",
+        "set status = 'archived'",
+        ".lock_archived()",
     ];
     // (file, what the line says): each one checked by a test of its own
     const KNOWN: &[(&str, &str)] = &[
@@ -265,12 +274,19 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
             "status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
         ),
         ("pool.rs", "b.deleted_at = Some(at)"),
-        // unpaid past the grace: read-only, never deleted (the tests above); past the read-only
-        // time too, then for an operator's review (expiry_tests)
+        // unpaid past the grace: read-only, never deleted (the tests above)
         (
             "drives.rs",
             "set status = 'read_only' where id = ? and status = 'active'",
         ),
+        // unpaid past the read-only time: locked, guarded by its period, its bucket locked for
+        // everyone but the operator who moves its files to offline storage; nothing deleted, its
+        // owner who proves it and pays gets it back (expiry_tests, archive_tests)
+        (
+            "archive.rs",
+            "update drives set status = 'archived' where id = ? and status in ('active', 'read_only') and period_until = ?",
+        ),
+        ("archive.rs", "b.lock_archived()"),
         // the drive's own tier change on a redeem: a bigger tier at once, a smaller one only at
         // the period end and when the stored bytes fit, the bucket taking the tier's quota
         // (tier_change_tests)

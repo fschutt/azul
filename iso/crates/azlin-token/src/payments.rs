@@ -1583,6 +1583,8 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             drives::not_pending(&d, &member)?;
             // a banned drive cannot use the days, so the voucher is not spent on it
             crate::ban::not_banned(&d)?;
+            // a locked drive comes back only to its owner: the proof first, the voucher kept
+            crate::archive::may_pay(svc, &d).await?;
             // the same voucher asked again (its answer was lost): its first answer, with the
             // period as it stands - the voucher is spent by then
             let once = Once::of(req, IdempotentScope::Voucher, &format!("family:{family}"))?;
@@ -1632,11 +1634,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let until_at = spend.len() + 1;
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
             let add = vec![
-                Stmt::new(
-                    "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, \
-                     status = 'active' where id = ?",
-                    args![tomorrow, days * 86_400, id.clone()],
-                ),
+                crate::archive::add_period(&id, tomorrow, days * 86_400),
                 Stmt::new(
                     "select period_until from drives where id = ?",
                     args![id.clone()],
@@ -1656,6 +1654,22 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 Committed::Repeat(kept) => return voucher_again(svc, &d, kept).await,
                 Committed::GuardFailed => return Err(voucher_invalid()),
             };
+            if crate::archive::is_locked(&d.status) {
+                // a locked drive stays locked until it is proven and paid through the day it
+                // was locked; then it comes back
+                let archive = crate::archive::restore_due(svc, &id, now).await?;
+                let until = match &archive {
+                    Some(_) => until,
+                    None => drives::load_drive(svc, &id)
+                        .await?
+                        .period_until
+                        .unwrap_or(until),
+                };
+                let mut answer = added;
+                answer["period_until"] = json!(azlin_proto::time::rfc3339(until));
+                answer["archive"] = serde_json::to_value(&archive).unwrap_or_default();
+                return Ok(Response::json(200, answer));
+            }
             // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
             let frozen = d.lockdown_pending_until.is_some();
             let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);

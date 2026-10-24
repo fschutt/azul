@@ -142,37 +142,6 @@ pub(crate) fn revocation(
     rowsig::revocation_insert(master, &r)
 }
 
-/// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days
-/// after the period, then read-only for 90): handed to an operator's review, once, with a line in
-/// the drive's log. The account policy deletes nothing (V7): the drive stays read-only with its
-/// files (one the tick finds still active turns read-only as a refresh would turn it), its owner
-/// can pay to write again, and only an operator who reviewed it deletes it (`azctl bucket
-/// delete`). Run by the tick, a hundred at a time.
-pub async fn review_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let cutoff = now - azlin_contract::WRITABLE_GRACE_SECS - azlin_contract::READ_ONLY_SECS;
-    let sql = "select d.id, d.bucket from drives d join buckets b on b.name = d.bucket where d.status in ('active', 'read_only') and d.period_until is not null and d.period_until < ? and b.deleted_at is null and d.deleted_at is null and not exists (select 1 from lockdown_log l where l.drive = d.id and l.action = 'lapsed_review' and l.at > d.period_until) limit 100";
-    let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
-    for r in due.iter() {
-        let id = r.str("id");
-        svc.db
-            .execute(
-                "update drives set status = 'read_only' where id = ? and status = 'active'",
-                args![id.clone()],
-            )
-            .await
-            .map_err(db_err)?;
-        change_bucket(svc, &r.str("bucket"), |b| {
-            b.set_read_only(Some(azlin_proto::control::ReadOnlyWhy::Unpaid));
-        })
-        .await?;
-        let detail = "unpaid past its read-only time: kept read-only for an operator's review; the policy deletes nothing";
-        let log =
-            azlin_proto::stmts::lockdown_log(&id, now, "lapsed_review", "unpaid", Some(detail));
-        svc.db.execute_many(&[log]).await.map_err(db_err)?;
-    }
-    Ok(())
-}
-
 /// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3), local first.
 pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), Response> {
     let blocks = svc
@@ -462,8 +431,10 @@ async fn authenticate_as<H: HttpPost>(
     Err(Response::error(401, "unauthorized", "unknown token"))
 }
 
-/// Whether the drive is paid at `now`, or unpaid within its read-only grace: its families do not
-/// run out idle then, so a device opened twice a year still reaches the months it paid for.
+/// Whether the drive is paid at `now`, or unpaid within its read-only grace, or locked: its
+/// families do not run out idle then, so a device opened twice a year still reaches the months
+/// it paid for, and the owner of a locked drive who comes back after years can still prove it
+/// and pay to get it back.
 async fn paid_or_in_grace<H: HttpPost>(
     svc: &Service<H>,
     drive: &str,
@@ -471,10 +442,19 @@ async fn paid_or_in_grace<H: HttpPost>(
 ) -> Result<bool, Response> {
     let r = svc
         .db
-        .query("select period_until from drives where id = ?", args![drive])
+        .query(
+            "select period_until, status from drives where id = ?",
+            args![drive],
+        )
         .await
         .map_err(db_err)?;
-    let until = r.first().and_then(|row| row.opt_i64("period_until"));
+    let Some(row) = r.first() else {
+        return Ok(false);
+    };
+    if crate::archive::is_locked(&row.str("status")) {
+        return Ok(true);
+    }
+    let until = row.opt_i64("period_until");
     Ok(until.is_some_and(|p| now <= p + READ_ONLY_GRACE_SECS))
 }
 
@@ -1262,6 +1242,15 @@ async fn refresh_checks<H: HttpPost>(
     if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
         return Err(crate::ban::drive_banned(b));
     }
+    // a locked drive: no credentials until its owner gets it back; the device keeps its token
+    // and is told where the drive stands
+    if crate::archive::is_locked(&drive.status) {
+        let archive = crate::archive::current(&svc.db, &drive.id)
+            .await
+            .map_err(db_err)?;
+        let wire = crate::archive::wire(&drive, archive.as_ref());
+        return Err(crate::archive::refused_refresh(wire));
+    }
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
     if d.status == "pool" {
@@ -1362,8 +1351,18 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         crate::ban::add_fields(&mut out, ban);
     }
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
-    let notices =
+    let mut notices =
         crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    // a locked drive's status says where it stands: since when, the day its period must reach,
+    // whether its owner proved it, and that its files come back (restore pending)
+    if crate::archive::is_locked(&drive.status) {
+        let archive = crate::archive::current(&svc.db, &drive.id)
+            .await
+            .map_err(db_err)?;
+        let wire = crate::archive::wire(&drive, archive.as_ref());
+        notices = crate::policy::locked_notices(wire.locked_at.unix());
+        out["archive"] = serde_json::to_value(&wire).unwrap_or(J::Null);
+    }
     out["notices"] = crate::policy::notices_json(&notices);
     Ok(Response::json(200, out))
 }
@@ -1378,6 +1377,7 @@ pub async fn add_member<H: HttpPost>(
     let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
+    crate::archive::not_locked(&drive)?;
     let given = req
         .json()
         .get("member")
@@ -1731,6 +1731,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         return Err(unverified("claim ticket", mac.is_none()));
     }
     crate::ban::not_banned(&drive)?;
+    crate::archive::not_locked(&drive)?;
     // the same pick-up asked again (its answer was lost): the same family, counted once - also
     // when it was the last one
     let once = Once::of(req, IdempotentScope::Claim, &format!("ticket:{hash}"))?;
@@ -1799,6 +1800,7 @@ pub async fn create_key<H: HttpPost>(
     let (_, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
+    crate::archive::not_locked(&drive)?;
     let body = req.json();
     // what a node reads (`rw` | `ro`, RCONTROL17 RC15); `r` and `w` as the apps write them
     let perms = match body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw") {
@@ -2374,6 +2376,7 @@ pub async fn restore<H: HttpPost>(
     let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
+    crate::archive::not_locked(&drive)?;
     let body = req.json();
     let prefix = body
         .get("prefix")
@@ -2884,10 +2887,6 @@ pub(crate) mod pending_tests;
 #[cfg(test)]
 #[path = "tests/refresh_tests.rs"]
 mod refresh_tests;
-
-#[cfg(test)]
-#[path = "tests/expiry_tests.rs"]
-mod expiry_tests;
 
 #[cfg(test)]
 #[path = "tests/announce_tests.rs"]

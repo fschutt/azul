@@ -234,6 +234,27 @@ pub fn read_only_refusal(why: azlin_proto::control::ReadOnlyWhy) -> (AzlinError,
 pub const ARCHIVED: &str =
     "drive is locked: unpaid past its read-only time, its files are in offline storage";
 
+/// Why a request to a bucket that is read-only for `read_only` is refused before anything else,
+/// if it is: a locked bucket (unpaid past its read-only time) serves nothing - no read, no
+/// listing, no presigned link - to anyone but the operator's credential (`operator`), which
+/// copies its files out to offline storage and back in.
+pub fn archived_refusal(
+    read_only: Option<azlin_proto::control::ReadOnlyWhy>,
+    operator: bool,
+) -> Option<&'static str> {
+    let why = read_only?;
+    (why.blocks_reads() && !operator).then_some(ARCHIVED)
+}
+
+/// The read-only reason the write gate weighs: none for the operator's credential on a locked
+/// bucket, whose writes bring its files back from offline storage.
+pub fn gate_reason(
+    read_only: Option<azlin_proto::control::ReadOnlyWhy>,
+    operator: bool,
+) -> Option<azlin_proto::control::ReadOnlyWhy> {
+    read_only.filter(|why| !(why.blocks_reads() && operator))
+}
+
 /// What the members of an operator's credential start with (`azctl` issues them, e.g. for
 /// `drives delete-objects`): a banned drive's deletes of reported objects come from these. A
 /// drive token's family never has such a member (the token server refuses the name).
@@ -574,6 +595,11 @@ impl S3Access for Auth {
             if let Some(why) = ban_refusal(row.ban_until, &op, presigned, operator, now()) {
                 return Err(errors::azlin(AzlinError::DriveBanned, why, &alt, &rid));
             }
+            // A locked drive: nothing at all but for the operator who moves its files.
+            let read_only = row.read_only.then_some(row.read_only_reason);
+            if let Some(why) = archived_refusal(read_only, operator) {
+                return Err(errors::azlin(AzlinError::DriveArchived, why, &alt, &rid));
+            }
             // the old copy of a moved bucket: reads, lists and the clean-up deletes, nothing new
             if is_write(&op)
                 && st.snap.moved_away(b)
@@ -590,7 +616,7 @@ impl S3Access for Auth {
             if is_write(&op) {
                 // An unpaid drive still takes its owner's deletes; a lockdown keeps them paused
                 // (the client waits out what is left of the pause). See write_gate.
-                let read_only = row.read_only.then_some(row.read_only_reason);
+                let read_only = gate_reason(read_only, operator);
                 match write_gate(&op, read_only, row.lockdown_until, now()) {
                     WriteGate::Open => {}
                     WriteGate::ReadOnly(reason) => {
