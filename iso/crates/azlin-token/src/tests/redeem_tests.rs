@@ -268,6 +268,88 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
     assert!(!wrote(&again, "update drives set period_until"), "nothing added twice");
 }
 
+/// A voucher that makes a new drive, its answer lost: the same request again (the same key) gets
+/// the same drive - its first family rotated once more, a new claim ticket - and nothing is
+/// spent or taken twice. Without it the voucher was spent on a drive nobody could open.
+#[test]
+fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
+    use crate::grant_tests::{after_first, family_in, generation_in, kept_row, sent_any, wrote, KEY};
+    use crate::price_tests::{decided, priced_answers, prices_cfg, sold, with_price};
+    use crate::tests::{service_on, Scripted};
+    const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let code = azlin_proto::voucher::generate();
+    let voucher: Row = vec![
+        ("tier", json!("100GB")),
+        ("months", json!(1)),
+        ("value_cents", json!(0)),
+        ("redeemed", json!(0)),
+        ("voided", json!(0)),
+    ];
+    let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
+    let slot: Row = vec![("slot", json!("p_1")), ("gen", json!(0)), ("sealed", json!(sealed))];
+    let script = |spent: bool| {
+        let ladder = with_price(decided(1, 0), "100GB", 299, 2_990);
+        let mut a = priced_answers(&[(ladder, true)]);
+        a.extend(rows("owner", false));
+        a.push(sold("100GB", 0, 0));
+        if !spent {
+            a.push(("from vouchers where code_hash", vec![voucher.clone()]));
+            a.push(("from drive_pool where tier", vec![slot.clone()]));
+        }
+        a
+    };
+    let run = |a: Vec<(&'static str, Vec<Row>)>, now: i64| {
+        let db = Scripted::new(a);
+        let probe = db.probe();
+        let svc = service_on(db);
+        {
+            let mut cfg = svc.cfg.lock().unwrap();
+            let year = cfg.year;
+            for id in crate::tiers::known_tier_ids() {
+                cfg.issuer_keys.insert(format!("{id}/{year}"), "a key".into());
+            }
+        }
+        let svc = svc.with_prices(prices_cfg());
+        let body = json!({ "code": code }).to_string();
+        let req = crate::grant_tests::keyed(call("POST", "/v1/vouchers/redeem", &body), KEY);
+        (ready(svc.handle(req, now)), probe)
+    };
+    let (r, first) = run(script(false), T);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert!(wrote(&first, "update vouchers set redeemed = 1"), "{:#?}", first.applied());
+    assert!(
+        wrote(&first, "insert into idempotent_answers"),
+        "the answer is kept with the spend: {:#?}",
+        first.applied()
+    );
+    // the answer never arrived; the voucher is spent and the pool slot gone by now
+    let granted = azlin_proto::rowsig::FamilyRow {
+        family: "f_first".into(),
+        drive: "d_x".into(),
+        member: "owner".into(),
+        current_hash: crate::token_hash(FIRST),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: T - 86_400,
+        last_used_at: Some(T - 86_400),
+        revoked_at: None,
+        current_used: false,
+    };
+    let a = after_first(script(true), kept_row(&first), &granted);
+    let (r, again) = run(a, T + 60);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    let token = body["drive_token"].as_str().unwrap_or_default();
+    assert_eq!(family_in(token), "f_first", "the drive of the first try: {body}");
+    assert_eq!(generation_in(token), 1, "its family rotated once more: {body}");
+    assert_eq!(body["claim"]["ticket"], json!(crate::pool::claim_ticket(token)), "{body}");
+    assert!(wrote(&again, "update drive_claims set ticket_hash"), "the new ticket counts");
+    assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
+    assert!(!sent_any(&again, "drive_pool"), "no second drive");
+}
+
 /// A banned drive spends no voucher either: it cannot use the days.
 #[test]
 fn a_banned_drive_spends_no_voucher() {
