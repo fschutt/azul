@@ -353,7 +353,11 @@ pub async fn other_inputs(rep: &mut Report) {
     };
     let sqld = gh_latest_tag("tursodatabase/libsql", "libsql-server-v").await;
     // Intel's microcode releases are tagged microcode-YYYYMMDD; a pin behind the newest is red
-    let ucode = gh_latest_tag("intel/Intel-Linux-Processor-Microcode-Data-Files", "microcode-").await;
+    let ucode = gh_latest_tag(
+        "intel/Intel-Linux-Processor-Microcode-Data-Files",
+        "microcode-",
+    )
+    .await;
     let debian = c
         .get(
             "https://hub.docker.com/v2/repositories/library/debian/tags?name=trixie-&page_size=100",

@@ -7,7 +7,7 @@ use azlin_proto::node_toml::MetaToml;
 use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::{pg_of, Placer};
-use azlin_proto::raft::{ChunkRef, ObjectMeta, PartMeta, RaftRequest};
+use azlin_proto::raft::{ChunkRef, ObjectMeta, PartMeta, QuotaCheck, RaftRequest};
 
 use super::*;
 use crate::s3d::cluster::shards::MapView;
@@ -191,15 +191,20 @@ fn a_placed_write_commits_with_its_proof_and_a_block_write_puts() {
         size: 10,
         session: Some([7; 16]),
         receipts: Vec::new(),
+        quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(100)),
     };
     let meta = ObjectMeta {
         chunks: placed.chunks.clone(),
         ..Default::default()
     };
     match placed.put_request("b".into(), "k".into(), meta.clone(), None, false) {
-        RaftRequest::Commit { proof, .. } => {
+        RaftRequest::Commit { proof, quota, .. } => {
             assert_eq!(proof.session, [7; 16]);
             assert!(!proof.checked, "the leader sets it after its check");
+            assert_eq!(
+                quota, placed.quota,
+                "the commit carries the session's check"
+            );
         }
         other => panic!("{other:?}"),
     }

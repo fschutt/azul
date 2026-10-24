@@ -26,10 +26,15 @@ use azlin_proto::master::{GenerationRow, Pin};
 use azlin_proto::placement::sign::{self as mapsign, MapMemory, MapRow};
 use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
-    SignedRow, Sold, SoldTier, TierState,
+    SignedRow, Sold, SoldTier, TierPrice, TierState,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use azlin_contract::{
+    Currency, LadderRef, Legal, Months, Prepay, RetentionAddon, Rfc3339, ScheduledChange,
+    StoredBytes, TierClosed, TierId, TierOffer, TierPriceWire, TiersAnswer,
+};
 
 use crate::{log_err, Config, Problem, Response, Service};
 
@@ -495,7 +500,30 @@ fn all_methods(cash: bool) -> Vec<&'static str> {
         .collect()
 }
 
-fn tier_json(t: &LadderTier, currency: &str, cash: bool) -> Value {
+/// The prices of a ladder tier in the contract's words (a currency that is not one is left out,
+/// and logged: a signed ladder names ISO codes only).
+fn prices_wire(prices: &BTreeMap<String, TierPrice>) -> BTreeMap<Currency, TierPriceWire> {
+    prices
+        .iter()
+        .filter_map(|(code, p)| match Currency::parse(code) {
+            Ok(currency) => Some((
+                currency,
+                TierPriceWire {
+                    month_cents: u64::try_from(p.month_cents).unwrap_or(0),
+                    year_cents: u64::try_from(p.year_cents).unwrap_or(0),
+                },
+            )),
+            Err(e) => {
+                log_err(&format!("prices: {e}"));
+                None
+            }
+        })
+        .collect()
+}
+
+/// A ladder tier as `GET /v1/tiers` offers it, priced in `currency`; `None` (logged) for a tier
+/// whose id or currency the contract cannot carry.
+fn tier_offer(t: &LadderTier, currency: &str, cash: bool) -> Option<TierOffer> {
     let p = t.price(currency);
     let methods: Vec<String> = if t.methods.is_empty() {
         all_methods(cash).into_iter().map(String::from).collect()
@@ -511,67 +539,114 @@ fn tier_json(t: &LadderTier, currency: &str, cash: bool) -> Value {
     } else {
         &prices::PREPAY_MONTHS
     };
-    json!({
-        "id": t.id,
-        "quota_bytes": t.quota_bytes,
-        "price_cents_month": p.filter(|_| !t.yearly_only).map(|p| p.month_cents),
-        "price_cents_year": p.map(|p| p.year_cents),
-        "currency": currency,
-        "prices": t.prices,
-        "yearly_only": t.yearly_only,
-        "methods": methods,
-        "first_month_free": true,
-        "prepay_months": months,
+    let prepay = months
+        .iter()
+        .filter_map(|m| {
+            u32::try_from(*m)
+                .ok()
+                .and_then(|m| Months::try_from(m).ok())
+        })
+        .collect();
+    let (id, currency, prepay) = match (
+        TierId::parse(&t.id),
+        Currency::parse(currency),
+        Prepay::new(prepay),
+    ) {
+        (Ok(id), Ok(currency), Ok(prepay)) => (id, currency, prepay),
+        _ => {
+            log_err(&format!(
+                "prices: the tier {:?} in {currency:?} is not offered: no contract id",
+                t.id
+            ));
+            return None;
+        }
+    };
+    let cents = |c: i64| u64::try_from(c).ok();
+    Some(TierOffer {
+        id,
+        quota: StoredBytes(u64::try_from(t.quota_bytes).unwrap_or(0)),
+        price_cents_month: p
+            .filter(|_| !t.yearly_only)
+            .and_then(|p| cents(p.month_cents)),
+        price_cents_year: p.and_then(|p| cents(p.year_cents)),
+        currency,
+        prices: prices_wire(&t.prices),
+        yearly_only: t.yearly_only,
+        methods,
+        first_month_free: true,
+        prepay,
+        closed: None,
+        waitlist: false,
+        reason: None,
     })
+}
+
+/// Why a tier is closed, in the contract's words.
+fn closed_wire(why: Closed) -> TierClosed {
+    match why {
+        Closed::CapacityFull => TierClosed::CapacityFull,
+        Closed::CapacityUnknown => TierClosed::CapacityUnknown,
+        Closed::NotSold => TierClosed::NotSold,
+        Closed::NotReady => TierClosed::NotReady,
+    }
 }
 
 /// The announced price changes, with the prices they move each tier to (null: the tier's price
 /// ends). AzDrive compares them with the version its checkout recorded.
-fn scheduled_json(view: &PriceView, now: i64) -> Value {
-    let out: Vec<Value> = view
-        .book
+fn scheduled_changes(view: &PriceView, now: i64) -> Vec<ScheduledChange> {
+    view.book
         .scheduled(now)
         .into_iter()
         .map(|c| {
             let from = view.book.version(c.from_version);
             let to = view.book.version(c.to_version);
-            let mut moves = serde_json::Map::new();
+            let mut moves = BTreeMap::new();
             for t in from.map(|l| l.tiers.as_slice()).unwrap_or(&[]) {
+                let Ok(id) = TierId::parse(&t.id) else {
+                    continue;
+                };
                 if !c.covers(&t.id) {
                     continue;
                 }
-                let next = to.and_then(|l| l.tier(&t.id)).map(|n| json!(n.prices));
-                moves.insert(t.id.clone(), next.unwrap_or(Value::Null));
+                let next = to
+                    .and_then(|l| l.tier(&t.id))
+                    .map(|n| prices_wire(&n.prices));
+                moves.insert(id, next);
             }
-            json!({
-                "id": c.id,
-                "from_version": c.from_version,
-                "to_version": c.to_version,
-                "announced_at": azlin_proto::time::rfc3339(c.announced_at),
-                "effective_at": azlin_proto::time::rfc3339(c.effective_at),
-                "prices": moves,
-                "note": c.note,
-            })
+            ScheduledChange {
+                id: c.id,
+                from_version: c.from_version,
+                to_version: c.to_version,
+                announced_at: Rfc3339::from_unix(c.announced_at),
+                effective_at: Rfc3339::from_unix(c.effective_at),
+                prices: moves,
+                note: c.note.clone(),
+            }
         })
-        .collect();
-    Value::Array(out)
+        .collect()
+}
+
+/// The legal texts the order screen shows, in the contract's words.
+fn legal_wire() -> Legal {
+    Legal {
+        withdrawal_consent: Some(String::from("I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).")),
+        sepa_prenotification: Some(String::from("The amount will be debited from your account on the 1st of each month; the first debit follows the free month.")),
+        small_amount_invoice: true,
+    }
 }
 
 /// The legal texts the order screen shows (`GET /v1/tiers`, `GET /v1/checkout/options`).
 pub fn legal() -> serde_json::Value {
-    json!({
-        "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
-        "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
-        "small_amount_invoice": true
-    })
+    serde_json::to_value(legal_wire()).unwrap_or_else(|_| json!({}))
 }
 
-/// `GET /v1/tiers?country=XX&currency=XYZ`: the active ladder's open tiers, the closed ones
-/// (`unavailable`, with a waitlist), the announced changes, the methods (`cash` only where the
-/// server takes cash by post, CONTRACT cash v1), the retention add-ons and the legal texts. Each
-/// tier is priced in the payer's currency (the asked one, else the declared country's own) where
-/// the signed ladder has a frozen row in it, else in the ladder's own; a country Azlin does not
-/// sell to is 403 `blocked_country`.
+/// `GET /v1/tiers?country=XX&currency=XYZ`, the contract's `TiersAnswer`: the active ladder's
+/// open tiers, the closed ones (`unavailable`, with a waitlist), the announced changes, the
+/// methods (`cash` only where the server takes cash by post, CONTRACT cash v1), the retention
+/// add-ons and the legal texts. Each tier is priced in the payer's currency (the asked one,
+/// else the declared country's own) where the signed ladder has a frozen row in it, else in the
+/// ladder's own, and names the periods it is sold for; a country Azlin does not sell to is 403
+/// `blocked_country`.
 pub async fn answer<H: HttpPost>(
     svc: &Service<H>,
     req: &crate::Request,
@@ -594,47 +669,58 @@ pub async fn answer<H: HttpPost>(
     let cash = svc.config().cash.is_some();
     let view = view(svc, now).await;
     let wanted = wanted.filter(|c| view.sells_in(c));
-    let mut out = json!({
-        "methods": all_methods(cash),
-        "retention_addons": [
-            {"id": "90d", "days": 90, "cents_per_tb_month": 99},
-            {"id": "1y", "days": 365, "cents_per_tb_month": 199}
+    let mut out = TiersAnswer {
+        tiers: Vec::new(),
+        unavailable: Vec::new(),
+        unavailable_reason: None,
+        methods: all_methods(cash).into_iter().map(String::from).collect(),
+        retention_addons: vec![
+            RetentionAddon {
+                id: String::from("90d"),
+                days: 90,
+                cents_per_tb_month: 99,
+            },
+            RetentionAddon {
+                id: String::from("1y"),
+                days: 365,
+                cents_per_tb_month: 199,
+            },
         ],
-        "legal": legal(),
-        "scheduled_changes": scheduled_json(&view, now),
-    });
+        legal: legal_wire(),
+        scheduled_changes: scheduled_changes(&view, now),
+        ladder: None,
+    };
     let Some(ladder) = view.active(now) else {
-        out["tiers"] = json!([]);
-        out["unavailable"] = json!([]);
-        out["unavailable_reason"] = json!("no_price_ladder");
-        return Ok(Response::json(200, out));
+        out.unavailable_reason = Some(String::from("no_price_ladder"));
+        return Ok(Response::answer(200, &out));
     };
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
-    let (mut open, mut closed) = (Vec::new(), Vec::new());
     for t in &ladder.tiers {
         let currency = wanted
             .as_deref()
             .filter(|w| t.price(w).is_some())
             .unwrap_or(ladder.currency.as_str());
-        let mut j = tier_json(t, currency, cash);
+        let Some(mut offer) = tier_offer(t, currency, cash) else {
+            continue;
+        };
         match gate.state(&t.id) {
-            TierState::Open => open.push(j),
+            TierState::Open => out.tiers.push(offer),
             TierState::Closed(why) => {
-                j["reason"] = json!("temporarily_unavailable");
-                j["waitlist"] = json!(true);
-                j["closed"] = json!(why);
-                closed.push(j);
+                offer.reason = Some(String::from("temporarily_unavailable"));
+                offer.waitlist = true;
+                offer.closed = Some(closed_wire(why));
+                out.unavailable.push(offer);
             }
         }
     }
-    out["tiers"] = Value::Array(open);
-    out["unavailable"] = Value::Array(closed);
-    out["ladder"] = json!({
-        "version": ladder.version,
-        "currency": ladder.currency,
-        "active_from": ladder.active_from.map(azlin_proto::time::rfc3339),
-    });
-    Ok(Response::json(200, out))
+    out.ladder = Currency::parse(&ladder.currency)
+        .ok()
+        .map(|currency| LadderRef {
+            version: ladder.version,
+            currency,
+            active_from: ladder.active_from.map(Rfc3339::from_unix),
+        });
+    Ok(Response::answer(200, &out))
 }
 
 /// One watched tier's fill, as the capacity status shows it.

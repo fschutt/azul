@@ -361,7 +361,8 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .as_ref()
         .and_then(|n| n.profile.clone())
         .ok_or("this node's row names no hardware profile (`azctl node set-site --profile`)")?;
-    let arch = azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
+    let arch =
+        azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
     let rows = node
         .control
         .active_images(&profile, arch.as_str())
@@ -378,7 +379,17 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .approver_lists()
         .await
         .map_err(|e| format!("approver lists: {e}"))?;
-    stage(node, version, &row.image_slug, row.manifest.as_bytes(), &sigs, &approvals, &lists, None).await
+    stage(
+        node,
+        version,
+        &row.image_slug,
+        row.manifest.as_bytes(),
+        &sigs,
+        &approvals,
+        &lists,
+        None,
+    )
+    .await
 }
 
 /// An image to install, from the control database ([`prepare`]) or pushed to the admin port
@@ -396,7 +407,8 @@ pub async fn stage(
     lists: &[azlin_proto::approval::ListRow],
     kernel: Option<Vec<u8>>,
 ) -> Result<Plan, String> {
-    let arch = azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
+    let arch =
+        azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
     let staging = under_init();
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let held = match (&floor.unreadable, &floor.highest) {
@@ -441,9 +453,17 @@ pub async fn stage(
         ));
     }
     if checked.manifest.channel == azlin_proto::image::Channel::Release || view.release_build {
-        let set = azlin_proto::approval::walk_chain(None, lists, &keys, checked.manifest.approvers_min)
-            .map_err(|e| format!("check 7: {e}"))?;
-        azlin_proto::approval::check_activation(approvals, manifest, &checked.manifest, &checked.key_id, &set, now())?;
+        let set =
+            azlin_proto::approval::walk_chain(None, lists, &keys, checked.manifest.approvers_min)
+                .map_err(|e| format!("check 7: {e}"))?;
+        azlin_proto::approval::check_activation(
+            approvals,
+            manifest,
+            &checked.manifest,
+            &checked.key_id,
+            &set,
+            now(),
+        )?;
     }
     if !staging {
         return Ok(Plan {
@@ -487,8 +507,9 @@ pub async fn stage(
     }
     let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
     match floor.permission_for(version) {
-        Some(p) => std::fs::write(&downgrade, p)
-            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
+        Some(p) => {
+            std::fs::write(&downgrade, p).map_err(|e| format!("{}: {e}", downgrade.display()))?
+        }
         None => match std::fs::remove_file(&downgrade) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -810,18 +831,25 @@ mod tests {
         let sys = tempfile::tempdir().unwrap();
         let devs = sys.path().join("bus/pci/devices");
         let drivers = sys.path().join("bus/pci/drivers");
-        for (addr, class, driver) in [("0000:18:00.0", "0x010700\n", Some("mpt3sas")), ("0000:02:00.0", "0x020000\n", None)] {
+        for (addr, class, driver) in [
+            ("0000:18:00.0", "0x010700\n", Some("mpt3sas")),
+            ("0000:02:00.0", "0x020000\n", None),
+        ] {
             std::fs::create_dir_all(devs.join(addr)).unwrap();
             std::fs::write(devs.join(addr).join("class"), class).unwrap();
             if let Some(d) = driver {
                 std::fs::create_dir_all(drivers.join(d)).unwrap();
-                std::os::unix::fs::symlink(drivers.join(d), devs.join(addr).join("driver")).unwrap();
+                std::os::unix::fs::symlink(drivers.join(d), devs.join(addr).join("driver"))
+                    .unwrap();
             }
         }
         let mut f = pci_functions(sys.path());
         f.sort_by(|a, b| a.class.cmp(&b.class));
         assert_eq!(f.len(), 2);
-        assert_eq!((f[0].class.as_str(), f[0].driver.as_deref()), ("0x010700", Some("mpt3sas")));
+        assert_eq!(
+            (f[0].class.as_str(), f[0].driver.as_deref()),
+            ("0x010700", Some("mpt3sas"))
+        );
         assert_eq!(f[1].driver, None);
         assert!(pci_functions(&sys.path().join("nothing")).is_empty());
     }

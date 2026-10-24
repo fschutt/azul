@@ -44,8 +44,14 @@ fn secrets_init_hands_a_new_recovery_key_back_as_data_and_never_writes_it_out() 
     let dir = tempfile::tempdir().unwrap();
     let (io, out, err) = io_in(dir.path());
     let done = secrets_init(io, Some("trial"), true).expect("secrets init");
-    let key = done.recovery.as_ref().expect("a new identity comes with its recovery key");
-    assert!(key.expose().starts_with("AGE-SECRET-KEY-"), "not an age identity");
+    let key = done
+        .recovery
+        .as_ref()
+        .expect("a new identity comes with its recovery key");
+    assert!(
+        key.expose().starts_with("AGE-SECRET-KEY-"),
+        "not an age identity"
+    );
     let said = format!("{}{}", out.text(), err.text());
     assert!(
         !said.contains("AGE-SECRET-KEY"),
@@ -75,12 +81,19 @@ fn a_second_secrets_init_finds_the_identity_and_has_no_new_key_to_keep() {
 fn secrets_init_has_a_plan_that_creates_nothing() {
     use clap::Parser;
     let cli = crate::ctl::Cli::try_parse_from(["azctl", "secrets", "init", "--local", "--dry-run"]);
-    assert!(cli.is_ok(), "AzCtl plans `secrets init --local --dry-run`: {:?}", cli.err());
+    assert!(
+        cli.is_ok(),
+        "AzCtl plans `secrets init --local --dry-run`: {:?}",
+        cli.err()
+    );
     let dir = tempfile::tempdir().unwrap();
     let (io, out, err) = io_in(dir.path());
     let plan = secrets_init_plan(io, Some("trial"), true).expect("the plan");
     assert!(plan.dry_run);
     assert!(!plan.steps.is_empty());
-    assert!(!dir.path().join("config").join("secrets").exists(), "the plan made the repo");
+    assert!(
+        !dir.path().join("config").join("secrets").exists(),
+        "the plan made the repo"
+    );
     assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
 }

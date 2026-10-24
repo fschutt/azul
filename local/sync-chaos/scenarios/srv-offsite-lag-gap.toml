@@ -9,9 +9,11 @@ status = "runnable"
 linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-lag-gap"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
-# Today's azcloud-kit sync treats the older index as a reset (an empty base): it deletes
-# nothing and sends the lag's files again, so this should pass; it cannot tell the restore
-# from an attack (see srv-restore-heals-from-clients and sec-remote-rollback).
+# The drill announces the restore when it is done (as `azctl offsite restore --wait` does): the
+# token server then names its epoch in every refresh, and the devices take the older index as
+# that restore and send the lag's files again. Without the announcement a client with the
+# rollback check refuses it (sec-remote-rollback); today's azcloud-kit sync treats any older
+# index as a reset and passes either way.
 devices = [{ name = "a" }, { name = "b" }]
 steps = [
   { do = "many", device = "a", dir = "old", count = 10, text_prefix = "old" },

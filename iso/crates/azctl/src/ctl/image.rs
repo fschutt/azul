@@ -20,13 +20,24 @@ use super::control::Ctl;
 use super::out::{self, Action};
 
 /// The files of an image in its staging directory, by artifact name.
-pub const FILES: [(&str, &str); 3] = [("kernel", "kernel"), ("iso", "iso"), ("disk", "disk.img.zst")];
+pub const FILES: [(&str, &str); 3] = [
+    ("kernel", "kernel"),
+    ("iso", "iso"),
+    ("disk", "disk.img.zst"),
+];
 
 /// The staging directory of `image_slug` at `version`.
 pub fn staging(image_slug: &str, version: &str) -> anyhow::Result<PathBuf> {
     azlin_proto::profile::parse_image_slug(image_slug).map_err(|e| out::err(out::USAGE, e))?;
-    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-    anyhow::ensure!(plain(version) && version != "." && version != "..", "{version:?} is not a version");
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    anyhow::ensure!(
+        plain(version) && version != "." && version != "..",
+        "{version:?} is not a version"
+    );
     let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
     Ok(PathBuf::from(home)
         .join(".cache/azlin/images")
@@ -44,15 +55,27 @@ pub struct Check {
 
 fn check(name: &str, r: Result<String, String>) -> Check {
     match r {
-        Ok(detail) => Check { name: name.into(), ok: true, detail },
-        Err(detail) => Check { name: name.into(), ok: false, detail },
+        Ok(detail) => Check {
+            name: name.into(),
+            ok: true,
+            detail,
+        },
+        Err(detail) => Check {
+            name: name.into(),
+            ok: false,
+            detail,
+        },
     }
 }
 
 /// The checks of a staged image that need no network: `SHA256SUMS` matches the files, the
 /// manifest reads, names this slug and version and lists every file's size and chunk hashes, its
 /// inputs are this azctl's pins, the kernel is under its cap, and no draft profile is covered.
-pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<ImageManifest>, Vec<Check>) {
+pub fn local_checks(
+    dir: &Path,
+    image_slug: &str,
+    version: &str,
+) -> (Option<ImageManifest>, Vec<Check>) {
     let mut out = Vec::new();
     let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap_or_default();
     let listed = azlin_proto::release::parse_sums(&sums);
@@ -68,7 +91,11 @@ pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<Imag
         if listed.is_empty() {
             bad.push("no SHA256SUMS".into());
         }
-        if bad.is_empty() { Ok(format!("{} files", listed.len())) } else { Err(bad.join("; ")) }
+        if bad.is_empty() {
+            Ok(format!("{} files", listed.len()))
+        } else {
+            Err(bad.join("; "))
+        }
     }));
     let bytes = std::fs::read(dir.join("manifest.json")).unwrap_or_default();
     let m = match ImageManifest::parse(&bytes) {
@@ -80,7 +107,13 @@ pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<Imag
     };
     out.push(check("the manifest names this image", {
         if m.image_slug == image_slug && m.version == version {
-            Ok(format!("{} {} ({}, {})", m.image_slug, m.version, m.arch, m.channel.as_str()))
+            Ok(format!(
+                "{} {} ({}, {})",
+                m.image_slug,
+                m.version,
+                m.arch,
+                m.channel.as_str()
+            ))
         } else {
             Err(format!("it names {} {}", m.image_slug, m.version))
         }
@@ -99,22 +132,45 @@ pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<Imag
         if m.artifact("kernel").is_none() {
             bad.push("no kernel".into());
         }
-        if bad.is_empty() { Ok("every chunk recomputed".into()) } else { Err(bad.join("; ")) }
+        if bad.is_empty() {
+            Ok("every chunk recomputed".into())
+        } else {
+            Err(bad.join("; "))
+        }
     }));
     out.push(check("the inputs are the pins of this azctl", {
         let pins = super::build::manifest_inputs();
         let diff: Vec<String> = pins
             .iter()
             .filter(|(k, v)| m.inputs.get(*k) != Some(v))
-            .map(|(k, v)| format!("{k}: {} pinned, {} built", v, m.inputs.get(k).map(String::as_str).unwrap_or("-")))
-            .chain(m.inputs.keys().filter(|k| !pins.contains_key(*k)).map(|k| format!("{k}: not pinned")))
+            .map(|(k, v)| {
+                format!(
+                    "{k}: {} pinned, {} built",
+                    v,
+                    m.inputs.get(k).map(String::as_str).unwrap_or("-")
+                )
+            })
+            .chain(
+                m.inputs
+                    .keys()
+                    .filter(|k| !pins.contains_key(*k))
+                    .map(|k| format!("{k}: not pinned")),
+            )
             .collect();
-        if diff.is_empty() { Ok(format!("{} inputs", pins.len())) } else { Err(diff.join("; ")) }
+        if diff.is_empty() {
+            Ok(format!("{} inputs", pins.len()))
+        } else {
+            Err(diff.join("; "))
+        }
     }));
     out.push(check("the kernel is under its cap", {
         match m.artifact("kernel") {
             Some(k) if k.size <= azlin_proto::image::KERNEL_CAP => Ok(format!("{} bytes", k.size)),
-            Some(k) => Err(format!("{} bytes, over {}", k.size, azlin_proto::image::KERNEL_CAP)),
+            Some(k) => Err(format!(
+                "{} bytes, over {}",
+                k.size,
+                azlin_proto::image::KERNEL_CAP
+            )),
             None => Err("no kernel".into()),
         }
     }));
@@ -122,11 +178,19 @@ pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<Imag
         let drafts: Vec<String> = m
             .profiles
             .iter()
-            .filter(|p| super::profiles::get(&p.slug).map(|f| f.draft).unwrap_or(true))
+            .filter(|p| {
+                super::profiles::get(&p.slug)
+                    .map(|f| f.draft)
+                    .unwrap_or(true)
+            })
             .map(|p| p.slug.clone())
             .collect();
         if drafts.is_empty() {
-            Ok(m.profiles.iter().map(|p| p.slug.as_str()).collect::<Vec<_>>().join(", "))
+            Ok(m.profiles
+                .iter()
+                .map(|p| p.slug.as_str())
+                .collect::<Vec<_>>()
+                .join(", "))
         } else {
             Err(format!("drafts or unknown: {}", drafts.join(", ")))
         }
@@ -152,41 +216,58 @@ fn tag_commit(tag: &str) -> Option<String> {
 /// the same device set.
 async fn control_checks(ctl: &Ctl, m: &ImageManifest) -> Vec<Check> {
     let mut out = Vec::new();
-    out.push(check("the manifest's commit is its tag's", match (m.channel, tag_commit(&m.version)) {
-        (_, Some(c)) if c == m.commit => Ok(c),
-        (_, Some(c)) => Err(format!("tag {} is {c}, the manifest says {}", m.version, m.commit)),
-        (Channel::Dev, None) => Ok(format!("a dev image of {}", m.commit)),
-        (Channel::Release, None) => Err(format!("no tag {} in this repository", m.version)),
-    }));
+    out.push(check(
+        "the manifest's commit is its tag's",
+        match (m.channel, tag_commit(&m.version)) {
+            (_, Some(c)) if c == m.commit => Ok(c),
+            (_, Some(c)) => Err(format!(
+                "tag {} is {c}, the manifest says {}",
+                m.version, m.commit
+            )),
+            (Channel::Dev, None) => Ok(format!("a dev image of {}", m.commit)),
+            (Channel::Release, None) => Err(format!("no tag {} in this repository", m.version)),
+        },
+    ));
     let existing = ctl
         .rows(
             "select version, state from images where image_slug = ?",
             args![m.image_slug.clone()],
         )
         .await;
-    out.push(check("the version is new and ordered for its line", match existing {
-        Err(e) => Err(format!("images: {e:#}")),
-        Ok(rows) => {
-            let ordered = azlin_proto::release::version_key(&m.version).is_some();
-            let taken = rows.iter().any(|r| r.get("version") == Some(&m.version));
-            let newest = rows
-                .iter()
-                .filter_map(|r| r.get("version").cloned())
-                .filter(|v| azlin_proto::release::version_key(v).is_some())
-                .max_by_key(|v| azlin_proto::release::version_key(v));
-            match (ordered || m.channel == Channel::Dev, taken, &newest) {
-                (false, _, _) => Err(format!("{} is not an ordered version", m.version)),
-                (_, true, _) => Err(format!("{} {} is in the control database already", m.image_slug, m.version)),
-                (_, _, Some(n)) if ordered && azlin_proto::release::is_downgrade(&m.version, n) => {
-                    Err(format!("{} is below {n}, the newest of the line", m.version))
+    out.push(check(
+        "the version is new and ordered for its line",
+        match existing {
+            Err(e) => Err(format!("images: {e:#}")),
+            Ok(rows) => {
+                let ordered = azlin_proto::release::version_key(&m.version).is_some();
+                let taken = rows.iter().any(|r| r.get("version") == Some(&m.version));
+                let newest = rows
+                    .iter()
+                    .filter_map(|r| r.get("version").cloned())
+                    .filter(|v| azlin_proto::release::version_key(v).is_some())
+                    .max_by_key(|v| azlin_proto::release::version_key(v));
+                match (ordered || m.channel == Channel::Dev, taken, &newest) {
+                    (false, _, _) => Err(format!("{} is not an ordered version", m.version)),
+                    (_, true, _) => Err(format!(
+                        "{} {} is in the control database already",
+                        m.image_slug, m.version
+                    )),
+                    (_, _, Some(n))
+                        if ordered && azlin_proto::release::is_downgrade(&m.version, n) =>
+                    {
+                        Err(format!(
+                            "{} is below {n}, the newest of the line",
+                            m.version
+                        ))
+                    }
+                    _ => Ok(newest
+                        .clone()
+                        .map(|n| format!("after {n}"))
+                        .unwrap_or_else(|| "the first of its line".into())),
                 }
-                _ => Ok(newest
-                    .clone()
-                    .map(|n| format!("after {n}"))
-                    .unwrap_or_else(|| "the first of its line".into())),
             }
-        }
-    }));
+        },
+    ));
     let rows = ctl
         .rows(
             "select slug, devices_sha256, confirmed_at, retired_at from hw_profiles",
@@ -194,19 +275,32 @@ async fn control_checks(ctl: &Ctl, m: &ImageManifest) -> Vec<Check> {
         )
         .await
         .unwrap_or_default();
-    out.push(check("every covered profile is registered with the same devices", {
-        let mut bad = Vec::new();
-        for p in &m.profiles {
-            match rows.iter().find(|r| r.get("slug") == Some(&p.slug)) {
-                None => bad.push(format!("{}: not registered", p.slug)),
-                Some(r) if r.get("devices_sha256") != Some(&p.devices_sha256) => bad.push(format!("{}: another device set", p.slug)),
-                Some(r) if r.get("confirmed_at").is_none_or(|v| v.is_empty()) => bad.push(format!("{}: a draft", p.slug)),
-                Some(r) if r.get("retired_at").is_some_and(|v| !v.is_empty()) => bad.push(format!("{}: retired", p.slug)),
-                Some(_) => {}
+    out.push(check(
+        "every covered profile is registered with the same devices",
+        {
+            let mut bad = Vec::new();
+            for p in &m.profiles {
+                match rows.iter().find(|r| r.get("slug") == Some(&p.slug)) {
+                    None => bad.push(format!("{}: not registered", p.slug)),
+                    Some(r) if r.get("devices_sha256") != Some(&p.devices_sha256) => {
+                        bad.push(format!("{}: another device set", p.slug))
+                    }
+                    Some(r) if r.get("confirmed_at").is_none_or(|v| v.is_empty()) => {
+                        bad.push(format!("{}: a draft", p.slug))
+                    }
+                    Some(r) if r.get("retired_at").is_some_and(|v| !v.is_empty()) => {
+                        bad.push(format!("{}: retired", p.slug))
+                    }
+                    Some(_) => {}
+                }
             }
-        }
-        if bad.is_empty() { Ok(format!("{} profile(s)", m.profiles.len())) } else { Err(bad.join("; ")) }
-    }));
+            if bad.is_empty() {
+                Ok(format!("{} profile(s)", m.profiles.len()))
+            } else {
+                Err(bad.join("; "))
+            }
+        },
+    ));
     out
 }
 
@@ -224,7 +318,13 @@ pub struct ImportDoc {
 
 /// `image import-ci --run <id> | --dir <path>`: the CI artifact of one image into its staging
 /// directory, then every check. A finding is not an error: the document lists it and the exit is 1.
-pub async fn import_ci(ctl: &Ctl, run: Option<&str>, dir: Option<&Path>, image_slug: &str, version: &str) -> anyhow::Result<ImportDoc> {
+pub async fn import_ci(
+    ctl: &Ctl,
+    run: Option<&str>,
+    dir: Option<&Path>,
+    image_slug: &str,
+    version: &str,
+) -> anyhow::Result<ImportDoc> {
     let stage = staging(image_slug, version)?;
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
@@ -238,7 +338,13 @@ pub async fn import_ci(ctl: &Ctl, run: Option<&str>, dir: Option<&Path>, image_s
             anyhow::ensure!(st.success(), "gh run download {id} --name {name} failed");
         }
         (None, Some(d)) => {
-            for f in ["kernel", "iso", "disk.img.zst", "manifest.json", "SHA256SUMS"] {
+            for f in [
+                "kernel",
+                "iso",
+                "disk.img.zst",
+                "manifest.json",
+                "SHA256SUMS",
+            ] {
                 if d.join(f).is_file() {
                     std::fs::copy(d.join(f), stage.join(f))?;
                 }
@@ -272,7 +378,11 @@ pub struct Reproduced {
 /// Compares the local build in `local` (`out/images/<slug>/`) with the staged CI artifacts in
 /// `stage`, file by file. Equal bytes everywhere: the owner's machine built what CI built.
 pub fn compare(local: &Path, stage: &Path) -> Vec<Reproduced> {
-    let hash = |p: PathBuf| std::fs::read(p).ok().map(|b| azlin_proto::hex(&azlin_proto::sha256(&b)));
+    let hash = |p: PathBuf| {
+        std::fs::read(p)
+            .ok()
+            .map(|b| azlin_proto::hex(&azlin_proto::sha256(&b)))
+    };
     ["kernel", "iso", "disk.img.zst", "manifest.json"]
         .iter()
         .map(|f| Reproduced {
@@ -295,11 +405,17 @@ pub fn reproduced(r: &[Reproduced]) -> Result<(), String> {
     if !r.iter().any(|x| x.file == "manifest.json") {
         return Err("no manifest to compare".into());
     }
-    if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad.join("; "))
+    }
 }
 
 fn short(h: &Option<String>) -> String {
-    h.as_deref().map(|h| h.get(..12).unwrap_or(h).to_string()).unwrap_or_else(|| "missing".into())
+    h.as_deref()
+        .map(|h| h.get(..12).unwrap_or(h).to_string())
+        .unwrap_or_else(|| "missing".into())
 }
 
 /// `image reproduce <slug> <version>`: the local build at the tag against CI's artifact;
@@ -308,7 +424,10 @@ pub fn reproduce(image_slug: &str, version: &str) -> anyhow::Result<Value> {
     let stage = staging(image_slug, version)?;
     let local = super::build::out_dir()?.join("images").join(image_slug);
     let r = compare(&local, &stage);
-    std::fs::write(stage.join("reproduced.json"), serde_json::to_vec_pretty(&r)?)?;
+    std::fs::write(
+        stage.join("reproduced.json"),
+        serde_json::to_vec_pretty(&r)?,
+    )?;
     let verdict = reproduced(&r);
     Ok(json!({
         "image_slug": image_slug,
@@ -327,10 +446,18 @@ pub fn manifest_diff(old: Option<&ImageManifest>, new: &ImageManifest) -> Vec<St
     let mut d = Vec::new();
     for (k, v) in &new.inputs {
         if old.inputs.get(k) != Some(v) {
-            d.push(format!("input {k}: {} -> {v}", old.inputs.get(k).map(String::as_str).unwrap_or("-")));
+            d.push(format!(
+                "input {k}: {} -> {v}",
+                old.inputs.get(k).map(String::as_str).unwrap_or("-")
+            ));
         }
     }
-    let slugs = |m: &ImageManifest| m.profiles.iter().map(|p| p.slug.clone()).collect::<Vec<_>>();
+    let slugs = |m: &ImageManifest| {
+        m.profiles
+            .iter()
+            .map(|p| p.slug.clone())
+            .collect::<Vec<_>>()
+    };
     for p in slugs(new).iter().filter(|p| !slugs(old).contains(p)) {
         d.push(format!("profile added: {p}"));
     }
@@ -364,19 +491,43 @@ async fn active_of(ctl: &Ctl, image_slug: &str) -> Option<ImageManifest> {
 /// `image sign <slug> <version> [--dev]`: every check again from the files (the import's, the
 /// reproduction compared anew), the difference from the active image shown, then the signature
 /// (the dev key's passphrase in phase A, Touch ID in phase B) written as `manifest.sig`.
-pub async fn sign(ctl: &Ctl, image_slug: &str, version: &str, dev: bool, pass: super::relkey::Passphrase, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn sign(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    dev: bool,
+    pass: super::relkey::Passphrase,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let stage = staging(image_slug, version)?;
     let (m, mut checks) = local_checks(&stage, image_slug, version);
-    let m = m.ok_or_else(|| out::err(out::REFUSED, format!("no readable manifest in {}", stage.display())))?;
+    let m = m.ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!("no readable manifest in {}", stage.display()),
+        )
+    })?;
     checks.extend(control_checks(ctl, &m).await);
     let local = super::build::out_dir()?.join("images").join(image_slug);
-    checks.push(check("the local build reproduced CI's bytes", reproduced(&compare(&local, &stage)).map(|_| "every file equal".into())));
-    checks.push(check("the signing key fits the channel", match (m.channel, dev) {
-        (Channel::Dev, true) | (Channel::Release, false) => Ok(m.channel.as_str().into()),
-        (Channel::Release, true) => Err("a release image is never signed with the dev key".into()),
-        (Channel::Dev, false) => Err("a dev image is signed with the dev key (--dev)".into()),
-    }));
-    let mut a = Action::new("image sign", dry_run, format!("sign {image_slug} {version}"));
+    checks.push(check(
+        "the local build reproduced CI's bytes",
+        reproduced(&compare(&local, &stage)).map(|_| "every file equal".into()),
+    ));
+    checks.push(check(
+        "the signing key fits the channel",
+        match (m.channel, dev) {
+            (Channel::Dev, true) | (Channel::Release, false) => Ok(m.channel.as_str().into()),
+            (Channel::Release, true) => {
+                Err("a release image is never signed with the dev key".into())
+            }
+            (Channel::Dev, false) => Err("a dev image is signed with the dev key (--dev)".into()),
+        },
+    ));
+    let mut a = Action::new(
+        "image sign",
+        dry_run,
+        format!("sign {image_slug} {version}"),
+    );
     a.details = json!({
         "image_slug": image_slug,
         "version": version,
@@ -390,7 +541,8 @@ pub async fn sign(ctl: &Ctl, image_slug: &str, version: &str, dev: bool, pass: s
     } else {
         "sign the manifest with the release key (Touch ID)".to_string()
     });
-    a.steps.push(format!("write {}", stage.join("manifest.sig").display()));
+    a.steps
+        .push(format!("write {}", stage.join("manifest.sig").display()));
     let failed: Vec<&Check> = checks.iter().filter(|c| !c.ok).collect();
     for c in &failed {
         a.warnings.push(format!("{}: {}", c.name, c.detail));
@@ -399,26 +551,42 @@ pub async fn sign(ctl: &Ctl, image_slug: &str, version: &str, dev: bool, pass: s
         return Ok(a);
     }
     if !failed.is_empty() {
-        return Err(out::err(out::REFUSED, format!("not signed: {}", a.warnings.join("; "))));
+        return Err(out::err(
+            out::REFUSED,
+            format!("not signed: {}", a.warnings.join("; ")),
+        ));
     }
     let key = super::relkey::signer(&super::dev::state_dir(), dev, pass)?;
     let bytes = std::fs::read(stage.join("manifest.json"))?;
     let sig = azlin_proto::image::sign_image(&key, &bytes);
     let kid = azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), &bytes, &sig)
-        .map_err(|e| anyhow::anyhow!("the signature does not verify against this azctl's release keys ({e})"))?;
+        .map_err(|e| {
+            anyhow::anyhow!("the signature does not verify against this azctl's release keys ({e})")
+        })?;
     std::fs::write(stage.join("manifest.sig"), &sig)?;
     a.finish(json!({ "key_id": kid, "sig": stage.join("manifest.sig") }));
     Ok(a)
 }
 
 /// The staged manifest, its bytes and its signature; refused unsigned.
-fn signed(image_slug: &str, version: &str) -> anyhow::Result<(PathBuf, Vec<u8>, ImageManifest, String, String)> {
+fn signed(
+    image_slug: &str,
+    version: &str,
+) -> anyhow::Result<(PathBuf, Vec<u8>, ImageManifest, String, String)> {
     let stage = staging(image_slug, version)?;
-    let bytes = std::fs::read(stage.join("manifest.json"))
-        .map_err(|e| out::err(out::NOT_FOUND, format!("{}: {e} (`azctl image import-ci`)", stage.display())))?;
+    let bytes = std::fs::read(stage.join("manifest.json")).map_err(|e| {
+        out::err(
+            out::NOT_FOUND,
+            format!("{}: {e} (`azctl image import-ci`)", stage.display()),
+        )
+    })?;
     let m = ImageManifest::parse(&bytes).map_err(|e| anyhow::anyhow!(e))?;
-    let sig = std::fs::read_to_string(stage.join("manifest.sig"))
-        .map_err(|_| out::err(out::REFUSED, format!("{image_slug} {version} is not signed: `azctl image sign` first")))?;
+    let sig = std::fs::read_to_string(stage.join("manifest.sig")).map_err(|_| {
+        out::err(
+            out::REFUSED,
+            format!("{image_slug} {version} is not signed: `azctl image sign` first"),
+        )
+    })?;
     let kid = azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), &bytes, &sig)
         .map_err(|e| out::err(out::REFUSED, format!("manifest.sig does not verify ({e})")))?;
     Ok((stage, bytes, m, sig, kid))
@@ -426,7 +594,13 @@ fn signed(image_slug: &str, version: &str) -> anyhow::Result<(PathBuf, Vec<u8>, 
 
 /// The statements `image upload` ends with, in one batch: the `images` row, the profiles it
 /// covers, its signature. The chunks are stored before (one per request).
-pub fn upload_rows(m: &ImageManifest, bytes: &[u8], sig: &str, kid: &str, now: i64) -> Vec<azlin_proto::hrana::Stmt> {
+pub fn upload_rows(
+    m: &ImageManifest,
+    bytes: &[u8],
+    sig: &str,
+    kid: &str,
+    now: i64,
+) -> Vec<azlin_proto::hrana::Stmt> {
     use azlin_proto::hrana::Stmt;
     let kernel = m.artifact("kernel");
     let mut v = vec![Stmt::new(
@@ -448,53 +622,106 @@ pub fn upload_rows(m: &ImageManifest, bytes: &[u8], sig: &str, kid: &str, now: i
     let id = "(select id from images where image_slug = ? and version = ?)";
     for p in &m.profiles {
         v.push(Stmt::new(
-            format!("insert into image_profiles(image_id, slug, devices_sha256) values({id}, ?, ?)"),
-            args![m.image_slug.clone(), m.version.clone(), p.slug.clone(), p.devices_sha256.clone()],
+            format!(
+                "insert into image_profiles(image_id, slug, devices_sha256) values({id}, ?, ?)"
+            ),
+            args![
+                m.image_slug.clone(),
+                m.version.clone(),
+                p.slug.clone(),
+                p.devices_sha256.clone()
+            ],
         ));
     }
     v.push(Stmt::new(
         format!("insert into image_sigs(image_id, key_id, sig, signed_at) values({id}, ?, ?, ?)"),
-        args![m.image_slug.clone(), m.version.clone(), kid, sig.trim().to_string(), now],
+        args![
+            m.image_slug.clone(),
+            m.version.clone(),
+            kid,
+            sig.trim().to_string(),
+            now
+        ],
     ));
     v
 }
 
 /// `image upload <slug> <version>`: signed, no row for it yet; every chunk into `release_blobs`
 /// (one per request, so a failed upload is re-run), then the rows in one batch.
-pub async fn upload(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn upload(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let (stage, bytes, m, sig, kid) = signed(image_slug, version)?;
-    let mut a = Action::new("image upload", dry_run, format!("upload {image_slug} {version} to the control database"));
+    let mut a = Action::new(
+        "image upload",
+        dry_run,
+        format!("upload {image_slug} {version} to the control database"),
+    );
     let mut chunks = 0usize;
     for (name, file) in FILES {
         if let Some(art) = m.artifact(name) {
             chunks += art.chunks.len();
-            a.steps.push(format!("{} chunks of {file} into release_blobs ({} bytes)", art.chunks.len(), art.size));
+            a.steps.push(format!(
+                "{} chunks of {file} into release_blobs ({} bytes)",
+                art.chunks.len(),
+                art.size
+            ));
         }
     }
-    a.steps.push("then in one batch: the images row (uploaded), the profiles it covers, its signature".into());
+    a.steps.push(
+        "then in one batch: the images row (uploaded), the profiles it covers, its signature"
+            .into(),
+    );
     a.details = json!({ "image_slug": image_slug, "version": version, "key_id": kid, "chunks": chunks, "profiles": m.profiles });
     let taken = ctl
-        .rows("select state from images where image_slug = ? and version = ?", args![image_slug, version])
+        .rows(
+            "select state from images where image_slug = ? and version = ?",
+            args![image_slug, version],
+        )
         .await?;
     if let Some(r) = taken.first() {
-        return Err(out::err(out::REFUSED, format!("{image_slug} {version} is in the control database already ({})", r.get("state").cloned().unwrap_or_default())));
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "{image_slug} {version} is in the control database already ({})",
+                r.get("state").cloned().unwrap_or_default()
+            ),
+        ));
     }
     let drafts: Vec<String> = m
         .profiles
         .iter()
-        .filter(|p| super::profiles::get(&p.slug).map(|f| f.draft).unwrap_or(true))
+        .filter(|p| {
+            super::profiles::get(&p.slug)
+                .map(|f| f.draft)
+                .unwrap_or(true)
+        })
         .map(|p| p.slug.clone())
         .collect();
     if !drafts.is_empty() {
-        return Err(out::err(out::REFUSED, format!("covers draft profiles: {} (capture and confirm them first)", drafts.join(", "))));
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "covers draft profiles: {} (capture and confirm them first)",
+                drafts.join(", ")
+            ),
+        ));
     }
     if dry_run {
         return Ok(a);
     }
     for (name, file) in FILES {
-        let Some(art) = m.artifact(name) else { continue };
+        let Some(art) = m.artifact(name) else {
+            continue;
+        };
         let body = std::fs::read(stage.join(file))?;
-        anyhow::ensure!(Artifact::of(name, &body) == *art, "{file} is not the file the manifest lists");
+        anyhow::ensure!(
+            Artifact::of(name, &body) == *art,
+            "{file} is not the file the manifest lists"
+        );
         let target = azlin_proto::image::blob_target(image_slug, name);
         for (seq, chunk) in body.chunks(azlin_proto::release::BLOB_CHUNK).enumerate() {
             ctl.client
@@ -509,12 +736,20 @@ pub async fn upload(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -
                 )
                 .await?;
         }
-        say!("{image_slug} {version}: {file} stored ({} chunks)", art.chunks.len());
+        say!(
+            "{image_slug} {version}: {file} stored ({} chunks)",
+            art.chunks.len()
+        );
     }
     ctl.client
         .execute_many(&upload_rows(&m, &bytes, &sig, &kid, azinit::util::now()))
         .await?;
-    ctl.log_done("ctl", "image-upload", Some(&format!("{image_slug} {version}"))).await;
+    ctl.log_done(
+        "ctl",
+        "image-upload",
+        Some(&format!("{image_slug} {version}")),
+    )
+    .await;
     a.finish(json!({ "state": "uploaded", "chunks": chunks }));
     Ok(a)
 }
@@ -522,11 +757,23 @@ pub async fn upload(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -
 /// `image verify <slug> <version>`: every chunk read back through the nodes' own read path (two
 /// rows per query, each against the manifest), the stored manifest byte for byte the signed local
 /// one, its signature against this azctl's keys; then `verified`.
-pub async fn verify(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn verify(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let (_stage, bytes, m, _sig, kid) = signed(image_slug, version)?;
-    let mut a = Action::new("image verify", dry_run, format!("read {image_slug} {version} back as a node does"));
-    a.steps.push("read every chunk of every artifact back and check it against the manifest".into());
-    a.steps.push("compare the stored manifest with the signed one, check its signature, set verified".into());
+    let mut a = Action::new(
+        "image verify",
+        dry_run,
+        format!("read {image_slug} {version} back as a node does"),
+    );
+    a.steps
+        .push("read every chunk of every artifact back and check it against the manifest".into());
+    a.steps.push(
+        "compare the stored manifest with the signed one, check its signature, set verified".into(),
+    );
     a.details = json!({ "image_slug": image_slug, "version": version, "key_id": kid });
     if dry_run {
         return Ok(a);
@@ -538,10 +785,22 @@ pub async fn verify(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -
             args![image_slug, version],
         )
         .await?;
-    let row = rows.iter().next().ok_or_else(|| out::err(out::NOT_FOUND, format!("{image_slug} {version} is not uploaded")))?;
-    anyhow::ensure!(row.str("manifest").as_bytes() == bytes.as_slice(), "the stored manifest is not the signed one");
-    azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), row.str("manifest").as_bytes(), &row.str("sig"))
-        .map_err(|e| anyhow::anyhow!("the stored signature: {e}"))?;
+    let row = rows.iter().next().ok_or_else(|| {
+        out::err(
+            out::NOT_FOUND,
+            format!("{image_slug} {version} is not uploaded"),
+        )
+    })?;
+    anyhow::ensure!(
+        row.str("manifest").as_bytes() == bytes.as_slice(),
+        "the stored manifest is not the signed one"
+    );
+    azlin_proto::image::verify_image(
+        &super::release::trusted_pubkeys(),
+        row.str("manifest").as_bytes(),
+        &row.str("sig"),
+    )
+    .map_err(|e| anyhow::anyhow!("the stored signature: {e}"))?;
     let mut read = 0u64;
     for (name, _) in FILES {
         if let Some(art) = m.artifact(name) {
@@ -566,7 +825,14 @@ pub async fn verify(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -
 /// The approval file checked as azctl checks it before it stores it: every image field against
 /// azctl's own manifest, the nonce's form, `expires` not passed, and the signature against the
 /// approver chain the control database holds, walked from the genesis with this azctl's keys.
-pub fn check_approval(text: &str, bytes: &[u8], m: &ImageManifest, kid: &str, lists: &[azlin_proto::approval::ListRow], now: i64) -> Result<String, String> {
+pub fn check_approval(
+    text: &str,
+    bytes: &[u8],
+    m: &ImageManifest,
+    kid: &str,
+    lists: &[azlin_proto::approval::ListRow],
+    now: i64,
+) -> Result<String, String> {
     let a = azlin_proto::approval::Activation::parse(text)?;
     let nonce = a.get("nonce");
     if nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -574,15 +840,25 @@ pub fn check_approval(text: &str, bytes: &[u8], m: &ImageManifest, kid: &str, li
     }
     let expires: i64 = a.get("expires").parse().map_err(|_| "expires: a time")?;
     if now > expires {
-        return Err(format!("the approval reached azctl after it expired ({expires})"));
+        return Err(format!(
+            "the approval reached azctl after it expired ({expires})"
+        ));
     }
-    let set = azlin_proto::approval::walk_chain(None, lists, &super::release::trusted_pubkeys(), m.approvers_min)?;
+    let set = azlin_proto::approval::walk_chain(
+        None,
+        lists,
+        &super::release::trusted_pubkeys(),
+        m.approvers_min,
+    )?;
     azlin_proto::approval::check_activation(&[text.to_string()], bytes, m, kid, &set, now)
 }
 
 pub(super) async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
     Ok(ctl
-        .rows("select seq, doc, sigs from approver_sets order by seq", vec![])
+        .rows(
+            "select seq, doc, sigs from approver_sets order by seq",
+            vec![],
+        )
         .await?
         .iter()
         .map(|r| azlin_proto::approval::ListRow {
@@ -596,20 +872,43 @@ pub(super) async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto:
 /// `image activate <slug> <version> --approval <file> --confirm <version>`: a verified image goes
 /// live; a release image only with a phone's approval, checked here and stored for the nodes,
 /// which check it again (check 7). Never automatic, never part of another command.
-pub async fn activate(ctl: &Ctl, image_slug: &str, version: &str, approval: Option<&Path>, confirm: &str, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn activate(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    approval: Option<&Path>,
+    confirm: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let (_stage, bytes, m, _sig, kid) = signed(image_slug, version)?;
-    let mut a = Action::new("image activate", dry_run, format!("put {image_slug} {version} live"));
+    let mut a = Action::new(
+        "image activate",
+        dry_run,
+        format!("put {image_slug} {version} live"),
+    );
     let rows = ctl
-        .rows("select id, state from images where image_slug = ? and version = ?", args![image_slug, version])
+        .rows(
+            "select id, state from images where image_slug = ? and version = ?",
+            args![image_slug, version],
+        )
         .await?;
-    let row = rows.first().ok_or_else(|| out::err(out::NOT_FOUND, format!("{image_slug} {version} is not uploaded")))?;
+    let row = rows.first().ok_or_else(|| {
+        out::err(
+            out::NOT_FOUND,
+            format!("{image_slug} {version} is not uploaded"),
+        )
+    })?;
     let state = row.get("state").cloned().unwrap_or_default();
     let id: i64 = row.get("id").and_then(|i| i.parse().ok()).unwrap_or(0);
     let servers: Vec<String> = ctl
         .nodes(None)
         .await?
         .into_iter()
-        .filter(|n| n.profile.as_ref().is_some_and(|p| m.profiles.iter().any(|c| &c.slug == p)))
+        .filter(|n| {
+            n.profile
+                .as_ref()
+                .is_some_and(|p| m.profiles.iter().any(|c| &c.slug == p))
+        })
         .map(|n| n.name)
         .collect();
     a.details = json!({ "image_slug": image_slug, "version": version, "channel": m.channel.as_str(), "state": state, "servers": servers });
@@ -617,31 +916,56 @@ pub async fn activate(ctl: &Ctl, image_slug: &str, version: &str, approval: Opti
         Channel::Release => "check the phone's approval and store it for the nodes".into(),
         Channel::Dev => "a dev image: no approval (dev builds only take it)".into(),
     });
-    a.steps.push("set the image active: `azctl rollout start` can name its version".into());
+    a.steps
+        .push("set the image active: `azctl rollout start` can name its version".into());
     if state != "verified" {
-        a.warnings.push(format!("the image is {state}, not verified (`azctl image verify`)"));
+        a.warnings.push(format!(
+            "the image is {state}, not verified (`azctl image verify`)"
+        ));
     }
     if dry_run {
         return Ok(a);
     }
     if confirm != version {
-        return Err(out::needs_confirmation(&format!("put {image_slug} {version} live? (--confirm {version})")));
+        return Err(out::needs_confirmation(&format!(
+            "put {image_slug} {version} live? (--confirm {version})"
+        )));
     }
-    anyhow::ensure!(state == "verified", "{image_slug} {version} is {state}: only a verified image goes live");
+    anyhow::ensure!(
+        state == "verified",
+        "{image_slug} {version} is {state}: only a verified image goes live"
+    );
     if m.channel == Channel::Release {
-        let path = approval.ok_or_else(|| out::err(out::REFUSED, "a release image goes live only with a phone's approval (--approval <file>)"))?;
+        let path = approval.ok_or_else(|| {
+            out::err(
+                out::REFUSED,
+                "a release image goes live only with a phone's approval (--approval <file>)",
+            )
+        })?;
         let text = std::fs::read_to_string(path)?;
         let lists = approver_lists(ctl).await?;
-        let who = check_approval(&text, &bytes, &m, &kid, &lists, azinit::util::now()).map_err(|e| out::err(out::REFUSED, e))?;
+        let who = check_approval(&text, &bytes, &m, &kid, &lists, azinit::util::now())
+            .map_err(|e| out::err(out::REFUSED, e))?;
         ctl.client
-            .execute("insert into image_approvals(image_id, approval_text) values(?, ?)", args![id, text])
+            .execute(
+                "insert into image_approvals(image_id, approval_text) values(?, ?)",
+                args![id, text],
+            )
             .await?;
         say!("approval of {who} stored");
     }
     ctl.client
-        .execute("update images set state = 'active', activated_at = ? where id = ?", args![azinit::util::now(), id])
+        .execute(
+            "update images set state = 'active', activated_at = ? where id = ?",
+            args![azinit::util::now(), id],
+        )
         .await?;
-    ctl.log_done("ctl", "image-activate", Some(&format!("{image_slug} {version}"))).await;
+    ctl.log_done(
+        "ctl",
+        "image-activate",
+        Some(&format!("{image_slug} {version}")),
+    )
+    .await;
     a.finish(json!({ "state": "active", "servers": servers }));
     Ok(a)
 }
@@ -650,11 +974,24 @@ pub async fn activate(ctl: &Ctl, image_slug: &str, version: &str, approval: Opti
 /// signed image straight to a node's admin port, with its approval and the approver lists (the
 /// cache of the last read, `approvers.json` in the staging directory); the node checks 1-7 and
 /// the kernel itself, behind its upgrade gate.
-pub async fn push(ops: &super::ops::Ops, image_slug: &str, version: &str, node: &str, approval: Option<&Path>, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn push(
+    ops: &super::ops::Ops,
+    image_slug: &str,
+    version: &str,
+    node: &str,
+    approval: Option<&Path>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let (stage, bytes, m, sig, _kid) = signed(image_slug, version)?;
-    let mut a = Action::new("image push", dry_run, format!("push {image_slug} {version} to {node}'s admin port"));
+    let mut a = Action::new(
+        "image push",
+        dry_run,
+        format!("push {image_slug} {version} to {node}'s admin port"),
+    );
     a.steps.push(format!("POST /admin/image on {node}: the manifest, its signature, the approval, the approver lists, the kernel"));
-    a.steps.push("the node checks it as an image from the control database, drains and hands over".into());
+    a.steps.push(
+        "the node checks it as an image from the control database, drains and hands over".into(),
+    );
     a.details = json!({ "image_slug": image_slug, "version": version, "node": node });
     if dry_run {
         return Ok(a);
@@ -662,16 +999,28 @@ pub async fn push(ops: &super::ops::Ops, image_slug: &str, version: &str, node: 
     let n = ops.ctl.node_by_name(node).await?;
     let lists = match approver_lists(&ops.ctl).await {
         Ok(l) => {
-            std::fs::write(stage.join("approvers.json"), serde_json::to_vec(&l.iter().map(|x| json!({"seq": x.seq, "doc": x.doc, "sigs": x.sigs})).collect::<Vec<_>>())?)?;
+            std::fs::write(
+                stage.join("approvers.json"),
+                serde_json::to_vec(
+                    &l.iter()
+                        .map(|x| json!({"seq": x.seq, "doc": x.doc, "sigs": x.sigs}))
+                        .collect::<Vec<_>>(),
+                )?,
+            )?;
             serde_json::from_slice::<Value>(&std::fs::read(stage.join("approvers.json"))?)?
         }
-        Err(_) => serde_json::from_slice::<Value>(&std::fs::read(stage.join("approvers.json")).unwrap_or_else(|_| b"[]".to_vec()))?,
+        Err(_) => serde_json::from_slice::<Value>(
+            &std::fs::read(stage.join("approvers.json")).unwrap_or_else(|_| b"[]".to_vec()),
+        )?,
     };
     let approvals: Vec<String> = match approval {
         Some(p) => vec![std::fs::read_to_string(p)?],
         None => Vec::new(),
     };
-    anyhow::ensure!(m.channel == Channel::Dev || !approvals.is_empty(), "a release image needs its phone approval (--approval)");
+    anyhow::ensure!(
+        m.channel == Channel::Dev || !approvals.is_empty(),
+        "a release image needs its phone approval (--approval)"
+    );
     let head = json!({
         "image_slug": image_slug,
         "version": version,
@@ -683,7 +1032,10 @@ pub async fn push(ops: &super::ops::Ops, image_slug: &str, version: &str, node: 
     let mut body = serde_json::to_vec(&head)?;
     body.push(b'\n');
     body.extend_from_slice(&std::fs::read(stage.join("kernel"))?);
-    let base = ops.checked_admin_url(&n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let base = ops
+        .checked_admin_url(&n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let mut r = ops
         .http
         .post(format!("{base}/admin/image"))
@@ -703,7 +1055,12 @@ pub async fn push(ops: &super::ops::Ops, image_slug: &str, version: &str, node: 
 /// `image media <slug> <version> --iso|--disk`: the image's boot media from the control database,
 /// every chunk checked against the signed manifest, into the local cache (checked again on every
 /// use). Only a verified or active image: what a new server boots is what the nodes run.
-pub async fn media(ctl: &Ctl, image_slug: &str, version: &str, artifact: &str) -> anyhow::Result<PathBuf> {
+pub async fn media(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    artifact: &str,
+) -> anyhow::Result<PathBuf> {
     let file = FILES
         .iter()
         .find(|(n, _)| *n == artifact)
@@ -716,12 +1073,22 @@ pub async fn media(ctl: &Ctl, image_slug: &str, version: &str, artifact: &str) -
             args![image_slug, version],
         )
         .await?;
-    let row = rows.iter().next().ok_or_else(|| out::err(out::NOT_FOUND, format!("{image_slug} {version} is not a verified or active image")))?;
+    let row = rows.iter().next().ok_or_else(|| {
+        out::err(
+            out::NOT_FOUND,
+            format!("{image_slug} {version} is not a verified or active image"),
+        )
+    })?;
     let bytes = row.str("manifest").into_bytes();
     azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), &bytes, &row.str("sig"))
         .map_err(|e| anyhow::anyhow!("the image's signature: {e}"))?;
     let m = ImageManifest::parse(&bytes).map_err(|e| anyhow::anyhow!(e))?;
-    let art = m.artifact(artifact).ok_or_else(|| out::err(out::NOT_FOUND, format!("{image_slug} {version} has no {artifact}")))?;
+    let art = m.artifact(artifact).ok_or_else(|| {
+        out::err(
+            out::NOT_FOUND,
+            format!("{image_slug} {version} has no {artifact}"),
+        )
+    })?;
     let dir = staging(image_slug, version)?.join("media");
     let path = dir.join(file);
     if let Ok(b) = std::fs::read(&path) {
@@ -809,10 +1176,13 @@ fn staging_root() -> PathBuf {
 pub fn newest_staged(root: &Path) -> Option<(String, String, PathBuf)> {
     let mut newest: Option<(std::time::SystemTime, String, String, PathBuf)> = None;
     for slug in std::fs::read_dir(root).ok()?.flatten() {
-        let Ok(versions) = std::fs::read_dir(slug.path()) else { continue };
+        let Ok(versions) = std::fs::read_dir(slug.path()) else {
+            continue;
+        };
         for version in versions.flatten() {
             let dir = version.path();
-            let Ok(at) = std::fs::metadata(dir.join("manifest.json")).and_then(|m| m.modified()) else {
+            let Ok(at) = std::fs::metadata(dir.join("manifest.json")).and_then(|m| m.modified())
+            else {
                 continue;
             };
             if newest.as_ref().is_none_or(|(t, ..)| at > *t) {
@@ -830,7 +1200,13 @@ pub fn newest_staged(root: &Path) -> Option<(String, String, PathBuf)> {
 
 /// The prepared image staged in `dir`, its steps from the files there; `images` says whether
 /// Turso has it, `active` is its line's active manifest (the differences).
-pub fn prepared_of(dir: &Path, image_slug: &str, version: &str, images: &[ImageRow], active: Option<&ImageManifest>) -> PreparedImage {
+pub fn prepared_of(
+    dir: &Path,
+    image_slug: &str,
+    version: &str,
+    images: &[ImageRow],
+    active: Option<&ImageManifest>,
+) -> PreparedImage {
     let (m, checks) = local_checks(dir, image_slug, version);
     let imported_at = std::fs::metadata(dir.join("manifest.json"))
         .and_then(|m| m.modified())
@@ -848,9 +1224,18 @@ pub fn prepared_of(dir: &Path, image_slug: &str, version: &str, images: &[ImageR
         imported_at,
         reproduced,
         signed: dir.join("manifest.sig").is_file(),
-        uploaded: images.iter().any(|i| i.image_slug == image_slug && i.version == version),
-        differences: m.as_ref().map(|m| manifest_diff(active, m)).unwrap_or_default(),
-        errors: checks.iter().filter(|c| !c.ok).map(|c| c.name.clone()).collect(),
+        uploaded: images
+            .iter()
+            .any(|i| i.image_slug == image_slug && i.version == version),
+        differences: m
+            .as_ref()
+            .map(|m| manifest_diff(active, m))
+            .unwrap_or_default(),
+        errors: checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| c.name.clone())
+            .collect(),
     }
 }
 
@@ -880,7 +1265,9 @@ pub async fn list(ctl: &Ctl) -> anyhow::Result<Vec<ImageRow>> {
             vec![],
         )
         .await?;
-    let num = |r: &std::collections::BTreeMap<String, String>, k: &str| r.get(k).and_then(|v| v.parse::<i64>().ok());
+    let num = |r: &std::collections::BTreeMap<String, String>, k: &str| {
+        r.get(k).and_then(|v| v.parse::<i64>().ok())
+    };
     Ok(rows
         .iter()
         .map(|r| ImageRow {
@@ -939,14 +1326,32 @@ pub fn gc_plan(images: &[(String, String, String)], in_use: &[String]) -> Vec<(S
 
 /// `image retire <slug> <version>`: no node is told to run it, it is not a rollback target; then
 /// `retired`, and `image gc` may take its chunks.
-pub async fn retire(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -> anyhow::Result<Action> {
-    let mut a = Action::new("image retire", dry_run, format!("retire {image_slug} {version}"));
+pub async fn retire(
+    ctl: &Ctl,
+    image_slug: &str,
+    version: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let mut a = Action::new(
+        "image retire",
+        dry_run,
+        format!("retire {image_slug} {version}"),
+    );
     a.destructive = true;
-    let wanted: Vec<String> = ctl.nodes(None).await?.into_iter().filter_map(|n| n.desired_release).collect();
+    let wanted: Vec<String> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .filter_map(|n| n.desired_release)
+        .collect();
     if wanted.iter().any(|w| w == version) {
-        return Err(out::err(out::REFUSED, format!("a node is told to run {version}")));
+        return Err(out::err(
+            out::REFUSED,
+            format!("a node is told to run {version}"),
+        ));
     }
-    a.steps.push("set the image retired; its chunks go with the next `image gc --apply`".into());
+    a.steps
+        .push("set the image retired; its chunks go with the next `image gc --apply`".into());
     if dry_run {
         return Ok(a);
     }
@@ -963,16 +1368,36 @@ pub async fn retire(ctl: &Ctl, image_slug: &str, version: &str, dry_run: bool) -
 /// `image gc [--apply]`: the chunks [`gc_plan`] names (a dry run unless `--apply`), and chunk sets
 /// older than a day with no images row (an interrupted upload).
 pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
-    let mut a = Action::new("image gc", !apply, "delete the image chunks no node can need");
+    let mut a = Action::new(
+        "image gc",
+        !apply,
+        "delete the image chunks no node can need",
+    );
     a.destructive = true;
     let images: Vec<(String, String, String)> = ctl
         .rows("select image_slug, version, state from images", vec![])
         .await?
         .iter()
-        .map(|r| (r.get("image_slug").cloned().unwrap_or_default(), r.get("version").cloned().unwrap_or_default(), r.get("state").cloned().unwrap_or_default()))
+        .map(|r| {
+            (
+                r.get("image_slug").cloned().unwrap_or_default(),
+                r.get("version").cloned().unwrap_or_default(),
+                r.get("state").cloned().unwrap_or_default(),
+            )
+        })
         .collect();
-    let mut in_use: Vec<String> = ctl.statuses().await?.into_iter().filter_map(|s| s.release).collect();
-    in_use.extend(ctl.nodes(None).await?.into_iter().filter_map(|n| n.desired_release));
+    let mut in_use: Vec<String> = ctl
+        .statuses()
+        .await?
+        .into_iter()
+        .filter_map(|s| s.release)
+        .collect();
+    in_use.extend(
+        ctl.nodes(None)
+            .await?
+            .into_iter()
+            .filter_map(|n| n.desired_release),
+    );
     let plan = gc_plan(&images, &in_use);
     for (target, version) in &plan {
         a.steps.push(format!("delete {target} {version}"));
@@ -983,8 +1408,12 @@ pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
     }
     let mut deleted = 0u64;
     for (target, version) in &plan {
-        match ctl.client
-            .execute("delete from release_blobs where target = ? and version = ?", args![target.clone(), version.clone()])
+        match ctl
+            .client
+            .execute(
+                "delete from release_blobs where target = ? and version = ?",
+                args![target.clone(), version.clone()],
+            )
             .await
         {
             Ok(n) => deleted += n,
@@ -1023,8 +1452,14 @@ mod tests {
         std::fs::write(dir.join("kernel"), kernel).unwrap();
         std::fs::write(dir.join("manifest.json"), m.to_bytes()).unwrap();
         let sums = azlin_proto::release::format_sums(&[
-            azlin_proto::release::SumEntry { sha256: azlin_proto::hex(&azlin_proto::sha256(kernel)), file: "kernel".into() },
-            azlin_proto::release::SumEntry { sha256: azlin_proto::hex(&azlin_proto::sha256(&m.to_bytes())), file: "manifest.json".into() },
+            azlin_proto::release::SumEntry {
+                sha256: azlin_proto::hex(&azlin_proto::sha256(kernel)),
+                file: "kernel".into(),
+            },
+            azlin_proto::release::SumEntry {
+                sha256: azlin_proto::hex(&azlin_proto::sha256(&m.to_bytes())),
+                file: "manifest.json".into(),
+            },
         ]);
         std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
     }
@@ -1039,7 +1474,9 @@ mod tests {
         // a kernel swapped after the manifest was written
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
         let (_, checks) = local_checks(d.path(), "generic-x86-v1", "v1.2.0");
-        assert!(checks.iter().any(|c| !c.ok && c.name.contains("SHA256SUMS")));
+        assert!(checks
+            .iter()
+            .any(|c| !c.ok && c.name.contains("SHA256SUMS")));
         assert!(checks.iter().any(|c| !c.ok && c.name.contains("chunk")));
     }
 
@@ -1062,9 +1499,15 @@ mod tests {
         assert_eq!(reproduced(&compare(local.path(), ci.path())), Ok(()));
         staged(ci.path(), b"the kernel, built elsewhere", |_| {});
         let why = reproduced(&compare(local.path(), ci.path())).unwrap_err();
-        assert!(why.contains("kernel") && why.contains("manifest.json"), "{why}");
+        assert!(
+            why.contains("kernel") && why.contains("manifest.json"),
+            "{why}"
+        );
         std::fs::remove_file(local.path().join("kernel")).unwrap();
-        assert!(reproduced(&compare(local.path(), ci.path())).is_err(), "a file the local build lacks");
+        assert!(
+            reproduced(&compare(local.path(), ci.path())).is_err(),
+            "a file the local build lacks"
+        );
     }
 
     #[test]
@@ -1085,7 +1528,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t640 = super::super::profiles::get("t640-x86-v4-xfs12disk").unwrap();
         staged(d.path(), b"k", |m| {
-            m.profiles = vec![azlin_proto::image::CoveredProfile { slug: t640.slug.clone(), devices_sha256: t640.devices_sha256() }]
+            m.profiles = vec![azlin_proto::image::CoveredProfile {
+                slug: t640.slug.clone(),
+                devices_sha256: t640.devices_sha256(),
+            }]
         });
         let (_, checks) = local_checks(d.path(), "generic-x86-v1", "v1.2.0");
         let drafts = checks.iter().find(|c| c.name.contains("draft")).unwrap();
@@ -1096,7 +1542,10 @@ mod tests {
     fn the_upload_ends_with_one_batch_of_the_row_its_profiles_and_its_signature() {
         let d = tempfile::tempdir().unwrap();
         staged(d.path(), b"k", |m| {
-            m.profiles = vec![azlin_proto::image::CoveredProfile { slug: "qemu-x86-v1-virtio".into(), devices_sha256: "ab".into() }]
+            m.profiles = vec![azlin_proto::image::CoveredProfile {
+                slug: "qemu-x86-v1-virtio".into(),
+                devices_sha256: "ab".into(),
+            }]
         });
         let bytes = std::fs::read(d.path().join("manifest.json")).unwrap();
         let m = ImageManifest::parse(&bytes).unwrap();
@@ -1119,19 +1568,34 @@ mod tests {
                     other => rusqlite::types::Value::Text(format!("{other:?}")),
                 })
                 .collect();
-            db.execute(&s.sql, rusqlite::params_from_iter(params)).unwrap_or_else(|e| panic!("{e}: {}", s.sql));
+            db.execute(&s.sql, rusqlite::params_from_iter(params))
+                .unwrap_or_else(|e| panic!("{e}: {}", s.sql));
         }
     }
 
     #[test]
     fn gc_keeps_what_runs_and_the_rollback_target_and_the_newest_media() {
         let img = |v: &str, st: &str| ("generic-x86-v1".to_string(), v.to_string(), st.to_string());
-        let images = [img("v1.0.0", "retired"), img("v1.1.0", "retired"), img("v1.2.0", "active"), img("v1.3.0", "active")];
+        let images = [
+            img("v1.0.0", "retired"),
+            img("v1.1.0", "retired"),
+            img("v1.2.0", "active"),
+            img("v1.3.0", "active"),
+        ];
         let plan = gc_plan(&images, &["v1.3.0".to_string()]);
-        let has = |t: &str, v: &str| plan.iter().any(|(pt, pv)| pt == &format!("generic-x86-v1/{t}") && pv == v);
+        let has = |t: &str, v: &str| {
+            plan.iter()
+                .any(|(pt, pv)| pt == &format!("generic-x86-v1/{t}") && pv == v)
+        };
         assert!(has("kernel", "v1.0.0") && has("kernel", "v1.1.0"));
-        assert!(!has("kernel", "v1.2.0"), "the rollback target and an active image stay");
-        assert!(!has("kernel", "v1.3.0") && !has("iso", "v1.3.0"), "what runs, with its media");
+        assert!(
+            !has("kernel", "v1.2.0"),
+            "the rollback target and an active image stay"
+        );
+        assert!(
+            !has("kernel", "v1.3.0") && !has("iso", "v1.3.0"),
+            "what runs, with its media"
+        );
         assert!(has("iso", "v1.2.0"), "older media go");
     }
 
@@ -1139,7 +1603,8 @@ mod tests {
     fn the_difference_from_the_active_image_names_inputs_profiles_drivers_and_floor() {
         let d = tempfile::tempdir().unwrap();
         staged(d.path(), b"k", |_| {});
-        let new = ImageManifest::parse(&std::fs::read(d.path().join("manifest.json")).unwrap()).unwrap();
+        let new =
+            ImageManifest::parse(&std::fs::read(d.path().join("manifest.json")).unwrap()).unwrap();
         let mut old = new.clone();
         old.drivers = vec!["tg3".into()];
         old.floor = Some("v1.0.0".into());
@@ -1173,19 +1638,40 @@ mod tests {
         at(&older, 1_000_000);
         at(&newer, 2_000_000);
         let (slug, version, dir) = newest_staged(root.path()).expect("two are staged");
-        assert_eq!((slug.as_str(), version.as_str()), ("generic-x86-v1", "v1.2.0"));
+        assert_eq!(
+            (slug.as_str(), version.as_str()),
+            ("generic-x86-v1", "v1.2.0")
+        );
         let p = prepared_of(&dir, &slug, &version, &[], None);
         assert_eq!(p.imported_at, Some(2_000_000));
         assert!(!p.signed && !p.uploaded && p.reproduced.is_none(), "{p:?}");
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.differences, ["the first image of its line"]);
         // reproduced, signed and uploaded, each from its own evidence
-        let same = |f: &str| Reproduced { file: f.into(), local: Some("a".into()), ci: Some("a".into()) };
-        std::fs::write(dir.join("reproduced.json"), serde_json::to_vec(&vec![same("kernel"), same("manifest.json")]).unwrap()).unwrap();
+        let same = |f: &str| Reproduced {
+            file: f.into(),
+            local: Some("a".into()),
+            ci: Some("a".into()),
+        };
+        std::fs::write(
+            dir.join("reproduced.json"),
+            serde_json::to_vec(&vec![same("kernel"), same("manifest.json")]).unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.join("manifest.sig"), "azlin-image-v1 k sig").unwrap();
-        let in_turso = ImageRow { image_slug: slug.clone(), version: version.clone(), ..ImageRow::default() };
+        let in_turso = ImageRow {
+            image_slug: slug.clone(),
+            version: version.clone(),
+            ..ImageRow::default()
+        };
         let p = prepared_of(&dir, &slug, &version, &[in_turso], None);
-        assert!(p.signed && p.uploaded && p.reproduced == Some(true), "{p:?}");
-        assert!(newest_staged(&root.path().join("nothing")).is_none(), "no staging folder: nothing prepared");
+        assert!(
+            p.signed && p.uploaded && p.reproduced == Some(true),
+            "{p:?}"
+        );
+        assert!(
+            newest_staged(&root.path().join("nothing")).is_none(),
+            "no staging folder: nothing prepared"
+        );
     }
 }

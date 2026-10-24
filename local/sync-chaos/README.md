@@ -28,7 +28,7 @@ with the time of every run; `SYNCCHAOS_WORK` sets the sandbox folder (default
 | `reference` | `synchaos/refsync.py`: the smallest sync that keeps every rule; a test oracle, not a product | everything that needs no stack |
 | `mutant:<name>` | the reference with one protection off (`refsync.MUTANTS`; `a+b` switches two off) | `--selftest` |
 | `azcloud` | `azcloud sync`, the sync AzDrive ships today (azcloud-kit), on a plain drive of the local stack (`AZCLOUD_BIN`, `. local/state/env`) | scenarios without harness faults or tampering, and the server scenarios |
-| `engine` | the v1 engine | pending: it is not built yet |
+| `engine` | `azsync`, the v1 engine (azcloud-kit's sync with its journal, loop detector, operations log, problem list, retries, quarantine marks and base database) against this harness's own drive folder (`AZSYNC_BIN`; azul: `cargo build -p azcloud-kit --features state-db --bin azsync`) | everything the reference runs: it answers the folder's faults and tampering itself |
 
 The selftest is what makes a scenario trustworthy: it must pass on the reference and fail on each
 mutant in its `catches`. A scenario that passes with its protection off tests nothing.
@@ -79,10 +79,30 @@ corrupt_blob, truncate_blob, raw_key, raw_entry, features), `pair`, `unpair`, `w
 `corrupt_state`, `repeat`, `sleep`, `run`, `check` (any check, between steps).
 
 **Checks.** `file`, `link`, `files_count`, `conflict_copies`, `trash_has`, `trash_empty`,
-`no_temp_files`, `converged`, `kept_live`, `kept`, `kept_soak`, `outside_untouched`,
+`no_temp_files`, `quarantined`, `converged`, `kept_live`, `kept`, `kept_soak`, `outside_untouched`,
 `remote_never_has`, `remote_file`, `remote_count`, `remote_consistent`, `remote_puts`, `problem`
 (code or code_any, key, absent, when = "last"), `max_ops`, `retry_after_respected`,
 `free_at_least`, `last_pass_quiet`, `state_private`, `mtime`, `run_ok`.
+
+## AzDrive's E2E scenarios
+
+The same scenarios also run inside AzDrive itself, through azul's E2E runner: AzDrive registers
+`drive_*` commands (azul `examples/azul-drive/e2e/COMMANDS.md`) that make remotes and devices,
+pair folders through AzDrive's own pairing, run passes through its own sync jobs, crash or pause
+a pass at the engine's named points, inject the faults above, tamper with a remote and run the
+checks above by the same names and fields. One JSON file per scenario or catalogue entry lives
+in azul `examples/azul-drive/e2e/sync/`, named after it:
+
+```sh
+# in the azul checkout, after building libazul with the debug server and AzDrive
+examples/azul-drive/scripts/e2e_sync.sh                     # every scenario
+examples/azul-drive/scripts/e2e_sync.sh examples/azul-drive/e2e/sync/res-crash-after-commit.json
+```
+
+A step `{ do = "write", device = "a", path = "x", text = "y" }` is `{ "op": "drive_write",
+"device": "a", "path": "x", "text": "y" }`; a check `{ check = "converged" }` is
+`{ "op": "drive_check", "check": "converged" }`. What only a process can do (`kill -9`, a real
+power cut, volumes, a shell) stays here.
 
 ## Where each mode runs
 

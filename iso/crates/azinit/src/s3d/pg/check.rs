@@ -236,7 +236,9 @@ async fn read_pos(members: &Members, view: &View, key: ShardKey) -> Read {
                     got: None,
                 }
             }
-            Err(ReadFail::Unavailable(_)) => state = ShardState::Unreachable,
+            Err(ReadFail::Unavailable(_)) | Err(ReadFail::Unreadable(_)) => {
+                state = ShardState::Unreachable
+            }
         }
     }
     Read {

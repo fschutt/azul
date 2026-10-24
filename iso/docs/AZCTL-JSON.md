@@ -584,8 +584,17 @@ device token), and the opt-in client error counts.
  "revocations":[{"member":null,"not_before":1759800000,"created_at":1759800000}],
  "revoked_token_families":[{"family":"f1","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
  "restores":[{"id":2,"prefix":"","as_of":1759700000,"requested_at":1759800000,"status":"done","done_at":1759800100,"objects":12,"error":null}],
+ "restore_announcements":[{"epoch":1,"kind":"point_in_time","as_of":1759700000,"prefix":"","announced_at":1759800000,"announced_by":"device","verified":true}],
+ "shares":[{"id":"s_1","owner":"d_x","grantee":"d_y","prefix":"shared/","perms":"rw","cap_bytes":5000000000,"created_at":1759800000,"accepted_at":1759800100,"revoked_at":null,"verified":true}],
  "events":[{"node_id":1,"at":1759800000,"level":"warn","kind":"lockdown_refused","message":"...","count":1}]}
 ```
+
+- `shares`: the folders the drive shares and the shares it took (S14), newest first; a read-write
+  share's `cap_bytes` comes off the grantee's quota while it is taken; `verified` when a generation
+  the keychain holds signed the row (only those count at the nodes).
+- `restore_announcements`: the restores announced to the bucket's devices, newest first (`offsite
+  restore --wait`, `offsite announce`, a drive's own point-in-time restore); `verified` when a
+  generation the keychain holds signed it, since only those reach the devices.
 
 - `ban_reason`, `ban_until`: a ban (CONTRACT ban v1, `drives ban`); the log names `ban`,
   `ban_locked`, `unban`, `objects_deleted` with the operator (`ctl:<login>`).
@@ -1062,15 +1071,24 @@ A failed drill is a finding (exit 1).
 {"contract":1,"command":"offsite status","env":"dev","at":1759900000,
  "target":"http://127.0.0.1:8797/","lag_secs":0,"waiting":false,"last_error":null,"copied_objects":42,
  "copied_bytes":104857600,"snapshot_index":1200,"updated_at":1759899990,
- "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[]}}
+ "audit":{"running":false,"checked":0,"last":{"started_at":1759890000,"done_at":1759890060,"checked":42,
+   "read_back":1,"read_bytes":2500000,"found":1,"rewritten":1,
+   "gaps":[{"path":"objects/00ab.../00000000000000000017-1f2e3d4c5b6a7980.obj","version":17,"kind":"Missing","rewritten":true}]}},
+ "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[],"buckets":[{"bucket":"d-x","as_of":1759800000}]}}
 ```
+
+`audit` is the copy's audit: whether a pass is running and the last finished one; each gap's `kind` is
+`"Missing"`, `"NoSidecar"` or `{"Damaged": "<why>"}`, and `rewritten` says it was written again from the
+server (one that was not stays for the next pass).
 
 `lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
 the leader does); `waiting` says whether any version waits at all (a version written this second has a lag
 of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k> [--dry-run]` answers
 an action document (`"action":"offsite repair"`, planned first like every other action) whose `result` is
 `{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
-restore's totals (a `failed` entry is a finding, exit 1).
+restore's totals (a `failed` entry is a finding, exit 1) and `"announced":[{"bucket","epoch"}]`, the
+restore announced to each bucket's devices. `offsite announce --bucket <b>... | --node <n> [--as-of <t>]`
+answers `{"announced":[{"bucket","epoch"}]}` (`{"dry_run":true,"buckets":[...]}` with `--dry-run`).
 
 ### `backup drill --from <file>`
 

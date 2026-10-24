@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use azlin_proto::raft::{ChunkRef, RaftRequest};
+use azlin_proto::raft::{ChunkRef, QuotaCheck, RaftRequest};
 use bytes::Bytes;
 
 use super::*;
@@ -163,7 +163,7 @@ async fn an_overwrite_after_a_cached_read_returns_the_new_data() {
         meta: Default::default(),
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: QuotaCheck::of_quota(None),
     });
     assert!(!cache.contains(&key(&c1, 0)));
     assert!(!cache.contains(&key(&c2, 0)));
@@ -214,7 +214,7 @@ async fn a_delete_a_completed_upload_a_purge_and_a_restore_give_their_names_bloc
         at: 1,
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: QuotaCheck::of_quota(None),
     });
     assert!(!in_cache(1));
     cache.on_applied(&RaftRequest::Restore {

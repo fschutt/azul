@@ -282,7 +282,8 @@ pub struct AlertsDoc {
     pub channels: ChannelsDoc,
 }
 
-/// [`alerts_doc_with`] without silences.
+/// [`alerts_doc_with`] without silences (the tests' shorthand).
+#[cfg(test)]
 pub fn alerts_doc(
     pages: &[PageRow],
     mutes: &[Mute],

@@ -61,8 +61,8 @@ pub struct Io {
     /// (a hidden passphrase, `init`'s prompts) fails with what to pass instead.
     pub terminal: bool,
     /// Whether this run is the only one in its process (the CLI). The server roles (`token`,
-    /// `lb`, `proxy`, `acme-mock`, `pay-sandbox`) install a process-wide logger and run until the
-    /// process ends, so they refuse to run inside another program's process.
+    /// `dev-lb`, `proxy`, `acme-mock`, `pay-sandbox`) install a process-wide logger and run until
+    /// the process ends, so they refuse to run inside another program's process.
     pub owns_process: bool,
     /// How the run starts azctl again as a child process.
     pub self_command: SelfCommand,

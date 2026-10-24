@@ -67,6 +67,7 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
             part.chunks.len()
         }
+        RaftRequest::Charged { inner, .. } => entry_chunks(inner),
         _ => 0,
     }
 }
@@ -340,7 +341,7 @@ mod tests {
             },
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(u64::MAX)),
         };
         assert_eq!(entry_chunks(&put(3)), 3);
         assert!(entry_fits(&put(MAX_CHUNKS_PER_ENTRY)));

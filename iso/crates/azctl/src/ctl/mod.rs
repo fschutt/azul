@@ -60,9 +60,9 @@ pub mod overflow;
 pub mod payments;
 pub mod prices;
 pub mod prices_charts;
-pub mod rebalance;
 pub mod profiles;
 pub mod providers;
+pub mod rebalance;
 pub mod release;
 pub mod relkey;
 pub mod secrets;
@@ -1272,12 +1272,31 @@ pub enum OffsiteCmd {
         dry_run: bool,
     },
     /// Writes every live object of the copy into a new server through its normal write path.
+    /// With --wait, every bucket it wrote is announced to its devices when it is done (see
+    /// `offsite announce`).
     Restore {
         #[arg(long)]
         node: String,
-        /// Wait until the restore is done and show its totals.
+        /// Wait until the restore is done, show its totals and announce it.
         #[arg(long)]
         wait: bool,
+    },
+    /// Announces a restore to the devices of the buckets it covered (signed, one epoch up): they
+    /// take the older index they meet as this restore and send again what it lacks, instead of
+    /// refusing it as a rollback. `restore --wait` does it itself.
+    Announce {
+        /// A bucket (repeat for more).
+        #[arg(long)]
+        bucket: Vec<String>,
+        /// Every bucket of this server's block.
+        #[arg(long)]
+        node: Option<String>,
+        /// The moment the restored data is from (RFC 3339 or unix seconds), when known.
+        #[arg(long)]
+        as_of: Option<String>,
+        /// The plan only: the buckets it would announce.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -3085,7 +3104,7 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone, images).
+        /// Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -3547,13 +3566,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Profile { cmd } => {
             let e = env_of(&cfg, &env);
             match cmd {
-                ProfileCmd::Capture { file, slug, out: path } => {
+                ProfileCmd::Capture {
+                    file,
+                    slug,
+                    out: path,
+                } => {
                     let text = std::fs::read_to_string(&file)?;
                     let profile = profiles::capture_to_profile(&text, &slug)
                         .map_err(|m| out::err(out::USAGE, m))?;
-                    match &path {
-                        Some(p) => std::fs::write(p, &profile)?,
-                        None => {}
+                    if let Some(p) = &path {
+                        std::fs::write(p, &profile)?;
                     }
                     let shown = profile.clone();
                     out::emit(
@@ -4358,11 +4380,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         ));
                     }
                     let added = devsim::node_add(dc.as_deref()).await?;
-                    let a = done("dev node add", added.summary(), serde_json::to_value(&added)?);
+                    let a = done(
+                        "dev node add",
+                        added.summary(),
+                        serde_json::to_value(&added)?,
+                    );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 } else {
                     let name = name.ok_or_else(|| {
-                        out::err(out::USAGE, format!("`dev node {action}` needs the node's name"))
+                        out::err(
+                            out::USAGE,
+                            format!("`dev node {action}` needs the node's name"),
+                        )
                     })?;
                     dev::node(&action, &name)?;
                     let a = done(
@@ -4412,7 +4441,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         out::emit(&a, Action::text)?;
                     } else {
                         let added = devsim::disk_add(&node, size).await?;
-                        let a = done("dev disk add", added.summary(), serde_json::to_value(&added)?);
+                        let a = done(
+                            "dev disk add",
+                            added.summary(),
+                            serde_json::to_value(&added)?,
+                        );
                         out::emit(&a, |a| format!("{}\n", a.summary))?;
                     }
                 }
@@ -4423,7 +4456,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     let ops = ops::Ops::new(cfg.clone(), dev::DEV_ENV.into())?;
                     let a = devsim::disk_evacuate(&ops, &node, &disk, yes, dry_run).await?;
-                    out::emit(&a, |a| devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+                    out::emit(&a, |a| {
+                        devenv::action_text(a, |a| format!("{}\n", a.summary))
+                    })?;
                 }
             },
             DevCmd::Restart { part } => {
@@ -4835,27 +4870,28 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             TestCmd::Kernel { profile, keep } => {
                 let all = vm::Target::names();
-                let wanted: Vec<String> = if profile.is_empty() || profile.iter().any(|t| t == "all")
-                {
-                    all.iter()
-                        .map(|t| t.to_string())
-                        .filter(|t| {
-                            profile.iter().any(|x| x == "all")
-                                || testing::kernel::Target::parse(t)
-                                    .and_then(|t| t.kernel())
-                                    .is_ok()
-                        })
-                        .collect()
-                } else {
-                    profile
-                };
+                let wanted: Vec<String> =
+                    if profile.is_empty() || profile.iter().any(|t| t == "all") {
+                        all.iter()
+                            .map(|t| t.to_string())
+                            .filter(|t| {
+                                profile.iter().any(|x| x == "all")
+                                    || testing::kernel::Target::parse(t)
+                                        .and_then(|t| t.kernel())
+                                        .is_ok()
+                            })
+                            .collect()
+                    } else {
+                        profile
+                    };
                 anyhow::ensure!(
                     !wanted.is_empty(),
                     "no kernel in iso/out/images/: `azctl build --kernels` or download the CI artifact"
                 );
                 let mut suites = Vec::new();
                 for t in wanted {
-                    suites.push(testing::kernel::boot_test(vm::Target::for_profile(&t)?, keep).await);
+                    suites
+                        .push(testing::kernel::boot_test(vm::Target::for_profile(&t)?, keep).await);
                 }
                 return Ok(testing::summary(&suites));
             }
@@ -4979,11 +5015,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             let mut cfg2 = cfg.clone();
             match cmd {
-                SecretsCmd::Init { local, dry_run: true } => {
+                SecretsCmd::Init {
+                    local,
+                    dry_run: true,
+                } => {
                     let a = secrets::init_plan(&cfg2, local)?;
                     out::emit(&a, Action::text)?;
                 }
-                SecretsCmd::Init { local, dry_run: false } => {
+                SecretsCmd::Init {
+                    local,
+                    dry_run: false,
+                } => {
                     let done_init = secrets::init(&mut cfg2, local)?;
                     out::emit(&secrets_init_action(&done_init), |a| {
                         secrets_init_text(a, done_init.recovery.as_ref())
@@ -5473,7 +5515,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     passphrase_stdin,
                 } => {
                     let _ = &e;
-                    let kid = release::allow_downgrade(&version, &file, dev, passphrase_of(passphrase_stdin))?;
+                    let kid = release::allow_downgrade(
+                        &version,
+                        &file,
+                        dev,
+                        passphrase_of(passphrase_stdin),
+                    )?;
                     let a = done(
                         "release allow-downgrade",
                         format!(
@@ -5507,7 +5554,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     dry_run,
                                 },
                             )?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
                         ReleaseKeyCmd::Import {
                             dev,
@@ -5524,7 +5573,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     dry_run,
                                 },
                             )?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
                         ReleaseKeyCmd::Status => {
                             let d = relkey::status(&state);
@@ -5538,12 +5589,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Image { cmd } => {
             let e = env_of(&cfg, &env);
             match cmd {
-                ImageCmd::Reproduce { image_slug, version } => {
+                ImageCmd::Reproduce {
+                    image_slug,
+                    version,
+                } => {
                     let d = image::reproduce(&image_slug, &version)?;
                     let ok = d["reproduced"].as_bool().unwrap_or(false);
                     let text = format!(
                         "{image_slug} {version}: {}\n",
-                        if ok { "the local build reproduced CI's bytes".to_string() } else { format!("NOT reproduced: {}", d["differences"].as_str().unwrap_or("")) }
+                        if ok {
+                            "the local build reproduced CI's bytes".to_string()
+                        } else {
+                            format!(
+                                "NOT reproduced: {}",
+                                d["differences"].as_str().unwrap_or("")
+                            )
+                        }
                     );
                     out::emit(&d, |_| text)?;
                     if !ok {
@@ -5560,7 +5621,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 let mut t: String = d
                                     .images
                                     .iter()
-                                    .map(|i| format!("{:<20} {:<12} {:<6} {:<9} {} approval(s)\n", i.image_slug, i.version, i.arch, i.state, i.approvals))
+                                    .map(|i| {
+                                        format!(
+                                            "{:<20} {:<12} {:<6} {:<9} {} approval(s)\n",
+                                            i.image_slug, i.version, i.arch, i.state, i.approvals
+                                        )
+                                    })
                                     .collect();
                                 if let Some(p) = &d.prepared {
                                     t.push_str(&format!(
@@ -5575,44 +5641,128 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 t
                             })?;
                         }
-                        ImageCmd::ImportCi { image_slug, version, run, dir } => {
-                            let d = image::import_ci(&ctl, run.as_deref(), dir.as_deref(), &image_slug, &version).await?;
+                        ImageCmd::ImportCi {
+                            image_slug,
+                            version,
+                            run,
+                            dir,
+                        } => {
+                            let d = image::import_ci(
+                                &ctl,
+                                run.as_deref(),
+                                dir.as_deref(),
+                                &image_slug,
+                                &version,
+                            )
+                            .await?;
                             let ok = d.ok;
                             out::emit(&d, |d| {
                                 d.checks
                                     .iter()
-                                    .map(|c| format!("{} {:<58} {}\n", if c.ok { "ok  " } else { "FAIL" }, c.name, c.detail))
+                                    .map(|c| {
+                                        format!(
+                                            "{} {:<58} {}\n",
+                                            if c.ok { "ok  " } else { "FAIL" },
+                                            c.name,
+                                            c.detail
+                                        )
+                                    })
                                     .collect()
                             })?;
                             if !ok {
                                 return Ok(1);
                             }
                         }
-                        ImageCmd::Sign { image_slug, version, dev, passphrase_stdin, dry_run } => {
-                            let a = image::sign(&ctl, &image_slug, &version, dev, passphrase_of(passphrase_stdin), dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        ImageCmd::Sign {
+                            image_slug,
+                            version,
+                            dev,
+                            passphrase_stdin,
+                            dry_run,
+                        } => {
+                            let a = image::sign(
+                                &ctl,
+                                &image_slug,
+                                &version,
+                                dev,
+                                passphrase_of(passphrase_stdin),
+                                dry_run,
+                            )
+                            .await?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
-                        ImageCmd::Upload { image_slug, version, dry_run } => {
+                        ImageCmd::Upload {
+                            image_slug,
+                            version,
+                            dry_run,
+                        } => {
                             live_guard_unless(dry_run, &e, yes)?;
                             let a = image::upload(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
-                        ImageCmd::Verify { image_slug, version, dry_run } => {
+                        ImageCmd::Verify {
+                            image_slug,
+                            version,
+                            dry_run,
+                        } => {
                             let a = image::verify(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
-                        ImageCmd::Activate { image_slug, version, approval, confirm, dry_run } => {
+                        ImageCmd::Activate {
+                            image_slug,
+                            version,
+                            approval,
+                            confirm,
+                            dry_run,
+                        } => {
                             live_guard_unless(dry_run, &e, yes)?;
-                            let a = image::activate(&ctl, &image_slug, &version, approval.as_deref(), &confirm, dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            let a = image::activate(
+                                &ctl,
+                                &image_slug,
+                                &version,
+                                approval.as_deref(),
+                                &confirm,
+                                dry_run,
+                            )
+                            .await?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
-                        ImageCmd::Push { image_slug, version, node, approval, dry_run } => {
+                        ImageCmd::Push {
+                            image_slug,
+                            version,
+                            node,
+                            approval,
+                            dry_run,
+                        } => {
                             live_guard_unless(dry_run, &e, yes)?;
                             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
-                            let a = image::push(&ops, &image_slug, &version, &node, approval.as_deref(), dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            let a = image::push(
+                                &ops,
+                                &image_slug,
+                                &version,
+                                &node,
+                                approval.as_deref(),
+                                dry_run,
+                            )
+                            .await?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
-                        ImageCmd::Media { image_slug, version, iso, disk } => {
+                        ImageCmd::Media {
+                            image_slug,
+                            version,
+                            iso,
+                            disk,
+                        } => {
                             let what = match (iso, disk) {
                                 (true, false) => "iso",
                                 (false, true) => "disk",
@@ -5620,19 +5770,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             };
                             let path = image::media(&ctl, &image_slug, &version, what).await?;
                             let text = format!("{}\n", path.display());
-                            out::emit(&json!({ "image_slug": image_slug, "version": version, "media": what, "path": path }), |_| text)?;
+                            out::emit(
+                                &json!({ "image_slug": image_slug, "version": version, "media": what, "path": path }),
+                                |_| text,
+                            )?;
                         }
-                        ImageCmd::Retire { image_slug, version, dry_run } => {
+                        ImageCmd::Retire {
+                            image_slug,
+                            version,
+                            dry_run,
+                        } => {
                             live_guard_unless(dry_run, &e, yes)?;
                             let a = image::retire(&ctl, &image_slug, &version, dry_run).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
                         ImageCmd::Gc { apply } => {
                             if apply {
                                 live_guard(&e, yes)?;
                             }
                             let a = image::gc(&ctl, apply).await?;
-                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                            out::emit(&a, |a| {
+                                action_text(a, |a| format!("{}: done\n", a.summary))
+                            })?;
                         }
                     }
                 }
@@ -5792,19 +5953,76 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     if !dry_run {
                         a.finish(offsite::repair(&ops, &node, &bucket, &key).await?);
                     }
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: {}\n", a.summary, a.result)))?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| format!("{}: {}\n", a.summary, a.result))
+                    })?;
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
-                    let v = offsite::restore(&ops, &node, wait).await?;
+                    let mut v = offsite::restore(&ops, &node, wait).await?;
                     let failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
                         .is_some_and(|f| !f.is_empty());
+                    if wait {
+                        // the devices of every restored bucket take its older index as this
+                        // restore (V3); a failed restore is announced too, its files are older
+                        let buckets = offsite::restored_buckets(&v);
+                        let t = azinit::util::now();
+                        v["announced"] = offsite::announce(
+                            &ops.ctl,
+                            &buckets,
+                            azlin_proto::announce::KIND_OFFSITE,
+                            t,
+                        )
+                        .await?;
+                    }
                     out::emit(&v, |v| format!("{v}\n"))?;
                     if wait {
                         return Ok(finding(!failed && v.get("error").is_none()));
                     }
+                }
+                OffsiteCmd::Announce {
+                    bucket,
+                    node,
+                    as_of,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let at = match as_of.as_deref() {
+                        None => None,
+                        Some(s) => Some(
+                            s.trim()
+                                .parse::<i64>()
+                                .ok()
+                                .or_else(|| azlin_proto::time::parse_iso(s))
+                                .ok_or_else(|| {
+                                    out::err(
+                                        out::USAGE,
+                                        format!("--as-of {s}: RFC 3339 or unix seconds"),
+                                    )
+                                })?,
+                        ),
+                    };
+                    let mut buckets: Vec<(String, Option<i64>)> =
+                        bucket.into_iter().map(|b| (b, at)).collect();
+                    if let Some(n) = &node {
+                        for (b, _) in offsite::block_buckets(&ops, n).await? {
+                            if !buckets.iter().any(|(have, _)| *have == b) {
+                                buckets.push((b, at));
+                            }
+                        }
+                    }
+                    if buckets.is_empty() {
+                        return Err(out::err(out::USAGE, "name a --bucket or a --node"));
+                    }
+                    let v = if dry_run {
+                        json!({ "dry_run": true, "buckets": buckets.iter().map(|(b, _)| b).collect::<Vec<_>>() })
+                    } else {
+                        let t = azinit::util::now();
+                        json!({ "announced": offsite::announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, t).await? })
+                    };
+                    out::emit(&v, |v| format!("{v}\n"))?;
                 }
             }
         }
@@ -6312,7 +6530,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         notes.as_deref(),
                     )
                     .await?;
-                    let text = format!("site {} profile {} weight {}\n", s.name, s.profile, s.weight);
+                    let text = format!(
+                        "site {} profile {} weight {}\n",
+                        s.name, s.profile, s.weight
+                    );
                     out::emit(&json!({ "site": s }), |_| text)?;
                 }
                 SiteCmd::Prefer {
@@ -8085,6 +8306,11 @@ async fn test_e2e(
     if want("token") {
         if let Some(u) = &t.token_url {
             suites.push(testing::e2e::token_flow(&t, u).await);
+        }
+    }
+    if want("shares") {
+        if let Some(u) = &t.token_url {
+            suites.push(testing::e2e::share_flow(&t, u).await);
         }
     }
     if want("aws") {

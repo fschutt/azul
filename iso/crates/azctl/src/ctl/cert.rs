@@ -1152,7 +1152,11 @@ pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Res
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    let program = azctl.iter().map(|w| sh(w.as_str())).collect::<Vec<_>>().join(" ");
+    let program = azctl
+        .iter()
+        .map(|w| sh(w.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let main = format!("{program} cert renew --env {env} --yes");
     let failover = format!("{program} cert renew --failover --env {env} --yes");
     let label = schedule_label(env);
@@ -1431,7 +1435,12 @@ mod tests {
 
     #[test]
     fn the_scheduled_renewal_runs_both_certificates_every_day_for_its_environment() {
-        let f = schedule_files(&["/opt/azlin bin/azctl".to_string()], "trial", "/Users/op/Library/Logs").unwrap();
+        let f = schedule_files(
+            &["/opt/azlin bin/azctl".to_string()],
+            "trial",
+            "/Users/op/Library/Logs",
+        )
+        .unwrap();
         let (name, plist) = &f.launchd;
         assert_eq!(name, "io.azlin.cert-renew.trial.plist");
         assert!(

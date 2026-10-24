@@ -292,11 +292,23 @@ fn a_body_over_the_size_limit_is_entity_too_large_not_an_incomplete_body() {
 }
 
 #[test]
-fn a_quota_check_never_overflows() {
-    assert!(over_quota(u64::MAX - 1, 10, 100));
-    assert!(over_quota(95, 10, 100));
-    assert!(!over_quota(10, 10, 100));
-    assert!(!over_quota(u64::MAX, u64::MAX, 0), "0: no quota");
+fn a_quota_check_never_overflows_and_a_zero_quota_holds_nothing() {
+    let quota = |q: i64| QuotaCheck::of_quota(Some(q));
+    assert!(quota(100).refuses(u64::MAX - 1, 10, 0));
+    assert!(quota(100).refuses(95, 10, 0));
+    assert!(!quota(100).refuses(10, 10, 0));
+    assert!(
+        !quota(100).refuses(95, 10, 5),
+        "the replaced version's bytes are freed"
+    );
+    assert!(quota(0).refuses(0, 1, 0), "0 is no room, not no quota");
+    assert!(quota(-1).refuses(0, 1, 0));
+    assert!(
+        QuotaCheck::of_quota(None).refuses(0, 1, 0),
+        "an unknown bucket has no room"
+    );
+    let restore = QuotaCheck::Exempt(azlin_proto::raft::ExemptReason::OffsiteRestore);
+    assert!(!restore.refuses(u64::MAX, u64::MAX, 0));
 }
 
 /// An expired session and a device removed from the drive are told apart in `x-azlin-error`:
@@ -352,4 +364,374 @@ fn a_fenced_node_refuses_every_s3_request_before_looking_at_credentials() {
         .expect("check() fences");
     let creds_at = check.find("cx.credentials()").unwrap();
     assert!(fence_at < creds_at, "the fence comes first");
+}
+
+/// A write with read-only credentials on a bucket that takes writes: a drive member's credentials
+/// were minted while the drive was read-only (unpaid until its payment arrived), so they are
+/// stale - the client refreshes them and sends again - instead of a refusal the app can only show.
+/// An access link's or a long-lived key's read-only credential is refused as it was.
+#[test]
+fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
+    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+        principal: Some(azlin_proto::creds::new_principal(
+            1,
+            1_791_255_600,
+            "d_x",
+            "d-x",
+            azlin_proto::creds::Perms::Ro,
+            prefix.map(String::from),
+            member.map(String::from),
+        )),
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert_eq!(
+        auth::stale_credentials_refusal(&caller(None, Some("owner"))),
+        Some(AzlinError::CredentialsStale)
+    );
+    assert_eq!(AzlinError::CredentialsStale.as_str(), "credentials_stale");
+    assert_eq!(AzlinError::CredentialsStale.s3(), (403, "AccessDenied"));
+    assert_eq!(
+        auth::stale_credentials_refusal(&caller(Some("shared/"), Some("owner"))),
+        None
+    );
+    assert_eq!(
+        auth::stale_credentials_refusal(&caller(None, Some("ctl:ops"))),
+        None
+    );
+    assert_eq!(auth::stale_credentials_refusal(&caller(None, None)), None);
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert_eq!(auth::stale_credentials_refusal(&long_lived), None);
+}
+
+/// A read-only bucket says why: a payment that did not come, someone's use of the recovery code
+/// (the owner's devices must see that warning, not "your payment"), or the operator.
+#[test]
+fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
+    use azlin_proto::control::ReadOnlyWhy;
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::Unpaid).0,
+        AzlinError::ReadOnlyUnpaid
+    );
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
+        AzlinError::ReadOnlyLockdown
+    );
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::Operator).0,
+        AzlinError::ReadOnlyOperator
+    );
+    let e = errors::azlin(
+        auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
+        "frozen",
+        &[],
+        "n1-1",
+    );
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "read_only_lockdown");
+    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
+}
+
+/// An unpaid drive takes no new data, but its owner still deletes (rule V7): DeleteObject (a
+/// version too, the same operation), DeleteObjects and a multipart abort pass, every other write
+/// keeps its reason's code. The owner's credential, minted read-only while the drive is unpaid,
+/// may delete there. A lockdown pauses deletes with what is left of the pause, and an operator's
+/// freeze (a bucket move's final pass) holds them too.
+#[test]
+fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
+    use auth::WriteGate;
+    use azlin_proto::control::ReadOnlyWhy;
+    let now = 1_791_255_600;
+    let deletes = ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"];
+    let writes = [
+        "PutObject",
+        "PostObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "UploadPartCopy",
+        "CompleteMultipartUpload",
+        "PutObjectTagging",
+        "DeleteObjectTagging",
+    ];
+    let unpaid = Some(ReadOnlyWhy::Unpaid);
+    for op in deletes {
+        assert_eq!(
+            auth::write_gate(op, unpaid, None, now),
+            WriteGate::Open,
+            "{op}"
+        );
+    }
+    for op in writes {
+        assert_eq!(
+            auth::write_gate(op, unpaid, None, now),
+            WriteGate::ReadOnly(ReadOnlyWhy::Unpaid),
+            "{op}"
+        );
+    }
+    // an operator's freeze and a reason this build does not know hold everything
+    for why in [ReadOnlyWhy::Operator, ReadOnlyWhy::Unknown] {
+        for op in deletes.iter().chain(writes.iter()) {
+            assert_eq!(
+                auth::write_gate(op, Some(why), None, now),
+                WriteGate::ReadOnly(why),
+                "{op} {why:?}"
+            );
+        }
+    }
+    // a lockdown: deletes wait out the pause, writes are frozen with read_only_lockdown
+    let lockdown = Some(ReadOnlyWhy::LockdownPending);
+    let until = Some(now + 3_600);
+    for op in ["DeleteObject", "DeleteObjects"] {
+        assert_eq!(
+            auth::write_gate(op, lockdown, until, now),
+            WriteGate::DeletePaused(3_600),
+            "{op}"
+        );
+    }
+    assert_eq!(
+        auth::write_gate("PutObject", lockdown, until, now),
+        WriteGate::ReadOnly(ReadOnlyWhy::LockdownPending)
+    );
+    // a lockdown's freeze that outlasts its pause still deletes nothing
+    assert_eq!(
+        auth::write_gate("DeleteObject", lockdown, Some(now - 1), now),
+        WriteGate::ReadOnly(ReadOnlyWhy::LockdownPending)
+    );
+    // a writable bucket: open, and a pause holds its deletes alone
+    assert_eq!(
+        auth::write_gate("PutObject", None, None, now),
+        WriteGate::Open
+    );
+    assert_eq!(
+        auth::write_gate("DeleteObject", None, None, now),
+        WriteGate::Open
+    );
+    assert_eq!(
+        auth::write_gate("DeleteObject", None, until, now),
+        WriteGate::DeletePaused(3_600)
+    );
+    assert_eq!(
+        auth::write_gate("PutObject", None, until, now),
+        WriteGate::Open
+    );
+
+    // the owner's read-only credential deletes on the unpaid drive, nowhere else, nothing else
+    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+        principal: Some(azlin_proto::creds::new_principal(
+            1,
+            now,
+            "d_x",
+            "d-x",
+            azlin_proto::creds::Perms::Ro,
+            prefix.map(String::from),
+            member.map(String::from),
+        )),
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    let owner = caller(None, Some("owner"));
+    for op in deletes {
+        assert!(auth::read_only_owner_deletes(op, unpaid, &owner), "{op}");
+    }
+    assert!(!auth::read_only_owner_deletes("PutObject", unpaid, &owner));
+    assert!(!auth::read_only_owner_deletes("DeleteObject", None, &owner));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        lockdown,
+        &owner
+    ));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        Some(ReadOnlyWhy::Operator),
+        &owner
+    ));
+    let link = caller(Some("shared/"), Some("owner"));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &link
+    ));
+    let operator = caller(None, Some("ctl:ops"));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &operator
+    ));
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &long_lived
+    ));
+}
+
+/// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
+/// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
+/// it was a plain AccessDenied the client could not tell from any other.
+#[test]
+fn the_delete_pause_answers_delete_paused_and_how_long_it_still_holds() {
+    assert_eq!(
+        auth::delete_pause_left(Some(1_000 + 86_400), 1_000),
+        Some(86_400)
+    );
+    assert_eq!(auth::delete_pause_left(Some(1_000), 1_000), None);
+    assert_eq!(auth::delete_pause_left(None, 1_000), None);
+    let e = errors::azlin_after(AzlinError::DeletePaused, "paused", 86_400, &[], "n1-2");
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "delete_paused");
+    assert_eq!(h.get("retry-after").unwrap(), "86400");
+}
+
+/// An app below the services' minimum is told so by a node too: 426 with `client_too_old` and
+/// the contract to speak, before anything is read or written. A request without a hello (rclone
+/// with a long-lived key, a browser on a presigned link) is no app and goes on.
+#[test]
+fn a_hello_below_the_minimum_is_answered_426_and_no_hello_goes_on() {
+    let header = |v: &str| http::HeaderValue::from_str(v).unwrap();
+    for old in ["azdrive/0.1", "azdrive/0.3.0; contract=0"] {
+        let resp = client_too_old(Some(&header(old))).expect(old);
+        assert_eq!(resp.status().as_u16(), 426, "{old}");
+        assert_eq!(
+            resp.headers().get("x-azlin-error").unwrap(),
+            "client_too_old"
+        );
+        assert_eq!(
+            resp.headers().get("x-azlin-min-contract").unwrap(),
+            azlin_proto::errors::MIN_CONTRACT.to_string().as_str()
+        );
+    }
+    let ours = format!(
+        "azdrive/0.3.0; contract={}",
+        azlin_proto::errors::MIN_CONTRACT
+    );
+    assert!(client_too_old(Some(&header(&ours))).is_none());
+    assert!(client_too_old(None).is_none());
+    assert_eq!(AzlinError::ClientTooOld.s3(), (426, "AzlinClientTooOld"));
+}
+
+/// A share's credential counts only while its signed grant is accepted and not revoked, for its
+/// own bucket and prefix, and writes only through a read-write share (S14).
+#[test]
+fn a_share_s_credential_counts_only_with_its_live_grant() {
+    use azlin_proto::control::ShareGrant;
+    use azlin_proto::creds::{Perms, Principal};
+    let grant = ShareGrant {
+        id: "s1".into(),
+        bucket: "d-x".into(),
+        prefix: "shared/".into(),
+        owner_drive: "d_x".into(),
+        grantee_drive: "d_y".into(),
+        perms: "rw".into(),
+        cap_bytes: 1000,
+        created_at: 1,
+        accepted_at: Some(2),
+        revoked_at: None,
+    };
+    let principal = |perms: Perms, prefix: Option<&str>| Principal {
+        v: 1,
+        drive: "d_x".into(),
+        bucket: "d-x".into(),
+        perms,
+        prefix: prefix.map(String::from),
+        member: Some("share:s1".into()),
+        issued_at: 1,
+        expires_at: 10,
+        block_id: 1,
+        epoch: 1,
+        nonce: [0; 8],
+    };
+    let rw = principal(Perms::Rw, Some("shared/"));
+    assert_eq!(auth::share_refusal(Some(&grant), &rw), None);
+    assert!(auth::share_refusal(None, &rw).is_some(), "no grant");
+    let revoked = ShareGrant {
+        revoked_at: Some(3),
+        ..grant.clone()
+    };
+    assert!(auth::share_refusal(Some(&revoked), &rw).is_some());
+    let pending = ShareGrant {
+        accepted_at: None,
+        ..grant.clone()
+    };
+    assert!(
+        auth::share_refusal(Some(&pending), &rw).is_some(),
+        "not accepted yet"
+    );
+    let elsewhere = principal(Perms::Rw, Some("other/"));
+    assert!(auth::share_refusal(Some(&grant), &elsewhere).is_some());
+    let whole = principal(Perms::Rw, None);
+    assert!(
+        auth::share_refusal(Some(&grant), &whole).is_some(),
+        "never the whole bucket"
+    );
+    let ro = ShareGrant {
+        perms: "ro".into(),
+        ..grant.clone()
+    };
+    assert!(
+        auth::share_refusal(Some(&ro), &rw).is_some(),
+        "a read-only share writes nothing"
+    );
+    let reader = principal(Perms::Ro, Some("shared/"));
+    assert_eq!(auth::share_refusal(Some(&ro), &reader), None);
+}
+
+/// Only a share's writes are charged to it; the owner's and every other entry go as they are.
+#[test]
+fn only_a_share_s_writes_are_charged() {
+    let put = RaftRequest::Put {
+        bucket: "d-x".into(),
+        key: "shared/a".into(),
+        meta: ObjectMeta::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: QuotaCheck::of_quota(None),
+    };
+    assert!(matches!(
+        charged(Some("s1"), put.clone()),
+        RaftRequest::Charged { ref share, .. } if share == "s1"
+    ));
+    assert_eq!(charged(None, put.clone()), put);
+    let del = RaftRequest::Delete {
+        bucket: "d-x".into(),
+        key: "shared/a".into(),
+        at: 0,
+        if_match: None,
+    };
+    assert_eq!(
+        charged(Some("s1"), del.clone()),
+        del,
+        "a delete frees, it is not charged"
+    );
+}
+
+/// A share's multipart parts are charged to it as its whole objects are (S14): a part counts
+/// against the share's cap from the moment it is stored, not against the owner's quota.
+#[test]
+fn a_share_s_parts_are_charged_to_it() {
+    let part = RaftRequest::PartPut {
+        bucket: "d-x".into(),
+        upload_id: "u".into(),
+        part: azlin_proto::raft::PartMeta {
+            number: 1,
+            size: 5,
+            etag: "e".into(),
+            chunks: Vec::new(),
+            at: 0,
+        },
+        quota: QuotaCheck::of_quota(None),
+    };
+    assert!(matches!(
+        charged(Some("s1"), part.clone()),
+        RaftRequest::Charged { ref share, .. } if share == "s1"
+    ));
+    assert_eq!(charged(None, part.clone()), part);
 }

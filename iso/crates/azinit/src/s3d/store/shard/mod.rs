@@ -22,7 +22,7 @@ mod writer;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -67,6 +67,12 @@ const BUDGET_UNIT: u64 = ALIGN;
 const PROBE_TRIES: u32 = 2;
 /// The pause between those reads.
 const PROBE_PAUSE: Duration = Duration::from_millis(500);
+/// Probes in a row whose reads all failed with EIO before the disk is failed. A disk that answers
+/// with read errors is the disk monitor's to drain while it serves; a dead one fails every read,
+/// and a disk that is gone or hangs is failed at the first probe.
+pub const PROBE_STREAK: u32 = 3;
+/// A read error, the same number on Linux and macOS.
+const EIO: i32 = 5;
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
 /// bounds the count of tiny ones, and past it a put is answered busy.
 const JOB_QUEUE: usize = 1024;
@@ -172,6 +178,10 @@ pub enum GetError {
     /// Not now: retry, or read another position.
     #[error("busy: {0}")]
     Busy(String),
+    /// The disk could not read it: an I/O error (a bad sector, a failing disk). The copy stays;
+    /// whether it is ever readable again is the disk monitor's to judge.
+    #[error("unreadable: {0}")]
+    Unreadable(String),
     /// The request does not fit the shard (a range past its end).
     #[error("bad request: {0}")]
     Bad(String),
@@ -253,6 +263,8 @@ pub struct ShardDisk {
     /// A liveness probe's read is still running on the blocking pool. A read that hangs on a
     /// dead disk outlives its probe; this keeps the next probes from piling more threads on it.
     probing: Arc<AtomicBool>,
+    /// Probes in a row that could not read the id file for read errors ([`PROBE_STREAK`]).
+    probe_misses: AtomicU32,
     /// The live shards at the last count, plus one; 0 before the first count. Read by the
     /// status without touching the index.
     shards: AtomicU64,
@@ -352,21 +364,45 @@ impl ShardDisk {
             burnin: RwLock::new(Some("the burn-in marker was not checked yet".into())),
             spec: spec.clone(),
             probing: Arc::new(AtomicBool::new(false)),
+            probe_misses: AtomicU32::new(0),
             shards: AtomicU64::new(0),
         })
     }
 
     /// One liveness check: the disk's id file read from the device, [`PROBE_TRIES`] times at
     /// most, within `wait` for all of them. The chaos faults act on it as on every other read.
+    /// Read errors (EIO) fail it only on the [`PROBE_STREAK`]th probe in a row that met nothing
+    /// else; anything else that kept the reads from working fails it at once.
     async fn probe(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), String> {
+        let res = self.probe_reads(faults, wait).await;
+        match res {
+            Ok(()) => {
+                self.probe_misses.store(0, Ordering::Relaxed);
+                Ok(())
+            }
+            Err((why, true)) => {
+                let misses = self.probe_misses.fetch_add(1, Ordering::Relaxed) + 1;
+                if misses >= PROBE_STREAK {
+                    Err(format!("{why} ({misses} probes in a row)"))
+                } else {
+                    Ok(())
+                }
+            }
+            Err((why, false)) => Err(why),
+        }
+    }
+
+    /// The probe's reads; the error says whether every failed read was a read error (EIO).
+    async fn probe_reads(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), (String, bool)> {
         if self.probing.swap(true, Ordering::Relaxed) {
-            return Err("an earlier probe still waits for the disk".into());
+            return Err(("an earlier probe still waits for the disk".into(), false));
         }
         let probing = self.probing.clone();
         let path = self.shard_dir.join(DISK_ID_FILE);
         let label = self.label.clone();
         let task = tokio::task::spawn_blocking(move || {
             let mut last = String::new();
+            let mut read_errors = true;
             for i in 0..PROBE_TRIES {
                 if i > 0 {
                     std::thread::sleep(PROBE_PAUSE);
@@ -376,19 +412,22 @@ impl ShardDisk {
                         last.clear();
                         break;
                     }
-                    Err(e) => last = format!("{}: {e}", path.display()),
+                    Err(e) => {
+                        read_errors &= e.raw_os_error() == Some(EIO);
+                        last = format!("{}: {e}", path.display());
+                    }
                 }
             }
             probing.store(false, Ordering::Relaxed);
-            last
+            (last, read_errors)
         });
         match tokio::time::timeout(wait, task).await {
-            Ok(Ok(last)) if last.is_empty() => Ok(()),
-            Ok(Ok(last)) => Err(last),
-            Ok(Err(e)) => Err(format!("the probe's thread: {e}")),
-            Err(_) => Err(format!(
-                "no answer to a one-page read in {} ms",
-                wait.as_millis()
+            Ok(Ok((last, _))) if last.is_empty() => Ok(()),
+            Ok(Ok(failed)) => Err(failed),
+            Ok(Err(e)) => Err((format!("the probe's thread: {e}"), false)),
+            Err(_) => Err((
+                format!("no answer to a one-page read in {} ms", wait.as_millis()),
+                false,
             )),
         }
     }
@@ -844,6 +883,7 @@ impl ShardStore {
         range: Option<(u32, u32)>,
     ) -> Result<(ShardInfo, Bytes), GetError> {
         let mut busy = None;
+        let mut unreadable = None;
         let mut corrupt = false;
         for d in self.disks_for(disk) {
             let entry = match d.lookup(key).await {
@@ -893,11 +933,14 @@ impl ShardStore {
             match read {
                 Ok(r) => return Ok((info(d.id, &entry, r.header.as_ref()), r.bytes)),
                 Err(ReadError::Corrupt(_)) => corrupt = true,
+                Err(ReadError::Io(e)) => unreadable = Some(format!("disk {}: {e}", d.id)),
                 Err(e) => busy = Some(format!("disk {}: {e}", d.id)),
             }
         }
         if corrupt {
             Err(GetError::Corrupt)
+        } else if let Some(why) = unreadable {
+            Err(GetError::Unreadable(why))
         } else if let Some(why) = busy {
             Err(GetError::Busy(why))
         } else {

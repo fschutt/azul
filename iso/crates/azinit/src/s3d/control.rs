@@ -64,6 +64,10 @@ impl Unsealed {
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.snap.bucket(name)
     }
+    /// Share grant `id` (S14), as verified.
+    pub fn share_grant(&self, id: &str) -> Option<&azlin_proto::control::ShareGrant> {
+        self.snap.share_grant(id)
+    }
     /// Whether credentials of generation `gen` count at `at`: trusted and not retired (every
     /// generation while none is known).
     fn generation_live(&self, gen: u32, at: i64) -> bool {
@@ -790,7 +794,11 @@ impl Control {
     }
 
     /// The active images covering `profile` for `arch`; empty without a control plane.
-    pub async fn active_images(&self, profile: &str, arch: &str) -> Result<Vec<ImageRow>, ControlError> {
+    pub async fn active_images(
+        &self,
+        profile: &str,
+        arch: &str,
+    ) -> Result<Vec<ImageRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
@@ -813,12 +821,18 @@ impl Control {
     }
 
     /// An image's signatures (`image_sigs.sig`) and its phones' approvals (`image_approvals`).
-    pub async fn image_evidence(&self, image_id: i64) -> Result<(Vec<String>, Vec<String>), ControlError> {
+    pub async fn image_evidence(
+        &self,
+        image_id: i64,
+    ) -> Result<(Vec<String>, Vec<String>), ControlError> {
         let Some(c) = &self.client else {
             return Ok((Vec::new(), Vec::new()));
         };
         let sigs = c
-            .query("select sig from image_sigs where image_id = ?", args![image_id])
+            .query(
+                "select sig from image_sigs where image_id = ?",
+                args![image_id],
+            )
             .await?
             .iter()
             .map(|r| r.str("sig"))
@@ -836,20 +850,24 @@ impl Control {
     }
 
     /// Every approver list (`approver_sets`), oldest first: the node walks them from the one it holds.
-    pub async fn approver_lists(&self) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
+    pub async fn approver_lists(
+        &self,
+    ) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
-        Ok(c
-            .query("select seq, doc, sigs from approver_sets order by seq", vec![])
-            .await?
-            .iter()
-            .map(|r| azlin_proto::approval::ListRow {
-                seq: u64::try_from(r.i64("seq")).unwrap_or(0),
-                doc: r.str("doc"),
-                sigs: r.str("sigs"),
-            })
-            .collect())
+        Ok(c.query(
+            "select seq, doc, sigs from approver_sets order by seq",
+            vec![],
+        )
+        .await?
+        .iter()
+        .map(|r| azlin_proto::approval::ListRow {
+            seq: u64::try_from(r.i64("seq")).unwrap_or(0),
+            doc: r.str("doc"),
+            sigs: r.str("sigs"),
+        })
+        .collect())
     }
 
     /// An image's `artifact` from the control database, every chunk checked against the manifest
@@ -968,6 +986,36 @@ impl Control {
                 last.snap.tls_domain_certs.clone()
             }
         };
+        // The shares of this block's buckets (S14), asked for on their own as the certificates
+        // above: a database before the table keeps the poll whole and what the last poll saw.
+        let mut sigs_shares: Vec<(String, rowsig::RowSig)> = Vec::new();
+        let share_grants = match c
+            .query(
+                "select share_grants.* from share_grants join buckets on buckets.name = share_grants.bucket where buckets.block_id = ?",
+                args![block_id],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .iter()
+                .map(|r| {
+                    let g = rows::row_share_grant(r);
+                    sigs_shares.push((rowsig::share_grant_key(&g.id), rows::row_sig(r)));
+                    g
+                })
+                .collect(),
+            Err(e) => {
+                log::debug!("control: share_grants: {e}");
+                let last = self.get();
+                for g in &last.snap.share_grants {
+                    let key = rowsig::share_grant_key(&g.id);
+                    if let Some(sig) = last.snap.sigs.get(&key) {
+                        sigs_shares.push((key, sig.clone()));
+                    }
+                }
+                last.snap.share_grants.clone()
+            }
+        };
         // the generations once more, read after the rows: a row re-signed by a new generation right
         // after its activation is never judged by a list from before that activation
         let again = c
@@ -1068,6 +1116,8 @@ impl Control {
         });
         snap.tls_domain_certs = domain_certs;
         snap.sigs.extend(sigs_tls);
+        snap.share_grants = share_grants;
+        snap.sigs.extend(sigs_shares);
         snap.node_config = res(9)
             .iter()
             .map(|r| (r.str("key"), r.str("value")))
@@ -1436,6 +1486,7 @@ mod tests {
             retention_days: 14,
             lockdown_until: Some(f.now + 3600),
             ban_until: Some(f.now + 3600),
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         let s = signed(rowsig::bucket_msg(&row, 1), 1);
         snap.sigs.insert(rowsig::bucket_key("d-in"), s);

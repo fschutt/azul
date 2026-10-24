@@ -465,7 +465,8 @@ async fn leader_put(
             meta,
             if_match,
             if_none_match_any: if_none_match,
-            quota_bytes: 0,
+            // the simulated bucket has room for everything the simulation writes
+            quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(u64::MAX)),
         },
     )
     .await
@@ -1054,13 +1055,13 @@ pub fn run(o: &SimOpts) -> Suite {
             move || run_seed(seed, &o2),
         )
         .expect("thread")
-            .join()
-            .unwrap_or_else(|_| SeedReport {
-                seed,
-                ok: false,
-                problems: vec!["panicked".into()],
-                ..Default::default()
-            });
+        .join()
+        .unwrap_or_else(|_| SeedReport {
+            seed,
+            ok: false,
+            problems: vec!["panicked".into()],
+            ..Default::default()
+        });
         let detail = format!(
             "{} ops, {} acked, {} unknown, {} faults{}",
             r.ops,

@@ -5,10 +5,24 @@ rules = ["V6", "O1"]
 sources = []
 platforms = ["linux", "macos"]
 mode = "dc"
-status = "pending"
-pending = "the copier has no audit of the copy yet (s3d offsite.rs: it copies, repairs and restores, but never reads back what it copied); until then a gap shows only at restore time, in the drill's failed list"
+status = "runnable"
 linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-copy-audit"
-adapters = ["azcloud"]
+adapters = ["azcloud", "engine"]
 needs = ["stack"]
-# The safe outcome, for the client that will run it:
-outcome = "With mockdav's drop_puts and /_damage, an offsite_gap event and alert open within one audit period naming the objects; the copier writes them again; a restore drill afterwards has an empty failed list."
+# The server half is the store's chaos scenario offsite-copy-audit: mockdav loses an object and
+# a sidecar and rots another, the audit (node_config offsite_audit_secs = 30) raises offsite_gap
+# and writes each one again, and a restore drill afterwards has an empty failed list. The client
+# half: the files synced before the damage are all there afterwards, byte for byte.
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "photos", count = 30, size = 65536, seed = 11 },
+  { do = "sync", device = "a", timeout = 600 },
+  { do = "run", cmd = "{harness}/dc/server.sh offsite-wait-caught-up 600", timeout = 700 },
+  { do = "run", cmd = "{harness}/dc/server.sh chaos offsite-copy-audit", timeout = 3600 },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "trash_empty", device = "a" },
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

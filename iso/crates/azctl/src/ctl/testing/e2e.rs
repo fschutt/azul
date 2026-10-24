@@ -941,7 +941,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     .await;
 
     s.run(
-        "credential refresh rotates the drive token; reusing the old one revokes the family",
+        "credential refresh rotates the drive token; a lost answer is retried with the old one; reusing it after the new one was used revokes the family",
         || async {
             let v = signup.lock().unwrap().clone();
             let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
@@ -966,6 +966,31 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                     && !r1["drive"]["location"]["endpoint"].is_null(),
                 "no node list / endpoint".into(),
             )?;
+            // the answer was lost: until the token it answered is presented, the old token
+            // refreshes again (AZDRIVE-INTEGRATION 4)
+            let (st_again, r_again) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(old.clone()),
+            )
+            .await?;
+            let answered = r_again["drive_token"].as_str().unwrap_or("").to_string();
+            expect(
+                st_again == 200 && !answered.is_empty(),
+                format!("lost-answer retry {st_again} {r_again}"),
+            )?;
+            // the answered token's first use ends that grace
+            let (st_used, r_used) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(answered),
+            )
+            .await?;
+            let newest = r_used["drive_token"].as_str().unwrap_or("").to_string();
+            expect(
+                st_used == 200 && !newest.is_empty(),
+                format!("refresh with the answered token {st_used} {r_used}"),
+            )?;
             let (st2, r2) =
                 post(format!("/v1/drives/{id}/credentials"), json!({}), Some(old)).await?;
             expect(
@@ -973,7 +998,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 format!("reuse {st2} {r2}"),
             )?;
             let (st3, _) =
-                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(new)).await?;
+                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(newest)).await?;
             expect(st3 == 401, format!("family should be revoked, got {st3}"))?;
             // nodes pick the revocation up on their next poll
             let c = s3_from(&r1);
@@ -1114,7 +1139,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("blind period tokens: issue with the sealed issue key up to the paid months, redeem once each, no timestamps", || async {
+    s.run("blind period tokens: issue with the sealed issue key one month at a time, redeem once each, no timestamps", || async {
         let (secret, claim_key) = claim_pair();
         let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
@@ -1143,31 +1168,37 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         let issue_key = signup["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
         expect(!issue_key.is_empty(), format!("no period_tokens.issue_key in the signup: {signup}"))?;
         expect(signup["period_tokens"]["months"] == 3, format!("period_tokens {}", signup["period_tokens"]))?;
-        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        // one month at a time: the first is due at the approval, the next 30 days later
+        let one = vec![blinded[0].clone()];
+        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": one}), None).await?;
         expect(st == 400 && bare["error"] == "issue_key_required", format!("no issue key: {st} {bare}"))?;
-        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "key_id": key_id, "blinded": blinded}), None).await?;
+        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "key_id": key_id, "blinded": one}), None).await?;
         expect(st == 403 && wrong["error"] == "issue_key_wrong", format!("a wrong issue key: {st} {wrong}"))?;
-        let (st, unnamed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": blinded}), None).await?;
+        let (st, unnamed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": one}), None).await?;
         expect(st == 400 && unnamed["error"] == "key_id_required", format!("no key_id: {st} {unnamed}"))?;
         let stale = format!("100GB/{}", year - 1);
-        let (st, changed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": stale, "blinded": blinded}), None).await?;
+        let (st, changed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": stale, "blinded": one}), None).await?;
         expect(st == 409 && changed["error"] == "key_changed" && changed["key_id"] == key_id.as_str(), format!("a key the server no longer issues with: {st} {changed}"))?;
-        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
-        expect(st == 200, format!("issue {st} {issued}"))?;
+        let (st, all) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
+        expect(st == 409 && all["error"] == "not_due" && all["schedule"]["issued"] == 0, format!("the whole prepay at once: {st} {all}"))?;
+        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": one}), None).await?;
+        expect(st == 200 && issued["schedule"]["months"] == 3 && issued["schedule"]["issued"] == 1, format!("issue {st} {issued}"))?;
+        expect(issued["schedule"]["next_issue_at"].is_string(), format!("the next month's date: {issued}"))?;
         // the same request again (its answer was lost): the same answer, nothing counted twice
-        let (st, replay) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
+        let (st, replay) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": one}), None).await?;
         expect(st == 200 && replay["blind_signatures"] == issued["blind_signatures"], format!("the same request again: {st} {replay}"))?;
         let sigs: Vec<String> = issued["blind_signatures"].as_array().unwrap_or(&vec![]).iter().filter_map(|s| s.as_str().map(String::from)).collect();
-        expect(sigs.len() == 3, format!("{} signatures", sigs.len()))?;
-        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": [blinded[0]]}), None).await?;
-        expect(st == 409, format!("a 4th token must be refused: {st} {again}"))?;
+        expect(sigs.len() == 1, format!("{} signatures", sigs.len()))?;
+        let (st, early) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": [blinded[1]]}), None).await?;
+        expect(st == 409 && early["error"] == "not_due", format!("the second month before it is due: {st} {early}"))?;
         let (sig, rnd) = azlin_token::blind::client_finalize(&pem, "100GB", year, &client_tokens[0], &sigs[0])?;
         let body = json!({"tier": "100GB", "year": year, "nonce": client_tokens[0].nonce_hex, "signature": sig, "randomizer": rnd});
         let (st, r) = post(format!("/v1/drives/{drive}/redeem"), body.clone(), Some(token.clone())).await?;
         expect(st == 200 && !r["period_until"].is_null(), format!("redeem {st} {r}"))?;
+        // the same token again from the same drive (a lost answer): the same period, not a second month
         let (st2, r2) = post(format!("/v1/drives/{drive}/redeem"), body, Some(token.clone())).await?;
-        expect(st2 == 409 && r2["error"] == "token_used", format!("double spend {st2} {r2}"))?;
-        Ok("3 issued, 4th refused, redeem once".into())
+        expect(st2 == 200 && r2["period_until"] == r["period_until"], format!("the same token again {st2} {r2}"))?;
+        Ok("1 of 3 issued, the next not due, redeemed once".into())
     })
     .await;
 
@@ -1434,6 +1465,321 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
 
 /// Shifts the clock of every node of the dev stack that takes test faults by `secs`; the nodes
 /// it shifted, for the caller to put back on this machine's clock (the dev nodes run on it).
+/// Shared folders (S14) on the running stack: a grantee's writes into the owner's folder count
+/// against the share's cap and never against the owner's quota; its credentials name only the
+/// folder; ending the share cuts them, and the folder's files are the owner's from then on.
+pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
+    let mut s = Suite::new("shares");
+    let http = t.http.clone();
+    let call = |method: &'static str, path: String, body: Value, bearer: Option<String>| {
+        let http = http.clone();
+        let url = format!("{token_url}{path}");
+        async move {
+            let mut r = match method {
+                "GET" => http.get(&url),
+                "DELETE" => http.delete(&url),
+                _ => http.post(&url).json(&body),
+            };
+            if let Some(b) = bearer {
+                r = r.bearer_auth(b);
+            }
+            let resp = r.send().await.map_err(|e| e.to_string())?;
+            let st = resp.status().as_u16();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            Ok::<(u16, Value), String>((st, v))
+        }
+    };
+    // (drive id, drive token, signup answer) of the owner and the grantee
+    let owner = Arc::new(std::sync::Mutex::new((
+        String::new(),
+        String::new(),
+        Value::Null,
+    )));
+    let grantee = Arc::new(std::sync::Mutex::new((
+        String::new(),
+        String::new(),
+        Value::Null,
+    )));
+    let share = Arc::new(std::sync::Mutex::new((String::new(), Value::Null)));
+    const CAP: u64 = 300_000;
+
+    s.run("two drives sign up", || async {
+        for who in [&owner, &grantee] {
+            let (st, v) = call("POST", "/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+            expect(st == 201, format!("{st} {v}"))?;
+            let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+            let tok = v["drive_token"].as_str().unwrap_or("").to_string();
+            *who.lock().unwrap() = (id, tok, v);
+        }
+        Ok("owner and grantee".into())
+    })
+    .await;
+
+    // the drive token rotates at every grant call's refresh; these calls never refresh, so the
+    // signup's token stays the one to use
+    s.run(
+        "the owner shares a folder; credentials wait for the grantee",
+        || async {
+            let (oid, otok, _) = owner.lock().unwrap().clone();
+            let (gid, gtok, _) = grantee.lock().unwrap().clone();
+            let body =
+                json!({"prefix": "shared/", "grantee": gid, "perms": "rw", "cap_bytes": CAP});
+            let (st, v) =
+                call("POST", format!("/v1/drives/{oid}/shares"), body, Some(otok)).await?;
+            expect(st == 201, format!("share {st} {v}"))?;
+            let sid = v["share"]["id"].as_str().unwrap_or("").to_string();
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/credentials"),
+                json!({}),
+                Some(gtok),
+            )
+            .await?;
+            expect(st == 403, format!("before it is taken: {st} {v}"))?;
+            *share.lock().unwrap() = (sid.clone(), Value::Null);
+            Ok(sid)
+        },
+    )
+    .await;
+
+    s.run(
+        "the grantee takes it and writes into the folder, within the cap",
+        || async {
+            let (gid, gtok, _) = grantee.lock().unwrap().clone();
+            let (sid, _) = share.lock().unwrap().clone();
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/accept"),
+                json!({}),
+                Some(gtok.clone()),
+            )
+            .await?;
+            expect(st == 200, format!("accept {st} {v}"))?;
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/credentials"),
+                json!({}),
+                Some(gtok),
+            )
+            .await?;
+            expect(st == 200, format!("credentials {st} {v}"))?;
+            let c = share_client(&v);
+            // the nodes take the share at their next poll of the control tables
+            let deadline = Instant::now() + std::time::Duration::from_secs(90);
+            loop {
+                let r = send(
+                    &t.http,
+                    c.put_object(
+                        (t.now)(),
+                        "shared/one.bin",
+                        data(100_000, 1),
+                        "application/octet-stream",
+                        vec![],
+                    ),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                if r.0 == 200 {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!(
+                        "the share's first write: {} {}",
+                        r.0,
+                        String::from_utf8_lossy(&r.2)
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            let out = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "outside.bin",
+                    data(10, 2),
+                    "application/octet-stream",
+                    vec![],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(out.0 == 403, format!("outside the folder: {}", out.0))?;
+            let big = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "shared/big.bin",
+                    data(250_000, 3),
+                    "application/octet-stream",
+                    vec![],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(big.0 != 200, format!("past the cap: {}", big.0))?;
+            let head = send(
+                &t.http,
+                c.build(
+                    (t.now)(),
+                    "HEAD",
+                    c.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            let quota = header(&head.1, "x-azlin-quota-bytes")
+                .unwrap_or("")
+                .to_string();
+            expect(
+                used == "100000" && quota == CAP.to_string(),
+                format!("the share's own usage: {used} of {quota}"),
+            )?;
+            *share.lock().unwrap() = (sid, v);
+            Ok(format!("{used} of {quota} bytes"))
+        },
+    )
+    .await;
+
+    s.run(
+        "the owner's quota does not count the grantee's bytes",
+        || async {
+            let (_, _, ov) = owner.lock().unwrap().clone();
+            let c = owner_client(&ov);
+            let head = send(
+                &t.http,
+                c.build(
+                    (t.now)(),
+                    "HEAD",
+                    c.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            expect(used == "0", format!("the owner's used bytes: {used}"))?;
+            let r = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "mine.txt",
+                    b"my own work".to_vec(),
+                    "text/plain",
+                    vec![],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("the owner's own write: {}", r.0))?;
+            Ok("owner pays for its own only".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "revoking ends the share's credentials; its files are the owner's",
+        || async {
+            let (oid, otok, ov) = owner.lock().unwrap().clone();
+            let (sid, sv) = share.lock().unwrap().clone();
+            let (st, v) = call(
+                "DELETE",
+                format!("/v1/drives/{oid}/shares/{sid}"),
+                json!({}),
+                Some(otok),
+            )
+            .await?;
+            expect(st == 200, format!("revoke {st} {v}"))?;
+            let c = share_client(&sv);
+            let deadline = Instant::now() + std::time::Duration::from_secs(90);
+            loop {
+                let r = send(
+                    &t.http,
+                    c.get_object((t.now)(), "shared/one.bin", None, vec![]),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                if r.0 == 403 {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("the revoked share still reads: {}", r.0));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            let oc = owner_client(&ov);
+            let head = send(
+                &t.http,
+                oc.build(
+                    (t.now)(),
+                    "HEAD",
+                    oc.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            let want = (100_000 + "my own work".len()).to_string();
+            expect(
+                used == want,
+                format!("the owner's used bytes after the share: {used}, want {want}"),
+            )?;
+            Ok("revoked; the folder is the owner's".into())
+        },
+    )
+    .await;
+    s
+}
+
+/// The S3 client of a share's credentials answer.
+fn share_client(v: &Value) -> S3Client {
+    let c = &v["credentials"];
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+        session_token: c["session_token"].as_str().unwrap_or("").into(),
+        expires_at: 0,
+    };
+    S3Client::new(
+        v["location"]["endpoint"].as_str().unwrap_or(""),
+        v["location"]["bucket"].as_str().unwrap_or(""),
+        &creds,
+    )
+}
+
+/// The S3 client of a signup answer.
+fn owner_client(v: &Value) -> S3Client {
+    let c = &v["credentials"];
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+        session_token: c["session_token"].as_str().unwrap_or("").into(),
+        expires_at: 0,
+    };
+    S3Client::new(
+        v["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+        v["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+        &creds,
+    )
+}
+
 async fn shift_node_clocks(secs: i64) -> Vec<super::super::dev::DevNode> {
     let Ok(view) = super::dev_helpers::DevView::load() else {
         return Vec::new();

@@ -5,8 +5,8 @@
 //! here as a library for the tests.
 //!
 //! - `host` feature: `ctl` (the default role), `token`
-//! - `dev` feature: `lb`, `proxy`, `acme-mock`, `pay-sandbox` (the payment sandbox), the fake
-//!   payment provider, `--long-lived` keys
+//! - `dev` feature: `dev-lb` (the local load balancer), `proxy`, `acme-mock`, `pay-sandbox` (the
+//!   payment sandbox), the fake payment provider, `--long-lived` keys
 //!
 //! A run never ends the process and never prints past its [`Io`]: help and usage errors come
 //! back as exit codes, and a run's variables, `--json` state and HTTP client are its own
@@ -93,14 +93,49 @@ pub use ctx::{Io, SelfCommand, CANCELLED};
 pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
-/// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 5] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox"];
+/// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
+/// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
+/// operator's Cloudflare command; the local balancer is `dev-lb`).
+const SERVER_ROLES: [&str; 5] = ["token", "dev-lb", "proxy", "acme-mock", "pay-sandbox"];
+
+/// The stack a run works on: the size of the CLI's main thread. clap's parsers of the whole
+/// command tree take more than the 2 MiB of a spawned thread in a debug build, and a command's
+/// future lives on the stack while the runtime drives it.
+const RUN_STACK: usize = 8 * 1024 * 1024;
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
-/// [`CANCELLED`] run printed no document.
+/// [`CANCELLED`] run printed no document. The run works on a thread of its own with
+/// [`RUN_STACK`], so any thread of the caller may start it.
 pub fn run(args: Vec<String>, io: Io) -> i32 {
-    let (_run, _entered) = ctx::begin(io);
-    dispatch(args)
+    // the run is handed over once its thread exists, so a thread the system refuses can still
+    // be told on the run's own stderr
+    let (hand, take) = std::sync::mpsc::channel::<(Vec<String>, Io)>();
+    let worker = std::thread::Builder::new()
+        .name("azctl run".to_string())
+        .stack_size(RUN_STACK)
+        .spawn(move || {
+            let Ok((args, io)) = take.recv() else {
+                return 2;
+            };
+            let (_run, _entered) = ctx::begin(io);
+            dispatch(args)
+        });
+    match worker {
+        Ok(handle) => {
+            // the receiver lives until the thread has it: a send fails only if the thread died
+            let _ = hand.send((args, io));
+            match handle.join() {
+                Ok(code) => code,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Err(e) => {
+            use std::io::Write;
+            let mut io = io;
+            let _ = writeln!(io.stderr, "error: no thread for the run: {e}");
+            1
+        }
+    }
 }
 
 /// The role `args` names, run.
@@ -124,7 +159,7 @@ fn dispatch(args: Vec<String>) -> i32 {
         #[cfg(feature = "host")]
         Some("token") => ctx::block_on(token_native::main(tail(&args))),
         #[cfg(feature = "dev")]
-        Some("lb") => ctx::block_on(lb::main(tail(&args))),
+        Some("dev-lb") => ctx::block_on(lb::main(tail(&args))),
         #[cfg(feature = "dev")]
         Some("proxy") => ctx::block_on(proxy::main(tail(&args))),
         // the local stack's ACME CA (`azctl dev up` starts it)
@@ -146,7 +181,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox"
+                    "|dev-lb|proxy|acme-mock|pay-sandbox"
                 } else {
                     ""
                 }
@@ -166,5 +201,25 @@ fn flavour() -> &'static str {
         " (host, dev)"
     } else {
         " (host)"
+    }
+}
+
+#[cfg(all(test, feature = "host"))]
+mod tests {
+    use clap::CommandFactory;
+
+    /// A server role is dispatched before the ctl commands, so a role named like a command would
+    /// hide that command whenever it comes first (`azctl lb sync`).
+    #[test]
+    fn no_server_role_hides_a_ctl_command() {
+        let cli = super::ctl::Cli::command();
+        for sub in cli.get_subcommands() {
+            assert!(
+                !super::SERVER_ROLES.contains(&sub.get_name()),
+                "the server role {} hides `azctl {}`",
+                sub.get_name(),
+                sub.get_name()
+            );
+        }
     }
 }

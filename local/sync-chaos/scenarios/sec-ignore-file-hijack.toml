@@ -13,7 +13,7 @@ steps = [
   { do = "write", device = "b", path = "notes/a.txt", text = "a" },
   { do = "write", device = "b", path = "notes/b.txt", text = "b" },
   { do = "sync", device = "b" },
-  { do = "tamper", op = "put", key = ".azsyncignore", text = "*\n", writer = "mallory" },
+  { do = "tamper", op = "put", key = ".azcloudignore", text = "*\n", writer = "mallory" },
   { do = "sync", device = "b" },
   { do = "write", device = "b", path = "notes/a.txt", text = "an edit that no longer goes up" },
   { do = "sync", device = "b" },
