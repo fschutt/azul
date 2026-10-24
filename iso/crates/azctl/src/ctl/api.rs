@@ -215,8 +215,8 @@ pub fn setup_ci_build(io: Io, tag: &str, profile: Option<&str>, dry_run: bool) -
 }
 
 /// Prepares the release `tag` in the system's source folder (`release prepare`): servers never go
-/// back below `floor`, a server on `min_from` or newer updates to it directly, at least
-/// `approvers_min` approvers. Its plan (`dry_run`) changes nothing.
+/// back below `floor`, a server on `min_from` or newer updates to it directly, servers accept
+/// approver lists from number `approvers_min` on. Its plan (`dry_run`) changes nothing.
 pub fn setup_release_prepare(
     io: Io,
     tag: &str,

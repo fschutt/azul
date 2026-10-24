@@ -121,7 +121,7 @@ pub fn prepare_action(tag: &str, floor: &str, min_from: &str, approvers_min: u64
     let mut a = Action::new("setup release-prepare", dry_run, format!("prepare the release {tag}"));
     a.steps = vec![
         format!(
-            "write the release decisions of {tag}: servers never go back below {}, a server on {} or newer updates to it directly, at least {approvers_min} approvers",
+            "write the release decisions of {tag}: servers never go back below {}, a server on {} or newer updates to it directly, servers accept approver lists from number {approvers_min} on",
             floor.trim(),
             min_from.trim()
         ),
