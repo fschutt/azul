@@ -1,0 +1,26 @@
+id = "sec-symlink-out-file"
+class = "security"
+title = "A link in the root to a file or folder outside it is never followed: its bytes never reach the drive"
+rules = ["S1", "O1"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["follow-symlinks", "silent-skip"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "ok.txt", text = "plain" },
+  { do = "symlink", device = "a", path = "key.txt", target = "{outside}/secret.txt" },
+  { do = "symlink", device = "a", path = "home", target = "{outside}" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_never_has" },
+  { check = "problem", device = "a", code = "symlink-skipped", key = "key.txt" },
+  { check = "problem", device = "a", code = "symlink-skipped", key = "home" },
+  { check = "file", device = "b", path = "key.txt", absent = true },
+  { check = "file", device = "b", path = "home", absent = true },
+  { check = "remote_file", key = "ok.txt", text = "plain" },
+  { check = "outside_untouched" },
+]

@@ -1,0 +1,35 @@
+id = "merge-offline-edit-both"
+class = "merge"
+title = "Two devices edit one file offline: both versions are kept, the copy under a deterministic name"
+rules = ["C1", "C3", "E1"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["lww"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "notes/plan.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "notes/plan.txt", text = "v2 from a" },
+  { do = "write", device = "b", path = "notes/plan.txt", text = "v2 from b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  # A second round: the next conflict takes the next free name, never an existing copy's.
+  { do = "write", device = "a", path = "notes/plan.txt", text = "v3 from a" },
+  { do = "write", device = "b", path = "notes/plan.txt", text = "v3 from b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  # "v2 from a" was replaced by a's own next edit: it lives on in the drive's versions only.
+  { check = "kept_live", texts = ["v2 from b", "v3 from a", "v3 from b"] },
+  { check = "kept", texts = ["v2 from a"] },
+  { check = "file", device = "b", path = "notes/plan.txt", text = "v3 from a" },
+  { check = "conflict_copies", device = "b", path = "notes/plan.txt", count = 2 },
+  { check = "conflict_copies", device = "a", path = "notes/plan.txt", count = 2 },
+  { check = "converged" },
+]
