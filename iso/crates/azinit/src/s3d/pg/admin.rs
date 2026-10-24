@@ -387,3 +387,28 @@ pub async fn handle(
         _ => refuse(StatusCode::NOT_FOUND, "no such pg endpoint"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s3d::pg::tests::{chunk, put_on, Stage0};
+
+    /// `azctl locate --disk` lists a disk over every placement group: the digests go to the
+    /// store in parts it takes, not all 16,384 groups in one request it refuses.
+    #[tokio::test]
+    async fn a_disk_s_shards_are_listed_over_every_group() {
+        let s = Stage0::new();
+        let c = chunk(3);
+        put_on(&s, &c, 0, 4, &c.shards[0]).await;
+        let b = DiskListBody {
+            disk: 4,
+            limit: None,
+            after_pg: None,
+        };
+        let (status, body) = disk_shards(&s.members(), &s.map, &b).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["total_shards"], 1);
+        assert_eq!(v["entries"][0]["chunk"], azlin_proto::hex(&c.id));
+    }
+}
