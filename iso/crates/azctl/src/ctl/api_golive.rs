@@ -8,9 +8,14 @@ use std::path::Path;
 pub use super::backup::{BackupFile, BackupsDoc, DrillRecord, DrillReport, DrillTable, ExportDoc, ScheduleState};
 pub use super::cert_setup::{Check as CertCheckRow, Record as CertRecord, RecordKind as CertRecordKind, SetupDoc as CertSetupDoc};
 pub use super::drill::{DrillDoc, DrillObject, DrillState, Mark as DrillMark, Step as DrillStep, StepResult as DrillStepResult};
-pub use super::golive::{BootDoc, CertState, ConfigSource, SavedMedia, VoucherRequest, VoucherSheet, MAX_VOUCHERS};
-pub use super::paysetup::{PaymentsDoc, ProviderSetup, SecretState as PaymentSecret, Verdict as WebhookVerdict, WebhookTest};
-pub use super::workers::{SecretRow as WorkerSecret, Worker, WorkerState, WorkersDoc};
+pub use super::golive::{
+    zone_ok as cert_zone_ok, BootDoc, CertState, ConfigSource, SavedMedia, VoucherRequest, VoucherSheet, MAX_VOUCHERS,
+};
+pub use super::paysetup::{
+    key_mode as payment_key_mode, PaymentsDoc, Provider as PayProvider, ProviderSetup, SecretState as PaymentSecret,
+    Verdict as WebhookVerdict, WebhookTest, PROVIDERS as PAY_PROVIDERS,
+};
+pub use super::workers::{SecretRow as WorkerSecret, Worker, WorkerState, WorkersDoc, DOMAIN_KEY as WORKER_DOMAIN_KEY};
 
 use super::api::{call, secrets_env, Action, Failure};
 use crate::ctx::Io;
@@ -174,6 +179,14 @@ pub fn golive_payments_public(io: Io, env: Option<&str>, key: &str) -> Result<Ac
     call(io, env, move |mut cfg, env| async move { super::paysetup::set_public(&mut cfg, &env, &key) })
 }
 
+/// Makes and stores the cash-by-post codes' key (refused when one is stored).
+pub fn golive_cash_key(io: Io, env: Option<&str>) -> Result<Action, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        super::paysetup::cash_key(&cfg, &env)
+    })
+}
+
 /// Sends the token server a test webhook of provider `id`.
 pub fn golive_webhook_test(io: Io, env: Option<&str>, id: &str) -> Result<WebhookTest, Failure> {
     let id = id.to_string();
@@ -313,10 +326,26 @@ pub fn golive_drill_step(io: Io, env: Option<&str>, step: DrillStep, node: Optio
 // ---- vouchers ---------------------------------------------------------------------------------------------
 
 /// Issues the vouchers of `r` and writes their sheet to `pdf`; the codes are in the PDF only.
-pub fn golive_vouchers(io: Io, env: Option<&str>, r: &VoucherRequest, pdf: &Path) -> Result<VoucherSheet, Failure> {
+/// Its plan (`dry_run`) checks the request and says what will be made.
+pub fn golive_vouchers(io: Io, env: Option<&str>, r: &VoucherRequest, pdf: &Path, dry_run: bool) -> Result<Action, Failure> {
     let (r, pdf) = (r.clone(), pdf.to_path_buf());
     call(io, env, move |cfg, env| async move {
+        r.check().map_err(|why| super::out::err(super::out::USAGE, why))?;
+        let worth = if r.months > 0 {
+            format!("{} months of {}", r.months, r.tier.as_deref().unwrap_or_default())
+        } else {
+            format!("EUR {}.{:02}", r.value_cents / 100, r.value_cents % 100)
+        };
+        let mut a = Action::new("golive vouchers", dry_run, format!("{} vouchers worth {worth} each", r.count));
+        a.steps.push(format!("their sheet: {}", pdf.display()));
+        a.steps.push("the codes are in the sheet only: print it and keep it locked away".to_string());
+        if dry_run {
+            return Ok(a);
+        }
         let ctl = super::ctl_for(&cfg, &env)?;
-        super::golive::voucher_sheet(&ctl, &r, &pdf).await
+        let sheet = super::golive::voucher_sheet(&ctl, &r, &pdf).await?;
+        a.warnings = sheet.warnings.clone();
+        a.finish(serde_json::json!({ "count": sheet.count, "pdf": sheet.pdf }));
+        Ok(a)
     })
 }

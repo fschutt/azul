@@ -161,6 +161,9 @@ pub struct PaymentsDoc {
     /// Where the token server answers.
     pub base_url: Option<String>,
     pub providers: Vec<ProviderSetup>,
+    /// Cash by post: the activation codes' key and the postal address are stored.
+    pub cash_key: bool,
+    pub cash_mail_to: bool,
 }
 
 impl PaymentsDoc {
@@ -222,12 +225,42 @@ pub fn doc(cfg: &CtlConfig, env: &str) -> PaymentsDoc {
         .unwrap_or_default();
     let stored = workers::stored_file(cfg, env, "token-server");
     let base = base_url(cfg, env, &vars);
+    let has = |key: &str| {
+        stored
+            .as_deref()
+            .and_then(|t| super::secrets::yaml_get(t, key))
+            .is_some_and(|v| !v.trim().is_empty())
+    };
     PaymentsDoc {
         env: env.to_string(),
         local,
         providers: setups(stored.as_deref(), &vars, base.as_deref()),
         base_url: base,
+        cash_key: has("cash_key"),
+        cash_mail_to: has("cash_mail_to"),
     }
+}
+
+/// Makes the cash-by-post codes' key and stores it as the token server's secret; a key stored
+/// before stays (a new one would make every open activation code worthless).
+pub fn cash_key(cfg: &CtlConfig, env: &str) -> anyhow::Result<Action> {
+    let stored = workers::stored_file(cfg, env, "token-server");
+    if stored
+        .as_deref()
+        .and_then(|t| super::secrets::yaml_get(t, "cash_key"))
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return Err(out::err(
+            out::REFUSED,
+            "a cash key is stored already: a new one would make every open activation code worthless",
+        ));
+    }
+    let key = azlin_proto::b64(&azlin_proto::keys::Seed::generate().0);
+    super::secrets::set(cfg, &format!("{env}/token-server.cash_key"), &key)?;
+    let mut a = Action::new("golive cash-key", false, "the key of the cash activation codes is made and stored");
+    a.steps.push("send the token server its secrets again (Cloud services)".to_string());
+    a.finish(serde_json::json!({ "stored": true }));
+    Ok(a)
 }
 
 /// Switches `id` on in `mode` (`test`, `live`) or off (`None`) in the token server's `PROVIDERS`

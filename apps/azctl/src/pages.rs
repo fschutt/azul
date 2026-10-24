@@ -40,6 +40,9 @@ pub enum Page {
     /// The price ladders: the active one and the capacity it sells against, drafts, the ladder
     /// function with its charts, apply (signed), changes for existing customers.
     Prices,
+    /// Go-live: what a new environment needs around its servers before customers pay (boot
+    /// media, certificates, cloud services, DNS, payments, backups, the restore drill, vouchers).
+    GoLive,
     Settings,
     /// How to use AzCtl, the runbooks, what can happen: Markdown, read-only.
     Runbooks,
@@ -48,7 +51,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 21] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -66,6 +69,7 @@ impl Page {
         Page::Local,
         Page::Finance,
         Page::Prices,
+        Page::GoLive,
         Page::Settings,
         Page::Runbooks,
         Page::Help,
@@ -92,6 +96,7 @@ impl Page {
             Page::Local => "local",
             Page::Finance => "finance",
             Page::Prices => "prices",
+            Page::GoLive => "golive",
             Page::Settings => "settings",
             Page::Runbooks => "runbooks",
             Page::Help => "help",
@@ -120,6 +125,7 @@ impl Page {
             Page::Local => "azctl-page-local",
             Page::Finance => "azctl-page-finance",
             Page::Prices => "azctl-page-prices",
+            Page::GoLive => "azctl-page-golive",
             Page::Settings => "azctl-page-settings",
             Page::Runbooks => "azctl-page-runbooks",
             Page::Help => "azctl-page-help",
@@ -147,6 +153,7 @@ impl Page {
             Page::Local => "computer",
             Page::Finance => "account_balance",
             Page::Prices => "sell",
+            Page::GoLive => "flag",
             Page::Settings => "settings",
             Page::Runbooks => "checklist",
             Page::Help => "help",
@@ -169,6 +176,7 @@ impl Page {
             Page::Prices => &PRICES_SECTIONS,
             Page::Disks => &DISKS_SECTIONS,
             Page::Images => &IMAGES_SECTIONS,
+            Page::GoLive => &crate::golive::SECTIONS,
             _ => &[],
         }
     }
@@ -285,6 +293,7 @@ impl Page {
             ],
             Page::Finance => crate::finance::fetches(f),
             Page::Prices => crate::prices::fetches(f),
+            Page::GoLive => crate::golive::fetches(f),
             Page::Settings => vec![
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
@@ -543,6 +552,8 @@ pub struct Filters {
     /// The environment has a provider with an API set up (`netops::providers_set_up`): its
     /// servers are asked for and its cards show. Without one, asking would only fail.
     pub providers: bool,
+    /// An index into [`crate::golive::SECTIONS`]: the Go-live page's screen.
+    pub golive_tab: usize,
 }
 
 impl Default for Filters {
@@ -584,6 +595,7 @@ impl Default for Filters {
             providers: false,
             health_check: false,
             health_deep: false,
+            golive_tab: 0,
         }
     }
 }
@@ -606,6 +618,7 @@ impl Filters {
             Page::Prices => self.prices_tab,
             Page::Disks => self.disks_tab,
             Page::Images => self.images_tab,
+            Page::GoLive => self.golive_tab,
             _ => 0,
         };
         i.min(n.saturating_sub(1))
@@ -631,6 +644,7 @@ impl Filters {
             Page::Prices => self.prices_tab = i,
             Page::Disks => self.disks_tab = i,
             Page::Images => self.images_tab = i,
+            Page::GoLive => self.golive_tab = i,
             _ => {}
         }
     }

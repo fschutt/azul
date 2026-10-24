@@ -223,6 +223,8 @@ pub enum Call {
     /// `dev settings`: the local settings as Settings > Local testing shows them (what is found
     /// where, the versions, the problems).
     LocalReport,
+    /// A call of the Go-live page's screens (`golive ...`, [`crate::golive::Call`]).
+    GoLive(crate::golive::Call),
 }
 
 /// The flags after a command's words: `--name value` for the names it takes a value of, lone
@@ -330,6 +332,7 @@ impl Call {
             }
             ["dev", "rebalance"] => Some(Call::Rebalance),
             ["dev", "settings"] => Some(Call::LocalReport),
+            ["golive", rest @ ..] => crate::golive::Call::of_words(rest).map(Call::GoLive),
             ["secrets", "init", rest @ ..] => {
                 let f = Flags::of(rest, &[], &["--local", "--yes"])?;
                 f.has("--yes").then_some(Call::SecretsInit {
@@ -388,6 +391,7 @@ impl Call {
             ]),
             Call::Rebalance => owned(&["dev", "rebalance"]),
             Call::LocalReport => owned(&["dev", "settings"]),
+            Call::GoLive(c) => c.args(),
             Call::SecretsInit { local } => {
                 let mut w = owned(&["secrets", "init"]);
                 if *local {
@@ -413,6 +417,7 @@ impl Call {
             Call::Rebalance => "dev rebalance",
             Call::SecretsInit { .. } => "secrets init",
             Call::LocalReport => "dev settings",
+            Call::GoLive(c) => c.command(),
         }
     }
 
@@ -438,6 +443,7 @@ impl Call {
                 azctl::api::secrets_init(io, env, *local).map(Answer::SecretsInit)
             }
             Call::LocalReport => Ok(Answer::LocalReport(azctl::api::local_report(io))),
+            Call::GoLive(c) => c.run(io, env).map(|r| Answer::GoLive(Box::new(r))),
         }
     }
 }
@@ -460,6 +466,8 @@ pub enum Answer {
     SecretsInit(azctl::api::SecretsInit),
     /// The local settings as a settings page shows them.
     LocalReport(azctl::localcfg::LocalReport),
+    /// What a call of the Go-live page's screens answered.
+    GoLive(Box<crate::golive::Reply>),
 }
 
 /// What a job runs.

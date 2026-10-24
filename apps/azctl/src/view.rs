@@ -657,6 +657,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
+        Page::GoLive => crate::golive::view(s, app),
         Page::Settings => settings(s, app),
         Page::Images => images(s, app),
         Page::Runbooks => runbooks_page(s, app),

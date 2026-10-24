@@ -1188,7 +1188,8 @@ pub fn action_words(label: &str) -> String {
         "server confirm" => "azctl-job-server-confirm",
         "reports add" => "azctl-job-reports-add",
         "authority add" => "azctl-job-authority-add",
-        _ => return label.to_string(),
+        // the Go-live page's changes have words of their own
+        _ => return crate::golive::action_words(label).unwrap_or_else(|| label.to_string()),
     };
     t(key)
 }
@@ -1204,6 +1205,10 @@ pub fn confirm_title(label: &str) -> String {
 #[must_use]
 pub fn job_name(job: &Job) -> String {
     match &job.purpose {
+        // a call of the Go-live page the operator started says what it does
+        Purpose::Fetch { key } if crate::golive::job_words(key).is_some() => {
+            crate::golive::job_words(key).unwrap_or_default()
+        }
         Purpose::Fetch { .. } => t_args(
             "azctl-job-fetching",
             &[("page", Arg::from(t(job.page.title())))],
