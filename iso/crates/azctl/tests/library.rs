@@ -380,3 +380,19 @@ fn lb_is_the_operators_command_and_not_the_local_balancer() {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("sync"), "{out:?}");
 }
+
+/// A run brings the stack it needs, so a program may call it from any thread: here one of 1 MiB.
+/// clap's parsers of the whole command tree alone take more than the 2 MiB of a spawned thread
+/// in a debug build.
+#[test]
+fn a_run_works_on_a_thread_with_a_small_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = isolated(dir.path());
+    let worker = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || run(&["--json", "--env", "trial", "config", "show"], &vars))
+        .unwrap();
+    let (code, out, err) = worker.join().unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert!(document(&out).is_object(), "{out:?}");
+}
