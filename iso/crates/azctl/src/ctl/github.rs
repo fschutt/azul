@@ -244,6 +244,53 @@ impl GitHub {
         }
     }
 
+    /// Starts the workflow `workflow` (a file of `.github/workflows`) on the repository's default
+    /// branch with `tag` and `profile` as its inputs: the release images' build in CI.
+    ///
+    /// # Errors
+    /// A workflow that is no file name, GitHub out of reach, not showing the repository, refusing
+    /// the token or the start (its own words).
+    pub async fn start_build(&self, workflow: &str, tag: &str, profile: &str) -> anyhow::Result<()> {
+        let file = !workflow.is_empty()
+            && workflow.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        if !file {
+            return Err(out::err(out::USAGE, format!("{workflow:?} is no workflow file")));
+        }
+        let r = self
+            .get(&format!("/repos/{}", self.repo), "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(no_answer)?;
+        if r.status().as_u16() != 200 {
+            self.shows_repository().await?;
+            return Err(self.refused("the repository", r).await);
+        }
+        let info: serde_json::Value = r.json().await.map_err(no_answer)?;
+        let branch = info["default_branch"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("GitHub named no default branch of {}", self.repo))?
+            .to_string();
+        let r = self
+            .http
+            .post(format!("{}/repos/{}/actions/workflows/{workflow}/dispatches", self.base, self.repo))
+            .bearer_auth(&self.token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .json(&serde_json::json!({ "ref": branch, "inputs": { "tag": tag, "profile": profile } }))
+            .send()
+            .await
+            .map_err(no_answer)?;
+        if r.status().is_success() {
+            return Ok(());
+        }
+        let status = r.status().as_u16();
+        let why = message(r).await;
+        Err(out::err(
+            if matches!(status, 401 | 403) { out::DENIED } else { out::REFUSED },
+            format!("GitHub did not start the build of {tag} in {}: {why}", self.repo),
+        ))
+    }
+
     /// The artifact `name` of the CI run `run`.
     ///
     /// # Errors
