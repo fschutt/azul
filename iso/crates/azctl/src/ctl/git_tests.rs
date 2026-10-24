@@ -1,5 +1,5 @@
-//! The secrets store's git work in-process: a repository, commits of the store's files, the
-//! time each file last changed. No test here starts a program.
+//! A repository's own git work in-process, as the secrets store does it: a repository, commits
+//! of the store's files, the time each file last changed. No test here starts a program.
 
 use std::collections::BTreeSet;
 use std::path::Path;

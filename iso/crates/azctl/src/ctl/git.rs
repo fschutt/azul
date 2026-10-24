@@ -1,7 +1,12 @@
-//! The secrets store's git repository, worked on in-process (gix): a new repository, a commit of
-//! the store's files, the time each file last changed, the remotes it names. No git program runs
-//! for any of it; only what a store exchanges with its remote (clone, pull, push) still needs one
-//! (ctl/secrets.rs through ctl/tools.rs).
+//! Every git operation of azctl, in one place. A repository's own work runs in-process (gix): a
+//! new repository, a commit of its files, the time each file last changed, the remotes it names.
+//! The secrets store (ctl/secrets.rs) and the local environment's throwaway store use these, and
+//! need no git program for them.
+//!
+//! What a repository exchanges with its remote (clone, pull, push) and the release work in a
+//! checkout of the source ([`run`]) start the git program, found by ctl/tools.rs and named when it
+//! is missing: gix 0.89 cannot push, and its fetch would bring reqwest 0.13 into the tree and still
+//! start `ssh` for an SSH remote. A store without a remote never needs the program.
 //!
 //! A commit records the work tree as it is, the way `git add -A` and `git commit` would for the
 //! files the caller keeps (its `keep`) and for every file the last commit holds: a changed one
@@ -16,14 +21,55 @@ use std::rc::Rc;
 use gix::objs::tree::EntryKind;
 use gix::ObjectId;
 
+use super::tools::{self, Program};
+
 /// The store's commits are azctl's, whatever git identity the computer has (or none).
 const NAME: &str = "azctl";
 const EMAIL: &str = "azctl@localhost";
 
+/// The git program with `args`, in `dir` (none: where azctl runs), for `purpose` ("send the
+/// secrets store to its remote"); its stdout. A run without a terminal (the GUI's) never waits
+/// for a password prompt: git fails at once and says why.
+///
+/// # Errors
+/// git not installed (`not_configured`, naming it and the purpose), or its own failure with its
+/// stderr.
+pub fn run(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<String> {
+    let mut c = tools::command(Program::Git, purpose)?;
+    c.args(args).stdin(std::process::Stdio::null());
+    if let Some(dir) = dir {
+        c.current_dir(dir);
+    }
+    if !crate::ctx::terminal() {
+        c.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    let o = tools::output(&mut c, Program::Git, purpose)?;
+    if !o.status.success() {
+        return Err(tools::failure(Program::Git, &args.join(" "), &o));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Copies the repository at `remote` (any address git takes, or a path) into `dir`.
+pub fn clone(remote: &str, dir: &Path) -> anyhow::Result<()> {
+    let target = dir.to_string_lossy().into_owned();
+    run(None, &["clone", "-q", remote, &target], &format!("copy the repository {remote}")).map(|_| ())
+}
+
+/// Brings the repository at `dir` up to date with its remote, only when that needs no merge.
+pub fn pull(dir: &Path) -> anyhow::Result<()> {
+    run(Some(dir), &["pull", "-q", "--ff-only"], "bring the repository up to date with its remote").map(|_| ())
+}
+
+/// Sends the commits of the repository at `dir` to its remote.
+pub fn push(dir: &Path) -> anyhow::Result<()> {
+    run(Some(dir), &["push", "-q"], "send the repository's commits to its remote").map(|_| ())
+}
+
 /// The repository whose work tree is `dir`.
 fn open(dir: &Path) -> anyhow::Result<gix::Repository> {
     gix::open(dir).map_err(|e| {
-        anyhow::anyhow!("{} is not a git repository the secrets store can use: {e}", dir.display())
+        anyhow::anyhow!("{} is not a git repository azctl can use: {e}", dir.display())
     })
 }
 
@@ -268,5 +314,5 @@ pub fn last_changes(dir: &Path, files: &[String]) -> anyhow::Result<BTreeMap<Str
 }
 
 #[cfg(test)]
-#[path = "localgit_tests.rs"]
+#[path = "git_tests.rs"]
 mod tests;

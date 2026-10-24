@@ -2,7 +2,7 @@
 //! age-encrypted YAML files, one per concern and environment (`trial/hetzner.yaml.age`,
 //! `live/cloudflare.yaml.age`, ...). Your age identity lives in the OS keychain, its backup with you;
 //! `ctl` keeps a local clone and works from it when the remote is unreachable. Its commits and
-//! history are worked on in-process (ctl/localgit.rs); only the exchange with a remote (clone,
+//! history are worked on in-process (ctl/git.rs); only the exchange with a remote (clone,
 //! pull, push) runs the git program, which a store without a remote never needs.
 //!
 //! Files are standard age files (the `age` CLI reads them with the same identity); `sops` is not
@@ -19,9 +19,8 @@ use serde_json::{json, Value};
 
 use super::config::{self, config_dir, CtlConfig};
 use super::keychain;
-use super::localgit;
+use super::git;
 use super::out::{self, Action};
-use super::tools::{self, Program};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
@@ -87,25 +86,6 @@ pub fn decrypt_with(id: &age::x25519::Identity, data: &[u8]) -> anyhow::Result<V
     Ok(out)
 }
 
-/// The git program, run in the store `dir` (none: where it is started) for what the store
-/// exchanges with its remote (`purpose`). A run without a terminal (the GUI's) never waits for a
-/// password prompt: git fails at once and says why.
-fn remote_git(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<()> {
-    let mut c = tools::command(Program::Git, purpose)?;
-    c.args(args).stdin(std::process::Stdio::null());
-    if let Some(dir) = dir {
-        c.current_dir(dir);
-    }
-    if !crate::ctx::terminal() {
-        c.env("GIT_TERMINAL_PROMPT", "0");
-    }
-    let o = tools::output(&mut c, Program::Git, purpose)?;
-    if !o.status.success() {
-        return Err(tools::failure(Program::Git, &args.join(" "), &o));
-    }
-    Ok(())
-}
-
 /// Names a secrets repo (a local path) that takes the place of the configured one: the local
 /// environment points it at its own throwaway repo, so nothing it does reaches the operator's.
 pub const REPO_ENV: &str = "AZLIN_SECRETS_REPO";
@@ -128,11 +108,9 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
         match cfg.secrets.repo.as_deref() {
             Some(remote) if !Path::new(remote).is_dir() || Path::new(remote).join("HEAD").exists() => {
                 std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
-                let target = dir.to_string_lossy().into_owned();
-                remote_git(None, &["clone", "-q", remote, &target], &format!("copy the secrets store from {remote}"))
-                    .map_err(|e| {
-                        anyhow::anyhow!("{e:#} (offline? `azctl secrets init --local` creates a repo without a remote)")
-                    })?;
+                git::clone(remote, &dir).map_err(|e| {
+                    anyhow::anyhow!("{e:#} (offline? `azctl secrets init --local` creates a repo without a remote)")
+                })?;
             }
             Some(local) => {
                 // a local path or a USB stick: use it in place
@@ -141,7 +119,7 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
             None => return Err(out::err(out::NOT_CONFIGURED, "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`")),
         }
     } else if sync && cfg.secrets.repo.is_some() {
-        if let Err(e) = remote_git(Some(&dir), &["pull", "-q", "--ff-only"], "bring the secrets store up to date with its remote") {
+        if let Err(e) = git::pull(&dir) {
             errln!(
                 "warning: the secrets store was not brought up to date with its remote, so this works from the local copy in {}, which may be behind: {e:#}",
                 dir.display()
@@ -153,23 +131,28 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
 
 /// Whether `path` (relative to the store, `/`-separated) is one of the files the store keeps:
 /// its recipients, its README and the encrypted files. A commit adds these; any other file
-/// beside them stays out unless the history holds it already (ctl/localgit.rs).
+/// beside them stays out unless the history holds it already (ctl/git.rs).
 pub fn is_store_file(path: &str) -> bool {
     path == ".age-recipients" || path == "README.md" || path.ends_with(".age")
+}
+
+/// Makes `dir` a secrets repo's git repository (one already there stays), without a git program.
+pub fn init_repo(dir: &Path) -> anyhow::Result<()> {
+    git::init(dir)
 }
 
 /// Commits every change of the store's files in the repo, if there is any, without a git
 /// program; true when it made a commit.
 pub fn commit(repo: &Path, msg: &str) -> anyhow::Result<bool> {
-    localgit::commit(repo, msg, &is_store_file)
+    git::commit(repo, msg, &is_store_file)
 }
 
 fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()> {
     if !commit(repo, msg)? {
         return Ok(());
     }
-    if cfg.secrets.repo.is_some() && localgit::has_remote(repo)? {
-        if let Err(e) = remote_git(Some(repo), &["push", "-q"], "send the secrets store to its remote") {
+    if cfg.secrets.repo.is_some() && git::has_remote(repo)? {
+        if let Err(e) = git::push(repo) {
             errln!(
                 "warning: the change is committed in the local copy {}, but did not reach the remote: {e:#}. It goes with the next change, or `git push` there sends it now",
                 repo.display()
@@ -286,7 +269,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
     };
     let dir = clone_dir(cfg);
     if local && cfg.secrets.repo.is_none() {
-        localgit::init(&dir)?;
+        git::init(&dir)?;
     }
     let repo = repo(cfg, false)?;
     let pubkey = id.to_public().to_string();
@@ -851,8 +834,8 @@ fn repo_files(repo: &Path) -> (Vec<RepoFile>, Option<String>) {
         .into_iter()
         .map(|p| p.strip_prefix(repo).unwrap_or(&p).to_path_buf())
         .collect();
-    let names: Vec<String> = rels.iter().map(|r| localgit::to_slashes(r)).collect();
-    let (changes, error) = match localgit::last_changes(repo, &names) {
+    let names: Vec<String> = rels.iter().map(|r| git::to_slashes(r)).collect();
+    let (changes, error) = match git::last_changes(repo, &names) {
         Ok(c) => (c, None),
         Err(e) => (
             BTreeMap::new(),
@@ -2083,13 +2066,13 @@ mod tests {
         let (_run, _entered) = crate::ctx::begin(io);
         let mut cfg = CtlConfig::default();
         cfg.secrets.repo = Some("https://git.example.invalid/secrets.git".into());
-        localgit::init(&clone_dir(&cfg)).unwrap();
+        git::init(&clone_dir(&cfg)).unwrap();
         let used = repo(&cfg, true).expect("the local copy is used");
         assert_eq!(used, clone_dir(&cfg));
         let said = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
         assert!(said.contains("local copy"), "{said}");
         // with no git anywhere the reason names the program; with one, git's own answer
-        let git_somewhere = tools::find(Program::Git).is_some();
+        let git_somewhere = super::super::tools::find(super::super::tools::Program::Git).is_some();
         if !git_somewhere {
             assert!(said.contains("git is not installed"), "{said}");
         }

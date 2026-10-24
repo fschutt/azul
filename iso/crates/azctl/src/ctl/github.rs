@@ -101,7 +101,7 @@ pub fn repository(cfg: &CtlConfig, source: Option<&Path>) -> anyhow::Result<Opti
         return Ok(Some(r.to_string()));
     }
     Ok(source
-        .and_then(|s| super::localgit::remote_url(s, "origin").ok().flatten())
+        .and_then(|s| super::git::remote_url(s, "origin").ok().flatten())
         .and_then(|url| repo_of_remote(&url)))
 }
 
