@@ -633,3 +633,18 @@ fn azdrive_is_found_as_an_installed_app_or_in_the_azul_checkout() {
     assert_eq!(r.path, PathBuf::from(built));
     assert_eq!(Tool::AzDrive.key(), "azdrive");
 }
+
+/// Node.js and wrangler only ran `secrets push`, which sends the secrets through Cloudflare's API
+/// now: a setting for them would ask for programs nothing starts.
+#[test]
+fn the_local_settings_ask_for_no_program_nothing_starts() {
+    let keys: Vec<&str> = Tool::ALL.iter().map(|t| t.key()).collect();
+    for gone in ["node", "wrangler"] {
+        assert!(!keys.contains(&gone), "{gone}: {keys:?}");
+    }
+    // a settings file from before, naming them, still reads
+    let old: LocalConfig =
+        serde_json::from_str(r#"{"paths": {"node": "/usr/local/bin/node", "wrangler": "/x/wrangler"}}"#)
+            .expect("old settings read");
+    assert_eq!(old, LocalConfig::default());
+}

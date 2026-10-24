@@ -225,8 +225,6 @@ pub enum Field {
     LtQemuX86,
     LtQemuArm,
     LtSqld,
-    LtNode,
-    LtWrangler,
     LtIrohRelay,
     LtAzDrive,
     LtStateDir,

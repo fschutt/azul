@@ -133,8 +133,100 @@ pub fn read_passphrase(
     Ok(first)
 }
 
-/// One line from the terminal with echo off (`stty -echo` on the terminal stdin is, put back after).
-/// A run without a terminal (the GUI's) has nobody to type it: the passphrase comes on stdin.
+/// The terminal's echo, off until the guard goes: what is typed is not shown. On Unix the
+/// termios of a terminal descriptor, on Windows the console mode of stdin.
+pub(crate) struct EchoOff {
+    /// The terminal (Unix: its descriptor; Windows: the console's input handle).
+    #[cfg(unix)]
+    fd: i32,
+    #[cfg(windows)]
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    /// Its settings before, put back when the guard goes.
+    #[cfg(unix)]
+    before: libc::termios,
+    #[cfg(windows)]
+    before: windows_sys::Win32::System::Console::CONSOLE_MODE,
+}
+
+#[cfg(unix)]
+impl EchoOff {
+    /// Echo off on the terminal `fd`; an error when `fd` is no terminal.
+    #[allow(unsafe_code)]
+    pub(crate) fn on(fd: i32) -> std::io::Result<EchoOff> {
+        // SAFETY: termios is plain data; tcgetattr fills it for a terminal and fails for
+        // anything else, before which nothing reads it.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let before = t;
+        t.c_lflag &= !libc::ECHO;
+        // SAFETY: `t` is the terminal's own settings with one flag cleared.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(EchoOff { fd, before })
+    }
+
+    /// Echo off on the process's stdin, the terminal the CLI reads from.
+    pub(crate) fn on_stdin() -> std::io::Result<EchoOff> {
+        EchoOff::on(libc::STDIN_FILENO)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoOff {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: the settings tcgetattr read from the same terminal.
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.before);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl EchoOff {
+    /// Echo off on the console stdin is; an error when stdin is no console.
+    #[allow(unsafe_code)]
+    pub(crate) fn on_stdin() -> std::io::Result<EchoOff> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+        };
+        // SAFETY: plain console calls on the process's own stdin handle; `mode` is written by
+        // GetConsoleMode before it is read.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut before = 0;
+            if GetConsoleMode(handle, &mut before) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if SetConsoleMode(handle, before & !ENABLE_ECHO_INPUT) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(EchoOff { handle, before })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for EchoOff {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: the mode GetConsoleMode read from the same handle.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleMode(self.handle, self.before);
+        }
+    }
+}
+
+/// One line from the terminal with its echo off, put back after. A run without a terminal (the
+/// GUI's) has nobody to type it, and a terminal whose echo cannot be turned off would show it:
+/// either way the passphrase comes on stdin instead.
 fn hidden_line(prompt: &str) -> anyhow::Result<Zeroizing<String>> {
     if !crate::ctx::terminal() {
         return Err(out::err(
@@ -142,21 +234,16 @@ fn hidden_line(prompt: &str) -> anyhow::Result<Zeroizing<String>> {
             "no terminal to type the passphrase on: pass it on stdin with --passphrase-stdin",
         ));
     }
+    let quiet = EchoOff::on_stdin().map_err(|e| {
+        out::err(
+            out::USAGE,
+            format!("the terminal's echo cannot be turned off ({e}), so a passphrase typed there would show: pass it on stdin with --passphrase-stdin"),
+        )
+    })?;
     err_text!("{prompt}: ");
-    let stty = |arg: &str| {
-        crate::ctx::command("stty")
-            .arg(arg)
-            .stdin(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    let quiet = stty("-echo");
     let mut line = Zeroizing::new(String::new());
     let r = crate::ctx::read_line(&mut line);
-    if quiet {
-        stty("echo");
-    }
+    drop(quiet);
     errln!();
     r?;
     Ok(Zeroizing::new(
@@ -715,5 +802,61 @@ mod tests {
                 .len(),
             32
         );
+    }
+
+    /// A pseudo-terminal's two ends, as a terminal window holds them: (the window's, the shell's).
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn pty() -> (i32, i32) {
+        // SAFETY: plain POSIX calls on descriptors this test owns; ptsname's buffer is read at
+        // once, before anything else could call it on this thread.
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(master >= 0, "no pseudo-terminal");
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let name = libc::ptsname(master);
+            assert!(!name.is_null());
+            let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+            assert!(slave >= 0, "the terminal end of the pseudo-terminal");
+            (master, slave)
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn echoes(fd: i32) -> bool {
+        // SAFETY: termios is plain data that tcgetattr fills for the terminal `fd`.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_passphrase_prompt_turns_the_terminals_echo_off_and_back_on() {
+        let (master, slave) = pty();
+        assert!(echoes(slave), "a terminal echoes what is typed");
+        {
+            let _quiet = EchoOff::on(slave).expect("echo off");
+            assert!(!echoes(slave), "nothing typed is shown while the passphrase is read");
+        }
+        assert!(echoes(slave), "the terminal is as it was afterwards");
+        // SAFETY: closing the descriptors pty() opened.
+        unsafe {
+            libc::close(slave);
+            libc::close(master);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_terminal_whose_echo_can_be_turned_off_there_is_no_prompt_at_all() {
+        // a file is no terminal: echo cannot be turned off, so the passphrase is not asked for
+        // (it would be shown); the caller says to pass it on stdin instead
+        let f = tempfile::tempfile().unwrap();
+        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&f);
+        assert!(EchoOff::on(fd).is_err());
     }
 }

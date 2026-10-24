@@ -5646,7 +5646,7 @@ azctl image [OPTIONS] <COMMAND>
 
 Commands:
   list       The images in the control database, newest first, with their state and approvals
-  import-ci  A CI artifact (`gh run download`, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
+  import-ci  A CI artifact (a run's, from GitHub, or a directory) into the staging directory, checked
   reproduce  The local build at the tag (`azctl build --image <slug>`) against CI's artifact
   sign       Every check again from the files, then the signature (`--dev`: the sealed dev key)
   upload     The signed image's chunks into release_blobs, then its rows (state uploaded)

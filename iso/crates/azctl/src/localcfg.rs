@@ -399,10 +399,6 @@ pub struct LocalPaths {
     pub qemu_arm: Option<PathBuf>,
     /// The database server standing in for Turso.
     pub sqld: Option<PathBuf>,
-    /// Node.js, which runs the Workers' tools.
-    pub node: Option<PathBuf>,
-    /// Cloudflare's `wrangler`, which runs the Workers locally.
-    pub wrangler: Option<PathBuf>,
     /// The local iroh relay's program (when the relay is on).
     pub iroh_relay: Option<PathBuf>,
     /// AzDrive, which "Open AzDrive" starts on the local environment.
@@ -421,8 +417,6 @@ pub enum Tool {
     QemuX86,
     QemuArm,
     Sqld,
-    Node,
-    Wrangler,
     IrohRelay,
     AzDrive,
     StateDir,
@@ -430,15 +424,13 @@ pub enum Tool {
 
 impl Tool {
     /// Every one, in the order a settings page shows them.
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 9] = [
         Tool::Azinit,
         Tool::VmImage,
         Tool::VmDisks,
         Tool::QemuX86,
         Tool::QemuArm,
         Tool::Sqld,
-        Tool::Node,
-        Tool::Wrangler,
         Tool::IrohRelay,
         Tool::AzDrive,
         Tool::StateDir,
@@ -453,8 +445,6 @@ impl Tool {
             Tool::QemuX86 => "qemu_x86",
             Tool::QemuArm => "qemu_arm",
             Tool::Sqld => "sqld",
-            Tool::Node => "node",
-            Tool::Wrangler => "wrangler",
             Tool::IrohRelay => "iroh_relay",
             Tool::AzDrive => "azdrive",
             Tool::StateDir => "state_dir",
@@ -468,8 +458,6 @@ impl Tool {
             Tool::QemuX86 => Some("qemu-system-x86_64"),
             Tool::QemuArm => Some("qemu-system-aarch64"),
             Tool::Sqld => Some("sqld"),
-            Tool::Node => Some("node"),
-            Tool::Wrangler => Some("wrangler"),
             Tool::IrohRelay => Some("iroh-relay"),
             Tool::AzDrive => Some(if cfg!(windows) {
                 "AzDrive.exe"
@@ -491,8 +479,6 @@ impl LocalPaths {
             Tool::QemuX86 => self.qemu_x86.as_ref(),
             Tool::QemuArm => self.qemu_arm.as_ref(),
             Tool::Sqld => self.sqld.as_ref(),
-            Tool::Node => self.node.as_ref(),
-            Tool::Wrangler => self.wrangler.as_ref(),
             Tool::IrohRelay => self.iroh_relay.as_ref(),
             Tool::AzDrive => self.azdrive.as_ref(),
             Tool::StateDir => self.state_dir.as_ref(),
@@ -508,8 +494,6 @@ impl LocalPaths {
             Tool::QemuX86 => &mut self.qemu_x86,
             Tool::QemuArm => &mut self.qemu_arm,
             Tool::Sqld => &mut self.sqld,
-            Tool::Node => &mut self.node,
-            Tool::Wrangler => &mut self.wrangler,
             Tool::IrohRelay => &mut self.iroh_relay,
             Tool::AzDrive => &mut self.azdrive,
             Tool::StateDir => &mut self.state_dir,
@@ -1095,15 +1079,6 @@ pub fn discover(tool: Tool, places: &Places, look: &dyn Look) -> Vec<Candidate> 
                     let target = r.join("iso").join("target");
                     v.push((target.join("release").join(name), Source::RepoRelease));
                     v.push((target.join("debug").join(name), Source::RepoDebug));
-                }
-            }
-            if tool == Tool::Wrangler {
-                if let Some(r) = repo {
-                    let bin = ["iso", "azworker", "token", "node_modules", ".bin", name];
-                    v.push((
-                        bin.iter().fold(r.to_path_buf(), |p, s| p.join(s)),
-                        Source::Repo,
-                    ));
                 }
             }
             if tool == Tool::IrohRelay {
