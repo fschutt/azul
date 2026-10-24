@@ -2934,3 +2934,23 @@ azctl-golive-cloud-status-unsent = { $n ->
    *[other] Dem Dienst { $what } fehlen { $n } hier gespeicherte Geheimnisse: Senden Sie die Geheimnisse.
     }
 azctl-golive-cloud-status-done = Beide Dienste laufen mit jedem gespeicherten Geheimnis.
+
+## setup-b-dns: Inbetriebnahme > DNS (golive_dns.rs)
+azctl-golive-dns-intro = Die öffentlichen Namen Ihres Speichers und Ihrer Server werden bei Ihrem DNS-Anbieter so gehalten, wie die Steuerdatenbank sagt. Jede Karte listet zuerst, was abweicht; nichts ändert sich, bevor Sie bestätigen.
+azctl-golive-dns-records = DNS-Einträge
+azctl-golive-dns-records-tip = Die Einträge, die Kunden zum Speicher und zu den Servern führen. Ein hinzugefügter oder ersetzter Server ändert sie.
+azctl-golive-dns-not-read = Noch nicht gelesen.
+azctl-golive-dns-sync = Abgleichen
+azctl-golive-dns-sync-tip = Legt Einträge an, ändert und löscht sie, bis sie übereinstimmen, nachdem es jede Änderung zeigt.
+azctl-golive-dns-sync-why = Jeder Eintrag stimmt bereits.
+azctl-golive-dns-rdns = Reverse-DNS
+azctl-golive-dns-rdns-tip = Der Name, mit dem die Adresse jedes Servers antwortet, wenn rückwärts gefragt wird; Mailserver und manche Netze prüfen ihn.
+azctl-golive-dns-rdns-none = Keine Serveradresse braucht einen Namen.
+azctl-golive-dns-rdns-set = Reverse-DNS setzen
+azctl-golive-dns-rdns-set-tip = Setzt beim Anbieter den Namen der Adresse jedes Servers, nachdem es sie zeigt.
+azctl-golive-dns-status-local = Die lokale Testumgebung braucht kein öffentliches DNS.
+azctl-golive-dns-status-same = Jeder DNS-Eintrag stimmt.
+azctl-golive-dns-status-differ = { $n ->
+    [one] 1 DNS-Eintrag weicht ab.
+   *[other] { $n } DNS-Einträge weichen ab.
+    }

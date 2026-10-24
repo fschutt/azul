@@ -2936,3 +2936,23 @@ azctl-golive-cloud-status-unsent = { $n ->
    *[other] The { $what } lacks { $n } secrets stored here: send the secrets.
     }
 azctl-golive-cloud-status-done = Both services run with every stored secret.
+
+## setup-b-dns: Go-live > DNS (golive_dns.rs)
+azctl-golive-dns-intro = The public names of your storage and servers are kept at your DNS provider as the control database says. Each card first lists what differs; nothing changes until you confirm.
+azctl-golive-dns-records = DNS records
+azctl-golive-dns-records-tip = The records that send customers to the storage and the servers. A server added or replaced changes them.
+azctl-golive-dns-not-read = Not read yet.
+azctl-golive-dns-sync = Make them match
+azctl-golive-dns-sync-tip = Creates, changes and deletes records until they match, after showing every change.
+azctl-golive-dns-sync-why = Every record matches already.
+azctl-golive-dns-rdns = Reverse DNS
+azctl-golive-dns-rdns-tip = The name each server's address answers to when asked backwards; mail servers and some networks check it.
+azctl-golive-dns-rdns-none = No server address needs a name.
+azctl-golive-dns-rdns-set = Set reverse DNS
+azctl-golive-dns-rdns-set-tip = Sets the name of every server's address at the provider, after showing them.
+azctl-golive-dns-status-local = The local test environment needs no public DNS.
+azctl-golive-dns-status-same = Every DNS record matches.
+azctl-golive-dns-status-differ = { $n ->
+    [one] 1 DNS record differs.
+   *[other] { $n } DNS records differ.
+    }
