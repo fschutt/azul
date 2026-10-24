@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from synchaos import names  # noqa: E402
-from synchaos.refsync import MUTANTS, link_target_safe  # noqa: E402
+from synchaos.refsync import IGNORE_FILE, MUTANTS, Rules, link_target_safe  # noqa: E402
 from synchaos.scenario import load_all  # noqa: E402
 
 PLAN = os.path.join(HERE, "..", "..", "planning", "sync-engine-v1.md")
@@ -94,6 +94,30 @@ class NamePolicy(unittest.TestCase):
         self.assertTrue(link_target_safe("a/b/link", "../c"))
         for target in ["../x", "/etc", "a/../../x", "C:\\x", ".azlin/sync"]:
             self.assertFalse(link_target_safe("link", target), target)
+
+
+
+class IgnoreRules(unittest.TestCase):
+    """The reference reads the folder's ignore file as the engine does (azcloud-kit rules.rs)."""
+
+    def test_the_ignore_file_is_the_engines(self):
+        self.assertEqual(IGNORE_FILE, ".azcloudignore")
+
+    def test_a_negated_line_takes_back_what_came_before_it(self):
+        rules = Rules(["node_modules/", "!keep/node_modules/"])
+        self.assertTrue(rules.excluded("node_modules/x.js", False))
+        self.assertTrue(rules.excluded("app/node_modules/x.js", False))
+        self.assertFalse(rules.excluded("keep/node_modules/y.js", False))
+        self.assertTrue(Rules(["build/", "!build/keep.txt"]).excluded("build/keep.txt", False),
+                        "a file inside an excluded folder stays excluded")
+        self.assertTrue(Rules(["\\!x.txt"]).excluded("!x.txt", False))
+        self.assertFalse(Rules(["\\!x.txt"]).excluded("x.txt", False))
+
+    def test_a_linux_volume_trash_and_lost_and_found_are_never_synced(self):
+        rules = Rules([])
+        self.assertTrue(rules.excluded(".Trash-1000/files/old.txt", False))
+        self.assertTrue(rules.excluded("lost+found/#123", False))
+        self.assertFalse(rules.excluded("lost+found", False))
 
 
 if __name__ == "__main__":
