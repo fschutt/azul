@@ -163,6 +163,32 @@ pub struct Approver {
     pub name: String,
 }
 
+impl Approver {
+    /// Its line in an `azlin-approvers-v1` document.
+    pub fn line(&self) -> String {
+        format!(
+            "approver={} p256-ecdsa {} {} {}\n",
+            self.device_id,
+            crate::b64(&self.public_key),
+            self.added,
+            self.name
+        )
+    }
+}
+
+/// The `azlin-approvers-v1` document of list `seq` on top of the list whose document hashes to
+/// `prev_sha256` (none for the genesis), naming `approvers` in this order.
+pub fn approvers_document(seq: u64, prev_sha256: Option<&str>, approvers: &[Approver]) -> String {
+    let mut doc = format!(
+        "{APPROVERS_FORMAT}\nseq={seq}\nprev_sha256={}\n",
+        prev_sha256.unwrap_or("none")
+    );
+    for a in approvers {
+        doc.push_str(&a.line());
+    }
+    doc
+}
+
 /// An approver list, as accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApproverSet {

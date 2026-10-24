@@ -17,6 +17,7 @@ pub mod abroad;
 pub mod acme;
 pub mod alerts;
 pub mod api;
+pub mod approvers;
 pub mod audit;
 pub mod authority;
 pub mod backup;

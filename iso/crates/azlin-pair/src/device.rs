@@ -222,12 +222,17 @@ pub struct DeviceRecord {
 impl DeviceRecord {
     /// This device's line in an `azlin-approvers-v1` document, added at `added`.
     pub fn approver_line(&self, added: i64) -> String {
-        format!(
-            "approver={} {SCHEME} {} {added} {}\n",
-            self.device_id,
-            azlin_proto::b64(&self.info.approval_public),
-            self.info.name
-        )
+        self.approver(added).line()
+    }
+
+    /// This device as an approver of a list, added at `added`.
+    pub fn approver(&self, added: i64) -> azlin_proto::approval::Approver {
+        azlin_proto::approval::Approver {
+            device_id: self.device_id.clone(),
+            public_key: self.info.approval_public.clone(),
+            added,
+            name: self.info.name.clone(),
+        }
     }
 }
 

@@ -1,0 +1,991 @@
+//! The phones that approve release images, and pairing them with this computer.
+//!
+//! A phone pairs in person (`azlin_pair`): this computer shows a QR code, both screens show six
+//! digits, the owner compares them. The pairing lives in this computer's keychain: the phone's
+//! record and the key the two share (`pair/phones`), and this computer's iroh key
+//! (`pair/endpoint-key`), whose public half the phone dials. Pairing alone gives no rights.
+//!
+//! Who may approve is the approver list in the control database (`approver_sets`): a chain each
+//! node walks from the genesis. List `n + 1` counts only with signatures of two different
+//! groups: this computer's release key, the offline next key, an approver of list `n` (on its
+//! phone). Adding or removing a phone builds the next list, collects the signatures, stores it
+//! and reads the chain back. With one group only, the list is kept in a file for the offline
+//! machine, and the change finishes when its signature comes back.
+//!
+//! A request (an image to put live, a list change) waits on this computer while the phone
+//! fetches it when its app opens. The GUI's calls each run on a runtime that ends with the call,
+//! so a pairing or a request that outlives one call lives in a session with a runtime of its own
+//! ([`PairSession`], [`ApprovalSession`]).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use azlin_pair::approve::{Ask, Desk, DeskStatus, PendingView, Verdict};
+use azlin_pair::iroh_transport::{IrohEndpoint, Relays, Setup};
+use azlin_pair::pair::{MacCheck, MacPairing, PairedPhone};
+use azlin_pair::{DeviceInfo, DeviceRecord, PairError, Platform, Secret32};
+use azlin_proto::approval::{self, Approver, ApproverSet, ListRow};
+use azlin_proto::args;
+use serde::{Deserialize, Serialize};
+
+use super::control::Ctl;
+use super::out;
+use super::relkey::Passphrase;
+
+/// This computer's iroh key in the keychain: the phones know its public half.
+const ENDPOINT_KEY: &str = "pair/endpoint-key";
+/// The paired phones with the keys they share with this computer (JSON).
+const PHONES: &str = "pair/phones";
+/// The name the phones show for this computer.
+const NAME: &str = "pair/name";
+/// The name until the owner gives one.
+pub const DEFAULT_NAME: &str = "AzCtl";
+/// How long a fresh pairing endpoint may take to learn its addresses.
+const ADDRS_WAIT: Duration = Duration::from_secs(3);
+/// How long an activation stays installable after the phone approved it.
+pub const NOT_AFTER_SECS: i64 = 30 * 86_400;
+
+// ---- what the GUI and the CLI show -------------------------------------------------------------
+
+/// One approver of a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverEntry {
+    pub device_id: String,
+    pub name: String,
+    /// Its approval key (SEC1 P-256, base64).
+    pub public_key: String,
+    /// When it was added (unix seconds).
+    pub added: i64,
+    /// Whether it is paired with this computer (so this computer can ask it).
+    pub paired: bool,
+}
+
+/// An approver list as the chain reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverList {
+    pub seq: u64,
+    /// The SHA-256 of its document (what the next list names).
+    pub sha256: String,
+    pub approvers: Vec<ApproverEntry>,
+}
+
+/// A phone paired with this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedView {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    /// How its approval key checks the owner, and at which tier.
+    pub method: String,
+    pub tier: String,
+    pub paired_at: i64,
+    /// Whether it is in the current approver list (only then can it approve).
+    pub in_list: bool,
+}
+
+/// `approvers`: the current list, the paired phones, this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproversDoc {
+    /// The newest list the chain reaches from the genesis under this azctl's release keys; none
+    /// before the genesis.
+    pub current: Option<ApproverList>,
+    /// Why stored lists do not count (a list not on top of the one before, signed by one group
+    /// only, a genesis without both release keys), if any.
+    pub problem: Option<String>,
+    pub paired: Vec<PairedView>,
+    /// This computer's device id (requests name it as the requester) and name.
+    pub this_computer: String,
+    pub this_name: String,
+}
+
+/// A change of the approver list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproverEdit {
+    /// A paired phone becomes an approver (the doc's "adding a new phone").
+    Add(DeviceRecord),
+    /// An approver leaves (a phone given away); the list keeps at least one.
+    Remove(String),
+    /// A lost phone leaves and its replacement comes, in one list.
+    Replace { remove: String, add: DeviceRecord },
+}
+
+/// The next list, as it will be signed and stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverPlan {
+    pub seq: u64,
+    /// Its document, byte for byte what is signed and stored.
+    pub doc: String,
+    /// The current list's document (empty before the genesis).
+    pub previous: String,
+    pub before: Vec<ApproverEntry>,
+    pub after: Vec<ApproverEntry>,
+}
+
+/// Which signatures a change gathers.
+#[derive(Debug, Clone)]
+pub struct Cosign {
+    /// Sign with this computer's release key (Touch ID; with `dev`, the dev key's passphrase).
+    pub release: bool,
+    pub dev: bool,
+    pub pass: Passphrase,
+    /// Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the
+    /// ones an earlier run kept.
+    pub lines: Vec<String>,
+    /// Ask a phone of the current list to sign (it shows the change; its owner confirms).
+    pub ask_phone: bool,
+    /// The document an earlier run kept: a change that waited for the offline machine signs
+    /// this exact list again, so the signature made there still fits.
+    pub doc: Option<String>,
+}
+
+impl Default for Cosign {
+    fn default() -> Cosign {
+        Cosign {
+            release: true,
+            dev: false,
+            pass: Passphrase::Terminal,
+            lines: Vec::new(),
+            ask_phone: false,
+            doc: None,
+        }
+    }
+}
+
+/// A stored change, read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproverChange {
+    pub seq: u64,
+    pub doc: String,
+    /// The signature lines stored with it.
+    pub sigs: String,
+    /// The groups that signed, for people ("release key 5c1e0000", "approver Anna's iPhone").
+    pub groups: Vec<String>,
+    pub before: Vec<ApproverEntry>,
+    pub after: Vec<ApproverEntry>,
+}
+
+/// What a change came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ApproverOutcome {
+    /// Stored, and the chain reads back with it on top.
+    Done(ApproverChange),
+    /// Signed by one group only: the list and its signature are kept in these files. The
+    /// offline machine signs the list (`azctl approvers sign-next <doc_file>`), and the change
+    /// runs again with `--doc <doc_file> --sig <sigs_file> --sig <its line>`.
+    NeedsSecondGroup {
+        plan: ApproverPlan,
+        groups: Vec<String>,
+        doc_file: PathBuf,
+        sigs_file: PathBuf,
+    },
+}
+
+// ---- this computer and its paired phones (the keychain) ----------------------------------------
+
+/// This computer's iroh key, made on first use.
+pub fn endpoint_key() -> anyhow::Result<Secret32> {
+    if let Some(k) = super::keychain::get(ENDPOINT_KEY).and_then(|v| Secret32::from_b64url(v.trim())) {
+        return Ok(k);
+    }
+    let k = Secret32::random();
+    super::keychain::set(ENDPOINT_KEY, &k.to_b64url())
+        .map_err(|e| anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}"))?;
+    Ok(k)
+}
+
+/// The endpoint id of `key`: the Ed25519 public key iroh derives from it.
+pub fn endpoint_id_of(key: &Secret32) -> azlin_pair::EndpointId {
+    ed25519_dalek::SigningKey::from_bytes(key.as_bytes())
+        .verifying_key()
+        .to_bytes()
+}
+
+/// This computer's device id: what its requests name as the requester.
+pub fn device_id_of(key: &Secret32) -> String {
+    azlin_pair::device::device_id(&endpoint_id_of(key))
+}
+
+/// The name the phones show for this computer.
+pub fn this_name() -> String {
+    super::keychain::get(NAME)
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| DEFAULT_NAME.to_string())
+}
+
+fn this_platform() -> Platform {
+    if cfg!(target_os = "macos") {
+        Platform::Macos
+    } else if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::Linux
+    }
+}
+
+/// The phones paired with this computer.
+pub fn paired() -> Vec<PairedPhone> {
+    super::keychain::get(PHONES)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_paired(phones: &[PairedPhone]) -> anyhow::Result<()> {
+    super::keychain::set(PHONES, &serde_json::to_string(phones)?)
+        .map_err(|e| anyhow::anyhow!("the keychain did not take the paired phones: {e}"))
+}
+
+/// Keeps `phone`, in place of an earlier pairing of the same device.
+pub fn keep_paired(phone: PairedPhone) -> anyhow::Result<()> {
+    let mut all = paired();
+    all.retain(|p| p.record.device_id != phone.record.device_id);
+    all.push(phone);
+    save_paired(&all)
+}
+
+/// Forgets the pairing of `device_id`: this computer no longer lets it in. Whether it approves
+/// is the approver list's matter (`approvers remove`). False when it was not paired.
+pub fn forget(device_id: &str) -> anyhow::Result<bool> {
+    let mut all = paired();
+    let n = all.len();
+    all.retain(|p| p.record.device_id != device_id);
+    if all.len() == n {
+        return Ok(false);
+    }
+    save_paired(&all)?;
+    Ok(true)
+}
+
+/// A paired phone as a person reads it.
+pub fn paired_view(p: &PairedPhone, current: Option<&ApproverSet>) -> PairedView {
+    let r = &p.record;
+    PairedView {
+        device_id: r.device_id.clone(),
+        name: r.info.name.clone(),
+        platform: r.info.platform.as_str().to_string(),
+        method: r.info.method.as_str().to_string(),
+        tier: r.info.tier.as_str().to_string(),
+        paired_at: r.paired_at,
+        in_list: current.is_some_and(|c| {
+            c.approvers
+                .iter()
+                .any(|a| a.device_id == r.device_id && a.public_key == r.info.approval_public)
+        }),
+    }
+}
+
+// ---- the approver list -------------------------------------------------------------------------
+
+/// The stored approver lists, by seq.
+pub async fn lists(ctl: &Ctl) -> anyhow::Result<Vec<ListRow>> {
+    Ok(ctl
+        .rows("select seq, doc, sigs from approver_sets order by seq", vec![])
+        .await?
+        .iter()
+        .map(|r| ListRow {
+            seq: r.get("seq").and_then(|s| s.parse().ok()).unwrap_or(0),
+            doc: r.get("doc").cloned().unwrap_or_default(),
+            sigs: r.get("sigs").cloned().unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// The newest list the chain reaches under `keys`; none before the genesis.
+pub fn current(rows: &[ListRow], keys: &[String]) -> Result<Option<ApproverSet>, String> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    approval::walk_chain(None, rows, keys, 0).map(Some)
+}
+
+fn entry(a: &Approver, phones: &[PairedPhone]) -> ApproverEntry {
+    ApproverEntry {
+        device_id: a.device_id.clone(),
+        name: a.name.clone(),
+        public_key: azlin_proto::b64(&a.public_key),
+        added: a.added,
+        paired: phones
+            .iter()
+            .any(|p| p.record.device_id == a.device_id && p.record.info.approval_public == a.public_key),
+    }
+}
+
+/// The approvers document of `rows` walked under `keys`, with the paired `phones` and this
+/// computer (`me`: device id and name).
+pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (String, String)) -> ApproversDoc {
+    let _ = (rows, keys, phones, me);
+    ApproversDoc::default()
+}
+
+/// The next list after `current` with `edit`, the new approver added at `now`.
+pub fn plan(current: Option<&ApproverSet>, edit: &ApproverEdit, now: i64) -> Result<ApproverPlan, String> {
+    let _ = (current, edit, now);
+    Err("not built yet".into())
+}
+
+/// The plan of a document an earlier run kept: it must be the list after `current` and make
+/// the change `edit` asks for, or it is refused.
+pub fn plan_of_doc(current: Option<&ApproverSet>, edit: &ApproverEdit, doc: &str) -> Result<ApproverPlan, String> {
+    let next = ApproverSet::parse(doc)?;
+    let want_seq = current.map_or(1, |c| c.seq + 1);
+    if next.seq != want_seq || next.prev_sha256 != current.map(|c| c.sha256()) {
+        return Err(format!(
+            "the kept list {} is not the one after list {}: the list changed meanwhile, start again",
+            next.seq,
+            want_seq - 1
+        ));
+    }
+    let has = |id: &str| next.approvers.iter().any(|a| a.device_id == id);
+    let ok = match edit {
+        ApproverEdit::Add(r) => has(&r.device_id),
+        ApproverEdit::Remove(id) => !has(id),
+        ApproverEdit::Replace { remove, add } => !has(remove) && has(&add.device_id),
+    };
+    if !ok {
+        return Err("the kept list does not make this change".into());
+    }
+    let before: Vec<Approver> = current.map(|c| c.approvers.clone()).unwrap_or_default();
+    Ok(ApproverPlan {
+        seq: next.seq,
+        doc: doc.to_string(),
+        previous: current.map(|c| c.doc.clone()).unwrap_or_default(),
+        before: before.iter().map(|a| entry(a, &[])).collect(),
+        after: next.approvers.iter().map(|a| entry(a, &[])).collect(),
+    })
+}
+
+/// The groups that signed `doc` with `sigs`, for people: one line per valid signature line
+/// ("release key <id>", "approver <name>"). Two approvers are still one group: the count that
+/// decides is [`approval::groups`].
+pub fn groups_of(doc: &str, sigs: &str, keys: &[String], previous: Option<&ApproverSet>) -> Vec<String> {
+    let _ = (doc, sigs, keys, previous);
+    Vec::new()
+}
+
+/// The paired phones that may approve under `set`: in it, with the same key.
+pub fn eligible_in(set: &ApproverSet, phones: &[PairedPhone]) -> Vec<String> {
+    phones
+        .iter()
+        .filter(|p| {
+            set.approvers
+                .iter()
+                .any(|a| a.device_id == p.record.device_id && a.public_key == p.record.info.approval_public)
+        })
+        .map(|p| p.record.device_id.clone())
+        .collect()
+}
+
+/// [`eligible_in`], refused when no paired phone may approve: the owner pairs one and adds it.
+pub fn eligible_or_refuse(set: &ApproverSet, phones: &[PairedPhone]) -> anyhow::Result<Vec<String>> {
+    let eligible = eligible_in(set, phones);
+    if eligible.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "no phone paired with this computer is in approver list {}: pair one (`azctl pair`) and add it (`azctl approvers add`)",
+                set.seq
+            ),
+        ));
+    }
+    Ok(eligible)
+}
+
+/// Where a change that waits for the offline machine keeps its list and signatures.
+fn kept_files(env: &str, seq: u64) -> (PathBuf, PathBuf) {
+    let dir = super::config::config_dir().join("approvers");
+    (
+        dir.join(format!("{env}-{seq}.doc")),
+        dir.join(format!("{env}-{seq}.sigs")),
+    )
+}
+
+/// `approvers`: the list the chain reaches, the paired phones, this computer.
+pub async fn approvers(ctl: &Ctl) -> anyhow::Result<ApproversDoc> {
+    let rows = lists(ctl).await?;
+    let key = endpoint_key()?;
+    Ok(view(
+        &rows,
+        &super::release::trusted_pubkeys(),
+        &paired(),
+        (device_id_of(&key), this_name()),
+    ))
+}
+
+/// Changes the approver list on `env`: the next list (or the kept one), the signatures `cosign`
+/// gathers, then stored and read back when two groups signed.
+pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -> anyhow::Result<ApproverOutcome> {
+    let rows = lists(ctl).await?;
+    let keys = super::release::trusted_pubkeys();
+    let cur = current(&rows, &keys)
+        .map_err(|e| out::err(out::REFUSED, format!("the approver chain does not hold: {e}")))?;
+    let plan = match &cosign.doc {
+        Some(doc) => plan_of_doc(cur.as_ref(), edit, doc),
+        None => plan(cur.as_ref(), edit, azinit::util::now()),
+    }
+    .map_err(|e| out::err(out::REFUSED, e))?;
+    let mut sigs = String::new();
+    for l in &cosign.lines {
+        for line in l.lines().filter(|l| !l.trim().is_empty()) {
+            sigs.push_str(line.trim());
+            sigs.push('\n');
+        }
+    }
+    if cosign.release {
+        let key = super::relkey::signer(&super::dev::state_dir(), cosign.dev, cosign.pass)?;
+        let line = approval::sign_approvers_release(&key, &plan.doc);
+        if !sigs.contains(&line) {
+            sigs.push_str(&line);
+        }
+    }
+    if cosign.ask_phone {
+        let list = cur.as_ref().ok_or_else(|| {
+            out::err(
+                out::REFUSED,
+                "before the first list there is no approver to ask: the genesis is signed by both release keys",
+            )
+        })?;
+        sigs.push_str(&ask_approvers_change(list, &plan).await?);
+    }
+    let groups = groups_of(&plan.doc, &sigs, &keys, cur.as_ref());
+    if approval::groups(&plan.doc, &sigs, &keys, cur.as_ref()) < 2 {
+        let (doc_file, sigs_file) = kept_files(env, plan.seq);
+        super::config::write_private(&doc_file, plan.doc.as_bytes())?;
+        super::config::write_private(&sigs_file, sigs.as_bytes())?;
+        return Ok(ApproverOutcome::NeedsSecondGroup {
+            plan,
+            groups,
+            doc_file,
+            sigs_file,
+        });
+    }
+    ctl.client
+        .execute(
+            "insert into approver_sets(seq, doc, sigs) values(?, ?, ?)",
+            args![plan.seq, plan.doc.clone(), sigs.clone()],
+        )
+        .await?;
+    let back = lists(ctl).await?;
+    let head = approval::walk_chain(None, &back, &keys, plan.seq).map_err(|e| {
+        out::err(
+            out::FAILED,
+            format!("list {} was stored but the chain does not reach it: {e}", plan.seq),
+        )
+    })?;
+    if head.seq != plan.seq || head.doc != plan.doc {
+        return Err(out::err(
+            out::FAILED,
+            format!("the chain reads back list {}, not the one stored", head.seq),
+        ));
+    }
+    let (doc_file, sigs_file) = kept_files(env, plan.seq);
+    let _ = std::fs::remove_file(doc_file);
+    let _ = std::fs::remove_file(sigs_file);
+    ctl.log_done("ctl", "approvers-change", Some(&format!("list {}", plan.seq)))
+        .await;
+    let phones = paired();
+    Ok(ApproverOutcome::Done(ApproverChange {
+        seq: plan.seq,
+        doc: plan.doc,
+        sigs,
+        groups,
+        before: cur
+            .map(|c| c.approvers.iter().map(|a| entry(a, &phones)).collect())
+            .unwrap_or_default(),
+        after: head.approvers.iter().map(|a| entry(a, &phones)).collect(),
+    }))
+}
+
+/// The offline next key's signature line over the list in `doc` (`approvers sign-next`, on the
+/// offline machine): the export sealed under its passphrase, opened for this one signature.
+pub fn sign_next(doc: &str, export: &std::path::Path, pass: Passphrase) -> anyhow::Result<String> {
+    ApproverSet::parse(doc).map_err(|e| out::err(out::USAGE, e))?;
+    let sealed = std::fs::read(export)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", export.display()))?;
+    let pass = super::relkey::read_passphrase(pass, "passphrase of the next key's export", false)?;
+    let seed = super::relkey::open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the export: {e}"))?;
+    let seed: [u8; 32] = seed
+        .as_slice()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the export does not hold a 32-byte key"))?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    Ok(approval::sign_approvers_release(&key, doc))
+}
+
+// ---- asking a paired phone ---------------------------------------------------------------------
+
+/// A PairError as azctl's errors: the contract's kinds.
+pub fn pair_err(e: PairError) -> anyhow::Error {
+    let kind = match &e {
+        PairError::Unreachable(_) | PairError::Closed => out::UNREACHABLE,
+        PairError::NothingPending => out::NOT_FOUND,
+        PairError::Key(_) | PairError::Protocol(_) | PairError::Invalid(_) => out::FAILED,
+        _ => out::REFUSED,
+    };
+    out::err(kind, e.to_string())
+}
+
+/// The approval endpoint: n0's relays and discovery (the phone dials this computer by id), the
+/// relays' TLS checked against the pinned roots.
+async fn bind_approvals(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
+    let roots = azinit::util::trust::TrustPolicy::relays(&[]).map_err(|e| anyhow::anyhow!(e))?;
+    IrohEndpoint::bind(Setup {
+        secret: *key.as_bytes(),
+        alpns: vec![azlin_pair::ALPN_APPROVE.to_vec()],
+        relays: Relays::N0,
+        discovery: true,
+        relay_roots: roots.certs().to_vec(),
+    })
+    .await
+    .map_err(pair_err)
+}
+
+/// The pairing endpoint: the same identity, direct addresses only (the phone is in the room).
+async fn bind_pairing(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
+    IrohEndpoint::bind(Setup {
+        secret: *key.as_bytes(),
+        alpns: vec![azlin_pair::ALPN_PAIR.to_vec()],
+        relays: Relays::None,
+        discovery: false,
+        relay_roots: Vec::new(),
+    })
+    .await
+    .map_err(pair_err)
+}
+
+/// A request waiting on this computer: its desk and the endpoint the phones dial.
+pub struct Waiting {
+    desk: Desk,
+    ep: Arc<IrohEndpoint>,
+    serve: tokio::task::JoinHandle<()>,
+    pub pending: PendingView,
+}
+
+/// What posting a request needs from the keychain, read where the run's keychain is at hand.
+#[derive(Clone)]
+pub struct Asker {
+    pub key: Secret32,
+    pub phones: Vec<PairedPhone>,
+    pub name: String,
+}
+
+impl Asker {
+    /// This computer's key, phones and name, from the keychain.
+    pub fn load() -> anyhow::Result<Asker> {
+        Ok(Asker {
+            key: endpoint_key()?,
+            phones: paired(),
+            name: this_name(),
+        })
+    }
+
+    /// Posts `ask` for the phones `eligible` and serves them until the request is answered or
+    /// expires. Spawns on the runtime it is called on.
+    pub async fn post(&self, ask: Ask, eligible: Vec<String>) -> anyhow::Result<Waiting> {
+        let desk = Desk::new(&device_id_of(&self.key), &self.name, self.phones.clone());
+        let ep = Arc::new(bind_approvals(&self.key).await?);
+        ep.set_allowed(Some(desk.allowed()));
+        let pending = desk
+            .post(ask, eligible, azlin_pair::APPROVAL_TTL_SECS)
+            .map_err(pair_err)?;
+        let (d, e) = (desk.clone(), ep.clone());
+        let serve = tokio::spawn(async move { d.serve(e.as_ref()).await });
+        Ok(Waiting {
+            desk,
+            ep,
+            serve,
+            pending,
+        })
+    }
+}
+
+impl Waiting {
+    pub fn status(&self) -> DeskStatus {
+        self.desk.status()
+    }
+
+    pub fn cancel(&self) {
+        self.desk.cancel();
+    }
+
+    fn desk(&self) -> Desk {
+        self.desk.clone()
+    }
+
+    /// The answer, a timeout, or why an answer was not taken; the endpoint closes after.
+    pub async fn wait(self) -> Result<Verdict, PairError> {
+        let r = self.desk.wait().await;
+        self.serve.abort();
+        self.ep.close().await;
+        r
+    }
+
+    /// [`Waiting::wait`] for a person at a terminal: what is asked, which phone, the time left,
+    /// and when the phone connects.
+    pub async fn wait_saying(self) -> Result<Verdict, PairError> {
+        let names = self.pending.eligible.join("\", \"");
+        errln!("Please confirm with your paired phone \"{names}\". Open its approval app.");
+        errln!("{} - {} s left", self.pending.summary, self.pending.expires - azinit::util::now());
+        let desk = self.desk();
+        let mut said = false;
+        let ticker = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !said && !desk.status().connected.is_empty() {
+                    errln!("Phone connected - waiting for your confirmation");
+                    said = true;
+                }
+            }
+        };
+        tokio::select! {
+            r = self.wait() => r,
+            _ = ticker => Err(PairError::Closed),
+        }
+    }
+}
+
+/// An approver of `current` (paired with this computer) signs the next list `plan` on its
+/// phone: the signature line.
+async fn ask_approvers_change(current: &ApproverSet, plan: &ApproverPlan) -> anyhow::Result<String> {
+    let asker = Asker::load()?;
+    let eligible = eligible_or_refuse(current, &asker.phones)?;
+    let ask = Ask::Approvers {
+        doc: plan.doc.clone(),
+        previous: current.doc.clone(),
+    };
+    match asker.post(ask, eligible).await?.wait_saying().await {
+        Ok(Verdict::Approved { text, .. }) => Ok(text),
+        Ok(Verdict::Refused { name, .. }) => Err(out::err(
+            out::REFUSED,
+            format!("refused on \"{name}\": nothing was changed"),
+        )),
+        Err(e) => Err(pair_err(e)),
+    }
+}
+
+// ---- sessions for the GUI ----------------------------------------------------------------------
+
+/// A runtime of a session's own: one worker, enough for one endpoint.
+fn session_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// How the GUI starts a pairing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairOptions {
+    /// The name the phone shows for this computer.
+    pub name: String,
+}
+
+impl Default for PairOptions {
+    fn default() -> PairOptions {
+        PairOptions {
+            name: DEFAULT_NAME.to_string(),
+        }
+    }
+}
+
+/// What the pairing screen shows first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairStart {
+    /// The code's text, and its QR modules (`qr_width` per row, row by row, true is dark).
+    pub qr_text: String,
+    pub qr_width: usize,
+    pub qr_dark: Vec<bool>,
+    /// When the code stops working (unix seconds).
+    pub expires: i64,
+    /// The name the phone will show for this computer.
+    pub name: String,
+}
+
+/// The digits to compare, once a phone proved it scanned the code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode {
+    pub code: String,
+    pub phone_name: String,
+    pub platform: String,
+    pub device_id: String,
+}
+
+/// A pairing in progress (the GUI's): the endpoint on a runtime of its own.
+pub struct PairSession {
+    pub start: PairStart,
+    rt: Option<tokio::runtime::Runtime>,
+    ep: Arc<IrohEndpoint>,
+    waiting: Mutex<Option<tokio::sync::oneshot::Receiver<Result<MacCheck, PairError>>>>,
+    check: Mutex<Option<MacCheck>>,
+}
+
+impl PairSession {
+    /// Binds the pairing endpoint of the computer with `key`, named `name`, and waits for a phone
+    /// in the background.
+    pub fn start(key: &Secret32, name: &str) -> anyhow::Result<PairSession> {
+        let rt = session_runtime()?;
+        let now = azinit::util::now();
+        let (ep, addrs) = rt.block_on(async {
+            let ep = bind_pairing(key).await?;
+            let addrs = ep.direct_addrs(ADDRS_WAIT).await;
+            Ok::<_, anyhow::Error>((ep, addrs))
+        })?;
+        if addrs.is_empty() {
+            rt.block_on(ep.close());
+            return Err(out::err(
+                out::UNREACHABLE,
+                "this computer has no network address a phone in the room could reach",
+            ));
+        }
+        let ep = Arc::new(ep);
+        let info = DeviceInfo::asker(name, this_platform());
+        let pairing = MacPairing::new(endpoint_id_of(key), info, addrs, None, now).map_err(pair_err)?;
+        let qr = pairing.qr();
+        let qr_text = qr.text();
+        let modules = azlin_pair::qr::QrModules::of(&qr_text)
+            .ok_or_else(|| anyhow::anyhow!("the pairing code does not fit a QR code"))?;
+        let start = PairStart {
+            qr_width: modules.width,
+            qr_dark: modules.dark,
+            qr_text,
+            expires: qr.expires,
+            name: name.to_string(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let listener = ep.clone();
+        rt.spawn(async move {
+            let _ = tx.send(pairing.wait(listener.as_ref(), now).await);
+        });
+        Ok(PairSession {
+            start,
+            rt: Some(rt),
+            ep,
+            waiting: Mutex::new(Some(rx)),
+            check: Mutex::new(None),
+        })
+    }
+
+    fn rt(&self) -> anyhow::Result<&tokio::runtime::Runtime> {
+        self.rt
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the pairing has ended"))
+    }
+
+    /// Blocks until a phone proved it scanned the code: the digits to compare.
+    pub fn wait(&self) -> anyhow::Result<PairCode> {
+        let rx = lock(&self.waiting)
+            .take()
+            .ok_or_else(|| out::err(out::USAGE, "the pairing already has its phone"))?;
+        let check = self
+            .rt()?
+            .block_on(rx)
+            .map_err(|_| pair_err(PairError::Closed))?
+            .map_err(pair_err)?;
+        let code = PairCode {
+            code: check.code.clone(),
+            phone_name: check.phone.name.clone(),
+            platform: check.phone.platform.as_str().to_string(),
+            device_id: check.device_id(),
+        };
+        *lock(&self.check) = Some(check);
+        Ok(code)
+    }
+
+    /// The owner compared the digits (`same`): on yes the phone's record and shared key (to
+    /// keep), once the phone accepted too.
+    pub fn confirm(&self, same: bool) -> anyhow::Result<PairedPhone> {
+        let check = lock(&self.check)
+            .take()
+            .ok_or_else(|| out::err(out::USAGE, "no phone to confirm: wait for one first"))?;
+        let rt = self.rt()?;
+        let r = rt.block_on(check.confirm(same, azinit::util::now()));
+        rt.block_on(self.ep.close());
+        r.map_err(pair_err)
+    }
+
+    /// Stops the pairing: a waiting [`PairSession::wait`] returns.
+    pub fn cancel(&self) {
+        if let Some(rt) = &self.rt {
+            rt.block_on(self.ep.close());
+        }
+    }
+}
+
+impl Drop for PairSession {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// What the GUI asks a phone for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskFor {
+    /// Put this signed release image live.
+    Activate { image_slug: String, version: String },
+}
+
+/// What a request came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AskOutcome {
+    /// Approved on the phone: the signed answer, and for an activation the file
+    /// `image activate --approval` takes.
+    Approved {
+        by: String,
+        method: String,
+        approved_at: i64,
+        text: String,
+        file: Option<PathBuf>,
+    },
+    /// Refused on the phone: nothing was changed.
+    Refused { by: String },
+    /// No answer before the request expired: nothing was changed; asking again makes a new
+    /// request. `phone_connected` says whether the phone ever dialed in.
+    TimedOut { phone_connected: bool },
+    /// An answer came that did not verify: nothing was changed, the request is dropped.
+    Unverified { reason: String },
+    /// Cancelled on this computer.
+    Cancelled,
+}
+
+impl AskOutcome {
+    /// The outcome of a wait; `connected` says whether a phone dialed in meanwhile.
+    pub fn of(r: Result<Verdict, PairError>, connected: bool) -> AskOutcome {
+        match r {
+            Ok(Verdict::Approved {
+                name,
+                text,
+                method,
+                approved_at,
+                ..
+            }) => AskOutcome::Approved {
+                by: name,
+                method: method.as_str().to_string(),
+                approved_at,
+                text,
+                file: None,
+            },
+            Ok(Verdict::Refused { name, .. }) => AskOutcome::Refused { by: name },
+            Err(PairError::Timeout) => AskOutcome::TimedOut {
+                phone_connected: connected,
+            },
+            Err(PairError::RefusedHere) => AskOutcome::Cancelled,
+            Err(e) => AskOutcome::Unverified {
+                reason: e.to_string(),
+            },
+        }
+    }
+}
+
+/// Where an approval of the request `id` is written beside its image: what
+/// `image activate --approval` and `image push --approval` take.
+pub fn approval_file(stage: &std::path::Path, id: &str) -> PathBuf {
+    let short: String = id.chars().take(16).collect();
+    stage.join(format!("approval-{short}.txt"))
+}
+
+/// A request prepared where the run's keychain and control database are at hand.
+pub struct Prepared {
+    pub asker: Asker,
+    pub ask: Ask,
+    pub eligible: Vec<String>,
+    /// Where an activation's approval file goes.
+    pub stage: Option<PathBuf>,
+}
+
+/// The request for `what`: an activation's statement from the signed manifest and the current
+/// approver list, for the paired phones in that list.
+pub async fn prepare(ctl: &Ctl, what: &AskFor) -> anyhow::Result<Prepared> {
+    let asker = Asker::load()?;
+    match what {
+        AskFor::Activate {
+            image_slug,
+            version,
+        } => {
+            let rows = lists(ctl).await?;
+            let (ask, set) = super::image::activation_ask(&rows, image_slug, version, azinit::util::now())?;
+            let eligible = eligible_or_refuse(&set, &asker.phones)?;
+            Ok(Prepared {
+                asker,
+                ask,
+                eligible,
+                stage: Some(super::image::staging(image_slug, version)?),
+            })
+        }
+    }
+}
+
+/// A request waiting for its phone (the GUI's): the endpoint on a runtime of its own.
+pub struct ApprovalSession {
+    pub pending: PendingView,
+    stage: Option<PathBuf>,
+    desk: Desk,
+    rt: Option<tokio::runtime::Runtime>,
+    waiting: Mutex<Option<Waiting>>,
+}
+
+impl ApprovalSession {
+    pub fn start(p: Prepared) -> anyhow::Result<ApprovalSession> {
+        let rt = session_runtime()?;
+        let w = rt.block_on(p.asker.post(p.ask, p.eligible))?;
+        Ok(ApprovalSession {
+            pending: w.pending.clone(),
+            stage: p.stage,
+            desk: w.desk(),
+            rt: Some(rt),
+            waiting: Mutex::new(Some(w)),
+        })
+    }
+
+    /// What the waiting screen shows: the request, whether the phone connected.
+    pub fn status(&self) -> DeskStatus {
+        self.desk.status()
+    }
+
+    /// Drops the request; [`ApprovalSession::wait`] returns [`AskOutcome::Cancelled`].
+    pub fn cancel(&self) {
+        self.desk.cancel();
+    }
+
+    /// Blocks until the phone answered or the request expired. An approved activation is
+    /// written beside the image (`approval-<id>.txt`), for `image activate --approval`.
+    pub fn wait(&self) -> anyhow::Result<AskOutcome> {
+        let w = lock(&self.waiting)
+            .take()
+            .ok_or_else(|| out::err(out::USAGE, "this request was waited for already"))?;
+        let rt = self
+            .rt
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the request has ended"))?;
+        let r = rt.block_on(w.wait());
+        let connected = !self.desk.status().connected.is_empty();
+        let mut outcome = AskOutcome::of(r, connected);
+        if let (AskOutcome::Approved { text, file, .. }, Some(stage)) = (&mut outcome, &self.stage) {
+            let path = approval_file(stage, &self.pending.id);
+            super::config::write_private(&path, text.as_bytes())?;
+            *file = Some(path);
+        }
+        Ok(outcome)
+    }
+}
+
+impl Drop for ApprovalSession {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "approvers_tests.rs"]
+mod tests;

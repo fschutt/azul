@@ -854,19 +854,93 @@ pub fn check_approval(
 }
 
 async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
-    Ok(ctl
-        .rows(
-            "select seq, doc, sigs from approver_sets order by seq",
-            vec![],
-        )
-        .await?
-        .iter()
-        .map(|r| azlin_proto::approval::ListRow {
-            seq: r.get("seq").and_then(|s| s.parse().ok()).unwrap_or(0),
-            doc: r.get("doc").cloned().unwrap_or_default(),
-            sigs: r.get("sigs").cloned().unwrap_or_default(),
-        })
-        .collect())
+    super::approvers::lists(ctl).await
+}
+
+/// The image fields of an activation of `m` (`bytes`, its exact signed bytes) under the release
+/// key `kid`, installable until `not_after`: what the phone is asked to sign, in the
+/// statement's order.
+pub fn activation_fields(
+    m: &ImageManifest,
+    bytes: &[u8],
+    kid: &str,
+    not_after: i64,
+) -> Vec<(String, String)> {
+    vec![
+        ("image_slug".into(), m.image_slug.clone()),
+        ("version".into(), m.version.clone()),
+        ("arch".into(), m.arch.clone()),
+        ("channel".into(), m.channel.as_str().to_string()),
+        ("floor".into(), m.floor.clone().unwrap_or_default()),
+        ("manifest_sha256".into(), ImageManifest::sha256_of(bytes)),
+        ("image_sig_key_id".into(), kid.to_string()),
+        ("not_after".into(), not_after.to_string()),
+    ]
+}
+
+/// The request that puts the signed release image `image_slug` `version` live: its activation
+/// fields (installable for [`super::approvers::NOT_AFTER_SECS`] from `now`) under the approver
+/// list the chain of `lists` reaches (at least the manifest's `approvers_min`), and that list.
+pub fn activation_ask(
+    lists: &[azlin_proto::approval::ListRow],
+    image_slug: &str,
+    version: &str,
+    now: i64,
+) -> anyhow::Result<(azlin_pair::approve::Ask, azlin_proto::approval::ApproverSet)> {
+    let (_stage, bytes, m, _sig, kid) = signed(image_slug, version)?;
+    if m.channel != Channel::Release {
+        return Err(out::err(
+            out::REFUSED,
+            "a dev image goes live without a phone's approval",
+        ));
+    }
+    let set = azlin_proto::approval::walk_chain(
+        None,
+        lists,
+        &super::release::trusted_pubkeys(),
+        m.approvers_min,
+    )
+    .map_err(|e| out::err(out::REFUSED, e))?;
+    let image = activation_fields(&m, &bytes, &kid, now + super::approvers::NOT_AFTER_SECS);
+    Ok((
+        azlin_pair::approve::Ask::Activate {
+            image,
+            approver_set: set.seq,
+        },
+        set,
+    ))
+}
+
+/// `--ask-phone`: a paired approver's phone is asked to put `image_slug` `version` live, while
+/// this run waits (two minutes). The approval file it signed, beside the image.
+pub async fn ask_phone(
+    lists: &[azlin_proto::approval::ListRow],
+    image_slug: &str,
+    version: &str,
+) -> anyhow::Result<PathBuf> {
+    use azlin_pair::approve::Verdict;
+    let (ask, set) = activation_ask(lists, image_slug, version, azinit::util::now())?;
+    let asker = super::approvers::Asker::load()?;
+    let eligible = super::approvers::eligible_or_refuse(&set, &asker.phones)?;
+    let waiting = asker.post(ask, eligible).await?;
+    let id = waiting.pending.id.clone();
+    match waiting.wait_saying().await {
+        Ok(Verdict::Approved { text, name, .. }) => {
+            let path = super::approvers::approval_file(&staging(image_slug, version)?, &id);
+            super::config::write_private(&path, text.as_bytes())?;
+            say!("approved on \"{name}\"");
+            Ok(path)
+        }
+        Ok(Verdict::Refused { name, .. }) => Err(out::err(
+            out::REFUSED,
+            format!("refused on \"{name}\": nothing was changed"),
+        )),
+        Err(azlin_pair::PairError::Timeout) => Err(out::err(
+            out::REFUSED,
+            "no answer from the phone in time: nothing was changed. Was its approval app open, and is it online? Asking again makes a new request",
+        )),
+        Err(e) => Err(super::approvers::pair_err(e)),
+    }
 }
 
 /// `image activate <slug> <version> --approval <file> --confirm <version>`: a verified image goes
