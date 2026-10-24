@@ -1706,13 +1706,31 @@ azctl-local-access-key = Zugangsschlüssel
 azctl-local-secret-key = Geheimer Schlüssel
 azctl-local-drive-token = Laufwerks-Token
 azctl-local-start-as = Starten als
-azctl-local-preset-single = Ein Knoten
-azctl-local-preset-stage0 = Ausbaustufe 0 (4+2)
-azctl-local-preset-cluster = Cluster (6 Knoten)
+azctl-local-preset-single = Schnelltest, { $servers ->
+    [one] 1 Server
+   *[other] { $servers } Server
+    }
+azctl-local-preset-stage0 = { $servers ->
+    [one] 1 Server
+   *[other] { $servers } Server
+    } mit je { $disks } Platten
+azctl-local-preset-cluster = Cluster aus { $servers } Servern
 azctl-local-preset-custom = Eigene
-azctl-local-preset-single-tip = Ein Knoten mit drei kleinen Platten in einem Block mit einem Platz: das Kleinste, das läuft. Fügen Sie eine Platte hinzu, und der Knoten verteilt seine Stücke auf seine Platten.
-azctl-local-preset-stage0-tip = Ein Server mit zwölf Platten und 4+2 über sie, wie der erste gemietete Server läuft (Ausbaustufe 0 der Cluster-Karte). Fügen Sie eine Platte oder einen Server hinzu, und die Shards ziehen um.
-azctl-local-preset-cluster-tip = Sechs Knoten mit 4+2 über sie: ein Block mit sechs Plätzen. Fügen Sie einem Knoten eine Platte hinzu, und er verteilt seine Stücke.
+azctl-local-preset-name-single = Schnelltest
+azctl-local-preset-name-stage0 = Ein Server mit vielen Platten
+azctl-local-preset-name-cluster = Cluster
+azctl-local-preset-single-tip = Der kleinste Start: { $servers ->
+    [one] ein Server
+   *[other] { $servers } Server
+    } mit { $disks } kleinen Platten, jede Datei einmal gespeichert. Gut zum Ausprobieren der Apps. Fügen Sie eine Platte hinzu und sehen Sie, wie der Server seine Daten auf seine Platten verteilt.
+azctl-local-preset-stage0-tip = { $servers ->
+    [one] Ein Server
+   *[other] { $servers } Server
+    } mit je { $disks } Platten, wie der erste gemietete Server läuft. Jede Datei wird in { $k } Datenteile und { $m } Reserveteile auf verschiedenen Platten zerlegt, also dürfen { $m } Platten ausfallen, ohne dass etwas verloren geht. Fügen Sie eine Platte oder einen Server hinzu und sehen Sie, wie die Daten umziehen.
+azctl-local-preset-cluster-tip = { $servers } Server mit je { $disks } Platten. Jede Datei wird in { $k } Datenteile und { $m } Reserveteile zerlegt, höchstens { $per } davon auf einem Server, also { $lose ->
+    [one] darf ein Server
+   *[other] dürfen { $lose } Server
+    } ausfallen, ohne dass etwas verloren geht. Fügen Sie im laufenden Betrieb einen Server hinzu und sehen Sie, wie die Daten auf ihn ziehen.
 azctl-local-preset-custom-tip = Die Zahl der Knoten und das Layout, wie Sie sie eintippen.
 azctl-local-preset-detail-vms = Knoten: { $nodes }, Platten je Knoten: { $disks }, Layout { $layout }, { $memory } je VM
 azctl-local-preset-detail-processes = Knoten: { $nodes }, Platten je Knoten: { $disks }, Layout { $layout }, jede Platte { $disk }
@@ -1776,6 +1794,104 @@ azctl-settings-section-environment = Umgebung
 azctl-settings-section-dns = DNS
 azctl-settings-section-knobs = Knoten-Konfiguration
 azctl-settings-section-appearance = Darstellung
+## Einstellungen > Lokales Testen: Programme, Dienste, VMs und Starts der lokalen Testumgebung
+azctl-settings-section-local = Lokales Testen
+azctl-lt-save = Speichern
+azctl-lt-save-tip = Behält diese Einstellungen. Der nächste Start der lokalen Umgebung verwendet sie; eine laufende behält, womit sie gestartet wurde.
+azctl-lt-look-again = Erneut suchen
+azctl-lt-look-again-tip = Sucht die Programme und Ordner noch einmal, zum Beispiel nachdem Sie eines installiert oder gebaut haben.
+azctl-lt-reset = Zurück auf automatisch
+azctl-lt-reset-tip = Leert jedes Feld: AzCtl findet die Programme selbst, und jede Zahl ist wieder ihr Standardwert. Speichern behält das.
+azctl-lt-saved = Die Einstellungen für lokales Testen wurden gespeichert.
+azctl-lt-not-saved = Die Einstellungen für lokales Testen wurden nicht gespeichert: Einige Felder müssen korrigiert werden.
+azctl-lt-problem = { $setting }: { $why }
+azctl-lt-not-a-number = „{ $text }“ ist keine ganze Zahl
+azctl-lt-setting = Eine Einstellung
+azctl-lt-paths = Programme und Ordner
+azctl-lt-paths-tip = Die Programme, die die lokale Umgebung ausführt, und die Ordner, die sie verwendet. Lassen Sie ein Feld leer, findet AzCtl es selbst und sagt, wo. Wählen Sie mit Durchsuchen ein anderes, wenn Sie möchten.
+azctl-lt-found-by-itself = Selbst gefunden
+azctl-lt-browse = Durchsuchen…
+azctl-lt-browse-tip = Öffnet ein Fenster zum Auswählen der Datei oder des Ordners.
+azctl-lt-browse-title = Programm oder Ordner wählen
+azctl-lt-uses = Verwendet { $what }
+azctl-lt-none-found = Auf diesem Computer nicht gefunden.
+azctl-lt-also-found = Auch gefunden: { $what }
+azctl-lt-use = Dieses verwenden
+azctl-lt-use-tip = Trägt dieses ins Feld ein. Speichern behält es.
+azctl-lt-candidate = { $path } ({ $source })
+azctl-lt-found = Gefunden
+azctl-lt-found-version = Gefunden, { $version }
+azctl-lt-gone = Nicht mehr vorhanden
+azctl-lt-missing = Fehlt
+azctl-lt-not-needed = Nicht gefunden, nicht nötig
+azctl-lt-from-setting = hier gewählt
+azctl-lt-from-beside = neben AzCtl
+azctl-lt-from-bundle = in der AzCtl-App
+azctl-lt-from-repo-release = im Quellordner gebaut
+azctl-lt-from-repo-debug = im Quellordner gebaut, Testversion
+azctl-lt-from-path = ein Programmordner
+azctl-lt-from-homebrew = mit Homebrew installiert
+azctl-lt-from-download = von AzCtl heruntergeladen
+azctl-lt-from-repo-out = im Quellordner gebaut
+azctl-lt-from-repo = im Quellordner
+azctl-lt-from-home = in Ihrem Benutzerordner
+azctl-lt-azinit = Serverprogramm
+azctl-lt-azinit-tip = Das Programm, das jeder Testserver ausführt, wenn die Server als Programme auf diesem Computer laufen (nicht als virtuelle Maschinen). Es muss eine Testversion von azinit sein.
+azctl-lt-vm-image = System-Image für VMs
+azctl-lt-vm-image-tip = Was eine virtuelle Maschine startet: der Ordner eines gebauten System-Images oder seine Kernel-Datei. Leer: das gebaute Image für den Prozessor dieses Computers.
+azctl-lt-vm-disks = Leere Platten für VMs
+azctl-lt-vm-disks-tip = Der Ordner mit den leeren Plattenabbildern, aus denen die Platten einer virtuellen Maschine gemacht werden. Meist der Ordner neben dem System-Image.
+azctl-lt-qemu-x86 = QEMU für Intel- und AMD-VMs
+azctl-lt-qemu-x86-tip = Das Programm, das virtuelle Maschinen mit Intel- oder AMD-Prozessor ausführt.
+azctl-lt-qemu-arm = QEMU für Arm-VMs
+azctl-lt-qemu-arm-tip = Das Programm, das virtuelle Maschinen mit Arm-Prozessor ausführt (wie in Macs mit Apple-Chip).
+azctl-lt-sqld = Datenbankserver
+azctl-lt-sqld-tip = Das Datenbankprogramm, das die Online-Steuerdatenbank vertritt, während Sie auf diesem Computer testen.
+azctl-lt-node = Node.js
+azctl-lt-node-tip = Führt die Werkzeuge der Web-Worker aus, wenn Sie diese auf diesem Computer testen. Zum Starten der lokalen Umgebung nicht nötig.
+azctl-lt-wrangler = Wrangler
+azctl-lt-wrangler-tip = Das Werkzeug von Cloudflare, das die Web-Worker auf diesem Computer ausführt. Zum Starten der lokalen Umgebung nicht nötig.
+azctl-lt-iroh-relay = Relay-Programm
+azctl-lt-iroh-relay-tip = Das Programm des lokalen Relays, über das Apps die Server direkt erreichen. Nur nötig, wenn das Relay unten eingeschaltet ist.
+azctl-lt-state-dir = Datenordner
+azctl-lt-state-dir-tip = Wo die lokale Umgebung ihre Datenbank, die Platten ihrer Server und ihre Protokolle aufbewahrt. Er wird angelegt, wenn er fehlt. Beenden mit „Daten löschen“ leert ihn.
+azctl-lt-services = Dienste
+azctl-lt-services-tip = Die Helfer, die die lokale Umgebung neben ihren Servern startet, und der Port, auf dem jeder lauscht. Schalten Sie ab, was Sie nicht brauchen.
+azctl-lt-port-base = Erster Port
+azctl-lt-port-base-tip = Jeder Port der lokalen Umgebung hält seinen Abstand zu diesem, damit eine zweite Umgebung mit einem anderen ersten Port neben der ersten laufen kann. Leer: 8080.
+azctl-lt-port = Port
+azctl-lt-services-note = Änderungen gelten ab dem nächsten Start.
+azctl-lt-svc-token = Token-Server
+azctl-lt-svc-token-tip = Verkauft Testlaufwerke mit Testzahlungen und gibt ihre Schlüssel aus, wie es der echte für Kunden tut.
+azctl-lt-svc-lb = Lastverteiler
+azctl-lt-svc-lb-tip = Die eine Adresse vor allen Servern, mit der die Apps sprechen. Aus: Die Apps sprechen direkt mit dem ersten Server.
+azctl-lt-svc-proxy = Störungs-Proxy
+azctl-lt-svc-proxy-tip = Sitzt zwischen den Servern und kann ihre Verbindungen absichtlich stören, um zu testen, was bei einem Netzausfall passiert.
+azctl-lt-svc-ca = Lokale Zertifikate
+azctl-lt-svc-ca-tip = Stellt die Sicherheitszertifikate der Server aus, wie Let's Encrypt es für die echten Server tut. Aus: Die Server laufen ohne Zertifikate.
+azctl-lt-svc-sandbox = Zahlungs-Sandbox
+azctl-lt-svc-sandbox-tip = Vertritt die Zahlungsanbieter mit Testkarten und Testkonten. Es fließt kein echtes Geld.
+azctl-lt-svc-relay = Lokales Relay
+azctl-lt-svc-relay-tip = Ein Relay auf diesem Computer, über das Apps die Server direkt erreichen, statt über die öffentlichen Relays im Internet.
+azctl-lt-vms = Virtuelle Maschinen
+azctl-lt-vms-tip = Wie groß jede virtuelle Maschine ist, wenn die Server als virtuelle Maschinen laufen.
+azctl-lt-vm-memory = Speicher je VM (MB)
+azctl-lt-vm-memory-tip = Wie viel Arbeitsspeicher jede virtuelle Maschine bekommt. Leer: was der gewählte Start einem Server gibt.
+azctl-lt-by-preset = Vom Start bestimmt
+azctl-lt-vm-cpus = Prozessorkerne je VM
+azctl-lt-vm-cpus-tip = Wie viele Prozessorkerne jede virtuelle Maschine bekommt. Leer: 2.
+azctl-lt-vm-profile = Art der Maschine
+azctl-lt-vm-profile-tip = Als welche virtuelle Hardware die Server laufen. Leer: die Art, die zum Prozessor dieses Computers passt; sie läuft am schnellsten.
+azctl-lt-vm-profile-native = Wie dieser Computer
+azctl-lt-vm-new-disk = Größe neuer Platten (GB)
+azctl-lt-vm-new-disk-tip = Wie groß eine Platte ist, die „Platte hinzufügen“ in eine laufende virtuelle Maschine steckt. Leer: 4 GB.
+azctl-lt-presets = Starts
+azctl-lt-presets-tip = Jeder Start auf der Seite „Lokale Umgebung“ beginnt mit diesen Zahlen. Sie sind nur der Anfang: Während sie läuft, können Sie Platten und Server hinzufügen.
+azctl-lt-servers = Server
+azctl-lt-disks = Platten je Server
+azctl-lt-k = Datenteile
+azctl-lt-m = Reserveteile
+azctl-lt-shape-tip = Jede Datei wird in Datenteile und Reserveteile zerlegt, jedes auf einer anderen Platte. So viele Teile wie Datenteile genügen, um die Datei zu lesen; so viele Platten wie Reserveteile dürfen ausfallen.
 azctl-settings-config-slot = Konfiguration
 azctl-settings-dev-slot = Dev-Umgebung
 azctl-settings-knobs-slot = Laufzeit-Schalter
@@ -2007,7 +2123,7 @@ azctl-network-every-node-filters = jeder Knoten filtert
 azctl-network-nodes-not-filtering = { $n ->
     [one] ein Knoten filtert nicht
    *[other] { $n } Knoten filtern nicht
-}
+    }
 
 ## Disks / Finden (wo Daten liegen)
 azctl-disks-section-disks = Disks
@@ -2041,15 +2157,15 @@ azctl-locate-spread = Streuung
 azctl-locate-n-disks = { $n ->
     [one] 1 Platte
    *[other] { $n } Platten
-}
+    }
 azctl-locate-n-servers = { $n ->
     [one] 1 Server
    *[other] { $n } Server
-}
+    }
 azctl-locate-n-dcs = { $n ->
     [one] 1 Rechenzentrum
    *[other] { $n } Rechenzentren
-}
+    }
 azctl-locate-copy = Außer-Haus-Kopie
 azctl-locate-copy-present = vorhanden
 azctl-locate-copy-missing = fehlt
@@ -2260,7 +2376,7 @@ azctl-images-profiles-all-confirmed = jedes Profil bestätigt
 azctl-images-profiles-drafts = { $n ->
     [one] 1 Entwurf
    *[other] { $n } Entwürfe
-}
+    }
 azctl-images-col-profile = Profil
 azctl-images-col-drivers = Treiber
 azctl-images-col-servers = Server

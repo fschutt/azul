@@ -220,6 +220,9 @@ pub enum Call {
     /// `secrets init [--local] --yes`: the run after the confirm (its plan stays a command line).
     /// A new identity's private key comes back as data, never as a line of the job's output.
     SecretsInit { local: bool },
+    /// `dev settings`: the local settings as Settings > Local testing shows them (what is found
+    /// where, the versions, the problems).
+    LocalReport,
 }
 
 /// The flags after a command's words: `--name value` for the names it takes a value of, lone
@@ -326,6 +329,7 @@ impl Call {
                 })
             }
             ["dev", "rebalance"] => Some(Call::Rebalance),
+            ["dev", "settings"] => Some(Call::LocalReport),
             ["secrets", "init", rest @ ..] => {
                 let f = Flags::of(rest, &[], &["--local", "--yes"])?;
                 f.has("--yes").then_some(Call::SecretsInit {
@@ -383,6 +387,7 @@ impl Call {
                 if *dry_run { "--dry-run" } else { "--yes" },
             ]),
             Call::Rebalance => owned(&["dev", "rebalance"]),
+            Call::LocalReport => owned(&["dev", "settings"]),
             Call::SecretsInit { local } => {
                 let mut w = owned(&["secrets", "init"]);
                 if *local {
@@ -407,6 +412,7 @@ impl Call {
             Call::DevDiskEvacuate { .. } => "dev disk evacuate",
             Call::Rebalance => "dev rebalance",
             Call::SecretsInit { .. } => "secrets init",
+            Call::LocalReport => "dev settings",
         }
     }
 
@@ -431,6 +437,7 @@ impl Call {
             Call::SecretsInit { local } => {
                 azctl::api::secrets_init(io, env, *local).map(Answer::SecretsInit)
             }
+            Call::LocalReport => Ok(Answer::LocalReport(azctl::api::local_report(io))),
         }
     }
 }
@@ -451,6 +458,8 @@ pub enum Answer {
     Rebalance(azctl::api::RebalanceDoc),
     /// What `secrets init` did, a new identity's private key with it.
     SecretsInit(azctl::api::SecretsInit),
+    /// The local settings as a settings page shows them.
+    LocalReport(azctl::localcfg::LocalReport),
 }
 
 /// What a job runs.
@@ -577,6 +586,7 @@ impl Running {
         work: Work,
         stdin: Option<String>,
         vars: Vec<(String, String)>,
+        local: Option<azctl::localcfg::LocalConfig>,
         cancel: &Arc<AtomicBool>,
         tx: &mpsc::Sender<Chunk>,
     ) -> Result<Running, String> {
@@ -598,6 +608,9 @@ impl Running {
                 }
                 for (name, value) in vars {
                     io = io.with_var(name, value);
+                }
+                if let Some(cfg) = local {
+                    io = io.with_local(cfg);
                 }
                 let (done_tx, done) = mpsc::channel();
                 std::thread::Builder::new()
@@ -698,8 +711,9 @@ impl Running {
 /// Runs `args` on `backend` from start to end: hands the events to `deliver` in batches (at most
 /// every [`BATCH_MS`], `false` back: the window is gone, the job stops), the last batch ending in
 /// [`JobEvent::Done`]. `vars` are the run's own variables (a secret a form hands azctl, never an
-/// argument). `terminate` says whether azul asked the thread to end; `cancel` is set from outside
-/// (the window's Cancel) and by this when the window goes.
+/// argument), `local` the local settings its dev commands take. `terminate` says whether azul
+/// asked the thread to end; `cancel` is set from outside (the window's Cancel) and by this when
+/// the window goes.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     backend: &Backend,
@@ -707,6 +721,7 @@ pub fn drive(
     stream: bool,
     stdin: Option<String>,
     vars: Vec<(String, String)>,
+    local: Option<azctl::localcfg::LocalConfig>,
     cancel: &Arc<AtomicBool>,
     mut deliver: impl FnMut(Vec<JobEvent>) -> bool,
     mut terminate: impl FnMut() -> bool,
@@ -714,7 +729,7 @@ pub fn drive(
     let started = Instant::now();
     let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (tx, rx) = mpsc::channel::<Chunk>();
-    let mut running = match Running::start(backend, work, stdin, vars, cancel, &tx) {
+    let mut running = match Running::start(backend, work, stdin, vars, local, cancel, &tx) {
         Ok(r) => r,
         Err(why) => {
             let done = JobDone {
@@ -855,6 +870,8 @@ pub struct JobInit {
     /// The run's own variables (the IPMI password of `server add`; never logged, never an
     /// argument).
     pub vars: Vec<(String, String)>,
+    /// The local settings (Settings > Local testing) the run's dev commands take.
+    pub local: Option<azctl::localcfg::LocalConfig>,
     /// Set by the window to cancel the job: the run's own cancel flag.
     pub cancel: Arc<AtomicBool>,
     /// The window's write-back for every [`JobMsg`].
@@ -894,7 +911,7 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
 
 /// The job thread: [`drive`] with azul's sender and receiver.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, backend, work, stream, stdin, vars, cancel, on_event)) =
+    let Some((id, backend, work, stream, stdin, vars, local, cancel, on_event)) =
         init.downcast_mut::<JobInit>().map(|mut i| {
             (
                 i.id,
@@ -903,6 +920,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
                 i.stream,
                 std::mem::take(&mut i.stdin),
                 std::mem::take(&mut i.vars),
+                i.local.take(),
                 i.cancel.clone(),
                 i.on_event,
             )
@@ -916,6 +934,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
         stream,
         stdin,
         vars,
+        local,
         &cancel,
         |events| deliver(&mut sender, on_event, id, events),
         || terminate_asked(&mut receiver),

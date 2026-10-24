@@ -5,11 +5,13 @@
 //! pointing the apps on this computer at the local environment (or back) are plans with a
 //! confirm ([`crate::actions`]).
 //!
-//! The Start offers the library's presets (single, stage 0, cluster), each greyed out with the
+//! The Start offers the library's presets (single, stage 0, cluster) as the local settings shape
+//! them (Settings > Local testing), each named by its shape's numbers and greyed out with the
 //! library's reason when this machine cannot hold it, and Custom (nodes and layout as typed);
 //! it runs as a typed call ([`Call::DevUp`]), as do the adds.
 
 use azctl::api::{Preset, UpRequest};
+use azctl::localcfg::{LocalConfig, Shape};
 
 use crate::l10n::{decimal, t, t_args, Arg};
 use crate::model::{DevStatusDoc, Failure};
@@ -301,10 +303,50 @@ impl StartChoice {
     }
 }
 
+/// A preset's name: a page's heading, the facts of what runs.
+#[must_use]
+pub fn preset_name(p: Preset) -> String {
+    t(match p {
+        Preset::Single => "azctl-local-preset-name-single",
+        Preset::Stage0 => "azctl-local-preset-name-stage0",
+        Preset::Cluster => "azctl-local-preset-name-cluster",
+    })
+}
+
+/// The numbers a preset's words take from its shape: servers, disks, the layout, how many
+/// pieces of a chunk one server holds at most and how many servers may fail.
+fn shape_args(shape: &Shape) -> Vec<(&'static str, Arg)> {
+    let per = u32::from(shape.rule().max_per_server).max(1);
+    vec![
+        ("servers", Arg::from(shape.servers)),
+        ("disks", Arg::from(shape.disks_per_server)),
+        ("k", Arg::from(shape.k)),
+        ("m", Arg::from(shape.m)),
+        ("per", Arg::from(per)),
+        ("lose", Arg::from(shape.m / per)),
+    ]
+}
+
+/// A preset's button: its name with its shape's numbers.
+#[must_use]
+pub fn preset_label(p: Preset, shape: &Shape) -> String {
+    t_args(StartChoice::Preset(p).label(), &shape_args(shape))
+}
+
+/// What a preset starts, in a sentence a newcomer understands: its button's tooltip.
+#[must_use]
+pub fn preset_tip(p: Preset, shape: &Shape) -> String {
+    t_args(StartChoice::Preset(p).tip(), &shape_args(shape))
+}
+
 /// A choice as the Start shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartOption {
     pub choice: StartChoice,
+    /// Its button's words (a preset's with its shape's numbers).
+    pub words: String,
+    /// Its button's tooltip.
+    pub tip: String,
     /// This machine holds it (Custom always: its start checks itself).
     pub fits: bool,
     /// Why not, in the library's words.
@@ -313,18 +355,19 @@ pub struct StartOption {
     pub detail: String,
 }
 
-/// The Start's choices on a machine of `host_mb` (none: unknown, nothing held back) with the
-/// nodes as VMs (`vms`) or processes.
+/// The Start's choices as the local settings `cfg` shape them, on a machine of `host_mb` (none:
+/// unknown, nothing held back) with the nodes as VMs (`vms`) or processes.
 #[must_use]
-pub fn start_options(vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
-    let mut out: Vec<StartOption> = azctl::api::preset_fits(vms, host_mb)
+pub fn start_options(cfg: &LocalConfig, vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
+    let mut out: Vec<StartOption> = azctl::api::preset_fits(cfg, vms, host_mb)
         .into_iter()
         .map(|p| {
             let plan = &p.plan;
+            let shape = cfg.shape(plan.preset);
             let common = [
                 ("nodes", Arg::from(i64::from(plan.nodes))),
                 ("disks", Arg::from(i64::from(plan.disks_per_node))),
-                ("layout", Arg::from(plan.layout)),
+                ("layout", Arg::from(plan.layout.as_str())),
             ];
             let detail = if vms {
                 let memory = decimal(&format!(
@@ -342,6 +385,8 @@ pub fn start_options(vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
             };
             StartOption {
                 choice: StartChoice::Preset(plan.preset),
+                words: preset_label(plan.preset, &shape),
+                tip: preset_tip(plan.preset, &shape),
                 fits: p.fit.fits,
                 why: p.fit.reason.clone().filter(|_| !p.fit.fits),
                 detail,
@@ -350,6 +395,8 @@ pub fn start_options(vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
         .collect();
     out.push(StartOption {
         choice: StartChoice::Custom,
+        words: t(StartChoice::Custom.label()),
+        tip: t(StartChoice::Custom.tip()),
         fits: true,
         why: None,
         detail: String::new(),
@@ -357,13 +404,14 @@ pub fn start_options(vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
     out
 }
 
-/// The Start's typed call for `choice` (`nodes`, `layout`: Custom's fields) on a machine of
-/// `host_mb`.
+/// The Start's typed call for `choice` (`nodes`, `layout`: Custom's fields) as the local
+/// settings `cfg` shape the presets, on a machine of `host_mb`.
 ///
 /// # Errors
 /// A preset this machine cannot hold (the library's reason), Custom's fields as
 /// [`custom_request`] checks them.
 pub fn start_call(
+    cfg: &LocalConfig,
     choice: StartChoice,
     vms: bool,
     nodes: &str,
@@ -372,7 +420,7 @@ pub fn start_call(
 ) -> Result<Call, String> {
     match choice {
         StartChoice::Preset(p) => {
-            let fit = azctl::api::preset_fits(vms, host_mb)
+            let fit = azctl::api::preset_fits(cfg, vms, host_mb)
                 .into_iter()
                 .find(|x| x.plan.preset == p)
                 .map(|x| x.fit);

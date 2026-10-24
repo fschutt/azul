@@ -216,6 +216,44 @@ pub enum Field {
     OffsiteNode,
     OffsiteBucket,
     OffsiteKey,
+    /// Settings > Local testing: a program's or folder's path (blank: found by itself).
+    LtAzinit,
+    LtVmImage,
+    LtVmDisks,
+    LtQemuX86,
+    LtQemuArm,
+    LtSqld,
+    LtNode,
+    LtWrangler,
+    LtIrohRelay,
+    LtStateDir,
+    /// The port every port keeps its distance to (blank: the default).
+    LtPortBase,
+    /// A service's own port (blank: its default on the base).
+    LtPortToken,
+    LtPortLb,
+    LtPortProxy,
+    LtPortCa,
+    LtPortSandbox,
+    LtPortRelay,
+    /// The VMs: memory (MB), cores, profile, a new disk's size (GiB); blank: the defaults.
+    LtVmMemory,
+    LtVmCpus,
+    LtVmProfile,
+    LtVmNewDisk,
+    /// A preset's shape: servers, disks per server, data pieces, spare pieces.
+    LtSingleServers,
+    LtSingleDisks,
+    LtSingleK,
+    LtSingleM,
+    LtStage0Servers,
+    LtStage0Disks,
+    LtStage0K,
+    LtStage0M,
+    LtClusterServers,
+    LtClusterDisks,
+    LtClusterK,
+    LtClusterM,
 }
 
 /// Every on / off choice of the pages.
@@ -247,6 +285,8 @@ pub enum Toggle {
     CashAcceptShort,
     /// The Logs page's node log, fetched again on every poll (follow).
     NodeLogFollow,
+    /// Settings > Local testing: a local service on or off.
+    Service(azctl::localcfg::Role),
 }
 
 /// The fields' and toggles' values.
@@ -269,6 +309,9 @@ pub struct Forms {
     pub cash_accept_short: bool,
     /// The node log follows (fetched on every poll).
     pub node_log_follow: bool,
+    /// Settings > Local testing: the services' switches as the page shows them (a role not
+    /// here is at its default).
+    pub services_on: std::collections::BTreeMap<azctl::localcfg::Role, bool>,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -289,6 +332,7 @@ impl Default for Forms {
             local_wipe: false,
             cash_accept_short: false,
             node_log_follow: false,
+            services_on: std::collections::BTreeMap::new(),
         };
         for (field, value) in [
             (Field::OrderCount, "3"),
@@ -374,6 +418,7 @@ impl Forms {
             Toggle::LocalWipe => self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow,
+            Toggle::Service(r) => self.services_on.get(&r).copied().unwrap_or(r.on_by_default()),
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
             }
@@ -392,6 +437,10 @@ impl Forms {
             Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short = !self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow = !self.node_log_follow,
+            Toggle::Service(r) => {
+                let on = self.toggle(t, false);
+                self.services_on.insert(r, !on);
+            }
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }
     }

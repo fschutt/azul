@@ -60,6 +60,8 @@ pub enum Parsed {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     Status(StatusDoc),
+    /// `dev settings`: the local settings as Settings > Local testing shows them.
+    LocalReport(azctl::localcfg::LocalReport),
     Connections(ConnectionsDoc),
     Capacity(CapacityDoc),
     Logs(LogsDoc),
@@ -1880,6 +1882,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "hetzner status" => Body::Hetzner(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
+        "dev settings" => Body::LocalReport(read(v)?),
         "dev keys" => Body::DevKeys(read(v)?),
         "dev logs" => Body::DevLogs(read(v)?),
         "dev rebalance" => Body::Rebalance(read(v)?),
@@ -1992,6 +1995,7 @@ pub fn of_answer(
                     serde_json::to_value(&n).unwrap_or(Value::Null),
                 )),
                 Answer::Rebalance(d) => Body::Rebalance(d),
+                Answer::LocalReport(r) => Body::LocalReport(r),
                 // the private key is the recovery step's alone (`crate::recovery`)
                 Answer::SecretsInit(d) => Body::Action(done_of(
                     command,

@@ -4732,12 +4732,12 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// A preset's word as the facts name it (`stage0`: "Stage 0 (4+2)"); none: Custom.
+/// A preset's name as the facts name it; none: Custom.
 fn preset_words(preset: Option<&str>) -> String {
-    let choice = preset
-        .and_then(azctl::api::Preset::parse)
-        .map_or(local::StartChoice::Custom, local::StartChoice::Preset);
-    t(choice.label())
+    match preset.and_then(azctl::api::Preset::parse) {
+        Some(p) => local::preset_name(p),
+        None => t(local::StartChoice::Custom.label()),
+    }
 }
 
 /// The store's words (`block`, `v1`).
@@ -4792,19 +4792,19 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
 /// picked one starts, the mode, Custom's nodes and layout, and Create.
 fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_PRESETS));
-    let options = local::start_options(s.forms.local_vms, s.host_mb);
+    let options = local::start_options(&s.local_cfg, s.forms.local_vms, s.host_mb);
     let picked = local::StartChoice::of_index(s.forms.local_preset);
     let choices: Vec<Dom> = options
         .iter()
         .map(|o| {
             let c = o.choice;
             if o.fits {
-                ui::tip(
-                    ui::choice(c.label(), c == picked, c.id(), app, Act::LocalPreset(c.index())),
-                    c.tip(),
+                ui::tip_words(
+                    ui::choice(&o.words, c == picked, c.id(), app, Act::LocalPreset(c.index())),
+                    o.tip.clone(),
                 )
             } else {
-                unable(c.label(), o.why.as_deref().unwrap_or_default(), c.id())
+                unable(&o.words, o.why.as_deref().unwrap_or_default(), c.id())
             }
         })
         .collect();
@@ -4823,7 +4823,7 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
             t_args(
                 "azctl-local-preset-does-not-fit",
                 &[
-                    ("preset", Arg::from(t(o.choice.label()))),
+                    ("preset", Arg::from(o.words.as_str())),
                     ("why", Arg::from(o.why.clone().unwrap_or_default())),
                 ],
             ),
@@ -5328,6 +5328,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         2 => crate::netops::settings_card(&mut col, s, app),
         3 => crate::cover::knobs(&mut col, s, app),
         4 => settings_appearance(&mut col, s, app),
+        5 => crate::localtest::page(&mut col, s, app),
         _ => settings_azctl(&mut col, s, app),
     }
     col

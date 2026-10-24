@@ -70,8 +70,9 @@ fn each_page_fetches_its_commands() {
     assert_eq!(args(&Page::Local.fetches(&f), "dev-quick"), v(&["dev", "status", "--quick"]));
     assert_eq!(
         keys(&Page::Settings.fetches(&f)),
-        ["config", "dev-status", "node-config"]
+        ["config", "dev-status", "node-config", "local-report"]
     );
+    assert_eq!(args(&Page::Settings.fetches(&f), "local-report"), v(&["dev", "settings"]));
     assert_eq!(args(&Page::Settings.fetches(&f), "dev-status"), v(&["dev", "status"]));
 }
 

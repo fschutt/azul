@@ -284,6 +284,8 @@ impl Page {
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
                 Fetch::new("node-config", &["node-config"]),
+                // Local testing: what the local settings find on this machine
+                Fetch::new(crate::localtest::REPORT_KEY, &["dev", "settings"]),
             ],
             Page::Images => vec![
                 Fetch::new("images", &["image", "list"]),
@@ -417,12 +419,13 @@ pub const NETWORK_SECTIONS: [Section; 5] = [
 ];
 
 /// The Settings page's sub-pages (`Filters::settings_tab`).
-pub const SETTINGS_SECTIONS: [Section; 5] = [
+pub const SETTINGS_SECTIONS: [Section; 6] = [
     section("azctl", "azctl-settings-section-azctl"),
     section("environment", "azctl-settings-section-environment"),
     section("dns", "azctl-settings-section-dns"),
     section("knobs", "azctl-settings-section-knobs"),
     section("appearance", "azctl-settings-section-appearance"),
+    section("local", "azctl-settings-section-local"),
 ];
 
 /// The Keys & secrets page's sub-pages (`Filters::keys_tab`).

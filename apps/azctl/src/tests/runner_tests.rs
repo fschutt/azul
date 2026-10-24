@@ -51,6 +51,7 @@ fn job(args: &[&str], cancel: &Arc<AtomicBool>, stream: bool) -> Vec<JobEvent> {
         stream,
         None,
         Vec::new(),
+        None,
         cancel,
         |batch| {
             events.extend(batch);
@@ -143,6 +144,7 @@ fn a_job_whose_window_is_gone_is_cancelled() {
         false,
         None,
         Vec::new(),
+        None,
         &cancel,
         |batch| {
             events.extend(batch);
@@ -174,6 +176,7 @@ fn a_jobs_variables_reach_its_run_and_stay_out_of_the_process() {
         false,
         None,
         vars,
+        None,
         &Arc::new(AtomicBool::new(false)),
         |batch| {
             events.extend(batch);
@@ -230,6 +233,7 @@ fn a_typed_job_ends_with_the_librarys_answer() {
         false,
         None,
         vars,
+        None,
         &Arc::new(AtomicBool::new(false)),
         |batch| {
             events.extend(batch);

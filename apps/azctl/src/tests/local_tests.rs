@@ -2,6 +2,8 @@
 //! window, from the fixtures the fake azctl answers with.
 
 use super::*;
+use azctl::localcfg::LocalConfig;
+
 use crate::model::{self, AppsConfig, Body, DevNodeStatus, DevService, Parsed};
 
 fn quick(text: &str) -> DevStatusDoc {
@@ -217,7 +219,7 @@ fn running_quick(mode: &str, store: &str, hotplug: bool) -> DevStatusDoc {
 #[test]
 fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cannot_hold() {
     en();
-    let o = start_options(true, Some(8192));
+    let o = start_options(&LocalConfig::default(), true, Some(8192));
     let choices: Vec<StartChoice> = o.iter().map(|x| x.choice).collect();
     assert_eq!(choices, StartChoice::ALL.to_vec());
     assert!(o[0].fits && o[1].fits && o[3].fits, "{o:?}");
@@ -225,10 +227,10 @@ fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cann
     let why = o[2].why.clone().unwrap_or_default();
     assert!(why.starts_with("too little RAM") && why.contains("8 GB"), "{why}");
     assert!(!why.contains('`'), "{why}");
-    assert!(start_options(false, Some(8192)).iter().all(|x| x.fits), "as processes all fit");
-    assert!(start_options(true, None).iter().all(|x| x.fits), "nothing to check against");
+    assert!(start_options(&LocalConfig::default(), false, Some(8192)).iter().all(|x| x.fits), "as processes all fit");
+    assert!(start_options(&LocalConfig::default(), true, None).iter().all(|x| x.fits), "nothing to check against");
     assert_eq!(o[1].detail, "Nodes: 1, disks per node: 12, layout 4+2, 2.5 GB per VM");
-    let p = start_options(false, Some(8192));
+    let p = start_options(&LocalConfig::default(), false, Some(8192));
     assert_eq!(p[0].detail, "Nodes: 1, disks per node: 3, layout 1+0, each disk 1.1 GB");
     assert!(o[3].detail.is_empty(), "Custom shows its fields instead");
 }
@@ -236,7 +238,7 @@ fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cann
 #[test]
 fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
     en();
-    let call = start_call(StartChoice::Preset(Preset::Stage0), true, "", "", Some(8192))
+    let call = start_call(&LocalConfig::default(), StartChoice::Preset(Preset::Stage0), true, "", "", Some(8192))
         .expect("stage 0 fits 8 GB");
     assert_eq!(
         call,
@@ -247,7 +249,7 @@ fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
         })
     );
     assert_eq!(call.args(), v(&["dev", "up", "--vms", "--preset", "stage0"]));
-    let e = start_call(StartChoice::Preset(Preset::Cluster), true, "", "", Some(8192))
+    let e = start_call(&LocalConfig::default(), StartChoice::Preset(Preset::Cluster), true, "", "", Some(8192))
         .expect_err("a preset that does not fit does not start");
     assert!(e.contains("too little RAM"), "{e}");
 }
@@ -255,14 +257,14 @@ fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
 #[test]
 fn a_custom_start_checks_its_fields_as_before() {
     en();
-    let call = start_call(StartChoice::Custom, false, "3", "2+1", Some(8192)).expect("valid");
+    let call = start_call(&LocalConfig::default(), StartChoice::Custom, false, "3", "2+1", Some(8192)).expect("valid");
     assert_eq!(
         call.args(),
         v(&["dev", "up", "--processes", "--nodes", "3", "--layout", "2+1"])
     );
-    assert!(start_call(StartChoice::Custom, false, "4", "2+1", None).is_err(), "2+1 is three nodes");
-    assert!(start_call(StartChoice::Custom, false, "13", "12+1", None).is_err());
-    assert!(start_call(StartChoice::Custom, true, "x", "2+1", None).is_err());
+    assert!(start_call(&LocalConfig::default(), StartChoice::Custom, false, "4", "2+1", None).is_err(), "2+1 is three nodes");
+    assert!(start_call(&LocalConfig::default(), StartChoice::Custom, false, "13", "12+1", None).is_err());
+    assert!(start_call(&LocalConfig::default(), StartChoice::Custom, true, "x", "2+1", None).is_err());
 }
 
 #[test]

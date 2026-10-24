@@ -1708,13 +1708,31 @@ azctl-local-access-key = Access key
 azctl-local-secret-key = Secret key
 azctl-local-drive-token = Drive token
 azctl-local-start-as = Start as
-azctl-local-preset-single = Single node
-azctl-local-preset-stage0 = Stage 0 (4+2)
-azctl-local-preset-cluster = Cluster (6 nodes)
+azctl-local-preset-single = Quick test, { $servers ->
+    [one] 1 server
+   *[other] { $servers } servers
+    }
+azctl-local-preset-stage0 = { $servers ->
+    [one] 1 server
+   *[other] { $servers } servers
+    } with { $disks } disks each
+azctl-local-preset-cluster = Cluster of { $servers } servers
 azctl-local-preset-custom = Custom
-azctl-local-preset-single-tip = One node with three small disks in a block of one slot: the least that runs. Add a disk and watch the node spread its pieces over its disks.
-azctl-local-preset-stage0-tip = One server with twelve disks and 4+2 across them, as the first rented server runs it (stage 0 of the cluster map). Add a disk or a server and watch the shards move.
-azctl-local-preset-cluster-tip = Six nodes with 4+2 across them: one block of six slots. Add a disk to a node and watch it spread its pieces.
+azctl-local-preset-name-single = Quick test
+azctl-local-preset-name-stage0 = One server with many disks
+azctl-local-preset-name-cluster = Cluster
+azctl-local-preset-single-tip = The smallest start: { $servers ->
+    [one] one server
+   *[other] { $servers } servers
+    } with { $disks } small disks, every file kept once. Good for trying the apps. Add a disk and watch the server spread its data over its disks.
+azctl-local-preset-stage0-tip = { $servers ->
+    [one] One server
+   *[other] { $servers } servers
+    } with { $disks } disks each, as the first rented server runs. Every file is cut into { $k } data pieces and { $m } spare pieces on different disks, so { $m } disks may fail without losing anything. Add a disk or a server and watch the data move.
+azctl-local-preset-cluster-tip = { $servers } servers with { $disks } disks each. Every file is cut into { $k } data pieces and { $m } spare pieces, at most { $per } of them on one server, so { $lose ->
+    [one] one server
+   *[other] { $lose } servers
+    } may fail without losing anything. Add a server while it runs and watch the data move onto it.
 azctl-local-preset-custom-tip = The number of nodes and the layout as you type them.
 azctl-local-preset-detail-vms = Nodes: { $nodes }, disks per node: { $disks }, layout { $layout }, { $memory } per VM
 azctl-local-preset-detail-processes = Nodes: { $nodes }, disks per node: { $disks }, layout { $layout }, each disk { $disk }
@@ -1778,6 +1796,104 @@ azctl-settings-section-environment = Environment
 azctl-settings-section-dns = DNS
 azctl-settings-section-knobs = Node config
 azctl-settings-section-appearance = Appearance
+## Settings > Local testing: the local test environment's programs, services, VMs and presets
+azctl-settings-section-local = Local testing
+azctl-lt-save = Save
+azctl-lt-save-tip = Keeps these settings. The next start of the local environment uses them; one that runs now keeps what it started with.
+azctl-lt-look-again = Look again
+azctl-lt-look-again-tip = Looks again for the programs and folders, for example after you installed or built one.
+azctl-lt-reset = Back to automatic
+azctl-lt-reset-tip = Empties every field: AzCtl finds the programs by itself and every number is its default again. Save keeps it.
+azctl-lt-saved = The local testing settings were saved.
+azctl-lt-not-saved = The local testing settings were not saved: some fields need a fix.
+azctl-lt-problem = { $setting }: { $why }
+azctl-lt-not-a-number = "{ $text }" is not a whole number
+azctl-lt-setting = A setting
+azctl-lt-paths = Programs and folders
+azctl-lt-paths-tip = The programs the local environment runs and the folders it uses. Leave a field empty and AzCtl finds it by itself; it says where. Choose one with Browse when you want another.
+azctl-lt-found-by-itself = Found by itself
+azctl-lt-browse = Browse…
+azctl-lt-browse-tip = Opens a window to pick the file or folder.
+azctl-lt-browse-title = Choose a program or folder
+azctl-lt-uses = Uses { $what }
+azctl-lt-none-found = Not found on this computer.
+azctl-lt-also-found = Also found: { $what }
+azctl-lt-use = Use this
+azctl-lt-use-tip = Puts this one in the field. Save keeps it.
+azctl-lt-candidate = { $path } ({ $source })
+azctl-lt-found = Found
+azctl-lt-found-version = Found, { $version }
+azctl-lt-gone = Not there any more
+azctl-lt-missing = Missing
+azctl-lt-not-needed = Not found, not needed
+azctl-lt-from-setting = chosen here
+azctl-lt-from-beside = next to AzCtl
+azctl-lt-from-bundle = inside the AzCtl app
+azctl-lt-from-repo-release = built in the source folder
+azctl-lt-from-repo-debug = built in the source folder, test build
+azctl-lt-from-path = a folder of programs
+azctl-lt-from-homebrew = installed with Homebrew
+azctl-lt-from-download = downloaded by AzCtl
+azctl-lt-from-repo-out = built in the source folder
+azctl-lt-from-repo = in the source folder
+azctl-lt-from-home = in your home folder
+azctl-lt-azinit = Server program
+azctl-lt-azinit-tip = The program each test server runs when the servers run as programs on this computer (not as virtual machines). It must be a test build of azinit.
+azctl-lt-vm-image = System image for VMs
+azctl-lt-vm-image-tip = What a virtual machine starts: the folder of a built system image, or its kernel file. Empty: the built image for this computer's processor.
+azctl-lt-vm-disks = Blank disks for VMs
+azctl-lt-vm-disks-tip = The folder with the empty disk images a virtual machine's disks are made from. Usually the folder next to the system image.
+azctl-lt-qemu-x86 = QEMU for Intel and AMD VMs
+azctl-lt-qemu-x86-tip = The program that runs virtual machines with an Intel or AMD processor.
+azctl-lt-qemu-arm = QEMU for Arm VMs
+azctl-lt-qemu-arm-tip = The program that runs virtual machines with an Arm processor (as in Apple silicon Macs).
+azctl-lt-sqld = Database server
+azctl-lt-sqld-tip = The database program that stands in for the online control database while you test on this computer.
+azctl-lt-node = Node.js
+azctl-lt-node-tip = Runs the web workers' tools when you test them on this computer. Not needed to start the local environment.
+azctl-lt-wrangler = Wrangler
+azctl-lt-wrangler-tip = Cloudflare's tool that runs the web workers on this computer. Not needed to start the local environment.
+azctl-lt-iroh-relay = Relay program
+azctl-lt-iroh-relay-tip = The program of the local relay, which apps use to reach the servers directly. Needed only when the relay below is on.
+azctl-lt-state-dir = Data folder
+azctl-lt-state-dir-tip = Where the local environment keeps its database, its servers' disks and its logs. It is made when it is not there. Stopping with "delete the data" empties it.
+azctl-lt-services = Services
+azctl-lt-services-tip = The helpers the local environment starts next to its servers, and the port each one listens on. Turn off what you do not need.
+azctl-lt-port-base = First port
+azctl-lt-port-base-tip = Every port of the local environment keeps its distance to this one, so a second environment can run next to the first with another first port. Empty: 8080.
+azctl-lt-port = Port
+azctl-lt-services-note = Changes take effect at the next start.
+azctl-lt-svc-token = Token server
+azctl-lt-svc-token-tip = Sells test drives with test payments and hands out their keys, as the real one does for customers.
+azctl-lt-svc-lb = Load balancer
+azctl-lt-svc-lb-tip = The one address in front of all servers that the apps talk to. Off: the apps talk to the first server directly.
+azctl-lt-svc-proxy = Fault proxy
+azctl-lt-svc-proxy-tip = Sits between the servers and can break their connections on purpose, to test what happens when the network fails.
+azctl-lt-svc-ca = Local certificates
+azctl-lt-svc-ca-tip = Issues the servers' security certificates, as Let's Encrypt does for the real servers. Off: the servers run without certificates.
+azctl-lt-svc-sandbox = Payment sandbox
+azctl-lt-svc-sandbox-tip = Stands in for the payment providers with test cards and test bank accounts. No real money moves.
+azctl-lt-svc-relay = Local relay
+azctl-lt-svc-relay-tip = A relay on this computer that apps use to reach the servers directly, instead of the public relays on the internet.
+azctl-lt-vms = Virtual machines
+azctl-lt-vms-tip = How large each virtual machine is when the servers run as virtual machines.
+azctl-lt-vm-memory = Memory per VM (MB)
+azctl-lt-vm-memory-tip = How much memory each virtual machine gets. Empty: what the chosen start gives a server.
+azctl-lt-by-preset = Set by the start
+azctl-lt-vm-cpus = Processor cores per VM
+azctl-lt-vm-cpus-tip = How many processor cores each virtual machine gets. Empty: 2.
+azctl-lt-vm-profile = Kind of machine
+azctl-lt-vm-profile-tip = Which virtual hardware the servers run as. Empty: the kind that matches this computer's processor, which runs fastest.
+azctl-lt-vm-profile-native = Like this computer
+azctl-lt-vm-new-disk = New disk size (GB)
+azctl-lt-vm-new-disk-tip = How large a disk is that "Add disk" puts into a running virtual machine. Empty: 4 GB.
+azctl-lt-presets = Starts
+azctl-lt-presets-tip = Each start on the Local environment page begins with these numbers. They are only the start: you can add disks and servers while it runs.
+azctl-lt-servers = Servers
+azctl-lt-disks = Disks per server
+azctl-lt-k = Data pieces
+azctl-lt-m = Spare pieces
+azctl-lt-shape-tip = Every file is cut into data pieces and spare pieces, each kept on a different disk. Any data-pieces of them are enough to read the file, so as many disks as there are spare pieces may fail.
 azctl-settings-config-slot = configuration
 azctl-settings-dev-slot = dev environment
 azctl-settings-knobs-slot = runtime knobs
@@ -2009,7 +2125,7 @@ azctl-network-every-node-filters = every node filters
 azctl-network-nodes-not-filtering = { $n ->
     [one] one node does not filter
    *[other] { $n } nodes do not filter
-}
+    }
 
 ## Disks / Locate (where data lies)
 azctl-disks-section-disks = Disks
@@ -2043,15 +2159,15 @@ azctl-locate-spread = Spread
 azctl-locate-n-disks = { $n ->
     [one] 1 disk
    *[other] { $n } disks
-}
+    }
 azctl-locate-n-servers = { $n ->
     [one] 1 server
    *[other] { $n } servers
-}
+    }
 azctl-locate-n-dcs = { $n ->
     [one] 1 datacenter
    *[other] { $n } datacenters
-}
+    }
 azctl-locate-copy = Off-site copy
 azctl-locate-copy-present = present
 azctl-locate-copy-missing = missing
@@ -2262,7 +2378,7 @@ azctl-images-profiles-all-confirmed = every profile confirmed
 azctl-images-profiles-drafts = { $n ->
     [one] 1 draft
    *[other] { $n } drafts
-}
+    }
 azctl-images-col-profile = Profile
 azctl-images-col-drivers = Drivers
 azctl-images-col-servers = Servers

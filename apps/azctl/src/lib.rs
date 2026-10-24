@@ -110,7 +110,8 @@ use std::{
 
 use azul::{
     callbacks::WriteBackCallbackType,
-    dialog::FileDialog,
+    dialog::{FileDialog, FileOpenResult},
+    option::OptionFileTypeList,
     dom::{ClipboardContent, VirtualKeyCode},
     prelude::*,
     shells::{MediaShell, ShellThemeAccent, ShellThemeScope},
@@ -453,6 +454,11 @@ pub struct AzCtl {
     /// The recovery key of a secrets identity `secrets init` just made, open in its own step
     /// until the person stored it ([`recovery`]); nothing else holds the key.
     pub recovery: Option<recovery::RecoveryStep>,
+    /// The local settings (Settings > Local testing, kept in the settings file): every job's dev
+    /// commands take them, the Start's presets are shaped by them.
+    pub local_cfg: azctl::localcfg::LocalConfig,
+    /// What Save refused on Settings > Local testing (cleared by a Save that kept the fields).
+    pub lt_problems: Vec<azctl::localcfg::Problem>,
 }
 
 impl AzCtl {
@@ -854,6 +860,16 @@ pub enum Act {
     RecoveryStored,
     /// The recovery step's Close, once the key is stored: the key is gone from AzCtl.
     RecoveryClose,
+    /// Settings > Local testing's Save: the fields become the local settings, if nothing is wrong.
+    LocalSettingsSave,
+    /// Look again: what the settings find, asked anew.
+    LocalSettingsLook,
+    /// Reset: every field found by itself or at its default again (Save keeps it).
+    LocalSettingsReset,
+    /// Browse...: the system's dialog picks a file (or a folder) for a path field.
+    LocalSettingsBrowse { field: Field, folder: bool },
+    /// Use: another place a program was found becomes the field's path.
+    LocalSettingsUse { field: Field, path: String },
 }
 
 /// The app and an act (a button's or a row's data).
@@ -965,6 +981,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
                 stream: matches!(spec.purpose, Purpose::Follow),
                 stdin: spec.stdin.clone(),
                 vars: spec.vars,
+                local: Some(s.local_cfg.clone()),
                 cancel: cancel.clone(),
                 on_event: on_job as WriteBackCallbackType,
             }),
@@ -1586,6 +1603,81 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
     });
     println!("AZCTL_COPIED {what}");
     s.say(t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]));
+}
+
+/// The fetch of what the local settings find (`dev settings`).
+fn local_report_fetch() -> Fetch {
+    Fetch::new(localtest::REPORT_KEY, &["dev", "settings"])
+}
+
+/// Settings > Local testing's Save: the fields as the local settings, kept in the settings file
+/// and handed to every job from now on, when they read and pass the checks; else what is wrong
+/// beside the page, and nothing kept. A missing program does not stop it (the report says so).
+fn save_local_settings(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    let checked = localtest::config_of(&s.forms).and_then(|cfg| {
+        let problems = cfg.check();
+        if problems.is_empty() {
+            Ok(cfg)
+        } else {
+            Err(problems)
+        }
+    });
+    match checked {
+        Ok(cfg) => {
+            let kit_ref = s.kit.clone();
+            kit::set_value(&kit_ref, info, localtest::SETTINGS_KEY, &localtest::save_text(&cfg));
+            s.local_cfg = cfg;
+            s.lt_problems.clear();
+            println!("AZCTL_LOCAL_SETTINGS saved");
+            s.say(t("azctl-lt-saved"));
+            fetch(app, s, info, local_report_fetch(), Page::Settings, false);
+        }
+        Err(problems) => {
+            println!("AZCTL_LOCAL_SETTINGS refused {}", problems.len());
+            s.lt_problems = problems;
+            s.say(t("azctl-lt-not-saved"));
+        }
+    }
+}
+
+/// The app and the path field a file dialog answers for.
+pub struct BrowseRef {
+    pub app: RefAny,
+    pub field: Field,
+}
+
+/// Browse...: the system's dialog for a file, or a folder, of a path field.
+fn browse(app: &RefAny, field: Field, folder: bool) {
+    let data = RefAny::new(BrowseRef {
+        app: app.clone(),
+        field,
+    });
+    let title = l10n::label("azctl-lt-browse-title");
+    let _request = if folder {
+        FileDialog::open_directory(title, OptionString::None, data, on_browsed)
+    } else {
+        FileDialog::open_file(title, OptionString::None, OptionFileTypeList::None, data, on_browsed)
+    };
+}
+
+/// The dialog's answer: the path picked goes into the field (a cancel changes nothing).
+extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let picked = FileOpenResult::downcast(result)
+        .into_option()
+        .and_then(|r| r.path.into_option());
+    let Some(path) = picked else {
+        return Update::DoNothing;
+    };
+    let Some((mut app, field)) = data
+        .downcast_ref::<BrowseRef>()
+        .map(|r| (r.app.clone(), r.field))
+    else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<AzCtl>() {
+        s.forms.set(field, path.inner.as_str());
+    }
+    Update::RefreshDom
 }
 
 /// The recovery step's Save to file: the system's save dialog with the key as an age identity
@@ -2454,6 +2546,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             let f = &s.forms;
             // a typed call: the runner reads its command line back into the library's call
             let call = local::start_call(
+                &s.local_cfg,
                 local::StartChoice::of_index(f.local_preset),
                 f.local_vms,
                 f.get(Field::LocalNodes),
@@ -2516,6 +2609,14 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 r.stored = !r.stored;
             }
         }
+        Act::LocalSettingsSave => save_local_settings(app, s, info),
+        Act::LocalSettingsLook => fetch(app, s, info, local_report_fetch(), Page::Settings, false),
+        Act::LocalSettingsReset => {
+            localtest::fill(&mut s.forms, &azctl::localcfg::LocalConfig::default());
+            s.lt_problems.clear();
+        }
+        Act::LocalSettingsBrowse { field, folder } => browse(app, field, folder),
+        Act::LocalSettingsUse { field, path } => s.forms.set(field, &path),
         Act::RecoveryClose => {
             if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
                 s.recovery = None;
@@ -3077,6 +3178,7 @@ pub fn start() {
             .and_then(|k| k.settings.get(key).map(str::to_string))
     };
     let remembered = setting(ENV_KEY).filter(|e| ENVS.contains(&e.as_str()));
+    let local_cfg = localtest::load(setting(localtest::SETTINGS_KEY).as_deref());
     let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| ENVS.contains(&e.as_str()));
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
     let state = AzCtl {
@@ -3089,7 +3191,11 @@ pub fn start() {
         jobs: Vec::new(),
         next_job: 1,
         filters: Filters::default(),
-        forms: Forms::default(),
+        forms: {
+            let mut f = Forms::default();
+            localtest::fill(&mut f, &local_cfg);
+            f
+        },
         confirm: None,
         tables: BTreeMap::new(),
         follow: Follow::default(),
@@ -3109,6 +3215,8 @@ pub fn start() {
         moves_view: None,
         host_mb: azctl::api::host_memory_mb(),
         recovery: None,
+        local_cfg: local_cfg.clone(),
+        lt_problems: Vec::new(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
