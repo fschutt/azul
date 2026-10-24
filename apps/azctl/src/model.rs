@@ -1192,6 +1192,8 @@ pub struct RepoFile {
 pub struct SecretsListDoc {
     pub repo: String,
     pub files: Vec<RepoFile>,
+    /// Why the store's history could not be read (the files then have no `changed_at`).
+    pub history_error: Option<String>,
 }
 
 // ==== providers ====

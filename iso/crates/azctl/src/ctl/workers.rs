@@ -189,13 +189,10 @@ fn config_for_change(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Resu
     Ok(c)
 }
 
-/// A Worker's `wrangler.toml` as this azctl was built with it.
+/// A Worker's `wrangler.toml` as this azctl was built with it (the secrets push's own).
 #[must_use]
 pub fn wrangler_text(worker: Worker) -> &'static str {
-    match worker {
-        Worker::TokenServer => include_str!("../../../../azworker/token/wrangler.toml"),
-        Worker::Watcher => include_str!("../../../../azworker/watcher/wrangler.toml"),
-    }
+    super::secrets::wrangler_text(worker.folder()).unwrap_or_default()
 }
 
 /// The settings of `worker` in `env`: its `wrangler.toml`, the environment's own settings over
@@ -530,43 +527,27 @@ fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
     })
 }
 
-/// Sends `worker` every secret the secrets store holds for it, one request each; the plan
-/// (`dry_run`) names them and their sizes, never a value.
+/// Sends `worker` every secret the secrets store holds for it ([`secrets::push`], the CLI's
+/// `secrets push`: one request each, never printed); the plan names them, never a value, and is
+/// refused before the Worker's first deploy (Cloudflare keeps secrets only for a script it has).
 pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: bool) -> anyhow::Result<Action> {
     let acct = need_account(cfg, env)?;
     let c = config_for_change(cfg, env, worker)?;
-    let stored = stored_file(cfg, env, worker.target().file).unwrap_or_default();
+    let stored = stored_file(cfg, env, worker.target().file);
+    let rows = secret_rows(worker, stored.as_deref(), None);
     let mut a = Action::new(
         "golive worker push",
         dry_run,
         format!("send {} its secrets from the secrets store", c.script),
     );
-    let values: Vec<(&str, String)> = worker
-        .target()
-        .secrets
-        .iter()
-        .filter_map(|&(key, var)| {
-            secrets::yaml_get(&stored, key)
-                .filter(|v| !v.trim().is_empty())
-                .map(|v| (var, v))
-        })
-        .collect();
-    for (var, v) in &values {
-        a.steps.push(format!("{var} ({} bytes)", v.len()));
+    for r in rows.iter().filter(|r| r.stored) {
+        a.steps.push(format!("send {}", r.var));
     }
-    let missing: Vec<&str> = worker
-        .target()
-        .secrets
-        .iter()
-        .filter(|(_, var)| !values.iter().any(|(v, _)| v == var))
-        .map(|(_, var)| *var)
-        .collect();
+    let missing: Vec<&str> = rows.iter().filter(|r| !r.stored).map(|r| r.var.as_str()).collect();
     if !missing.is_empty() {
         a.warnings.push(format!("not stored, not sent: {}", missing.join(", ")));
     }
-    a.details = json!({ "worker": worker.name(), "script": c.script, "sent": values.iter().map(|(v, _)| v).collect::<Vec<_>>() });
     let api = Api::new(cfg.clone(), env.to_string(), false);
-    // Cloudflare keeps secrets only for a script it has: a first deploy comes before them
     let listed = api
         .call(Provider::Cloudflare, "GET", &format!("/accounts/{acct}/workers/scripts"), None)
         .await
@@ -579,25 +560,13 @@ pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: b
             format!("{} is not deployed yet: deploy it first, then send its secrets", c.script),
         ));
     }
+    a.details = json!({ "worker": worker.name(), "script": c.script });
     if dry_run {
         return Ok(a);
     }
-    anyhow::ensure!(!values.is_empty(), "the secrets store holds no secret for {}", worker.name());
-    let path = format!("/accounts/{acct}/workers/scripts/{}/secrets", c.script);
-    let mut sent = Vec::new();
-    for (var, v) in values {
-        api.call(
-            Provider::Cloudflare,
-            "PUT",
-            &path,
-            Some(json!({ "name": var, "text": v, "type": "secret_text" })),
-        )
-        .await
-        .map_err(|e| api.halfway(e, "send the secrets again"))?;
-        say!("{var}: sent");
-        sent.push(var);
-    }
-    a.finish(json!({ "sent": sent }));
+    anyhow::ensure!(!a.steps.is_empty(), "the secrets store holds no secret for {}", worker.name());
+    secrets::push(cfg, env, worker.target(), false).await?;
+    a.finish(json!({ "sent": a.steps.len() }));
     Ok(a)
 }
 

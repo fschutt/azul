@@ -91,6 +91,11 @@ azctl image activate generic-x86-v1 v1.2.0 --approval <file> --confirm v1.2.0   
 azctl rollout start v1.2.0
 ```
 
+`image import-ci --run` and the check that the manifest's commit is its tag's ask GitHub's API themselves (no
+`gh`, no git): the repository is `ci.repo` (`azctl config set ci.repo <owner/name>`), else the GitHub remote
+of the checkout azctl runs in, and the token `ci/github-token` in this computer's key store (read access to
+the repository's contents and Actions; `AZLIN_SECRET_CI_GITHUB_TOKEN` stands in for it).
+
 The release decisions come from the release file, not from the build, so CI and the owner's machine write the
 same manifest: `floor` (the lowest version a node that ran this one may ever run again; a downgrade permission
 cannot go below it), `min_from` (the lowest running version that hands over to it directly) and `approvers_min`

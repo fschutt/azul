@@ -175,6 +175,13 @@ review = "audited"
 reason = "build.rs runs $RUSTC --version and sets two cfgs (stable ARM CRC32 and x86 VPCLMULQDQ intrinsics) by the minor version; nothing else (read 1.5.3)"
 reviewed = ["1.5.3:fcf2c2fc19f120808849109b865131a2527f4411607053e72d26b4a117ec697a"]
 
+[crate."crossbeam-utils"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs reads TARGET (and CARGO_CFG_SANITIZE) and emits the crossbeam_no_atomic / crossbeam_sanitize_thread cfgs from its checked-in no_atomic.rs list; no files written, no processes. In the lock only through gix-parallel's optional crossbeam-channel (gix's `parallel` feature, off): never built for azctl (read 0.8.23)"
+reviewed = ["0.8.23:10a0eb259aadcf4c82ba4be2c0763ec5355ece9aafe64ac737bc66f861e9e95a"]
+
 [crate."curve25519-dalek"]  # build-script
 allow = true
 risk = "low"
@@ -258,6 +265,13 @@ risk = "low"
 review = "audited"
 reason = "proc macro generating associated const/fn tables for enum variants; pure source; include_str! only pulls its own README for docs"
 reviewed = ["1.4.1:d1cbadb2b7b64738ec7e31f2cde2cedd5785de3082acbcad56e710b4f080fce5"]
+
+[crate."faster-hex"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs is one autocfg probe (emit_path_cfg core::error::Error -> has_core_error): rustc compiles a probe in OUT_DIR, nothing else. The hex of gix's object ids (azctl's secrets store) (read 0.10.1)"
+reviewed = ["0.10.1:8fa387ed0df905366c03d6082a57d34b454234c4f121ef6d9a4c1cf87dcd3a38"]
 
 [crate."find-msvc-tools"]  # build-dependency
 allow = true
@@ -350,12 +364,19 @@ review = "audited"
 reason = "git_version! for lepton_jpeg: runs `git -C $CARGO_MANIFEST_DIR describe --abbrev=40 --always --dirty=M` with fallback '0' (no shell). lepton_jpeg parses the result as a u32, which a 40-digit hash never is, so nothing of it reaches the Lepton header. git_submodule_versions! (git submodule foreach through a shell) is not used by anything in the tree (read 0.3.9)"
 reviewed = ["0.3.9:0195e991d2ee1851c1290b16cdf98d03b0ff8e8081073282fa38aa0f7468b6d0"]
 
+[crate."gix-macros"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "gix's #[momo] (splits a generic fn into a generic shim and a concrete inner fn) and its #[bisync] / #[maybe_async] attributes; pure syn/quote token rewriting, no file, env or process access (read 0.2.0)"
+reviewed = ["0.2.0:d59804ac360570245c225aa41ba9ea5a5910e5e0631e0f57e0c3c18ba6f3eaf4"]
+
 [crate."heapless"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "0.7 build.rs maps TARGET prefixes (thumbv*, armv7*, avr, riscv32...) to arch and atomic cfgs and asks rustc_version for the channel; no files, no other processes"
-reviewed = ["0.7.17:ccec70fcead425a4254f5132d4bc66edfd51986ea2f9aba3706e1e9d96ca12bc"]
+reason = "0.7 build.rs maps TARGET prefixes (thumbv*, armv7*, avr, riscv32...) to arch and atomic cfgs and asks rustc_version for the channel; no files, no other processes. 0.8 (faster-hex's, for gix) sets has_atomic_load_store for a fixed list of embedded TARGETs and, off aarch64, compiles a no_std `clrex` probe in OUT_DIR with $RUSTC (behind $RUSTC_WRAPPER when set) to emit arm_llsc; nothing else (read 0.8.0)"
+reviewed = ["0.7.17:ccec70fcead425a4254f5132d4bc66edfd51986ea2f9aba3706e1e9d96ca12bc", "0.8.0:d55ee39c13f36dcab7c7aec8ad44944cf1e1b97de0f539c64356cf78a8cd05d7"]
 
 [crate."httparse"]  # build-script
 allow = true

@@ -87,6 +87,11 @@ criteria = "safe-to-deploy"
 version = "0.2.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.allocator-api2]]
+version = "0.2.21"
+criteria = "safe-to-deploy"
+notes = "hashbrown's allocator API, through gix-hashtable; not read."
+
 [[exemptions.android_system_properties]]
 version = "0.1.6"
 criteria = "safe-to-deploy"
@@ -263,6 +268,11 @@ criteria = "safe-to-deploy"
 version = "5.0.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.bstr]]
+version = "1.13.1"
+criteria = "safe-to-deploy"
+notes = "byte strings for gix's paths and config values; not read."
+
 [[exemptions.bumpalo]]
 version = "3.20.3"
 criteria = "safe-to-deploy"
@@ -339,6 +349,11 @@ criteria = "safe-to-deploy"
 [[exemptions.clap_lex]]
 version = "1.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.clru]]
+version = "0.6.3"
+criteria = "safe-to-deploy"
+notes = "gix-pack's object cache (an LRU); not read."
 
 [[exemptions.cmake]]
 version = "0.1.58"
@@ -426,6 +441,16 @@ notes = "CRC-32 for azlin-compress (PNG chunk and gzip trailer checks) and flate
 version = "1.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.crossbeam-channel]]
+version = "0.5.17"
+criteria = "safe-to-deploy"
+notes = "gix-parallel's optional channel (gix's `parallel` feature, off). In the lock only (an optional dependency nothing in this tree enables), never built."
+
+[[exemptions.crossbeam-utils]]
+version = "0.8.23"
+criteria = "safe-to-deploy"
+notes = "crossbeam-channel's base (gix's `parallel` feature, off). In the lock only (an optional dependency nothing in this tree enables), never built."
+
 [[exemptions.crypto-bigint]]
 version = "0.5.5"
 criteria = "safe-to-deploy"
@@ -499,6 +524,11 @@ notes = "heap-allocated Default for large structs, used by azlin-preflate (vendo
 version = "0.2.0"
 criteria = "safe-to-deploy"
 notes = "the derive of default-boxed; proc macro read (build-script-policy.toml)."
+
+[[exemptions.defmt]]
+version = "0.3.100"
+criteria = "safe-to-deploy"
+notes = "the 0.3 shim (re-exports defmt 1) behind faster-hex's optional defmt feature. In the lock only (an optional dependency nothing in this tree enables), never built."
 
 [[exemptions.defmt]]
 version = "1.1.1"
@@ -636,6 +666,11 @@ criteria = "safe-to-deploy"
 version = "0.1.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.faster-hex]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "hex for gix's object ids; its build.rs is one autocfg probe (build-script-policy.toml); not read."
+
 [[exemptions.fastrand]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
@@ -652,6 +687,11 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.filetime]]
+version = "0.2.29"
+criteria = "safe-to-deploy"
+notes = "gix-index's file times (the index azctl writes after a commit); not read."
+
 [[exemptions.find-crate]]
 version = "0.6.3"
 criteria = "safe-to-deploy"
@@ -667,7 +707,7 @@ criteria = "safe-to-deploy"
 [[exemptions.flate2]]
 version = "1.1.10"
 criteria = "safe-to-deploy"
-notes = "deflate / zlib / gzip for azlin-compress (the deflate checks of the containers transform), azlin-preflate and lepton_jpeg; the default rust_backend (miniz_oxide); not read."
+notes = "deflate / zlib / gzip for azlin-compress (the deflate checks of the containers transform), azlin-preflate, lepton_jpeg, and azctl's zip (a CI artifact's members); the default rust_backend (miniz_oxide); not read."
 
 [[exemptions.fluent]]
 version = "0.17.0"
@@ -779,6 +819,231 @@ version = "0.3.9"
 criteria = "safe-to-deploy"
 notes = "proc macro running git describe for lepton_jpeg's version string; read (build-script-policy.toml): its output does not reach the Lepton header."
 
+[[exemptions.gix]]
+version = "0.89.0"
+criteria = "safe-to-deploy"
+notes = "the secrets store's local git work in azctl (ctl/localgit.rs) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-actor]]
+version = "0.44.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-attributes]]
+version = "0.37.0"
+criteria = "safe-to-deploy"
+notes = "through gix-worktree-stream / gix-filter, which gix's weak sha1 feature names (gix-worktree-stream?/sha1). In the lock only (an optional dependency nothing in this tree enables), never built."
+
+[[exemptions.gix-bitmap]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-chunk]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-command]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-commitgraph]]
+version = "0.41.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-config]]
+version = "0.62.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-config-value]]
+version = "0.21.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-date]]
+version = "0.18.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-diff]]
+version = "0.69.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-discover]]
+version = "0.57.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-error]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-filter]]
+version = "0.36.0"
+criteria = "safe-to-deploy"
+notes = "through gix-worktree-stream, which gix's weak sha1 feature names (gix-worktree-stream?/sha1). In the lock only (an optional dependency nothing in this tree enables), never built."
+
+[[exemptions.gix-fs]]
+version = "0.24.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-glob]]
+version = "0.29.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-hash]]
+version = "0.28.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-hashtable]]
+version = "0.18.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-index]]
+version = "0.57.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-lock]]
+version = "26.0.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-macros]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-note]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "gix's weak feature gix-note?/sha1 names it. In the lock only (an optional dependency nothing in this tree enables), never built."
+
+[[exemptions.gix-object]]
+version = "0.66.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-odb]]
+version = "0.86.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-pack]]
+version = "0.76.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-packetline]]
+version = "0.24.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-parallel]]
+version = "0.50.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-path]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-protocol]]
+version = "0.67.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-quote]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-ref]]
+version = "0.69.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-refspec]]
+version = "0.47.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-revision]]
+version = "0.51.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-revwalk]]
+version = "0.37.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-sec]]
+version = "0.16.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-shallow]]
+version = "0.15.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-tempfile]]
+version = "26.0.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-trace]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-transport]]
+version = "0.61.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-traverse]]
+version = "0.63.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-url]]
+version = "0.40.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-utils]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-validate]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
+[[exemptions.gix-worktree-stream]]
+version = "0.38.0"
+criteria = "safe-to-deploy"
+notes = "gix's weak feature gix-worktree-stream?/sha1 names it. In the lock only (an optional dependency nothing in this tree enables), never built."
+
+[[exemptions.gix-zlib]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "gix, azctl's secrets store (init, commit, a file's history, the remotes) without a git program; default features off, sha1 + index only; not read."
+
 [[exemptions.gloo-timers]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
@@ -794,6 +1059,11 @@ criteria = "safe-to-deploy"
 [[exemptions.hash32]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.hash32]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "heapless's hasher, through faster-hex; not read."
 
 [[exemptions.hashbrown]]
 version = "0.12.3"
@@ -814,6 +1084,11 @@ criteria = "safe-to-deploy"
 [[exemptions.heapless]]
 version = "0.7.17"
 criteria = "safe-to-deploy"
+
+[[exemptions.heapless]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "fixed-capacity containers for faster-hex's no-alloc API; its build.rs is in build-script-policy.toml; not read."
 
 [[exemptions.heck]]
 version = "0.5.0"
@@ -1160,6 +1435,11 @@ criteria = "safe-to-deploy"
 version = "2.8.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.memmap2]]
+version = "0.9.11"
+criteria = "safe-to-deploy"
+notes = "gix maps its pack, index and ref files; not read."
+
 [[exemptions.mimalloc]]
 version = "0.1.52"
 criteria = "safe-to-deploy"
@@ -1264,6 +1544,11 @@ criteria = "safe-to-deploy"
 [[exemptions.nom]]
 version = "8.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.nonempty]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "gix's non-empty lists (a commit's parents as gix reads them); not read."
 
 [[exemptions.noq]]
 version = "1.3.0"
@@ -1548,6 +1833,11 @@ criteria = "safe-to-deploy"
 [[exemptions.proc-macro2]]
 version = "1.0.107"
 criteria = "safe-to-deploy"
+
+[[exemptions.prodash]]
+version = "31.0.1"
+criteria = "safe-to-deploy"
+notes = "gix-utils' progress traits (azctl reports none); not read."
 
 [[exemptions.qrcode]]
 version = "0.14.1"
@@ -1874,6 +2164,11 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha1dc]]
+version = "0.1.5"
+criteria = "safe-to-deploy"
+notes = "SHA-1 with collision detection for gix's object ids; not read."
+
 [[exemptions.sha2]]
 version = "0.10.9"
 criteria = "safe-to-deploy"
@@ -2181,6 +2476,11 @@ criteria = "safe-to-deploy"
 version = "0.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.typed-path]]
+version = "0.12.3"
+criteria = "safe-to-deploy"
+notes = "zip's member paths (its enclosed_name check against ../ and absolute names); not read."
+
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
@@ -2197,9 +2497,19 @@ criteria = "safe-to-deploy"
 version = "2.10.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.unicode-bom]]
+version = "2.0.3"
+criteria = "safe-to-deploy"
+notes = "gix-config strips a byte-order mark from a config file; not read."
+
 [[exemptions.unicode-ident]]
 version = "1.0.26"
 criteria = "safe-to-deploy"
+
+[[exemptions.unicode-normalization]]
+version = "0.1.25"
+criteria = "safe-to-deploy"
+notes = "gix-utils normalises precomposed path names (macOS); not read."
 
 [[exemptions.unicode-segmentation]]
 version = "1.13.3"
@@ -2560,10 +2870,15 @@ criteria = "safe-to-deploy"
 version = "0.11.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.zip]]
+version = "8.6.0"
+criteria = "safe-to-deploy"
+notes = "image import-ci: GitHub hands a CI run's artifact over as a ZIP; default features off, deflate through flate2 (miniz_oxide); not read."
+
 [[exemptions.zlib-rs]]
 version = "0.6.8"
 criteria = "safe-to-deploy"
-notes = "in the lock only through flate2's weak feature runtime_detection = [\"zlib-rs?/std\"]; flate2's zlib-rs backend is enabled by nothing in this tree, so it is never built."
+notes = """in the lock only through flate2's weak feature runtime_detection = ["zlib-rs?/std"]; flate2's zlib-rs backend is enabled by nothing in this tree, so it is never built."""
 
 [[exemptions.zmij]]
 version = "1.0.23"

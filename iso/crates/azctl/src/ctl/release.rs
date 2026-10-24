@@ -59,15 +59,10 @@ pub fn trusted_keys_from(compiled: Option<&str>, dev: Vec<String>, dev_build: bo
     v
 }
 
+/// The git program in the source checkout `iso`, for the release's commit and tag: a missing git
+/// is named (ctl/git.rs).
 fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = crate::ctx::command("git").args(args).current_dir(iso).output()?;
-    anyhow::ensure!(
-        out.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    super::git::run(Some(iso), args, "commit and tag the release in the source checkout")
 }
 
 /// The release file of a tag (`iso/releases/<tag>/release.toml`): the release decisions every
