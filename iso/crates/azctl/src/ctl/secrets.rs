@@ -1,6 +1,6 @@
 //! The secrets repo (D26, D60): a private git repository (any remote, a local path or a USB stick) of
 //! age-encrypted YAML files, one per concern and environment (`trial/hetzner.yaml.age`,
-//! `live/cloudflare.yaml.age`, ...). Your age identity lives in the OS keychain with a printed backup;
+//! `live/cloudflare.yaml.age`, ...). Your age identity lives in the OS keychain, its backup with you;
 //! `ctl` keeps a local clone and works from it when the remote is unreachable.
 //!
 //! Files are standard age files (the `age` CLI reads them with the same identity); `sops` is not
@@ -170,27 +170,104 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
     Ok(())
 }
 
-/// `azctl secrets init [--local]`: the age identity (keychain + printed backup), the repo layout.
-pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
-    let id = match keychain::get(IDENTITY_SECRET) {
-        Some(s) => {
+/// A private key a person keeps outside this computer: the backup of the secrets' age identity.
+/// It comes back only in [`SecretsInit`], never as a line of a run's output; its Debug shows no
+/// key, and its memory is wiped when it is dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecoveryKey(zeroize::Zeroizing<String>);
+
+impl RecoveryKey {
+    /// The key's text (`AGE-SECRET-KEY-1...`), for the one place that shows or saves it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RecoveryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RecoveryKey(hidden)")
+    }
+}
+
+/// What `secrets init` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretsInit {
+    /// The identity's public key: the repo's recipient.
+    pub public_key: String,
+    /// The secrets repo's local folder.
+    pub repo: String,
+    /// A new identity's private key, which only this answer carries: the person keeps it on
+    /// paper or a USB stick. None when the keychain held the identity already.
+    pub recovery: Option<RecoveryKey>,
+}
+
+/// The identity in the keychain, if there is one.
+///
+/// # Errors
+/// One that does not read as an age identity.
+fn stored_identity() -> anyhow::Result<Option<age::x25519::Identity>> {
+    match keychain::get(IDENTITY_SECRET) {
+        Some(s) => s
+            .trim()
+            .parse::<age::x25519::Identity>()
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("the age identity in the keychain: {e}")),
+        None => Ok(None),
+    }
+}
+
+/// `azctl secrets init [--local] --dry-run`: which identity and which repo, nothing made.
+///
+/// # Errors
+/// No repo configured and not `--local` (`not_configured`); an identity in the keychain that
+/// does not read.
+pub fn init_plan(cfg: &CtlConfig, local: bool) -> anyhow::Result<Action> {
+    let mut a = Action::new("secrets init", true, "a secrets store for this computer");
+    a.steps.push(match stored_identity()? {
+        Some(id) => format!(
+            "use the age identity in the keychain (public key {})",
+            id.to_public()
+        ),
+        None => "make a new age identity and keep it in the keychain; its private key is shown once, to keep outside this computer".to_string(),
+    });
+    let dir = clone_dir(cfg);
+    a.steps.push(match (cfg.secrets.repo.as_deref(), local) {
+        (Some(remote), _) => format!(
+            "lay out the secrets repo {remote} (its local copy in {})",
+            dir.display()
+        ),
+        (None, true) => format!("make a secrets repo without a remote in {}", dir.display()),
+        (None, false) => {
+            return Err(out::err(
+                out::NOT_CONFIGURED,
+                "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`",
+            ))
+        }
+    });
+    a.steps
+        .push("an empty file for every secret of the trial and live environments".to_string());
+    Ok(a)
+}
+
+/// `azctl secrets init [--local]`: the age identity (in the keychain; a new one's private key
+/// comes back in the answer to keep, never as a line of the run's output), the repo layout.
+pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
+    let (id, recovery) = match stored_identity()? {
+        Some(id) => {
             say!(
                 "age identity already in the keychain (public key {})",
-                s.trim()
-                    .parse::<age::x25519::Identity>()
-                    .map(|i| i.to_public().to_string())
-                    .unwrap_or_default()
+                id.to_public()
             );
-            s.trim()
-                .parse::<age::x25519::Identity>()
-                .map_err(|e| anyhow::anyhow!("{e}"))?
+            (id, None)
         }
         None => {
             let id = age::x25519::Identity::generate();
-            keychain::set(IDENTITY_SECRET, id.to_string().expose_secret())
+            let secret = id.to_string();
+            keychain::set(IDENTITY_SECRET, secret.expose_secret())
                 .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-            say!("new age identity stored in the keychain.\n\nPRINTED BACKUP (the emergency kit of §18.8; keep it on paper, not in the repo):\n\n  {}\n", id.to_string().expose_secret());
-            id
+            say!("new age identity stored in the keychain");
+            let key = RecoveryKey(zeroize::Zeroizing::new(secret.expose_secret().to_string()));
+            (id, Some(key))
         }
     };
     let dir = clone_dir(cfg);
@@ -209,7 +286,11 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     lay_out(&repo, &pubkey)?;
     commit_and_push(cfg, &repo, "secrets: init")?;
     say!("secrets repo at {} (recipient {pubkey})", repo.display());
-    Ok(())
+    Ok(SecretsInit {
+        public_key: pubkey,
+        repo: repo.display().to_string(),
+        recovery,
+    })
 }
 
 /// The layout of a secrets repo: the environments' folders, `pubkey` among the recipients, the

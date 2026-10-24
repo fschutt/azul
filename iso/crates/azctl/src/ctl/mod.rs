@@ -643,10 +643,14 @@ pub enum SilenceCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SecretsCmd {
-    /// Your age identity (keychain + printed backup) and the repo layout; `--local` without a remote.
+    /// Your age identity (in the keychain; a new one's private key printed once, to keep) and
+    /// the repo layout; `--local` without a remote.
     Init {
         #[arg(long)]
         local: bool,
+        /// The plan: which identity and which repo, nothing made.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk.
     Edit {
@@ -3392,6 +3396,34 @@ fn done(action: &str, summary: impl Into<String>, result: serde_json::Value) -> 
     a
 }
 
+/// `secrets init`'s document. A new identity's private key is the command's answer to the person
+/// who ran it, so it is the document's `result.recovery_key` (the one way a `--json` caller gets
+/// it); it is never a progress line. AzCtl takes the typed answer (`api::secrets_init`) instead.
+fn secrets_init_action(d: &secrets::SecretsInit) -> Action {
+    let mut result = json!({ "public_key": d.public_key, "repo": d.repo });
+    if let Some(k) = &d.recovery {
+        result["recovery_key"] = json!(k.expose());
+    }
+    done(
+        "secrets init",
+        format!("secrets repo at {} (recipient {})", d.repo, d.public_key),
+        result,
+    )
+}
+
+/// The text of `secrets init` at a terminal: the summary, and a new identity's private key once,
+/// as the backup to keep on paper or a USB stick (not in the repo, not on this computer).
+fn secrets_init_text(a: &Action, recovery: Option<&secrets::RecoveryKey>) -> String {
+    let mut t = format!("{}\n", a.summary);
+    if let Some(k) = recovery {
+        t.push_str(&format!(
+            "\nRECOVERY KEY of the secrets (keep it on paper or a USB stick, not in the repo and not on this computer):\n\n  {}\n\n",
+            k.expose()
+        ));
+    }
+    t
+}
+
 /// The text of an action: its plan, or `line` once it ran.
 /// Where a release key's passphrase comes from: one line of stdin, or the terminal.
 fn passphrase_of(stdin: bool) -> relkey::Passphrase {
@@ -4932,7 +4964,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             let mut cfg2 = cfg.clone();
             match cmd {
-                SecretsCmd::Init { local } => secrets::init(&mut cfg2, local)?,
+                SecretsCmd::Init { local, dry_run: true } => {
+                    let a = secrets::init_plan(&cfg2, local)?;
+                    out::emit(&a, Action::text)?;
+                }
+                SecretsCmd::Init { local, dry_run: false } => {
+                    let done_init = secrets::init(&mut cfg2, local)?;
+                    out::emit(&secrets_init_action(&done_init), |a| {
+                        secrets_init_text(a, done_init.recovery.as_ref())
+                    })?;
+                }
                 SecretsCmd::Edit { file } => secrets::edit(&cfg, &file)?,
                 SecretsCmd::Get { path } => {
                     no_secret_documents("secrets get")?;

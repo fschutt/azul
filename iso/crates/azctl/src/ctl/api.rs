@@ -15,6 +15,7 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
 pub use super::out::Action;
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
+pub use super::secrets::{RecoveryKey, SecretsInit};
 
 use crate::ctx::{self, Halt, Io};
 
@@ -96,6 +97,34 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
     call(io, env, |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::alerts::silence_list(&ctl).await
+    })
+}
+
+// ---- secrets ------------------------------------------------------------------------------------
+
+/// The secrets the commands on `env` use: the local environment's are its own throwaway repo and
+/// test identity, as the CLI's `secrets` commands take them.
+fn secrets_env(env: &str) {
+    if super::dev::is_dev(env) {
+        super::dev::dev_secret_env_public();
+    }
+}
+
+/// `secrets init [--local] --dry-run`: the plan, nothing made.
+pub fn secrets_init_plan(io: Io, env: Option<&str>, local: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        super::secrets::init_plan(&cfg, local)
+    })
+}
+
+/// `secrets init [--local]`: the identity in the keychain and the repo laid out. A new
+/// identity's private key comes back in the answer ([`SecretsInit::recovery`]) and nowhere
+/// else: the run's output never carries it, so a GUI shows it once, in a step of its own.
+pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsInit, Failure> {
+    call(io, env, move |mut cfg, env| async move {
+        secrets_env(&env);
+        super::secrets::init(&mut cfg, local)
     })
 }
 
