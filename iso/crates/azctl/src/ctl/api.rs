@@ -15,9 +15,9 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
 /// `map_preview`), and what a layout survives, computed here without Turso.
 pub use super::mapedit::{
-    capacity, confirmed, next_states, rule_options, survival, Capacity, Change, DcTile, DiskTile,
-    Edit, EditError, EditorDoc, Mark, Preview, Problem, RuleChoice, RuleOption, ServerTile, Shape,
-    StepLine, Survives, TestGap,
+    capacity, confirmed, next_states, rule_needs, rule_options, survival, Capacity, Change,
+    DcTile, DiskTile, Edit, EditError, EditorDoc, KeyState, Mark, Preview, Problem, RuleChoice,
+    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap,
 };
 pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
@@ -273,6 +273,15 @@ pub fn map_apply(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> 
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::mapedit::apply(&ctl, &env, link).await
+    })
+}
+
+/// `env`'s cluster-map key on this computer; with `create`, made when there is none. Reading
+/// the key store may ask the operator, so a window calls this only on a button.
+pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::key(&ctl, &env, create).await
     })
 }
 

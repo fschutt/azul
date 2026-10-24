@@ -1503,6 +1503,38 @@ pub async fn apply(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Action> {
     map::apply(ctl, env, &cluster, link, true, false, env == super::dev::DEV_ENV).await
 }
 
+/// This computer's cluster-map key, which Apply signs with: whether there is one and its
+/// generation, and whether it was just made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyState {
+    pub present: bool,
+    pub generation: Option<u32>,
+    pub made: bool,
+}
+
+/// `env`'s cluster-map key in this computer's key store; with `create`, one is made when there
+/// is none (`map key init`: the key, and its row in Turso the servers trust it by). Reading the
+/// key store may ask the operator (Touch ID, a password), so only a button calls this.
+pub async fn key(ctl: &Ctl, env: &str, create: bool) -> anyhow::Result<KeyState> {
+    if create {
+        let (k, made) = map::key_init(ctl, env).await?;
+        return Ok(KeyState {
+            present: true,
+            generation: Some(k.gen),
+            made,
+        });
+    }
+    Ok(match map::map_key(env) {
+        Some(k) => KeyState {
+            present: true,
+            generation: Some(k.gen),
+            made: false,
+        },
+        None => KeyState::default(),
+    })
+}
+
 /// How the data of `env` moves after a change: the local environment asks its nodes, any other
 /// reads its servers' heartbeats.
 pub async fn progress(ctl: &Ctl, env: &str) -> anyhow::Result<RebalanceDoc> {

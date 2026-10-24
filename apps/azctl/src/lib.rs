@@ -90,6 +90,7 @@ pub mod l10n;
 pub mod local;
 pub mod localtest;
 pub mod look;
+pub mod mapedit;
 pub mod model;
 pub mod moves;
 pub mod plain;
@@ -459,6 +460,8 @@ pub struct AzCtl {
     pub local_cfg: azctl::localcfg::LocalConfig,
     /// What Save refused on Settings > Local testing (cleared by a Save that kept the fields).
     pub lt_problems: Vec<azctl::localcfg::Problem>,
+    /// The cluster-map editor's own state: its preview shown, the moves it watches ([`mapedit`]).
+    pub map: mapedit::EditorState,
 }
 
 impl AzCtl {
@@ -852,6 +855,8 @@ pub enum Act {
     PlanDiskReplace,
     /// Pending changes' Confirm: `map apply`, planned.
     PlanMapApply,
+    /// The cluster-map editor's buttons ([`mapedit`]).
+    Map(mapedit::MapAct),
     /// A disk's Burn in: `disk burnin <node> <disk> --confirm <serial>` with the serial typed
     /// into the page's field, planned.
     PlanDiskBurnin { node: String, disk: String },
@@ -979,16 +984,23 @@ struct JobSpec {
 /// Runs `spec` on the linked azctl on a Thread of its own; the job's id.
 fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> u64 {
     let env = if spec.with_env { s.env.clone() } else { None };
+    // the commands the library answers typed run as typed calls, the rest as command lines
+    let work = match runner::Call::of_args(&spec.args) {
+        Some(call) if spec.stdin.is_none() => runner::Work::Call { call, env },
+        _ => runner::Work::Args(actions::full_args(env.as_deref(), &spec.args)),
+    };
+    start_work(app, s, info, spec, work)
+}
+
+/// Runs `work` for `spec` on a Thread of its own (a typed call a page made itself, or what
+/// [`start_job`] made of the spec's arguments); the job's id.
+fn start_work(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec, work: runner::Work) -> u64 {
+    let env = if spec.with_env { s.env.clone() } else { None };
     let args = actions::full_args(env.as_deref(), &spec.args);
     let id = s.next_job;
     s.next_job += 1;
     let cancel = Arc::new(AtomicBool::new(false));
     println!("AZCTL_RUN {id} {}", args.join(" "));
-    // the commands the library answers typed run as typed calls, the rest as command lines
-    let work = match runner::Call::of_args(&spec.args) {
-        Some(call) if spec.stdin.is_none() => runner::Work::Call { call, env },
-        _ => runner::Work::Args(args),
-    };
     let typed = match &work {
         runner::Work::Call { call, env } => Some((call.command(), env.clone())),
         runner::Work::Args(_) => None,
@@ -1390,6 +1402,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }) if key == moves::REBALANCE_KEY => Some(d.clone()),
                 _ => None,
             };
+            let fresh_map_moves = mapedit::fresh_moves(&key, &parsed);
             let _ = s
                 .slots
                 .entry(key.clone())
@@ -1411,6 +1424,9 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
             if let Some(d) = fresh_moves {
                 s.moves_view = Some(s.moves.push(d));
+            }
+            if let Some(d) = fresh_map_moves {
+                mapedit::took_moves(s, d);
             }
             // the environment came up or went down: the Local page's keys and logs again
             // (on any page: a keys slot holding only an error would not be fetched again)
@@ -1789,6 +1805,7 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         poll_light(&handle, s, &mut info.callback_info);
         follow_node_log(&handle, s, &mut info.callback_info);
         poll_moves(&handle, s, &mut info.callback_info);
+        mapedit::poll(&handle, s, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -2483,6 +2500,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanMapApply => plan(app, s, info, Ok(servers::apply_request())),
+        Act::Map(a) => mapedit::act(app, s, info, a),
         Act::PlanDiskBurnin { node, disk } => {
             let request = servers::burnin_request(&node, &disk, s.forms.get(Field::BurninConfirm));
             plan(app, s, info, request);
@@ -3266,6 +3284,7 @@ pub fn start() {
         recovery: None,
         local_cfg: local_cfg.clone(),
         lt_problems: Vec::new(),
+        map: mapedit::EditorState::default(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
