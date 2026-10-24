@@ -418,7 +418,7 @@ pub fn vms_unavailable(cfg: &crate::localcfg::LocalConfig) -> Option<String> {
     let places = crate::localcfg::Places::of_this_machine(|n| std::env::var(n).ok(), None, None);
     crate::localcfg::resolve(target.qemu_tool(), cfg, &places, &crate::localcfg::OnDisk)
         .err()
-        .map(|_| super::localrun::QEMU_MISSING.to_string())
+        .map(|_| super::tools::QEMU_MISSING.to_string())
 }
 
 /// This machine's memory, MB (none where it cannot be read).

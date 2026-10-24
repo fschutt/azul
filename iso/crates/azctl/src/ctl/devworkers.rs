@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::tools::{self, Program};
+
 /// wrangler, pinned: an older one runs the Workers under an older compatibility date than their
 /// wrangler.toml asks for (it says so and falls back), a newer one is not what was tested.
 pub const WRANGLER_VERSION: &str = "4.148.0";
@@ -92,25 +94,18 @@ impl Runner {
     /// A wrangler in one of `dirs` (in their order), else an npx in one of them; `exists` looks
     /// at the disk.
     pub fn find_in(dirs: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Option<Runner> {
-        let first = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| exists(p));
-        let (wrangler, npx) = if cfg!(windows) {
-            ("wrangler.cmd", "npx.cmd")
-        } else {
-            ("wrangler", "npx")
-        };
-        first(wrangler)
+        let first = |p: Program| tools::find_in(&p.file_name(), dirs, exists, false);
+        first(Program::Wrangler)
             .map(Runner::Wrangler)
-            .or_else(|| first(npx).map(Runner::Npx))
+            .or_else(|| first(Program::Npx).map(Runner::Npx))
     }
 
-    /// The runner of this computer: the run's PATH, then Homebrew's folders (AzCtl started from
-    /// Finder has a PATH without them).
+    /// The runner of this computer: the run's PATH, then the usual places (Homebrew's folders:
+    /// AzCtl started from Finder has a PATH without them), as [`tools::find`] looks.
     pub fn find() -> Option<Runner> {
-        let mut dirs: Vec<PathBuf> = crate::ctx::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-        dirs.extend(crate::localcfg::HOMEBREW_BINS.iter().map(PathBuf::from));
-        Runner::find_in(&dirs, &|p: &Path| p.is_file())
+        tools::find(Program::Wrangler)
+            .map(Runner::Wrangler)
+            .or_else(|| tools::find(Program::Npx).map(Runner::Npx))
     }
 
     /// Its folder: node is beside npx (and usually beside wrangler), and wrangler, a Node.js

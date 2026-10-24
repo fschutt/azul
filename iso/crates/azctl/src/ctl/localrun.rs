@@ -49,31 +49,6 @@ pub fn path(tool: Tool) -> anyhow::Result<PathBuf> {
         .map_err(|m| missing(&m))
 }
 
-/// QEMU missing, in plain words with how to get it: the servers then run as processes.
-pub const QEMU_MISSING: &str = "QEMU is not installed, so the servers cannot run as VMs here. Get it with Homebrew (brew install qemu) or your system's packages, or run the servers as processes.";
-
-/// Why `program`, started as the part `what`, did not start: one that is not there with what it
-/// is for and how to get it, else the system's words with its name.
-pub fn spawn_error(what: &str, program: &std::ffi::OsStr, e: &std::io::Error) -> anyhow::Error {
-    let shown = program.to_string_lossy();
-    if e.kind() != std::io::ErrorKind::NotFound {
-        return anyhow::anyhow!("{what} did not start ({shown}): {e}");
-    }
-    let name = Path::new(program)
-        .file_name()
-        .map_or_else(|| shown.to_string(), |n| n.to_string_lossy().into_owned());
-    let how = match name.as_str() {
-        n if n.starts_with("qemu-system") => QEMU_MISSING.to_string(),
-        "sqld" => "sqld is not installed: install it, or keep the stack's built-in database (Local testing)".to_string(),
-        "node" | "npx" | "npx.cmd" | "wrangler" => {
-            "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)".to_string()
-        }
-        "iroh-relay" => "the relay program (iroh-relay) is not installed: local/relay.sh install, or choose it under Local testing".to_string(),
-        other => format!("{other} is not found on this computer"),
-    };
-    out::err(out::NOT_CONFIGURED, format!("{what} did not start: {how}"))
-}
-
 /// What `tool` is, in words.
 pub fn words(tool: Tool) -> &'static str {
     match tool {
@@ -119,7 +94,7 @@ fn cli_hint(tool: Tool) -> &'static str {
 pub fn missing(m: &Missing) -> anyhow::Error {
     let gui = from_gui();
     let message = match m {
-        Missing::NotFound(Tool::QemuArm | Tool::QemuX86) if gui => QEMU_MISSING.to_string(),
+        Missing::NotFound(Tool::QemuArm | Tool::QemuX86) if gui => super::tools::QEMU_MISSING.to_string(),
         // sqld is a choice: the built-in database needs nothing
         Missing::NotFound(Tool::Sqld) if gui => format!(
             "AzCtl cannot find {}. Choose it under Settings > Local testing, or use the built-in database there.",

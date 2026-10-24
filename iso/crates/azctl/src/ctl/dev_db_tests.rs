@@ -140,7 +140,7 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
     use std::ffi::OsStr;
     use std::io::{Error, ErrorKind};
     let missing = Error::from(ErrorKind::NotFound);
-    let qemu = super::super::localrun::spawn_error(
+    let qemu = super::super::tools::spawn_error(
         "n1",
         OsStr::new("/opt/homebrew/bin/qemu-system-aarch64"),
         &missing,
@@ -151,18 +151,18 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
         "{qemu}"
     );
     let sqld =
-        super::super::localrun::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
+        super::super::tools::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
     assert!(sqld.contains("sqld") && sqld.contains("built-in"), "{sqld}");
     let node =
-        super::super::localrun::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
+        super::super::tools::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
     assert!(node.contains("Node.js"), "{node}");
     let other =
-        super::super::localrun::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();
+        super::super::tools::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();
     assert!(
         other.contains("frobnicate") && other.contains("not found"),
         "{other}"
     );
-    let denied = super::super::localrun::spawn_error(
+    let denied = super::super::tools::spawn_error(
         "x",
         OsStr::new("/bin/thing"),
         &Error::from(ErrorKind::PermissionDenied),

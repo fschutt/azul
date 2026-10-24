@@ -337,7 +337,7 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
         .stderr(Stdio::from(log));
     let child = cmd
         .spawn()
-        .map_err(|e| super::localrun::spawn_error(what, cmd.get_program(), &e))?;
+        .map_err(|e| super::tools::spawn_error(what, cmd.get_program(), &e))?;
     std::fs::write(pid_path(dir, what), child.id().to_string())?;
     // The child outlives this process; detach without waiting (the pid file is the handle).
     std::mem::forget(child);

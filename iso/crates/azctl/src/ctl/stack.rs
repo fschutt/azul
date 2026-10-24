@@ -745,12 +745,7 @@ async fn start_workers(
             "the Workers' sources are in the azul-apps checkout, and AzCtl does not run from one",
         )
     })?;
-    let runner = Runner::find().ok_or_else(|| {
-        out::err(
-            out::NOT_CONFIGURED,
-            "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)",
-        )
-    })?;
+    let runner = Runner::find().ok_or_else(|| out::err(out::NOT_CONFIGURED, super::tools::NODE_MISSING))?;
     let path = path_with(
         &runner
             .dir()

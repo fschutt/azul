@@ -1,14 +1,17 @@
 //! The programs azctl still starts but does not ship: git, for what a secrets store exchanges
-//! with its remote (clone, pull, push) and for the release work in a checkout of the source, and
+//! with its remote (clone, pull, push) and for the release work in a checkout of the source;
 //! OpenSSH, which copies a disk image to a server's rescue system and runs the provisioning
-//! script there. Everything else azctl does in-process.
+//! script there; and the local stack's optional parts: wrangler (or Node.js's npx fetching it)
+//! for the Workers, sqld, the relay program and QEMU. Everything else azctl does in-process.
 //!
 //! A program is looked for on the run's PATH, then in its usual places: AzCtl started from the
 //! Finder or the Start menu gets a short PATH that misses Homebrew and Git for Windows. One that
 //! is not there is a `not_configured` error that names it, what needed it and how to get it,
-//! never a bare "No such file or directory".
+//! never a bare "No such file or directory". sqld, the relay and QEMU are found through the
+//! local settings (crate::localcfg); what their missing reads like is said here, with the
+//! others'.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -20,7 +23,23 @@ pub enum Program {
     Git,
     Ssh,
     Scp,
+    /// Cloudflare's wrangler, which runs the local stack's Workers.
+    Wrangler,
+    /// Node.js's npx, which fetches the pinned wrangler when none is installed.
+    Npx,
+    /// The external sqld, closest to Turso (the stack's built-in database is the default).
+    Sqld,
+    /// The local relay program.
+    IrohRelay,
+    /// QEMU (`qemu-system-x86_64`, `qemu-system-aarch64`), for the servers as VMs.
+    Qemu,
 }
+
+/// QEMU missing, in plain words with how to get it: the servers then run as processes.
+pub const QEMU_MISSING: &str = "QEMU is not installed, so the servers cannot run as VMs here. Get it with Homebrew (brew install qemu) or your system's packages, or run the servers as processes.";
+
+/// Node.js missing, in plain words: the local stack's Workers run with it.
+pub const NODE_MISSING: &str = "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)";
 
 impl Program {
     /// Its name, as a person would type it.
@@ -29,16 +48,38 @@ impl Program {
             Program::Git => "git",
             Program::Ssh => "ssh",
             Program::Scp => "scp",
+            Program::Wrangler => "wrangler",
+            Program::Npx => "npx",
+            Program::Sqld => "sqld",
+            Program::IrohRelay => "iroh-relay",
+            Program::Qemu => "qemu",
         }
     }
 
-    /// Its file name on this system (`git.exe` on Windows).
+    /// Its file name on this system (`git.exe` on Windows; Node.js's are `.cmd` scripts there).
     pub fn file_name(self) -> String {
-        if cfg!(windows) {
-            format!("{}.exe", self.name())
-        } else {
-            self.name().to_string()
+        match self {
+            Program::Wrangler | Program::Npx if cfg!(windows) => format!("{}.cmd", self.name()),
+            _ if cfg!(windows) => format!("{}.exe", self.name()),
+            _ => self.name().to_string(),
         }
+    }
+
+    /// The program a started file is (`/opt/homebrew/bin/qemu-system-aarch64`, `npx.cmd`), when
+    /// azctl knows it.
+    pub fn of_file(name: &str) -> Option<Program> {
+        let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+        Some(match stem {
+            "git" => Program::Git,
+            "ssh" => Program::Ssh,
+            "scp" => Program::Scp,
+            "wrangler" => Program::Wrangler,
+            "npx" => Program::Npx,
+            "sqld" => Program::Sqld,
+            "iroh-relay" => Program::IrohRelay,
+            s if s.starts_with("qemu-system") => Program::Qemu,
+            _ => return None,
+        })
     }
 
     /// Where it is installed when the PATH does not say: the system's own folders, Homebrew's,
@@ -50,10 +91,18 @@ impl Program {
             return match self {
                 Program::Ssh | Program::Scp => vec![Path::new(&root).join("System32").join("OpenSSH")],
                 Program::Git => vec![Path::new(&programs).join("Git").join("cmd")],
+                Program::Wrangler | Program::Npx => {
+                    let mut d = vec![Path::new(&programs).join("nodejs")];
+                    d.extend(crate::ctx::var("APPDATA").ok().map(|a| Path::new(&a).join("npm")));
+                    d
+                }
+                Program::Qemu => vec![Path::new(&programs).join("qemu")],
+                Program::Sqld | Program::IrohRelay => Vec::new(),
             };
         }
-        ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
-            .iter()
+        ["/usr/bin", "/bin"]
+            .into_iter()
+            .chain(crate::localcfg::HOMEBREW_BINS)
             .map(PathBuf::from)
             .collect()
     }
@@ -66,6 +115,14 @@ impl Program {
             }
             (Program::Git, "windows") => "install Git for Windows from git-scm.com",
             (Program::Git, _) => "install git with the system's package manager (apt install git, dnf install git)",
+            (Program::Wrangler | Program::Npx, _) => {
+                "get Node.js from nodejs.org or with Homebrew (brew install node)"
+            }
+            (Program::Sqld, _) => {
+                "install sqld (on x86-64 Linux `azctl build fetch --only sqld`), or keep the stack's built-in database (Local testing)"
+            }
+            (Program::IrohRelay, _) => "local/relay.sh install, or choose it under Local testing",
+            (Program::Qemu, _) => "install it with Homebrew (brew install qemu) or your system's qemu package",
             (_, "windows") => "add the optional Windows feature \"OpenSSH Client\" (Settings > System > Optional features)",
             (_, "macos") => "macOS ships OpenSSH in /usr/bin: restore it, or install openssh from Homebrew",
             _ => "install the OpenSSH client with the system's package manager (apt install openssh-client)",
@@ -75,8 +132,23 @@ impl Program {
     /// What it is, for a message: `git`, or `ssh (OpenSSH)`.
     fn title(self) -> String {
         match self {
-            Program::Git => "git".to_string(),
             Program::Ssh | Program::Scp => format!("{} (OpenSSH)", self.name()),
+            Program::Wrangler | Program::Npx => format!("{} (Node.js)", self.name()),
+            Program::IrohRelay => "the relay program (iroh-relay)".to_string(),
+            Program::Qemu => "QEMU".to_string(),
+            Program::Git | Program::Sqld => self.name().to_string(),
+        }
+    }
+
+    /// Its missing, said on its own (a part of the local stack that did not start).
+    fn missing_words(self) -> String {
+        match self {
+            Program::Qemu => QEMU_MISSING.to_string(),
+            Program::Wrangler | Program::Npx => NODE_MISSING.to_string(),
+            Program::Sqld => {
+                "sqld is not installed: install it, or keep the stack's built-in database (Local testing)".to_string()
+            }
+            p => format!("{} is not installed: {}", p.title(), p.install()),
         }
     }
 }
@@ -104,13 +176,22 @@ pub(crate) fn find_in(
     })
 }
 
-/// Where `p` is: the run's PATH first, then its usual places.
-pub fn find(p: Program) -> Option<PathBuf> {
+/// Where `p` is looked for: the run's PATH first, then its usual places.
+pub fn search_dirs(p: Program) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = crate::ctx::var_os("PATH")
         .map(|path: OsString| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    dirs.extend(p.usual_dirs());
-    find_in(&p.file_name(), &dirs, &|f: &Path| f.is_file(), cfg!(target_os = "macos"))
+    for d in p.usual_dirs() {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+/// Where `p` is: the run's PATH first, then its usual places.
+pub fn find(p: Program) -> Option<PathBuf> {
+    find_in(&p.file_name(), &search_dirs(p), &|f: &Path| f.is_file(), cfg!(target_os = "macos"))
 }
 
 /// The error of a missing `p`, which `purpose` needed ("send the secrets store to its remote").
@@ -154,6 +235,23 @@ pub fn status(c: &mut Command, p: Program, purpose: &str) -> anyhow::Result<std:
 /// Starts `c` and leaves it running (its stdin piped by the caller).
 pub fn spawn(c: &mut Command, p: Program, purpose: &str) -> anyhow::Result<std::process::Child> {
     c.spawn().map_err(|e| not_started(p, purpose, e))
+}
+
+/// Why `program`, started as the part `what` of the local stack, did not start: one that is not
+/// there with what it is for and how to get it, else the system's words with its name.
+pub fn spawn_error(what: &str, program: &OsStr, e: &std::io::Error) -> anyhow::Error {
+    let shown = program.to_string_lossy();
+    if e.kind() != std::io::ErrorKind::NotFound {
+        return anyhow::anyhow!("{what} did not start ({shown}): {e}");
+    }
+    let name = Path::new(program)
+        .file_name()
+        .map_or_else(|| shown.to_string(), |n| n.to_string_lossy().into_owned());
+    let how = Program::of_file(&name).map_or_else(
+        || format!("{name} is not found on this computer"),
+        Program::missing_words,
+    );
+    out::err(out::NOT_CONFIGURED, format!("{what} did not start: {how}"))
 }
 
 /// The text of a failed run of `p`: its stderr, else its exit status.
