@@ -2049,6 +2049,117 @@ mod tests {
         }
     }
 
+    /// A writer the test reads back.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// A trial store holding two of the token server's secrets, in a run whose Cloudflare API is
+    /// `api` (a stand-in server) with the account `acc1` and the token `cf-token`.
+    fn store_for_push(dir: &Path, api: &str, out: &Captured) -> (CtlConfig, crate::ctx::Entered) {
+        let empty = dir.join("no-programs");
+        std::fs::create_dir_all(&empty).unwrap();
+        let io = crate::Io::new(out.clone(), out.clone())
+            .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+            .with_var("PATH", empty)
+            .with_var("AZLIN_PROVIDER_API", api)
+            .with_var("AZLIN_SECRET_TRIAL_CLOUDFLARE_TOKEN", "cf-token")
+            .with_var("AZLIN_SECRET_TRIAL_CLOUDFLARE_ACCOUNT_ID", "acc1");
+        let (_run, entered) = crate::ctx::begin(io);
+        let mut cfg = CtlConfig::default();
+        init(&mut cfg, true).expect("secrets init --local");
+        set(&cfg, "trial/token-server.webhook_secret", "whsec_never_printed").unwrap();
+        set(&cfg, "trial/token-server.cash_key", "cash_never_printed").unwrap();
+        (cfg, entered)
+    }
+
+    #[tokio::test]
+    async fn secrets_push_sends_each_stored_secret_to_the_environments_worker_through_cloudflares_api() {
+        use super::super::stub_http::{Reply, Seen, StubServer};
+        let server = StubServer::start(|_: &Seen| {
+            Reply::json(200, json!({"success": true, "errors": [], "result": {"name": "x", "type": "secret_text"}}))
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let out = Captured::default();
+        let (cfg, _entered) = store_for_push(dir.path(), &server.base, &out);
+        let target = push_target("token-server").unwrap();
+        push(&cfg, "trial", target, false).await.expect("secrets push token-server --env trial");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 2, "one request per stored secret: {seen:?}");
+        for (r, (name, value)) in seen.iter().zip([("WEBHOOK_SECRET", "whsec_never_printed"), ("CASH_KEY", "cash_never_printed")]) {
+            assert_eq!(r.method, "PUT");
+            assert_eq!(r.path, "/cloudflare/accounts/acc1/workers/scripts/azlin-token-trial/secrets");
+            assert_eq!(r.header("authorization"), Some("Bearer cf-token"));
+            assert_eq!(r.json(), json!({"name": name, "text": value, "type": "secret_text"}));
+        }
+        let said = out.text();
+        assert!(!said.contains("never_printed"), "a value reached the run's output: {said}");
+        assert!(said.contains("WEBHOOK_SECRET"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_push_cloudflare_refuses_halfway_names_what_it_had_sent() {
+        use super::super::stub_http::{Reply, Seen, StubServer};
+        let server = StubServer::start(|r: &Seen| {
+            if r.json()["name"] == "CASH_KEY" {
+                Reply::json(403, json!({"success": false, "errors": [{"code": 10000, "message": "Authentication error"}]}))
+            } else {
+                Reply::json(200, json!({"success": true, "errors": [], "result": {}}))
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let out = Captured::default();
+        let (cfg, _entered) = store_for_push(dir.path(), &server.base, &out);
+        let e = push(&cfg, "trial", push_target("token-server").unwrap(), false)
+            .await
+            .err()
+            .expect("refused");
+        let body = super::super::out::error_body(&e).error;
+        assert_eq!(body.kind, super::super::out::DENIED);
+        assert_eq!(body.completed.len(), 1, "{:?}", body.completed);
+        assert!(body.completed[0].contains("WEBHOOK_SECRET"), "{:?}", body.completed);
+        assert!(!format!("{e:#}").contains("never_printed"));
+    }
+
+    #[test]
+    fn the_worker_of_each_environment_is_the_script_its_built_in_wrangler_settings_name() {
+        assert_eq!(worker_script("token", "trial").unwrap(), "azlin-token-trial");
+        assert_eq!(worker_script("token", "live").unwrap(), "azlin-token");
+        assert_eq!(worker_script("watcher", "trial").unwrap(), "azlin-watcher-trial");
+        assert_eq!(worker_script("watcher", "live").unwrap(), "azlin-watcher");
+        // an environment without a section of its own would get the top-level (live) script
+        let e = worker_script("token", "staging").err().expect("no section");
+        let body = super::super::out::error_body(&e).error;
+        assert_eq!(body.kind, super::super::out::NOT_CONFIGURED);
+        assert!(body.message.contains("staging"), "{}", body.message);
+    }
+
+    #[tokio::test]
+    async fn the_local_environment_has_nothing_to_send_to_cloudflare() {
+        let e = push(&CtlConfig::default(), "dev", push_target("watcher").unwrap(), false)
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(super::super::out::error_body(&e).error.kind, super::super::out::REFUSED);
+    }
+
     #[test]
     fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
