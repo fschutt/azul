@@ -734,6 +734,9 @@ pub async fn signup_response<H: HttpPost>(
     }
     // the newest restore of the bucket: the client takes an older index as it, once (V3)
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    // the policy's steps this drive has reached, numbered (V7)
+    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    out["notices"] = crate::policy::notices_json(&notices);
     Ok(out)
 }
 
@@ -883,19 +886,22 @@ pub async fn refresh<H: HttpPost>(
             .map_err(db_err)?;
         d.status = "active".into();
     }
-    // Unpaid past the grace period: read-only credentials (§4.9).
-    if d.status == "active"
-        && d.period_until
-            .map(|p| now > p + 14 * 86_400)
-            .unwrap_or(false)
-    {
-        svc.db
+    // Unpaid past the grace period: read-only credentials (§4.9), never a deletion (V7). The
+    // step is in the drive's log once, whichever device's refresh made it.
+    if crate::policy::read_only_due(&d.status, d.period_until, now) {
+        let changed = svc
+            .db
             .execute(
-                "update drives set status = 'read_only' where id = ?",
+                "update drives set status = 'read_only' where id = ? and status = 'active'",
                 args![id],
             )
             .await
             .map_err(db_err)?;
+        if changed > 0 {
+            let detail = crate::policy::read_only_detail(d.period_until.unwrap_or(0));
+            let log = azlin_proto::stmts::lockdown_log(id, now, "read_only", "policy", Some(&*detail));
+            svc.db.execute_many(&[log]).await.map_err(db_err)?;
+        }
         change_bucket(svc, &d.bucket, |b| b.read_only = true).await?;
         d.status = "read_only".into();
     }
@@ -949,6 +955,8 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         crate::ban::add_fields(&mut out, ban);
     }
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    out["notices"] = crate::policy::notices_json(&notices);
     Ok(Response::json(200, out))
 }
 

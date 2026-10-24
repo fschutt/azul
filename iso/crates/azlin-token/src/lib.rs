@@ -28,6 +28,7 @@ pub mod blind;
 pub mod cash;
 pub mod drives;
 pub mod payments;
+pub mod policy;
 pub mod pool;
 pub mod providers;
 pub mod recovery;
@@ -1131,6 +1132,10 @@ pub(crate) mod price_tests;
 #[cfg(test)]
 #[path = "tests/provider_tests.rs"]
 mod provider_tests;
+
+#[cfg(test)]
+#[path = "tests/policy_tests.rs"]
+mod policy_tests;
 
 #[cfg(test)]
 mod tests {

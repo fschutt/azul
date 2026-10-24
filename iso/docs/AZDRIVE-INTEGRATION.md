@@ -259,6 +259,14 @@ What the app must know besides the format:
   stop uploads and shares, keep downloading; members, keys and restores answer 403
   `drive_banned`. After `ban_until` the refresh answers 403 `drive_banned` (no credentials): show
   the reason; the drive is gone 30 days later unless the operator lifts the ban.
+- **The account policy's notices** (V7, `azlin-token` policy.rs): every refresh and `GET
+  /v1/drives/{id}` carry `"notices"`, the steps the drive has reached, oldest first: `[{"n", "kind",
+  "since", "next": {"kind", "at"} | null}]`. Unpaid: 1 `period_ends_soon` (7 days before the
+  period ends), 2 `period_ended` (next: `read_only` at the end of the 14-day grace), 3 `read_only`
+  (next: none; reads and deletes go on, writes wait for a payment). Banned: 1 `banned`, 2
+  `ban_locked` (next: `purged` 30 days later unless the operator lifts the ban). Show the newest
+  as "notice <n>" with its next step and date. No policy deletes a drive's files: over quota or on
+  a smaller plan only the writes that do not fit are refused, an idle device signs in again.
 - **A restore is announced** (V3, `azlin_proto::announce`): every refresh and `GET /v1/drives/{id}`
   carry `"restore"`: null, or the newest restore of the drive's bucket a token master signed,
   `{"epoch", "kind": "offsite" | "point_in_time", "as_of", "prefix", "announced_at", "generation",
