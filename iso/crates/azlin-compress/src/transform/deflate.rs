@@ -59,7 +59,9 @@ fn analyze(data: &[u8], plain_limit: u64) -> Option<Analysis> {
     let config = PreflateConfig {
         max_chain_length: MAX_CHAIN,
         plain_text_limit: usize::try_from(plain_limit).unwrap_or(usize::MAX),
-        verify_compression: true,
+        // The whole record stream is decoded and compared before it is kept; preflate's own
+        // check would rebuild every stream a second time.
+        verify_compression: false,
     };
     // Vendored code parsing an untrusted file: a panic is a stream we leave as it is.
     let result = catch_unwind(AssertUnwindSafe(|| preflate_whole_deflate_stream(data, &config)));
@@ -164,22 +166,18 @@ fn is_zlib_header(data: &[u8]) -> bool {
 /// The deflate streams of ZIP local headers (method 8) and PDF FlateDecode streams, in order.
 /// Each pattern is searched once over the input (one pass each, whatever the file holds).
 fn container_candidates(input: &[u8]) -> Vec<Candidate> {
+    let ends = all_positions(input, b"endstream");
     let mut found: Vec<Candidate> = all_positions(input, b"PK\x03\x04")
         .into_iter()
         .filter_map(|pos| zip_entry(input, pos))
         .chain(
             all_positions(input, b"stream")
                 .into_iter()
-                .filter_map(|pos| pdf_stream(input, pos)),
+                .filter_map(|pos| pdf_stream(input, pos, &ends)),
         )
         .collect();
     found.sort_by_key(|c| c.start);
     found
-}
-
-/// The first position of `pattern` in `data`.
-fn memchr_pattern(data: &[u8], pattern: &[u8]) -> Option<usize> {
-    data.windows(pattern.len()).position(|w| w == pattern)
 }
 
 /// Every position of `pattern` in `data`.
@@ -213,8 +211,9 @@ fn zip_entry(input: &[u8], pos: usize) -> Option<Candidate> {
 }
 
 /// The deflate data of a PDF stream whose `stream` keyword is at `pos` (a FlateDecode stream
-/// starts with a zlib header after the keyword's end of line).
-fn pdf_stream(input: &[u8], pos: usize) -> Option<Candidate> {
+/// starts with a zlib header after the keyword's end of line). `ends` are the positions of
+/// every `endstream` keyword, in order: the next one bounds the stream for the time budget.
+fn pdf_stream(input: &[u8], pos: usize, ends: &[usize]) -> Option<Candidate> {
     if pos >= 3 && &input[pos - 3..pos] == b"end" {
         return None;
     }
@@ -229,7 +228,7 @@ fn pdf_stream(input: &[u8], pos: usize) -> Option<Candidate> {
     if !is_zlib_header(input.get(data..)?) {
         return None;
     }
-    let end = memchr_pattern(&input[data..], b"endstream").map_or(input.len(), |e| data + e);
+    let end = ends.get(ends.partition_point(|&e| e < data)).copied().unwrap_or(input.len());
     Some(Candidate {
         start: data + 2,
         plain_guess: (end - data) as u64 * EXPANSION_GUESS,
@@ -350,6 +349,10 @@ fn png_pieces<'a>(input: &'a [u8], work: &mut Work<'_>) -> Vec<Piece<'a>> {
     }
     let guess = joined.len() as u64 * EXPANSION_GUESS;
     let Some(deflate) = deflate_piece(&joined[2..], guess, work) else { return all };
+    let (stream_len, plain_len) = match &deflate {
+        Piece::Deflate { stream_len, plain_len, .. } => (u64::from(*stream_len), *plain_len),
+        _ => (0, 0),
+    };
     let deflate_end = 2 + deflate.file_len() as usize;
     let inner = vec![
         Piece::Literal(&joined[..2]),
@@ -363,6 +366,8 @@ fn png_pieces<'a>(input: &'a [u8], work: &mut Work<'_>) -> Vec<Piece<'a>> {
             chunk_lens: lens,
             joined_records,
             file_len: (end - first) as u64,
+            stream_len,
+            plain_len,
         },
         Piece::Literal(&input[end..]),
     ]
@@ -412,7 +417,13 @@ pub(crate) fn forward(
                 deflate.bytes_in -= u64::from(*stream_len);
                 deflate.plain_bytes -= plain_len;
             }
-            _ => deflate.refused += 1,
+            Piece::PngIdat { stream_len, plain_len, .. } => {
+                deflate.recompressed -= 1;
+                deflate.refused += 1;
+                deflate.bytes_in -= stream_len;
+                deflate.plain_bytes -= plain_len;
+            }
+            Piece::Literal(_) => {}
         }
     });
     match result {

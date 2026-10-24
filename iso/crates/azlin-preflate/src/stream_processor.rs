@@ -7,8 +7,10 @@
 //!
 //! Changed for azlin-preflate: the corrections go through the range coder
 //! (`correction_codec`), the parameters are written as explicit bytes
-//! (`TokenPredictorParameters::to_bytes`) instead of bitcode, and a stream the predictor does
-//! not consume fully is an error instead of a panic.
+//! (`TokenPredictorParameters::to_bytes`) instead of bitcode, a stream the predictor does not
+//! consume fully is an error instead of a panic, and a rebuild stops with an error when its
+//! output passes the length the caller expects or its corrections run out (damaged
+//! corrections could otherwise make it write empty blocks forever).
 
 use std::io::{BufRead, Cursor};
 
@@ -254,14 +256,22 @@ pub struct RecreateStreamProcessor {
     predictor: Option<TokenPredictor>,
     writer: DeflateWriter,
     plain_text: PlainText,
+    /// The most bytes the rebuilt stream may take (the caller knows the original's length).
+    max_output: usize,
 }
 
 impl RecreateStreamProcessor {
     pub fn new() -> Self {
+        Self::with_max_output(usize::MAX)
+    }
+
+    /// A processor whose rebuilt stream may take at most `max_output` bytes.
+    pub fn with_max_output(max_output: usize) -> Self {
         Self {
             predictor: None,
             writer: DeflateWriter::new(),
             plain_text: PlainText::new(),
+            max_output,
         }
     }
 
@@ -289,9 +299,14 @@ impl RecreateStreamProcessor {
 
             predictor.add_missing_previous_hash(&input);
 
-            let blocks =
-                recreate_blocks(predictor, &mut cabac_decoder, &mut self.writer, &mut input)
-                    .context()?;
+            let blocks = recreate_blocks(
+                predictor,
+                &mut cabac_decoder,
+                &mut self.writer,
+                &mut input,
+                self.max_output,
+            )
+            .context()?;
 
             self.plain_text.shrink_to_dictionary();
 
@@ -310,6 +325,7 @@ impl RecreateStreamProcessor {
                 &mut cabac_decoder,
                 &mut self.writer,
                 &mut input,
+                self.max_output,
             )
             .context()?;
 
@@ -324,12 +340,15 @@ impl RecreateStreamProcessor {
     }
 }
 
-/// recompresses a deflate stream using the cabac_encoded data that was returned from decompress_deflate_stream
+/// Rebuilds a deflate stream from its plain text and the corrections
+/// `preflate_whole_deflate_stream` returned; the stream is at most `max_len` bytes (else the
+/// corrections are damaged).
 pub fn recreate_whole_deflate_stream(
     plain_text: &[u8],
     prediction_corrections: &[u8],
+    max_len: usize,
 ) -> Result<Vec<u8>> {
-    let mut state = RecreateStreamProcessor::new();
+    let mut state = RecreateStreamProcessor::with_max_output(max_len);
 
     let (recompressed, _) =
         state.recompress(&mut Cursor::new(&plain_text), prediction_corrections)?;
@@ -366,12 +385,21 @@ fn recreate_blocks<D: PredictionDecoder>(
     decoder: &mut D,
     deflate_writer: &mut DeflateWriter,
     input: &mut PreflateInput,
+    max_output: usize,
 ) -> Result<Vec<DeflateTokenBlock>> {
     let mut output_blocks = Vec::new();
     loop {
         let block = token_predictor.recreate_block(decoder, input)?;
 
         deflate_writer.encode_block(&block)?;
+
+        // Every block writes at least three bits, so this ends any run of empty blocks.
+        if deflate_writer.output_len() > max_output || decoder.overran() {
+            return Err(PreflateError::new(
+                ExitCode::InvalidCompressedWrapper,
+                "the corrections are damaged: the rebuilt stream runs past its length",
+            ));
+        }
 
         output_blocks.push(block);
 

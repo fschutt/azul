@@ -24,9 +24,14 @@ pub fn calc_huffman_codes(code_lengths: &[u8]) -> Result<Vec<u16>> {
     // 1)  Count the number of codes for each code length.  Let
     // bl_count[N] be the number of codes of length N, N >= 1.
 
+    // azlin-preflate: the lengths may come from damaged corrections, so a length over 15 and
+    // an oversubscribed code are errors (counted in u32: they cannot overflow).
     let mut maxbits = 0;
-    let mut bl_count: [u16; 32] = [0; 32];
+    let mut bl_count: [u32; 16] = [0; 16];
     for cbit in code_lengths {
+        if *cbit > 15 {
+            return err_exit_code(ExitCode::InvalidDeflate, "a Huffman code length over 15");
+        }
         bl_count[*cbit as usize] += 1;
         if *cbit > maxbits {
             maxbits = *cbit;
@@ -35,9 +40,9 @@ pub fn calc_huffman_codes(code_lengths: &[u8]) -> Result<Vec<u16>> {
 
     //	2)  Find the numerical value of the smallest code for each code length:
 
-    let mut code: u16 = 0;
+    let mut code: u32 = 0;
     bl_count[0] = 0;
-    let mut next_code: [u16; 32] = [0; 32];
+    let mut next_code: [u32; 16] = [0; 16];
     for bits in 1..=maxbits {
         code = (code + bl_count[bits as usize - 1]) << 1;
         next_code[bits as usize] = code;
@@ -53,11 +58,14 @@ pub fn calc_huffman_codes(code_lengths: &[u8]) -> Result<Vec<u16>> {
         let len = code_lengths[n];
         if len != 0 {
             let mut code = next_code[len as usize];
+            if code >= 1 << len {
+                return err_exit_code(ExitCode::InvalidDeflate, "an oversubscribed Huffman code");
+            }
 
             // code should be stored in reverse bit order
-            let mut rev_code = 0;
+            let mut rev_code: u16 = 0;
             for _ in 0..len {
-                rev_code = (rev_code << 1) | (code & 1);
+                rev_code = (rev_code << 1) | (code & 1) as u16;
                 code >>= 1;
             }
 

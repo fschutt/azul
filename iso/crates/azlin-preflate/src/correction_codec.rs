@@ -247,11 +247,6 @@ impl<'a> PredictionDecoderRc<'a> {
         }
     }
 
-    /// Whether the decoder read past the coded corrections (a damaged stream).
-    pub fn overran(&self) -> bool {
-        self.reader.overran()
-    }
-
     #[cold]
     fn decode_correction_slow(&mut self, c: usize) -> u32 {
         if self.reader.get(&mut self.context.default_signal[c]) {
@@ -276,6 +271,10 @@ impl<'a> PredictionDecoderRc<'a> {
 
 impl PredictionDecoder for PredictionDecoderRc<'_> {
     fn decode_verify_state(&mut self, _message: &'static str, _checksum: u64) {}
+
+    fn overran(&self) -> bool {
+        self.reader.overran()
+    }
 
     #[inline]
     fn decode_correction(&mut self, correction: CodecCorrection) -> u32 {

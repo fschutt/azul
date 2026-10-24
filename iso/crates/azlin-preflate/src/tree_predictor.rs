@@ -105,25 +105,30 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
 
     let mut bit_lengths = calc_bit_lengths(huffcalc, &freq.literal_codes, 15);
 
-    bit_lengths.resize(
-        codec.decode_correction_diff(
-            CodecCorrection::LiteralCountCorrection,
-            bit_lengths.len() as u32,
-        ) as usize,
-        0,
+    // azlin-preflate: a dynamic block's header names 257 to 288 literal/length codes, 1 to 32
+    // distance codes and 4 to 19 code length codes; a damaged correction outside that is
+    // refused before anything is sized or indexed by it.
+    let num_literals = codec.decode_correction_diff(
+        CodecCorrection::LiteralCountCorrection,
+        bit_lengths.len() as u32,
     );
+    if !(257..=288).contains(&num_literals) {
+        return err_exit_code(ExitCode::InvalidDeflate, "a literal code count out of range");
+    }
+    bit_lengths.resize(num_literals as usize, 0);
 
     result.num_literals = bit_lengths.len();
 
     let mut distance_code_lengths = calc_bit_lengths(huffcalc, &freq.distance_codes, 15);
 
-    distance_code_lengths.resize(
-        codec.decode_correction_diff(
-            CodecCorrection::DistanceCountCorrection,
-            distance_code_lengths.len() as u32,
-        ) as usize,
-        0,
+    let num_dist = codec.decode_correction_diff(
+        CodecCorrection::DistanceCountCorrection,
+        distance_code_lengths.len() as u32,
     );
+    if !(1..=32).contains(&num_dist) {
+        return err_exit_code(ExitCode::InvalidDeflate, "a distance code count out of range");
+    }
+    distance_code_lengths.resize(num_dist as usize, 0);
 
     result.num_dist = distance_code_lengths.len();
 
@@ -142,6 +147,9 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
         CodecCorrection::TreeCodeBitLengthCorrection,
         tc_code_tree_len as u32,
     ) as usize;
+    if !(4..=CODETREE_CODE_COUNT).contains(&tc_code_tree_len) {
+        return err_exit_code(ExitCode::InvalidDeflate, "a code length count out of range");
+    }
 
     result.num_code_lengths = tc_code_tree_len;
 
@@ -150,10 +158,15 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
     tc_code_tree.resize(CODETREE_CODE_COUNT, 0);
 
     for i in 0..tc_code_tree_len {
-        result.code_lengths[TREE_CODE_ORDER_TABLE[i]] = codec.decode_correction_diff(
+        let length = codec.decode_correction_diff(
             CodecCorrection::TreeCodeBitLengthCorrection,
             tc_code_tree[TREE_CODE_ORDER_TABLE[i]].into(),
-        ) as u8;
+        );
+        // A code length code has 3 bits.
+        if length > 7 {
+            return err_exit_code(ExitCode::InvalidDeflate, "a code length code over 7 bits");
+        }
+        result.code_lengths[TREE_CODE_ORDER_TABLE[i]] = length as u8;
     }
 
     Ok(result)
@@ -286,6 +299,20 @@ fn reconstruct_ld_trees<D: PredictionDecoder>(
                 predicted_tree_code_data.into(),
                 decoder.decode_correction(CodecCorrection::LDBitLengthCorrection),
             ) as u8;
+        }
+
+        // azlin-preflate: a code length is 0 to 15, a repeat 3 to 6, a short run of zeros 3 to
+        // 10, a long one 11 to 138, and no run goes past the symbols left (a damaged correction
+        // could otherwise index out of range or never advance).
+        let data = usize::from(predicted_tree_code_data);
+        let in_range = match predicted_tree_code_type {
+            TreeCodeType::Code => data <= 15,
+            TreeCodeType::Repeat => (3..=6).contains(&data),
+            TreeCodeType::ZeroShort => (3..=10).contains(&data),
+            TreeCodeType::ZeroLong => (11..=138).contains(&data),
+        };
+        if !in_range || (predicted_tree_code_type != TreeCodeType::Code && data > symbols.len()) {
+            return err_exit_code(ExitCode::RecompressFailed, "a tree code out of range");
         }
 
         result.push((predicted_tree_code_type, predicted_tree_code_data));

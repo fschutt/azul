@@ -6,7 +6,9 @@
 //! 1. **detect** ([`detect`]): its kind from its first bytes, the extension only as a tie-break;
 //! 2. **transform** ([`transform`]): JPEG images (the file itself, or pictures inside a PDF, an
 //!    Office or ZIP file, a camera RAW file) are recompressed with Lepton, about a fifth smaller
-//!    and bit-exact. Every transform is decoded and compared with the input before it is kept;
+//!    and bit-exact; the deflate streams of PDF, ZIP and Office files, PNG images and gzip files
+//!    become their plain text plus the few bytes that rebuild them exactly. Every transform is
+//!    decoded and compared with the input before it is kept;
 //! 3. **segments** ([`segment`]): the result is cut into 1 MiB segments, each stored or
 //!    compressed on its own with zstd (the level the time budget allows), brotli (text, when it
 //!    wins), or zstd with a shipped dictionary (small text files). Dense kinds (video, HEIC,
@@ -46,7 +48,9 @@ pub use container::{decode, decode_to, encode, Encoded, Report, StreamEncoder};
 pub use detect::{detect, Kind};
 pub use error::Error;
 pub use member::{decode_member, encode_member, Member, MEMBER_CONTAINER};
-pub use options::{Budget, Limits, Options, DEFAULT_SEGMENT_SIZE, MAX_SEGMENT_SIZE, MIN_SEGMENT_SIZE};
+pub use options::{
+    Budget, Limits, Options, DEFAULT_SEGMENT_SIZE, MAX_JPEG_PIXELS, MAX_SEGMENT_SIZE, MIN_SEGMENT_SIZE,
+};
 pub use transform::TransformId;
 
 /// How the codec stage will treat a file.
@@ -68,6 +72,8 @@ pub struct Plan {
     pub kind: Kind,
     /// The whole-file transform that will be tried (the caller must have the whole file).
     pub transform: Option<TransformId>,
+    /// What the codec stage does with the transformed stream (with the file itself when the
+    /// transform does not run, a dense kind is stored).
     pub codecs: CodecPath,
 }
 
@@ -75,12 +81,15 @@ pub struct Plan {
 #[must_use]
 pub fn plan(start: &[u8], len: u64, options: &Options) -> Plan {
     let kind = detect(&start[..start.len().min(detect::SNIFF_LEN)], options.extension.as_deref());
-    let codecs = if kind.is_dense() {
+    let transform = transform::wanted(kind, len, options);
+    // What the codecs see: the transformed stream when the transform runs.
+    let codec_kind = transform.map_or(kind, |id| transform::codec_kind(kind, id));
+    let codecs = if codec_kind.is_dense() {
         CodecPath::Skip
-    } else if kind.is_text() {
+    } else if codec_kind.is_text() {
         if options.dictionaries
             && len <= segment::DICTIONARY_MAX_LEN
-            && dict::for_kind(kind).is_some()
+            && dict::for_kind(codec_kind).is_some()
         {
             CodecPath::TextWithDictionary
         } else {
@@ -91,7 +100,7 @@ pub fn plan(start: &[u8], len: u64, options: &Options) -> Plan {
     };
     Plan {
         kind,
-        transform: transform::wanted(kind, len, options),
+        transform,
         codecs,
     }
 }

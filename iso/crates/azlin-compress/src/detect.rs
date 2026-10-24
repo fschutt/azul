@@ -1,14 +1,18 @@
 //! What kind of file this is, from its first bytes (and its extension only as a tie-break).
 //!
 //! The kind decides the pipeline:
-//! - **dense** kinds are skipped early, without a trial: video, audio, HEIC/AVIF/WebP/GIF, PNG
-//!   and gzip (deflate inside, which only a deflate-reconstruction transform could reach), and
-//!   archives that are compressed already (zstd, xz, 7z, RAR, ...). zstd would save under 1 % on
-//!   them, so trying costs time for nothing;
-//! - **JPEG images**, and containers that often hold them (PDF, ZIP and Office files, TIFF and
-//!   camera RAW), go to the Lepton transform;
+//! - **dense** kinds are skipped early, without a trial: video, audio, HEIC/AVIF/WebP/GIF, JPEG,
+//!   PNG, gzip, and archives that are compressed already (zstd, xz, 7z, RAR, ...). zstd would
+//!   save under 1 % on them, so trying costs time for nothing;
+//! - **JPEG images** (and TIFF and camera RAW files, which hold JPEG previews) go to the Lepton
+//!   transform;
+//! - **deflate containers** (PDF, ZIP and Office files, EPUB, PNG, gzip) go to the containers
+//!   transform: their deflate streams become plain text plus the bytes that rebuild them, and
+//!   the JPEG images inside go through Lepton. The plain text is then compressed, even for PNG
+//!   and gzip;
 //! - **PDF, ZIP and Office files are not dense**: their streams and members compress by 4 to
-//!   24 % with zstd, so they get the first-segment trial like any other file;
+//!   24 % with zstd alone, so they get the first-segment trial even when the transform does not
+//!   run;
 //! - **text** (JSON, CSV, markup, source code, prose) also tries brotli, and small text files
 //!   try the shipped dictionary of their kind.
 //!
@@ -87,6 +91,16 @@ impl Kind {
         matches!(
             self,
             Kind::Jpeg | Kind::Pdf | Kind::Zip | Kind::Office | Kind::Epub | Kind::Tiff
+        )
+    }
+
+    /// Whether the file keeps deflate streams that the containers transform rebuilds: PDF
+    /// (FlateDecode), ZIP and its document kinds (deflated members), PNG (IDAT) and gzip.
+    #[must_use]
+    pub fn holds_deflate_streams(self) -> bool {
+        matches!(
+            self,
+            Kind::Pdf | Kind::Zip | Kind::Office | Kind::Epub | Kind::Png | Kind::Gzip
         )
     }
 

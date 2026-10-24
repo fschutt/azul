@@ -6,7 +6,7 @@
 use crate::{
     bit_helper::DebugHash,
     deflate::{
-        deflate_constants::MIN_MATCH,
+        deflate_constants::{MAX_MATCH, MIN_MATCH},
         deflate_token::{
             BT_DYNAMICHUFF, BT_STATICHUFF, BT_STORED, DeflateHuffmanType, DeflateToken,
             DeflateTokenBlock, DeflateTokenBlockType, DeflateTokenReference, TokenFrequency,
@@ -419,6 +419,15 @@ impl TokenPredictor {
 
             let new_len =
                 codec.decode_correction_diff(CodecCorrection::LenCorrection, predicted_ref.len());
+
+            // azlin-preflate: a damaged correction can name any length; a match is 3 to 258
+            // bytes and never reaches past the plain text.
+            if !(MIN_MATCH..=MAX_MATCH).contains(&new_len) || new_len > input.remaining() {
+                return err_exit_code(
+                    ExitCode::InvalidDeflate,
+                    "a match length the plain text cannot hold",
+                );
+            }
 
             if new_len != predicted_ref.len() {
                 let hops = codec.decode_correction(CodecCorrection::DistAfterLenCorrection) + 1;

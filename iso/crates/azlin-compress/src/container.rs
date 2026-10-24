@@ -5,8 +5,8 @@
 //!    0  4  magic "AZC1"
 //!    4  1  format version (1)
 //!    5  1  flags (0; a set bit is a newer version's)
-//!    6  1  transform id (0 none, 1 JPEG/Lepton; 2 is kept for deflate reconstruction)
-//!    7  1  transform version (0 for none, 1 for JPEG)
+//!    6  1  transform id (0 none, 1 JPEG images, 2 containers: deflate streams and JPEG images)
+//!    7  1  transform version (0 for none, 1 for the others)
 //!    8  4  segment size: transformed bytes per segment (1 KiB to 16 MiB)
 //!   12  2  length of the transform's parameters (0 in version 1), then the parameters
 //! [segments], each:
@@ -39,7 +39,7 @@ use crate::{
     error::{damaged, Error},
     options::{Options, MAX_SEGMENT_SIZE, MIN_SEGMENT_SIZE},
     segment::{decode_segment, CodecStats, Segment, SegmentEncoder},
-    transform::{self, Forward, JpegStats, TransformId},
+    transform::{self, DeflateStats, Forward, JpegStats, TransformId},
 };
 
 /// The first four bytes of every container.
@@ -63,6 +63,7 @@ pub struct Report {
     /// Why the transform this kind wants did not run (`None` when it ran, or none applies).
     pub transform_skipped: Option<String>,
     pub jpeg: JpegStats,
+    pub deflate: DeflateStats,
     pub codec: CodecStats,
     pub original_len: u64,
     pub transformed_len: u64,
@@ -133,12 +134,13 @@ pub fn encode(input: &[u8], options: &Options) -> Result<Encoded, Error> {
     let started = Instant::now();
     let kind = detect(&input[..input.len().min(SNIFF_LEN)], options.extension.as_deref());
     let wanted = transform::wanted(kind, input.len() as u64, options);
-    let (transform, transformed, jpeg, skipped) = match transform::forward(input, kind, options) {
-        Forward::Applied(t) => (t.id, Some(t.bytes), t.jpeg, None),
+    let (transform, transformed, jpeg, deflate, skipped) = match transform::forward(input, kind, options) {
+        Forward::Applied(t) => (t.id, Some(t.bytes), t.jpeg, t.deflate, None),
         Forward::NotApplied(why) => (
             TransformId::None,
             None,
             JpegStats::default(),
+            DeflateStats::default(),
             wanted.map(|_| why),
         ),
     };
@@ -147,7 +149,8 @@ pub fn encode(input: &[u8], options: &Options) -> Result<Encoded, Error> {
     let stream: &[u8] = transformed.as_deref().map_or(input, |bytes| &bytes[..]);
     let mut out = Zeroizing::new(Vec::with_capacity(stream.len() / 2 + 64));
     out.extend_from_slice(&header(transform, options.segment_size));
-    let mut segments = SegmentEncoder::new(kind, Some(stream.len() as u64), options);
+    let codec_kind = transform::codec_kind(kind, transform);
+    let mut segments = SegmentEncoder::new(codec_kind, Some(stream.len() as u64), options);
     for raw in stream.chunks(options.segment_size as usize) {
         let segment = segments.encode(raw)?;
         write_frame(&mut *out, &segment, raw)?;
@@ -162,6 +165,7 @@ pub fn encode(input: &[u8], options: &Options) -> Result<Encoded, Error> {
         transform,
         transform_skipped: skipped,
         jpeg,
+        deflate,
         codec: segments.stats(),
         original_len: input.len() as u64,
         transformed_len: stream.len() as u64,
@@ -172,7 +176,7 @@ pub fn encode(input: &[u8], options: &Options) -> Result<Encoded, Error> {
     Ok(Encoded { bytes: out, report })
 }
 
-/// Encodes a stream without holding it whole: no transform (Lepton needs the whole image), one
+/// Encodes a stream without holding it whole: no transform (they need the whole file), one
 /// segment in memory at a time. Write the file into it, then [`StreamEncoder::finish`].
 pub struct StreamEncoder<W: Write> {
     sink: W,
@@ -248,6 +252,7 @@ impl<W: Write> StreamEncoder<W> {
             transform: TransformId::None,
             transform_skipped: None,
             jpeg: JpegStats::default(),
+            deflate: DeflateStats::default(),
             codec: self.encoder.as_ref().map(SegmentEncoder::stats).unwrap_or_default(),
             original_len: self.original_len,
             transformed_len: self.original_len,
@@ -459,9 +464,7 @@ pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options)
         current: Zeroizing::new(Vec::new()),
         pos: 0,
         total: 0,
-        // The transformed stream of a JPEG transform is smaller than the file; a little more
-        // is allowed for the records of a file Lepton barely shrank.
-        max_total: limits.max_decoded_len.saturating_add(limits.max_decoded_len / 16 + 4096),
+        max_total: transform::max_transformed_len(header.transform, limits.max_decoded_len),
         short_seen: false,
         trailer: None,
         error: None,

@@ -65,6 +65,11 @@ pub trait PredictionDecoder {
     fn decode_correction(&mut self, correction: CodecCorrection) -> u32;
     fn decode_verify_state(&mut self, message: &'static str, checksum: u64);
 
+    /// azlin-preflate: whether the decoder read past its coded bytes (they are damaged).
+    fn overran(&self) -> bool {
+        false
+    }
+
     #[inline]
     fn decode_correction_diff(&mut self, correction: CodecCorrection, predicted_value: u32) -> u32 {
         let actual_value = self.decode_correction(correction);

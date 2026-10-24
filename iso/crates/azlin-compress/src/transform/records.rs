@@ -40,6 +40,13 @@ pub(crate) const TAG_END: u8 = 0xFF;
 /// The largest plain text one deflate record may hold. A decoder holds it whole while it
 /// rebuilds the stream, so this bounds a decode's memory whatever the record claims.
 pub(crate) const MAX_DEFLATE_PLAIN: u64 = 64 << 20;
+/// The most plain text one byte of deflate data can stand for (a 258-byte match in under two
+/// bits, RFC 1951).
+pub(crate) const MAX_DEFLATE_EXPANSION: u64 = 1032;
+/// The longest deflate stream a record may rebuild: twice its plain text plus 64 KiB. Every
+/// stream an encoder writes in practice fits; one that does not is left as a literal.
+const MAX_STREAM_PER_PLAIN: u64 = 2;
+const MAX_STREAM_SLACK: u64 = 64 * 1024;
 /// The most IDAT chunks one PNG record may hold.
 pub(crate) const MAX_IDAT_CHUNKS: usize = 1 << 16;
 /// The most bytes a nested record stream or a reconstruction may take: its plain text's cap
@@ -78,6 +85,9 @@ pub(crate) enum Piece<'a> {
         joined_records: Zeroizing<Vec<u8>>,
         /// The bytes the chunks take in the file (lengths, types, data, CRCs).
         file_len: u64,
+        /// The deflate stream inside and its plain text's length (for the stats only).
+        stream_len: u64,
+        plain_len: u64,
     },
 }
 
@@ -378,12 +388,18 @@ fn rebuild_deflate(
     limits: &Limits,
     threads: usize,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let max_plain = MAX_DEFLATE_PLAIN.min(limits.max_memory);
-    let plain = decode_nested(plain_records, Allowed::Jpeg, max_plain, limits, threads)?;
+    // The format's cap, not the caller's memory option: a file written with a larger memory
+    // cap must still open on a device with a smaller one.
+    let plain = decode_nested(plain_records, Allowed::Jpeg, MAX_DEFLATE_PLAIN, limits, threads)?;
+    // Deflate never needs more than about twice its plain text (a 15-bit code per byte, plus
+    // block headers): a longer claim is damage, refused before the rebuild sizes its output.
+    if u64::from(stream_len) > MAX_STREAM_PER_PLAIN * plain.len() as u64 + MAX_STREAM_SLACK {
+        return Err(damaged("a deflate record longer than its plain text allows"));
+    }
     // The rebuild runs vendored code over our own (authenticated) bytes; a panic there on
     // damaged bytes still only means "this record does not decode".
     let rebuilt = catch_unwind(AssertUnwindSafe(|| {
-        azlin_preflate::recreate_whole_deflate_stream(&plain, reconstruction)
+        azlin_preflate::recreate_whole_deflate_stream(&plain, reconstruction, stream_len as usize)
     }));
     let stream = match rebuilt {
         Ok(Ok(stream)) => Zeroizing::new(stream),

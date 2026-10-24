@@ -13,6 +13,11 @@ pub const DEFAULT_SEGMENT_SIZE: u32 = 1 << 20;
 pub const MIN_SEGMENT_SIZE: u32 = 1 << 10;
 pub const MAX_SEGMENT_SIZE: u32 = 1 << 24;
 
+/// The largest JPEG image (in pixels) a Lepton record ever holds: the default decode limit,
+/// so every container decodes with [`Limits::default`]. Lepton's working set at this size is
+/// about 150 MB.
+pub const MAX_JPEG_PIXELS: u64 = 26_000_000;
+
 /// A time budget that grows with the input: `fixed` plus `per_mib` for every MiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
@@ -45,12 +50,13 @@ impl Budget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The memory a whole-file transform may need, in bytes (the input, its output, the
-    /// verifying decode and Lepton's working set). A transform whose estimate is over it is not
-    /// run; the file is compressed per segment instead.
+    /// verifying decode, Lepton's and the deflate analysis's working sets). A piece (an image, a
+    /// deflate stream) whose estimate is over it stays as it is.
     pub max_memory: u64,
     /// Whole-file transforms run only on files up to this size.
     pub max_transform_input: u64,
     /// The largest JPEG (in pixels) Lepton is given: its working set grows with the pixels.
+    /// The encoder never goes past [`MAX_JPEG_PIXELS`], whatever this says.
     pub max_jpeg_pixels: u64,
     /// The largest file a decoder rebuilds (a decompression bomb stops here).
     pub max_decoded_len: u64,
@@ -66,7 +72,7 @@ impl Default for Limits {
         Limits {
             max_memory: 150 << 20,
             max_transform_input: 64 << 20,
-            max_jpeg_pixels: 26_000_000,
+            max_jpeg_pixels: MAX_JPEG_PIXELS,
             max_decoded_len: 1 << 40,
             transform_time: Budget {
                 fixed: Duration::from_secs(2),
@@ -89,7 +95,8 @@ pub struct Options {
     pub max_zstd_level: i32,
     /// The highest brotli quality ever used (11 is the slowest and smallest).
     pub max_brotli_quality: u32,
-    /// Whether whole-file transforms (Lepton for JPEG images) may run.
+    /// Whether whole-file transforms (Lepton for JPEG images, deflate reconstruction for PDF,
+    /// Office, ZIP, PNG and gzip files) may run.
     pub transforms: bool,
     /// Whether the shipped zstd dictionaries may be used for small files.
     pub dictionaries: bool,

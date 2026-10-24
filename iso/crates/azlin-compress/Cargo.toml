@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "AzDrive's client-side lossless compression: file type detection, whole-file transforms (Lepton for JPEG), per-segment zstd / brotli / shipped dictionaries, one self-describing container"
+description = "AzDrive's client-side lossless compression: file type detection, whole-file transforms (Lepton for JPEG, deflate reconstruction for PDF, Office, ZIP, PNG and gzip), per-segment zstd / brotli / shipped dictionaries, one self-describing container"
 
 [dependencies]
 # zstd per segment, with and without the shipped dictionaries. The C library (libzstd 1.5.7) is the
@@ -16,6 +16,12 @@ brotli = { workspace = true }
 # Lossless JPEG recompression (Lepton), pure Rust, `forbid(unsafe_code)`. Pinned exactly: every
 # version we ever write with must stay decodable (see iso/docs/COMPRESSION-FORMAT.md).
 lepton_jpeg = "=0.5.8"
+# Deflate reconstruction (PDF, ZIP and Office, PNG, gzip): preflate-rs 0.7.6 vendored without its
+# LGPL dependency. Its output is stored bytes, so it lives in this repository and changes only
+# with a new transform version.
+azlin-preflate = { workspace = true }
+# The CRC-32 of each PNG IDAT chunk the decoder writes back (already in Cargo.lock).
+crc32fast = "1"
 # The container's end-to-end check of the decoded file.
 blake3 = { workspace = true }
 # Plaintext and buffers derived from it are wiped when dropped (they are the user's file contents).

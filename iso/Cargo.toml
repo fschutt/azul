@@ -10,6 +10,7 @@ members = [
     "crates/azul-pay-sandbox",
     "crates/azul-pay-methods",
     "crates/azlin-compress",
+    "crates/azlin-preflate",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
@@ -30,6 +31,7 @@ azinit = { path = "crates/azinit" }
 azul-pay-sandbox = { path = "crates/azul-pay-sandbox" }
 azul-pay-methods = { path = "crates/azul-pay-methods" }
 azlin-compress = { path = "crates/azlin-compress" }
+azlin-preflate = { path = "crates/azlin-preflate" }
 
 # async + http
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }
@@ -114,3 +116,8 @@ panic = "abort"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# The deflate analysis and rebuild are many times slower unoptimised, and azlin-compress's
+# round-trip tests run them on every deflate input.
+[profile.dev.package.azlin-preflate]
+opt-level = 2

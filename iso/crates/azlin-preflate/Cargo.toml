@@ -11,7 +11,12 @@ description = "Deflate reconstruction for AzDrive: preflate-rs 0.7.6 (Microsoft,
 name = "azlin_preflate"
 
 [dependencies]
-# All three are preflate-rs 0.7.6's own and already in Cargo.lock.
+# preflate-rs 0.7.6's own dependencies, minus cabac (LGPL) and bitcode (its parameter
+# encoding is replaced by explicit bytes). All three are already in Cargo.lock.
 byteorder = "1.4"
 default-boxed = "0.2"
 deranged = "0.5"
+
+[dev-dependencies]
+# The tests' deflate streams (already in Cargo.lock through lepton_jpeg).
+flate2 = "1"

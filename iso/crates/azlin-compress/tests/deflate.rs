@@ -255,3 +255,47 @@ fn a_damaged_deflate_record_is_an_error_never_other_bytes() {
         }
     }
 }
+
+/// A random body: text, random bytes, a run, or a mix (so streams compress well, badly or not
+/// at all, and land in stored, fixed and dynamic deflate blocks).
+fn random_body(rng: &mut Rng) -> Vec<u8> {
+    let len = rng.below(60_000) as usize;
+    match rng.below(4) {
+        0 => common::text(rng, len),
+        1 => rng.bytes(len),
+        2 => vec![rng.next() as u8; len],
+        _ => {
+            let mut out = common::text(rng, len / 2);
+            out.extend(rng.bytes(len / 2));
+            out
+        }
+    }
+}
+
+#[test]
+fn random_deflate_containers_round_trip() {
+    let mut rng = Rng::new(52);
+    for case in 0..120 {
+        let body = random_body(&mut rng);
+        let level = rng.below(10) as u32;
+        let input = match case % 4 {
+            0 => common::gzip(&body, level),
+            1 => {
+                let (width, height) = (16 + rng.below(64) as u32, 1 + rng.below(64) as u32);
+                let (tile, chunk) = (1 + rng.below(80) as u32, 1 + rng.below(9000) as usize);
+                common::png(&mut rng, width, height, tile, chunk)
+            }
+            2 => {
+                let other = random_body(&mut rng);
+                common::deflated_zip(&[("a.xml", &body), ("b.bin", &other)], level)
+            }
+            _ => common::pdf(&[("/Filter /FlateDecode", &common::zlib(&body, level))], rng.below(30) as usize),
+        };
+        let options = Options {
+            segment_size: [1024, 4096, 1 << 20][rng.below(3) as usize],
+            threads: 1,
+            ..Options::idle()
+        };
+        round_trip(&input, &options);
+    }
+}
