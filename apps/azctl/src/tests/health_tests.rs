@@ -192,3 +192,25 @@ fn the_suspect_disks_come_first() {
     }
     assert_eq!(order[6], 0, "a fine disk is not suspect");
 }
+
+/// The data-safety rows count the groups by the pieces they still have, in words built from the
+/// chunk's shape (all pieces, each count of missing ones with whether a spare is left,
+/// unreadable), never "6 of 6" written into the resources.
+#[test]
+fn the_data_safety_rows_say_how_many_pieces_are_missing_and_whether_a_spare_is_left() {
+    crate::l10n::in_english();
+    let h = Histogram { pgs: vec![0, 0, 0, 0, 1, 3, 16_381] };
+    let rows = group_rows(&h, 0, "-".to_string());
+    let words: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    assert_eq!(
+        words,
+        vec![
+            ("All 6 pieces", "16,381"),
+            ("1 piece missing (still safe)", "3"),
+            ("2 pieces missing (no spare left)", "1"),
+            ("Unreadable (fewer than 4)", "0"),
+            ("Chunks lost here", "0"),
+            ("No spare left since", "-"),
+        ]
+    );
+}
