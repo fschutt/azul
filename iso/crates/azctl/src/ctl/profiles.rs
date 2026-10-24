@@ -9,7 +9,7 @@
 use azlin_proto::args;
 use azlin_proto::control::{Node, Site};
 use azlin_proto::profile::{Arch, Device, DriverTable, Profile};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::control::Ctl;
@@ -215,7 +215,8 @@ pub async fn require_registered(ctl: &Ctl, slug: &str) -> anyhow::Result<()> {
 
 /// One profile as `profile list` shows it: the checked-in file beside its row in the control
 /// database.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProfileView {
     pub slug: String,
     pub arch: String,

@@ -23,8 +23,11 @@ pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{RecoveryKey, SecretsInit};
 pub use super::setup::{
-    ControlState, EncryptionRow, KeysState, SecretsState, SetupDoc, KNOWN_SECRETS, SECRET_VAR,
+    CiState, ControlState, EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, Seal, SecretsState, SetupDoc,
+    CI_TOKEN, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
 };
+pub use super::alerts::RuleRow;
+pub use super::profiles::ProfileView;
 
 use crate::ctx::{self, Halt, Io};
 
@@ -149,12 +152,139 @@ pub fn setup_status(io: Io, env: Option<&str>) -> Result<SetupDoc, Failure> {
 }
 
 /// Connects the environment to the control database at `url`; its token comes in the run's
-/// [`SECRET_VAR`] (none: a stored one stays).
-pub fn setup_connect(io: Io, env: Option<&str>, url: &str) -> Result<Action, Failure> {
+/// [`SECRET_VAR`] (none: a stored one stays). Its plan (`dry_run`) changes nothing.
+pub fn setup_connect(io: Io, env: Option<&str>, url: &str, dry_run: bool) -> Result<Action, Failure> {
     let url = url.to_string();
     call(io, env, move |mut cfg, env| async move {
         let token = crate::ctx::var(SECRET_VAR).ok();
-        super::setup::connect(&mut cfg, &env, &url, token.as_deref())
+        super::setup::connect(&mut cfg, &env, &url, token.as_deref(), dry_run)
+    })
+}
+
+/// Creates the control database's missing tables and columns (`schema apply`); its plan
+/// (`dry_run`) lists them and changes nothing.
+pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::schema_apply(&ctl, dry_run).await
+    })
+}
+
+/// Makes the environment's first cluster-map key (`map key init`); its plan (`dry_run`) unlocks
+/// nothing and changes nothing.
+pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::map_key_init(&ctl, &env, dry_run).await
+    })
+}
+
+/// What is encrypted in the environment, each thing checked ([`EncryptionDoc`]). Changes
+/// nothing, unlocks nothing.
+pub fn setup_encryption(io: Io, env: Option<&str>) -> Result<EncryptionDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        Ok(super::setup::encryption_status(&cfg, &env).await)
+    })
+}
+
+/// Changes the setting `key` of azctl's configuration to `value`, checked as `config set` checks
+/// it, and keeps it.
+pub fn setup_config_set(io: Io, key: &str, value: &str) -> Result<Action, Failure> {
+    let (key, value) = (key.to_string(), value.to_string());
+    call(io, None, move |mut cfg, _env| async move { super::setup::config_set(&mut cfg, &key, &value) })
+}
+
+/// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`]); it comes in the run's
+/// [`SECRET_VAR`].
+pub fn setup_ci_token(io: Io) -> Result<Action, Failure> {
+    call(io, None, |_cfg, _env| async move {
+        let token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::ci_token_set(&token)
+    })
+}
+
+/// Starts the image build of the release `tag` in CI (`profile`: one hardware type, none for
+/// every type that is not a draft); its plan (`dry_run`) changes nothing.
+pub fn setup_ci_build(io: Io, tag: &str, profile: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    let (tag, profile) = (tag.to_string(), profile.map(str::to_string));
+    call(io, None, move |cfg, _env| async move {
+        super::setup::ci_build(&cfg, &tag, profile.as_deref(), dry_run).await
+    })
+}
+
+/// Prepares the release `tag` in the system's source folder (`release prepare`): servers never go
+/// back below `floor`, a server on `min_from` or newer updates to it directly, at least
+/// `approvers_min` approvers. Its plan (`dry_run`) changes nothing.
+pub fn setup_release_prepare(
+    io: Io,
+    tag: &str,
+    floor: &str,
+    min_from: &str,
+    approvers_min: u64,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (tag, floor, min_from) = (tag.to_string(), floor.to_string(), min_from.to_string());
+    call(io, None, move |_cfg, _env| async move {
+        super::release::prepare_action(&tag, &floor, &min_from, approvers_min, dry_run)
+    })
+}
+
+/// `profile list`: every hardware type of this version with its registration and its servers.
+pub fn profiles(io: Io, env: Option<&str>) -> Result<Vec<ProfileView>, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::profiles::list(&ctl).await
+    })
+}
+
+/// `profile register <slug>...`: the hardware types into the control database; its plan
+/// (`dry_run`) changes nothing.
+pub fn profile_register(io: Io, env: Option<&str>, slugs: &[String], dry_run: bool) -> Result<Action, Failure> {
+    let slugs = slugs.to_vec();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::profiles::register(&ctl, &slugs, dry_run).await
+    })
+}
+
+/// The hardware type file a server's capture describes, under `slug`; why not when it does not
+/// (no CPU flags, no storage or network device, a slug the CPU contradicts). Reads nothing else.
+///
+/// # Errors
+/// What the capture lacks or contradicts, in words.
+pub fn profile_from_capture(capture: &str, slug: &str) -> Result<String, String> {
+    super::profiles::capture_to_profile(capture, slug.trim())
+}
+
+/// The alert types the watcher knows, in order (what a silence can name).
+#[must_use]
+pub fn alert_rules() -> Vec<RuleRow> {
+    super::alerts::rules()
+}
+
+/// Silences the alerts that match every one of `matchers` (`alert=<type>`, `node=<id>`,
+/// `block=<id>`) for `duration` (`2h`, `14d`, at most 90 days), with `reason`.
+pub fn silence_add(
+    io: Io,
+    env: Option<&str>,
+    matchers: &[String],
+    duration: &str,
+    reason: &str,
+) -> Result<Action, Failure> {
+    let (matchers, duration, reason) = (matchers.to_vec(), duration.to_string(), reason.to_string());
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::alerts::silence_add(&ctl, &matchers, &duration, &reason, None).await
+    })
+}
+
+/// A test alert: the watcher sends it through every channel it has on its next run.
+pub fn alert_test(io: Io, env: Option<&str>) -> Result<Action, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        let http = super::http::shared();
+        super::alerts::test(&ctl, &cfg, &env, &http, false).await
     })
 }
 
