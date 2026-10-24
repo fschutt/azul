@@ -361,3 +361,23 @@ fn a_disk_in_burn_in_on_the_map_shows_its_nodes_progress() {
     );
     assert_eq!(burnin_progress(None, "a1b2c3d4e5f6000d"), None);
 }
+
+/// A disk's SMART counters are named, not numbered by their attribute ids (5, 197, 187, 198).
+#[test]
+fn a_disks_smart_counters_are_named_not_numbered() {
+    crate::l10n::in_english();
+    let m = SmartBody {
+        passed: Some(true),
+        reallocated: Some(0),
+        pending: Some(2),
+        uncorrectable: Some(0),
+        offline_uncorrectable: Some(1),
+        temp_c: Some(34),
+        power_on_hours: Some(812),
+        last_self_test: None,
+    };
+    assert_eq!(
+        smart_text(&m),
+        "Replaced sectors 0, waiting 2, unreadable 0 (in the offline scan: 1), 34 °C, 812 h in use"
+    );
+}
