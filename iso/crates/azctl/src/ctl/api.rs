@@ -14,6 +14,7 @@ pub use super::devsim::{
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
 pub use super::out::Action;
+pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 
 use crate::ctx::{self, Halt, Io};
 
@@ -131,6 +132,24 @@ pub fn dev_disk_add(io: Io, node: &str, size: Option<&str>) -> Result<DiskAdded,
     call(io, None, |_, _| async move {
         let size = super::devsim::parse_disk_size(size.as_deref())?;
         super::devsim::disk_add(&node, size).await
+    })
+}
+
+/// `dev rebalance`: one look at how the data of the running environment moves (the GUI polls
+/// it and keeps a [`Tracker`] for the rate and the time to go).
+pub fn rebalance(io: Io) -> Result<RebalanceDoc, Failure> {
+    call(io, None, |_, _| async move { super::rebalance::rebalance().await })
+}
+
+/// `dev rebalance --watch` as a stream: `on` gets the tracker's view of a look every `every`
+/// until it answers false or the run is cancelled.
+pub fn rebalance_watch(
+    io: Io,
+    every: std::time::Duration,
+    on: impl FnMut(&RebalanceView) -> bool,
+) -> Result<(), Failure> {
+    call(io, None, move |_, _| async move {
+        super::rebalance::watch(every, on).await
     })
 }
 

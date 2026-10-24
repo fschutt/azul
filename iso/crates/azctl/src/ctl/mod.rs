@@ -59,6 +59,7 @@ pub mod overflow;
 pub mod payments;
 pub mod prices;
 pub mod prices_charts;
+pub mod rebalance;
 pub mod profiles;
 pub mod providers;
 pub mod release;
@@ -2943,6 +2944,15 @@ pub enum DevCmd {
         #[command(subcommand)]
         cmd: DevDiskCmd,
     },
+    /// How the data moves: per disk and per node the fill, what moved and what is left, the
+    /// rate, the time to go, and the state (idle, rebalancing, evacuating). `--watch`: a look
+    /// every `--every` seconds until the moves are done (with --json one document per line).
+    Rebalance {
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = 3)]
+        every: u64,
+    },
     /// `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills
     /// it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until
     /// the newcomer is ready, then stops); without it the old node is stopped first (a dead node).
@@ -4319,6 +4329,33 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         json!({"node": name, "action": action}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+            }
+            DevCmd::Rebalance { watch, every } => {
+                if watch {
+                    let mut busy = false;
+                    let mut failed: Option<anyhow::Error> = None;
+                    rebalance::watch(std::time::Duration::from_secs(every.max(1)), |v| {
+                        if let Err(e) = out::line(v) {
+                            failed = Some(e);
+                            return false;
+                        }
+                        if !out::json() {
+                            out_text!("{}", rebalance::view_text(v));
+                        }
+                        let moving = v.doc.state != rebalance::MoveState::Idle;
+                        // done once it moved and rests again
+                        let go_on = !(busy && !moving) && !crate::ctx::cancelled();
+                        busy |= moving;
+                        go_on
+                    })
+                    .await?;
+                    if let Some(e) = failed {
+                        return Err(e);
+                    }
+                } else {
+                    let d = rebalance::rebalance().await?;
+                    out::emit(&d, rebalance::doc_text)?;
                 }
             }
             DevCmd::Disk { cmd } => match cmd {

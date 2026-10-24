@@ -62,11 +62,12 @@ pub enum Preset {
 
 /// Which store an environment runs. It decides how a new disk or a new server is taken in, and
 /// where the progress of the moves comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StoreKind {
     /// The block store: a block's k+m slots are its nodes, and a node spreads its pieces over its
     /// own disks (`/admin/disks/rebalance`). A node never joins a block.
+    #[default]
     Block,
     /// The v1 store (stage 0 and the servers added to it): a signed cluster map places 4+2 over
     /// every disk of every server; a disk or a server joins with the next map epoch, and the
