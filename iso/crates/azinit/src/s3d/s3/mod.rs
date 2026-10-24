@@ -210,7 +210,16 @@ impl AzlinS3 {
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
     async fn drain(body: Option<StreamingBlob>, cap: usize) {
-        let mut stream = Self::body_stream(body);
+        Self::drain_rest(&mut Self::body_stream(body), cap).await
+    }
+
+    /// Reads and discards up to `cap` more bytes of a body a refused write stopped reading (the
+    /// state machine's quota refusing the upload session, say): answered with the rest unread,
+    /// the client meets a closed connection instead of the XML.
+    async fn drain_rest<S>(stream: &mut S, cap: usize)
+    where
+        S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    {
         let mut seen = 0usize;
         while let Some(Ok(chunk)) = stream.next().await {
             seen += chunk.len();
@@ -773,19 +782,25 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
-            let body = Self::body_stream(input.body);
+            let mut body = Self::body_stream(input.body);
             let quota = self.quota_of(&input.bucket);
-            let written = placed::write_body(
+            let written = match placed::write_body(
                 &self.node,
                 &input.bucket,
                 Some(&input.key),
                 declared,
                 quota,
-                body,
+                &mut body,
                 MAX_OBJECT_SIZE,
             )
             .await
-            .map_err(|e| self.node_err(&cx, e))?;
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain_rest(&mut body, 16 << 20).await;
+                    return Err(self.node_err(&cx, e));
+                }
+            };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let meta = ObjectMeta {
@@ -1416,19 +1431,25 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
-            let body = Self::body_stream(input.body);
+            let mut body = Self::body_stream(input.body);
             let quota = self.quota_of(&input.bucket);
-            let written = placed::write_body(
+            let written = match placed::write_body(
                 &self.node,
                 &input.bucket,
                 None,
                 declared,
                 quota,
-                body,
+                &mut body,
                 MAX_OBJECT_SIZE,
             )
             .await
-            .map_err(|e| self.node_err(&cx, e))?;
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain_rest(&mut body, 16 << 20).await;
+                    return Err(self.node_err(&cx, e));
+                }
+            };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let part = azlin_proto::raft::PartMeta {
