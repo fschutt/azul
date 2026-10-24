@@ -6,7 +6,7 @@ sources = ["ICLOUD-027", "KDRIVE-023", "PCLOUD-002", "ICEDRIVE-004", "KDRIVE-026
 platforms = ["macos", "linux", "windows"]
 mode = "host"
 status = "pending"
-pending = "the v1 sync engine is not built yet (azul work); the reference engine has no on-demand files; azcloud-kit's evict_file refuses a file changed since its last sync, the engine must also wait for the server's acknowledgement of the upload"
+pending = "its steps and checks are not written yet; the engine side exists (azcloud-kit sync::evict frees a file's bytes only when the drive holds that version whole, evict_file refuses a file changed since its last sync)"
 adapters = ["engine"]
 # The safe outcome, for the client that will run it:
 outcome = "Eviction, move-to-cloud and moving a folder of placeholders out of the root are refused (or hydrate first) for any file whose upload the drive has not acknowledged with a matching hash; a failed upload never deletes its source."

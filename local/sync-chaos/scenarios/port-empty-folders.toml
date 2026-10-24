@@ -6,7 +6,7 @@ sources = ["FILEN-015"]
 platforms = ["macos", "linux", "windows"]
 mode = "host"
 status = "pending"
-pending = "the v1 sync engine is not built yet (azul work); the reference engine has no folder entries (it syncs files, a folder exists through them); the v1 index records folders"
+pending = "the v1 engine's index has no folder entries: it syncs files, so an empty folder never reaches another device (run on 2026-10-24: devices/b/root/empty/inner/deeper missing); folder entries are later engine work"
 adapters = ["engine"]
 devices = [{ name = "a" }, { name = "b" }]
 steps = [

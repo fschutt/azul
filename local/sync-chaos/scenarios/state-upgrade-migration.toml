@@ -6,7 +6,7 @@ sources = ["FILEN-024", "KDRIVE-001", "ICEDRIVE-023", "KOOFR-023", "SYNCCOM-018"
 platforms = ["macos", "linux", "windows"]
 mode = "host"
 status = "pending"
-pending = "the v1 sync engine is not built yet (azul work); the reference engine has no versions of its own state format; delete-state-lost proves the rebuild by content hash it relies on"
+pending = "its steps and checks are not written yet; the engine side exists (the base database imports an older JSON base once and keeps it as .migrated, sync_base tests; an unreadable base pairs afresh, delete-state-lost)"
 adapters = ["engine"]
 # The safe outcome, for the client that will run it:
 outcome = "The new version migrates the base or, when it cannot, rebuilds it by hashing against the drive; the pass after the upgrade transfers nothing for unchanged files, keeps every pairing and setting (two-way, exclusions, policies), and shows a diff before any change it would make. A newer state format met by an older client is refused read-only."

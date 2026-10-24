@@ -6,7 +6,7 @@ sources = ["FILEN-019", "FILEN-020", "SYNCCOM-004", "SYNCCOM-022", "KDRIVE-014",
 platforms = ["macos", "linux", "windows"]
 mode = "host"
 status = "pending"
-pending = "the v1 sync engine is not built yet (azul work); the reference engine has no folder identity (it sees a rename as a delete plus a new file, so two renamed sides end with both names)"
+pending = "the v1 engine has no folder identity: it syncs files, so a folder renamed on one side while a child changes on the other ends with both names (run on 2026-10-24: dir2/child2.txt not on a or b, dir left on b); folder entries in the index are later engine work"
 adapters = ["engine"]
 devices = [{ name = "a" }, { name = "b" }]
 steps = [
