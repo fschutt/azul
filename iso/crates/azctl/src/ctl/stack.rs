@@ -1331,6 +1331,29 @@ pub fn plan_action(s: &LocalStack) -> Action {
     a
 }
 
+/// A start's outcome in a sentence: how many of its parts run.
+fn up_summary(st: &StackStatus) -> String {
+    let on: Vec<&PartStatus> = st.parts.iter().filter(|p| p.state != PartState::Off).collect();
+    let running = on.iter().filter(|p| p.state == PartState::Running).count();
+    format!(
+        "The local stack is {}: {running} of {} parts run",
+        st.state.word(),
+        on.len()
+    )
+}
+
+/// The check in a sentence.
+fn check_summary(c: &CheckOutcome) -> String {
+    match c.first_failure() {
+        None => format!("It works: {} steps passed", c.steps.len()),
+        Some(f) => check_summary_of(f),
+    }
+}
+
+fn check_summary_of(f: &CheckStep) -> String {
+    format!("It does not work: {}: {}", f.name, f.detail)
+}
+
 /// The check as a person at a terminal reads it.
 pub fn check_text(c: &CheckOutcome) -> String {
     let mut t = match c.first_failure() {
@@ -1366,7 +1389,12 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
                 return Ok(0);
             }
             let st = up(cfg, &req).await?;
-            out::emit(&st, localstack::status_text)?;
+            let mut a = Action::new("dev stack up", false, up_summary(&st));
+            if let Some(c) = st.check.as_ref().filter(|_| req.check) {
+                a.warnings.extend(c.first_failure().map(|f| check_summary_of(f)));
+            }
+            a.finish(json!({ "stack": st }));
+            out::emit(&a, |a| format!("{}\n{}", a.summary, localstack::status_text(&st)))?;
             let failed = req.check && st.check.as_ref().is_some_and(|c| !c.ok);
             Ok(i32::from(failed))
         }
@@ -1393,12 +1421,21 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
                 )
             })?;
             restart(c).await?;
-            out::emit(&status(false).await, localstack::status_text)?;
+            let st = status(false).await;
+            let mut a = Action::new(
+                "dev stack restart",
+                false,
+                format!("{} started again", c.words()),
+            );
+            a.finish(json!({ "part": c.key(), "stack": st }));
+            out::emit(&a, |a| format!("{}\n", a.summary))?;
             Ok(0)
         }
         StackCmd::Check => {
             let c = check().await?;
-            out::emit(&c, check_text)?;
+            let mut a = Action::new("dev stack check", false, check_summary(&c));
+            a.finish(json!({ "check": c }));
+            out::emit(&a, |_| check_text(&c))?;
             Ok(i32::from(!c.ok))
         }
         StackCmd::OpenAzdrive { profile, dry_run } => {
