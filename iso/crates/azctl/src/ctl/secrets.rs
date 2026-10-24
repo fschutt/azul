@@ -1823,6 +1823,7 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
 mod tests {
     use std::collections::BTreeSet;
 
+    use super::super::test_io::Captured;
     use super::*;
 
     #[test]
@@ -2047,20 +2048,10 @@ mod tests {
     #[test]
     fn a_failed_pull_says_that_the_local_copy_is_used_and_names_what_failed() {
         let dir = tempfile::tempdir().unwrap();
-        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Shared {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
+        let err = Captured::default();
         let empty = dir.path().join("no-programs");
         std::fs::create_dir_all(&empty).unwrap();
-        let io = crate::Io::new(std::io::sink(), Shared(sink.clone()))
+        let io = crate::Io::new(std::io::sink(), err.clone())
             .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
             .with_var("PATH", &empty);
         let (_run, _entered) = crate::ctx::begin(io);
@@ -2069,32 +2060,12 @@ mod tests {
         git::init(&clone_dir(&cfg)).unwrap();
         let used = repo(&cfg, true).expect("the local copy is used");
         assert_eq!(used, clone_dir(&cfg));
-        let said = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
+        let said = err.text();
         assert!(said.contains("local copy"), "{said}");
         // with no git anywhere the reason names the program; with one, git's own answer
         let git_somewhere = super::super::tools::find(super::super::tools::Program::Git).is_some();
         if !git_somewhere {
             assert!(said.contains("git is not installed"), "{said}");
-        }
-    }
-
-    /// A writer the test reads back.
-    #[derive(Clone, Default)]
-    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Captured {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
         }
     }
 

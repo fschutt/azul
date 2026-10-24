@@ -267,24 +267,10 @@ fn the_backend_is_the_one_azlin_keychain_names() {
     }
 }
 
-/// A writer the test reads back.
-#[derive(Clone, Default)]
-struct Said(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Said {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn a_keychain_that_cannot_be_read_is_said_and_named_never_taken_for_a_missing_secret() {
     let empty = tempfile::tempdir().unwrap();
-    let said = Said::default();
+    let said = super::super::test_io::Captured::default();
     let io = crate::Io::new(said.clone(), said.clone())
         .with_var("AZLIN_KEYCHAIN", "secret-tool")
         .with_var("PATH", empty.path());
@@ -292,6 +278,6 @@ fn a_keychain_that_cannot_be_read_is_said_and_named_never_taken_for_a_missing_se
     let e = backend_read("trial/x").unwrap_err();
     assert!(e.contains("secret-tool") && e.contains("libsecret"), "{e}");
     assert_eq!(super::get("trial/plain-token"), None);
-    let text = String::from_utf8_lossy(&said.0.lock().unwrap()).into_owned();
+    let text = said.text();
     assert!(text.contains("trial/plain-token") && text.contains("secret-tool"), "{text}");
 }
