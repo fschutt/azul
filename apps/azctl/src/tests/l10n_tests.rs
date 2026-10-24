@@ -87,3 +87,43 @@ fn no_message_id_is_defined_twice_in_a_resource() {
         assert!(twice.is_empty(), "{lang}: {twice:?}");
     }
 }
+
+/// No word of AzCtl, and no help page, names a command-line switch, a tool's command, an
+/// internal decision or document, or a configuration file: the operator acts through buttons
+/// and Settings, and reads plain words.
+#[test]
+fn no_word_names_a_switch_a_tool_command_an_internal_paper_or_a_config_file() {
+    const NEEDLES: &[&str] = &[
+        " --", "lb sync", "wrangler tail", "npx ", "npm install", "cargo build", "brew install",
+        "apt install", ".md", "config show", ".toml",
+    ];
+    let help = [
+        include_str!("../../help/en/using.md"),
+        include_str!("../../help/en/happen.md"),
+        include_str!("../../help/de/using.md"),
+        include_str!("../../help/de/happen.md"),
+    ];
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for (lang, source) in [("en", EN), ("de", DE)] {
+        for line in source.lines().filter(|l| l.starts_with("azctl-")) {
+            if let Some((id, words)) = line.split_once(" = ") {
+                texts.push((format!("{lang} {id}"), words.to_string()));
+            }
+        }
+    }
+    for (i, page) in help.iter().enumerate() {
+        for line in page.lines() {
+            texts.push((format!("help {i}"), line.to_string()));
+        }
+    }
+    for (what, words) in &texts {
+        for n in NEEDLES {
+            assert!(!words.contains(n), "{what} names {n:?}: {words}");
+        }
+        // a decision's id, `(D36)`
+        let decision = words.match_indices("(D").any(|(at, _)| {
+            words[at + 2..].chars().next().is_some_and(|c| c.is_ascii_digit())
+        });
+        assert!(!decision, "{what} names a decision's id: {words}");
+    }
+}
