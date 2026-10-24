@@ -4,12 +4,12 @@
 //!
 //! 1. the stack's keys, made once: the apps' database's own key and its token, the Workers' token
 //!    for the control plane;
-//! 2. `dev up` with the plan's services: the control plane's database, the relay, the fault
-//!    proxy, the storage servers, the load balancer, the local CA, the payment sandbox, azctl's
-//!    own token server;
+//! 2. the mock host (the off-site WebDAV stand-in, the watcher's test webhook and its tick, each
+//!    on a thread of it), then `dev up` with the plan's services: the control plane's database,
+//!    the relay, the fault proxy, the storage servers, the load balancer, the local CA, the
+//!    payment sandbox, azctl's own token server;
 //! 3. the apps' database;
-//! 4. the Workers: the token server's Worker build, the watcher with its test webhook and its
-//!    scheduled run, AzMeet's server;
+//! 4. the Workers: the token server's Worker build, the watcher, AzMeet's server;
 //! 5. the operator's first steps: the map key, the seed price drafts and the decided ladder
 //!    applied and sold, the secrets repo opened, an encrypted backup exported and drilled;
 //! 6. when asked, "Check it works": a purchase through the payment sandbox.
