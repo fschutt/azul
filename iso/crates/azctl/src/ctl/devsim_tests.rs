@@ -1,0 +1,230 @@
+//! The local environment as a model of the storage (`ctl/devsim.rs`): what each preset starts and
+//! how large it is, the refusal of one this machine cannot hold, the flags beside a preset. No
+//! process starts and no node is asked: the checks take the machine's memory as a number.
+
+use super::*;
+use crate::ctl::dev::{block_layout, DevJson, DevNode};
+
+/// The owner's Mac: 8 GB.
+const MAC_8GB: Option<u64> = Some(8192);
+/// The owner's Linux PC: 16 GB as /proc/meminfo counts it (the kernel keeps a little).
+const LINUX_16GB: Option<u64> = Some(15_872);
+
+#[test]
+fn the_three_presets_start_one_node_stage_0_and_six_nodes() {
+    let single = Preset::Single.plan();
+    assert_eq!(
+        (single.nodes, single.layout, single.disks_per_node, single.store),
+        (1, "1+0", 3, StoreKind::Block)
+    );
+    let stage0 = Preset::Stage0.plan();
+    assert_eq!(
+        (stage0.nodes, stage0.layout, stage0.disks_per_node, stage0.store),
+        (1, "4+2", 12, StoreKind::V1),
+        "one server, 4+2 across its twelve disks, as the T640 runs it"
+    );
+    let cluster = Preset::Cluster.plan();
+    assert_eq!(
+        (cluster.nodes, cluster.layout, cluster.disks_per_node, cluster.store),
+        (6, "4+2", 2, StoreKind::Block),
+        "4+2 across six nodes"
+    );
+}
+
+#[test]
+fn each_preset_sizes_its_vms_and_its_disks() {
+    assert_eq!(Preset::Single.plan().vm_memory_mb, 1024);
+    assert_eq!(
+        Preset::Stage0.plan().vm_memory_mb,
+        2560,
+        "a heal under load needs about 2 GiB: at 1.5 GB it was OOM-killed"
+    );
+    assert_eq!(Preset::Cluster.plan().vm_memory_mb, 1024);
+    for p in Preset::ALL {
+        assert_eq!(p.plan().disk_bytes, PRESET_DISK_BYTES, "{p:?}");
+    }
+}
+
+#[test]
+fn every_preset_is_a_layout_dev_up_takes() {
+    let layout = |name: &str| {
+        let c = up_choice(Some(name), None, None, None).unwrap();
+        block_layout(&up_opts(&c, true, None)).unwrap()
+    };
+    assert_eq!(layout("single"), (1, 0, 1, false), "a block of one slot");
+    assert_eq!(layout("stage0"), (1, 0, 1, true), "stage 0: the map places 4+2");
+    assert_eq!(layout("cluster"), (4, 2, 6, false));
+}
+
+#[test]
+fn a_preset_is_named_by_its_word_and_nothing_else() {
+    for p in Preset::ALL {
+        assert_eq!(Preset::parse(p.name()), Some(p));
+    }
+    assert_eq!(Preset::parse(" Stage0 "), Some(Preset::Stage0));
+    assert_eq!(Preset::parse("custom"), None);
+    assert_eq!(Preset::parse(""), None);
+}
+
+#[test]
+fn the_cluster_of_vms_is_refused_on_an_8_gb_machine_with_the_reason() {
+    let f = preset_fit(Preset::Cluster, true, MAC_8GB);
+    assert!(!f.fits);
+    let why = f.reason.clone().unwrap_or_default();
+    assert!(why.starts_with("cluster needs about 6 GB for its VMs"), "{why}");
+    assert!(why.contains("this machine has 8 GB in total"), "{why}");
+    assert!(why.contains("use the Linux PC"), "{why}");
+    assert!(!why.contains('`'), "the reason names no command: {why}");
+}
+
+#[test]
+fn single_and_stage_0_fit_an_8_gb_machine_and_the_cluster_fits_16_gb() {
+    assert!(preset_fit(Preset::Single, true, MAC_8GB).fits);
+    assert!(preset_fit(Preset::Stage0, true, MAC_8GB).fits);
+    let f = preset_fit(Preset::Cluster, true, LINUX_16GB);
+    assert!(f.fits, "{:?}", f.reason);
+    assert!(f.reason.is_none());
+}
+
+#[test]
+fn as_processes_every_preset_fits_an_8_gb_machine() {
+    for p in Preset::ALL {
+        let f = preset_fit(p, false, MAC_8GB);
+        assert!(f.fits, "{p:?}: {:?}", f.reason);
+    }
+}
+
+#[test]
+fn the_need_counts_qemu_and_the_local_services_beside_the_guests() {
+    let f = preset_fit(Preset::Cluster, true, LINUX_16GB);
+    assert_eq!(f.nodes_mb, 6 * 1024, "the guests: what the reason names");
+    assert_eq!(f.need_mb, 6 * (1024 + QEMU_OVERHEAD_MB) + SERVICES_MB);
+    assert_eq!(f.budget_mb, Some(15_872 - SYSTEM_RESERVE_MB));
+    let p = preset_fit(Preset::Cluster, false, LINUX_16GB);
+    assert_eq!(p.need_mb, 6 * PROCESS_NODE_MB + SERVICES_MB);
+}
+
+#[test]
+fn a_machine_whose_memory_cannot_be_read_is_not_refused() {
+    let f = preset_fit(Preset::Cluster, true, None);
+    assert!(f.fits, "nothing to check against");
+    assert!(f.total_mb.is_none() && f.budget_mb.is_none());
+}
+
+#[test]
+fn one_more_server_counts_what_runs_already() {
+    // stage 0 runs as a VM: one more server of 2.5 GB does not fit 8 GB beside it
+    let running = env_need_mb(1, true, 2560);
+    let f = add_fit("one more server", running, true, 2560, MAC_8GB);
+    assert!(!f.fits);
+    let why = f.reason.clone().unwrap_or_default();
+    assert!(why.starts_with("one more server needs about 2.5 GB for its VM "), "{why}");
+    assert_eq!(f.need_mb, running + 2560 + QEMU_OVERHEAD_MB);
+    assert!(add_fit("one more server", running, true, 2560, LINUX_16GB).fits);
+    // as processes it is a few hundred MB
+    let running = env_need_mb(1, false, 0);
+    assert!(add_fit("one more server", running, false, 0, MAC_8GB).fits);
+}
+
+#[test]
+fn the_machines_memory_reads_from_sysctl_and_from_proc_meminfo() {
+    assert_eq!(memsize_mb("8589934592\n"), Some(8192));
+    assert_eq!(memsize_mb("hw.memsize: nonsense"), None);
+    assert_eq!(
+        meminfo_mb("MemTotal:       16253180 kB\nMemFree:          812300 kB\n"),
+        Some(15_872)
+    );
+    assert_eq!(meminfo_mb("MemFree: 1 kB\n"), None);
+}
+
+#[test]
+fn gigabytes_are_written_with_one_decimal_at_most() {
+    assert_eq!(gb(6144), "6");
+    assert_eq!(gb(7556), "7.4");
+    assert_eq!(gb(2560), "2.5");
+    assert_eq!(gb(8192), "8");
+    assert_eq!(gb(0), "0");
+}
+
+#[test]
+fn a_preset_takes_no_nodes_layout_or_disks_beside_it() {
+    assert!(up_choice(Some("cluster"), Some(3), None, None).is_err());
+    assert!(up_choice(Some("cluster"), None, Some("2+1"), None).is_err());
+    assert!(up_choice(Some("stage0"), None, None, Some(4)).is_err());
+    let e = up_choice(Some("big"), None, None, None)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(e.contains("single, stage0, cluster"), "{e}");
+}
+
+#[test]
+fn without_a_preset_the_flags_and_their_defaults_hold_as_before() {
+    let c = up_choice(None, None, None, None).unwrap();
+    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (0, "2+1", 2));
+    assert_eq!(c.sizing, Sizing::default(), "nothing sized, nothing hot-plugged");
+    let c = up_choice(None, Some(1), Some("4+2"), Some(12)).unwrap();
+    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (1, "4+2", 12));
+}
+
+#[test]
+fn a_preset_records_its_name_its_memory_its_disk_size_and_hot_plugging() {
+    let c = up_choice(Some("stage0"), None, None, None).unwrap();
+    assert_eq!(c.sizing.preset, Some(Preset::Stage0));
+    assert_eq!(c.sizing.vm_memory_mb, Some(2560));
+    assert_eq!(c.sizing.disk_bytes, Some(PRESET_DISK_BYTES));
+    assert!(c.sizing.hotplug, "a preset's VMs take a new disk while they run");
+}
+
+#[test]
+fn the_vms_memory_is_the_variable_then_the_presets_then_the_layouts_default() {
+    assert_eq!(effective_vm_memory_mb(Some(768), Some(2560), 12), 768);
+    assert_eq!(effective_vm_memory_mb(None, Some(1024), 12), 1024);
+    assert_eq!(effective_vm_memory_mb(None, None, 12), 2560);
+    assert_eq!(effective_vm_memory_mb(None, None, 2), 1024);
+}
+
+#[test]
+fn an_environment_knows_its_store_and_one_from_before_the_field_tells_it_by_its_shape() {
+    let node = DevNode::default;
+    let mut d = DevJson {
+        layout: "4+2".into(),
+        nodes: vec![node()],
+        ..Default::default()
+    };
+    assert_eq!(d.store_kind(), StoreKind::V1, "one node with a larger layout is stage 0");
+    d.layout = "1+0".into();
+    assert_eq!(d.store_kind(), StoreKind::Block);
+    let mut grown = DevJson {
+        layout: "4+2".into(),
+        nodes: vec![node(), node()],
+        store: "v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(grown.store_kind(), StoreKind::V1, "a server added to stage 0 keeps it v1");
+    grown.store = "block".into();
+    assert_eq!(grown.store_kind(), StoreKind::Block);
+}
+
+#[test]
+fn the_plan_of_a_preset_names_it_and_the_memory_it_needs() {
+    let c = up_choice(Some("cluster"), None, None, None).unwrap();
+    let opts = up_opts(&c, false, None);
+    let f = preset_fit(Preset::Cluster, true, MAC_8GB);
+    let a = crate::ctl::devenv::up_plan_sized(&opts, &c.sizing, &f, false, None).unwrap();
+    assert!(a.summary.contains("cluster"), "{}", a.summary);
+    assert!(
+        a.steps.iter().any(|s| s.contains("memory")),
+        "{:?}",
+        a.steps
+    );
+    assert!(
+        a.warnings.iter().any(|w| w.contains("use the Linux PC")),
+        "a plan that would not fit says so: {:?}",
+        a.warnings
+    );
+    assert_eq!(a.details["preset"], "cluster");
+    let fits = preset_fit(Preset::Cluster, true, LINUX_16GB);
+    let a = crate::ctl::devenv::up_plan_sized(&opts, &c.sizing, &fits, false, None).unwrap();
+    assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+}

@@ -238,3 +238,38 @@ fn a_cancelled_run_comes_back_with_the_cancelled_code_and_no_document() {
     assert_eq!(code, azctl::CANCELLED);
     assert!(out.text().is_empty(), "{:?}", out.text());
 }
+
+/// The GUI greys out a preset this machine cannot hold: the library says which fit and why the
+/// others do not, from the machine's memory alone (nothing starts).
+#[test]
+fn the_presets_say_which_fit_a_machine_and_why_the_others_do_not() {
+    let fits = azctl::api::preset_fits(true, Some(8192));
+    let names: Vec<&str> = fits.iter().map(|p| p.plan.preset.name()).collect();
+    assert_eq!(names, ["single", "stage0", "cluster"]);
+    assert!(fits[0].fit.fits && fits[1].fit.fits, "{fits:?}");
+    assert!(!fits[2].fit.fits, "six VMs do not fit 8 GB");
+    let why = fits[2].fit.reason.clone().unwrap_or_default();
+    assert!(why.contains("8 GB in total") && why.contains("Linux PC"), "{why}");
+    assert!(azctl::api::preset_fits(false, Some(8192)).iter().all(|p| p.fit.fits));
+}
+
+/// A start asked typed with a preset and other flags beside it is refused as the CLI refuses it,
+/// before anything starts.
+#[test]
+fn a_typed_start_with_a_preset_and_a_layout_beside_it_is_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, err) = (Sink::default(), Sink::default());
+    let mut io = azctl::Io::new(out.clone(), err);
+    for (k, v) in isolated(dir.path()) {
+        io = io.with_var(k, v);
+    }
+    let req = azctl::api::UpRequest {
+        preset: Some(azctl::api::Preset::Cluster),
+        vms: false,
+        layout: Some("2+1".to_string()),
+        ..azctl::api::UpRequest::default()
+    };
+    let f = azctl::api::dev_up(io, &req).expect_err("a preset sets the layout");
+    assert_eq!(f.kind, "usage", "{f:?}");
+    assert!(out.text().is_empty());
+}
