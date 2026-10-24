@@ -3142,3 +3142,8 @@ azctl-golive-vouchers-cash-push = Beides erreicht den Token-Server, wenn Sie ihm
 azctl-golive-vouchers-status-no-cash = Bargeld per Post ist nicht eingerichtet.
 azctl-golive-vouchers-status-none-left = Es sind keine unbenutzten Gutscheine mehr übrig.
 azctl-golive-vouchers-status-left = { $n } Gutscheine sind unbenutzt.
+
+## setup-b-servers: das Ersatzfeld des Assistenten Server hinzufügen (servers.rs)
+azctl-servers-takes-place = Tritt an die Stelle von
+azctl-servers-takes-place-hint = leer für einen neuen Server
+azctl-servers-takes-place-tip = Der Name eines verlorenen Servers (oder des Servers der Wiederherstellungsprobe), den dieser ersetzt; er behält dessen Namen und Platz, und der alte wird ausgesperrt.

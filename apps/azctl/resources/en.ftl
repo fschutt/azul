@@ -3144,3 +3144,8 @@ azctl-golive-vouchers-cash-push = Both reach the token server when you send it i
 azctl-golive-vouchers-status-no-cash = Cash by post is not set up.
 azctl-golive-vouchers-status-none-left = No unused vouchers are left.
 azctl-golive-vouchers-status-left = { $n } vouchers are unused.
+
+## setup-b-servers: the Add-server wizard's replacement field (servers.rs)
+azctl-servers-takes-place = Takes the place of
+azctl-servers-takes-place-hint = empty for a new server
+azctl-servers-takes-place-tip = The name of a lost server (or the restore drill's server) this one replaces; it keeps that server's name and place, and the old one is fenced off.

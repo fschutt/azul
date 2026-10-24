@@ -444,6 +444,10 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
     if !id.is_empty() {
         v.push(Fetch::new(SERVER_KEY, &["server", "status", id]));
     }
+    // the wizard's Register step makes the new server's boot media (crate::golive_boot)
+    if f.servers_tab == 2 {
+        v.extend(crate::golive::boot_fetches());
+    }
     v
 }
 
@@ -513,6 +517,7 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
         ("--link-gbit", Field::SrvLinkGbit),
         ("--notes", Field::SrvNotes),
         ("--boot", Field::SrvBoot),
+        ("--replace", Field::SrvReplace),
         ("--price", Field::CostPrice),
         ("--currency", Field::CostCurrency),
         ("--purchase-date", Field::CostDate),
@@ -1209,6 +1214,11 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 "gap: 4px;",
                 vec![quiet(tr("azctl-servers-ipmi-note")), info("azctl-servers-ipmi-tip")],
             ));
+            // a server taking a lost one's place (or the restore drill's stand-in) keeps its name
+            body.add_child(form_row(vec![
+                f("azctl-servers-takes-place", Field::SrvReplace, "srv-replace", "azctl-servers-takes-place-hint"),
+                info("azctl-servers-takes-place-tip"),
+            ]));
         }
         1 => {
             body.add_child(form_row(vec![
@@ -1251,12 +1261,13 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         2 => {
             body.add_child(form_row(vec![primary("azctl-servers-register", id::REGISTER, app, Act::PlanServerAdd)]));
             if let Some(Body::Action(a)) = s.doc(ADDED_KEY).map(|d| &d.body) {
-                if let Some((sid, boot)) = added(&a.result) {
+                if let Some((sid, _)) = added(&a.result) {
                     body.add_child(para(
                         t_args("azctl-servers-registered", &[("server", Arg::from(sid))]),
                         look::FIELD_LABEL,
                     ));
-                    body.add_child(crate::view::copyable("azctl-servers-boot-instructions", &boot, app));
+                    // its boot media, saved from here: no instructions for a terminal
+                    crate::golive_boot::after_register(&mut body, s, app, s.forms.get(Field::SrvName).trim());
                 }
             }
         }
