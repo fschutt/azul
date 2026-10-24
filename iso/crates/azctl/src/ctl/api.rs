@@ -813,7 +813,11 @@ pub fn archive_export(
     label: Option<&str>,
     dry_run: bool,
 ) -> Result<Action, Failure> {
-    let (drive, to, label) = (drive.to_string(), to.to_path_buf(), label.map(str::to_string));
+    let (drive, to, label) = (
+        drive.to_string(),
+        to.to_path_buf(),
+        label.map(str::to_string),
+    );
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::archive::export(&ctl, &drive, &to, label.as_deref(), true, dry_run).await

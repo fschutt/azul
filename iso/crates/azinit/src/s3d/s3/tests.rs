@@ -445,7 +445,11 @@ fn a_locked_bucket_serves_nothing_but_the_operator_who_moves_its_files() {
     use azlin_proto::control::ReadOnlyWhy;
     let locked = Some(ReadOnlyWhy::Archived);
     assert_eq!(auth::archived_refusal(locked, false), Some(auth::ARCHIVED));
-    assert_eq!(auth::archived_refusal(locked, true), None, "the operator moves its files");
+    assert_eq!(
+        auth::archived_refusal(locked, true),
+        None,
+        "the operator moves its files"
+    );
     // every other read-only reason still reads
     for why in [
         ReadOnlyWhy::Unpaid,

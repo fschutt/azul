@@ -422,7 +422,10 @@ pub async fn challenge<H: HttpPost>(
     let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
     drives::not_pending(&drive, &member)?;
     if !is_locked(&drive.status) {
-        return Err(refused(ArchiveRefusal::NotArchived, "the drive is not locked"));
+        return Err(refused(
+            ArchiveRefusal::NotArchived,
+            "the drive is not locked",
+        ));
     }
     let held = svc.config().masters();
     let master = crate::pick_master(&held, &[])
@@ -516,7 +519,12 @@ async fn owner_signer<H: HttpPost>(
         .into_iter()
         .filter(|k| wanted.is_none_or(|w| w == k.id))
         .find(|k| keys::ed::verify_b64(&k.pubkey, msg, sig).is_ok())
-        .ok_or_else(|| refused(ArchiveRefusal::BadSignature, "no key of the drive signed this statement"))?;
+        .ok_or_else(|| {
+            refused(
+                ArchiveRefusal::BadSignature,
+                "no key of the drive signed this statement",
+            )
+        })?;
     if !signer.verified {
         let why = "the key is not verified yet; ask again later";
         return Err(refused(ArchiveRefusal::NotVerified, why));
@@ -527,9 +535,18 @@ async fn owner_signer<H: HttpPost>(
 /// A refusal of the one signature check (recovery.rs) in the contract's words for a proof.
 fn signer_refused(r: Response) -> Response {
     match r.status {
-        400 => refused(ArchiveRefusal::NoKey, "the drive has no recovery key: nothing can prove whose it is"),
-        401 => refused(ArchiveRefusal::BadSignature, "no key of the drive signed this statement"),
-        503 => refused(ArchiveRefusal::NotVerified, "the key is not verified yet; ask again later"),
+        400 => refused(
+            ArchiveRefusal::NoKey,
+            "the drive has no recovery key: nothing can prove whose it is",
+        ),
+        401 => refused(
+            ArchiveRefusal::BadSignature,
+            "no key of the drive signed this statement",
+        ),
+        503 => refused(
+            ArchiveRefusal::NotVerified,
+            "the key is not verified yet; ask again later",
+        ),
         _ => r,
     }
 }
@@ -564,7 +581,10 @@ async fn checkout_credit<H: HttpPost>(
         return Err(refused(ArchiveRefusal::CheckoutNotPaid, "no such checkout"));
     };
     if c.str("status") != "approved" {
-        return Err(refused(ArchiveRefusal::CheckoutNotPaid, "the checkout is not paid"));
+        return Err(refused(
+            ArchiveRefusal::CheckoutNotPaid,
+            "the checkout is not paid",
+        ));
     }
     if c.str("tier") != drive.tier {
         let why = "the checkout is of another tier: a locked drive comes back in its own";
@@ -636,7 +656,10 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
     drives::not_pending(&drive, &member)?;
     if !is_locked(&drive.status) {
-        return Err(refused(ArchiveRefusal::NotArchived, "the drive is not locked"));
+        return Err(refused(
+            ArchiveRefusal::NotArchived,
+            "the drive is not locked",
+        ));
     }
     let Ok(given) = serde_json::from_value::<ArchiveProof>(req.json()) else {
         let why = "{\"challenge\", \"checkout_id\"?, \"key_id\"?, \"signature\"}";
@@ -670,7 +693,10 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         .await
         .map_err(|r| {
             if r.status == 409 {
-                refused(ArchiveRefusal::ChallengeUsed, "this challenge was answered before")
+                refused(
+                    ArchiveRefusal::ChallengeUsed,
+                    "this challenge was answered before",
+                )
             } else {
                 r
             }
@@ -729,7 +755,13 @@ pub async fn register_device_key<H: HttpPost>(
         .map_err(|_| bad("public_key: an Ed25519 key, 32 bytes in base64"))?;
     let statement = device_key_statement(id, &given.public_key);
     keys::ed::verify_b64(&given.public_key, statement.as_bytes(), &given.signature).map_err(
-        |_| Response::error(401, "bad_signature", "the key did not sign its registration"),
+        |_| {
+            Response::error(
+                401,
+                "bad_signature",
+                "the key did not sign its registration",
+            )
+        },
     )?;
     let pubkey = azlin_proto::b64(vk.as_bytes());
     let found = svc
@@ -741,11 +773,19 @@ pub async fn register_device_key<H: HttpPost>(
         .await
         .map_err(db_err)?;
     if let Some(r) = found.first() {
-        return Ok(Response::answer(200, &DeviceKeyAnswer { key_id: r.str("id") }));
+        return Ok(Response::answer(
+            200,
+            &DeviceKeyAnswer {
+                key_id: r.str("id"),
+            },
+        ));
     }
     let count = svc
         .db
-        .query("select count(*) as n from device_keys where drive = ?", args![id])
+        .query(
+            "select count(*) as n from device_keys where drive = ?",
+            args![id],
+        )
         .await
         .map_err(db_err)?;
     if count.first().map_or(0, |r| r.i64("n")) >= drives::DEVICES_MAX {

@@ -44,25 +44,43 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         .expect("the tick looks for lapsed drives");
     let cutoff = T - azlin_contract::WRITABLE_GRACE_SECS - azlin_contract::READ_ONLY_SECS;
     assert_eq!(cutoff, T - 104 * DAY);
-    assert_eq!(query["args"][0]["value"], json!(cutoff.to_string()), "{query}");
+    assert_eq!(
+        query["args"][0]["value"],
+        json!(cutoff.to_string()),
+        "{query}"
+    );
     // the drive row, guarded by its period: one paid meanwhile is not locked
     let lock = sent
         .iter()
         .find(|s| sql_of(s).starts_with("update drives set status = 'archived'"))
         .expect("the drive is locked");
     assert!(sql_of(lock).contains("period_until = ?"), "{lock}");
-    assert_eq!(lock["args"][1]["value"], json!(PERIOD.to_string()), "{lock}");
+    assert_eq!(
+        lock["args"][1]["value"],
+        json!(PERIOD.to_string()),
+        "{lock}"
+    );
     // its row in the archive's index: locked at the end of its read-only time, kept for years
     let row = sent
         .iter()
         .find(|s| sql_of(s).contains("into drive_archives"))
         .expect("the archive's index names it");
-    assert!(sql_of(row).contains("where changes() = 1"), "only with the lock: {row}");
+    assert!(
+        sql_of(row).contains("where changes() = 1"),
+        "only with the lock: {row}"
+    );
     let locked_at = PERIOD + 104 * DAY;
-    assert_eq!(row["args"][2]["value"], json!(locked_at.to_string()), "{row}");
+    assert_eq!(
+        row["args"][2]["value"],
+        json!(locked_at.to_string()),
+        "{row}"
+    );
     let keep = locked_at + azlin_contract::ARCHIVE_KEEP_SECS;
     assert_eq!(row["args"][4]["value"], json!(keep.to_string()), "{row}");
-    assert!(keep >= locked_at + 10 * 365 * DAY, "kept ten years at the least");
+    assert!(
+        keep >= locked_at + 10 * 365 * DAY,
+        "kept ten years at the least"
+    );
     // nothing is marked deleted, closed or cut off
     for s in &sent {
         let q = sql_of(s);
@@ -70,7 +88,10 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         if q.starts_with("update drives") {
             assert!(!q.contains("deleted_at") && !q.contains("closed"), "{q}");
         }
-        assert!(!q.contains("into revocations"), "no credential is revoked: {q}");
+        assert!(
+            !q.contains("into revocations"),
+            "no credential is revoked: {q}"
+        );
     }
     // the bucket row, signed: locked, not deleted
     let bucket = sent
@@ -78,9 +99,17 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         .find(|s| sql_of(s).starts_with("update buckets set"))
         .expect("the bucket is locked");
     assert_eq!(bucket["args"][2]["value"], json!("1"), "{bucket}");
-    assert_eq!(bucket["args"][6]["type"], json!("null"), "not deleted: {bucket}");
+    assert_eq!(
+        bucket["args"][6]["type"],
+        json!("null"),
+        "not deleted: {bucket}"
+    );
     assert_eq!(bucket["args"][8]["value"], json!("archived"), "{bucket}");
-    assert_eq!(actions, vec!["archived".to_string()], "logged once: {actions:?}");
+    assert_eq!(
+        actions,
+        vec!["archived".to_string()],
+        "logged once: {actions:?}"
+    );
 }
 
 #[test]
@@ -93,7 +122,9 @@ fn a_drive_paid_while_the_tick_ran_is_not_locked() {
     assert!(ready(lock_lapsed(&svc, T)).is_ok());
     let sent = sent.lock().unwrap().clone();
     assert!(
-        !sent.iter().any(|s| sql_of(s).starts_with("update buckets set")),
+        !sent
+            .iter()
+            .any(|s| sql_of(s).starts_with("update buckets set")),
         "its bucket stays open"
     );
 }

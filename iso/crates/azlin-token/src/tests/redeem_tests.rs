@@ -109,12 +109,18 @@ fn the_month_is_added_by_the_database_not_written_as_a_value_read_earlier() {
         "{sql}"
     );
     assert!(
-        sql.contains("when status in ('archived', 'restore_pending') then coalesce(period_until, 0)"),
+        sql.contains(
+            "when status in ('archived', 'restore_pending') then coalesce(period_until, 0)"
+        ),
         "{sql}"
     );
     let tomorrow = azlin_proto::time::day_start(T) + 86_400;
     assert_eq!(update["args"][0]["value"], json!(tomorrow.to_string()));
-    assert_eq!(update["args"][1]["value"], json!("2592000"), "a month of 30 days");
+    assert_eq!(
+        update["args"][1]["value"],
+        json!("2592000"),
+        "a month of 30 days"
+    );
 }
 
 #[test]

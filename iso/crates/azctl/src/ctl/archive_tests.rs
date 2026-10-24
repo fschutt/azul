@@ -91,17 +91,27 @@ fn a_changed_byte_a_missing_object_or_another_manifest_is_named() {
     // another object's file gone
     std::fs::remove_file(dir.path().join(object_file(3))).unwrap();
     let problems = check_archive(dir.path(), &trusted()).expect_err("not whole");
-    assert!(problems.iter().any(|p| p.contains("data/ab/ab12")), "{problems:?}");
-    assert!(problems.iter().any(|p| p.contains("\"empty\"")), "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.contains("data/ab/ab12")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("\"empty\"")),
+        "{problems:?}"
+    );
     // a manifest that is not the one the summary signed
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), OBJECTS);
     let m = dir.path().join(MANIFEST);
-    let text = std::fs::read_to_string(&m).unwrap().replace("ctl:op", "ctl:someone");
+    let text = std::fs::read_to_string(&m)
+        .unwrap()
+        .replace("ctl:op", "ctl:someone");
     std::fs::write(&m, text).unwrap();
     let problems = check_archive(dir.path(), &trusted()).expect_err("another manifest");
     assert!(
-        problems.iter().any(|p| p.contains("not the one the summary names")),
+        problems
+            .iter()
+            .any(|p| p.contains("not the one the summary names")),
         "{problems:?}"
     );
 }
@@ -112,7 +122,10 @@ fn a_summary_not_signed_by_one_of_our_generations_is_refused() {
     write(dir.path(), OBJECTS);
     let other = MasterKey::new(1, [9; 32]).public_b64();
     let problems = check_archive(dir.path(), &[other]).expect_err("not ours");
-    assert!(problems.iter().any(|p| p.contains("not ours")), "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.contains("not ours")),
+        "{problems:?}"
+    );
     // a summary whose counts were edited no longer verifies
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), OBJECTS);
@@ -122,7 +135,9 @@ fn a_summary_not_signed_by_one_of_our_generations_is_refused() {
     std::fs::write(&s, serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
     let problems = check_archive(dir.path(), &trusted()).expect_err("edited");
     assert!(
-        problems.iter().any(|p| p.contains("signature does not verify")),
+        problems
+            .iter()
+            .any(|p| p.contains("signature does not verify")),
         "{problems:?}"
     );
 }
@@ -131,7 +146,10 @@ fn a_summary_not_signed_by_one_of_our_generations_is_refused() {
 fn an_archive_is_never_written_over() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), OBJECTS);
-    assert!(ObjectWriter::create(dir.path(), 1).is_err(), "an object file");
+    assert!(
+        ObjectWriter::create(dir.path(), 1).is_err(),
+        "an object file"
+    );
     let m = Manifest {
         format: FORMAT.into(),
         drive: "d_x".into(),
@@ -173,8 +191,12 @@ fn a_live_object_the_archive_lacks_or_holds_otherwise_is_named() {
     ];
     let found = missing_from_archive(&m, &more);
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!(found.iter().any(|p| p.contains("data/cd/cd34") && p.contains("not in the archive")));
-    assert!(found.iter().any(|p| p.contains("data/ab/ab12") && p.contains("changed")));
+    assert!(found
+        .iter()
+        .any(|p| p.contains("data/cd/cd34") && p.contains("not in the archive")));
+    assert!(found
+        .iter()
+        .any(|p| p.contains("data/ab/ab12") && p.contains("changed")));
 }
 
 fn exported(verified: Option<i64>, mac_by: Option<&MasterKey>) -> ArchiveRow {
@@ -182,7 +204,16 @@ fn exported(verified: Option<i64>, mac_by: Option<&MasterKey>) -> ArchiveRow {
     let mac = match (verified, mac_by) {
         (Some(v), Some(m)) => Some(rowsig::row_mac(
             m,
-            &export_msg("d_x", LOCKED, "AZ-COLD-07", "/Volumes/AZ-COLD-07/d_x-20261021", &hash, 3, 45, v),
+            &export_msg(
+                "d_x",
+                LOCKED,
+                "AZ-COLD-07",
+                "/Volumes/AZ-COLD-07/d_x-20261021",
+                &hash,
+                3,
+                45,
+                v,
+            ),
         )),
         _ => None,
     };
@@ -213,20 +244,32 @@ fn only_an_export_read_back_whole_and_macd_by_us_drops_a_live_copy() {
     let mut none = exported(None, None);
     none.disk_label = None;
     none.manifest_blake3 = None;
-    assert!(VerifiedExport::of("d_x", &none, &masters).is_err(), "no export");
+    assert!(
+        VerifiedExport::of("d_x", &none, &masters).is_err(),
+        "no export"
+    );
     let unread = exported(None, None);
     let e = VerifiedExport::of("d_x", &unread, &masters).unwrap_err();
     assert!(e.contains("archive verify"), "{e}");
     // a database writer who set verified_at without our MAC
     let mut forged = exported(Some(LOCKED + 2 * DAY), None);
     forged.mac = Some("g0:00".into());
-    assert!(VerifiedExport::of("d_x", &forged, &masters).is_err(), "no MAC of ours");
+    assert!(
+        VerifiedExport::of("d_x", &forged, &masters).is_err(),
+        "no MAC of ours"
+    );
     let theirs = exported(Some(LOCKED + 2 * DAY), Some(&MasterKey::new(0, [9; 32])));
-    assert!(VerifiedExport::of("d_x", &theirs, &masters).is_err(), "another master");
+    assert!(
+        VerifiedExport::of("d_x", &theirs, &masters).is_err(),
+        "another master"
+    );
     // a MAC'd row whose disk was changed afterwards
     let mut moved = exported(Some(LOCKED + 2 * DAY), Some(&master()));
     moved.disk_label = Some("AZ-COLD-08".into());
-    assert!(VerifiedExport::of("d_x", &moved, &masters).is_err(), "the facts it covers");
+    assert!(
+        VerifiedExport::of("d_x", &moved, &masters).is_err(),
+        "the facts it covers"
+    );
     let good = exported(Some(LOCKED + 2 * DAY), Some(&master()));
     let v = VerifiedExport::of("d_x", &good, &masters).expect("verified");
     assert_eq!(v.disk_label, "AZ-COLD-07");
@@ -240,28 +283,75 @@ fn the_review_list_shows_each_drive_s_timeline_and_the_operator_s_next_step() {
     assert_eq!(grace.stage, "grace");
     assert_eq!(grace.read_only_at, period + 14 * DAY);
     assert_eq!(grace.locks_at, LOCKED);
-    assert!(!grace.task && grace.next.contains("locked from"), "{}", grace.next);
+    assert!(
+        !grace.task && grace.next.contains("locked from"),
+        "{}",
+        grace.next
+    );
     let ro = review_row("d_x", "read_only", period, None, period + 20 * DAY);
     assert_eq!(ro.stage, "read_only");
-    assert!(!ro.task, "the app warns and rescues; nothing for the operator yet");
+    assert!(
+        !ro.task,
+        "the app warns and rescues; nothing for the operator yet"
+    );
     let mut a = exported(None, None);
     a.exported_at = None;
     let fresh = review_row("d_x", "archived", period, Some(a), LOCKED + DAY);
     assert_eq!(fresh.stage, "locked");
-    assert!(fresh.task && fresh.next.contains("azctl archive export d_x"), "{}", fresh.next);
-    let unread = review_row("d_x", "archived", period, Some(exported(None, None)), LOCKED + DAY);
-    assert!(unread.task && unread.next.contains("azctl archive verify d_x"), "{}", unread.next);
+    assert!(
+        fresh.task && fresh.next.contains("azctl archive export d_x"),
+        "{}",
+        fresh.next
+    );
+    let unread = review_row(
+        "d_x",
+        "archived",
+        period,
+        Some(exported(None, None)),
+        LOCKED + DAY,
+    );
+    assert!(
+        unread.task && unread.next.contains("azctl archive verify d_x"),
+        "{}",
+        unread.next
+    );
     let read = exported(Some(LOCKED + 2 * DAY), Some(&master()));
-    let ready = review_row("d_x", "archived", period, Some(read.clone()), LOCKED + 3 * DAY);
-    assert!(ready.task && ready.next.contains("release-live d_x"), "{}", ready.next);
+    let ready = review_row(
+        "d_x",
+        "archived",
+        period,
+        Some(read.clone()),
+        LOCKED + 3 * DAY,
+    );
+    assert!(
+        ready.task && ready.next.contains("release-live d_x"),
+        "{}",
+        ready.next
+    );
     let mut gone = read.clone();
     gone.released_at = Some(LOCKED + 3 * DAY);
-    let kept = review_row("d_x", "archived", period, Some(gone.clone()), LOCKED + 4 * DAY);
-    assert!(!kept.task && kept.next.contains("AZ-COLD-07"), "{}", kept.next);
+    let kept = review_row(
+        "d_x",
+        "archived",
+        period,
+        Some(gone.clone()),
+        LOCKED + 4 * DAY,
+    );
+    assert!(
+        !kept.task && kept.next.contains("AZ-COLD-07"),
+        "{}",
+        kept.next
+    );
     // its owner proved it and paid: the operator's task names the disk
     let mut pending = gone.clone();
     pending.state = "restore_pending".into();
-    let task = review_row("d_x", "restore_pending", period, Some(pending), LOCKED + 400 * DAY);
+    let task = review_row(
+        "d_x",
+        "restore_pending",
+        period,
+        Some(pending),
+        LOCKED + 400 * DAY,
+    );
     assert_eq!(task.stage, "restore_pending");
     assert!(task.task, "a task");
     assert!(
@@ -300,8 +390,15 @@ fn the_disk_label_comes_from_where_the_disk_is_mounted() {
         disk_label_of(Path::new("/run/media/op/AZCOLD9/x")).as_deref(),
         Some("AZCOLD9")
     );
-    assert_eq!(disk_label_of(Path::new("/mnt/cold1")).as_deref(), Some("cold1"));
-    assert_eq!(disk_label_of(Path::new("/home/op/archives")), None, "say --label");
+    assert_eq!(
+        disk_label_of(Path::new("/mnt/cold1")).as_deref(),
+        Some("cold1")
+    );
+    assert_eq!(
+        disk_label_of(Path::new("/home/op/archives")),
+        None,
+        "say --label"
+    );
 }
 
 /// The account policy (V7) for the archive: nothing here deletes a customer's data. The only
@@ -329,9 +426,14 @@ fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verifie
     ] {
         assert!(!code.contains(sign), "archive.rs: {sign}");
     }
-    let purges: Vec<usize> = code.match_indices("/admin/purge-archived").map(|(i, _)| i).collect();
+    let purges: Vec<usize> = code
+        .match_indices("/admin/purge-archived")
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(purges.len(), 1, "one purge call");
-    let release = code.find("pub async fn release_live").expect("release_live");
+    let release = code
+        .find("pub async fn release_live")
+        .expect("release_live");
     let after = code[release..]
         .find("\npub async fn ")
         .map_or(code.len(), |n| release + n);

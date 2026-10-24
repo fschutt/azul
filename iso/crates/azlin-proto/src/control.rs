@@ -933,7 +933,10 @@ mod tests {
     fn the_archive_knob_names_when_the_export_was_verified_and_against_which_manifest() {
         let hash = "ab".repeat(32);
         let v = bucket_archive_value(1_800_000_000, &hash);
-        assert_eq!(parse_bucket_archive(&v), Some((1_800_000_000, hash.clone())));
+        assert_eq!(
+            parse_bucket_archive(&v),
+            Some((1_800_000_000, hash.clone()))
+        );
         assert_eq!(bucket_archive_key("d-x"), "bucket_archive:d-x");
         assert_eq!(parse_bucket_archive("v1:0:ab"), None);
         assert_eq!(parse_bucket_archive(&format!("v2:1:{hash}")), None);

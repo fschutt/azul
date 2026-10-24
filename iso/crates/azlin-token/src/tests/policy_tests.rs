@@ -54,7 +54,10 @@ fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() 
     );
     let locked = policy::locked_notices(p + GRACE_SECS + azlin_contract::READ_ONLY_SECS);
     assert_eq!(kinds(&locked), vec![(4, "archived")]);
-    assert_eq!(locked[0].next, None, "nothing comes on its own: no deletion");
+    assert_eq!(
+        locked[0].next, None,
+        "nothing comes on its own: no deletion"
+    );
     // a paid drive says nothing; a drive already read-only is not turned again
     assert!(at(p - 30 * DAY).is_empty());
     assert!(!policy::read_only_due("read_only", Some(p), p + 400 * DAY));

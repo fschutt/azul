@@ -150,7 +150,12 @@ pub fn disk_label_of(path: &Path) -> Option<String> {
             _ => None,
         })
         .collect();
-    let label = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let label = match parts
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["Volumes", label, ..] | ["mnt", label, ..] => label.to_string(),
         ["media", _, label, ..] | ["run", "media", _, label, ..] => label.to_string(),
         _ => return None,
@@ -200,7 +205,8 @@ impl ObjectWriter {
 
 /// BLAKE3 and size of a file, read in pieces.
 pub fn hash_file(path: &Path) -> anyhow::Result<(u64, String)> {
-    let mut f = std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut size = 0u64;
@@ -324,7 +330,10 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
         Err(e) => return Err(vec![e]),
     };
     if summary.format != FORMAT {
-        problems.push(format!("format {:?}, this build reads {FORMAT}", summary.format));
+        problems.push(format!(
+            "format {:?}, this build reads {FORMAT}",
+            summary.format
+        ));
     }
     if !trusted.iter().any(|k| k == &summary.public_key) {
         problems.push(format!(
@@ -373,9 +382,10 @@ pub fn check_archive(root: &Path, trusted: &[String]) -> Result<Checked, Vec<Str
         }
         match hash_file(&root.join(object_file(o.n))) {
             Ok((size, hash)) if size == o.size && hash == o.blake3 => {}
-            Ok((size, _)) if size != o.size => {
-                problems.push(format!("{:?}: {size} bytes on disk, {} in the manifest", o.key, o.size))
-            }
+            Ok((size, _)) if size != o.size => problems.push(format!(
+                "{:?}: {size} bytes on disk, {} in the manifest",
+                o.key, o.size
+            )),
             Ok(_) => problems.push(format!("{:?}: its bytes are not the ones exported", o.key)),
             Err(e) => problems.push(format!("{:?}: {e}", o.key)),
         }
@@ -497,7 +507,11 @@ pub struct VerifiedExport {
 
 impl VerifiedExport {
     /// The verified export of `drive`'s row `a`, when a token master among `masters` MAC'd it.
-    pub fn of(drive: &str, a: &ArchiveRow, masters: &[MasterKey]) -> Result<VerifiedExport, String> {
+    pub fn of(
+        drive: &str,
+        a: &ArchiveRow,
+        masters: &[MasterKey],
+    ) -> Result<VerifiedExport, String> {
         let (Some(label), Some(path), Some(hash), Some(objects), Some(bytes)) = (
             a.disk_label.clone(),
             a.disk_path.clone(),
@@ -505,12 +519,25 @@ impl VerifiedExport {
             a.objects,
             a.bytes,
         ) else {
-            return Err(format!("drive {drive} has no export: `azctl archive export {drive} --to <dir>`"));
+            return Err(format!(
+                "drive {drive} has no export: `azctl archive export {drive} --to <dir>`"
+            ));
         };
         let Some(verified_at) = a.verified_at else {
-            return Err(format!("the export of drive {drive} was not read back: `azctl archive verify {drive}`"));
+            return Err(format!(
+                "the export of drive {drive} was not read back: `azctl archive verify {drive}`"
+            ));
         };
-        let msg = export_msg(drive, a.locked_at, &label, &path, &hash, objects, bytes, verified_at);
+        let msg = export_msg(
+            drive,
+            a.locked_at,
+            &label,
+            &path,
+            &hash,
+            objects,
+            bytes,
+            verified_at,
+        );
         if !rowsig::mac_ok(masters, &msg, a.mac.as_deref()) {
             return Err(format!(
                 "the index row of drive {drive} carries no MAC of ours over its verified export: `azctl archive verify {drive}` again"
@@ -548,7 +575,8 @@ pub struct Facts {
 }
 
 const FACTS_SQL: &str = "select d.id, d.bucket, d.status, d.tier, d.quota_bytes, d.period_until, d.block_id, b.block_id as bucket_block, b.read_only as bucket_read_only, b.read_only_reason as bucket_reason, b.retention_days as bucket_retention, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
-const ARCHIVE_SQL: &str = "select * from drive_archives where drive = ? order by locked_at desc limit 1";
+const ARCHIVE_SQL: &str =
+    "select * from drive_archives where drive = ? order by locked_at desc limit 1";
 
 /// The facts of `drive`.
 pub async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<Facts> {
@@ -637,8 +665,15 @@ pub fn review_row(
     let read_only_at = period_until + azlin_proto::control::WRITABLE_GRACE_SECS;
     let locks_at = archive
         .as_ref()
-        .map_or(period_until + azlin_proto::control::LOCK_AFTER_SECS, |a| a.locked_at);
-    let day = |t: i64| azlin_proto::time::rfc3339(t).chars().take(10).collect::<String>();
+        .map_or(period_until + azlin_proto::control::LOCK_AFTER_SECS, |a| {
+            a.locked_at
+        });
+    let day = |t: i64| {
+        azlin_proto::time::rfc3339(t)
+            .chars()
+            .take(10)
+            .collect::<String>()
+    };
     let (stage, next, task) = match (status, archive.as_ref()) {
         ("restore_pending", Some(a)) => (
             "restore_pending",
@@ -758,7 +793,12 @@ pub async fn review(ctl: &Ctl) -> anyhow::Result<ReviewDoc> {
 }
 
 pub fn review_text(d: &ReviewDoc) -> String {
-    let day = |t: i64| azlin_proto::time::rfc3339(t).chars().take(10).collect::<String>();
+    let day = |t: i64| {
+        azlin_proto::time::rfc3339(t)
+            .chars()
+            .take(10)
+            .collect::<String>()
+    };
     let tasks = d.drives.iter().filter(|r| r.task).count();
     let mut out = format!(
         "{} unpaid or locked drive(s), {tasks} task(s)\ncontact: {}\n",
@@ -825,11 +865,16 @@ impl<'a> LiveBucket<'a> {
 }
 
 /// Every object of the bucket, as the node lists them.
-async fn list_all(http: &reqwest::Client, b: &mut LiveBucket<'_>) -> anyhow::Result<Vec<ListedObject>> {
+async fn list_all(
+    http: &reqwest::Client,
+    b: &mut LiveBucket<'_>,
+) -> anyhow::Result<Vec<ListedObject>> {
     let mut all = Vec::new();
     let mut token: Option<String> = None;
     loop {
-        let r = b.get()?.list_v2(now(), "", None, 1000, token.as_deref(), None);
+        let r = b
+            .get()?
+            .list_v2(now(), "", None, 1000, token.as_deref(), None);
         let (status, _, body) = send(http, r).await?;
         anyhow::ensure!(status == 200, "listing the bucket: HTTP {status}");
         let l = parse_list_v2(&String::from_utf8_lossy(&body));
@@ -862,9 +907,15 @@ async fn download(
     while off < o.size {
         let end = (off + PART).min(o.size) - 1;
         let same = vec![("if-match".to_string(), version.clone())];
-        let get = b.get()?.get_object(now(), &o.key, Some((off, Some(end))), same);
+        let get = b
+            .get()?
+            .get_object(now(), &o.key, Some((off, Some(end))), same);
         let (gst, _, data) = send(http, get).await?;
-        anyhow::ensure!(gst == 206 || gst == 200, "{:?}: range GET answered {gst}", o.key);
+        anyhow::ensure!(
+            gst == 206 || gst == 200,
+            "{:?}: range GET answered {gst}",
+            o.key
+        );
         anyhow::ensure!(
             data.len() as u64 == end - off + 1,
             "{:?}: a range of {} bytes came as {}",
@@ -881,7 +932,8 @@ async fn download(
 /// Reads `len` bytes of `path` from `off`.
 fn read_range(path: &Path, off: u64, len: u64) -> anyhow::Result<Vec<u8>> {
     use std::io::Seek;
-    let mut f = std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     f.seek(std::io::SeekFrom::Start(off))?;
     let mut buf = vec![0u8; usize::try_from(len).unwrap_or(0)];
     f.read_exact(&mut buf)?;
@@ -902,13 +954,18 @@ async fn upload(
         if data.is_empty() && !o.content_type.is_empty() {
             extra.push(("content-type".into(), o.content_type.clone()));
         }
-        let put = b.get()?.put_object(now(), &o.key, data, &o.content_type, extra);
+        let put = b
+            .get()?
+            .put_object(now(), &o.key, data, &o.content_type, extra);
         let (st, _, body) = send(http, put).await?;
         anyhow::ensure!(
             st == 200,
             "{:?}: PUT answered {st}: {}",
             o.key,
-            String::from_utf8_lossy(&body).chars().take(200).collect::<String>()
+            String::from_utf8_lossy(&body)
+                .chars()
+                .take(200)
+                .collect::<String>()
         );
         return Ok(());
     }
@@ -926,7 +983,11 @@ async fn upload(
         "",
     );
     let (cst, _, body) = send(http, create).await?;
-    anyhow::ensure!(cst == 200, "{:?}: CreateMultipartUpload answered {cst}", o.key);
+    anyhow::ensure!(
+        cst == 200,
+        "{:?}: CreateMultipartUpload answered {cst}",
+        o.key
+    );
     let text = String::from_utf8_lossy(&body).to_string();
     let upload_id = xml_text(&text, "UploadId")
         .map(String::from)
@@ -954,9 +1015,15 @@ async fn upload(
             return Err(e);
         }
     };
-    let done = b.get()?.complete_multipart(now(), &o.key, &upload_id, &parts, vec![]);
+    let done = b
+        .get()?
+        .complete_multipart(now(), &o.key, &upload_id, &parts, vec![]);
     let (st, _, _) = send(http, done).await?;
-    anyhow::ensure!(st == 200, "{:?}: CompleteMultipartUpload answered {st}", o.key);
+    anyhow::ensure!(
+        st == 200,
+        "{:?}: CompleteMultipartUpload answered {st}",
+        o.key
+    );
     Ok(())
 }
 
@@ -972,7 +1039,11 @@ async fn read_back(
     while off < o.size || (o.size == 0 && off == 0) {
         let range = (o.size > 0).then(|| (off, Some((off + PART).min(o.size) - 1)));
         let (st, _, data) = send(http, b.get()?.get_object(now(), &o.key, range, vec![])).await?;
-        anyhow::ensure!(st == 200 || st == 206, "{:?}: reading back answered {st}", o.key);
+        anyhow::ensure!(
+            st == 200 || st == 206,
+            "{:?}: reading back answered {st}",
+            o.key
+        );
         hasher.update(&data);
         size += data.len() as u64;
         if o.size == 0 || data.is_empty() {
@@ -1032,13 +1103,19 @@ pub async fn export(
     let t = now();
     let root = to.join(archive_dir_name(drive, t));
     if root.exists() {
-        let why = format!("{} exists: an archive is never written over", root.display());
+        let why = format!(
+            "{} exists: an archive is never written over",
+            root.display()
+        );
         return Err(out::err(out::REFUSED, why));
     }
     let mut action = Action::new(
         "archive export",
         dry_run,
-        format!("Copy the files of locked drive {drive} to disk {label} ({})", root.display()),
+        format!(
+            "Copy the files of locked drive {drive} to disk {label} ({})",
+            root.display()
+        ),
     );
     action.steps.push(
         "every object as the nodes hold it - encrypted and compressed by the app; never opened - one file per object, read with an operator's credential".into(),
@@ -1049,7 +1126,9 @@ pub async fn export(
         root.display(),
         azlin_proto::time::rfc3339(a.keep_until)
     ));
-    action.steps.push(format!("next: azctl archive verify {drive}"));
+    action
+        .steps
+        .push(format!("next: azctl archive verify {drive}"));
     action.details = json!({"drive": drive, "bucket": f.bucket, "disk_label": label, "path": root.display().to_string()});
     if dry_run {
         return Ok(action);
@@ -1105,7 +1184,13 @@ pub async fn export(
         objects,
     };
     let master = ctl.token_master()?;
-    let summary = finish_archive(&root, &manifest, &control_doc(&f, &a), a.keep_until, &master)?;
+    let summary = finish_archive(
+        &root,
+        &manifest,
+        &control_doc(&f, &a),
+        a.keep_until,
+        &master,
+    )?;
     let day = azlin_proto::time::day_start(t);
     let path = root.display().to_string();
     let detail = format!(
@@ -1154,14 +1239,18 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
         (Some(p), _) => p.to_path_buf(),
         (None, Some(p)) => PathBuf::from(p),
         (None, None) => {
-            let why = format!("drive {drive} has no export: `azctl archive export {drive} --to <dir>`");
+            let why =
+                format!("drive {drive} has no export: `azctl archive export {drive} --to <dir>`");
             return Err(out::err(out::REFUSED, why));
         }
     };
     let mut action = Action::new(
         "archive verify",
         false,
-        format!("Read the archive of drive {drive} at {} back", root.display()),
+        format!(
+            "Read the archive of drive {drive} at {} back",
+            root.display()
+        ),
     );
     let trusted = trusted_keys(ctl).await?;
     let checked = check_archive(&root, &trusted);
@@ -1171,10 +1260,14 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     };
     if let Ok(c) = &checked {
         if c.manifest.drive != f.drive || c.manifest.bucket != f.bucket {
-            problems.push(format!("the archive is drive {}'s, not {drive}'s", c.manifest.drive));
+            problems.push(format!(
+                "the archive is drive {}'s, not {drive}'s",
+                c.manifest.drive
+            ));
         }
         if a.manifest_blake3.as_deref() != Some(c.summary.manifest_blake3.as_str()) {
-            problems.push("the archive is not the export the index names (another manifest)".into());
+            problems
+                .push("the archive is not the export the index names (another manifest)".into());
         }
         if c.manifest.locked_at != a.locked_at {
             problems.push("the archive is of another lock of this drive".into());
@@ -1217,7 +1310,8 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     );
     let mac = rowsig::row_mac(&master, &msg);
     let by = operator();
-    let detail = format!("{objects} objects, {bytes} bytes on disk {label} ({path}) read back whole");
+    let detail =
+        format!("{objects} objects, {bytes} bytes on disk {label} ({path}) read back whole");
     ctl.client
         .execute_many(&[
             azlin_proto::hrana::Stmt::new(
@@ -1251,19 +1345,32 @@ pub async fn release_live(
     let f = facts(ctl, drive).await?;
     let a = locked_archive(&f, "release-live")?.clone();
     if f.status != "archived" || a.state != "locked" {
-        let why = format!("drive {drive} is {} ({}): its files stay live", f.status, a.state);
+        let why = format!(
+            "drive {drive} is {} ({}): its files stay live",
+            f.status, a.state
+        );
         return Err(out::err(out::REFUSED, why));
     }
     if a.released_at.is_some() {
-        return Err(out::err(out::REFUSED, format!("the live copy of drive {drive} was dropped already")));
+        return Err(out::err(
+            out::REFUSED,
+            format!("the live copy of drive {drive} was dropped already"),
+        ));
     }
     let masters = ctl.token_masters()?;
     let moved = VerifiedExport::of(drive, &a, &masters).map_err(|e| out::err(out::REFUSED, e))?;
     if !f.bucket_locked {
-        let why = format!("the bucket of drive {drive} is not locked: the token server's next tick locks it");
+        let why = format!(
+            "the bucket of drive {drive} is not locked: the token server's next tick locks it"
+        );
         return Err(out::err(out::REFUSED, why));
     }
-    let day = |t: i64| azlin_proto::time::rfc3339(t).chars().take(10).collect::<String>();
+    let day = |t: i64| {
+        azlin_proto::time::rfc3339(t)
+            .chars()
+            .take(10)
+            .collect::<String>()
+    };
     let mut action = Action::new(
         "archive release-live",
         dry_run,
@@ -1297,7 +1404,8 @@ pub async fn release_live(
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let key = azlin_proto::control::bucket_archive_key(&f.bucket);
-    let value = azlin_proto::control::bucket_archive_value(moved.verified_at, &moved.manifest_blake3);
+    let value =
+        azlin_proto::control::bucket_archive_value(moved.verified_at, &moved.manifest_blake3);
     ctl.node_config_set(&key, &value).await?;
     // the nodes poll the knob; the leader takes it at its next poll
     let mut last = String::from("no node in the block");
@@ -1344,7 +1452,8 @@ pub async fn release_live(
             azlin_proto::stmts::lockdown_log(drive, t, "archive_released", &by, Some(&detail)),
         ])
         .await?;
-    ctl.log_done("ctl", "archive-release-live", Some(drive)).await;
+    ctl.log_done("ctl", "archive-release-live", Some(drive))
+        .await;
     action.finish(json!({"released": true, "node": text.trim()}));
     Ok(action)
 }
@@ -1373,10 +1482,19 @@ pub async fn import(
     let trusted = trusted_keys(ctl).await?;
     let c = check_archive(from, &trusted).map_err(|p| {
         let shown: Vec<&String> = p.iter().take(50).collect();
-        out::err(out::FAILED, format!("the archive at {} is not whole: {shown:?}", from.display()))
+        out::err(
+            out::FAILED,
+            format!("the archive at {} is not whole: {shown:?}", from.display()),
+        )
     })?;
-    if c.manifest.drive != f.drive || c.manifest.bucket != f.bucket || c.manifest.locked_at != a.locked_at {
-        let why = format!("the archive at {} is not this lock of drive {drive}", from.display());
+    if c.manifest.drive != f.drive
+        || c.manifest.bucket != f.bucket
+        || c.manifest.locked_at != a.locked_at
+    {
+        let why = format!(
+            "the archive at {} is not this lock of drive {drive}",
+            from.display()
+        );
         return Err(out::err(out::REFUSED, why));
     }
     let mut action = Action::new(
@@ -1390,12 +1508,17 @@ pub async fn import(
     );
     action.steps.push("every object written back with its headers through an operator's credential, then read back against its BLAKE3".into());
     action.steps.push("the drive opens: its bucket unlocked (signed), the days paid beyond the lock starting now, its devices told it was restored".into());
-    action.steps.push("the archive on the disk stays as it is".into());
+    action
+        .steps
+        .push("the archive on the disk stays as it is".into());
     if dry_run {
         return Ok(action);
     }
     anyhow::ensure!(
-        config::confirm(&format!("bring drive {drive} back from {}?", from.display()), yes)?,
+        config::confirm(
+            &format!("bring drive {drive} back from {}?", from.display()),
+            yes
+        )?,
         "cancelled"
     );
     let http = http();
@@ -1459,7 +1582,13 @@ pub async fn import(
         from.display()
     );
     ctl.client
-        .execute_many(&[azlin_proto::stmts::lockdown_log(drive, t, "archive_imported", &by, Some(&detail))])
+        .execute_many(&[azlin_proto::stmts::lockdown_log(
+            drive,
+            t,
+            "archive_imported",
+            &by,
+            Some(&detail),
+        )])
         .await?;
     ctl.log_done("ctl", "archive-import", Some(drive)).await;
     action.finish(json!({"objects": c.manifest.objects.len(), "opened": true}));
