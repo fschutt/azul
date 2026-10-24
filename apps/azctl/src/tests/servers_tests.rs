@@ -99,14 +99,22 @@ fn confirm_names_the_disks_it_took_and_the_ones_it_refused() {
 }
 
 #[test]
-fn the_page_fetches_the_map_the_plan_the_spread_the_profiles_and_the_wizards_server() {
+fn the_page_fetches_the_map_editor_its_moves_the_disks_the_profiles_and_the_wizards_server() {
     let mut f = Filters::default();
     let keys: Vec<String> = Page::Servers
         .fetches(&f)
         .into_iter()
         .map(|x| x.key)
         .collect();
-    assert_eq!(keys, [MAP_KEY, PLAN_KEY, PROGRESS_KEY, LIFE_KEY, PROFILES_KEY]);
+    assert_eq!(
+        keys,
+        [
+            crate::mapedit::EDITOR_KEY,
+            crate::mapedit::MOVES_KEY,
+            LIFE_KEY,
+            PROFILES_KEY
+        ]
+    );
     f.servers_server = "4".into();
     let all = Page::Servers.fetches(&f);
     let status = all

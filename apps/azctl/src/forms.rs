@@ -145,6 +145,17 @@ pub enum Field {
     PriceChangeTo,
     /// Prices, Changes: when they pay them.
     PriceChangeEffective,
+    /// The map editor's new datacenter: its name, and its metro region (may stay empty).
+    MapDcName,
+    MapDcMetro,
+    /// The map editor's Custom rule: at most this many pieces of a chunk per server, and per
+    /// datacenter (picked, 1 to a chunk's pieces).
+    MapPerServer,
+    MapPerDc,
+    /// The link speed the map preview estimates the moves' time at, Gbit/s (empty: azctl's).
+    MapLink,
+    /// The word typed to apply a map change that lowers protection.
+    MapConfirm,
     /// The Add-server wizard: `server add --name`.
     SrvName,
     /// `--dc`: a datacenter of the map, or a new one.

@@ -27,6 +27,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   jurisdictions --code CC` the one with a checklist (its code set); `--year` sets the year of the
   books' documents, and `--xml`, `--csv` and `--out` the paths the documents say they wrote;
   `finance yearend` is a read, and an action only with `--post`;
+- the cluster-map editor's typed calls run here as their command lines: `map editor` answers the
+  editor's view, `map edit <step as JSON>` the view after a rule change, `map preview` a preview
+  that lowers protection (the word to type is the cluster's name), `map moves` the moves after
+  an Apply, `map key status|init` the key's state; `map apply --yes` is the action's run;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
   the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
@@ -193,6 +197,13 @@ READS = [
     (("prices", "show"), "prices-show.json"),
     (("prices", "compute"), "prices-compute.json"),
     (("prices", "plan"), "prices-plan.json"),
+    # the cluster-map editor (Servers & disks / Map): its view, a step's answer (the view after
+    # it), the preview, the moves after an Apply, the map key
+    (("map", "editor"), "map-editor.json"),
+    (("map", "edit"), "map-editor-edited.json"),
+    (("map", "preview"), "map-preview.json"),
+    (("map", "moves"), "map-moves.json"),
+    (("map", "key"), "map-key.json"),
     # the cluster map (Servers & disks); `server status` waits for the report first (below)
     (("map", "show"), "map-show.json"),
     (("map", "plan"), "map-plan.json"),

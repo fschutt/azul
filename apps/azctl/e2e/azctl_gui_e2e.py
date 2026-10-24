@@ -49,8 +49,10 @@ job ever spawns and only under the E2E - and checks that
        nodes' Turso tokens (the renewal job planned, Cancel installs nothing), the failover
        domain's state and its switch (`dns failover enable --yes` only after Confirm), the
        runtime knobs (a sealed one by its size), the buckets, the cold archive, the drive pool;
-    7d. Servers & disks: the map's tree, the pending changes (Confirm plans `map apply`, Cancel
-       signs nothing, a second Confirm runs it), Drain planned and declined; the Add-server
+    7d. Servers & disks: the cluster-map editor (what the layout survives, the picture, the
+       unpublished changes with who made them, the rules; a rule taken as a typed step, the
+       preview, Apply refused until the cluster's name is typed, then run, the moves watched);
+       the Add-server
        wizard registers a server after Confirm, shows its boot instructions, waits for its
        report, shows the configuration check and confirms its disks into burn-in; the disks'
        life (a burn-in's progress, SMART, "safe to remove: Slot 07, serial ZL2ABC07"), a Burn in
@@ -573,18 +575,24 @@ def alerts(app, fake_log, out):
 
 
 def servers(app, fake_log, out):
-    """Step 7d, Servers & disks: the map as a tree (a datacenter, its servers and their disks by
-    state), the pending changes with what they move and the burn-in gate, the spread of the
-    epoch; Confirm plans `map apply` and Cancel signs nothing, a second Confirm runs it with
-    --yes; Drain is planned and Cancel runs nothing. Then the Add-server wizard: the details,
+    """Step 7d, Servers & disks: the cluster-map editor shows what the layout survives (4 + 2,
+    fixed), the picture of the datacenter with its servers, the unpublished changes in
+    sentences with who made each step, the rules each with what it survives, the space; Use
+    this rule runs a step on the draft as a typed call (its JSON on the command line the fake
+    gets), the preview says what moves and asks for the cluster's name since protection drops,
+    Apply without it runs nothing, with it `map apply --yes`, and the moves are watched. Then
+    the Add-server wizard: the details,
     the costs, Register (`server add`, planned, then run after Confirm) shows the boot
     instructions; Check & confirm waits for the node's report, then shows the configuration
     check (green, amber and red rows with their fixes), and Confirm puts the disks into burn-in."""
-    page(app, "servers", "LOADED map-show", "FINDINGS map-plan", "LOADED map-progress",
-         "LOADED disk-life")
-    # the Map sub-page: the tree, the pending changes, the rebalance
-    must_show(app, "Servers & disks", "Datacenter ams1", "ams1-s2 (4)", "Pending changes",
-              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "burn-in 17.5 %")
+    page(app, "servers", "LOADED map-editor", "LOADED map-moves", "LOADED disk-life")
+    # the Map sub-page: the cluster-map editor
+    must_show(app, "Servers & disks", "Protection",
+              "Each chunk is cut into 4 data pieces and 2 spare pieces", "is fixed for now",
+              "ams1-s2", "Unpublished changes",
+              "Add server ams1-s2 in ams1 with 6 disks (96.0 TB)",
+              "Disk 3 on ams1-s1: share 100 % \u2192 50 %", "operator, ", "Placement rule",
+              "At least 3 servers, at most 2 pieces on each", "Raw space")
     app.screenshot(os.path.join(out, "16g-servers.png"))
     # the Disks sub-page: the disks' life
     sub(app, "servers", "disks", "Disks")
@@ -612,23 +620,31 @@ def servers(app, fake_log, out):
         raise Failure("Confirm did not run `disk burnin ... --confirm ZL2ABC14 --yes`: %s"
                       % calls(fake_log)[-2:])
     app.screenshot(os.path.join(out, "16g2-servers-burnin.png"))
-    # back on Map: Apply plans, Cancel signs nothing, Confirm runs it; Drain declined
+    # back on Map: a rule is one step on the draft; the preview asks for the cluster's name
+    # before a change that lowers protection is applied
     sub(app, "servers", "map", "Map")
-    window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
-    app.click_exact("Cancel", window=window)
-    app.frame(3)
+    step = json.dumps({"edit": "set_rule", "rule": {"kind": "three-servers"}},
+                      separators=(",", ":"))
+    app.click(selector=P + "map-rule-three-servers")
+    app.until("the rule's step", lambda: called(fake_log, "map", "edit", step))
+    must_show(app, "set the placement rule to: At least 3 servers",
+              "This rule needs at least 3 servers")
+    app.click(selector=P + "map-preview-open")
+    app.until("the preview", lambda: commands(fake_log, "map", "preview"))
+    must_show(app, "Data that moves", "about 4.0 TB of the 12.0 TB stored (33.3 %)",
+              "This change lowers what the cluster survives. Type eu1 to apply it anyway.")
+    app.screenshot(os.path.join(out, "16g3-servers-preview.png"))
+    app.click(selector=P + "map-apply")
+    must_show(app, "Type eu1 into the field beside Apply")
     if called(fake_log, "map", "apply", "--yes"):
-        raise Failure("Cancel signed the map")
-    window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
-    done_after(app, "map apply", lambda: app.click_exact("Confirm", window=window))
+        raise Failure("Apply ran without the cluster's name typed")
+    replace_text(app, "map-confirm", "eu1")
+    done_after(app, "map apply", lambda: app.click(selector=P + "map-apply"))
     if not called(fake_log, "map", "apply", "--yes"):
-        raise Failure("Confirm did not run `map apply --yes`")
-    window = next_plan_window(app, "server drain",
-                              lambda: app.click(selector=P + "server-1-drain"))
-    app.click_exact("Cancel", window=window)
-    app.frame(3)
-    if called(fake_log, "server", "drain", "1", "--yes"):
-        raise Failure("Cancel drained server 1")
+        raise Failure("Apply with the name typed did not run `map apply --yes`")
+    app.until("a look at the moves after Apply",
+              lambda: len(commands(fake_log, "map", "moves")) > 1)
+    must_show(app, "Data on the move")
     # the wizard (the Add a server sub-page): details, costs, register
     sub(app, "servers", "add", "Add a server")
     must_show(app, "Add a server")
@@ -661,8 +677,9 @@ def servers(app, fake_log, out):
     app.click(selector=P + "servers-confirm")
     app.until("server confirm", lambda: called(fake_log, "server", "confirm", "4"))
     must_show(app, "11 disks into burn-in, 1 refused")
-    app.log("servers: tree, pending changes applied after Confirm, drain declined; the disks' "
-            "life with what to pull; a burn-in refused untyped, declined, then run with the "
+    app.log("servers: the map editor (protection, picture, changes with their steps, rules), a "
+            "rule as a typed step, the preview, Apply refused until the cluster's name was typed, "
+            "then run, the moves watched; the disks' life with what to pull; a burn-in refused untyped, declined, then run with the "
             "serial; a server registered, waited for, checked and its disks confirmed into "
             "burn-in")
 
