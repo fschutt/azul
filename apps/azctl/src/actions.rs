@@ -196,7 +196,7 @@ impl ActionKind {
                 | ActionKind::SecretsAnchor
                 | ActionKind::DevDownWipe
         ) || matches!(self, ActionKind::GoLive(p) if p.long_running())
-        ) || matches!(self, ActionKind::Setup(label) if crate::setup::long_running(label))
+            || matches!(self, ActionKind::Setup(label) if crate::setup::long_running(label))
     }
 }
 
