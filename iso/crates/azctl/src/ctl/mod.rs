@@ -5780,62 +5780,33 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     to,
                 } => {
                     let ctl = ctl_for(&cfg, &e)?;
-                    let t = azinit::util::now();
-                    let ex = backup::export(&ctl, &e, t).await?;
-                    let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
-                    let packed = backup::encode(&ex)?;
-                    let repo = secrets::repo(&cfg, false)?;
-                    let sealed = secrets::encrypt(&repo, &packed)?;
-                    let name = backup::file_name(&e, t);
-                    let path = match (&dir, file) {
-                        (Some(d), _) => {
-                            std::fs::create_dir_all(d)?;
-                            d.join(&name)
-                        }
-                        (None, f) => f.unwrap_or_else(|| std::path::PathBuf::from(&name)),
+                    let o = backup::ExportTo {
+                        out: file,
+                        dir,
+                        offsite: upload,
+                        to,
                     };
-                    config::write_private(&path, &sealed)?;
-                    let (mut uploaded, mut pruned_offsite) = (None, Vec::new());
-                    if upload {
-                        let (url, gone) =
-                            offsite::upload_export(&cfg, &e, to, &name, sealed.clone(), t).await?;
-                        uploaded = Some(url);
-                        pruned_offsite = gone;
-                    }
-                    let pruned = match &dir {
-                        Some(d) => backup::prune_dir(d, &e, t, cfg.backup_keep_days(&e))?,
-                        None => Vec::new(),
-                    };
-                    let doc = json!({
-                        "file": path,
-                        "tables": ex.tables.len(),
-                        "rows": rows,
-                        "bytes": sealed.len(),
-                        "offsite": uploaded,
-                        "pruned": pruned,
-                        "pruned_offsite": pruned_offsite,
-                    });
-                    out::emit(&doc, |d| {
-                        let deleted = |k: &str, place: &str| {
-                            let n = d[k].as_array().map_or(0, Vec::len);
-                            if n == 0 {
+                    let d = backup::export_to(&cfg, &e, &ctl, o, azinit::util::now()).await?;
+                    out::emit(&d, |d| {
+                        let deleted = |names: &[String], place: &str| {
+                            if names.is_empty() {
                                 String::new()
                             } else {
-                                format!("; {n} older export(s) deleted {place}")
+                                format!("; {} older export(s) deleted {place}", names.len())
                             }
                         };
                         format!(
                             "{}: {} tables, {} rows, {} bytes{}{}{}\n",
-                            d["file"].as_str().unwrap_or_default(),
-                            d["tables"],
-                            d["rows"],
-                            d["bytes"],
-                            d["offsite"]
-                                .as_str()
+                            d.file,
+                            d.tables,
+                            d.rows,
+                            d.bytes,
+                            d.offsite
+                                .as_deref()
                                 .map(|u| format!(", copied to {u}"))
                                 .unwrap_or_default(),
-                            deleted("pruned", "here"),
-                            deleted("pruned_offsite", "off site")
+                            deleted(&d.pruned, "here"),
+                            deleted(&d.pruned_offsite, "off site")
                         )
                     })?;
                 }
