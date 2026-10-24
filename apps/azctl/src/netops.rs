@@ -236,10 +236,10 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
             .get(Field::VswitchVlan)
             .trim()
             .parse()
-            .map_err(|_| "the VLAN id is a number (Robot shows it for the vSwitch, 4000-4091)".to_string())?;
+            .map_err(|_| t("azctl-form-vlan"))?;
         let subnet = forms.get(Field::VswitchSubnet).trim();
         if !subnet.contains('/') {
-            return Err("the subnet with its prefix (10.42.0.0/24): each node gets the subnet plus its id".into());
+            return Err(t("azctl-form-subnet"));
         }
         let mtu: u16 = match forms.get(Field::VswitchMtu).trim() {
             "" => 1400,
@@ -296,7 +296,7 @@ pub fn admin_from_words(n: &NodeFirewall) -> String {
 /// the operator's: this name really does not exist any more - forget it).
 pub fn forget_request(name: &str, node: &str) -> Result<ActionRequest, String> {
     if name.trim().is_empty() || node.trim().is_empty() {
-        return Err("a name and its node".into());
+        return Err(t("azctl-form-name-and-node"));
     }
     Ok(ActionRequest {
         kind: ActionKind::DnsForget,

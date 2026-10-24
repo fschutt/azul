@@ -1,6 +1,8 @@
 //! What the pages' fields hold - plain Rust, no azul types. A field keeps its text in the app's
 //! state ([`Forms`]): a page rebuilt after a fetch shows what the operator typed.
 
+use crate::l10n::{t, t_args, Arg};
+
 /// Every text field of the pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -463,15 +465,20 @@ pub fn net_args(f: &Forms) -> Vec<String> {
 pub fn speed_args(f: &Forms) -> Result<Vec<String>, String> {
     let size = f.get(Field::SpeedSize).trim();
     if size.is_empty() {
-        return Err("the size is missing (e.g. 8MB)".to_string());
+        return Err(t_args("azctl-form-size-missing", &[("example", Arg::from("8MB"))]));
     }
     let count: u32 = f
         .get(Field::SpeedCount)
         .trim()
         .parse()
-        .map_err(|_| "the count is not a whole number".to_string())?;
+        .map_err(|_| {
+            t_args(
+                "azctl-form-not-whole",
+                &[("what", Arg::from(t("azctl-what-count"))), ("text", Arg::from(f.get(Field::SpeedCount).trim()))],
+            )
+        })?;
     if !(1..=100).contains(&count) {
-        return Err(format!("1 to 100 objects, not {count}"));
+        return Err(t_args("azctl-form-objects-range", &[("count", Arg::from(count))]));
     }
     let mut args = vec![
         "speed".to_string(),
@@ -493,7 +500,7 @@ pub fn speed_args(f: &Forms) -> Result<Vec<String>, String> {
 pub fn selftest_args(f: &Forms) -> Result<Vec<String>, String> {
     let size = f.get(Field::SelftestSize).trim();
     if size.is_empty() {
-        return Err("the size is missing (e.g. 1MB)".to_string());
+        return Err(t_args("azctl-form-size-missing", &[("example", Arg::from("1MB"))]));
     }
     let mut args = vec!["selftest".to_string(), "--size".to_string(), size.to_string()];
     if f.selftest_nodes {
@@ -511,10 +518,10 @@ pub fn report_add_args(f: &Forms) -> Result<Vec<String>, String> {
     let url = f.get(Field::AddUrl).trim();
     let reason = f.get(Field::AddReason).trim();
     if url.is_empty() {
-        return Err("the reported link is missing".to_string());
+        return Err(t("azctl-form-reported-link"));
     }
     if reason.is_empty() {
-        return Err("the reason is missing".to_string());
+        return Err(t("azctl-form-reason"));
     }
     let category = match f.get(Field::AddCategory).trim() {
         "" => "other",
@@ -542,13 +549,13 @@ pub fn authority_add_args(f: &Forms) -> Result<Vec<String>, String> {
     let basis = f.get(Field::AuthLegalBasis).trim();
     let scope = f.get(Field::AuthScope).trim();
     if authority.is_empty() {
-        return Err("who asks (the authority) is missing".to_string());
+        return Err(t("azctl-form-authority"));
     }
     if basis.is_empty() {
-        return Err("the legal basis is missing".to_string());
+        return Err(t("azctl-form-legal-basis"));
     }
     if scope.is_empty() {
-        return Err("the scope (the drive, link or object ids asked for) is missing".to_string());
+        return Err(t("azctl-form-scope"));
     }
     let mut args: Vec<String> = [
         "authority",
@@ -566,7 +573,7 @@ pub fn authority_add_args(f: &Forms) -> Result<Vec<String>, String> {
     let deadline = f.get(Field::AuthDeadline).trim();
     if !deadline.is_empty() {
         if !is_date(deadline) {
-            return Err(format!("the deadline {deadline:?} is not a date (YYYY-MM-DD)"));
+            return Err(t_args("azctl-form-not-date", &[("text", Arg::from(deadline))]));
         }
         args.push("--deadline".to_string());
         args.push(deadline.to_string());

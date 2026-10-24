@@ -29,7 +29,7 @@ use crate::pages::{Fetch, Filters};
 use crate::servers::{check_rows, CheckRow};
 use crate::l10n::{count, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, button, card_help, card_with, facts, hrow, meter, note, primary, quiet, table, text, unable, vcol, Row, Tone,
+    badge, button, card_help, facts, hrow, meter, note, primary, quiet, table, text, unable, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
@@ -247,21 +247,17 @@ pub fn input_rows(d: &InputsDoc) -> Vec<InputLine> {
     let (level, detail) = if d.kernel_series_eol {
         (
             "red",
-            "the series is end of life: move to a supported series (iso/docs/KERNEL-SERIES.md)"
-                .to_string(),
+            t("azctl-health-input-eol"),
         )
     } else if d.kernel_update {
         (
             "red",
             // the daily inputs job opens the bump's pull request; building and booting it
             // follows, as for every image
-            format!(
-                "behind its series: {} is out; the daily job proposes the bump, then build and boot",
-                latest(&d.kernel_latest)
-            ),
+            t_args("azctl-health-input-behind", &[("latest", Arg::from(latest(&d.kernel_latest)))]),
         )
     } else {
-        ("green", "the newest of its series".to_string())
+        ("green", t("azctl-health-input-newest"))
     };
     let mut rows = vec![InputLine {
         what: "kernel".into(),
@@ -276,7 +272,10 @@ pub fn input_rows(d: &InputsDoc) -> Vec<InputLine> {
             pinned: d.kernel_pinned.clone(),
             latest: latest(&d.kernel_latest),
             level: "red",
-            detail: format!("{} - in {}", h.title, h.files.join(", ")),
+            detail: t_args(
+                "azctl-health-input-cve",
+                &[("title", Arg::from(&h.title)), ("files", Arg::from(h.files.join(", ")))],
+            ),
         });
     }
     for i in &d.inputs {
@@ -285,13 +284,13 @@ pub fn input_rows(d: &InputsDoc) -> Vec<InputLine> {
             pinned: i.pinned.clone(),
             latest: latest(&i.latest),
             level: if i.current { "green" } else { "amber" },
-            detail: if i.latest.is_none() {
-                "its source did not answer".into()
+            detail: t(if i.latest.is_none() {
+                "azctl-health-input-no-answer"
             } else if i.current {
-                "current".into()
+                "azctl-health-input-current"
             } else {
-                "a newer release exists".into()
-            },
+                "azctl-health-input-newer"
+            }),
         });
     }
     rows
@@ -824,7 +823,7 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
 
 fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, INPUTS_KEY, "the pinned inputs", &mut body).map(|d| &d.body) {
+    match slot(s, INPUTS_KEY, "azctl-health-inputs-slot", &mut body).map(|d| &d.body) {
         Some(Body::Health(b)) => {
             if let HealthDoc::Inputs(d) = &**b {
                 let rows = input_rows(d)
@@ -840,7 +839,8 @@ fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                             cells: vec![
                                 text(r.what),
                                 text(r.pinned),
-                                text(r.latest),
+                                // a release its source did not name
+                                text(if r.latest == "unknown" { t("azctl-word-unknown") } else { r.latest }),
                                 badge(r.detail, tone),
                             ],
                             pick: None,
@@ -852,7 +852,12 @@ fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     .collect();
                 body.add_child(table(
                     "health-inputs-rows",
-                    &[("Input", 18.0), ("Pinned", 18.0), ("Newest", 18.0), ("", 46.0)],
+                    &[
+                        ("azctl-health-col-input", 18.0),
+                        ("azctl-health-col-pinned", 18.0),
+                        ("azctl-health-col-newest", 18.0),
+                        ("", 46.0),
+                    ],
                     rows,
                     app,
                 ));
@@ -861,9 +866,12 @@ fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 }
             }
         }
-        _ => body.add_child(pending(s, INPUTS_KEY, "the pinned inputs")),
+        _ => body.add_child(pending(s, INPUTS_KEY, "azctl-health-inputs-slot")),
     }
-    col.add_child(card_with("Inputs", Vec::new(), body).with_id(ids::id(id::INPUTS)));
+    col.add_child(
+        card_help("azctl-health-inputs", "azctl-health-inputs-tip", Vec::new(), body)
+            .with_id(ids::id(id::INPUTS)),
+    );
 }
 
 /// The Health page.

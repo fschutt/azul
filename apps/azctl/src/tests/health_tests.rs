@@ -106,6 +106,7 @@ fn the_page_reads_the_pinned_inputs_and_keeps_them_a_day() {
 /// compile a red row naming the files, an input behind an amber one.
 #[test]
 fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
+    crate::l10n::in_english();
     let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
         panic!("check-inputs reads into the inputs");
     };
@@ -128,13 +129,14 @@ fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
     ok.kernel_series_eol = true;
     let eol = &input_rows(&ok)[0];
     assert_eq!(eol.level, "red");
-    assert!(eol.detail.contains("end of life"), "{}", eol.detail);
+    assert!(eol.detail.contains("no longer supported"), "{}", eol.detail);
 }
 
 /// A kernel behind its series says what is newer and what follows, never a command to type: the
 /// daily job opens the bump's pull request.
 #[test]
 fn a_kernel_behind_its_series_names_no_command() {
+    crate::l10n::in_english();
     let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
         panic!("check-inputs reads into the inputs");
     };

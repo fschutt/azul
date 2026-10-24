@@ -187,11 +187,11 @@ pub const ABOUT: AboutInfo = AboutInfo {
 
 /// The keys the settings page lists (the kit adds Mod+, / F1 / Escape).
 pub const SHORTCUTS: [Shortcut; 5] = [
-    Shortcut::new("AzCtl", "Mod+1 .. Mod+0", "The first ten pages of the sidebar"),
-    Shortcut::new("AzCtl", "F5", "Fetch the page again"),
-    Shortcut::new("AzCtl", "Escape", "Close the confirm, else cancel the page's running command"),
-    Shortcut::new("AzCtl", "Tab  Shift+Tab", "Walk the sidebar and the page"),
-    Shortcut::new("AzCtl", "Enter  Space", "Act on the focused row or button"),
+    Shortcut::new("AzCtl", "Mod+1 .. Mod+0", "azctl-shortcut-pages"),
+    Shortcut::new("AzCtl", "F5", "azctl-shortcut-refresh"),
+    Shortcut::new("AzCtl", "Escape", "azctl-shortcut-escape"),
+    Shortcut::new("AzCtl", "Tab  Shift+Tab", "azctl-shortcut-tab"),
+    Shortcut::new("AzCtl", "Enter  Space", "azctl-shortcut-enter"),
 ];
 
 /// The settings key of the environment chosen last.
@@ -1995,7 +1995,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanEvacuate => {
             let request = match s.picked_disk() {
                 Some((node, disk)) => actions::disk_evacuate(&node, &disk),
-                None => Err("pick the disk to evacuate in the table".to_string()),
+                None => Err(t("azctl-form-pick-disk")),
             };
             plan(app, s, info, request);
         }
@@ -2060,7 +2060,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     s.forms.get(Field::Decision),
                     s.forms.decide_block,
                 ),
-                None => Err("pick a report first".to_string()),
+                None => Err(t("azctl-form-pick-report")),
             };
             plan(app, s, info, request);
         }
@@ -2121,7 +2121,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 Some(id) => {
                     actions::payments_accept(&id.to_string(), s.forms.get(Field::PaymentNote))
                 }
-                None => Err("pick a payment event first".to_string()),
+                None => Err(t("azctl-form-pick-payment")),
             };
             plan(app, s, info, request);
         }
@@ -2252,14 +2252,14 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanStopMandate => {
             let request = match s.payment_pick {
                 Some(id) => actions::payments_stop_mandate(&id.to_string()),
-                None => Err("pick a payment event first".to_string()),
+                None => Err(t("azctl-form-pick-payment")),
             };
             plan(app, s, info, request);
         }
         Act::CashShow => {
             let code = s.forms.get(Field::CashCode).trim().to_string();
             if code.is_empty() {
-                form_error(s, Page::Customers, "type the activation code first (AZC1-...)");
+                form_error(s, Page::Customers, &t("azctl-form-code-first"));
             } else {
                 fetch(
                     app,
@@ -2322,7 +2322,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     s.forms.get(Field::RespondProvided),
                     s.forms.get(Field::RespondNotes),
                 ),
-                None => Err("pick a request first".to_string()),
+                None => Err(t("azctl-form-pick-request")),
             };
             plan(app, s, info, request);
         }
@@ -2405,7 +2405,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 id
             };
             if id.parse::<u32>().is_err() {
-                form_error(s, Page::Servers, "the server id is a whole number (step 3 shows it)");
+                form_error(s, Page::Servers, &t("azctl-form-server-id"));
             } else {
                 s.forms.set(Field::SrvWatchId, &id);
                 s.filters.servers_server = id;

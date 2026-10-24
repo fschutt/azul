@@ -6,6 +6,8 @@
 //! `--yes` (iso/docs/AZCTL-JSON.md, "Plan, confirm, run"). The builders here check a form's
 //! fields before anything runs.
 
+use crate::l10n::{t, t_args, Arg};
+
 /// The actions AzCtl drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionKind {
@@ -259,11 +261,24 @@ fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// A required field, trimmed.
+/// The most servers one order takes.
+const MAX_ORDER: u32 = 20;
+
+/// `text` typed for `what` (a key of the resources) that is not a number.
+fn not_number(what: &str, text: &str) -> String {
+    t_args("azctl-form-not-number", &[("what", Arg::from(t(what))), ("text", Arg::from(text.trim()))])
+}
+
+/// `text` typed for `what` (a key of the resources) that is not a whole number.
+fn not_whole(what: &str, text: &str) -> String {
+    t_args("azctl-form-not-whole", &[("what", Arg::from(t(what))), ("text", Arg::from(text.trim()))])
+}
+
+/// A required field, trimmed (`what`: a key of the resources naming it).
 fn required<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
     let v = value.trim();
     if v.is_empty() {
-        Err(format!("{what} is missing"))
+        Err(t_args("azctl-form-missing", &[("what", Arg::from(t(what)))]))
     } else {
         Ok(v)
     }
@@ -273,7 +288,10 @@ fn required<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
 fn record_id(id: &str, what: &str) -> Result<i64, String> {
     match id.trim().parse::<i64>() {
         Ok(n) if n > 0 => Ok(n),
-        _ => Err(format!("the {what} {id:?} is not a number above zero")),
+        _ => Err(t_args(
+            "azctl-form-not-positive",
+            &[("what", Arg::from(t(what))), ("id", Arg::from(id.trim()))],
+        )),
     }
 }
 
@@ -301,9 +319,12 @@ pub fn block_order(
     let n: u32 = count
         .trim()
         .parse()
-        .map_err(|_| format!("the count {count:?} is not a whole number"))?;
-    if !(1..=20).contains(&n) {
-        return Err(format!("order 1 to 20 servers at a time, not {n}"));
+        .map_err(|_| not_whole("azctl-what-count", count))?;
+    if !(1..=MAX_ORDER).contains(&n) {
+        return Err(t_args(
+            "azctl-form-order-count",
+            &[("max", Arg::from(MAX_ORDER)), ("n", Arg::from(n))],
+        ));
     }
     let mut args = words(&["block", "order"]);
     if !server_type.is_empty() {
@@ -347,13 +368,13 @@ pub struct ProvisionForm<'a> {
 /// # Errors
 /// A missing server or block, a slot that is not a number.
 pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String> {
-    let server = required(form.server, "the server (a Robot number or a Cloud name)")?;
-    let block = required(form.block, "the block")?;
+    let server = required(form.server, "azctl-what-server")?;
+    let block = required(form.block, "azctl-what-block")?;
     let slot: u32 = form
         .slot
         .trim()
         .parse()
-        .map_err(|_| format!("the slot {:?} is not a number", form.slot))?;
+        .map_err(|_| not_number("azctl-what-slot", form.slot))?;
     let mut args = words(&["node", "provision", server, "--block", block, "--slot"]);
     args.push(slot.to_string());
     if !form.cloud.trim().is_empty() {
@@ -391,7 +412,7 @@ pub fn overflow_up(form: &OverflowForm<'_>) -> Result<ActionRequest, String> {
             .split_once('+')
             .is_some_and(|(k, m)| k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok());
         if !ok {
-            return Err(format!("the layout {layout:?} is not k+m (2+1, 4+2)"));
+            return Err(t_args("azctl-form-not-layout", &[("layout", Arg::from(layout))]));
         }
     }
     let mut args = words(&["overflow", "up"]);
@@ -431,7 +452,7 @@ pub fn cert_schedule() -> ActionRequest {
 /// # Errors
 /// A missing version.
 pub fn rollout_start(version: &str, block: &str) -> Result<ActionRequest, String> {
-    let version = required(version, "the version")?;
+    let version = required(version, "azctl-what-version")?;
     let mut args = words(&["rollout", "start", version]);
     optional(&mut args, "--block", block);
     Ok(ActionRequest::new(ActionKind::RolloutStart, args))
@@ -458,7 +479,7 @@ pub fn rollout_resume() -> ActionRequest {
 /// # Errors
 /// A missing version.
 pub fn rollback(version: &str, block: &str) -> Result<ActionRequest, String> {
-    let version = required(version, "the version")?;
+    let version = required(version, "azctl-what-version")?;
     let mut args = words(&["rollback", version]);
     optional(&mut args, "--block", block);
     Ok(ActionRequest::new(ActionKind::Rollback, args))
@@ -469,8 +490,8 @@ pub fn rollback(version: &str, block: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing node or disk.
 pub fn disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
-    let disk = required(disk, "the disk")?;
+    let node = required(node, "azctl-what-node")?;
+    let disk = required(disk, "azctl-what-disk")?;
     Ok(ActionRequest::new(
         ActionKind::DiskEvacuate,
         words(&["disk", "evacuate", node, disk]),
@@ -482,7 +503,7 @@ pub fn disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing node.
 pub fn disk_rebalance(node: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
+    let node = required(node, "azctl-what-node")?;
     Ok(ActionRequest::new(
         ActionKind::DiskRebalance,
         words(&["disk", "rebalance", node]),
@@ -494,7 +515,7 @@ pub fn disk_rebalance(node: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing name.
 pub fn secrets_rotate(name: &str) -> Result<ActionRequest, String> {
-    let name = required(name, "the secret")?;
+    let name = required(name, "azctl-what-secret")?;
     Ok(ActionRequest::new(
         ActionKind::SecretsRotate,
         words(&["secrets", "rotate", name]),
@@ -511,9 +532,9 @@ pub fn issuer_keys(year: &str) -> Result<ActionRequest, String> {
     if !y.is_empty() {
         let n: u32 = y
             .parse()
-            .map_err(|_| format!("the year {y:?} is not a number"))?;
+            .map_err(|_| not_number("azctl-what-year", y))?;
         if !(2000..=2999).contains(&n) {
-            return Err(format!("the year {n} is out of range"));
+            return Err(t_args("azctl-form-year-range", &[("n", Arg::from(n))]));
         }
         args.push("--year".to_string());
         args.push(n.to_string());
@@ -526,7 +547,7 @@ pub fn issuer_keys(year: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing drive.
 pub fn revoke(drive: &str, member: &str) -> Result<ActionRequest, String> {
-    let drive = required(drive, "the drive")?;
+    let drive = required(drive, "azctl-what-drive")?;
     let mut args = words(&["revoke", drive]);
     optional(&mut args, "--member", member);
     Ok(ActionRequest::new(ActionKind::Revoke, args))
@@ -537,7 +558,7 @@ pub fn revoke(drive: &str, member: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing link id.
 pub fn link_unblock(link: &str) -> Result<ActionRequest, String> {
-    let link = required(link, "the link")?;
+    let link = required(link, "azctl-what-link")?;
     Ok(ActionRequest::new(
         ActionKind::LinkUnblock,
         words(&["link", "unblock", link]),
@@ -552,8 +573,8 @@ pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<Acti
     let n: i64 = id
         .trim()
         .parse()
-        .map_err(|_| format!("the report {id:?} is not a number"))?;
-    let decision = required(decision, "the decision")?;
+        .map_err(|_| not_number("azctl-what-report", id))?;
+    let decision = required(decision, "azctl-what-decision")?;
     let mut args = vec![
         "reports".to_string(),
         "decide".to_string(),
@@ -571,7 +592,7 @@ pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<Acti
 /// # Errors
 /// An id that is not a whole number above zero.
 pub fn payments_accept(id: &str, note: &str) -> Result<ActionRequest, String> {
-    let n = record_id(id, "payment event")?;
+    let n = record_id(id, "azctl-what-payment-event")?;
     let mut args = words(&["payments", "accept"]);
     args.push(n.to_string());
     optional(&mut args, "--note", note);
@@ -587,7 +608,7 @@ pub fn finance_filed(kind: &str, period: &str, reference: &str) -> Result<Action
     if !["ustva", "oss", "zm", "ust_annual"].contains(&kind) {
         return Err(format!("{kind:?} is no return: ustva, oss, zm or ust_annual"));
     }
-    let period = required(period, "the period")?;
+    let period = required(period, "azctl-what-period")?;
     let mut args = words(&["finance", "filed", kind, period]);
     optional(&mut args, "--reference", reference);
     Ok(ActionRequest::new(ActionKind::FinanceFiled, args))
@@ -603,7 +624,7 @@ pub fn cash_activate(
     received_eur: &str,
     accept_short: bool,
 ) -> Result<ActionRequest, String> {
-    let code = required(code, "the activation code")?;
+    let code = required(code, "azctl-what-activation-code")?;
     let cents = euro_cents(received_eur)?;
     let mut args = words(&["payments", "cash", "activate", code, "--received"]);
     args.push(cents.to_string());
@@ -617,9 +638,9 @@ pub fn cash_activate(
 fn euro_cents(text: &str) -> Result<i64, String> {
     let t = text.trim().replace(',', ".");
     if t.is_empty() {
-        return Err("what arrived is missing (in euros, e.g. 11.88)".to_string());
+        return Err(crate::l10n::t("azctl-form-cash-missing"));
     }
-    let not_euros = || format!("{text:?} is not an amount in euros (e.g. 11.88)");
+    let not_euros = || t_args("azctl-form-cash-not-euros", &[("text", Arg::from(text.trim()))]);
     let (whole, frac) = t.split_once('.').unwrap_or((t.as_str(), ""));
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     if !digits(whole) || (!frac.is_empty() && !digits(frac)) || frac.len() > 2 {
@@ -629,7 +650,7 @@ fn euro_cents(text: &str) -> Result<i64, String> {
     let cents: i64 = if frac.is_empty() { 0 } else { format!("{frac:0<2}").parse().map_err(|_| not_euros())? };
     let total = euros.checked_mul(100).and_then(|e| e.checked_add(cents)).ok_or_else(not_euros)?;
     if total <= 0 {
-        return Err("nothing arrived: an amount above zero".to_string());
+        return Err(crate::l10n::t("azctl-form-cash-zero"));
     }
     Ok(total)
 }
@@ -640,8 +661,8 @@ fn euro_cents(text: &str) -> Result<i64, String> {
 /// # Errors
 /// A missing code or reason, a reason too long or of more than one line.
 pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
-    let code = required(code, "the activation code")?;
-    let reason = one_line(reason, "the reason the customer's app shows")?;
+    let code = required(code, "azctl-what-activation-code")?;
+    let reason = one_line(reason, "azctl-what-reason-customer-app")?;
     let args = words(&["payments", "cash", "reject", code, "--reason", reason]);
     Ok(ActionRequest::new(ActionKind::CashReject, args))
 }
@@ -650,10 +671,10 @@ pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
 fn one_line<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
     let v = required(value, what)?;
     if v.chars().count() > 300 {
-        return Err(format!("{what} is longer than 300 characters"));
+        return Err(t_args("azctl-form-too-long", &[("what", Arg::from(t(what)))]));
     }
     if v.chars().any(char::is_control) {
-        return Err(format!("{what} is one line"));
+        return Err(t_args("azctl-form-one-line", &[("what", Arg::from(t(what)))]));
     }
     Ok(v)
 }
@@ -664,14 +685,14 @@ fn one_line<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
 /// # Errors
 /// A missing drive or reason, a grace that is not whole hours from 0 to 720.
 pub fn drives_ban(drive: &str, reason: &str, grace_hours: &str) -> Result<ActionRequest, String> {
-    let drive = required(drive, "the drive")?;
-    let reason = one_line(reason, "the reason the app shows")?;
+    let drive = required(drive, "azctl-what-drive")?;
+    let reason = one_line(reason, "azctl-what-reason-app")?;
     let hours: i64 = grace_hours
         .trim()
         .parse()
-        .map_err(|_| format!("the grace {grace_hours:?} is not a whole number of hours"))?;
+        .map_err(|_| not_whole("azctl-what-grace", grace_hours))?;
     if !(0..=720).contains(&hours) {
-        return Err(format!("a grace of 0 to 720 hours, not {hours}"));
+        return Err(t_args("azctl-form-grace", &[("hours", Arg::from(hours))]));
     }
     let mut args = words(&["drives", "ban", drive, "--reason", reason, "--grace"]);
     args.push(hours.to_string());
@@ -683,7 +704,7 @@ pub fn drives_ban(drive: &str, reason: &str, grace_hours: &str) -> Result<Action
 /// # Errors
 /// A missing drive.
 pub fn drives_unban(drive: &str) -> Result<ActionRequest, String> {
-    let drive = required(drive, "the drive")?;
+    let drive = required(drive, "azctl-what-drive")?;
     Ok(ActionRequest::new(ActionKind::DrivesUnban, words(&["drives", "unban", drive])))
 }
 
@@ -698,8 +719,8 @@ pub fn drives_delete_objects(
     keys: &str,
     reason: &str,
 ) -> Result<ActionRequest, String> {
-    let drive = required(drive, "the drive")?;
-    let reason = one_line(reason, "the reason (the drive's log keeps it)")?;
+    let drive = required(drive, "azctl-what-drive")?;
+    let reason = one_line(reason, "azctl-what-reason-log")?;
     let link = share_link.trim();
     let keys: Vec<&str> = keys
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -717,10 +738,8 @@ pub fn drives_delete_objects(
                 args.push(k.to_string());
             }
         }
-        (false, false) => return Err("a share link or object keys, not both".to_string()),
-        (true, true) => {
-            return Err("the reported share link (or object keys) is missing".to_string())
-        }
+        (false, false) => return Err(t("azctl-form-link-or-keys")),
+        (true, true) => return Err(t("azctl-form-link-missing")),
     }
     args.push("--reason".to_string());
     args.push(reason.to_string());
@@ -749,7 +768,7 @@ pub fn finance_yearend(year: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// No draft named.
 pub fn prices_apply(draft: &str, from: &str) -> Result<ActionRequest, String> {
-    let draft = required(draft, "the draft")?;
+    let draft = required(draft, "azctl-what-draft")?;
     let mut args = words(&["prices", "apply", draft]);
     optional(&mut args, "--from", from);
     Ok(ActionRequest::new(ActionKind::PricesApply, args))
@@ -766,9 +785,9 @@ pub fn prices_schedule(
     effective: &str,
     announce: &str,
 ) -> Result<ActionRequest, String> {
-    let from = record_id(from, "version")?;
-    let to = record_id(to, "version")?;
-    let effective = required(effective, "the day it takes effect")?;
+    let from = record_id(from, "azctl-what-version")?;
+    let to = record_id(to, "azctl-what-version")?;
+    let effective = required(effective, "azctl-what-effective-day")?;
     let mut args = words(&["prices", "schedule", "--from-version"]);
     args.push(from.to_string());
     args.push("--to-version".to_string());
@@ -790,7 +809,7 @@ pub fn prices_draft_seed() -> ActionRequest {
 /// # Errors
 /// No name.
 pub fn prices_draft_compute(name: &str, flags: &[String]) -> Result<ActionRequest, String> {
-    let name = required(name, "the draft's name")?;
+    let name = required(name, "azctl-what-draft-name")?;
     let mut args = words(&["prices", "draft", "compute", name]);
     // the ladder's parameters only: the what-if flags are no draft's
     let mut it = flags.iter();
@@ -810,7 +829,7 @@ pub fn prices_draft_compute(name: &str, flags: &[String]) -> Result<ActionReques
 /// # Errors
 /// An id that is not a whole number above zero.
 pub fn payments_stop_mandate(id: &str) -> Result<ActionRequest, String> {
-    let n = record_id(id, "payment event")?;
+    let n = record_id(id, "azctl-what-payment-event")?;
     let mut args = words(&["payments", "stop-mandate"]);
     args.push(n.to_string());
     Ok(ActionRequest::new(ActionKind::PaymentsStopMandate, args))
@@ -826,9 +845,9 @@ pub fn authority_respond(
     provided: &str,
     notes: &str,
 ) -> Result<ActionRequest, String> {
-    let n = record_id(id, "request")?;
-    let decision = required(decision, "the decision")?;
-    let provided = required(provided, "what was handed over (\"nothing\" is an answer)")?;
+    let n = record_id(id, "azctl-what-request")?;
+    let decision = required(decision, "azctl-what-decision")?;
+    let provided = required(provided, "azctl-what-handed-over")?;
     let mut args = words(&["authority", "respond"]);
     args.push(n.to_string());
     args.extend(words(&["--decision", decision, "--provided", provided]));
@@ -841,7 +860,7 @@ pub fn authority_respond(
 /// # Errors
 /// A missing node.
 pub fn node_admin_rotate(node: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
+    let node = required(node, "azctl-what-node")?;
     Ok(ActionRequest::new(
         ActionKind::NodeAdminRotate,
         words(&["secrets", "rotate", "node-admin", node]),
@@ -862,7 +881,7 @@ pub fn node_admin_rotate_all() -> ActionRequest {
 /// # Errors
 /// A missing node.
 pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
+    let node = required(node, "azctl-what-node")?;
     Ok(ActionRequest::new(
         ActionKind::SecretsAnchor,
         words(&["secrets", "anchor", node]),
@@ -888,10 +907,10 @@ pub fn secrets_init_local() -> ActionRequest {
 /// Neither a run id nor a folder, or both.
 pub fn image_import(run: &str, dir: &str) -> Result<Vec<String>, String> {
     match (run.trim(), dir.trim()) {
-        ("", "") => Err("the CI run id or the folder".to_string()),
+        ("", "") => Err(t("azctl-form-run-or-folder")),
         (r, "") => Ok(words(&["image", "import-ci", "--run", r])),
         ("", d) => Ok(words(&["image", "import-ci", "--dir", d])),
-        _ => Err("the run id or the folder, not both".to_string()),
+        _ => Err(t("azctl-form-run-and-folder")),
     }
 }
 
@@ -902,9 +921,9 @@ pub fn image_import(run: &str, dir: &str) -> Result<Vec<String>, String> {
 /// # Errors
 /// A missing node, bucket or key.
 pub fn offsite_repair(node: &str, bucket: &str, key: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
-    let bucket = required(bucket, "the bucket")?;
-    let key = required(key, "the object's key")?;
+    let node = required(node, "azctl-what-node")?;
+    let bucket = required(bucket, "azctl-what-bucket")?;
+    let key = required(key, "azctl-what-object-key")?;
     Ok(ActionRequest::new(
         ActionKind::OffsiteRepair,
         words(&["offsite", "repair", "--node", node, "--bucket", bucket, "--key", key]),
@@ -917,9 +936,9 @@ pub fn offsite_repair(node: &str, bucket: &str, key: &str) -> Result<ActionReque
 /// # Errors
 /// A missing image or approval file.
 pub fn image_activate(slug: &str, version: &str, approval: &str) -> Result<ActionRequest, String> {
-    let slug = required(slug, "the image")?;
-    let version = required(version, "the version")?;
-    let approval = required(approval, "the approval file")?;
+    let slug = required(slug, "azctl-what-image")?;
+    let version = required(version, "azctl-what-version")?;
+    let approval = required(approval, "azctl-what-approval-file")?;
     Ok(ActionRequest::new(
         ActionKind::ImageActivate,
         words(&["image", "activate", slug, version, "--approval", approval, "--confirm", version]),
@@ -957,8 +976,8 @@ pub fn dev_down_wipe() -> ActionRequest {
 /// # Errors
 /// A missing node or disk.
 pub fn dev_disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
-    let node = required(node, "the node")?;
-    let disk = required(disk, "the disk")?;
+    let node = required(node, "azctl-what-node")?;
+    let disk = required(disk, "azctl-what-disk")?;
     Ok(ActionRequest::new(
         ActionKind::DevDiskEvacuate,
         words(&["dev", "disk", "evacuate", "--node", node, "--disk", disk]),
@@ -970,7 +989,7 @@ pub fn dev_disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String
 /// # Errors
 /// A missing drive id.
 pub fn dev_drive_delete(id: &str) -> Result<ActionRequest, String> {
-    let id = required(id, "the test drive")?;
+    let id = required(id, "azctl-what-test-drive")?;
     Ok(ActionRequest::new(
         ActionKind::DevDriveDelete,
         words(&["dev", "drive", "delete", id]),

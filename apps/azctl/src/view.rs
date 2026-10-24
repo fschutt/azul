@@ -820,7 +820,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             }
             let seen = n.heartbeat_age_secs.map_or_else(
                 || t("azctl-word-never"),
-                |a| t_args("azctl-word-ago", &[("duration", Arg::from(format!("{a} s")))]),
+                |a| t_args("azctl-word-ago", &[("duration", Arg::from(format::duration(a)))]),
             );
             Row {
                 label: format!("{} {}", n.name, n.state),
@@ -1396,7 +1396,7 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
 /// Hetzner's dedicated (Robot) and cloud servers, each marked when it is one of ours.
 fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
     if let Some(e) = &h.robot_error {
-        col.add_child(quiet(format!("Robot: {e}")));
+        col.add_child(quiet(t_args("azctl-capacity-robot-error", &[("error", Arg::from(e))])));
     }
     let robot = h
         .robot
@@ -1429,7 +1429,7 @@ fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
         app,
     ));
     if let Some(e) = &h.cloud_error {
-        col.add_child(quiet(format!("Cloud: {e}")));
+        col.add_child(quiet(t_args("azctl-capacity-cloud-error", &[("error", Arg::from(e))])));
     }
     let cloud = h
         .cloud

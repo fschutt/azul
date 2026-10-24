@@ -430,43 +430,39 @@ pub fn compute_args(forms: &Forms) -> Result<Vec<String>, String> {
         let raw = forms.get(field).trim().replace(',', ".");
         let v: f64 = raw
             .parse()
-            .map_err(|_| format!("{what}: {raw:?} is not a number"))?;
+            .map_err(|_| t_args("azctl-form-not-number", &[("what", Arg::from(t(what))), ("text", Arg::from(&raw))]))?;
         if !(0.0..=max).contains(&v) {
-            return Err(format!("{what} is between 0 and {max}"));
+            return Err(t_args("azctl-form-between", &[("what", Arg::from(t(what))), ("max", Arg::from(max.to_string()))]));
         }
         Ok(v)
     };
-    let fill = number(Field::PriceFloorFill, "the floor fill (%)", 100.0)?;
+    let fill = number(Field::PriceFloorFill, "azctl-what-floor-fill", 100.0)?;
     if fill < 1.0 {
-        return Err("the floor fill is at least 1 %".to_string());
+        return Err(t("azctl-form-floor-fill"));
     }
-    let margin = number(Field::PriceFloorMargin, "the floor margin (%)", 50.0)?;
+    let margin = number(Field::PriceFloorMargin, "azctl-what-floor-margin", 50.0)?;
     let cost = number(
         Field::PriceCostPerTb,
-        "the cost per stored TB (EUR)",
+        "azctl-what-cost-per-tb",
         1000.0,
     )?;
     let undercut = forms.get(Field::PriceUndercut).trim().to_string();
     if !undercut_ok(&undercut) {
-        return Err(format!(
-            "the undercut {undercut:?} reads as <tier>:<percent>, like 200GB:25,2TB:10"
-        ));
+        return Err(t_args("azctl-form-undercut", &[("text", Arg::from(&undercut))]));
     }
     let endings = forms.get(Field::PriceEndings).trim().to_string();
     if endings
         .split(',')
         .any(|e| e.trim().parse::<u32>().map_or(true, |v| v > 99))
     {
-        return Err(format!("the endings {endings:?} are cents like 49,99"));
+        return Err(t_args("azctl-form-endings", &[("text", Arg::from(&endings))]));
     }
-    let customers = number(Field::PriceCustomers, "the customers", 1e7)?;
-    let yearly = number(Field::PriceYearly, "the yearly share (%)", 100.0)?;
-    let use_fill = number(Field::PriceFill, "the fill (%)", 100.0)?;
+    let customers = number(Field::PriceCustomers, "azctl-what-customers", 1e7)?;
+    let yearly = number(Field::PriceYearly, "azctl-what-yearly", 100.0)?;
+    let use_fill = number(Field::PriceFill, "azctl-what-fill", 100.0)?;
     let mix = forms.get(Field::PriceMix).trim().to_string();
     if !undercut_ok(&mix) {
-        return Err(format!(
-            "the mix {mix:?} reads as <tier>:<percent>, like 100GB:30,1TB:20"
-        ));
+        return Err(t_args("azctl-form-mix", &[("text", Arg::from(&mix))]));
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked ranges
     let pairs = [

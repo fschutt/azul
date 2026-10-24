@@ -990,23 +990,23 @@ pub fn project_args(forms: &Forms) -> Result<Vec<String>, String> {
         let raw = forms.get(field).trim().replace(',', ".");
         let v: f64 = raw
             .parse()
-            .map_err(|_| format!("{what}: {raw:?} is not a number"))?;
+            .map_err(|_| t_args("azctl-form-not-number", &[("what", Arg::from(t(what))), ("text", Arg::from(&raw))]))?;
         if !(0.0..=max).contains(&v) {
-            return Err(format!("{what} is between 0 and {max}"));
+            return Err(t_args("azctl-form-between", &[("what", Arg::from(t(what))), ("max", Arg::from(max.to_string()))]));
         }
         Ok(raw)
     };
-    let months = number(Field::ProjMonths, "the months", 120.0)?;
+    let months = number(Field::ProjMonths, "azctl-what-months", 120.0)?;
     if months.parse::<u32>().map_or(true, |m| m == 0) {
-        return Err("the months are a whole number from 1 to 120".to_string());
+        return Err(t("azctl-form-months"));
     }
     let pairs = [
         ("--months", months),
-        ("--new", number(Field::ProjNew, "new subscribers a month", 1e7)?),
-        ("--growth", number(Field::ProjGrowth, "the growth (%)", 100.0)?),
-        ("--churn", number(Field::ProjChurn, "the churn (%)", 100.0)?),
-        ("--yearly", number(Field::ProjYearly, "the yearly share (%)", 100.0)?),
-        ("--fill", number(Field::ProjFill, "the fill (%)", 100.0)?),
+        ("--new", number(Field::ProjNew, "azctl-what-subscribers", 1e7)?),
+        ("--growth", number(Field::ProjGrowth, "azctl-what-growth", 100.0)?),
+        ("--churn", number(Field::ProjChurn, "azctl-what-churn", 100.0)?),
+        ("--yearly", number(Field::ProjYearly, "azctl-what-yearly", 100.0)?),
+        ("--fill", number(Field::ProjFill, "azctl-what-fill", 100.0)?),
     ];
     Ok(pairs
         .into_iter()
@@ -1022,7 +1022,10 @@ fn euros_typed(text: &str, what: &str) -> Result<String, String> {
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     let bad_frac = t.contains('.') && (!digits(frac) || frac.len() > 2);
     if !digits(whole) || bad_frac || whole.len() > 12 {
-        return Err(format!("{what}: {text:?} is not an amount in euros (e.g. 5000 or 5000.50)"));
+        return Err(t_args(
+            "azctl-form-not-euros",
+            &[("what", Arg::from(crate::l10n::t(what))), ("text", Arg::from(text.trim()))],
+        ));
     }
     Ok(t)
 }
@@ -1038,15 +1041,15 @@ pub fn model_args(forms: &Forms) -> Result<Vec<String>, String> {
     if !customers.is_empty() {
         let n: u32 = customers
             .parse()
-            .map_err(|_| format!("the customers: {customers:?} is not a whole number"))?;
+            .map_err(|_| t_args("azctl-form-not-whole", &[("what", Arg::from(t("azctl-what-customers"))), ("text", Arg::from(customers))]))?;
         if n > 10_000_000 {
-            return Err("the customers are at most 10,000,000".to_string());
+            return Err(t("azctl-form-customers-max"));
         }
         out.extend(["--customers".to_string(), n.to_string()]);
     }
     let money = [
-        (Field::CalcCash, "--cash", "the cash"),
-        (Field::CalcPaid, "--one-time-paid", "the one-time costs paid"),
+        (Field::CalcCash, "--cash", "azctl-what-cash"),
+        (Field::CalcPaid, "--one-time-paid", "azctl-what-one-time-paid"),
     ];
     for (field, flag, what) in money {
         let raw = forms.get(field);
@@ -1066,7 +1069,7 @@ pub fn books_year(text: &str) -> Result<String, String> {
     let year: Option<u32> = (t.len() == 4).then(|| t.parse().ok()).flatten();
     match year {
         Some(y) if (2000..=2100).contains(&y) => Ok(t.to_string()),
-        _ => Err(format!("{t:?} is no year of the books (YYYY)")),
+        _ => Err(t_args("azctl-form-not-year", &[("text", Arg::from(t))])),
     }
 }
 
@@ -1078,7 +1081,7 @@ pub fn abroad_code(text: &str) -> Result<String, String> {
     let t = text.trim().to_ascii_uppercase();
     let fits = t.len() <= 10 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !fits {
-        return Err(format!("{t:?} is no jurisdiction code (GB, US-TX, CA-QC)"));
+        return Err(t_args("azctl-form-not-jurisdiction", &[("text", Arg::from(t))]));
     }
     Ok(t)
 }
@@ -1108,7 +1111,7 @@ pub fn books_args(what: &str, year: &str, dir: &Path) -> Result<Vec<String>, Str
 pub fn ustva_xml_args_in(month: &str, dir: &Path) -> Result<Vec<String>, String> {
     let m = month.trim();
     if m.contains('Q') || period_bounds(m).is_none() {
-        return Err(format!("{m:?} is no month (YYYY-MM)"));
+        return Err(t_args("azctl-form-not-month", &[("text", Arg::from(m))]));
     }
     let file = dir.join(format!("ustva-{m}.xml")).display().to_string();
     Ok(["finance", "ustva", m, "--xml", file.as_str()]
@@ -1124,7 +1127,7 @@ pub fn ustva_xml_args_in(month: &str, dir: &Path) -> Result<Vec<String>, String>
 pub fn zm_args_in(quarter: &str, dir: &Path) -> Result<Vec<String>, String> {
     let q = quarter.trim();
     if !q.contains('Q') || period_bounds(q).is_none() {
-        return Err(format!("{q:?} is no quarter (YYYY-Qn)"));
+        return Err(t_args("azctl-form-not-quarter", &[("text", Arg::from(q))]));
     }
     let file = dir.join(format!("zm-{q}.csv")).display().to_string();
     Ok(["finance", "zm", q, "--csv", file.as_str()]
@@ -1219,7 +1222,7 @@ pub fn books_args_home(what: &str, year: &str) -> Result<Vec<String>, String> {
 pub fn csv_args(quarter: &str) -> Result<Vec<String>, String> {
     let q = quarter.trim();
     if !q.contains('Q') || period_bounds(q).is_none() {
-        return Err(format!("{q:?} is no quarter (YYYY-Qn)"));
+        return Err(t_args("azctl-form-not-quarter", &[("text", Arg::from(q))]));
     }
     let file = export_file(&format!("oss-{q}.csv"))?;
     Ok(["finance", "oss", q, "--csv", file.as_str()]

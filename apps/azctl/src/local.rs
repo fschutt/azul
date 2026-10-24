@@ -204,9 +204,9 @@ pub fn custom_request(vms: bool, nodes: &str, layout: &str) -> Result<UpRequest,
     let n: u32 = nodes
         .trim()
         .parse()
-        .map_err(|_| format!("the node count {nodes:?} is not a whole number"))?;
+        .map_err(|_| t_args("azctl-form-not-whole", &[("what", Arg::from(t("azctl-what-servers"))), ("text", Arg::from(nodes.trim()))]))?;
     if !(1..=MAX_NODES).contains(&n) {
-        return Err(format!("1 to {MAX_NODES} nodes, not {n}"));
+        return Err(t_args("azctl-form-nodes-range", &[("max", Arg::from(MAX_NODES)), ("n", Arg::from(n))]));
     }
     let layout = layout.trim();
     let (k, m) = layout
@@ -214,10 +214,13 @@ pub fn custom_request(vms: bool, nodes: &str, layout: &str) -> Result<UpRequest,
         .and_then(|(k, m)| Some((k.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?)))
         .ok_or_else(|| format!("the layout {layout:?} is not k+m (2+1, 4+2)"))?;
     if k == 0 {
-        return Err("a layout needs at least one data piece (k)".to_string());
+        return Err(t("azctl-form-layout-no-data"));
     }
     if k + m != n {
-        return Err(format!("a {k}+{m} block has {} nodes, not {n}", k + m));
+        return Err(t_args(
+            "azctl-form-layout-nodes",
+            &[("k", Arg::from(k)), ("m", Arg::from(m)), ("need", Arg::from(k + m)), ("n", Arg::from(n))],
+        ));
     }
     Ok(UpRequest {
         vms,
@@ -474,7 +477,7 @@ pub fn node_add_blocked(quick: &DevStatusDoc, adding: bool, host_mb: Option<u64>
 pub fn disk_add_call(node: &str, vms: bool, size: &str) -> Result<Call, String> {
     let node = node.trim();
     if node.is_empty() {
-        return Err("pick the node the disk goes to".to_string());
+        return Err(t("azctl-form-pick-node"));
     }
     let size = size.trim();
     Ok(Call::DevDiskAdd {
@@ -502,10 +505,10 @@ pub fn down_args() -> Vec<String> {
 pub fn drive_create_args(tier: &str, name: &str) -> Result<Vec<String>, String> {
     let (tier, name) = (tier.trim(), name.trim());
     if tier.is_empty() {
-        return Err("the tier is missing (100GB, 1TB)".to_string());
+        return Err(t("azctl-form-tier"));
     }
     if name.is_empty() {
-        return Err("the drive needs a name".to_string());
+        return Err(t("azctl-form-drive-name"));
     }
     Ok(["dev", "drive", "create", "--tier", tier, "--name", name]
         .iter()

@@ -835,7 +835,10 @@ fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
         for srv in map.servers.iter().filter(|s| s.dc == dc.id) {
             let sum = d.servers.iter().find(|x| x.id == srv.id);
             let waiting = sum.is_some_and(|x| x.pending);
-            let mut line = vec![text(format!("{} ({})", srv.name, srv.id))];
+            let mut line = vec![crate::ui::tip_words(
+                text(srv.name.clone()),
+                t_args("azctl-servers-server-id", &[("id", Arg::from(srv.id))]),
+            )];
             if let Some(x) = sum {
                 line.push(badge(
                     t_args(
@@ -1036,15 +1039,8 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
 }
 
 fn duration(secs: u64, rate: u64) -> String {
-    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
-    let t = if d > 0 {
-        format!("{d} d {h} h")
-    } else if h > 0 {
-        format!("{h} h {m} min")
-    } else {
-        format!("{m} min")
-    };
-    format!("{t} ({} MB/s)", count(rate / 1_000_000))
+    let time = crate::format::duration(i64::try_from(secs).unwrap_or(i64::MAX));
+    format!("{time} ({} MB/s)", count(rate / 1_000_000))
 }
 
 /// How far the published epoch has spread over the nodes.
