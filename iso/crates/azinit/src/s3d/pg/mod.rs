@@ -545,6 +545,7 @@ impl PgEngine {
         };
         let paused = self.paused(now);
         let mut lost = 0u64;
+        let surveyed_all = survey_errors.is_empty();
         let mut errors: Vec<String> = survey_errors;
         // a disk failing or leaving mid-pass changes the view: the pass stops and plans again,
         // so the groups that fall to 4 of 6 by it come first
@@ -667,7 +668,23 @@ impl PgEngine {
                 ),
             );
         }
-        let settled = tasks.is_empty();
+        // settled: no group needs a shard rebuilt or moved under this view. A group the survey
+        // found uneven only for writes in flight counts as in place once its listing says so.
+        let in_place = |pg: u32| {
+            report
+                .healed
+                .iter()
+                .find(|(p, _)| *p == pg)
+                .is_some_and(|(_, h)| h.in_place())
+        };
+        let settled = tasks.is_empty()
+            || (!paused
+                && surveyed_all
+                && !self.stop.load(Ordering::Relaxed)
+                && tasks.iter().all(|t| in_place(t.pg))
+                && report.pushed.iter().all(|(_, p)| {
+                    p.copied == 0 && p.deleted == 0 && p.left == 0 && p.errors.is_empty()
+                }));
         if settled {
             self.settled();
             *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()) = Some(view.epoch());

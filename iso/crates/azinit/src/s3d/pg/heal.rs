@@ -69,7 +69,23 @@ pub struct Healed {
     pub wrong: u64,
     /// Chunks left alone because a home holds a deleted shard of them.
     pub deleted: u64,
+    /// Of `waiting`, the shards whose writer is still sending them.
+    pub young: u64,
     pub errors: Vec<String>,
+}
+
+impl Healed {
+    /// Nothing of the group waits for the engine: every chunk whole at its homes, being written
+    /// by its writer, or being deleted. A group the survey found uneven for a write in flight
+    /// (its digests are asked disk by disk) is in place.
+    pub fn in_place(&self) -> bool {
+        self.listed
+            && self.errors.is_empty()
+            && self.rebuilt == 0
+            && self.lost == 0
+            && self.wrong == 0
+            && self.waiting == self.young
+    }
 }
 
 /// What one pass heals with.
@@ -318,6 +334,7 @@ async fn run_batch(
         });
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
+            out.young = out.young.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);
             continue;
         }
