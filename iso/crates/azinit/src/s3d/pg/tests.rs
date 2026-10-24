@@ -1012,3 +1012,37 @@ async fn building_the_view_leaves_the_runtime_free_for_other_requests() {
         "the runtime ran nothing else while the view was built"
     );
 }
+
+/// A shard that lands on the home of another position of its group after the disk's full stray
+/// scan (a writer still on the earlier map: a server's own disks take its shards without asking).
+/// The group's repair waits for that copy to go home, so the next pass looks inside the groups
+/// the survey found unsettled too, not only the ones the disk has no position in; else the
+/// group stays "to work on, 0 bytes left" until the weekly full scan.
+#[tokio::test]
+async fn a_stray_on_another_positions_home_after_the_full_scan_goes_home_on_the_next_pass() {
+    let s = Stage0::new();
+    let first = chunk(10);
+    write(&s, &first, &[]).await;
+    let r = s.pass(NOW).await;
+    assert!(r.histogram.complete());
+    let c = chunks(40)
+        .into_iter()
+        .find(|c| c.pg != first.pg)
+        .unwrap();
+    write(&s, &c, &[2]).await;
+    let p = s.placement(c.pg);
+    let member = p.disks[0];
+    put_on(&s, &c, 2, member, &c.shards[2]).await;
+    let r = s.pass(NOW + 30).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == member).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (1, 1),
+        "the stray on a home of the group goes home without a full scan"
+    );
+    assert_eq!(
+        read(&s, p.disks[2], &c, 2).await.as_deref(),
+        Some(&c.shards[2][..])
+    );
+    assert!(s.pass(NOW + 60).await.tasks.is_empty(), "settled");
+}
