@@ -396,6 +396,7 @@ dependencies = [
  "turmoil",
  "windows-sys 0.61.2",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
