@@ -192,6 +192,9 @@ class AzcloudClient(SyncClient):
                 "--prefix", self.prefix(world), "--disk-reserve", str(dev.reserve)]
         if dev.settle_ms:
             argv += ["--file-settle-ms", str(dev.settle_ms)]
+        if dev.max_file < 1 << 40:
+            # The largest file this device takes, in whole MiB (FAT32's 4 GiB - 1 is 4095).
+            argv += ["--max-file-mb", str(dev.max_file // (1024 * 1024))]
         if confirm:
             argv.append("--allow-mass-delete")
         return argv, dict(os.environ, **(env or {}))
