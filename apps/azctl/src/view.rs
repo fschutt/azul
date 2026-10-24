@@ -657,6 +657,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
+        Page::Setup => crate::setup::view(s, app),
         Page::Settings => settings(s, app),
         Page::Images => images(s, app),
         Page::Runbooks => runbooks_page(s, app),
@@ -3018,6 +3019,9 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
             repo.add_child(quiet(t_args("azctl-keys-repository", &[("path", Arg::from(&l.repo))])));
+            if let Some(why) = &l.history_error {
+                repo.add_child(quiet(t_args("azctl-keys-history-error", &[("why", Arg::from(why))])));
+            }
             let rows = l
                 .files
                 .iter()
@@ -5396,6 +5400,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         3 => crate::cover::knobs(&mut col, s, app),
         4 => settings_appearance(&mut col, s, app),
         5 => crate::localtest::page(&mut col, s, app),
+        crate::pages::SETTINGS_SETUP => crate::setup::settings_page(&mut col, s, app),
         _ => settings_azctl(&mut col, s, app),
     }
     col

@@ -58,8 +58,6 @@ pub fn words(tool: Tool) -> &'static str {
         Tool::QemuX86 => "QEMU for x86 VMs",
         Tool::QemuArm => "QEMU for Arm VMs",
         Tool::Sqld => "the database server (sqld)",
-        Tool::Node => "Node.js",
-        Tool::Wrangler => "wrangler",
         Tool::IrohRelay => "the relay program (iroh-relay)",
         Tool::AzDrive => "AzDrive",
         Tool::StateDir => "the state folder",
@@ -86,8 +84,6 @@ fn cli_hint(tool: Tool) -> &'static str {
         }
         Tool::QemuX86 | Tool::QemuArm => "install QEMU",
         Tool::Sqld => "run `azctl build fetch`, or install `turso`",
-        Tool::Node => "install Node.js",
-        Tool::Wrangler => "install it with `npm install -g wrangler`",
         Tool::IrohRelay => "install it with `local/relay.sh up`",
         Tool::AzDrive => "build it in the azul checkout, or pass --azul",
         Tool::StateDir => "set a folder",
@@ -151,7 +147,7 @@ pub fn report() -> LocalReport {
                     Tool::Azinit => Need::Processes,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
-                    Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler | Tool::AzDrive => {
+                    Tool::QemuX86 | Tool::QemuArm | Tool::AzDrive => {
                         Need::Optional
                     }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,

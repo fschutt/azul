@@ -255,7 +255,7 @@ follows) and Local testing.
 
 Local testing configures the local test environment, with no fixed paths: the programs and
 folders it uses (the server program for process mode, the VMs' system image and blank disks,
-QEMU for Intel/AMD and Arm, the database server, Node.js, wrangler, the relay program, the data
+QEMU for Intel/AMD and Arm, the database server, the relay program, AzDrive, the data
 folder), each with what AzCtl found and where (next to AzCtl, inside its app, built in the source
 folder, a folder of programs, Homebrew, its downloads), its version, Found / Missing / Not needed,
 Browse and Use for another place it was found; the services (the first port, each service on or

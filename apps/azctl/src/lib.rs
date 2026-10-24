@@ -98,6 +98,7 @@ pub mod pages;
 pub mod recovery;
 pub mod runner;
 pub mod servers;
+pub mod setup;
 pub mod ui;
 pub mod view;
 
@@ -140,7 +141,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 20] = [
+pub const SCREENS: [&str; 21] = [
     "overview",
     "connections",
     "capacity",
@@ -158,6 +159,7 @@ pub const SCREENS: [&str; 20] = [
     "local",
     "finance",
     "prices",
+    "setup",
     "settings",
     "runbooks",
     "help",
@@ -459,6 +461,8 @@ pub struct AzCtl {
     pub local_cfg: azctl::localcfg::LocalConfig,
     /// What Save refused on Settings > Local testing (cleared by a Save that kept the fields).
     pub lt_problems: Vec<azctl::localcfg::Problem>,
+    /// The Setup page's fields and open editor ([`setup`]).
+    pub setup: setup::SetupState,
 }
 
 impl AzCtl {
@@ -892,6 +896,8 @@ pub enum Act {
     SaveProviderProject,
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
+    /// A button of the Setup page: the checklist's, or a setup screen's ([`setup::act`]).
+    Setup(setup::SetupAct),
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1216,6 +1222,9 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         // handed to the run: AzCtl keeps no copy
         s.forms.clear(Field::SrvIpmiPassword);
     }
+    if let ActionKind::Setup(label) = c.request.kind {
+        setup::forget_secret(s, label);
+    }
 }
 
 /// The variables an action's plan and run get: the secrets its form holds, which never go on
@@ -1223,6 +1232,7 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
 fn request_vars(s: &AzCtl, request: &ActionRequest) -> Vec<(String, String)> {
     match request.kind {
         ActionKind::ServerAdd => servers::add_vars(&s.forms),
+        ActionKind::Setup(label) => setup::vars_of(s, label),
         _ => Vec::new(),
     }
 }
@@ -1458,7 +1468,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
         }
         Purpose::Run(request) => {
-            if request.kind == ActionKind::SecretsInit {
+            if matches!(request.kind, ActionKind::SecretsInit | ActionKind::Setup(setup::SECRETS_INIT)) {
                 // a new identity's private key: its own step, never the outcome or a log
                 let step = recovery::RecoveryStep::of_answer(done.answer.as_ref())
                     .or_else(|| recovery::RecoveryStep::take_from(&mut parsed));
@@ -2665,9 +2675,12 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::Browse { field, folder } => browse(app, field, folder),
         Act::LocalSettingsUse { field, path } => s.forms.set(field, &path),
+        Act::Setup(a) => setup::act(app, s, info, a),
         Act::RecoveryClose => {
             if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
-                s.recovery = None;
+                if let Some(r) = s.recovery.take() {
+                    setup::recovery_closed(s, info, &r.public_key);
+                }
                 println!("AZCTL_RECOVERY_CLOSED");
             }
         }
@@ -3016,10 +3029,12 @@ pub extern "C" fn on_confirm_closed(mut data: RefAny, _info: CallbackInfo, _stat
 
 /// The recovery step's close button: as its Close, only once the key is stored (the step stays
 /// open otherwise; it is drawn open on the next layout).
-pub extern "C" fn on_recovery_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+pub extern "C" fn on_recovery_closed(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
     if let Some(mut s) = data.downcast_mut::<AzCtl>() {
         if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
-            s.recovery = None;
+            if let Some(r) = s.recovery.take() {
+                setup::recovery_closed(&s, &mut info, &r.public_key);
+            }
             println!("AZCTL_RECOVERY_CLOSED");
         }
     }
@@ -3227,12 +3242,17 @@ pub fn start() {
             .and_then(|k| k.settings.get(key).map(str::to_string))
     };
     let remembered = setting(ENV_KEY).filter(|e| args::env_name_ok(e));
+    // the first start (no environment chosen yet, none asked for) opens the Setup page
+    let first_start = remembered.is_none() && parsed.env.is_none();
     let local_cfg = localtest::load(setting(localtest::SETTINGS_KEY).as_deref());
     let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| args::env_name_ok(e));
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
     let state = AzCtl {
         kit: kit_ref.clone(),
-        page: screen.as_deref().and_then(Page::named).unwrap_or_default(),
+        page: screen
+            .as_deref()
+            .and_then(Page::named)
+            .unwrap_or(if first_start { Page::Setup } else { Page::default() }),
         env,
         env_source,
         backend: runner::Backend::of_this_process(),
@@ -3266,6 +3286,7 @@ pub fn start() {
         recovery: None,
         local_cfg: local_cfg.clone(),
         lt_problems: Vec::new(),
+        setup: setup::SetupState::default(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

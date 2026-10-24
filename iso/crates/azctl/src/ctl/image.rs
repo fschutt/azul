@@ -198,17 +198,16 @@ pub fn local_checks(
     (Some(m), out)
 }
 
-/// The commit a tag points at, in the repository azctl runs in.
-fn tag_commit(tag: &str) -> Option<String> {
-    let iso = super::build::iso_dir().ok()?;
-    let o = crate::ctx::command("git")
-        .args(["rev-list", "-n", "1", tag])
-        .current_dir(iso)
-        .output()
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+/// The check of a manifest's commit against what GitHub says its tag names (`tag`: that answer).
+/// A dev image is built from a commit, not a tag, so it passes without one.
+pub fn tag_check(m: &ImageManifest, tag: anyhow::Result<Option<String>>) -> Result<String, String> {
+    match (m.channel, tag) {
+        (_, Ok(Some(c))) if c == m.commit => Ok(c),
+        (_, Ok(Some(c))) => Err(format!("tag {} is {c}, the manifest says {}", m.version, m.commit)),
+        (Channel::Dev, _) => Ok(format!("a dev image of {}", m.commit)),
+        (Channel::Release, Ok(None)) => Err(format!("the repository on GitHub has no tag {}", m.version)),
+        (Channel::Release, Err(e)) => Err(format!("the tag {} could not be looked up: {e:#}", m.version)),
+    }
 }
 
 /// The checks that read the control database: the manifest's commit is its tag's, the version is
@@ -216,18 +215,14 @@ fn tag_commit(tag: &str) -> Option<String> {
 /// the same device set.
 async fn control_checks(ctl: &Ctl, m: &ImageManifest) -> Vec<Check> {
     let mut out = Vec::new();
-    out.push(check(
-        "the manifest's commit is its tag's",
-        match (m.channel, tag_commit(&m.version)) {
-            (_, Some(c)) if c == m.commit => Ok(c),
-            (_, Some(c)) => Err(format!(
-                "tag {} is {c}, the manifest says {}",
-                m.version, m.commit
-            )),
-            (Channel::Dev, None) => Ok(format!("a dev image of {}", m.commit)),
-            (Channel::Release, None) => Err(format!("no tag {} in this repository", m.version)),
+    let tag = match m.channel {
+        Channel::Release => match super::github::GitHub::configured() {
+            Ok(gh) => gh.tag_commit(&m.version).await,
+            Err(e) => Err(e),
         },
-    ));
+        Channel::Dev => Ok(None),
+    };
+    out.push(check("the manifest's commit is its tag's", tag_check(m, tag)));
     let existing = ctl
         .rows(
             "select version, state from images where image_slug = ?",
@@ -317,25 +312,18 @@ pub struct ImportDoc {
 }
 
 /// `image import-ci --run <id> | --dir <path>`: the CI artifact of one image into its staging
-/// directory, then every check. A finding is not an error: the document lists it and the exit is 1.
-pub async fn import_ci(
-    ctl: &Ctl,
-    run: Option<&str>,
-    dir: Option<&Path>,
-    image_slug: &str,
-    version: &str,
-) -> anyhow::Result<ImportDoc> {
+/// directory (a run's from GitHub's API, ctl/github.rs), then every check. A finding is not an
+/// error: the document lists it and the exit is 1.
+pub async fn import_ci(ctl: &Ctl, run: Option<&str>, dir: Option<&Path>, image_slug: &str, version: &str) -> anyhow::Result<ImportDoc> {
     let stage = staging(image_slug, version)?;
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     match (run, dir) {
         (Some(id), None) => {
             let name = format!("image-{image_slug}-{version}");
-            let st = crate::ctx::command("gh")
-                .args(["run", "download", id, "--name", &name, "--dir"])
-                .arg(&stage)
-                .status()?;
-            anyhow::ensure!(st.success(), "gh run download {id} --name {name} failed");
+            let gh = super::github::GitHub::configured()?;
+            let artifact = gh.run_artifact(id, &name).await?;
+            gh.download_artifact(&artifact, &stage).await?;
         }
         (None, Some(d)) => {
             for f in [
@@ -853,7 +841,7 @@ pub fn check_approval(
     azlin_proto::approval::check_activation(&[text.to_string()], bytes, m, kid, &set, now)
 }
 
-async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
+pub(super) async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
     Ok(ctl
         .rows(
             "select seq, doc, sigs from approver_sets order by seq",
@@ -1519,7 +1507,7 @@ mod tests {
             std::fs::read(d.path().join("manifest.json")).unwrap()
         })
         .unwrap();
-        assert!(tag_commit("v99.98.97").is_none());
+        assert!(tag_check(&m, Ok(None)).is_err(), "no tag: a release is refused");
         assert_eq!(m.channel, Channel::Release);
     }
 

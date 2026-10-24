@@ -39,6 +39,8 @@ pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod git;
+pub mod github;
 pub mod health;
 pub mod hetzner_dns;
 pub mod http;
@@ -68,11 +70,13 @@ pub mod relkey;
 pub mod secrets;
 pub mod servers;
 pub mod settlement;
+pub mod setup;
 pub mod sites;
 pub mod speed;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
+pub mod tools;
 pub mod trial;
 pub mod verify;
 pub mod vm;
@@ -92,6 +96,12 @@ mod map_tests;
 mod prices_tests;
 #[cfg(test)]
 mod review_tests;
+// a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
+#[cfg(test)]
+pub(crate) mod stub_http;
+// a writer a test reads a run's output back from
+#[cfg(test)]
+pub(crate) mod test_io;
 #[cfg(test)]
 mod trial_tests;
 
@@ -1026,7 +1036,7 @@ pub enum ReleaseKeyCmd {
 pub enum ImageCmd {
     /// The images in the control database, newest first, with their state and approvals.
     List,
-    /// A CI artifact (`gh run download`, or a directory) into the staging directory, checked:
+    /// A CI artifact (a run's, from GitHub, or a directory) into the staging directory, checked:
     /// SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered
     /// profiles with equal device sets, the size cap, every chunk's hash.
     ImportCi {
@@ -5060,7 +5070,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Err(out::err(out::USAGE, why));
                     };
                     live_guard_unless(dry_run, &e, yes)?;
-                    secrets::push(&cfg, &e, target, dry_run)?;
+                    secrets::push(&cfg, &e, target, dry_run).await?;
                 }
                 SecretsCmd::Rotate {
                     name,
@@ -5549,6 +5559,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     share_c,
                                     offline_export,
                                     pass: passphrase_of(passphrase_stdin),
+                                    passphrases: None,
                                     dry_run,
                                 },
                             )?;
