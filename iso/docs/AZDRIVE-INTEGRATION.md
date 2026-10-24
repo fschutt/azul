@@ -395,10 +395,23 @@ What the app must know besides the format:
   not spent. A token of another tier without `change_tier` buys its month's worth in the drive's
   tier.
 - **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
-  days after that, and then goes to an operator's review. The account policy deletes nothing
-  (V7): the drive stays read-only with its files, its owner can still read, delete and pay to
-  write again, and only an operator who reviewed it deletes it. AzDrive reminds 30, 7 and 1 days
-  before each of these, unless a month is kept for the drive.
+  days after that (AzDrive copies every file to `~/Azlin rescue/<drive>` meanwhile), and is then
+  locked (`archived`): nothing is read or written, a refresh is refused `403 drive_archived` with
+  the drive's `ArchiveWire` (the device keeps its token, its family does not run out idle), the
+  status names `archive`, and the operator moves its files to an offline disk
+  (`azctl archive`), where they are kept ten years at the least and never deleted by age. The
+  account policy deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
+  month is kept for the drive, and shows a bar with the exact days while it is unpaid.
+- **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`,
+  then `POST /v1/drives/{id}/archive/proof` with the challenge signed as
+  `archive-restore:<drive>:<challenge>` by a recovery key or by the device key this device
+  registered while the drive was open (`POST /v1/drives/{id}/device_keys`, signed
+  `device-key:<drive>:<public key>`; the kit's daily look does it once) - and pays three months
+  (`RESTORE_OWED_SECS`): period tokens on a locked drive count from its old period end and are
+  refused `403 archive_proof_required` (not spent) before the proof. Proven and paid through
+  `pay_through`, the drive opens at once if its files never left the servers, else it is
+  `restore_pending` until the operator brings them back (`azctl archive import`); the days paid
+  beyond `pay_through` start when it is back.
 - **Every request says which app and contract it is: `x-azlin-client: azdrive/0.3.0; contract=3`**
   (azlin-contract `ClientHello`; the kit stamps it on every token-server, node and iroh call). The
   token server and every node hold it against the contract's `ClientMinimum` (`MIN_CONTRACT`, the
