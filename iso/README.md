@@ -8,7 +8,8 @@ security model, with the stage ladder and every decision. What is built and
 proven is [STATUS.md](STATUS.md), what is left [NEXT.md](NEXT.md), and the map of every document is the
 [Docs map](../README.md#docs-map).
 
-Three programs; the core code is shared, and `azctl` links `azinit` as a library:
+Three programs; the core code is shared, `azctl` links `azinit` as a library, and the azctl CLI is a thin
+command line over the azctl library (`crates/azctl/src/lib.rs`), which the AzCtl GUI (`apps/azctl`) links too:
 
 | Program | Build | What |
 |---|---|---|

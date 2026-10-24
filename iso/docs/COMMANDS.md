@@ -5555,6 +5555,7 @@ Options:
       --yes              Answer yes to confirmations (scripted tests against a test account only)
       --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --key <KEY>        
+      --dry-run          The plan only: what it reads and writes back (nothing is changed)
   -h, --help             Print help
 ```
 

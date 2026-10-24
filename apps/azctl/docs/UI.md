@@ -11,6 +11,15 @@ explains the card, short verbs on the buttons, and a context menu on every table
 row's own actions, Copy row, Copy a cell). Anything that costs money, deletes something or changes
 the fleet shows its plan first and runs only after Confirm.
 
+azctl is built in: AzCtl links the azctl library and runs every page's command in its own process,
+one job thread per command (`src/runner.rs`); `status`, `image list` and `alerts silence list` come
+back as the library's own structs, the rest as the documents of iso/docs/AZCTL-JSON.md. Nothing has
+to be installed beside AzCtl, there is no binary to set on the Settings page, and the window never
+asks you to type a command: azctl's words come without the commands they quote for a terminal, and
+every action is a button or a form. What has to keep running after its job (the local environment's
+servers, a scheduled backup) runs as `AzCtl --cli <azctl arguments>`. Cancel stops a command at its
+next step.
+
 ## Overview
 
 ![Overview](screenshots/01-overview.png)

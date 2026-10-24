@@ -1,9 +1,23 @@
 # azctl --json: the machine contract
 
-`azctl --json <command>` prints ONE JSON document on stdout instead of the text a person reads. The
-AzCtl GUI (`apps/azctl`) drives azctl only through this mode: it runs `azctl --json --env <env> ...`
-as a subprocess, parses the document and renders it. azctl stays the one implementation; every
-command builds its document first and renders the text from the same struct, so the two never drift.
+`azctl --json <command>` prints ONE JSON document on stdout instead of the text a person reads.
+azctl is a library (`iso/crates/azctl`, `azctl::run(args, Io)`) with a thin command line in front of
+it, and the AzCtl GUI (`apps/azctl`) links the same library: it runs `--json --env <env> ...` in its
+own process, one run per job with writers of its own, and reads the document the run writes. The
+documents are the serialization of the library's structs: every command builds its struct first and
+renders the text a person reads from it, so the two never drift. For `status`, `image list` and
+`alerts silence list` the GUI skips the JSON altogether and calls the library typed
+(`azctl::api::status | images | silences`), which answers the same structs (`StatusDoc`,
+`ImagesDoc`, `SilencesDoc`), or the error document's fields (`azctl::api::Failure`); a document of
+these commands reads into those structs, missing fields as their default. No azctl binary has to be
+installed for the GUI; what must outlive a job (the local environment's servers, the scheduled jobs)
+starts the GUI itself as `AzCtl --cli <args>`.
+
+A run of the library never ends the process and never prints past its `Io`: help and usage errors
+come back as exit codes, and a run's variables, `--json` state and HTTP client are its own. A run
+stopped by its cancel flag (the GUI's Cancel) prints no document and returns 130, as an interrupted
+CLI run does. The server roles (`token`, `lb`, `proxy`, `acme-mock`, `pay-sandbox`) run only in a
+process of their own.
 
 Contract version: **1** (the `contract` field of every document). Fields may be ADDED in version 1;
 renaming or removing one, or changing its type, bumps the contract.
