@@ -128,3 +128,34 @@ fn no_word_names_a_switch_a_tool_command_an_internal_paper_or_a_config_file() {
         assert!(!decision, "{what} names a decision's id: {words}");
     }
 }
+
+/// A form's check speaks the window's language: no message the operator reads is an English
+/// literal in the code. Only the reads of a document azctl never sends stay as they are.
+#[test]
+fn no_form_check_answers_in_an_english_literal() {
+    const INTERNAL: &[&str] = &[
+        "is no return", "is no finance read", "is no file of the books", "is no period",
+        "is no prices read",
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(&dir).expect("src").flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("a source file");
+        for (n, line) in source.lines().enumerate() {
+            let english = ["Err(\"", "Err(format!(\"", "|| format!(\"", "|_| format!(\"", "form_error(s, Page::"]
+                .iter()
+                .any(|open| {
+                    line.find(open).is_some_and(|at| {
+                        let rest = &line[at + open.len()..];
+                        let rest = rest.split_once(", \"").map_or(rest, |(_, r)| r);
+                        rest.starts_with(|c: char| c.is_ascii_lowercase() || c == '{')
+                    })
+                });
+            let internal = INTERNAL.iter().any(|i| line.contains(i));
+            assert!(!english || internal, "{}:{}: {line}", path.display(), n + 1);
+        }
+    }
+}

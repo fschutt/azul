@@ -212,7 +212,7 @@ pub fn custom_request(vms: bool, nodes: &str, layout: &str) -> Result<UpRequest,
     let (k, m) = layout
         .split_once('+')
         .and_then(|(k, m)| Some((k.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?)))
-        .ok_or_else(|| format!("the layout {layout:?} is not k+m (2+1, 4+2)"))?;
+        .ok_or_else(|| t_args("azctl-form-not-layout", &[("layout", Arg::from(layout))]))?;
     if k == 0 {
         return Err(t("azctl-form-layout-no-data"));
     }
