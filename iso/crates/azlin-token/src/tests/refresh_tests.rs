@@ -68,12 +68,15 @@ fn answers(f: &FamilyRow, status: &str, period_until: i64) -> Vec<(&'static str,
             }
         }
     }
-    // the idle check asks the drive's period on its own
+    // the idle check asks the drive's period and status on its own (a locked drive never idles out)
     a.insert(
         0,
         (
-            "select period_until from drives where id",
-            vec![vec![("period_until", json!(period_until))]],
+            "select period_until, status from drives where id",
+            vec![vec![
+                ("period_until", json!(period_until)),
+                ("status", json!(status)),
+            ]],
         ),
     );
     a
