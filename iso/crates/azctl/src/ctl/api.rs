@@ -12,6 +12,9 @@ pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
+/// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
+/// for an operation that signs ([`Io::with_keyring`]).
+pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
 pub use super::ops::{
     thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds,
 };

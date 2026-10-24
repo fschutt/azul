@@ -1066,11 +1066,12 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
             },
         });
     }
-    let master = ctl.token_master().ok();
+    // what the keychain holds, from the public halves: a status unlocks no key
+    let (master, next) = ctl.master_pins();
     let gens = ctl.generations().await.unwrap_or_default();
     let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS;
     let generations = generation_states(&gens, t, overlap);
-    let pending = !super::dev::is_dev(env) && ctl.token_master_next().is_some();
+    let pending = !super::dev::is_dev(env) && next.is_some();
     let mut block_secrets = Vec::new();
     for b in ctl.blocks().await? {
         let rows = ctl
@@ -1155,7 +1156,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         },
         generations,
         jwt_seed: Present {
-            present: super::control::jwt_seed(env).is_some(),
+            present: keychain::public(&config::secret_name(env, "jwt-seed")).is_some(),
         },
         node_admin_tokens,
         node_tokens,

@@ -6853,7 +6853,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )?;
                     }
                     MapKeyCmd::Show => {
-                        let k = map::map_key(&e).ok_or_else(|| {
+                        let k = map::own_anchor(&e).ok_or_else(|| {
                             out::err(
                                 out::NOT_CONFIGURED,
                                 "no map key in this keychain: `azctl map key init`",

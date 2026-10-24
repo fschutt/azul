@@ -9,7 +9,7 @@ use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
-use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
+use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::rowsig;
 
@@ -374,6 +374,16 @@ impl Ctl {
             )
         })?;
         MasterKey::parse_list(&s).map_err(|e| anyhow::anyhow!("token-master: {e}"))
+    }
+
+    /// The public halves of the keychain's newest token-master generation and of the next one an
+    /// unfinished rotation left: what checks a row's signature, read without unlocking a master.
+    pub fn master_pins(&self) -> (Option<Pin>, Option<Pin>) {
+        let first = |name: &str| {
+            let list = keychain::public(&secret_name(&self.env, name))?;
+            list.split(',').find_map(|a| Pin::parse_anchor(a).ok())
+        };
+        (first("token-master"), first("token-master-next"))
     }
 
     /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`).

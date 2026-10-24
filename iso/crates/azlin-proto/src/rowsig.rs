@@ -1047,6 +1047,17 @@ pub fn node_signed(masters: &[MasterKey], n: &Node, sig: &RowSig) -> bool {
     signed_by_any(masters, &node_msg(n, sig.version), sig.sig.as_deref())
 }
 
+/// [`node_signed`] with the generations' public keys alone: what checks a row without the
+/// masters themselves.
+pub fn node_signed_by_pins(pins: &[crate::master::Pin], n: &Node, sig: &RowSig) -> bool {
+    let Some(s) = sig.sig.as_deref().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let msg = node_msg(n, sig.version);
+    pins.iter()
+        .any(|p| crate::keys::ed::verify_b64(&p.pubkey, &msg, s).is_ok())
+}
+
 /// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
 /// generation, an anchor, a rollout, a rotation), and an unsigned one only when `adopt` (the rows
 /// from before the signatures, once): a row a Turso writer forged or added unsigned stays as it
