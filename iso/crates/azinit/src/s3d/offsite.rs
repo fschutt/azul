@@ -1,7 +1,9 @@
 //! The off-site copy of the one-server stage. While all shards sit in one server, a fire, a theft
 //! or a cancelled contract would lose everything; so every committed object is copied, as the
-//! ciphertext the server holds, to another provider's WebDAV storage (a Hetzner Storage Box),
-//! minutes behind. The copy is not part of the ack rule.
+//! ciphertext the server holds, to another provider's WebDAV storage, minutes behind. Any server
+//! that speaks WebDAV (RFC 4918 class 1) will do: the client probes for it, asks only what the
+//! standard has every server answer, and copes with the quirks of servers in the field. The
+//! copy is not part of the ack rule.
 //!
 //! The leader's copier follows the object versions in log order with a cursor, reads each through
 //! the normal read path and uploads it with a small JSON sidecar (bucket, key, version, headers).
@@ -35,6 +37,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -106,9 +109,73 @@ pub enum DavError {
     },
     #[error("{0} is longer than {1} bytes")]
     TooLarge(String, usize),
+    /// 507 Insufficient Storage: the target's quota is used up.
+    #[error("{op} {path}: the target is full (507 Insufficient Storage): free space there or raise its quota")]
+    Full { op: &'static str, path: String },
+    /// The target is not a WebDAV server the copy can use.
+    #[error("the off-site target {0}")]
+    Unusable(String),
 }
 
-/// A small WebDAV client: PUT, GET (with a byte range), DELETE, MKCOL, PROPFIND at depth 1.
+/// What [`DavClient::probe`] found: the target's WebDAV compliance classes (OPTIONS' DAV header)
+/// and the methods it allows (its Allow header; empty when it sends none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    pub classes: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+/// The methods the copy uses: a target whose Allow header lacks one is refused.
+const NEEDED_METHODS: [&str; 6] = ["PUT", "GET", "DELETE", "MKCOL", "PROPFIND", "MOVE"];
+/// A PROPFIND that asks for the resource type alone: RFC 4918 reads an empty body as allprop,
+/// whose answer grows with every property the server keeps.
+const PROPFIND_BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+     <D:propfind xmlns:D=\"DAV:\"><D:prop><D:resourcetype/></D:prop></D:propfind>";
+const XML: &str = "application/xml; charset=utf-8";
+
+/// The error for a status the client did not expect; 507 is the target's quota.
+fn status_err(op: &'static str, path: &str, status: u16) -> DavError {
+    if status == 507 {
+        DavError::Full {
+            op,
+            path: path.to_string(),
+        }
+    } else {
+        DavError::Status {
+            op,
+            path: path.to_string(),
+            status,
+        }
+    }
+}
+
+/// `url` without a user or a password in it, for a status, a log or an error.
+pub fn shown_url(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(mut u) => {
+            // a URL that cannot hold a user cannot show one either
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        Err(_) => "(not a URL)".to_string(),
+    }
+}
+
+/// Whether `url` names this machine: plain http is fine there, the bytes never leave it.
+fn loopback(url: &reqwest::Url) -> bool {
+    url.host_str()
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+        .is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || h.parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+/// A WebDAV client for any server that speaks RFC 4918 class 1: PUT, GET (with a byte range),
+/// DELETE, MKCOL, MOVE, PROPFIND at Depth 0 and 1 (never at infinity, which many servers
+/// refuse), OPTIONS for the probe. Basic authentication, over https or to this machine.
 pub struct DavClient {
     /// The target's base URL, ending in `/`.
     base: String,
@@ -118,10 +185,17 @@ pub struct DavClient {
     http: reqwest::Client,
     /// Collections known to exist, so each is made once.
     dirs: Mutex<HashSet<String>>,
+    /// The probe passed: the target speaks WebDAV class 1 and the base exists. A conflict (409)
+    /// clears it, since the base may be gone.
+    ready: AtomicBool,
+    /// What the last probe found.
+    caps: Mutex<Option<Capabilities>>,
 }
 
 impl DavClient {
-    /// The client for node.toml's `[offsite]`; an error when no URL is set.
+    /// The client for node.toml's `[offsite]`; an error when no URL is set, when it carries a
+    /// user or a password (they have fields of their own), or when credentials would travel over
+    /// plain http to another machine.
     pub fn new(cfg: &OffsiteToml, http: reqwest::Client) -> Result<DavClient, String> {
         let url = cfg
             .url
@@ -129,8 +203,20 @@ impl DavClient {
             .map(str::trim)
             .filter(|u| !u.is_empty())
             .ok_or("no [offsite] url")?;
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(format!("[offsite] url {url}: not an http(s) URL"));
+        let shown = shown_url(url);
+        let parsed = reqwest::Url::parse(url).map_err(|e| format!("[offsite] url {shown}: {e}"))?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            return Err(format!("[offsite] url {shown}: not an http(s) URL"));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!(
+                "[offsite] url {shown}: the user and the password go in their own fields, not in the URL"
+            ));
+        }
+        if parsed.scheme() == "http" && cfg.user.is_some() && !loopback(&parsed) {
+            return Err(format!(
+                "[offsite] url {shown}: credentials go only over https (plain http only to this machine)"
+            ));
         }
         let base = if url.ends_with('/') {
             url.to_string()
@@ -142,6 +228,8 @@ impl DavClient {
             auth: cfg.user.clone().map(|u| (u, cfg.password.clone())),
             http,
             dirs: Mutex::new(HashSet::new()),
+            ready: AtomicBool::new(false),
+            caps: Mutex::new(None),
         })
     }
 
@@ -150,14 +238,22 @@ impl DavClient {
         &self.base
     }
 
-    fn req(&self, method: &str, path: &str) -> Result<reqwest::RequestBuilder, DavError> {
-        let m = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|e| DavError::Http(e.to_string()))?;
-        let r = self.http.request(m, format!("{}{path}", self.base));
-        Ok(match &self.auth {
+    fn method(method: &str) -> Result<reqwest::Method, DavError> {
+        reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| DavError::Http(e.to_string()))
+    }
+
+    fn with_auth(&self, r: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.auth {
             Some((u, p)) => r.basic_auth(u, p.as_ref()),
             None => r,
-        })
+        }
+    }
+
+    fn req(&self, method: &str, path: &str) -> Result<reqwest::RequestBuilder, DavError> {
+        let r = self
+            .http
+            .request(Self::method(method)?, format!("{}{path}", self.base));
+        Ok(self.with_auth(r))
     }
 
     async fn send(
@@ -169,6 +265,148 @@ impl DavClient {
             .send()
             .await
             .map_err(|e| DavError::Http(e.to_string()))
+    }
+
+    /// What the target is: its WebDAV compliance classes and the methods it allows, and its base
+    /// collection, made when it is not there yet. The copy needs class 1 (RFC 4918) and PUT, GET,
+    /// DELETE, MKCOL, PROPFIND and MOVE; a target without them is refused before anything is
+    /// written to it. A server that sends no Allow header is taken at its class.
+    pub async fn probe(&self) -> Result<Capabilities, DavError> {
+        let mut r = self.send(self.req("OPTIONS", "")?, SMALL_SECS).await?;
+        if r.status().as_u16() == 404 {
+            // some servers answer OPTIONS only for what exists
+            self.ensure_base().await?;
+            r = self.send(self.req("OPTIONS", "")?, SMALL_SECS).await?;
+        }
+        let status = r.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(status_err("OPTIONS", "", status));
+        }
+        let values = |name: &str| -> Vec<String> {
+            r.headers()
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .collect()
+        };
+        let caps = Capabilities {
+            classes: values("dav"),
+            allow: values("allow")
+                .into_iter()
+                .map(|m| m.to_ascii_uppercase())
+                .collect(),
+        };
+        if !caps.classes.iter().any(|c| c == "1") {
+            let said = if caps.classes.is_empty() {
+                "no DAV header".to_string()
+            } else {
+                format!("DAV: {}", caps.classes.join(", "))
+            };
+            return Err(DavError::Unusable(format!(
+                "{} answers OPTIONS with {said}, without class 1: not a WebDAV server",
+                shown_url(&self.base)
+            )));
+        }
+        let missing: Vec<&str> = NEEDED_METHODS
+            .iter()
+            .copied()
+            .filter(|m| !caps.allow.is_empty() && !caps.allow.iter().any(|a| a == *m))
+            .collect();
+        if !missing.is_empty() {
+            return Err(DavError::Unusable(format!(
+                "{} does not allow {}, which the copy uses",
+                shown_url(&self.base),
+                missing.join(", ")
+            )));
+        }
+        self.ensure_base().await?;
+        Ok(caps)
+    }
+
+    /// [`DavClient::probe`] once: the copier, a restore and `backup export --offsite` call it
+    /// before they use the target, and again after a conflict.
+    pub async fn ready(&self) -> Result<(), DavError> {
+        if self.ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let caps = self.probe().await?;
+        *self.caps.lock().unwrap_or_else(|p| p.into_inner()) = Some(caps);
+        self.ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// What the last probe found; none before one passed.
+    pub fn capabilities(&self) -> Option<Capabilities> {
+        self.caps.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// After a 409 the collections this client made may be gone, the base too (an operator
+    /// tidied the target): it makes them again, from the probe on.
+    fn forget_collections(&self) {
+        self.dirs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.ready.store(false, Ordering::Release);
+    }
+
+    /// Makes the base collection when it is not there: from the base up while a strict server
+    /// answers 409 (its parent is missing too), then down again, each made inside one that exists.
+    async fn ensure_base(&self) -> Result<(), DavError> {
+        let r = self
+            .req("PROPFIND", "")?
+            .header("depth", "0")
+            .header(http::header::CONTENT_TYPE, XML)
+            .body(PROPFIND_BODY);
+        match self.send(r, SMALL_SECS).await?.status().as_u16() {
+            200 | 207 => return Ok(()),
+            // whatever this client made under a base that is gone is gone with it
+            404 => self.dirs.lock().unwrap_or_else(|p| p.into_inner()).clear(),
+            405 | 501 => {
+                return Err(DavError::Unusable(format!(
+                    "{} does not answer PROPFIND: not a WebDAV server",
+                    shown_url(&self.base)
+                )))
+            }
+            s => return Err(status_err("PROPFIND", "", s)),
+        }
+        let url = reqwest::Url::parse(&self.base).map_err(|e| DavError::Http(e.to_string()))?;
+        // the base's collections from the top down: /a/, /a/b/, /a/b/copy/
+        let mut chain: Vec<String> = Vec::new();
+        for seg in url.path().split('/').filter(|s| !s.is_empty()) {
+            let next = format!("{}{seg}/", chain.last().map_or("/", String::as_str));
+            chain.push(next);
+        }
+        // `made`: how many of them exist from the top, once the climb found one it could make
+        let mut made = chain.len();
+        while let Some(dir) = made.checked_sub(1).and_then(|i| chain.get(i)) {
+            if self.mkcol_at(&url, dir).await? != 409 {
+                break;
+            }
+            made -= 1;
+        }
+        if made == 0 {
+            let top = chain.first().map_or("/", String::as_str);
+            return Err(status_err("MKCOL", top, 409));
+        }
+        for dir in chain.iter().skip(made) {
+            if self.mkcol_at(&url, dir).await? == 409 {
+                return Err(status_err("MKCOL", dir, 409));
+            }
+        }
+        Ok(())
+    }
+
+    /// MKCOL of the collection at the absolute `path` on `url`'s server: its status when it is
+    /// 201 (made), 405 (there already) or 409 (its parent is missing); an error otherwise.
+    async fn mkcol_at(&self, url: &reqwest::Url, path: &str) -> Result<u16, DavError> {
+        let mut at = url.clone();
+        at.set_path(path);
+        let r = self.with_auth(self.http.request(Self::method("MKCOL")?, at.as_str()));
+        match self.send(r, SMALL_SECS).await?.status().as_u16() {
+            s @ (200 | 201 | 204 | 405 | 409) => Ok(s),
+            s => Err(status_err("MKCOL", path, s)),
+        }
     }
 
     /// Makes the collections `path` lies in, outermost first; each is made once.
@@ -199,11 +437,12 @@ impl DavClient {
         let r = self.send(self.req("MKCOL", dir)?, SMALL_SECS).await?;
         match r.status().as_u16() {
             200 | 201 | 204 | 405 => Ok(()),
-            s => Err(DavError::Status {
-                op: "MKCOL",
-                path: dir.to_string(),
-                status: s,
-            }),
+            s => {
+                if s == 409 {
+                    self.forget_collections();
+                }
+                Err(status_err("MKCOL", dir, s))
+            }
         }
     }
 
@@ -216,7 +455,7 @@ impl DavClient {
             .header(http::header::CONTENT_LENGTH, len)
             .body(bytes);
         let r = self.send(r, SMALL_SECS).await?;
-        put_status(path, r.status().as_u16())
+        self.put_status(path, r.status().as_u16())
     }
 
     /// Streams `size` bytes to `path`. The length is sent ahead, as WebDAV servers want it.
@@ -233,7 +472,20 @@ impl DavClient {
             .header(http::header::CONTENT_LENGTH, size)
             .body(reqwest::Body::wrap_stream(body));
         let r = self.send(r, secs).await?;
-        put_status(path, r.status().as_u16())
+        self.put_status(path, r.status().as_u16())
+    }
+
+    /// A PUT's status: 409 means a collection it went into is gone, made again next time.
+    fn put_status(&self, path: &str, status: u16) -> Result<(), DavError> {
+        match status {
+            200 | 201 | 204 => Ok(()),
+            s => {
+                if s == 409 {
+                    self.forget_collections();
+                }
+                Err(status_err("PUT", path, s))
+            }
+        }
     }
 
     /// The file at `path`, or bytes `a..=b` of it; None when it is not there. More than `max`
@@ -255,11 +507,7 @@ impl DavClient {
             return Ok(None);
         }
         if status != 200 && status != 206 {
-            return Err(DavError::Status {
-                op: "GET",
-                path: path.to_string(),
-                status,
-            });
+            return Err(status_err("GET", path, status));
         }
         // a server that ignores the range answers 200 with the whole file: only the range is kept
         // as it streams past, so memory stays bounded by the range
@@ -302,11 +550,26 @@ impl DavClient {
                 resp.bytes_stream()
                     .map(|r| r.map_err(|e| NodeError::Body(e.to_string()))),
             ))),
-            status => Err(DavError::Status {
-                op: "GET",
-                path: path.to_string(),
-                status,
-            }),
+            status => Err(status_err("GET", path, status)),
+        }
+    }
+
+    /// Moves the file at `from` to `to`, replacing what `to` held (WebDAV MOVE): an upload made
+    /// under a temporary name takes its place only once it is whole.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), DavError> {
+        let r = self
+            .req("MOVE", from)?
+            .header("destination", format!("{}{to}", self.base))
+            .header("overwrite", "T");
+        let r = self.send(r, SMALL_SECS).await?;
+        match r.status().as_u16() {
+            200 | 201 | 204 => Ok(()),
+            s => {
+                if s == 409 {
+                    self.forget_collections();
+                }
+                Err(status_err("MOVE", from, s))
+            }
         }
     }
 
@@ -315,29 +578,25 @@ impl DavClient {
         let r = self.send(self.req("DELETE", path)?, SMALL_SECS).await?;
         match r.status().as_u16() {
             200 | 202 | 204 | 404 => Ok(()),
-            s => Err(DavError::Status {
-                op: "DELETE",
-                path: path.to_string(),
-                status: s,
-            }),
+            s => Err(status_err("DELETE", path, s)),
         }
     }
 
     /// The names in the collection `dir` (ending in `/`), without the collection itself; a
-    /// collection that is not there is empty.
+    /// collection that is not there is empty. One level (Depth: 1), the resource type only.
     pub async fn list(&self, dir: &str) -> Result<Vec<String>, DavError> {
-        let r = self.req("PROPFIND", dir)?.header("depth", "1");
+        let r = self
+            .req("PROPFIND", dir)?
+            .header("depth", "1")
+            .header(http::header::CONTENT_TYPE, XML)
+            .body(PROPFIND_BODY);
         let resp = self.send(r, SMALL_SECS).await?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Ok(Vec::new());
         }
         if status != 207 && status != 200 {
-            return Err(DavError::Status {
-                op: "PROPFIND",
-                path: dir.to_string(),
-                status,
-            });
+            return Err(status_err("PROPFIND", dir, status));
         }
         let body = resp
             .bytes()
@@ -360,17 +619,6 @@ impl DavClient {
         names.sort();
         names.dedup();
         Ok(names)
-    }
-}
-
-fn put_status(path: &str, status: u16) -> Result<(), DavError> {
-    match status {
-        200 | 201 | 204 => Ok(()),
-        s => Err(DavError::Status {
-            op: "PUT",
-            path: path.to_string(),
-            status: s,
-        }),
     }
 }
 
@@ -583,18 +831,22 @@ async fn copy_version<S: Source + ?Sized>(
         }
         item
     }));
-    let sent = dav.put_stream(&path, body, meta.size).await;
+    // the upload goes to a name of its own and takes the version's place only once whole: a
+    // WebDAV server may keep what a broken upload sent, and a version copied before (a copier
+    // going over it again from an older cursor) must keep its whole copy when this read fails
+    let part = format!("{path}.part");
+    let sent = dav.put_stream(&part, body, meta.size).await;
     let broke = read_error.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(e) = broke {
-        // a WebDAV server may keep what a broken upload sent: no truncated object stays in the
-        // copy for a restore or a repair to meet (one that fails to go is overwritten whole by
-        // the version's next try)
-        if let Err(d) = dav.delete(&path).await {
-            log::warn!(target: "azlin::offsite", "{path}: the broken upload's rest stays until the next try ({d})");
+        if let Err(d) = dav.delete(&part).await {
+            log::warn!(target: "azlin::offsite", "{part}: the broken upload's rest stays until the next try ({d})");
         }
         return Err(CopyFailure::Source(e));
     }
     sent.map_err(|e| CopyFailure::Target(dav_err(e)))?;
+    dav.rename(&part, &path)
+        .await
+        .map_err(|e| CopyFailure::Target(dav_err(e)))?;
     let side = serde_json::to_vec(&Sidecar::of(row, meta))
         .map_err(|e| CopyFailure::Target(e.to_string()))?;
     dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
@@ -754,6 +1006,15 @@ pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
     pending.max(failing)
 }
 
+/// Whether a version waits for the copier (written after its cursor); `None` when the metadata
+/// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
+/// version" exactly: a version written in the current second waits with a lag of 0.
+pub fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
+    src.versions_after(&st.cursor, 1)
+        .ok()
+        .map(|rows| !rows.is_empty())
+}
+
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
 /// cursor into the copy.
 pub async fn round<S: Source + ?Sized>(
@@ -777,6 +1038,8 @@ pub async fn round_within<S: Source + ?Sized>(
     let started = std::time::Instant::now();
     let before = st.clone();
     let mut done = RoundDone::default();
+    // the target is a WebDAV server the copy can use, its base made (once, and after a conflict)
+    dav.ready().await.map_err(dav_err)?;
     if !st.unreadable.is_empty() {
         retry_set_aside(src, dav, st, &mut done).await?;
     }
@@ -953,7 +1216,7 @@ pub fn client(node: &Node) -> Option<DavClient> {
     match DavClient::new(&node.cfg.offsite, node.http.clone()) {
         Ok(c) => Some(c),
         Err(e) => {
-            crate::event!(log::Level::Error, "offsite_error", "[offsite]: {e}");
+            crate::event!(log::Level::Error, "offsite_error", "{e}");
             None
         }
     }
@@ -986,7 +1249,8 @@ fn save_local(node: &Node, st: &CopyState) {
 /// copy is the only backup (the watcher pages `offsite-missing`).
 async fn missing_loop(node: Arc<Node>) {
     loop {
-        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await {
+        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await
+        {
             crate::event!(
                 log::Level::Error,
                 "offsite_missing",
@@ -1002,9 +1266,13 @@ async fn missing_loop(node: Arc<Node>) {
 /// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
 /// state is published after every attempt, a failed one too, so the status always shows the lag.
 pub async fn copier_loop(node: Arc<Node>) {
-    let Some(dav) = client(&node) else {
+    if node.cfg.offsite.url.is_none() {
         return missing_loop(node).await;
-    };
+    }
+    // a target that cannot be used (its URL carries credentials, or they would go over plain
+    // http) fails every round as a target that does not answer does: the status, the check and
+    // the lag alert show it
+    let dav = DavClient::new(&node.cfg.offsite, node.http.clone());
     let mut st: Option<CopyState> = None;
     // when this server's copier started copying (it leads); the lag of a copier that never
     // succeeded counts from here
@@ -1022,26 +1290,30 @@ pub async fn copier_loop(node: Arc<Node>) {
             continue;
         }
         let t = now();
-        let loaded = match st.take() {
-            Some(s) => Ok(s),
-            None => {
+        let loaded = match (&dav, st.take()) {
+            (Err(e), _) => Err(e.clone()),
+            (Ok(_), Some(s)) => Ok(s),
+            (Ok(dav), None) => {
                 since = t;
                 match load_local(&node) {
                     Some(s) => Ok(s),
-                    None => load_remote_state(&dav).await.map(Option::unwrap_or_default),
+                    None => load_remote_state(dav)
+                        .await
+                        .map(Option::unwrap_or_default)
+                        .map_err(|e| format!("the copy's cursor: {e}")),
                 }
             }
         };
         // `keep`: the state holds a real cursor, so the next round goes on from it
-        let (state, outcome, keep) = match loaded {
-            Ok(mut state) => {
-                let r = step(&*node, &dav, &mut state, since, t).await;
+        let ready = loaded.and_then(|s| dav.as_ref().map(|d| (s, d)).map_err(Clone::clone));
+        let (state, outcome, keep) = match ready {
+            Ok((mut state, dav)) => {
+                let r = step(&*node, dav, &mut state, since, t).await;
                 (state, r.map(|done| done.more), true)
             }
             Err(e) => {
                 // not even the cursor: what the copy has is not known, so every version counts
                 // as pending, and the failure from the copier's start
-                let e = format!("the copy's cursor: {e}");
                 let mut state = CopyState {
                     last_error: Some(e.clone()),
                     failing_since: Some(since),
@@ -1112,8 +1384,9 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     json!({
-        "target": node.cfg.offsite.url,
+        "target": node.cfg.offsite.url.as_deref().map(shown_url),
         "lag_secs": copy.as_ref().map(|c| live_lag(node, c, now())),
+        "waiting": copy.as_ref().and_then(|c| waiting(node, c)),
         "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
         "copied_objects": copy.as_ref().map(|c| c.copied_objects),
         "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
@@ -1389,6 +1662,7 @@ async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<()
 /// newest snapshot in the copy. Progress goes into `/admin/offsite`; returns the totals.
 pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     let dav = client(&node).ok_or("no [offsite] url")?;
+    dav.ready().await.map_err(dav_err)?;
     let progress = |v: serde_json::Value| {
         *node
             .offsite
@@ -1515,3 +1789,41 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
 #[cfg(test)]
 #[path = "offsite_tests.rs"]
 mod tests;
+
+/// Whether the copy holds the newest version of `bucket`/`key`: one byte of its file is asked
+/// for. `POST /admin/offsite/locate`; `present` is null when this node has no `[offsite]` url or
+/// the target did not answer (then `detail` says so).
+pub async fn locate_object(
+    node: &Node,
+    bucket: &str,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    let meta = node
+        .sm
+        .lock()
+        .object(bucket, key, true)
+        .map_err(|e| e.to_string())?
+        .ok_or("no such object")?;
+    let Some(dav) = client(node) else {
+        return Ok(json!({
+            "target": null,
+            "version": meta.version,
+            "path": null,
+            "present": null,
+            "detail": "this node has no [offsite] url",
+        }));
+    };
+    let path = object_path(bucket, key, meta.version);
+    let (present, detail) = match dav.get(&path, Some((0, 0)), 1).await {
+        Ok(Some(_)) => (Some(true), String::new()),
+        Ok(None) => (Some(false), String::new()),
+        Err(e) => (None, e.to_string()),
+    };
+    Ok(json!({
+        "target": dav.target(),
+        "version": meta.version,
+        "path": path,
+        "present": present,
+        "detail": detail,
+    }))
+}

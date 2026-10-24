@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::super::build::{iso_dir, out_dir};
+use super::super::build::out_dir;
 pub use super::super::vm::Target;
 use super::super::vm::{self, VmSpec};
 use super::Suite;
@@ -22,9 +22,11 @@ fn expect(cond: bool, msg: String) -> Result<String, String> {
     }
 }
 
-/// Every `CONFIG_X=y` of the fragments must be in the built config (`out/<target>.config`).
+/// Every option of the image's merged fragments (common, the arch's platform, every profile of the
+/// arch: `profiles::merged_fragment`, which refuses an option set two ways) as the built
+/// `.config` (`out/images/<image>/kernel.config`) has it: `=n` options not built in, every other
+/// one present.
 pub fn check_config(target: &Target) -> Result<String, String> {
-    let iso = iso_dir().map_err(|e| e.to_string())?;
     let built = std::fs::read_to_string(
         out_dir()
             .map_err(|e| e.to_string())?
@@ -38,8 +40,6 @@ pub fn check_config(target: &Target) -> Result<String, String> {
             target.image_slug()
         )
     })?;
-    let mut missing = Vec::new();
-    let mut checked = 0;
     let arch = target.arch;
     let slugs: Vec<String> = crate::ctl::profiles::of_arch(arch)
         .map_err(|e| e.to_string())?
@@ -48,27 +48,19 @@ pub fn check_config(target: &Target) -> Result<String, String> {
         .collect();
     let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
     let merged = crate::ctl::profiles::merged_fragment(arch, &refs).map_err(|e| e.to_string())?;
-    let _ = &iso;
-    {
-        for line in merged.lines() {
-            let line = line.trim();
-            if !line.starts_with("CONFIG_") {
-                continue;
+    let mut missing = Vec::new();
+    let mut checked = 0;
+    for (key, val) in crate::ctl::profiles::options(&merged) {
+        checked += 1;
+        if val == "n" {
+            if built
+                .lines()
+                .any(|l| l == format!("CONFIG_{key}=y") || l == format!("CONFIG_{key}=m"))
+            {
+                missing.push(format!("CONFIG_{key}={val} (built =y)"));
             }
-            let Some((key, val)) = line.split_once('=') else {
-                continue;
-            };
-            checked += 1;
-            if val == "n" {
-                if built
-                    .lines()
-                    .any(|l| l == format!("{key}=y") || l == format!("{key}=m"))
-                {
-                    missing.push(format!("{line} (built =y)"));
-                }
-            } else if !built.lines().any(|l| l.starts_with(&format!("{key}="))) {
-                missing.push(line.to_string());
-            }
+        } else if !built.lines().any(|l| l.starts_with(&format!("CONFIG_{key}="))) {
+            missing.push(format!("CONFIG_{key}={val}"));
         }
     }
     expect(

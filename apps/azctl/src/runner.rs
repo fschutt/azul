@@ -1,7 +1,7 @@
 //! The runner: one azctl subprocess per job, on an azul `Thread`.
 //!
-//! [`job_thread`] spawns `azctl` with the job's arguments (stdin closed, stdout and stderr
-//! piped), reads both pipes on two plain threads into a channel, and every [`POLL_MS`] hands the
+//! [`job_thread`] spawns `azctl` with the job's arguments (stdin closed, or fed the job's text
+//! once and closed; stdout and stderr piped), reads both pipes on two plain threads into a channel, and every [`POLL_MS`] hands the
 //! window what arrived as ONE write-back ([`JobMsg`]): the stderr lines (a person's progress
 //! under `--json`), and for a streaming job (`logs --follow`) the stdout lines as they come. The
 //! last write-back carries the exit code, the whole stdout (the document), the stderr's tail,
@@ -14,7 +14,7 @@
 
 use std::{
     collections::VecDeque,
-    io::Read,
+    io::{Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -126,6 +126,8 @@ pub struct JobInit {
     pub args: Vec<String>,
     /// Hand stdout over line by line (JSON lines) instead of whole at the end.
     pub stream: bool,
+    /// Text written to the child's stdin, then closed (a passphrase; never logged).
+    pub stdin: Option<String>,
     /// Set by the window to cancel the job.
     pub cancel: Arc<AtomicBool>,
     /// The window's write-back for every [`JobMsg`].
@@ -221,23 +223,30 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
 
 /// The job thread: the child, its pipes, the write-backs, the cancel.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, program, args, stream, cancel, on_event)) = init.downcast_mut::<JobInit>().map(|mut i| {
-        (
-            i.id,
-            std::mem::take(&mut i.program),
-            std::mem::take(&mut i.args),
-            i.stream,
-            i.cancel.clone(),
-            i.on_event,
-        )
-    }) else {
+    let Some((id, program, args, stream, stdin, cancel, on_event)) =
+        init.downcast_mut::<JobInit>().map(|mut i| {
+            (
+                i.id,
+                std::mem::take(&mut i.program),
+                std::mem::take(&mut i.args),
+                i.stream,
+                std::mem::take(&mut i.stdin),
+                i.cancel.clone(),
+                i.on_event,
+            )
+        })
+    else {
         return;
     };
     let started = Instant::now();
     let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
     let spawned = Command::new(&program)
         .args(&args)
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -253,6 +262,12 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
             return;
         }
     };
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        // written on its own thread: a child that reads nothing must not block us
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     let (tx, rx) = mpsc::channel::<Chunk>();
     if let Some(out) = child.stdout.take() {
         read_pipe(out, Pipe::Out, tx.clone());

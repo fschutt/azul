@@ -160,9 +160,14 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
 
 ## The first server (stage 0)
 
-Designed and run end to end on the local stack only. It needs a kernel for the server's hardware first:
-the stage-0 server (a Dell T640 at Rack Rental) has no kernel target yet ([NEXT.md](../NEXT.md)), and
-Rack Rental's answers to the questions in monetization5 §0.3 item 7.
+Designed and run end to end on the local stack only. The stage-0 server (a Dell T640 at Rack Rental) is the
+profile `t640-x86-v4-xfs12disk` (a draft) and boots the x86 image `generic-x86-v1`: `azctl image media
+generic-x86-v1 <version> --iso` gives the active image's ISO from the control database, checked against its
+signed manifest, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual medium, a
+small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual console and its
+serial-over-LAN (COM2, last on the ISO's command line). Its driver list is from Dell's documentation until
+the first boot's capture confirms it (`kernel/probes/`); Rack Rental's answers to the questions in
+monetization5 §0.3 item 7 are still open.
 
 1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
    - Turso: a database `azlin-trial` in a group of its own; a token for `azctl` (`turso db tokens
@@ -170,7 +175,9 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
      (`turso auth api-tokens mint`): node tokens are minted with it, never from the local seed.
    - Cloudflare: the zone of `azlin.io`, a token with DNS edit; for TLS a delegated challenge zone and
      a token that may write only that zone (step 7).
-   - The off-site target: a WebDAV account at another provider than the server's (monetization5 §9.3).
+   - The off-site target: a WebDAV account at another provider than the server's (monetization5 §9.3);
+     any server that speaks WebDAV class 1 will do ([OFFSITE.md](OFFSITE.md) says what it needs and how
+     to try one).
 
    ```sh
    azctl init --env trial          # Turso URL (`turso db show azlin-trial`), the ctl token
@@ -195,8 +202,9 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
    costs (for the books), and adds the server to the map draft.
-4. **The off-site copy:** fill `[offsite]` in that `node.toml` (`url`, `user`, `password`; the password
-   lives only there, never in Turso).
+4. **The off-site copy:** add `--offsite` to `server add` and it writes `[offsite]` into that `node.toml`
+   from the secrets repo's `trial/offsite.*` (`url`, `user`, `password`; the password lives there and in
+   node.toml, never in Turso). Without it, fill `[offsite]` by hand.
 5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
    volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
    s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
@@ -233,8 +241,17 @@ A dead disk heals into the free space of the other eleven within the repair budg
 nothing waits for a new disk. To swap it physically: `disk replace <serial>` (or `--dead`), wait until
 `disk life` says "safe to remove: <slot>, serial <serial>", pull it, insert the new disk, then `azctl disk
 rescan s1`, `azctl disk burnin s1 <new serial> --format --confirm <new serial>`, `azctl server confirm s1`,
-`azctl map plan`, `azctl map apply`. A disk pulled and plugged back in without a replacement is not taken
-back yet (a known bug, [NEXT.md](../NEXT.md)).
+`azctl map plan`, `azctl map apply`.
+
+A disk pulled by mistake (or whose cable came loose) and plugged back is the disk it was: plug it back and
+run `azctl disk rescan s1`. init lets go of the dead mount its shut-down XFS left and mounts the disk again;
+the node takes it back under its map id once its id file reads and names that disk (an empty mount point
+or another disk is never taken for it), its burn-in marker is judged again and its index is kept, taken
+from its copy or rebuilt from the needles. Every needle carries its checksum and a deep scrub of the disk
+starts at once, so what the pull tore is found and rebuilt. Its groups count it again; what was rebuilt
+elsewhere while it was out is deleted as strays. The rescan says "took back disk N" or why not ("not
+back: ..."). Only while the map still has the disk in (or draining): once `disk replace --dead` took it
+out, it is a new disk (burn-in, a new id). A disk that fails again after its return: `disk replace`.
 
 ## Filling the free bays
 
@@ -261,16 +278,27 @@ minutes behind; `offsite-lag` pages when it falls behind.
 
 ```sh
 azctl offsite status --node n1
-azctl backup export --offsite               # every Turso table, encrypted to the secrets repo's recipients; run it daily
+azctl backup export --offsite               # every Turso table, encrypted to the secrets repo's recipients
+azctl backup schedule                       # the same every day at envs.<env>.backup_at (03:30), into <config>/backups/<env>
 azctl backup drill --from <file>            # restores into a scratch database and compares
 azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks no longer read, from the copy
 ```
+
+Each export older than `envs.<env>.backup_keep_days` (30 by default) leaves the copy and the
+schedule's folder when the next one is made; the newest always stays.
 
 ## Losing the server
 
 Register and boot a new server as in "The first server" (steps 3-8), then `azctl offsite restore --node
 <new node> --wait`: every live object of the copy goes through the new server's normal write path.
 Objects written within the copier's lag are lost. Proven on the process stack only.
+
+The same window holds for a third dead disk at stage 0 (a known property, not a fault): a chunk written
+seconds before three disks of its group die together, before the copier has read it, exists nowhere else
+and is lost; `chunks-lost` pages for it. The window is the copier's lag (`azctl offsite status`: seconds
+while it keeps up, the `offsite-lag` alert past an hour), and only chunks of the 9 % of groups that hold
+all three dead disks are exposed. Everything older comes back from the copy by itself (the PG engine asks
+the copy for the lost chunks).
 
 ## Growing past one server
 

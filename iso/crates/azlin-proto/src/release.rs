@@ -145,7 +145,8 @@ pub fn handover_allowed(
              floor cannot order is never installed"
         ));
     }
-    let permitted = permission.is_some_and(|p| verify_downgrade(trusted_pubkeys, version, p).is_ok());
+    let permitted =
+        permission.is_some_and(|p| verify_downgrade(trusted_pubkeys, version, p).is_ok());
     let floor_at = match floor {
         HandoverFloor::Unreadable(why) if !permitted => {
             return Err(format!(
@@ -239,11 +240,15 @@ pub async fn read_blob<H: crate::hrana::HttpPost>(
         for r in rows.iter() {
             let seq = r.i64("seq");
             if seq != next {
-                return Err(format!("release_blobs {version}/{target}: row {next} is missing"));
+                return Err(format!(
+                    "release_blobs {version}/{target}: row {next} is missing"
+                ));
             }
             let bytes = r.blob("bytes");
             if out.len().saturating_add(bytes.len()) > cap {
-                return Err(format!("release_blobs {version}/{target}: over {cap} bytes"));
+                return Err(format!(
+                    "release_blobs {version}/{target}: over {cap} bytes"
+                ));
             }
             out.extend_from_slice(&bytes);
             next += 1;
@@ -253,7 +258,9 @@ pub async fn read_blob<H: crate::hrana::HttpPost>(
         }
     }
     if next == 0 {
-        return Err(format!("release_blobs: nothing stored for {version}/{target}"));
+        return Err(format!(
+            "release_blobs: nothing stored for {version}/{target}"
+        ));
     }
     Ok(out)
 }
@@ -274,9 +281,7 @@ pub fn blobs_to_retire(stored: &[String], running: &[String]) -> Vec<String> {
         .collect();
     stored
         .iter()
-        .filter(|v| {
-            version_key(v).is_some_and(|k| k < lowest && !rollback.contains(&k))
-        })
+        .filter(|v| version_key(v).is_some_and(|k| k < lowest && !rollback.contains(&k)))
         .cloned()
         .collect()
 }
@@ -329,7 +334,9 @@ mod tests {
     /// helpers send.
     #[derive(Default, Clone)]
     struct Blobs {
-        rows: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<(String, String, i64), Vec<u8>>>>,
+        rows: std::sync::Arc<
+            std::sync::Mutex<std::collections::BTreeMap<(String, String, i64), Vec<u8>>>,
+        >,
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -432,7 +439,9 @@ mod tests {
 
     #[test]
     fn the_newest_release_below_every_running_one_is_kept_for_rollback() {
-        let stored: Vec<String> = ["v1", "v2", "v2.1", "v3", "v-chaos-4"].map(String::from).into();
+        let stored: Vec<String> = ["v1", "v2", "v2.1", "v3", "v-chaos-4"]
+            .map(String::from)
+            .into();
         let running: Vec<String> = ["v2.1", "v3", "v-dev"].map(String::from).into();
         assert_eq!(
             blobs_to_retire(&stored, &running),
@@ -443,7 +452,10 @@ mod tests {
         let stored: Vec<String> = ["v1", "v2", "v4"].map(String::from).into();
         let running: Vec<String> = ["v3", "v5"].map(String::from).into();
         assert_eq!(blobs_to_retire(&stored, &running), ["v1"]);
-        assert!(blobs_to_retire(&stored, &[]).is_empty(), "no node: nothing known, nothing goes");
+        assert!(
+            blobs_to_retire(&stored, &[]).is_empty(),
+            "no node: nothing known, nothing goes"
+        );
     }
 
     /// Hrana is JSON and a blob travels as base64: a page of rows has to fit the pinned sqld's
@@ -462,7 +474,8 @@ mod tests {
     #[test]
     fn a_stored_release_file_over_the_cap_is_refused() {
         let c = stored(&file(5 * BLOB_CHUNK / 2));
-        let err = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 2 * BLOB_CHUNK)).unwrap_err();
+        let err =
+            crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 2 * BLOB_CHUNK)).unwrap_err();
         assert!(err.contains("over"), "{err}");
     }
 
@@ -479,7 +492,10 @@ mod tests {
     fn init_refuses_an_older_signed_release_unless_a_release_key_allowed_that_version() {
         let (k, keys) = release_key();
         let open = HandoverFloor::Open;
-        assert_eq!(handover_allowed("v2.1.0", "v2.0.0", &open, None, &keys), Ok(()));
+        assert_eq!(
+            handover_allowed("v2.1.0", "v2.0.0", &open, None, &keys),
+            Ok(())
+        );
         assert_eq!(
             handover_allowed("v2.0.0", "v2.0.0", &open, None, &keys),
             Ok(()),
@@ -490,7 +506,10 @@ mod tests {
         // the ESP's floor counts where it is above what runs (a rollback booted the old slot)
         let at = HandoverFloor::At("v2.1.0".into());
         assert!(handover_allowed("v2.0.5", "v2.0.0", &at, None, &keys).is_err());
-        assert_eq!(handover_allowed("v2.1.0", "v2.0.0", &at, None, &keys), Ok(()));
+        assert_eq!(
+            handover_allowed("v2.1.0", "v2.0.0", &at, None, &keys),
+            Ok(())
+        );
 
         let p = sign_downgrade(&k, "v1.9.0");
         assert_eq!(

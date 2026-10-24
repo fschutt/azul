@@ -22,7 +22,10 @@ use crate::ctl::testing::acme_mock::{ACME_PORT, LOCAL_DOMAIN};
 const DAY: i64 = 86_400;
 
 fn mock_url(path: &str) -> String {
-    format!("http://127.0.0.1:{ACME_PORT}{path}")
+    format!(
+        "http://127.0.0.1:{}{path}",
+        crate::ctl::dev::port(ACME_PORT)
+    )
 }
 
 /// Switches the mock CA's faults (`down`, `corrupt_dns`, `pending`; the rest off).

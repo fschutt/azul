@@ -664,6 +664,13 @@ pub async fn signup_response<H: HttpPost>(
         .map(|r| (r.bool("canary"), r.bool("read_only")))
         .unwrap_or((false, false));
     let (nodes, failover) = node_list(svc, drive.block_id, is_canary, now).await?;
+    // the cluster map a client names in its requests (`x-azlin-map`): a node answers 409 with the
+    // newer epoch once the map moved on, and the client fetches that one
+    let map = crate::tiers::view(svc, now)
+        .await
+        .map
+        .as_ref()
+        .map(|m| json!({"cluster": m.cluster, "epoch": m.epoch, "hash": m.hash}));
     let master = svc.current_master().await?;
     let (auth, credentials) = if cfg.long_lived {
         // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
@@ -718,6 +725,7 @@ pub async fn signup_response<H: HttpPost>(
         "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
         "drive_token": drive_token,
         "tier": drive.tier,
+        "map": map,
     });
     // a banned drive's answer names the ban: the app shows it at any refresh (CONTRACT ban v1)
     if let Some(b) = &drive.ban {

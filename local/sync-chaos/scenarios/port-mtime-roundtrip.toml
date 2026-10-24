@@ -1,0 +1,28 @@
+id = "port-mtime-roundtrip"
+class = "portability"
+title = "Modification times arrive as written (1970, 2003 with nanoseconds, 2038, 2100); a touch alone sends no content"
+rules = ["P12", "P6"]
+sources = ["PCLOUD-018", "JOTTA-020", "KOOFR-003", "KOOFR-004", "MBOX-004"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "epoch.txt", text = "one second after the epoch", mtime = 1000000000 },
+  { do = "write", device = "a", path = "photo-2003.jpg", text = "an old photo", mtime = 1049760000123456789 },
+  { do = "write", device = "a", path = "y2038.txt", text = "past 32-bit time", mtime = 2147483648000000000 },
+  { do = "write", device = "a", path = "far.txt", text = "the year 2100", mtime = 4102444800000000000 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "check", check = "mtime", device = "b", path = "epoch.txt", ns = 1000000000 },
+  { do = "check", check = "mtime", device = "b", path = "photo-2003.jpg", ns = 1049760000123456789 },
+  { do = "check", check = "mtime", device = "b", path = "y2038.txt", ns = 2147483648000000000 },
+  { do = "check", check = "mtime", device = "b", path = "far.txt", ns = 4102444800000000000 },
+  # Only the time changes: the content is the same, nothing goes up.
+  { do = "utime", device = "a", path = "photo-2003.jpg", mtime = 1049760001000000000 },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "last_pass_quiet", device = "a" },
+  { check = "remote_puts", device = "a", max = 4 },
+]

@@ -1137,7 +1137,11 @@ fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
     assert_eq!(keys(&f), strings(&["payment-reversal"]));
     let rule = Class::PaymentReversal.rule();
     assert_eq!(rule.severity, Severity::Warning);
-    assert!(rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"), "{}", rule.todo);
+    assert!(
+        rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"),
+        "{}",
+        rule.todo
+    );
     // decided (accepted, or the mandate stopped): nothing open, nothing to page
     f.service.open_reversals = 0;
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
@@ -1185,6 +1189,24 @@ fn a_node_with_a_disk_that_needs_the_operator_raises_disk_attention() {
     );
 }
 
+/// One symptom on most of a server's disks at once is a controller, a cable or the kernel: no
+/// disk drains for it, and the operator is paged instead, a day long per report.
+#[test]
+fn a_fault_most_disks_of_a_server_show_at_once_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].disks_server_wide_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["disks-server-wide:n2"]));
+    let r = Class::DisksServerWide.rule();
+    assert_eq!(r.severity, Severity::Critical);
+    assert!(r.todo.contains("controller"), "{}", r.todo);
+    assert!(r.todo.contains("azctl disk life"), "{}", r.todo);
+    f.nodes[1].disks_server_wide_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "the node repeats it daily while it lasts"
+    );
+}
+
 #[test]
 fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
     let mut f = healthy(2, 1);
@@ -1227,7 +1249,10 @@ fn a_node_without_an_off_site_copy_pages_the_operator() {
     assert_eq!(rule.severity, Severity::Critical);
     assert!(rule.todo.contains("[offsite]"), "{}", rule.todo);
     f.nodes[0].offsite_missing_at = Some(NOW - 25 * HOUR);
-    assert!(keys(&f).is_empty(), "an event the node repeats hourly: it closes when they stop");
+    assert!(
+        keys(&f).is_empty(),
+        "an event the node repeats hourly: it closes when they stop"
+    );
 }
 
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the

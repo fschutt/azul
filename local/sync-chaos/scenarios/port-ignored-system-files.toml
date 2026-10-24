@@ -1,0 +1,31 @@
+id = "port-ignored-system-files"
+class = "portability"
+title = "The systems' own files (.DS_Store, Thumbs.db, desktop.ini, ._*, .Trashes) and temp files never go up, nor come down from a device that sent them"
+rules = ["P11"]
+sources = ["SYNCCOM-013", "MAGENTA-004", "ICEDRIVE-013", "KDRIVE-007"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-ignore-rules"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = ".DS_Store", text = "finder" },
+  { do = "write", device = "a", path = "pics/Thumbs.db", text = "thumbs" },
+  { do = "write", device = "a", path = "pics/desktop.ini", text = "ini" },
+  { do = "write", device = "a", path = "pics/._holiday.jpg", text = "apple double" },
+  { do = "write", device = "a", path = "pics/holiday.jpg", text = "the photo" },
+  { do = "write", device = "a", path = "build.tmp", text = "tmp" },
+  { do = "write", device = "a", path = ".~lock.sheet.ods#", text = "lock" },
+  { do = "write", device = "a", path = ".Trashes/501/old.txt", text = "trashed" },
+  { do = "sync", device = "a" },
+  # A client without these rules (an old one, a script) put one on the drive anyway.
+  { do = "tamper", op = "put", key = "pics/.DS_Store", text = "from a careless client" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_count", glob = "pics/holiday.jpg", count = 1 },
+  { check = "remote_count", count = 2 },
+  { check = "file", device = "b", path = "pics/holiday.jpg", text = "the photo" },
+  { check = "files_count", device = "b", count = 1 },
+]

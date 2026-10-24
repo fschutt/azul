@@ -22,6 +22,7 @@ pub mod diff;
 pub mod draw;
 pub mod gate;
 pub mod liveness;
+pub mod locate;
 pub mod map;
 pub mod place;
 pub mod sign;
@@ -54,6 +55,9 @@ pub fn pg_of(chunk_id: &[u8; 16]) -> u32 {
     u32::from_le_bytes(first) & (PG_COUNT - 1)
 }
 
+#[cfg(test)]
+#[path = "tests/locate_tests.rs"]
+mod locate_tests;
 #[cfg(test)]
 #[path = "tests/place_tests.rs"]
 mod place_tests;

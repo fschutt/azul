@@ -417,6 +417,38 @@ fn the_plan_refuses_a_failed_burn_in() {
 }
 
 /// A blank disk is judged by what it is before it is formatted: an SMR, desktop or RAID-volume
+/// A process-mode directory is admitted as what it is, a directory; one a test made stand in for
+/// a disk (a fake reading that names the disk's identity, so the node reports it as that disk) is
+/// judged as that disk, as on a real server: a drive-managed SMR model is refused. A local VM's
+/// virtual disks report what QEMU makes up and are admitted.
+#[test]
+fn a_directory_standing_in_for_a_disk_is_judged_as_that_disk() {
+    let seed = Seed::generate();
+    let mut node = t640(&seed);
+    node.process_mode = true;
+    let dir = InvDisk {
+        model: "process-mode directory".into(),
+        transport: "dir".into(),
+        rotational: false,
+        trim: None,
+        smart: None,
+        ..hdd(&seed, 0, "")
+    };
+    assert_eq!(node.admit_disk(&dir), Verdict::Admit { weight_milli: 1000 });
+    let smr = hdd(&seed, 1, "WDC WD60EFAX-68JH4N1");
+    match node.admit_disk(&smr) {
+        Verdict::Refuse { why } => assert!(why.contains("SMR"), "{why}"),
+        v => panic!("a stand-in for an SMR disk was admitted: {v:?}"),
+    }
+    let mut vm = t640(&seed);
+    vm.virtual_disks = true;
+    let qemu = InvDisk {
+        trim: Some(true),
+        ..hdd(&seed, 2, "QEMU HARDDISK")
+    };
+    assert_eq!(vm.admit_disk(&qemu), Verdict::Admit { weight_milli: 1000 });
+}
+
 /// model is refused as at admission, but it has no SMART reading yet (init reads data disks), so
 /// that part waits for the burn-in. A blank disk reports its role as blank.
 #[test]
@@ -464,4 +496,24 @@ fn a_vm_s_ram_is_not_judged_by_the_disks_it_does_not_have() {
     );
     inv.virtual_disks = true;
     assert_eq!(ram(&inv), Some(Level::Green), "a local VM");
+}
+
+/// A disk role a newer node reports and this reader does not know (as `blank` was to the
+/// readers before it) does not cost the whole report: the disk reads as of an unknown role and
+/// is no data disk, so `server confirm` and the checks leave it alone and judge the rest.
+#[test]
+fn a_disk_role_this_reader_does_not_know_leaves_the_rest_of_the_report_readable() {
+    let seed = Seed([4; 32]);
+    let inv = t640(&seed);
+    let mut doc = serde_json::to_value(&inv).unwrap();
+    doc["disks"][0]["role"] = serde_json::json!("tape-library");
+    let back: Result<Inventory, _> = serde_json::from_value(doc);
+    let back = back.expect("a report with a role from a newer release still reads");
+    assert_eq!(back.disks.len(), inv.disks.len());
+    assert_eq!(
+        back.data_disks().count(),
+        11,
+        "the unknown disk is no data disk"
+    );
+    assert_ne!(back.disks[0].role, DiskRole::Data);
 }

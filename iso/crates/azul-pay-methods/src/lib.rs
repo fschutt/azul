@@ -11,7 +11,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -368,7 +373,13 @@ pub enum Surface {
 }
 
 impl Surface {
-    pub const ALL: [Surface; 5] = [Surface::Sheet, Surface::Iban, Surface::Fields, Surface::Page, Surface::Browser];
+    pub const ALL: [Surface; 5] = [
+        Surface::Sheet,
+        Surface::Iban,
+        Surface::Fields,
+        Surface::Page,
+        Surface::Browser,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -478,15 +489,25 @@ impl Amount {
         }
         let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
         let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
-        if whole.is_empty() || !digits(whole) || !digits(fraction) || (number.contains('.') && fraction.is_empty()) {
+        if whole.is_empty()
+            || !digits(whole)
+            || !digits(fraction)
+            || (number.contains('.') && fraction.is_empty())
+        {
             return Err(bad());
         }
         let places = minor_digits(code);
         if fraction.len() > places as usize {
-            return Err(format!("the amount `{s}` has more decimals than {code} has"));
+            return Err(format!(
+                "the amount `{s}` has more decimals than {code} has"
+            ));
         }
         let whole: i64 = whole.parse().map_err(|_| bad())?;
-        let mut minor_part: i64 = if fraction.is_empty() { 0 } else { fraction.parse().map_err(|_| bad())? };
+        let mut minor_part: i64 = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse().map_err(|_| bad())?
+        };
         for _ in fraction.len()..places as usize {
             minor_part = minor_part.checked_mul(10).ok_or_else(bad)?;
         }
@@ -506,7 +527,13 @@ impl fmt::Display for Amount {
             return write!(f, "{} {}", self.currency, self.minor);
         }
         let scale = 10_i64.pow(places as u32);
-        write!(f, "{} {}.{:0places$}", self.currency, self.minor / scale, (self.minor % scale).abs())
+        write!(
+            f,
+            "{} {}.{:0places$}",
+            self.currency,
+            self.minor / scale,
+            (self.minor % scale).abs()
+        )
     }
 }
 
@@ -530,8 +557,8 @@ impl TryFrom<String> for MaybeAmount {
 /// for the Gulf dinars, two for the rest.
 pub fn minor_digits(currency: &str) -> u32 {
     const NONE: [&str; 17] = [
-        "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF",
-        "XOF", "XPF",
+        "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND",
+        "VUV", "XAF", "XOF", "XPF",
     ];
     const THREE: [&str; 7] = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
     if NONE.contains(&currency) {
@@ -559,7 +586,11 @@ pub struct Invalid {
 
 impl fmt::Display for Invalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the payment methods registry is invalid: {}", self.problems.join("; "))
+        write!(
+            f,
+            "the payment methods registry is invalid: {}",
+            self.problems.join("; ")
+        )
     }
 }
 
@@ -594,7 +625,10 @@ impl Registry {
 
     /// Every route of a method, in the table's order. The routes live as long as the registry,
     /// not as long as the method's name.
-    pub fn routes_of<'r, 'm>(&'r self, method: &'m str) -> impl Iterator<Item = &'r Route> + use<'r, 'm> {
+    pub fn routes_of<'r, 'm>(
+        &'r self,
+        method: &'m str,
+    ) -> impl Iterator<Item = &'r Route> + use<'r, 'm> {
         self.routes.iter().filter(move |r| r.method == method)
     }
 
@@ -610,7 +644,10 @@ impl Registry {
     /// country without one), in its order, each once, each serving the country.
     pub fn methods_for(&self, country: &str) -> Vec<&Method> {
         let mut seen = BTreeSet::new();
-        let listed = self.country(country).map(|c| c.prefer.as_slice()).unwrap_or(&[]);
+        let listed = self
+            .country(country)
+            .map(|c| c.prefer.as_slice())
+            .unwrap_or(&[]);
         listed
             .iter()
             .filter_map(|id| self.method(id))
@@ -622,7 +659,10 @@ impl Registry {
     fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
         if self.format != FORMAT {
-            p.push(format!("format {} is not the {FORMAT} this parser reads", self.format));
+            p.push(format!(
+                "format {} is not the {FORMAT} this parser reads",
+                self.format
+            ));
         }
         self.provider_problems(&mut p);
         self.method_problems(&mut p);
@@ -637,7 +677,12 @@ impl Registry {
             if !ids.insert(x.id.as_str()) {
                 p.push(format!("provider {} is listed twice", x.id));
             }
-            codes(p, &format!("provider {}", x.id), &x.merchant_countries, true);
+            codes(
+                p,
+                &format!("provider {}", x.id),
+                &x.merchant_countries,
+                true,
+            );
         }
     }
 
@@ -665,10 +710,16 @@ impl Registry {
             let method = self.method(&r.method);
             let provider = self.provider(&r.provider);
             if method.is_none() {
-                p.push(format!("the route via {} names an unknown method {}", r.provider, r.method));
+                p.push(format!(
+                    "the route via {} names an unknown method {}",
+                    r.provider, r.method
+                ));
             }
             if provider.is_none() {
-                p.push(format!("the route of {} names an unknown provider {}", r.method, r.provider));
+                p.push(format!(
+                    "the route of {} names an unknown provider {}",
+                    r.method, r.provider
+                ));
             }
             codes(p, &at, &r.merchant_countries, false);
             currencies(p, &at, &r.currencies);
@@ -678,7 +729,9 @@ impl Registry {
                     .iter()
                     .filter(|c| !m.currencies.iter().any(|mc| mc == "*" || mc == *c));
                 for c in outside {
-                    p.push(format!("{at} takes currency {c}, which the method is not paid in"));
+                    p.push(format!(
+                        "{at} takes currency {c}, which the method is not paid in"
+                    ));
                 }
             }
             surfaces(p, &at, r, method, provider);
@@ -687,10 +740,14 @@ impl Registry {
                 p.push(format!("{at}: adaptive_recurring needs adaptive"));
             }
             if r.recurring_cap.0.is_some() && !r.recurs() {
-                p.push(format!("{at}: a recurring cap on a route that does not recur"));
+                p.push(format!(
+                    "{at}: a recurring cap on a route that does not recur"
+                ));
             }
             if r.expires_minutes < 0 || r.refund_days < -1 {
-                p.push(format!("{at}: expires_minutes or refund_days below their range"));
+                p.push(format!(
+                    "{at}: expires_minutes or refund_days below their range"
+                ));
             }
             if !r.test_inputs.is_empty() && !r.faked() {
                 p.push(format!("{at} has test inputs but none that succeeded"));
@@ -698,8 +755,14 @@ impl Registry {
             if r.test_inputs.iter().any(|t| t.after_minutes < 0) {
                 p.push(format!("{at}: a test input's after_minutes is below 0"));
             }
-            for (key, list) in [("payer_data", &r.payer_data), ("request_data", &r.request_data)] {
-                if PayerData::ALL.iter().any(|d| list.iter().filter(|x| *x == d).count() > 1) {
+            for (key, list) in [
+                ("payer_data", &r.payer_data),
+                ("request_data", &r.request_data),
+            ] {
+                if PayerData::ALL
+                    .iter()
+                    .any(|d| list.iter().filter(|x| *x == d).count() > 1)
+                {
                     p.push(format!("{at}: {key} names a kind of data twice"));
                 }
             }
@@ -707,7 +770,9 @@ impl Registry {
     }
 
     fn country_problems(&self, p: &mut Vec<String>) {
-        const SHARES: [&str; 7] = ["wallets", "a2a", "bnpl", "crypto", "credit", "debit", "cash"];
+        const SHARES: [&str; 7] = [
+            "wallets", "a2a", "bnpl", "crypto", "credit", "debit", "cash",
+        ];
         let mut seen = BTreeSet::new();
         if !self.countries.iter().any(|c| c.code == "*") {
             p.push("no `*` country for countries without their own entry".to_string());
@@ -717,24 +782,34 @@ impl Registry {
                 p.push(format!("country {} is listed twice", c.code));
             }
             if c.code != "*" && !country_ok(&c.code) {
-                p.push(format!("country code `{}` is not two capital letters", c.code));
+                p.push(format!(
+                    "country code `{}` is not two capital letters",
+                    c.code
+                ));
             }
             if !c.currency.is_empty() && !currency_ok(&c.currency) {
-                p.push(format!("country {}: currency `{}` is not three capital letters", c.code, c.currency));
+                p.push(format!(
+                    "country {}: currency `{}` is not three capital letters",
+                    c.code, c.currency
+                ));
             }
             if let Some(k) = c.mix.keys().find(|k| !SHARES.contains(&k.as_str())) {
                 p.push(format!("country {}: unknown mix share {k}", c.code));
             }
             let total: i64 = c.mix.values().sum();
             if !c.mix.is_empty() && !(95..=105).contains(&total) {
-                p.push(format!("country {}: its mix adds up to {total} %, not about 100", c.code));
+                p.push(format!(
+                    "country {}: its mix adds up to {total} %, not about 100",
+                    c.code
+                ));
             }
             for id in &c.prefer {
                 match self.method(id) {
                     None => p.push(format!("country {} lists an unknown method {id}", c.code)),
-                    Some(m) if !m.serves(&c.code) => {
-                        p.push(format!("country {} lists {id}, which does not serve it", c.code))
-                    }
+                    Some(m) if !m.serves(&c.code) => p.push(format!(
+                        "country {} lists {id}, which does not serve it",
+                        c.code
+                    )),
                     Some(_) => {}
                 }
             }
@@ -746,7 +821,9 @@ impl Registry {
 fn codes(p: &mut Vec<String>, at: &str, list: &[String], star: bool) {
     for c in list {
         if !(country_ok(c) || (star && c == "*")) {
-            p.push(format!("{at}: country code `{c}` is not two capital letters"));
+            p.push(format!(
+                "{at}: country code `{c}` is not two capital letters"
+            ));
         }
     }
 }
@@ -762,23 +839,38 @@ fn currencies(p: &mut Vec<String>, at: &str, list: &[String]) {
 /// The surface rules: a login stays in the browser, a provider that forbids or discourages
 /// webviews is not framed, and a provider without known origins cannot pass an app's origin
 /// check, so none of them may offer an in-app surface.
-fn surfaces(p: &mut Vec<String>, at: &str, r: &Route, method: Option<&Method>, provider: Option<&Provider>) {
+fn surfaces(
+    p: &mut Vec<String>,
+    at: &str,
+    r: &Route,
+    method: Option<&Method>,
+    provider: Option<&Provider>,
+) {
     let unique: BTreeSet<Surface> = r.surfaces.iter().copied().collect();
     if r.surfaces.is_empty() || unique.len() != r.surfaces.len() {
-        p.push(format!("{at}: surfaces must name each surface once, at least one"));
+        p.push(format!(
+            "{at}: surfaces must name each surface once, at least one"
+        ));
     }
     let framed = r.surfaces.iter().any(|s| s.in_app_webview());
     if !framed {
         return;
     }
     if method.is_some_and(|m| matches!(m.handoff, Handoff::BankLogin | Handoff::ProviderLogin)) {
-        p.push(format!("{at} offers a bank or provider login outside the browser"));
+        p.push(format!(
+            "{at} offers a bank or provider login outside the browser"
+        ));
     }
     if r.webview != Webview::Allowed {
-        p.push(format!("{at} shows a page inside the app although its webview rule is {:?}", r.webview));
+        p.push(format!(
+            "{at} shows a page inside the app although its webview rule is {:?}",
+            r.webview
+        ));
     }
     if provider.is_some_and(|x| x.origins.is_empty()) {
-        p.push(format!("{at} shows a page inside the app but its provider has no known origins"));
+        p.push(format!(
+            "{at} shows a page inside the app but its provider has no known origins"
+        ));
     }
 }
 
@@ -791,7 +883,9 @@ fn fees(p: &mut Vec<String>, at: &str, r: &Route) {
     }
     if let (Some(fixed), Some(cap)) = (&r.fee_fixed.0, &r.fee_cap.0) {
         if fixed.currency != cap.currency {
-            p.push(format!("{at}: the fee's fixed part and its cap are in different currencies"));
+            p.push(format!(
+                "{at}: the fee's fixed part and its cap are in different currencies"
+            ));
         }
     }
 }
@@ -812,7 +906,11 @@ impl Route {
             return None;
         }
         let parts = [&self.fee_fixed.0, &self.fee_cap.0];
-        if parts.into_iter().flatten().any(|x| x.currency != amount.currency) {
+        if parts
+            .into_iter()
+            .flatten()
+            .any(|x| x.currency != amount.currency)
+        {
             return None;
         }
         let percent = amount.minor.checked_mul(self.fee_bps)?.checked_add(5_000)? / 10_000;
@@ -825,13 +923,16 @@ impl Route {
 
     /// Whether the payer can be charged in `currency` (a `*` route takes most currencies).
     pub fn takes_currency(&self, currency: &str) -> bool {
-        self.currencies.iter().any(|c| c == "*" || c.eq_ignore_ascii_case(currency))
+        self.currencies
+            .iter()
+            .any(|c| c == "*" || c.eq_ignore_ascii_case(currency))
     }
 
     /// Whether a business in `merchant_country` may use this route of `provider`.
     pub fn open_to(&self, provider: &Provider, merchant_country: &str) -> bool {
         let listed = |list: &[String]| list.iter().any(|c| c == "*" || c == merchant_country);
-        listed(&provider.merchant_countries) && (self.merchant_countries.is_empty() || listed(&self.merchant_countries))
+        listed(&provider.merchant_countries)
+            && (self.merchant_countries.is_empty() || listed(&self.merchant_countries))
     }
 
     /// Whether `amount` is inside the route's limits. A limit in another currency is the
@@ -851,7 +952,9 @@ impl Route {
 
     /// Whether a test fake may stand in for this route: only with a documented success.
     pub fn faked(&self) -> bool {
-        self.test_inputs.iter().any(|t| t.outcome == Outcome::Succeeded)
+        self.test_inputs
+            .iter()
+            .any(|t| t.outcome == Outcome::Succeeded)
     }
 
     /// The personal data the payer gives the provider on this route, wherever it is typed (the

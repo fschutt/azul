@@ -59,6 +59,7 @@ pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
             threads: 1,
             queue: 64,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 512 },
         // the gate has tests of its own
@@ -415,6 +416,133 @@ async fn a_disk_the_monitor_advises_draining_is_emptied_by_the_engine() {
     }
 }
 
+/// A disk whose writes failed is failed, and the disk monitor advises draining it as well (its
+/// writes failed, its I/O errors grew). Failed comes first: its shards cannot be read, so its
+/// groups are short and are rebuilt from the other members on the next candidates. Taken for
+/// a drain, the groups looked whole (a move from the disk, which nothing can read) and stayed
+/// so until a restart, while `azctl check` found the disk's position missing.
+#[tokio::test]
+async fn a_failed_disk_the_monitor_advises_draining_is_rebuilt_from_the_others() {
+    let s = Stage0::new();
+    let cs = chunks(40);
+    for c in &cs {
+        write(&s, c, &[]).await;
+    }
+    let disk = 3u32;
+    assert!(s.store.fail_disk(disk, "write: disk removed"));
+    s.engine.set_drain_advised([disk].into_iter().collect());
+    let first = s.pass(NOW).await;
+    let short: u64 = first.histogram.pgs.iter().take(6).sum();
+    assert!(short > 0, "its groups are short: {:?}", first.histogram);
+    for i in 1..4 {
+        s.pass(NOW + i * 60).await;
+    }
+    let mut drained = map12();
+    if let Some(d) = drained.disk_mut(disk) {
+        d.state = DiskState::Draining;
+    }
+    for c in &cs {
+        let p = Placer::new(&drained).place(c.pg).unwrap();
+        for pos in 0..6u8 {
+            let home = p.disks[pos as usize];
+            assert_ne!(home, disk, "group {}: the failed disk is no home", c.pg);
+            assert_eq!(
+                read(&s, home, c, pos).await.as_deref(),
+                Some(&c.shards[pos as usize][..]),
+                "group {} position {pos} rebuilt on its home",
+                c.pg
+            );
+        }
+    }
+    let last = s.pass(NOW + 600).await;
+    assert!(
+        last.tasks.is_empty(),
+        "nothing left to do: {:?}",
+        last.tasks
+    );
+}
+
+/// The same as a disk pulled under an upload: every read and write of it fails (the fault
+/// layer's `removed`), the write that met it failed it, the chunks written after went to the
+/// other disks, and the disk monitor advises draining it. Every chunk, of before and after,
+/// ends whole on the homes the other eleven disks give it, and the engine settles.
+#[tokio::test]
+async fn a_disk_pulled_under_writes_and_advised_to_drain_is_rebuilt_from_the_others() {
+    use crate::s3d::store::faults::DiskFault;
+    use azlin_proto::placement::liveness::OutSet;
+    let s = Stage0::new();
+    let before = chunks(40);
+    for c in &before {
+        write(&s, c, &[]).await;
+    }
+    let disk = 3u32;
+    let pulled = DiskFault {
+        removed: true,
+        ..Default::default()
+    };
+    s.store.faults().set("azlin-data3", pulled);
+    let meets = &before[0];
+    let req = PutShard {
+        from: 1,
+        disk,
+        key: skey(meets, 0),
+        bucket: 7,
+        epoch: 1,
+        k: 4,
+        m: 2,
+        blake3: *blake3::hash(&meets.shards[0]).as_bytes(),
+        chunk_len: CHUNK as u32,
+        chunk_blake3: *blake3::hash(&meets.data).as_bytes(),
+    };
+    let put = s
+        .store
+        .put(&req, Bytes::copy_from_slice(&meets.shards[0]))
+        .await;
+    assert!(put.is_err(), "the write meets the pulled disk");
+    assert!(
+        s.store.stats().iter().any(|d| d.disk == disk && d.failed),
+        "the failed write failed the disk"
+    );
+    let out = OutSet {
+        disks: [disk].into_iter().collect(),
+        ..Default::default()
+    };
+    let placer = Placer::with_out(&s.map, &out);
+    let after: Vec<Chunk> = (5000..5040u32).map(chunk).collect();
+    for c in &after {
+        let p = placer.place(c.pg).unwrap();
+        for pos in 0..6u8 {
+            put_on(&s, c, pos, p.disks[pos as usize], &c.shards[pos as usize]).await;
+        }
+    }
+    s.engine.set_drain_advised([disk].into_iter().collect());
+    for i in 0..6 {
+        s.pass(NOW + i * 60).await;
+    }
+    let mut drained = map12();
+    if let Some(d) = drained.disk_mut(disk) {
+        d.state = DiskState::Draining;
+    }
+    for c in before.iter().chain(&after) {
+        let p = Placer::new(&drained).place(c.pg).unwrap();
+        for pos in 0..6u8 {
+            let home = p.disks[pos as usize];
+            assert_eq!(
+                read(&s, home, c, pos).await.as_deref(),
+                Some(&c.shards[pos as usize][..]),
+                "group {} position {pos} on its home {home}",
+                c.pg
+            );
+        }
+    }
+    let last = s.pass(NOW + 900).await;
+    assert!(
+        last.tasks.is_empty(),
+        "nothing left to do: {:?}",
+        last.tasks
+    );
+}
+
 #[tokio::test]
 async fn a_substitute_s_shard_goes_home_and_its_copy_is_deleted_after() {
     let s = Stage0::new();
@@ -434,7 +562,11 @@ async fn a_substitute_s_shard_goes_home_and_its_copy_is_deleted_after() {
         Some(&c.shards[5][..])
     );
     let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
-    assert!(matches!(held[0], Held::Dead { .. }), "the copy is gone");
+    assert_eq!(
+        held[0],
+        Held::Absent,
+        "the copy is gone, and no tombstone says the chunk was deleted"
+    );
 }
 
 #[tokio::test]
@@ -722,4 +854,161 @@ async fn a_chunk_below_four_of_six_is_named_for_the_off_site_repair() {
     assert_eq!(r.lost, vec![(c.pg, c.id)]);
     s.engine.pause(NOW + 3600);
     assert_eq!(s.pass(NOW).await.lost, vec![(c.pg, c.id)]);
+}
+
+/// A failed disk is out: the passes do not look for strays on it and the scrub does not step
+/// on it, since every read of its index fails on a pulled disk. The engine says so once, when
+/// it starts to leave the disk out, and once more when the disk serves again.
+#[tokio::test]
+async fn a_failed_disk_is_left_out_of_the_passes_and_the_scrub_and_said_once() {
+    let s = Stage0::new();
+    let c = chunk(90);
+    write(&s, &c, &[]).await;
+    let dead = s.placement(c.pg).disks[0];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let r = s.pass(NOW).await;
+    let pushed: Vec<DiskId> = r.pushed.iter().map(|(d, _)| *d).collect();
+    assert!(
+        !pushed.contains(&dead),
+        "strays looked for on it: {pushed:?}"
+    );
+    assert_eq!(pushed.len(), 11, "{pushed:?}");
+    let serving = s.engine.serving_disks(&s.store);
+    assert_eq!(serving.disks.len(), 11);
+    assert!(!serving.disks.contains(&dead));
+    assert!(serving.left_out.is_empty(), "the pass said it already");
+    assert!(serving.back.is_empty());
+}
+
+/// A disk that failed and came back (re-seated) counts again: its groups are whole with its own
+/// shards, and what was rebuilt on another disk while it was out is a stray then and goes.
+#[tokio::test]
+async fn a_disk_that_failed_and_came_back_counts_again_and_the_copies_made_meanwhile_go() {
+    let s = Stage0::new();
+    let c = chunk(95);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let home = p.disks[3];
+    assert!(s.store.fail_disk(home, "a test"));
+    let r = s.pass(NOW).await;
+    assert_eq!(
+        healed(&r, c.pg).rebuilt,
+        1,
+        "out at once: rebuilt elsewhere"
+    );
+    let mut out = azlin_proto::placement::liveness::OutSet::default();
+    out.disks.insert(home);
+    let sub = Placer::with_out(&s.map, &out).place(c.pg).unwrap().disks[3];
+    assert_eq!(
+        read(&s, sub, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..])
+    );
+    s.store.rejoin(home, Duration::from_secs(10)).await.unwrap();
+    let back = s.pass(NOW + 60).await;
+    let (_, pushed) = back.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (0, 1),
+        "the copy made meanwhile goes"
+    );
+    assert_eq!(
+        read(&s, home, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..])
+    );
+    assert!(s.pass(NOW + 120).await.histogram.complete());
+    let serving = s.engine.serving_disks(&s.store);
+    assert_eq!(serving.disks.len(), 12);
+}
+
+/// A disk that failed, came back and failed again. The copy made on its substitute the first
+/// time went once the disk was back; the second failure needs the shard rebuilt there again.
+/// Removing that copy must not read as the chunk's deletion: with a tombstone left on the
+/// substitute, the engine took the shard for deleted and never rebuilt it (the group "6 of 6,
+/// backfill" for ever, while `azctl check` found the position missing).
+#[tokio::test]
+async fn a_disk_that_fails_again_after_coming_back_is_rebuilt_again() {
+    let s = Stage0::new();
+    let c = chunk(96);
+    write(&s, &c, &[]).await;
+    let home = s.placement(c.pg).disks[3];
+    assert!(s.store.fail_disk(home, "a test"));
+    s.pass(NOW).await;
+    let mut out = azlin_proto::placement::liveness::OutSet::default();
+    out.disks.insert(home);
+    let sub = Placer::with_out(&s.map, &out).place(c.pg).unwrap().disks[3];
+    assert_eq!(
+        read(&s, sub, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..]),
+        "rebuilt on the substitute"
+    );
+    s.store.rejoin(home, Duration::from_secs(10)).await.unwrap();
+    s.pass(NOW + 60).await;
+    assert!(read(&s, sub, &c, 3).await.is_none(), "the copy went");
+    assert!(s.store.fail_disk(home, "a test, again"));
+    let r = s.pass(NOW + 120).await;
+    assert_eq!(
+        healed(&r, c.pg).rebuilt,
+        1,
+        "rebuilt on the substitute again: {:?}",
+        r.tasks
+    );
+    assert_eq!(
+        read(&s, sub, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..])
+    );
+    assert!(s.pass(NOW + 180).await.tasks.is_empty());
+}
+
+/// The engine reports the bytes it moved since start (`bytes_moved`): the growth drill compares
+/// them with `map plan`'s estimate, the Health page shows a backfill's progress by them.
+#[tokio::test]
+async fn the_engine_reports_the_bytes_it_moved() {
+    let s = Stage0::new();
+    let c = chunk(96);
+    write(&s, &c, &[1]).await;
+    assert_eq!(s.engine.health().bytes_moved, 0);
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+    assert_eq!(s.engine.health().bytes_moved, c.shards[1].len() as u64);
+}
+
+/// The engine reports the newest epoch under which it settled, which `azctl map apply` counts
+/// unsettled epochs from: none before, the map's epoch once a pass found every group in place.
+#[tokio::test]
+async fn a_pass_that_settles_reports_the_epoch_it_settled_under() {
+    let s = Stage0::new();
+    let c = chunk(97);
+    write(&s, &c, &[4]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+    assert_eq!(s.engine.health().settled_epoch, None, "work was left");
+    s.pass(NOW + 30).await;
+    assert!(s.engine.health().settled);
+    assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
+}
+
+/// Building the view places every group of the map, CPU work of up to seconds: done on a
+/// runtime worker it held up every request that worker serves (the node's `/health` answered
+/// 3 s late each pass, and the load balancer took the only node out).
+#[tokio::test(flavor = "current_thread")]
+async fn building_the_view_leaves_the_runtime_free_for_other_requests() {
+    let s = Stage0::new();
+    let ticks = Arc::new(AtomicU64::new(0));
+    let counter = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    tokio::task::yield_now().await;
+    let before = ticks.load(Ordering::SeqCst);
+    let view = super::view_of(s.map.clone(), 1, Vec::new(), 0, Vec::new(), BTreeSet::new()).await;
+    let during = ticks.load(Ordering::SeqCst) - before;
+    ticker.abort();
+    assert!(!view.homes.is_empty());
+    assert!(
+        during > 0,
+        "the runtime ran nothing else while the view was built"
+    );
 }

@@ -17,6 +17,7 @@ pub(super) fn cfg() -> ShardConfig {
             threads: 2,
             queue: 64,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 1024 },
         // these tests are about the store; the gate has its own below
@@ -1159,6 +1160,19 @@ async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
     assert_eq!(full.len(), 1, "{full:?}");
 }
 
+/// A disk whose fdatasync lied lost a whole volume at a power cut: the open forgets the shards
+/// the index named there, and that is a recovery to report, although no needle was found to
+/// index again (the volume came back empty). It went unreported (chaos lying-fsync-power-cut).
+#[test]
+fn shards_forgotten_at_open_are_reported() {
+    let lost = recover::Recovered {
+        forgotten: 7,
+        ..Default::default()
+    };
+    let note = recovery_note(false, &lost).expect("a note");
+    assert!(note.contains("7 shards"), "{note}");
+}
+
 /// A power cut that tore the tail of a volume left bytes past its last whole needle; the open
 /// clears them, and that is a recovery to report like the others.
 #[test]
@@ -1281,4 +1295,164 @@ async fn a_failed_read_counts_as_an_io_error_of_its_disk() {
     store.faults().set("azlin-data1", bad);
     assert!(store.get(Some(1), &skey(c, 0), None).await.is_err());
     assert_eq!(store.stats()[0].read.io_errors, 1);
+}
+
+/// A disk's reads count the time they took, as the kernel's statistics do on a server: process
+/// mode's disk monitor judges a disk's read times by it (the rule that drains a disk whose
+/// reads stay much slower than its siblings').
+#[tokio::test]
+async fn a_disk_s_reads_count_the_milliseconds_they_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(61);
+    put(&store, 1, c, 0, 1000).await;
+    let before = store.stats()[0].read;
+    let slow = DiskFault {
+        slow_io_ms: Some(40),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", slow);
+    for _ in 0..3 {
+        store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    }
+    let after = store.stats()[0].read;
+    let preads = after.preads - before.preads;
+    assert!(preads >= 3, "{after:?}");
+    assert!(after.read_ms - before.read_ms >= preads * 40, "{after:?}");
+}
+
+/// A failed disk's index is not read any more. On a pulled disk the file system is gone and
+/// every read of the index fails ("database disk image is malformed"), so its listings,
+/// digests, peeks, volumes and live bytes refuse it with the reason instead. The other disks
+/// answer as before.
+#[tokio::test]
+async fn a_failed_disk_s_index_is_not_read_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let c = chunk(70);
+    put(&store, 1, c, 0, 1000).await;
+    put(&store, 2, c, 1, 1000).await;
+    let pg = pg_of(&c);
+    assert!(store.fail_disk(2, "a test"));
+    let said = |e: io::Error| {
+        assert!(e.to_string().contains("failed"), "{e}");
+    };
+    said(store.list_pg(2, pg, None, 16).await.unwrap_err());
+    said(store.digest(2, pg).await.unwrap_err());
+    said(store.digests(2, vec![pg]).await.unwrap_err());
+    said(store.peek(2, vec![skey(c, 1)]).await.unwrap_err());
+    said(store.volumes(2).await.unwrap_err());
+    said(store.live_bytes(2).await.unwrap_err());
+    let listed = store.list_pg(1, pg, None, 16).await.unwrap();
+    assert_eq!(listed.entries.len(), 1, "the other disk still lists");
+}
+
+/// A disk pulled and plugged back is the same disk: once it answers again it is taken back under
+/// its map id, with the shards it holds, and takes shards again. While it does not answer it
+/// stays failed.
+#[tokio::test]
+async fn a_failed_disk_that_answers_again_is_taken_back_with_its_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path(), &[1, 2], cfg()));
+    let c = chunk(80);
+    put(&store, 2, c, 0, 1000).await;
+    let pulled = DiskFault {
+        removed: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data2", pulled);
+    let wait = Duration::from_secs(5);
+    assert_eq!(store.probe(wait).await.len(), 1);
+    assert!(store.is_failed(2));
+    assert!(
+        store.rejoin(2, wait).await.is_err(),
+        "a disk still away is not taken back"
+    );
+    assert!(store.is_failed(2));
+    store.faults().clear();
+    store.rejoin(2, wait).await.unwrap();
+    assert!(!store.is_failed(2));
+    assert_eq!(store.serving_ids(), vec![1, 2]);
+    let (_, got) = store.get(Some(2), &skey(c, 0), None).await.unwrap();
+    assert_eq!(got, payload(&c, 0, 1000));
+    let listed = store.list_pg(2, pg_of(&c), None, 16).await.unwrap();
+    assert_eq!(listed.entries.len(), 1);
+    put(&store, 2, chunk(81), 0, 1000).await;
+}
+
+/// Only the disk itself is taken back: a mount point left empty (the disk did not come back)
+/// is never adopted as that disk (no id is written into it), and a disk that holds another map
+/// disk's shards is refused. Both stay failed.
+#[tokio::test]
+async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path(), &[1, 2], cfg()));
+    put(&store, 2, chunk(82), 0, 1000).await;
+    assert!(store.fail_disk(2, "a test"));
+    let id_file = dir.path().join("azlin-data2/shards").join(DISK_ID_FILE);
+    std::fs::remove_file(&id_file).unwrap();
+    let wait = Duration::from_secs(5);
+    assert!(store.rejoin(2, wait).await.is_err());
+    assert!(!id_file.exists(), "no id was written into what is there");
+    assert!(store.is_failed(2));
+    std::fs::write(&id_file, "7").unwrap();
+    let refused = store.rejoin(2, wait).await.unwrap_err();
+    assert!(refused.contains('7'), "{refused}");
+    assert!(store.is_failed(2));
+}
+
+/// Each disk's live shards are in the status (`disks[].shards`): the drain and growth drills
+/// and the Health page follow a drain or a backfill by them. A count is exact (deleted and
+/// taken-out shards do not count) and a failed disk keeps its last one.
+#[tokio::test]
+async fn the_live_shards_of_each_disk_are_counted_for_the_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    for n in 0..3 {
+        put(&store, 1, chunk(90 + n), 0, 1000).await;
+    }
+    put(&store, 2, chunk(95), 1, 1000).await;
+    assert!(store.delete(1, &skey(chunk(91), 0)).await.unwrap());
+    store.count_shards().await;
+    let shards = |store: &ShardStore, id: u32| {
+        store
+            .stats()
+            .into_iter()
+            .find(|s| s.disk == id)
+            .and_then(|s| s.shards)
+    };
+    assert_eq!(shards(&store, 1), Some(2));
+    assert_eq!(shards(&store, 2), Some(1));
+    assert!(store.fail_disk(2, "a test"));
+    store.count_shards().await;
+    assert_eq!(shards(&store, 2), Some(1), "the last count stays");
+    let json = serde_json::to_value(store.stats()).unwrap();
+    assert_eq!(json[0]["shards"], 2);
+}
+
+/// An index in short, its rows and the BLAKE3 of its dump (`POST /admin/pg/index`): what
+/// disk-index-corrupt compares before the damage and after the rebuild. Equal for an index
+/// rebuilt from the needles, different once a shard comes or goes.
+#[tokio::test]
+async fn an_index_in_short_is_its_rows_and_the_hash_of_its_dump() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = {
+        let store = open(dir.path(), &[1], cfg());
+        for i in 0..5u32 {
+            put(&store, 1, chunk(300 + i), 0, 2000).await;
+        }
+        let dump = store.index_dump(1).await.unwrap();
+        let (rows, hash) = store.index_digest(1).await.unwrap();
+        assert!(rows >= 5, "{rows}");
+        assert_eq!(hash, azlin_proto::hex(blake3::hash(&dump).as_bytes()));
+        hash
+    };
+    let shards = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(shards.join(name));
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert_eq!(store.index_digest(1).await.unwrap().1, before, "rebuilt");
+    put(&store, 1, chunk(310), 0, 2000).await;
+    assert_ne!(store.index_digest(1).await.unwrap().1, before);
 }

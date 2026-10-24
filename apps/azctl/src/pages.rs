@@ -28,6 +28,7 @@ pub enum Page {
     Keys,
     Customers,
     Releases,
+    Images,
     /// The watcher's alerts: what it found and what to do, the mutes, a test alert.
     Alerts,
     /// The local test environment: start and stop it, its processes and logs, its access keys,
@@ -40,11 +41,14 @@ pub enum Page {
     /// function with its charts, apply (signed), changes for existing customers.
     Prices,
     Settings,
+    /// How to use AzCtl, the runbooks, what can happen: Markdown, read-only.
+    Runbooks,
+    Help,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 17] = [
+    pub const ALL: [Page; 20] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -57,11 +61,14 @@ impl Page {
         Page::Keys,
         Page::Customers,
         Page::Releases,
+        Page::Images,
         Page::Alerts,
         Page::Local,
         Page::Finance,
         Page::Prices,
         Page::Settings,
+        Page::Runbooks,
+        Page::Help,
     ];
 
     /// The name `--screen` takes and the scripts read (`AZCTL_PAGE <name>`).
@@ -80,35 +87,42 @@ impl Page {
             Page::Keys => "keys",
             Page::Customers => "customers",
             Page::Releases => "releases",
+            Page::Images => "images",
             Page::Alerts => "alerts",
             Page::Local => "local",
             Page::Finance => "finance",
             Page::Prices => "prices",
             Page::Settings => "settings",
+            Page::Runbooks => "runbooks",
+            Page::Help => "help",
         }
     }
 
-    /// The sidebar's label.
+    /// The sidebar's label: a key of the resources (`l10n::tr` for the DOM, `l10n::t` for a
+    /// title).
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Page::Overview => "Overview",
-            Page::Connections => "Connections",
-            Page::Capacity => "Capacity & orders",
-            Page::Logs => "Logs",
-            Page::Disks => "Disks",
-            Page::Servers => "Servers & disks",
-            Page::Health => "Health",
-            Page::Network => "Network",
-            Page::SelfTest => "Self-test",
-            Page::Keys => "Keys & secrets",
-            Page::Customers => "Customers",
-            Page::Releases => "Releases",
-            Page::Alerts => "Alerts",
-            Page::Local => "Local environment",
-            Page::Finance => "Finance",
-            Page::Prices => "Prices",
-            Page::Settings => "Settings",
+            Page::Overview => "azctl-page-overview",
+            Page::Connections => "azctl-page-connections",
+            Page::Capacity => "azctl-page-capacity",
+            Page::Logs => "azctl-page-logs",
+            Page::Disks => "azctl-page-disks",
+            Page::Servers => "azctl-page-servers",
+            Page::Health => "azctl-page-health",
+            Page::Network => "azctl-page-network",
+            Page::SelfTest => "azctl-page-selftest",
+            Page::Keys => "azctl-page-keys",
+            Page::Customers => "azctl-page-customers",
+            Page::Releases => "azctl-page-releases",
+            Page::Images => "azctl-page-images",
+            Page::Alerts => "azctl-page-alerts",
+            Page::Local => "azctl-page-local",
+            Page::Finance => "azctl-page-finance",
+            Page::Prices => "azctl-page-prices",
+            Page::Settings => "azctl-page-settings",
+            Page::Runbooks => "azctl-page-runbooks",
+            Page::Help => "azctl-page-help",
         }
     }
 
@@ -128,12 +142,42 @@ impl Page {
             Page::Keys => "vpn_key",
             Page::Customers => "support_agent",
             Page::Releases => "rocket_launch",
+            Page::Images => "archive",
             Page::Alerts => "notifications_active",
             Page::Local => "computer",
             Page::Finance => "account_balance",
             Page::Prices => "sell",
             Page::Settings => "settings",
+            Page::Runbooks => "checklist",
+            Page::Help => "help",
         }
+    }
+
+    /// The page's sub-pages, in the sidebar's order (none: the page is one piece).
+    #[must_use]
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Page::Capacity => &CAPACITY_SECTIONS,
+            Page::Logs => &LOGS_SECTIONS,
+            Page::Servers => &SERVERS_SECTIONS,
+            Page::Keys => &KEYS_SECTIONS,
+            Page::Help => &HELP_SECTIONS,
+            Page::Network => &NETWORK_SECTIONS,
+            Page::Settings => &SETTINGS_SECTIONS,
+            Page::Customers => &CUSTOMER_SECTIONS,
+            Page::Finance => &FINANCE_SECTIONS,
+            Page::Prices => &PRICES_SECTIONS,
+            Page::Disks => &DISKS_SECTIONS,
+            Page::Images => &IMAGES_SECTIONS,
+            _ => &[],
+        }
+    }
+
+    /// The id stem of the sidebar's group of sub-pages (`customers-tab`: the scripts click
+    /// a sub-page by its words inside it).
+    #[must_use]
+    pub fn tab_id(self) -> String {
+        format!("{}-tab", self.name())
     }
 
     /// The page named `name`, any case.
@@ -167,6 +211,7 @@ impl Page {
             ],
             Page::Connections => vec![Fetch::new("connections", &["connections"])],
             Page::Capacity => vec![
+                Fetch::new(CAPACITY_MAP_KEY, &["map", "show"]),
                 Fetch::new("capacity", &["capacity"]),
                 Fetch::new("hetzner", &["hetzner", "status"]),
                 Fetch::new("buckets", &["bucket", "list"]),
@@ -180,7 +225,10 @@ impl Page {
                 }
                 v
             }
-            Page::Disks => vec![Fetch::new("disks", &["disks"])],
+            Page::Disks => vec![
+                Fetch::new("disks", &["disks"]),
+                Fetch::new(crate::servers::LIFE_KEY, &["disk", "life"]),
+            ],
             Page::Servers => crate::servers::fetches(f),
             Page::Health => crate::health::fetches(f),
             Page::Network => vec![
@@ -232,6 +280,13 @@ impl Page {
                 Fetch::new("dev-status", &["dev", "status"]),
                 Fetch::new("node-config", &["node-config"]),
             ],
+            Page::Images => vec![
+                Fetch::new("images", &["image", "list"]),
+                Fetch::new("profiles", &["profile", "list"]),
+                Fetch::new("release-key", &["release", "key", "status"]),
+                Fetch::new("approvers", &["approvers", "list"]),
+            ],
+            Page::Help | Page::Runbooks => Vec::new(),
         }
     }
 }
@@ -278,16 +333,129 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 /// The `--level` choices of the Logs page (`all`: none given).
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
-/// The tabs of the Customers page.
-pub const CUSTOMER_TABS: [&str; 8] = [
-    "Content reports",
-    "Incidents",
-    "Link blocks",
-    "Payments",
-    "Authority requests",
-    "Cash by post",
-    "Vouchers",
-    "Bans",
+/// The Capacity page's own copy of the map (the stage ladder): a slot of its own, so the Servers
+/// page's map keeps its own fetch and marker.
+pub const CAPACITY_MAP_KEY: &str = "capacity-map";
+
+/// The Images page: the images, the hardware profiles, the release key and the approvers.
+pub const IMAGES_SECTIONS: [Section; 3] = [
+    section("images", "azctl-images-section-images"),
+    section("profiles", "azctl-images-section-profiles"),
+    section("keys", "azctl-images-section-keys"),
+];
+
+/// The Disks page: the disks, and Locate (where an object's chunks or a disk's shards lie).
+pub const DISKS_SECTIONS: [Section; 2] = [
+    section("disks", "azctl-disks-section-disks"),
+    section("locate", "azctl-disks-section-locate"),
+];
+
+/// What the Disks page's boxes show: every disk, the problems, the burn-ins, the drains.
+pub const DISK_FILTERS: [&str; 4] = [
+    "azctl-disks-filter-all",
+    "azctl-disks-filter-problems",
+    "azctl-disks-filter-burn-in",
+    "azctl-disks-filter-draining",
+];
+
+/// The Disks page's views: boxes, the sortable table.
+pub const DISK_VIEWS: [&str; 2] = ["azctl-disks-view-boxes", "azctl-disks-view-table"];
+
+/// A sub-page: the sidebar lists it under its page, and the page shows only its part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section {
+    /// The name in the row's id (`nav-customers-payments`).
+    pub name: &'static str,
+    /// The row's words: a key of the resources.
+    pub title: &'static str,
+}
+
+const fn section(name: &'static str, title: &'static str) -> Section {
+    Section { name, title }
+}
+
+/// The Capacity & orders page's sub-pages (`Filters::capacity_tab`).
+pub const CAPACITY_SECTIONS: [Section; 4] = [
+    section("fill", "azctl-capacity-section-fill"),
+    section("growth", "azctl-capacity-section-orders"),
+    section("providers", "azctl-capacity-section-hetzner"),
+    section("buckets", "azctl-capacity-section-buckets"),
+];
+
+/// The Logs page's sub-pages (`Filters::logs_tab`).
+pub const LOGS_SECTIONS: [Section; 3] = [
+    section("events", "azctl-logs-section-events"),
+    section("node", "azctl-logs-section-node"),
+    section("audit", "azctl-logs-section-audit"),
+];
+
+/// The Servers & disks page's sub-pages (`Filters::servers_tab`).
+pub const SERVERS_SECTIONS: [Section; 3] = [
+    section("map", "azctl-servers-section-map"),
+    section("disks", "azctl-servers-section-disks"),
+    section("add", "azctl-servers-section-add"),
+];
+
+/// The Help page's parts (`Filters::help_tab`).
+pub const HELP_SECTIONS: [Section; 2] = [
+    section("using", "azctl-help-section-using"),
+    section("happen", "azctl-help-section-happen"),
+];
+
+/// The Network page's sub-pages (`Filters::network_tab`).
+pub const NETWORK_SECTIONS: [Section; 5] = [
+    section("checks", "azctl-network-section-checks"),
+    section("speed", "azctl-network-section-speed"),
+    section("failover", "azctl-network-section-failover"),
+    section("firewalls", "azctl-network-section-firewalls"),
+    section("stale", "azctl-network-section-stale"),
+];
+
+/// The Settings page's sub-pages (`Filters::settings_tab`).
+pub const SETTINGS_SECTIONS: [Section; 5] = [
+    section("azctl", "azctl-settings-section-azctl"),
+    section("environment", "azctl-settings-section-environment"),
+    section("dns", "azctl-settings-section-dns"),
+    section("knobs", "azctl-settings-section-knobs"),
+    section("appearance", "azctl-settings-section-appearance"),
+];
+
+/// The Keys & secrets page's sub-pages (`Filters::keys_tab`).
+pub const KEYS_SECTIONS: [Section; 4] = [
+    section("keys", "azctl-keys-section-keys"),
+    section("repo", "azctl-keys-section-repo"),
+    section("certs", "azctl-keys-section-certs"),
+    section("tokens", "azctl-keys-section-tokens"),
+];
+
+/// The Customers page's sub-pages (`Filters::customers_tab` indexes them).
+pub const CUSTOMER_SECTIONS: [Section; 8] = [
+    section("reports", "azctl-customers-reports"),
+    section("incidents", "azctl-customers-incidents"),
+    section("links", "azctl-customers-links"),
+    section("payments", "azctl-customers-payments"),
+    section("authority", "azctl-customers-authority"),
+    section("cash", "azctl-customers-cash"),
+    section("vouchers", "azctl-customers-vouchers"),
+    section("bans", "azctl-customers-bans"),
+];
+
+/// The Finance page's sub-pages (`Filters::finance_tab`).
+pub const FINANCE_SECTIONS: [Section; 7] = [
+    section("overview", "azctl-finance-overview"),
+    section("returns", "azctl-finance-returns"),
+    section("evidence", "azctl-finance-evidence"),
+    section("projection", "azctl-finance-projection"),
+    section("costs", "azctl-finance-costs"),
+    section("books", "azctl-finance-books"),
+    section("abroad", "azctl-finance-abroad"),
+];
+
+/// The Prices page's sub-pages (`Filters::prices_tab`).
+pub const PRICES_SECTIONS: [Section; 3] = [
+    section("ladder", "azctl-prices-ladder"),
+    section("compute", "azctl-prices-compute"),
+    section("changes", "azctl-prices-changes"),
 ];
 
 /// What the pages' own controls choose (the arguments of their fetches).
@@ -299,9 +467,29 @@ pub struct Filters {
     pub logs_level: usize,
     /// One node's events and its live ring ("" = every node).
     pub logs_node: String,
+    /// An index into [`LOGS_SECTIONS`].
+    pub logs_tab: usize,
+    /// An index into [`CAPACITY_SECTIONS`].
+    pub capacity_tab: usize,
+    /// An index into [`KEYS_SECTIONS`].
+    pub keys_tab: usize,
+    /// An index into [`NETWORK_SECTIONS`].
+    pub network_tab: usize,
+    /// An index into [`SETTINGS_SECTIONS`].
+    pub settings_tab: usize,
+    /// The Disks page's sub-page: 0 the disks, 1 Locate.
+    pub disks_tab: usize,
+    /// The Images page's sub-page: 0 images, 1 profiles, 2 the key and approvers.
+    pub images_tab: usize,
+    /// The Disks page: 0 all, 1 problems, 2 burn-in, 3 draining.
+    pub disks_filter: usize,
+    /// The Disks page: 0 boxes, 1 the table.
+    pub disks_view: usize,
+    /// An index into [`HELP_SECTIONS`].
+    pub help_tab: usize,
     /// Every report, not only the open ones.
     pub reports_all: bool,
-    /// An index into [`CUSTOMER_TABS`].
+    /// An index into [`CUSTOMER_SECTIONS`].
     pub customers_tab: usize,
     /// The days `incident list` looks back.
     pub incident_days: u32,
@@ -311,7 +499,7 @@ pub struct Filters {
     pub authority_all: bool,
     /// The test drives' secrets are shown (`dev keys --show-secrets`).
     pub dev_secrets: bool,
-    /// An index into [`crate::finance::TABS`].
+    /// An index into [`FINANCE_SECTIONS`].
     pub finance_tab: usize,
     /// The UStVA's month and the OSS return's quarter the Returns tab shows.
     pub finance_month: String,
@@ -324,10 +512,12 @@ pub struct Filters {
     pub finance_year: String,
     /// The jurisdiction whose checklist the Abroad tab shows; "" for none.
     pub finance_code: String,
-    /// An index into [`crate::prices::TABS`].
+    /// An index into [`PRICES_SECTIONS`].
     pub prices_tab: usize,
     /// `prices compute`'s flags (the Compute tab's Compute).
     pub prices_compute: Vec<String>,
+    /// An index into [`SERVERS_SECTIONS`].
+    pub servers_tab: usize,
     /// An index into [`crate::servers::STEPS`]: the Add-server wizard's step.
     pub servers_step: usize,
     /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
@@ -347,6 +537,16 @@ impl Default for Filters {
             logs_since: 1,
             logs_level: 0,
             logs_node: String::new(),
+            logs_tab: 0,
+            capacity_tab: 0,
+            keys_tab: 0,
+            network_tab: 0,
+            settings_tab: 0,
+            disks_tab: 0,
+            images_tab: 0,
+            disks_filter: 0,
+            disks_view: 0,
+            help_tab: 0,
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
@@ -362,10 +562,59 @@ impl Default for Filters {
             finance_code: String::new(),
             prices_tab: 0,
             prices_compute: Vec::new(),
+            servers_tab: 0,
             servers_step: 0,
             servers_server: String::new(),
             health_check: false,
             health_deep: false,
+        }
+    }
+}
+
+impl Filters {
+    /// The sub-page of `page` shown now (0 for a page without any).
+    #[must_use]
+    pub fn section(&self, page: Page) -> usize {
+        let n = page.sections().len();
+        let i = match page {
+            Page::Capacity => self.capacity_tab,
+            Page::Keys => self.keys_tab,
+            Page::Network => self.network_tab,
+            Page::Settings => self.settings_tab,
+            Page::Help => self.help_tab,
+            Page::Logs => self.logs_tab,
+            Page::Servers => self.servers_tab,
+            Page::Customers => self.customers_tab,
+            Page::Finance => self.finance_tab,
+            Page::Prices => self.prices_tab,
+            Page::Disks => self.disks_tab,
+            Page::Images => self.images_tab,
+            _ => 0,
+        };
+        i.min(n.saturating_sub(1))
+    }
+
+    /// Shows sub-page `index` of `page` (past the end: the last).
+    pub fn set_section(&mut self, page: Page, index: usize) {
+        let n = page.sections().len();
+        if n == 0 {
+            return;
+        }
+        let i = index.min(n - 1);
+        match page {
+            Page::Capacity => self.capacity_tab = i,
+            Page::Keys => self.keys_tab = i,
+            Page::Network => self.network_tab = i,
+            Page::Settings => self.settings_tab = i,
+            Page::Help => self.help_tab = i,
+            Page::Logs => self.logs_tab = i,
+            Page::Servers => self.servers_tab = i,
+            Page::Customers => self.customers_tab = i,
+            Page::Finance => self.finance_tab = i,
+            Page::Prices => self.prices_tab = i,
+            Page::Disks => self.disks_tab = i,
+            Page::Images => self.images_tab = i,
+            _ => {}
         }
     }
 }

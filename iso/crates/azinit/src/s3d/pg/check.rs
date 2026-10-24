@@ -6,8 +6,9 @@
 //! be, and, where the metadata is at hand, compares the chunk with the object's chunk list and
 //! its receipts. No byte travels to the operator's machine: only the verdicts do.
 //!
-//! A shard found wrong on this server's disks is replaced at once (taken out, rebuilt from the
-//! chunk), so the check repairs what it finds; the report still names it.
+//! A shard found wrong on this server's disks (its bytes, its header against the other shards,
+//! or the epoch its header names against the one the store recorded) is replaced at once (taken
+//! out, rebuilt from the chunk), so the check repairs what it finds; the report still names it.
 
 use azlin_proto::pghealth::{ChunkCheck, ShardSeen, ShardState};
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
@@ -95,56 +96,80 @@ async fn pick(
     };
     let mut out = Vec::new();
     for pg in groups {
-        // the first home that answers lists the group's chunks
-        let mut listed = None;
+        // every home that answers lists the group's chunks: a chunk missing from one home (the
+        // very fault the check is there to find) is still listed by the others
+        let mut ids: Vec<[u8; 16]> = Vec::new();
+        let mut answered = false;
         for pos in 0..SHARDS {
             let Some(d) = view.home(pg, pos).filter(|d| !view.away.contains(d)) else {
                 continue;
             };
-            match members.list(d, pg, None, MAX_LIST).await {
-                Ok(page) => {
-                    listed = Some((d, page));
-                    break;
+            match list_all(members, d, pg, req.deep, errors).await {
+                Some(listed) => {
+                    answered = true;
+                    ids.extend(listed);
                 }
-                Err(e) => errors.push(e),
+                None => continue,
             }
         }
-        let Some((disk, mut page)) = listed else {
+        if !answered {
             continue;
-        };
+        }
+        ids.sort_unstable();
+        ids.dedup();
         if !req.deep {
-            let mut ids: Vec<[u8; 16]> = page.entries.iter().map(|e| e.chunk).collect();
-            ids.dedup();
             if !ids.is_empty() {
                 out.push((pg, ids.swap_remove(random_below(ids.len()))));
             }
             continue;
         }
-        loop {
-            for e in &page.entries {
-                if out.last() != Some(&(pg, e.chunk)) && out.len() < MAX_CHUNKS {
-                    out.push((pg, e.chunk));
-                }
-            }
-            let Some(last) = page.entries.last() else {
-                break;
-            };
-            if !page.more || out.len() >= MAX_CHUNKS {
+        for id in ids {
+            if out.len() >= MAX_CHUNKS {
                 break;
             }
-            match members
-                .list(disk, pg, Some((last.chunk, last.pos)), MAX_LIST)
-                .await
-            {
-                Ok(p) => page = p,
-                Err(e) => {
-                    errors.push(e);
-                    break;
-                }
-            }
+            out.push((pg, id));
         }
     }
     out
+}
+
+/// The chunks disk `d` holds of group `pg`: its first page, or every page for a deep check (at
+/// most [`MAX_CHUNKS`]); `None` when the disk does not answer (the error is noted).
+async fn list_all(
+    members: &Members,
+    d: DiskId,
+    pg: u32,
+    deep: bool,
+    errors: &mut Vec<String>,
+) -> Option<Vec<[u8; 16]>> {
+    let mut page = match members.list(d, pg, None, MAX_LIST).await {
+        Ok(page) => page,
+        Err(e) => {
+            errors.push(e);
+            return None;
+        }
+    };
+    let mut ids = Vec::new();
+    loop {
+        ids.extend(page.entries.iter().map(|e| e.chunk));
+        let Some(last) = page.entries.last() else {
+            break;
+        };
+        if !deep || !page.more || ids.len() >= MAX_CHUNKS {
+            break;
+        }
+        match members
+            .list(d, pg, Some((last.chunk, last.pos)), MAX_LIST)
+            .await
+        {
+            Ok(p) => page = p,
+            Err(e) => {
+                errors.push(e);
+                break;
+            }
+        }
+    }
+    Some(ids)
 }
 
 /// Where one position's shard was read from, and what came back.
@@ -181,6 +206,16 @@ async fn read_pos(members: &Members, view: &View, key: ShardKey) -> Read {
             }
         }
         match members.get(d, &key).await {
+            // the header on the disk names another epoch than the store recorded: not the write
+            // the store indexed; the chunk is decoded from the others and this one replaced
+            Ok((info, _)) if info.header_epoch.is_some_and(|e| e != info.epoch) => {
+                return Read {
+                    pos,
+                    disk: Some(d),
+                    state: ShardState::Stale,
+                    got: None,
+                }
+            }
             Ok((info, bytes)) => match code_of(&info) {
                 Some(code) => {
                     return Read {
@@ -294,7 +329,10 @@ pub async fn check_chunk(
     // replace the wrong, corrupt and mismatched shards this server holds on their homes
     for r in &reads {
         let wrong = solved.wrong.contains(&r.pos)
-            || matches!(r.state, ShardState::Corrupt | ShardState::Mismatch);
+            || matches!(
+                r.state,
+                ShardState::Corrupt | ShardState::Mismatch | ShardState::Stale
+            );
         let Some(d) = r.disk else {
             continue;
         };

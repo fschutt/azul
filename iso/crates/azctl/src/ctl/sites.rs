@@ -828,17 +828,54 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
             )
             .await;
     }
+    // failed disks the map still places that answer again (plugged back) are taken back
+    let returned: Vec<u64> = v["returned"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+        .unwrap_or_default();
+    let not_back: Vec<String> = v["not_back"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| Some(format!("disk {}: {}", x.get(0)?, x.get(1)?.as_str()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !returned.is_empty() {
+        let ids: Vec<String> = returned.iter().map(|d| d.to_string()).collect();
+        ops.ctl
+            .log_done(
+                "ctl",
+                "disk-returned",
+                Some(&format!("{node}: {}", ids.join(","))),
+            )
+            .await;
+    }
+    let mut said = Vec::new();
+    if !added.is_empty() {
+        said.push(format!("added {}", added.join(", ")));
+    }
+    if !returned.is_empty() {
+        let ids: Vec<String> = returned.iter().map(|d| format!("disk {d}")).collect();
+        said.push(format!(
+            "took back {} (a deep scrub of each runs now)",
+            ids.join(", ")
+        ));
+    }
+    if !not_back.is_empty() {
+        said.push(format!("not back: {}", not_back.join("; ")));
+    }
     let mut a = Action::new(
         "disk rescan",
         false,
-        if added.is_empty() {
+        if said.is_empty() {
             format!("{node}: no new disks")
         } else {
-            format!("{node}: added {}", added.join(", "))
+            format!("{node}: {}", said.join("; "))
         },
     );
     a.details = json!({ "node": node });
-    a.finish(json!({ "added": added }));
+    a.finish(json!({ "added": added, "returned": returned, "not_back": v["not_back"] }));
     Ok(a)
 }
 

@@ -150,7 +150,10 @@ mod tests {
         let p = dir.path().join(FILE);
         std::fs::write(&p, "not json").unwrap();
         let mut f = Floor::load(&p);
-        assert!(f.refuses("v3").is_some(), "a corrupt floor is no open floor");
+        assert!(
+            f.refuses("v3").is_some(),
+            "a corrupt floor is no open floor"
+        );
         assert!(f.refuses("v0.1").is_some());
         assert!(!f.ran("v9"), "running a release does not paper over it");
         assert!(f.refuses("v9.1").is_some());

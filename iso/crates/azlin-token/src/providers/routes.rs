@@ -15,8 +15,8 @@ use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
 use serde_json::{json, Value};
 
 use super::{
-    offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Payer, PayerError,
-    Provider, SessionRequest, SurfaceKind, WebhookError,
+    offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind,
+    Payer, PayerError, Provider, SessionRequest, SurfaceKind, WebhookError,
 };
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
@@ -37,7 +37,8 @@ const MAX_OBJECTS: usize = 16;
 const BY_REF: &str = "select * from checkouts where provider = ? and provider_ref = ?";
 /// The checkout of a provider object.
 const BY_OBJECT: &str = "select c.* from provider_objects po join checkouts c on c.id = po.checkout_id where po.provider = ? and po.object_id in";
-const LINK: &str = "insert or ignore into provider_objects(provider, object_id, checkout_id, day) values(?,?,?,?)";
+const LINK: &str =
+    "insert or ignore into provider_objects(provider, object_id, checkout_id, day) values(?,?,?,?)";
 const OBJECTS_OF: &str = "select object_id from provider_objects where checkout_id = ? limit 64";
 const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
 const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
@@ -128,7 +129,11 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         None => 1,
     };
     let upper = |name: &str, default: &str| {
-        let v = req.query_param(name).unwrap_or_default().trim().to_ascii_uppercase();
+        let v = req
+            .query_param(name)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase();
         if v.len() == 2 || (name == "currency" && v.len() == 3) {
             v
         } else {
@@ -153,11 +158,15 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .as_ref()
         .map_or_else(|| crate::cash::CURRENCY.to_string(), |l| l.currency.clone());
     let tier_of = ladder.as_ref().and_then(|l| l.tier(&tier));
-    let wanted = asked.or_else(|| local_currency(svc, &country)).filter(|c| view.sells_in(c));
-    let currencies = currencies_for(wanted.as_deref(), &base, |c| match (ladder.as_ref(), tier_of) {
-        (_, Some(t)) => t.price(c).is_some(),
-        (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
-        (None, None) => false,
+    let wanted = asked
+        .or_else(|| local_currency(svc, &country))
+        .filter(|c| view.sells_in(c));
+    let currencies = currencies_for(wanted.as_deref(), &base, |c| {
+        match (ladder.as_ref(), tier_of) {
+            (_, Some(t)) => t.price(c).is_some(),
+            (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
+            (None, None) => false,
+        }
     });
     let prices: Vec<Amount> = tier_of
         .map(|t| {
@@ -194,9 +203,11 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     }
     // cash by post where this server takes it (CONTRACT cash v1): a slip on paper, no pages
     if svc.config().cash.is_some() {
-        list.push(json!({"provider": crate::cash::METHOD, "kind": "processor", "default": false,
+        list.push(
+            json!({"provider": crate::cash::METHOD, "kind": "processor", "default": false,
                          "methods": [{"method": crate::cash::METHOD, "surfaces": ["paper"],
-                                      "settles": "post", "recurring": false}]}));
+                                      "settles": "post", "recurring": false}]}),
+        );
     }
     if !list.iter().any(|o| o["default"] == true) {
         if let Some(first) = list.first_mut() {
@@ -205,14 +216,19 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     }
     // what the answer is for: the declared country and the currency its prices are in (the
     // payer's own where the ladder has a row in it, else the ladder's)
-    let shown_in = prices.first().map_or_else(|| currencies.first().cloned().unwrap_or_else(|| base.clone()), |a| a.currency.clone());
+    let shown_in = prices.first().map_or_else(
+        || currencies.first().cloned().unwrap_or_else(|| base.clone()),
+        |a| a.currency.clone(),
+    );
     let mut out = json!({"country": country, "currency": shown_in, "offers": list, "order": order,
                          "legal": crate::tiers::legal()});
     // the price in the payer's currency where the ladder has it, else in its own, with the VAT
     // the checkout will book for this country (the tax module's own provisional booking)
     if let Some(amount) = prices.first() {
         let declared = json!({"country": country, "vat_country": country});
-        let vat = crate::tax::provisional(&svc.db, req, &declared, &tier, months, amount.minor, now).await?;
+        let vat =
+            crate::tax::provisional(&svc.db, req, &declared, &tier, months, amount.minor, now)
+                .await?;
         out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
                               "vat_rate_permille": vat.entry.rate_permille, "vat_cents": vat.entry.vat,
                               "vat_included": true});
@@ -229,7 +245,11 @@ pub(crate) fn local_currency<H: HttpPost>(svc: &Service<H>, country: &str) -> Op
 
 /// The currencies a checkout may charge, the payer's own first: `wanted` where the ladder has a
 /// price in it (`priced`), then the ladder's own (`base`).
-pub(crate) fn currencies_for(wanted: Option<&str>, base: &str, priced: impl Fn(&str) -> bool) -> Vec<String> {
+pub(crate) fn currencies_for(
+    wanted: Option<&str>,
+    base: &str,
+    priced: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(w) = wanted.filter(|w| *w != base && priced(w)) {
         out.push(w.to_string());
@@ -273,21 +293,34 @@ fn payer_of(body: &Value, wanted: &[&str]) -> Result<Option<Payer>, Response> {
     let list = |fields: &[String]| fields.join(", ");
     Payer::of_body(body, wanted).map_err(|e| match e {
         PayerError::Required(f) => {
-            let why = format!("this way to pay needs the payer's {}, sent once to the provider and kept nowhere", list(&f));
+            let why = format!(
+                "this way to pay needs the payer's {}, sent once to the provider and kept nowhere",
+                list(&f)
+            );
             Response::error(400, "payer_required", why)
         }
         PayerError::Unexpected(f) => {
-            let why = format!("this way to pay takes no {}: the provider asks on its own page, or nobody does", list(&f));
+            let why = format!(
+                "this way to pay takes no {}: the provider asks on its own page, or nobody does",
+                list(&f)
+            );
             Response::error(400, "payer_unexpected", why)
         }
-        PayerError::Invalid(f) => Response::error(400, "payer_invalid", format!("not a valid {}", list(&f))),
+        PayerError::Invalid(f) => {
+            Response::error(400, "payer_invalid", format!("not a valid {}", list(&f)))
+        }
     })
 }
 
 /// The provider part of `POST /v1/checkout`; none for a v1 checkout (no `provider`, or the dev
 /// provider's `fake`). `currencies` are what the checkout may charge (the payer's own first; a
 /// renewal's locked one), `base` the ladder's own.
-pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[String], base: &str) -> Result<Option<Choice>, Response> {
+pub(crate) fn choice<H: HttpPost>(
+    svc: &Service<H>,
+    body: &Value,
+    currencies: &[String],
+    base: &str,
+) -> Result<Option<Choice>, Response> {
     let Some(provider) = body.get("provider").and_then(Value::as_str) else {
         refuse_payer(body)?;
         return Ok(None);
@@ -297,15 +330,22 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[
         refuse_payer(body)?;
         return Ok(None);
     }
-    let p = svc
-        .providers
-        .get(provider)
-        .ok_or_else(|| Response::error(400, "bad_provider", "this token server offers no such provider"))?;
+    let p = svc.providers.get(provider).ok_or_else(|| {
+        Response::error(
+            400,
+            "bad_provider",
+            "this token server offers no such provider",
+        )
+    })?;
     let wanted = body.get("method").and_then(Value::as_str).unwrap_or("");
-    let recurring = body.get("recurring").and_then(Value::as_bool).unwrap_or(false);
+    let recurring = body
+        .get("recurring")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let months = body.get("months").and_then(Value::as_i64).unwrap_or(1);
     // the declared country of residence (the VAT evidence's), whose methods are offered
-    let country = crate::tax::declared_country(body).map_or_else(|| "DE".to_string(), |c| c.to_string());
+    let country =
+        crate::tax::declared_country(body).map_or_else(|| "DE".to_string(), |c| c.to_string());
     // the price itself is checked by the checkout
     let ctx = OfferCtx {
         country: &country,
@@ -315,19 +355,29 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[
         months,
         ..OfferCtx::default()
     };
-    let offered = offered(svc, p, wanted, &ctx)
-        .ok_or_else(|| Response::error(400, "bad_method", format!("{provider} takes no {wanted} here")))?;
+    let offered = offered(svc, p, wanted, &ctx).ok_or_else(|| {
+        Response::error(
+            400,
+            "bad_method",
+            format!("{provider} takes no {wanted} here"),
+        )
+    })?;
     let payer = payer_of(body, &offered.identity_in_app)?;
     let ladder_method = super::ladder_method(&svc.providers.registry, &offered.method)
         .ok_or_else(|| Response::error(400, "bad_method", "unknown payment method"))?;
     let surface = match body.get("surface").and_then(Value::as_str) {
         Some(name) => SurfaceKind::parse(name)
             .filter(|s| offered.surfaces.contains(s))
-            .ok_or_else(|| Response::error(400, "surface_unavailable", format!("{provider} cannot show {name} for {wanted}")))?,
-        None => *offered
-            .surfaces
-            .first()
-            .ok_or_else(|| Response::error(400, "surface_unavailable", "no surface for this method"))?,
+            .ok_or_else(|| {
+                Response::error(
+                    400,
+                    "surface_unavailable",
+                    format!("{provider} cannot show {name} for {wanted}"),
+                )
+            })?,
+        None => *offered.surfaces.first().ok_or_else(|| {
+            Response::error(400, "surface_unavailable", "no surface for this method")
+        })?,
     };
     if body.get("withdrawal_consent").and_then(Value::as_bool) != Some(true) {
         let why = "the service starts at once; consent to losing the withdrawal right is required";
@@ -348,7 +398,12 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[
 }
 
 /// Provider `p`'s offer of `method` for `ctx`, the same one the options route shows.
-fn offered<H: HttpPost>(svc: &Service<H>, p: &Provider, method: &str, ctx: &OfferCtx<'_>) -> Option<MethodOffer> {
+fn offered<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    method: &str,
+    ctx: &OfferCtx<'_>,
+) -> Option<MethodOffer> {
     offers(&svc.providers, ctx)
         .into_iter()
         .find(|o| o.provider == p.keys.id)
@@ -402,9 +457,13 @@ fn session_request<'a>(
 
 /// The host's transport to the providers; none on a server built without one.
 fn http_of<H: HttpPost>(svc: &Service<H>) -> Result<&dyn super::Http, Response> {
-    svc.provider_http
-        .as_deref()
-        .ok_or_else(|| Response::error(503, "provider_unavailable", "this server cannot reach a payment provider"))
+    svc.provider_http.as_deref().ok_or_else(|| {
+        Response::error(
+            503,
+            "provider_unavailable",
+            "this server cannot reach a payment provider",
+        )
+    })
 }
 
 /// A provider that failed: the answer for the app (the provider's own words stay in the log).
@@ -415,7 +474,13 @@ fn unavailable(p: &Provider, what: &str, e: &AdapterError) -> Response {
 }
 
 /// Links provider objects to a checkout (the payment side's own table: it never names a drive).
-async fn link<H: HttpPost>(svc: &Service<H>, provider: &str, checkout: &str, objects: &[String], now: i64) -> Result<(), Response> {
+async fn link<H: HttpPost>(
+    svc: &Service<H>,
+    provider: &str,
+    checkout: &str,
+    objects: &[String],
+    now: i64,
+) -> Result<(), Response> {
     if objects.is_empty() {
         return Ok(());
     }
@@ -424,10 +489,17 @@ async fn link<H: HttpPost>(svc: &Service<H>, provider: &str, checkout: &str, obj
     for o in objects.iter().take(MAX_OBJECTS) {
         stmts.push(Stmt::new(LINK, args![provider, o.clone(), checkout, day]));
     }
-    svc.db.execute_many(&stmts).await.map(|_| ()).map_err(db_err)
+    svc.db
+        .execute_many(&stmts)
+        .await
+        .map(|_| ())
+        .map_err(db_err)
 }
 
-async fn objects_of<H: HttpPost>(svc: &Service<H>, checkout: &str) -> Result<Vec<String>, Response> {
+async fn objects_of<H: HttpPost>(
+    svc: &Service<H>,
+    checkout: &str,
+) -> Result<Vec<String>, Response> {
     match svc.db.query(OBJECTS_OF, args![checkout]).await {
         Ok(rows) => Ok(rows.iter().map(|r| r.str("object_id")).collect()),
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
@@ -457,11 +529,21 @@ pub(crate) struct Priced<'a> {
 /// The provider session of the new checkout `id` (stored by `payments::create_checkout` with
 /// its `provider_ref`): the answer's provider fields, or 502 with the checkout expired (nobody
 /// can pay it, the app asks again).
-pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice: &Choice, provider_ref: &str, priced: &Priced<'_>, now: i64) -> Result<Value, Response> {
-    let p = svc
-        .providers
-        .get(&choice.provider)
-        .ok_or_else(|| Response::error(400, "bad_provider", "this token server offers no such provider"))?;
+pub(crate) async fn open_session<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    choice: &Choice,
+    provider_ref: &str,
+    priced: &Priced<'_>,
+    now: i64,
+) -> Result<Value, Response> {
+    let p = svc.providers.get(&choice.provider).ok_or_else(|| {
+        Response::error(
+            400,
+            "bad_provider",
+            "this token server offers no such provider",
+        )
+    })?;
     let (success, cancel, _) = svc.providers.returns();
     let desc = description(priced.tier, priced.months, choice.recurring);
     let req = SessionRequest {
@@ -484,14 +566,25 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         payer: choice.payer.as_ref(),
     };
     let made = match http_of(svc) {
-        Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
+        Ok(http) => p
+            .adapter
+            .create_session(http, &p.keys, &req)
+            .await
+            .map_err(|e| unavailable(p, "a session was not made", &e)),
         Err(e) => Err(e),
     };
     // a page on a host that is not the provider's own is never handed to the app
     let made = made.and_then(|s| match s.surface.url() {
         Some(url) if !svc.providers.page_host_ok(p, url) => {
-            log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
-            Err(unavailable(p, "a session was not made", &AdapterError::Answer("a page on an unexpected host".into())))
+            log_err(&format!(
+                "{}: a session's page is on a host that is not the provider's",
+                p.keys.id
+            ));
+            Err(unavailable(
+                p,
+                "a session was not made",
+                &AdapterError::Answer("a page on an unexpected host".into()),
+            ))
         }
         _ => Ok(s),
     });
@@ -500,13 +593,19 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         Err(e) => {
             let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
             if let Err(db) = svc.db.execute(sql, args![id]).await {
-                log_err(&format!("{}: a checkout without a session stayed open: {db}", p.keys.id));
+                log_err(&format!(
+                    "{}: a checkout without a session stayed open: {db}",
+                    p.keys.id
+                ));
             }
             return Err(e);
         }
     };
     let sql = "update checkouts set provider_session = ? where id = ?";
-    svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
+    svc.db
+        .execute(sql, args![s.session_id.clone(), id])
+        .await
+        .map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;
     Ok(json!({
         "provider": p.keys.id,
@@ -519,27 +618,51 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
 }
 
 /// The provider and the stored provider checkout `id`, while it is open.
-async fn open_checkout<'a, H: HttpPost>(svc: &'a Service<H>, id: &str) -> Result<(&'a Provider, Stored), Response> {
+async fn open_checkout<'a, H: HttpPost>(
+    svc: &'a Service<H>,
+    id: &str,
+) -> Result<(&'a Provider, Stored), Response> {
     let c = stored(svc, id).await?;
     let Some(provider) = c.provider.clone() else {
-        return Err(Response::error(409, "surface_unavailable", "a v1 checkout has its pay_url only"));
+        return Err(Response::error(
+            409,
+            "surface_unavailable",
+            "a v1 checkout has its pay_url only",
+        ));
     };
-    let p = svc
-        .providers
-        .get(&provider)
-        .ok_or_else(|| Response::error(409, "provider_unavailable", "this server no longer offers that provider"))?;
+    let p = svc.providers.get(&provider).ok_or_else(|| {
+        Response::error(
+            409,
+            "provider_unavailable",
+            "this server no longer offers that provider",
+        )
+    })?;
     Ok((p, c))
 }
 
 /// `POST /v1/checkout/{id}/surface {"kind"}`: the same checkout on another surface of its method
 /// (the app's fallback chain): a page after the fields failed to load, the browser after that.
-pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+pub async fn surface<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
     let (p, c) = open_checkout(svc, id).await?;
     if c.status != "pending" {
-        return Err(Response::error(409, "checkout_closed", format!("the checkout is {}", c.status)));
+        return Err(Response::error(
+            409,
+            "checkout_closed",
+            format!("the checkout is {}", c.status),
+        ));
     }
     let method = c.provider_method.clone().unwrap_or_default();
-    let name = req.json().get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let name = req
+        .json()
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let country = c.vat_country.clone().unwrap_or_else(|| "DE".into());
     // the checkout's own currency: offered again, the method charges it as it did
     let ctx = OfferCtx {
@@ -550,7 +673,13 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         months: c.months,
         ..OfferCtx::default()
     };
-    let unavailable_here = || Response::error(409, "surface_unavailable", format!("no {name} for this checkout"));
+    let unavailable_here = || {
+        Response::error(
+            409,
+            "surface_unavailable",
+            format!("no {name} for this checkout"),
+        )
+    };
     let offer = offered(svc, p, &method, &ctx).ok_or_else(unavailable_here)?;
     let kind = SurfaceKind::parse(&name)
         .filter(|k| offer.surfaces.contains(k))
@@ -559,7 +688,17 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
     let (success, cancel, _) = svc.providers.returns();
     let desc = description(&c.tier, c.months, c.recurring);
     let view = adapter_view(&c, objects_of(svc, id).await?);
-    let sreq = session_request(&c, &offer, &provider_ref, &desc, kind, &success, &cancel, &country, now);
+    let sreq = session_request(
+        &c,
+        &offer,
+        &provider_ref,
+        &desc,
+        kind,
+        &success,
+        &cancel,
+        &country,
+        now,
+    );
     let http = http_of(svc)?;
     let s = match p.adapter.switch_surface(http, &p.keys, &view, &sreq).await {
         Ok(s) => s,
@@ -569,19 +708,35 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         }
         Err(e) => return Err(unavailable(p, "another surface was not made", &e)),
     };
-    if s.surface.url().is_some_and(|url| !svc.providers.page_host_ok(p, url)) {
-        log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
-        return Err(unavailable(p, "another surface was not made", &AdapterError::Answer("a page on an unexpected host".into())));
+    if s.surface
+        .url()
+        .is_some_and(|url| !svc.providers.page_host_ok(p, url))
+    {
+        log_err(&format!(
+            "{}: a session's page is on a host that is not the provider's",
+            p.keys.id
+        ));
+        return Err(unavailable(
+            p,
+            "another surface was not made",
+            &AdapterError::Answer("a page on an unexpected host".into()),
+        ));
     }
     let sql = "update checkouts set provider_session = ? where id = ?";
-    svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
+    svc.db
+        .execute(sql, args![s.session_id.clone(), id])
+        .await
+        .map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;
-    Ok(Response::json(200, json!({
-        "checkout_id": id,
-        "surface": s.surface.to_json(),
-        "return": returns_json(svc),
-        "expires_at": azlin_proto::time::rfc3339(s.expires_at),
-    })))
+    Ok(Response::json(
+        200,
+        json!({
+            "checkout_id": id,
+            "surface": s.surface.to_json(),
+            "return": returns_json(svc),
+            "expires_at": azlin_proto::time::rfc3339(s.expires_at),
+        }),
+    ))
 }
 
 /// `POST /v1/checkout/{id}/abandon`: the popover closed before paying; the provider session is
@@ -590,18 +745,27 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
 pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     let c = stored(svc, id).await?;
     if c.status != "pending" {
-        return Ok(Response::json(200, json!({"checkout_id": id, "status": c.status})));
+        return Ok(Response::json(
+            200,
+            json!({"checkout_id": id, "status": c.status}),
+        ));
     }
     if let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) {
-        let p = svc
-            .providers
-            .get(provider)
-            .ok_or_else(|| Response::error(409, "provider_unavailable", "this server no longer offers that provider"))?;
+        let p = svc.providers.get(provider).ok_or_else(|| {
+            Response::error(
+                409,
+                "provider_unavailable",
+                "this server no longer offers that provider",
+            )
+        })?;
         let http = http_of(svc)?;
         match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
             Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
-                return Ok(Response::json(200, json!({"checkout_id": id, "status": "pending"})));
+                return Ok(Response::json(
+                    200,
+                    json!({"checkout_id": id, "status": "pending"}),
+                ));
             }
             // not expired: the app may ask again, the checkout stays as it is
             Err(e) => return Err(unavailable(p, "a session was not expired", &e)),
@@ -609,7 +773,10 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
     svc.db.execute(sql, args![id]).await.map_err(db_err)?;
-    Ok(Response::json(200, json!({"checkout_id": id, "status": "expired"})))
+    Ok(Response::json(
+        200,
+        json!({"checkout_id": id, "status": "expired"}),
+    ))
 }
 
 /// `POST /v1/checkout/{id}/cancel {"issue_key"}`: ends a recurring plan (§ 312k BGB's cancel
@@ -618,15 +785,27 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
 pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let (p, c) = open_checkout(svc, id).await?;
     if !c.recurring {
-        return Err(Response::error(409, "not_recurring", "a prepaid checkout simply runs out"));
+        return Err(Response::error(
+            409,
+            "not_recurring",
+            "a prepaid checkout simply runs out",
+        ));
     }
     let body = req.json();
     let given = body.get("issue_key").and_then(Value::as_str);
     if given.is_none() {
-        return Err(Response::error(400, "issue_key_required", "the issue key from the signup"));
+        return Err(Response::error(
+            400,
+            "issue_key_required",
+            "the issue key from the signup",
+        ));
     }
     if !payments::issue_key_ok(c.issue_key_hash.as_deref(), given) {
-        return Err(Response::error(403, "issue_key_wrong", "not this checkout's issue key"));
+        return Err(Response::error(
+            403,
+            "issue_key_wrong",
+            "not this checkout's issue key",
+        ));
     }
     if !c.recurring_ended {
         let view = adapter_view(&c, objects_of(svc, id).await?);
@@ -636,13 +815,24 @@ pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         }
         end_recurring(svc, &c.id, "cancelled by the payer", now).await?;
     }
-    Ok(Response::json(200, json!({"checkout_id": id, "recurring": false, "months": c.months})))
+    Ok(Response::json(
+        200,
+        json!({"checkout_id": id, "recurring": false, "months": c.months}),
+    ))
 }
 
-async fn end_recurring<H: HttpPost>(svc: &Service<H>, id: &str, reason: &str, now: i64) -> Result<(), Response> {
+async fn end_recurring<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<(), Response> {
     let day = azlin_proto::time::day_start(now);
     let stmts = [
-        Stmt::new("update checkouts set recurring_ended = ? where id = ? and recurring_ended is null", args![day, id]),
+        Stmt::new(
+            "update checkouts set recurring_ended = ? where id = ? and recurring_ended is null",
+            args![day, id],
+        ),
         azlin_proto::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
     ];
     svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
@@ -651,7 +841,12 @@ async fn end_recurring<H: HttpPost>(svc: &Service<H>, id: &str, reason: &str, no
 /// `POST /v1/webhook/{provider}`: the provider's own signature checked, each event id once, each
 /// event inside the replay window applied. An event the payment side could not record answers
 /// 500 and its id is forgotten, so the provider's retry is taken.
-pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Request, now: i64) -> ApiResult {
+pub async fn webhook<H: HttpPost>(
+    svc: &Service<H>,
+    provider: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
     let p = svc
         .providers
         .get(provider)
@@ -664,16 +859,32 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
         Ok(v) => v,
         Err(e @ (WebhookError::NotConfigured | WebhookError::BadSignature)) => {
             if e == WebhookError::NotConfigured {
-                log_err(&format!("{provider}: no webhook secret: every event is refused"));
+                log_err(&format!(
+                    "{provider}: no webhook secret: every event is refused"
+                ));
             }
-            return Err(Response::error(p.adapter.refusal_status(), "bad_signature", e.to_string()));
+            return Err(Response::error(
+                p.adapter.refusal_status(),
+                "bad_signature",
+                e.to_string(),
+            ));
         }
         Err(WebhookError::Stale) => {
-            return Err(Response::error(400, "stale_event", "the signature's time is outside the tolerance"));
+            return Err(Response::error(
+                400,
+                "stale_event",
+                "the signature's time is outside the tolerance",
+            ));
         }
         Err(WebhookError::Malformed(why)) => {
-            log_err(&format!("{provider}: a signed webhook that is not the provider's: {why}"));
-            return Err(Response::error(400, "bad_request", "the webhook body is not understood"));
+            log_err(&format!(
+                "{provider}: a signed webhook that is not the provider's: {why}"
+            ));
+            return Err(Response::error(
+                400,
+                "bad_request",
+                "the webhook body is not understood",
+            ));
         }
     };
     let mut events = verified.events;
@@ -684,8 +895,12 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
         for hint in &verified.hints {
             match p.adapter.read_hint(http, &p.keys, hint, now).await {
                 Ok(read) => events.extend(read),
-                Err(e) if e.retryable() => return Err(unavailable(p, "a notification was not read back", &e)),
-                Err(e) => log_err(&format!("{provider}: a notification was not read back: {e}")),
+                Err(e) if e.retryable() => {
+                    return Err(unavailable(p, "a notification was not read back", &e))
+                }
+                Err(e) => log_err(&format!(
+                    "{provider}: a notification was not read back: {e}"
+                )),
             }
         }
     }
@@ -699,10 +914,15 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
         }
     }
     if stale > 0 {
-        log_err(&format!("{provider}: {stale} event(s) outside the replay window were refused"));
+        log_err(&format!(
+            "{provider}: {stale} event(s) outside the replay window were refused"
+        ));
     }
-    Ok(Response::json(200, json!({"received": events.len(), "applied": applied,
-                                  "duplicates": duplicates, "ignored": ignored, "stale": stale})))
+    Ok(Response::json(
+        200,
+        json!({"received": events.len(), "applied": applied,
+                                  "duplicates": duplicates, "ignored": ignored, "stale": stale}),
+    ))
 }
 
 /// What became of one verified event.
@@ -715,7 +935,12 @@ enum Taken {
 
 /// One verified event, once: outside the replay window it is refused, a repeat changes nothing,
 /// and one the payment side could not record is forgotten so the provider's retry is taken.
-async fn take<H: HttpPost>(svc: &Service<H>, p: &Provider, ev: &super::ProviderEvent, now: i64) -> Result<Taken, Response> {
+async fn take<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    ev: &super::ProviderEvent,
+    now: i64,
+) -> Result<Taken, Response> {
     if !payments::webhook_fresh(ev.created_at, now) {
         return Ok(Taken::Stale);
     }
@@ -740,7 +965,10 @@ async fn first_time<H: HttpPost>(svc: &Service<H>, key: &str, now: i64) -> Resul
         .db
         .execute_many(&[
             Stmt::new(crate::schema_table("webhook_events"), vec![]),
-            Stmt::new("insert or ignore into webhook_events(event_id, day) values(?, ?)", args![key, day]),
+            Stmt::new(
+                "insert or ignore into webhook_events(event_id, day) values(?, ?)",
+                args![key, day],
+            ),
         ])
         .await
         .map_err(db_err)?;
@@ -755,9 +983,17 @@ async fn forget<H: HttpPost>(svc: &Service<H>, key: &str) {
 }
 
 /// The checkout an outcome names: by our reference, else by a linked provider object.
-async fn resolve<H: HttpPost>(svc: &Service<H>, provider: &str, o: &Outcome) -> Result<Option<Stored>, Response> {
+async fn resolve<H: HttpPost>(
+    svc: &Service<H>,
+    provider: &str,
+    o: &Outcome,
+) -> Result<Option<Stored>, Response> {
     if let Some(r) = &o.provider_ref {
-        let rows = svc.db.query(BY_REF, args![provider, r.clone()]).await.map_err(db_err)?;
+        let rows = svc
+            .db
+            .query(BY_REF, args![provider, r.clone()])
+            .await
+            .map_err(db_err)?;
         if let Some(row) = rows.first() {
             return Ok(Some(Stored::of(&row)));
         }
@@ -784,13 +1020,26 @@ async fn resolve<H: HttpPost>(svc: &Service<H>, provider: &str, o: &Outcome) -> 
 }
 
 /// Whether a payment event of `kind` with the provider's `key` was recorded for `checkout`.
-async fn recorded<H: HttpPost>(svc: &Service<H>, sql: &str, a: Vec<azlin_proto::hrana::Value>) -> Result<bool, Response> {
-    svc.db.query(sql, a).await.map(|r| !r.is_empty()).map_err(db_err)
+async fn recorded<H: HttpPost>(
+    svc: &Service<H>,
+    sql: &str,
+    a: Vec<azlin_proto::hrana::Value>,
+) -> Result<bool, Response> {
+    svc.db
+        .query(sql, a)
+        .await
+        .map(|r| !r.is_empty())
+        .map_err(db_err)
 }
 
 /// Records what `o` means for its checkout; `Err` only for what a retry can fix (the database,
 /// a provider read that did not answer). What it did, for the logs of the tests.
-pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outcome, now: i64) -> Result<&'static str, Response> {
+pub(crate) async fn apply<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    o: &Outcome,
+    now: i64,
+) -> Result<&'static str, Response> {
     let provider = p.keys.id.as_str();
     let mut o = o.clone();
     let mut found = resolve(svc, provider, &o).await?;
@@ -798,7 +1047,13 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     // the provider's own record of an object may carry our reference
     if found.is_none() {
         if let Some(http) = svc.provider_http.as_deref() {
-            let probes: Vec<String> = o.objects.iter().chain(o.key.iter()).take(3).cloned().collect();
+            let probes: Vec<String> = o
+                .objects
+                .iter()
+                .chain(o.key.iter())
+                .take(3)
+                .cloned()
+                .collect();
             for obj in probes {
                 let Ok(ev) = p.adapter.fetch(http, &p.keys, &obj, now).await else {
                     continue;
@@ -825,7 +1080,9 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
         if let (Some(obj), Some(http)) = (o.fetch.clone(), svc.provider_http.as_deref()) {
             match p.adapter.fetch(http, &p.keys, &obj, now).await {
                 Ok(ev) => o.amount_cents = ev.amount_cents,
-                Err(e) if e.retryable() => return Err(unavailable(p, "an amount was not read", &e)),
+                Err(e) if e.retryable() => {
+                    return Err(unavailable(p, "an amount was not read", &e))
+                }
                 Err(e) => log_err(&format!("{provider}: an amount was not read: {e}")),
             }
         }
@@ -833,13 +1090,20 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     // a payment in another currency: the euros it became, for the books, from the provider's own
     // record (its balance transaction, its payout); a euro payment needs no read
     let foreign = c.currency != crate::tax::BOOKS_CURRENCY;
-    let money_moved = matches!(o.kind, OutcomeKind::Paid { .. } | OutcomeKind::Settled | OutcomeKind::Reversal(_));
+    let money_moved = matches!(
+        o.kind,
+        OutcomeKind::Paid { .. } | OutcomeKind::Settled | OutcomeKind::Reversal(_)
+    );
     if foreign && money_moved && o.settled_eur.is_none() {
         if let (Some(obj), Some(http)) = (o.settle.clone(), svc.provider_http.as_deref()) {
             match p.adapter.fetch(http, &p.keys, &obj, now).await {
                 Ok(ev) => o.settled_eur = ev.settled_eur,
-                Err(e) if e.retryable() => return Err(unavailable(p, "the euros of a payment were not read", &e)),
-                Err(e) => log_err(&format!("{provider}: the euros of a payment were not read: {e}")),
+                Err(e) if e.retryable() => {
+                    return Err(unavailable(p, "the euros of a payment were not read", &e))
+                }
+                Err(e) => log_err(&format!(
+                    "{provider}: the euros of a payment were not read: {e}"
+                )),
             }
         }
     }
@@ -849,11 +1113,20 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     link(svc, provider, &c.id, &linked, now).await?;
     if let Some(m) = &o.mandate_ref {
         let sql = "update checkouts set mandate_ref = coalesce(mandate_ref, ?) where id = ?";
-        svc.db.execute(sql, args![m.clone(), c.id.clone()]).await.map_err(db_err)?;
+        svc.db
+            .execute(sql, args![m.clone(), c.id.clone()])
+            .await
+            .map_err(db_err)?;
     }
     if let Some(cc) = o.country {
         let country = String::from_utf8_lossy(&cc).into_owned();
-        crate::tax::on_webhook(&svc.db, &c.id, &json!({ "instrument_country": country }), now).await;
+        crate::tax::on_webhook(
+            &svc.db,
+            &c.id,
+            &json!({ "instrument_country": country }),
+            now,
+        )
+        .await;
     }
     let day = azlin_proto::time::day_start(now);
     let amount = o.amount_cents.unwrap_or(c.amount_cents);
@@ -868,7 +1141,9 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
                 authorize(svc, &c, now).await?;
             }
             match period {
-                Some(period) if c.recurring => credit_period(svc, &c, period, amount, eur, now).await,
+                Some(period) if c.recurring => {
+                    credit_period(svc, &c, period, amount, eur, now).await
+                }
                 _ => match eur {
                     Some(e) => record_settlement(svc, &c, None, e, now).await,
                     None => Ok("settled"),
@@ -883,7 +1158,16 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "approved" {
                 // the session stays open: the payer may try another card, and the poll says why
                 // this one failed
-                keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, None, now).await?;
+                keep_decline(
+                    svc,
+                    &c,
+                    reason,
+                    o.reason_text.as_deref(),
+                    &o.event_id,
+                    None,
+                    now,
+                )
+                .await?;
                 return Ok("open");
             }
             let key = o.key.clone();
@@ -893,7 +1177,8 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             };
             if c.recurring && !credited {
                 // a month that was never credited: nothing to reverse, the month is not paid
-                let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason);
+                let stmt =
+                    azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason);
                 svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
                 return Ok("period unpaid");
             }
@@ -903,13 +1188,28 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "pending" {
                 return Ok("closed");
             }
-            let closed = Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]);
-            keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, Some(closed), now).await?;
+            let closed = Stmt::new(
+                "update checkouts set status = 'declined' where id = ? and status = 'pending'",
+                args![c.id.clone()],
+            );
+            keep_decline(
+                svc,
+                &c,
+                reason,
+                o.reason_text.as_deref(),
+                &o.event_id,
+                Some(closed),
+                now,
+            )
+            .await?;
             Ok("declined")
         }
         OutcomeKind::Expired => {
             let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
-            svc.db.execute(sql, args![c.id.clone()]).await.map_err(db_err)?;
+            svc.db
+                .execute(sql, args![c.id.clone()])
+                .await
+                .map_err(db_err)?;
             Ok("expired")
         }
         OutcomeKind::Reversal(r) => reverse(svc, &c, *r, amount, o.key.clone(), eur, now).await,
@@ -958,7 +1258,11 @@ async fn keep_decline<H: HttpPost>(
         Ok(_) => Ok(()),
         // a database `schema apply` has not given the decline columns yet
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
-            for column in ["decline_reason text", "decline_code text", "decline_text text"] {
+            for column in [
+                "decline_reason text",
+                "decline_code text",
+                "decline_text text",
+            ] {
                 payments::add_checkouts_column(svc, column).await?;
             }
             svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
@@ -970,18 +1274,28 @@ async fn keep_decline<H: HttpPost>(
 /// Whether the checkout's method is a direct debit (the registry's family): the only kind a
 /// pending payment approves.
 fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
-    let method = c.provider_method.as_deref().and_then(|m| svc.providers.registry.method(m));
+    let method = c
+        .provider_method
+        .as_deref()
+        .and_then(|m| svc.providers.registry.method(m));
     method.is_some_and(|m| m.family == azul_pay_methods::Family::BankDebit)
 }
 
 /// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its
 /// free month and books each month when it is paid. A payment side refusal (a stopped mandate)
 /// is the outcome, not an error the provider should retry.
-async fn authorize<H: HttpPost>(svc: &Service<H>, c: &Stored, now: i64) -> Result<&'static str, Response> {
+async fn authorize<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    now: i64,
+) -> Result<&'static str, Response> {
     match payments::approve_with(svc, &c.id, None, !c.recurring, now).await {
         Ok(()) => Ok("approved"),
         Err(r) if r.status < 500 => {
-            log_err(&format!("an approval was refused: {}", crate::error_code(&r)));
+            log_err(&format!(
+                "an approval was refused: {}",
+                crate::error_code(&r)
+            ));
             Ok("refused")
         }
         Err(r) => Err(r),
@@ -990,7 +1304,13 @@ async fn authorize<H: HttpPost>(svc: &Service<H>, c: &Stored, now: i64) -> Resul
 
 /// The euros an earlier payment of `c` became (`payment`: the provider's id of it, where its
 /// event was recorded under one), once known: the books book it then.
-async fn record_settlement<H: HttpPost>(svc: &Service<H>, c: &Stored, payment: Option<&str>, eur: i64, now: i64) -> Result<&'static str, Response> {
+async fn record_settlement<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    payment: Option<&str>,
+    eur: i64,
+    now: i64,
+) -> Result<&'static str, Response> {
     let day = azlin_proto::time::day_start(now);
     let sql = "update payment_fx set eur_cents = ?, settled_day = ? where eur_cents is null and event_id = \
                (select pe.id from payment_events pe join payment_fx fx on fx.event_id = pe.id \
@@ -998,7 +1318,10 @@ async fn record_settlement<H: HttpPost>(svc: &Service<H>, c: &Stored, payment: O
                and (pe.provider_ref = ? or pe.provider_ref is null) order by pe.id desc limit 1)";
     let stmts = [
         Stmt::new(crate::schema_table("payment_fx"), vec![]),
-        Stmt::new(sql, args![eur, day, c.id.clone(), payment.map(String::from)]),
+        Stmt::new(
+            sql,
+            args![eur, day, c.id.clone(), payment.map(String::from)],
+        ),
     ];
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     Ok("settled")
@@ -1006,14 +1329,26 @@ async fn record_settlement<H: HttpPost>(svc: &Service<H>, c: &Stored, payment: O
 
 /// One more paid month of a recurring checkout, once per provider period; in another currency
 /// with the euros it became where the provider said (`eur`).
-async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, amount: i64, eur: Option<i64>, now: i64) -> Result<&'static str, Response> {
+async fn credit_period<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    period: &str,
+    amount: i64,
+    eur: Option<i64>,
+    now: i64,
+) -> Result<&'static str, Response> {
     if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
         return Ok("period counted before");
     }
     if let Some(m) = &c.mandate_ref {
         if payments::mandate_stopped(svc, m).await? {
             let day = azlin_proto::time::day_start(now);
-            let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", "mandate stopped");
+            let stmt = azlin_proto::stmts::payment_without_money(
+                day,
+                &c.id,
+                "declined",
+                "mandate stopped",
+            );
             svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
             return Ok("mandate stopped");
         }
@@ -1027,20 +1362,34 @@ async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, 
         ),
     ];
     stmts.extend(payments::fx_row(&c.currency, amount, eur, day));
-    stmts.push(Stmt::new("update checkouts set months = months + 1 where id = ?", args![c.id.clone()]));
+    stmts.push(Stmt::new(
+        "update checkouts set months = months + 1 where id = ?",
+        args![c.id.clone()],
+    ));
     svc.db.transaction(&stmts).await.map_err(db_err)?;
     Ok("period paid")
 }
 
 /// A reversal of `c`, once per provider key, through the payment side's reversal path; in
 /// another currency with the euros the provider took back where it said (`eur`).
-async fn reverse<H: HttpPost>(svc: &Service<H>, c: &Stored, r: super::Reversal, amount: i64, key: Option<String>, eur: Option<i64>, now: i64) -> Result<&'static str, Response> {
+async fn reverse<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    r: super::Reversal,
+    amount: i64,
+    key: Option<String>,
+    eur: Option<i64>,
+    now: i64,
+) -> Result<&'static str, Response> {
     if let Some(k) = &key {
         if recorded(svc, REVERSAL_SEEN, args![c.id.clone(), r.kind(), k.clone()]).await? {
             return Ok("reversal counted before");
         }
     }
-    let fx = payments::Fx { currency: &c.currency, eur_cents: eur };
+    let fx = payments::Fx {
+        currency: &c.currency,
+        eur_cents: eur,
+    };
     payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now).await?;
     Ok("reversed")
 }
@@ -1133,7 +1482,10 @@ pub fn return_page(which: &str) -> Response {
          <body style=\"font: 15px system-ui, sans-serif; margin: 32px\"><h1>{title}</h1><p>{text}</p></body></html>"
     );
     let mut r = Response::text(200, &html, "text/html; charset=utf-8");
-    r.headers.push(("content-security-policy".into(), "default-src 'none'; style-src 'unsafe-inline'".into()));
+    r.headers.push((
+        "content-security-policy".into(),
+        "default-src 'none'; style-src 'unsafe-inline'".into(),
+    ));
     r.headers.push(("cache-control".into(), "no-store".into()));
     r
 }

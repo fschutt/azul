@@ -223,6 +223,80 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
     Ok(())
 }
 
+/// How long the maintenance flag the upgrade gate sets holds: a reboot takes minutes. It ends on
+/// its own, so a server that never comes back from its upgrade is rebuilt after all.
+pub const MAINTENANCE_SECS: i64 = 30 * 60;
+
+/// Whether the upgrade of a server of `map` goes down behind a maintenance flag: from two servers
+/// on, where the others would otherwise count it down (at one server nothing else could count it
+/// or rebuild for it).
+pub fn needs_maintenance(map: &azlin_proto::placement::ClusterMap) -> bool {
+    map.servers.len() > 1
+}
+
+/// Sets this server's maintenance flag before it goes down for its upgrade, where the map needs
+/// one ([`needs_maintenance`]), and waits until the metadata group committed it: its own report
+/// (its disks and its flag) goes out now instead of at the liveness loop's next beat. The other
+/// servers then count it in maintenance (writes use substitutes, nothing is rebuilt) until it is
+/// back, whose first report clears the flag, or the flag ends. True when a flag was set.
+pub(crate) async fn enter_maintenance(node: &Node) -> Result<bool, String> {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    use azlin_proto::raft::{LiveFact, RaftRequest};
+    let (Some(svc), Some(cur)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+    ) else {
+        return Ok(false);
+    };
+    if !needs_maintenance(&cur.map) {
+        return Ok(false);
+    }
+    let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
+    let t = now();
+    let until = t + MAINTENANCE_SECS;
+    node.maintenance_until
+        .store(until, std::sync::atomic::Ordering::Relaxed);
+    let mut entries = node.pg.overlay.entries(&cur.map, me, &svc.store, t);
+    entries.push((Subject::Server(me), Liveness::Maintenance { until }));
+    let req = RaftRequest::Liveness {
+        reporter: me,
+        at: 0,
+        entries: entries.into_iter().map(LiveFact::from).collect(),
+    };
+    match node.propose(req).await {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            node.maintenance_until
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            Err(format!("its maintenance flag was not committed: {e}"))
+        }
+    }
+}
+
+/// Clears the flag of an upgrade that failed before its reboot: the report without it goes out
+/// now, and the group's table drops the flag with it.
+pub(crate) async fn leave_maintenance(node: &Node) {
+    use azlin_proto::raft::{LiveFact, RaftRequest};
+    node.maintenance_until
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let (Some(svc), Some(cur), Ok(me)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+        u32::try_from(node.node_id),
+    ) else {
+        return;
+    };
+    let entries = node.pg.overlay.entries(&cur.map, me, &svc.store, now());
+    let req = RaftRequest::Liveness {
+        reporter: me,
+        at: 0,
+        entries: entries.into_iter().map(LiveFact::from).collect(),
+    };
+    if let Err(e) = node.propose(req).await {
+        log::warn!(target: "azlin::upgrade", "the maintenance flag stays until its end or the next report: {e}");
+    }
+}
+
 /// The largest kernel a node fetches and init stages: one limit for both halves, the manifest's
 /// check 6. The kernel lands in `/run`, which is RAM.
 pub const KERNEL_MAX: usize = azlin_proto::image::KERNEL_CAP as usize;
@@ -565,14 +639,36 @@ pub async fn run(node: Arc<Node>) {
                 azlin_proto::random_bytes(&mut r);
                 tokio::time::sleep(jitter(r)).await;
                 match gate(&node).await {
-                    Ok(()) => {
-                        super::status::status_event(
-                            "upgrade",
-                            format!("upgrade to {want}: verified, draining and handing over"),
-                        );
-                        drain(&node).await;
-                        apply(&node, plan).await
-                    }
+                    Ok(()) => match enter_maintenance(&node).await {
+                        Ok(flagged) => {
+                            super::status::status_event(
+                                "upgrade",
+                                format!(
+                                    "upgrade to {want}: verified, {}draining and handing over",
+                                    if flagged {
+                                        "in maintenance for the reboot, "
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                            );
+                            drain(&node).await;
+                            let applied = apply(&node, plan).await;
+                            if applied.is_err() && flagged {
+                                leave_maintenance(&node).await;
+                            }
+                            applied
+                        }
+                        Err(why) => {
+                            super::status::status_event(
+                                "upgrade",
+                                format!("upgrade to {want}: {why}; later"),
+                            );
+                            node.preparing
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                    },
                     Err(why) => {
                         super::status::status_event(
                             "upgrade",
@@ -635,6 +731,27 @@ mod tests {
         assert!(placed_gate(&none, 2).is_err(), "no report yet");
     }
 
+    /// From two servers on the gate puts a server into maintenance for its reboot; a single
+    /// server is the whole cluster, with nobody to count it down or rebuild for it.
+    #[test]
+    fn the_gate_puts_a_server_into_maintenance_from_two_servers_on() {
+        use azlin_proto::placement::map::{ClusterMap, Rule, Server};
+        let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+        let server = |id: u32| Server {
+            id,
+            dc: 1,
+            name: format!("s{id}"),
+            sign_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+        };
+        m.servers.push(server(1));
+        assert!(!needs_maintenance(&m));
+        m.servers.push(server(2));
+        assert!(needs_maintenance(&m));
+        const { assert!(MAINTENANCE_SECS >= 600, "longer than a reboot") };
+    }
+
     #[test]
     fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {
         // Otherwise two nodes could pass the gate while each fetched the release, and then drain
@@ -675,7 +792,10 @@ mod tests {
             lengths.windows(2).all(|w| w[0] == w[1]),
             "the handed line does not grow: {lengths:?}"
         );
-        assert_eq!(cmdline_value_in(&handed, "azlin.slot").as_deref(), Some("a"));
+        assert_eq!(
+            cmdline_value_in(&handed, "azlin.slot").as_deref(),
+            Some("a")
+        );
     }
 
     fn cmdline_value_in(line: &str, key: &str) -> Option<String> {

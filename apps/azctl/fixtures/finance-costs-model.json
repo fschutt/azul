@@ -5,19 +5,19 @@
  "at": 1791590400,
  "items": [
   {
-   "name": "n1 (SX65-2)",
+   "name": "n1 (AX102)",
    "source": "hetzner-robot",
    "monthly_cents": 10400,
    "note": null
   },
   {
-   "name": "n2 (SX65-2)",
+   "name": "n2 (AX102)",
    "source": "hetzner-robot",
    "monthly_cents": 10400,
    "note": null
   },
   {
-   "name": "n3 (SX65-2)",
+   "name": "n3 (AX102)",
    "source": "hetzner-robot",
    "monthly_cents": 10400,
    "note": null

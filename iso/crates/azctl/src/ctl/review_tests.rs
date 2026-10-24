@@ -162,7 +162,9 @@ fn a_provision_plan_lists_what_would_make_the_run_refuse() {
     refusing.details = json!({"refuses": ["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url"]});
     assert_eq!(
         refusals(&refusing),
-        vec!["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url".to_string()]
+        vec![
+            "no published cloud-x86.img: `azctl release publish <tag>`, or --image-url".to_string()
+        ]
     );
     let mut fine = out::Action::new("node provision", true, "...");
     fine.details = json!({"refuses": []});

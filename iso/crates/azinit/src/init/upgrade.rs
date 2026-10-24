@@ -56,7 +56,10 @@ pub fn esp_floor(esp: Option<&Path>) -> HandoverFloor {
             if azlin_proto::release::version_key(v).is_some() {
                 HandoverFloor::At(v.to_string())
             } else {
-                HandoverFloor::Unreadable(format!("{}: {v:?} is not a release version", p.display()))
+                HandoverFloor::Unreadable(format!(
+                    "{}: {v:?} is not a release version",
+                    p.display()
+                ))
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => HandoverFloor::Open,

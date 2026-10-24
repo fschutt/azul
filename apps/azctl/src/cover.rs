@@ -12,11 +12,15 @@ use crate::{
     format,
     forms::Toggle,
     ids,
+    l10n::{t, t_args, tr, Arg},
     model::{
         placement_warnings, Body, CapacityDoc, CertState, ConnectionsDoc, IncidentDriveDoc,
         SecretsStatusDoc,
     },
-    ui::{badge, button, card, card_with, facts, form_row, para, primary, quiet, table, toggle, vcol, Row, Tone},
+    ui::{
+        badge, button, card, card_help, facts, form_row, para, primary, quiet, table,
+        toggle, vcol, Row, Tone,
+    },
     view::{pending, slot},
     Act, AzCtl,
 };
@@ -43,22 +47,37 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let Some(p) = placed else {
         let why = match failed {
-            Some(f) if f.kind == "usage" => {
-                "This azctl has no `block placement` yet: where each block's nodes stand is not known here.".to_string()
-            }
-            Some(f) => format!("block placement failed: {}", f.message),
-            None => "Fetching where each block's nodes stand\u{2026}".to_string(),
+            Some(f) if f.kind == "usage" => t("azctl-overview-placement-old"),
+            Some(f) => t_args(
+                "azctl-overview-placement-failed",
+                &[("message", Arg::from(&f.message))],
+            ),
+            None => t("azctl-frame-fetching"),
         };
         body.add_child(quiet(why));
-        col.add_child(card("Placement per datacenter", body).with_id(ids::id(ids::PLACEMENT)));
+        col.add_child(
+            card_help(
+                "azctl-overview-placement",
+                "azctl-overview-placement-tip",
+                Vec::new(),
+                body,
+            )
+            .with_id(ids::id(ids::PLACEMENT)),
+        );
         return;
     };
     let warnings = placement_warnings(st, p);
     let mut head = Vec::new();
     if warnings.is_empty() {
-        head.push(badge("every block survives the loss of one datacenter", Tone::Ok));
+        head.push(badge(tr("azctl-overview-placement-ok"), Tone::Ok));
     } else {
-        head.push(badge(format!("{} warning(s)", warnings.len()), Tone::Bad));
+        head.push(badge(
+            t_args(
+                "azctl-overview-placement-warnings",
+                &[("count", Arg::from(warnings.len()))],
+            ),
+            Tone::Bad,
+        ));
         let mut w = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PLACEMENT_WARNING));
         for line in &warnings {
             w.add_child(para(
@@ -77,29 +96,38 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     b.name.clone(),
                     n.name.clone(),
                     if n.datacenter.is_empty() {
-                        "not known".to_string()
+                        t("azctl-overview-not-known")
                     } else {
                         n.datacenter.clone()
                     },
                     n.site.clone().unwrap_or_else(|| "-".to_string()),
                     n.location.clone().unwrap_or_else(|| "-".to_string()),
                 ])
+                .with_menu(crate::ui::node_menu(&n.name))
             })
         })
         .collect();
     body.add_child(table(
         "placement-table",
         &[
-            ("Block", 14.0),
-            ("Node", 14.0),
-            ("Datacenter", 26.0),
-            ("Site", 24.0),
-            ("Location", 22.0),
+            ("azctl-overview-col-block", 14.0),
+            ("azctl-overview-col-node", 14.0),
+            ("azctl-overview-col-datacenter", 26.0),
+            ("azctl-overview-col-site", 24.0),
+            ("azctl-overview-col-location", 22.0),
         ],
         rows,
         app,
     ));
-    col.add_child(card_with("Placement per datacenter", head, body).with_id(ids::id(ids::PLACEMENT)));
+    col.add_child(
+        card_help(
+            "azctl-overview-placement",
+            "azctl-overview-placement-tip",
+            head,
+            body,
+        )
+        .with_id(ids::id(ids::PLACEMENT)),
+    );
 }
 
 // ==== Logs: the operator's actions, a node's own log ====
@@ -107,7 +135,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// The Operator actions card (`audit`): every operator action of the last 30 days.
 pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "audit", "the operator's actions", &mut body).map(|d| &d.body) {
+    match slot(s, "audit", "azctl-logs-audit-slot", &mut body).map(|d| &d.body) {
         Some(Body::Audit(a)) => {
             let rows = a
                 .entries
@@ -123,17 +151,25 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .collect();
             body.add_child(table(
                 "audit-table",
-                &[("When", 24.0), ("Actor", 10.0), ("Action", 22.0), ("Detail", 44.0)],
+                &[
+                    ("azctl-logs-col-when", 24.0),
+                    ("azctl-logs-col-actor", 10.0),
+                    ("azctl-logs-col-action", 22.0),
+                    ("azctl-logs-col-detail", 44.0),
+                ],
                 rows,
                 app,
             ));
             if a.truncated {
-                body.add_child(quiet("The newest 1000; azctl audit --days narrows it."));
+                body.add_child(quiet(tr("azctl-logs-audit-capped")));
             }
         }
-        _ => body.add_child(pending(s, "audit", "operator actions")),
+        _ => body.add_child(pending(s, "audit", "azctl-logs-audit-slot")),
     }
-    col.add_child(card("Operator actions (30 days)", body).with_id(ids::id(ids::AUDIT)));
+    col.add_child(
+        card_help("azctl-logs-audit", "azctl-logs-audit-tip", Vec::new(), body)
+            .with_id(ids::id(ids::AUDIT)),
+    );
 }
 
 /// The Node log card: one node's own log ring (kernel, init, s3d) and its boots, RINIT17's
@@ -141,34 +177,37 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let node = s.filters.logs_node.trim().to_string();
     let mut body = vcol("min-width: 0px;", Vec::new());
-    let mut controls = vec![toggle(
-        "Follow",
-        s.forms.node_log_follow,
-        ids::NODE_LOG_FOLLOW,
-        app,
-        Toggle::NodeLogFollow,
-    )];
-    // the button is there before a node is typed: typing does not redraw the page, so a button
-    // that appeared only with a node would show up only after some other redraw
-    let label = if node.is_empty() {
-        "Show the node's log".to_string()
-    } else {
-        format!("Show {node}'s log")
-    };
-    controls.push(button(&label, ids::NODE_LOG_SHOW, app, Act::Refresh));
+    // the buttons are there before a node is typed: typing does not redraw the page, so a
+    // button that appeared only with a node would show up only after some other redraw
+    let controls = vec![
+        button("azctl-logs-show", ids::NODE_LOG_SHOW, app, Act::Refresh),
+        toggle(
+            "azctl-logs-follow",
+            s.forms.node_log_follow,
+            ids::NODE_LOG_FOLLOW,
+            app,
+            Toggle::NodeLogFollow,
+        ),
+    ];
     if node.is_empty() {
-        controls.push(quiet("Type a node in the Node field above: its own log and its boots show here."));
-        body.add_child(form_row(controls));
-        col.add_child(card("A node's own log", body).with_id(ids::id(ids::NODE_LOG)));
+        let mut row = form_row(controls);
+        row.add_child(quiet(tr("azctl-logs-type-node")));
+        body.add_child(row);
+        col.add_child(
+            card_help("azctl-logs-node-log", "azctl-logs-node-log-tip", Vec::new(), body)
+                .with_id(ids::id(ids::NODE_LOG)),
+        );
         return;
     }
     body.add_child(form_row(controls));
-    match slot(s, "node-logs", "the node's log", &mut body).map(|d| &d.body) {
+    match slot(s, "node-logs", "azctl-logs-node-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeLogs(n)) => {
-            body.add_child(quiet(format!(
-                "{} lines of boot {}",
-                n.lines.len(),
-                n.boot_id.as_deref().unwrap_or("-")
+            body.add_child(quiet(t_args(
+                "azctl-logs-lines-of-boot",
+                &[
+                    ("n", Arg::from(n.lines.len())),
+                    ("boot", Arg::from(n.boot_id.as_deref().unwrap_or("-"))),
+                ],
             )));
             let rows = n
                 .lines
@@ -184,19 +223,31 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .collect();
             body.add_child(table(
                 "node-log-table",
-                &[("Time", 22.0), ("Source", 10.0), ("Level", 8.0), ("Message", 60.0)],
+                &[
+                    ("azctl-logs-col-time", 22.0),
+                    ("azctl-logs-col-source", 10.0),
+                    ("azctl-logs-col-level", 8.0),
+                    ("azctl-logs-col-message", 60.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "node-logs", "node log")),
+        _ => body.add_child(pending(s, "node-logs", "azctl-logs-node-slot")),
     }
     let mut boots = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_BOOTS));
-    if let Some(Body::NodeLogs(n)) = slot(s, "node-boots", "the node's boots", &mut boots).map(|d| &d.body) {
+    if let Some(Body::NodeLogs(n)) = slot(s, "node-boots", "azctl-logs-boots-slot", &mut boots).map(|d| &d.body) {
         let rows = n
             .boots
             .iter()
             .map(|b| {
+                let mut lines = t_args("azctl-logs-boot-lines", &[("n", Arg::from(b.lines))]);
+                if b.dropped > 0 {
+                    lines.push_str(&t_args("azctl-logs-boot-dropped", &[("n", Arg::from(b.dropped))]));
+                }
+                if !b.clock_ok {
+                    lines.push_str(&t("azctl-logs-boot-no-clock"));
+                }
                 Row::texts(vec![
                     b.boot_id.clone(),
                     format::utc(b.started_at),
@@ -204,93 +255,109 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     format!("{} {}", b.release, b.slot.as_deref().unwrap_or("")),
                     b.upgrade.clone().unwrap_or_else(|| "-".to_string()),
                     b.last_error.clone().unwrap_or_else(|| "-".to_string()),
-                    format!(
-                        "{} lines{}{}",
-                        b.lines,
-                        if b.dropped > 0 { format!(", {} dropped", b.dropped) } else { String::new() },
-                        if b.clock_ok { "" } else { ", clock not set" }
-                    ),
+                    lines,
                 ])
             })
             .collect();
         boots.add_child(table(
             "node-boots-table",
             &[
-                ("Boot", 12.0),
-                ("Started", 18.0),
-                ("Phase", 10.0),
-                ("Release", 12.0),
-                ("Upgrade", 14.0),
-                ("Last error", 18.0),
-                ("Lines", 16.0),
+                ("azctl-logs-col-boot", 12.0),
+                ("azctl-logs-col-started", 18.0),
+                ("azctl-logs-col-phase", 10.0),
+                ("azctl-logs-col-release", 12.0),
+                ("azctl-logs-col-upgrade", 14.0),
+                ("azctl-logs-col-last-error", 18.0),
+                ("azctl-logs-col-lines", 16.0),
             ],
             rows,
             app,
         ));
     }
     body.add_child(boots);
-    col.add_child(card(&format!("{node}'s own log and boots"), body).with_id(ids::id(ids::NODE_LOG)));
+    col.add_child(
+        card_help(
+            &t_args("azctl-logs-node-log-of", &[("node", Arg::from(node))]),
+            "azctl-logs-node-log-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(ids::NODE_LOG)),
+    );
 }
 
 // ==== Customers: vouchers, bans, the cash checkouts waiting, a drive's claims ====
 
 pub fn vouchers(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "vouchers", "the vouchers", &mut body).map(|d| &d.body) {
+    match slot(s, "vouchers", "azctl-customers-vouchers-slot", &mut body).map(|d| &d.body) {
         Some(Body::Vouchers(v)) => {
-            body.add_child(quiet(format!(
-                "{} issued, {} redeemed, {} voided (each a hash: a code is shown once, when it is issued)",
-                v.summary.issued, v.summary.redeemed, v.summary.voided
-            )));
+            body.add_child(crate::ui::hrow(
+                "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+                vec![
+                    crate::ui::facts_dom(vec![("azctl-customers-issued", crate::ui::text(v.summary.issued.to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-redeemed-count", crate::ui::text(v.summary.redeemed.to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-voided-count", crate::ui::count_badge(v.summary.voided, Tone::Muted))]),
+                ],
+            ));
             let rows = v
                 .vouchers
                 .iter()
                 .map(|x| {
                     let worth = match (x.months, x.value_cents) {
-                        (Some(m), _) if m > 0 => format!("{m} month(s)"),
+                        (Some(m), _) if m > 0 => t_args("azctl-customers-months", &[("n", Arg::from(m))]),
                         (_, Some(c)) if c > 0 => format::eur(c),
                         _ => "-".to_string(),
                     };
                     let state = if x.voided {
-                        "voided"
+                        "azctl-customers-voided"
                     } else if x.redeemed {
-                        "redeemed"
+                        "azctl-customers-redeemed"
                     } else {
-                        "open"
+                        "azctl-customers-open"
                     };
                     Row::texts(vec![
                         x.code_hash.chars().take(12).collect(),
-                        x.tier.clone().unwrap_or_else(|| "any".to_string()),
+                        x.tier.clone().unwrap_or_else(|| t("azctl-customers-any-tier")),
                         worth,
                         x.channel.clone(),
-                        state.to_string(),
+                        t(state),
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "vouchers-table",
-                &[("Hash", 22.0), ("Tier", 14.0), ("Worth", 18.0), ("Channel", 26.0), ("State", 20.0)],
+                &[
+                    ("azctl-customers-col-hash", 22.0),
+                    ("azctl-customers-col-tier", 14.0),
+                    ("azctl-customers-col-worth", 18.0),
+                    ("azctl-customers-col-channel", 26.0),
+                    ("azctl-customers-col-state", 20.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "vouchers", "vouchers")),
+        _ => body.add_child(pending(s, "vouchers", "azctl-customers-vouchers-slot")),
     }
-    col.add_child(card("Vouchers", body).with_id(ids::id(ids::VOUCHERS)));
+    col.add_child(
+        card_help("azctl-customers-vouchers-card", "azctl-customers-vouchers-tip", Vec::new(), body)
+            .with_id(ids::id(ids::VOUCHERS)),
+    );
 }
 
 pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "bans", "the bans", &mut body).map(|d| &d.body) {
+    match slot(s, "bans", "azctl-customers-bans-slot", &mut body).map(|d| &d.body) {
         Some(Body::Bans(b)) => {
             let rows = b
                 .bans
                 .iter()
                 .map(|x| {
                     let state = if x.locked {
-                        "locked".to_string()
+                        t("azctl-customers-locked")
                     } else {
-                        format!("grace: {} h left", x.hours_left.unwrap_or(0))
+                        t_args("azctl-customers-grace-left", &[("hours", Arg::from(x.hours_left.unwrap_or(0)))])
                     };
                     Row::texts(vec![
                         x.drive.clone(),
@@ -298,7 +365,7 @@ pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         x.reason.clone().unwrap_or_else(|| "-".to_string()),
                         format::utc(x.ban_until),
                         state,
-                        if x.bucket_ban_until.is_some() { "yes" } else { "not yet" }.to_string(),
+                        t(if x.bucket_ban_until.is_some() { "azctl-word-yes" } else { "azctl-customers-not-yet" }),
                     ])
                     .picks(Act::ShowDrive(x.drive.clone()), false)
                 })
@@ -306,34 +373,41 @@ pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(table(
                 "bans-table",
                 &[
-                    ("Drive", 14.0),
-                    ("Bucket", 14.0),
-                    ("Reason", 26.0),
-                    ("Grace ends", 20.0),
-                    ("State", 14.0),
-                    ("Nodes know", 12.0),
+                    ("azctl-customers-col-drive", 14.0),
+                    ("azctl-customers-col-bucket", 14.0),
+                    ("azctl-customers-col-reason", 26.0),
+                    ("azctl-customers-col-grace-ends", 20.0),
+                    ("azctl-customers-col-state", 14.0),
+                    ("azctl-customers-col-nodes-know", 12.0),
                 ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("A row opens the drive (Incidents): unban it there."));
         }
-        _ => body.add_child(pending(s, "bans", "bans")),
+        _ => body.add_child(pending(s, "bans", "azctl-customers-bans-slot")),
     }
-    col.add_child(card("Banned drives", body).with_id(ids::id(ids::BANS)));
+    col.add_child(
+        card_help("azctl-customers-banned-drives", "azctl-customers-banned-drives-tip", Vec::new(), body)
+            .with_id(ids::id(ids::BANS)),
+    );
 }
 
-/// The cash checkouts waiting for their money (above the code check of the Cash by post tab).
+/// The cash checkouts waiting for their money (above the code check of the Cash by post page).
 pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cash-list", "the cash checkouts", &mut body).map(|d| &d.body) {
+    match slot(s, "cash-list", "azctl-customers-cash-list-slot", &mut body).map(|d| &d.body) {
         Some(Body::CashList(c)) => {
-            body.add_child(quiet(format!(
-                "{} waiting ({}), {} expired waiting",
-                c.waiting.len(),
-                format::eur(c.waiting_cents),
-                c.expired.len()
-            )));
+            body.add_child(crate::ui::hrow(
+                "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+                vec![
+                    crate::ui::facts_dom(vec![("azctl-customers-waiting-count", crate::ui::text(c.waiting.len().to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-waiting-amount", crate::ui::text(format::eur(c.waiting_cents)))]),
+                    crate::ui::facts_dom(vec![(
+                        "azctl-customers-expired-count",
+                        crate::ui::count_badge(i64::try_from(c.expired.len()).unwrap_or(i64::MAX), Tone::Warn),
+                    )]),
+                ],
+            ));
             let rows = c
                 .waiting
                 .iter()
@@ -341,7 +415,10 @@ pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .map(|w| {
                     Row::texts(vec![
                         w.checkout_id.clone(),
-                        format!("{} x {} months", w.tier, w.months),
+                        t_args(
+                            "azctl-customers-tier-x-months",
+                            &[("tier", Arg::from(&w.tier)), ("months", Arg::from(w.months))],
+                        ),
                         format::eur(w.amount_cents),
                         format::utc_date(w.created_at),
                         format::utc_date(w.expires_at),
@@ -352,45 +429,54 @@ pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(table(
                 "cash-list-table",
                 &[
-                    ("Checkout", 22.0),
-                    ("Tier", 22.0),
-                    ("Amount", 12.0),
-                    ("Made", 14.0),
-                    ("Expires", 14.0),
-                    ("Status", 16.0),
+                    ("azctl-customers-col-checkout", 22.0),
+                    ("azctl-customers-col-tier", 22.0),
+                    ("azctl-customers-col-amount", 12.0),
+                    ("azctl-customers-col-made", 14.0),
+                    ("azctl-customers-col-expires", 14.0),
+                    ("azctl-customers-col-status", 16.0),
                 ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "cash-list", "cash checkouts")),
+        _ => body.add_child(pending(s, "cash-list", "azctl-customers-cash-list-slot")),
     }
-    col.add_child(card("Waiting for their money", body).with_id(ids::id(ids::CASH_LIST)));
+    col.add_child(
+        card_help("azctl-customers-waiting", "azctl-customers-waiting-tip", Vec::new(), body)
+            .with_id(ids::id(ids::CASH_LIST)),
+    );
 }
 
 /// A drive's pick-ups and recovery keys (never a key or a hash).
 pub fn drive_claims(col: &mut Dom, d: &IncidentDriveDoc) {
     let claims = match &d.claims {
-        Some(c) => format!(
-            "{} of {} pick-ups{}",
-            c.used,
-            c.max,
-            c.until.map(|u| format!(", until {}", format::utc_date(u))).unwrap_or_default()
-        ),
-        None => "no claim ticket (not a paid signup)".to_string(),
+        Some(c) => {
+            let mut words = t_args(
+                "azctl-customers-pick-ups-value",
+                &[("used", Arg::from(c.used)), ("max", Arg::from(c.max))],
+            );
+            if let Some(u) = c.until {
+                words.push_str(&t_args("azctl-customers-until", &[("date", Arg::from(format::utc_date(u)))]));
+            }
+            words
+        }
+        None => t("azctl-customers-no-claim"),
     };
     let r = &d.recovery_keys;
-    let keys = format!(
-        "{} key(s){}{}",
-        r.count,
-        if r.legacy { ", the key from before counts too" } else { "" },
-        r.newest_created_at
-            .map(|t| format!(", the newest added {}", format::utc_date(t)))
-            .unwrap_or_default()
-    );
+    let mut keys = t_args("azctl-customers-keys-count", &[("n", Arg::from(r.count))]);
+    if r.legacy {
+        keys.push_str(&t("azctl-customers-legacy-key"));
+    }
+    if let Some(t) = r.newest_created_at {
+        keys.push_str(&t_args("azctl-customers-newest-key", &[("date", Arg::from(format::utc_date(t)))]));
+    }
     col.add_child(
-        card("Claims and recovery keys", facts(vec![("Pick-ups", claims), ("Recovery keys", keys)]))
-            .with_id(ids::id(ids::DRIVE_CLAIMS)),
+        card(
+            "azctl-customers-claims",
+            facts(vec![("azctl-customers-pick-ups", claims), ("azctl-customers-recovery-keys", keys)]),
+        )
+        .with_id(ids::id(ids::DRIVE_CLAIMS)),
     );
 }
 
@@ -404,8 +490,8 @@ fn cert_rows(prefix: &str, blocks: &[CertState]) -> Vec<Row> {
                 prefix.to_string(),
                 b.block.clone(),
                 at(b.not_after),
-                b.days_left.map_or_else(|| "none".to_string(), |d| format!("{d} days")),
-                if b.due { "renewal due" } else { "ok" }.to_string(),
+                b.days_left.map_or_else(|| t("azctl-word-none"), |d| t_args("azctl-finance-days", &[("n", Arg::from(d))])),
+                t(if b.due { "azctl-keys-renewal-due" } else { "azctl-word-ok" }),
             ])
         })
         .collect()
@@ -413,79 +499,91 @@ fn cert_rows(prefix: &str, blocks: &[CertState]) -> Vec<Row> {
 
 pub fn certs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cert-status", "the certificates", &mut body).map(|d| &d.body) {
+    match slot(s, "cert-status", "azctl-keys-certs-slot", &mut body).map(|d| &d.body) {
         Some(Body::CertStatus(c)) => {
             let mut rows = cert_rows(&c.domain, &c.blocks);
             if let Some(f) = &c.failover {
-                rows.extend(cert_rows(&format!("{} (failover)", f.domain), &f.blocks));
+                rows.extend(cert_rows(
+                    &t_args("azctl-keys-failover-domain", &[("domain", Arg::from(&f.domain))]),
+                    &f.blocks,
+                ));
             }
             body.add_child(table(
                 "certs-table",
-                &[("Domain", 30.0), ("Block", 12.0), ("Valid until", 26.0), ("Left", 14.0), ("", 18.0)],
+                &[
+                    ("azctl-keys-col-domain", 30.0),
+                    ("azctl-overview-col-block", 12.0),
+                    ("azctl-keys-col-valid-until", 26.0),
+                    ("azctl-keys-col-left", 14.0),
+                    ("", 18.0),
+                ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("The keys are sealed to each block: only their dates show."));
             let mut job = Vec::new();
             match &c.schedule {
                 Some(sch) if sch.installed => {
-                    job.push(badge("daily renewal installed", Tone::Ok));
+                    job.push(badge(tr("azctl-keys-renewal-installed"), Tone::Ok));
                     job.push(quiet(sch.file.clone()));
                 }
                 Some(_) => {
-                    job.push(badge("no daily renewal on this computer", Tone::Warn));
-                    job.push(primary(
-                        "Schedule the daily renewal",
-                        ids::CERT_SCHEDULE,
-                        app,
-                        Act::PlanCertSchedule,
+                    job.push(badge(tr("azctl-keys-no-renewal"), Tone::Warn));
+                    job.push(crate::ui::tip(
+                        primary("azctl-keys-schedule", ids::CERT_SCHEDULE, app, Act::PlanCertSchedule),
+                        "azctl-keys-schedule-tip",
                     ));
                 }
-                None => job.push(quiet("The renewal job cannot be looked for (no home folder).")),
+                None => job.push(quiet(tr("azctl-keys-renewal-unknown"))),
             }
             body.add_child(form_row(job));
         }
-        _ => body.add_child(pending(s, "cert-status", "certificates")),
+        _ => body.add_child(pending(s, "cert-status", "azctl-keys-certs-slot")),
     }
-    col.add_child(card("Certificates", body).with_id(ids::id(ids::CERTS)));
+    col.add_child(
+        card_help("azctl-keys-certs", "azctl-keys-certs-tip", Vec::new(), body).with_id(ids::id(ids::CERTS)),
+    );
 }
 
 pub fn node_tokens(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let Some(Body::SecretsStatus(st)) = s.doc("secrets-status").map(|d| &d.body) else {
+        col.add_child(pending(s, "secrets-status", "azctl-keys-status-slot"));
         return;
     };
     node_tokens_of(col, st, app);
 }
 
 fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
-    if st.node_tokens.is_empty() {
-        return;
-    }
     let rows = st
         .node_tokens
         .iter()
-        .map(|t| {
+        .map(|n| {
             Row::texts(vec![
-                t.node.clone(),
-                at(t.in_use_until),
-                at(t.next_until),
-                t.days_left.map_or_else(|| "not reported".to_string(), |d| format!("{d} days")),
+                n.node.clone(),
+                at(n.in_use_until),
+                at(n.next_until),
+                n.days_left.map_or_else(|| t("azctl-keys-not-reported"), |d| t_args("azctl-finance-days", &[("n", Arg::from(d))])),
             ])
         })
         .collect();
-    let soon = st.node_tokens.iter().filter(|t| t.days_left.is_some_and(|d| d < 7)).count();
+    let soon = st.node_tokens.iter().filter(|n| n.days_left.is_some_and(|d| d < 7)).count();
     let head = if soon > 0 {
-        vec![badge(format!("{soon} ending within 7 days"), Tone::Bad)]
+        vec![badge(t_args("azctl-keys-ending-soon", &[("n", Arg::from(soon))]), Tone::Bad)]
     } else {
-        vec![badge("none ending within 7 days", Tone::Ok)]
+        vec![badge(tr("azctl-keys-none-ending"), Tone::Ok)]
     };
     col.add_child(
-        card_with(
-            "The nodes' Turso tokens",
+        card_help(
+            "azctl-keys-node-tokens",
+            "azctl-keys-node-tokens-tip",
             head,
             table(
                 "node-tokens-table",
-                &[("Node", 16.0), ("In use until", 30.0), ("Renewal sealed until", 30.0), ("Left", 24.0)],
+                &[
+                    ("azctl-overview-col-node", 16.0),
+                    ("azctl-keys-col-in-use-until", 30.0),
+                    ("azctl-keys-col-renewal-until", 30.0),
+                    ("azctl-keys-col-left", 24.0),
+                ],
                 rows,
                 app,
             ),
@@ -498,97 +596,103 @@ fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
 
 pub fn failover(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "failover", "the failover domain", &mut body).map(|d| &d.body) {
+    match slot(s, "failover", "azctl-network-failover-slot", &mut body).map(|d| &d.body) {
         Some(Body::Failover(f)) => {
             let configured = f.zone_id.is_some() && f.dns_token;
             let certs_ok = !f.certs.is_empty() && f.certs.iter().all(|c| !c.due && c.not_after.is_some());
+            let wanted = ("wanted", Arg::from(f.records_wanted));
             let records = match f.records_present {
-                Some(p) if p >= f.records_wanted => format!("{p} of {} in sync", f.records_wanted),
-                Some(p) => format!("{p} of {}: run lb sync", f.records_wanted),
-                None => format!("{} wanted, not read", f.records_wanted),
+                Some(p) if p >= f.records_wanted => t_args("azctl-network-records-in-sync", &[("present", Arg::from(p)), wanted]),
+                Some(p) => t_args("azctl-network-records-run-sync", &[("present", Arg::from(p)), wanted]),
+                None => t_args("azctl-network-records-not-read", &[wanted]),
             };
             body.add_child(facts(vec![
-                ("Domain", f.domain.clone()),
-                ("Switch", if f.on { "on: the token server lists failover URLs".to_string() } else { "off".to_string() }),
+                ("azctl-keys-col-domain", f.domain.clone()),
+                ("azctl-network-switch", t(if f.on { "azctl-network-switch-on" } else { "azctl-word-off" })),
                 (
-                    "Configured",
-                    if configured {
-                        "zone and DNS token present".to_string()
-                    } else {
-                        "no zone or no DNS token in the secrets repo".to_string()
-                    },
+                    "azctl-network-configured",
+                    t(if configured { "azctl-network-configured-yes" } else { "azctl-network-configured-no" }),
                 ),
-                ("Node records", records),
+                ("azctl-network-node-records", records),
                 (
-                    "Certificates",
-                    if certs_ok {
-                        "every block has one".to_string()
-                    } else {
-                        "missing or due: enabling issues them".to_string()
-                    },
+                    "azctl-keys-certs",
+                    t(if certs_ok { "azctl-network-certs-ok" } else { "azctl-network-certs-missing" }),
                 ),
             ]));
             let switch = if f.on {
-                button("Switch the failover domain off", ids::FAILOVER_DISABLE, app, Act::PlanFailover(false))
+                crate::ui::tip(
+                    button("azctl-network-switch-off-button", ids::FAILOVER_DISABLE, app, Act::PlanFailover(false)),
+                    "azctl-network-failover-switch-tip",
+                )
             } else if configured {
-                primary("Switch the failover domain on", ids::FAILOVER_ENABLE, app, Act::PlanFailover(true))
+                crate::ui::tip(
+                    primary("azctl-network-switch-on-button", ids::FAILOVER_ENABLE, app, Act::PlanFailover(true)),
+                    "azctl-network-failover-switch-tip",
+                )
             } else {
                 crate::ui::unable(
-                    "Switch the failover domain on",
-                    "configure its zone and DNS token first",
+                    "azctl-network-switch-on-button",
+                    "azctl-network-configure-first",
                     ids::FAILOVER_ENABLE,
                 )
             };
-            body.add_child(form_row(vec![
-                switch,
-                quiet("The plan shows first; nothing changes before Confirm."),
-            ]));
+            body.add_child(form_row(vec![switch]));
         }
-        _ => body.add_child(pending(s, "failover", "the failover domain's state")),
+        _ => body.add_child(pending(s, "failover", "azctl-network-failover-slot")),
     }
-    col.add_child(card("Failover domain (D36)", body).with_id(ids::id(ids::FAILOVER)));
+    col.add_child(
+        card_help("azctl-network-failover", "azctl-network-failover-tip", Vec::new(), body)
+            .with_id(ids::id(ids::FAILOVER)),
+    );
 }
 
 // ==== Settings: the runtime knobs ====
 
 pub fn knobs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "node-config", "the runtime knobs", &mut body).map(|d| &d.body) {
+    match slot(s, "node-config", "azctl-settings-knobs-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeConfig(k)) => {
             let rows = k
                 .knobs
                 .iter()
                 .map(|x| {
                     let value = match (&x.value, x.sealed_bytes) {
-                        (Some(v), _) if v.is_empty() => "(empty)".to_string(),
+                        (Some(v), _) if v.is_empty() => t("azctl-settings-empty"),
                         (Some(v), _) => v.clone(),
-                        (None, Some(n)) => format!("sealed ({n} bytes)"),
+                        (None, Some(n)) => t_args("azctl-settings-sealed", &[("n", Arg::from(n))]),
                         (None, None) => "-".to_string(),
                     };
                     Row::texts(vec![
                         x.key.clone(),
                         value,
-                        if x.signed { "signed" } else { "UNSIGNED: the nodes refuse it" }.to_string(),
+                        t(if x.signed { "azctl-settings-signed" } else { "azctl-settings-unsigned" }),
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "knobs-table",
-                &[("Key", 36.0), ("Value", 34.0), ("", 30.0)],
+                &[
+                    ("azctl-settings-col-key", 36.0),
+                    ("azctl-settings-col-value", 34.0),
+                    ("", 30.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "node-config", "runtime knobs")),
+        _ => body.add_child(pending(s, "node-config", "azctl-settings-knobs-slot")),
     }
-    col.add_child(card("Node config (read on every poll)", body).with_id(ids::id(ids::KNOBS)));
+    col.add_child(
+        card_help("azctl-settings-knobs", "azctl-settings-knobs-tip", Vec::new(), body)
+            .with_id(ids::id(ids::KNOBS)),
+    );
 }
 
 // ==== Capacity: buckets and the cold archive ====
 
 pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "buckets", "the buckets", &mut body).map(|d| &d.body) {
+    match slot(s, "buckets", "azctl-capacity-buckets-slot", &mut body).map(|d| &d.body) {
         Some(Body::Buckets(b)) => {
             let rows = b
                 .buckets
@@ -596,40 +700,54 @@ pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .map(|x| {
                     let mut flags = Vec::new();
                     if x.read_only {
-                        flags.push("read-only".to_string());
+                        flags.push(t("azctl-capacity-read-only"));
                     }
                     if x.canary {
-                        flags.push("canary".to_string());
+                        flags.push(t("azctl-capacity-canary"));
                     }
                     if let Some(t) = x.lockdown_until {
-                        flags.push(format!("lockdown until {}", format::utc_date(t)));
+                        flags.push(t_args(
+                            "azctl-capacity-lockdown-until",
+                            &[("date", Arg::from(format::utc_date(t)))],
+                        ));
                     }
                     if let Some(t) = x.ban_until {
-                        flags.push(format!("banned until {}", format::utc_date(t)));
+                        flags.push(t_args(
+                            "azctl-capacity-banned-until",
+                            &[("date", Arg::from(format::utc_date(t)))],
+                        ));
                     }
                     if x.deleted_at.is_some() {
-                        flags.push("deleted".to_string());
+                        flags.push(t("azctl-capacity-deleted"));
                     }
                     Row::texts(vec![
                         x.name.clone(),
                         format!("b{}", x.block_id),
                         format::bytes(x.quota_bytes),
-                        format!("{} days", x.retention_days),
+                        t_args("azctl-capacity-days", &[("n", Arg::from(x.retention_days))]),
                         if flags.is_empty() { "-".to_string() } else { flags.join(", ") },
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "buckets-table",
-                &[("Bucket", 24.0), ("Block", 10.0), ("Quota", 14.0), ("Retention", 12.0), ("", 40.0)],
+                &[
+                    ("azctl-capacity-col-bucket", 24.0),
+                    ("azctl-overview-col-block", 10.0),
+                    ("azctl-capacity-col-quota", 14.0),
+                    ("azctl-capacity-col-retention", 12.0),
+                    ("", 40.0),
+                ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("A bucket's own use is on its nodes; the block's use is above."));
         }
-        _ => body.add_child(pending(s, "buckets", "buckets")),
+        _ => body.add_child(pending(s, "buckets", "azctl-capacity-buckets-slot")),
     }
-    col.add_child(card("Buckets", body).with_id(ids::id(ids::BUCKETS)));
+    col.add_child(
+        card_help("azctl-capacity-buckets", "azctl-capacity-buckets-tip", Vec::new(), body)
+            .with_id(ids::id(ids::BUCKETS)),
+    );
 }
 
 pub fn cold(col: &mut Dom, s: &AzCtl, app: &RefAny) {
@@ -656,11 +774,19 @@ fn cold_of(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
         })
         .collect();
     col.add_child(
-        card(
-            "Cold archive (D58)",
+        card_help(
+            "azctl-capacity-cold",
+            "azctl-capacity-cold-tip",
+            Vec::new(),
             table(
                 "cold-table",
-                &[("Block", 16.0), ("Bundles", 14.0), ("Bytes", 18.0), ("Waiting upload", 22.0), ("Last upload", 30.0)],
+                &[
+                    ("azctl-overview-col-block", 16.0),
+                    ("azctl-capacity-col-bundles", 14.0),
+                    ("azctl-capacity-col-bytes", 18.0),
+                    ("azctl-capacity-col-waiting", 22.0),
+                    ("azctl-capacity-col-last-upload", 30.0),
+                ],
                 rows,
                 app,
             ),
@@ -694,15 +820,25 @@ fn pool_of(col: &mut Dom, c: &ConnectionsDoc, app: &RefAny) {
         .collect();
     let empty = c.pool.iter().filter(|p| p.slots == 0).count();
     let head = if empty > 0 {
-        vec![badge(format!("{empty} tier(s) empty: paid signups wait"), Tone::Bad)]
+        vec![badge(t_args("azctl-connections-tiers-empty", &[("n", Arg::from(empty))]), Tone::Bad)]
     } else {
-        vec![badge("every tier has drives ready", Tone::Ok)]
+        vec![badge(tr("azctl-connections-tiers-ready"), Tone::Ok)]
     };
     col.add_child(
-        card_with(
-            "Drive pool",
+        card_help(
+            "azctl-connections-pool",
+            "azctl-connections-pool-tip",
             head,
-            table("pool-table", &[("Tier", 30.0), ("Ready", 30.0), ("Oldest", 40.0)], rows, app),
+            table(
+                "pool-table",
+                &[
+                    ("azctl-customers-col-tier", 30.0),
+                    ("azctl-connections-col-ready", 30.0),
+                    ("azctl-connections-col-oldest", 40.0),
+                ],
+                rows,
+                app,
+            ),
         )
         .with_id(ids::id(ids::POOL)),
     );

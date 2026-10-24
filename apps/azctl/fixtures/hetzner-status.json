@@ -1,5 +1,5 @@
 {"contract":1,"command":"hetzner status","env":"dev","at":1759900000,
- "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"SX65","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"},
-          {"server_number":2345003,"ip":"203.0.113.12","product":"SX65","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":null}],
+ "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"AX102","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"},
+          {"server_number":2345003,"ip":"203.0.113.12","product":"AX102","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":null}],
  "cloud":[{"id":42,"ip":"203.0.113.20","type":"cx32","location":"fsn1","status":"running","ours":null}],
  "robot_error":null,"cloud_error":null,"calls":2}

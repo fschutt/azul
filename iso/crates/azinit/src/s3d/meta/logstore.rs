@@ -627,8 +627,24 @@ impl Copies {
     }
 }
 
+/// Says that `what` (some entries, some keys) of the copy `c` failed their sums: the device
+/// returned damaged data, which pages (`meta_corrupt`) even when the other copy mends it
+/// (`meta_restored` follows then).
+fn report_bad(c: &LogCopy, what: &str) {
+    crate::event!(
+        log::Level::Error,
+        "meta_corrupt",
+        "Raft log {what} on the copy {} at {} failed their sums",
+        c.name,
+        c.path.display()
+    );
+}
+
 /// Writes `bad` rows of `to` from `from` where `from` holds them intact.
 fn repair_pair(to: &LogCopy, bad: &[i64], from: &LogCopy) -> io::Result<()> {
+    if !bad.is_empty() {
+        report_bad(to, &format!("{} entries", bad.len()));
+    }
     let mut fixed = Vec::new();
     for idx in bad {
         for (i, data, s) in from.rows(*idx, idx.saturating_add(1))? {
@@ -653,6 +669,9 @@ fn repair_pair(to: &LogCopy, bad: &[i64], from: &LogCopy) -> io::Result<()> {
 
 /// Writes `bad` kv keys of `to` from `from` where `from` holds them intact.
 fn repair_keys(to: &LogCopy, bad: &[String], from: &LogCopy) -> io::Result<()> {
+    if !bad.is_empty() {
+        report_bad(to, &format!("{} keys", bad.len()));
+    }
     for key in bad {
         if let Some((value, s)) = from.kv(key)? {
             if row_ok(&value, s.as_deref()) {

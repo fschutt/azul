@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use azlin_proto::profile::{image_line, Arch};
 
@@ -14,8 +13,9 @@ use super::build::out_dir;
 pub const SLIRP_HOST: &str = "10.0.2.2";
 
 /// The machine a VM is: one of the virtual hardware profiles (`qemu-arm64-v80-virtio`,
-/// `qemu-x86-v1-virtio`). It boots the generic image of its arch, as a real server of that arch
-/// would, with its profile's console on the command line.
+/// `qemu-x86-v1-virtio`), or for `test kernel` any profile, the T640's too. It boots the generic
+/// image of its arch, as a real server of that arch would, with its profile's console on the
+/// command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     /// The profile's slug.
@@ -47,6 +47,38 @@ impl Target {
             arch: p.arch,
             boot_args: p.boot_args,
         })
+    }
+
+    /// Any checked-in profile booted in QEMU (`test kernel --profile t640-x86-v4-xfs12disk`): the
+    /// image of its arch with the profile's consoles, so the kernel a server boots is tried with
+    /// the console it writes to.
+    pub fn for_profile(s: &str) -> anyhow::Result<Target> {
+        let slug = super::profiles::slugs()
+            .into_iter()
+            .find(|n| *n == s)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown profile {s} (the profiles: {})",
+                    super::profiles::slugs().join(", ")
+                )
+            })?;
+        let p = super::profiles::get(slug)?;
+        Ok(Target {
+            slug,
+            arch: p.arch,
+            boot_args: p.boot_args,
+        })
+    }
+
+    /// The serial port (0 for COM1, 1 for COM2) the profile's last serial console is: the one the
+    /// kernel's /dev/console is, and so the VM's console log.
+    pub fn console_port(&self) -> usize {
+        self.boot_args
+            .split_whitespace()
+            .filter_map(|a| a.strip_prefix("console=ttyS"))
+            .filter_map(|r| r.split(',').next()?.parse::<usize>().ok())
+            .last()
+            .unwrap_or(0)
     }
 
     /// Every VM profile.
@@ -107,7 +139,7 @@ impl Target {
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native = *t == Target::native();
+    let native = Arch::of_this_build() == Some(t.arch);
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {
@@ -199,17 +231,23 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
 }
 
 /// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
-/// crash, a drill's) keeps what came before it.
-fn console_args(dir: &Path) -> Vec<String> {
-    vec![
-        "-chardev".into(),
-        format!(
-            "file,id=console,path={},append=on",
-            dir.join("console.log").display()
-        ),
-        "-serial".into(),
-        "chardev:console".into(),
-    ]
+/// crash, a drill's) keeps what came before it. It is the serial port the profile's kernel writes
+/// its console to ([`Target::console_port`]): COM1, or COM2 on the T640 (iDRAC's
+/// serial-over-LAN), whose COM1 stays empty.
+fn console_args(target: &Target, dir: &Path) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    for _ in 0..target.console_port() {
+        a.push("-serial".to_string());
+        a.push("null".to_string());
+    }
+    a.push("-chardev".to_string());
+    a.push(format!(
+        "file,id=console,path={},append=on",
+        dir.join("console.log").display()
+    ));
+    a.push("-serial".to_string());
+    a.push("chardev:console".to_string());
+    a
 }
 
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
@@ -247,7 +285,8 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
         "-smp",
         &spec.cpus.to_string(),
     ]);
-    c.arg("-nographic").args(console_args(&spec.dir));
+    c.arg("-nographic")
+        .args(console_args(&spec.target, &spec.dir));
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
@@ -281,6 +320,7 @@ pub fn monitor(_sock: &Path, _cmd: &str) -> std::io::Result<()> {
 pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
     let mut s = UnixStream::connect(sock)?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     s.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -321,6 +361,22 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Dell T640 (stage 0's server) boots the x86 image with its own consoles: iDRAC's VGA and
+    /// its serial-over-LAN (COM2), which is last, so /dev/console; `test kernel` takes it as any
+    /// profile, `dev up --vms` only the QEMU ones.
+    #[test]
+    fn the_t640_boots_the_x86_image_with_its_console_on_com2() {
+        let t = Target::for_profile("t640-x86-v4-xfs12disk").expect("a profile");
+        assert_eq!((t.arch, t.image_slug().as_str()), (Arch::X86, "generic-x86-v1"));
+        assert_eq!(t.qemu(), "qemu-system-x86_64");
+        assert_eq!(t.console_port(), 1);
+        let line = t.cmdline();
+        let last = line.split_whitespace().filter(|a| a.starts_with("console=")).last();
+        assert_eq!(last, Some("console=ttyS1,115200"), "{line}");
+        assert_eq!(Target::parse("qemu-x86-v1-virtio").unwrap().console_port(), 0);
+        assert!(Target::for_profile("t641-x86-disk").is_err());
+    }
 
     /// CPU vulnerability mitigations stay on for every VM (microcode ships with the image): no
     /// kernel command line, built-in or written by the image scripts, turns them off.
@@ -406,10 +462,29 @@ mod tests {
     /// starting empty, so what led up to it is still there to read.
     #[test]
     fn the_console_log_is_appended_to_over_restarts() {
-        let a = console_args(Path::new("/x"));
+        let a = console_args(&Target::parse("qemu-x86-v1-virtio").unwrap(), Path::new("/x"));
         assert_eq!(
             a,
             [
+                "-chardev",
+                "file,id=console,path=/x/console.log,append=on",
+                "-serial",
+                "chardev:console"
+            ]
+        );
+    }
+
+    /// The T640's kernel writes its console to COM2 (iDRAC's serial-over-LAN), so its VM has
+    /// COM1 empty and COM2 in the console log, as the server has; with the log on COM1 the boot
+    /// test read nothing init said.
+    #[test]
+    fn the_t640_s_console_log_is_its_second_serial_port() {
+        let a = console_args(&Target::for_profile("t640-x86-v4-xfs12disk").unwrap(), Path::new("/x"));
+        assert_eq!(
+            a,
+            [
+                "-serial",
+                "null",
                 "-chardev",
                 "file,id=console,path=/x/console.log,append=on",
                 "-serial",

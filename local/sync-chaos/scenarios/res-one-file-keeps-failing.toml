@@ -1,0 +1,27 @@
+id = "res-one-file-keeps-failing"
+class = "resilience"
+title = "One file keeps failing on the server (a bad chunk, a size cap, low memory): it is named in the problem list every pass, the other 20 go up, and it goes up once the fault is gone"
+rules = ["E6", "O1"]
+sources = ["SYNCCOM-016", "DEGOO-005", "JOTTA-018", "TERABOX-004", "PCLOUD-002", "DEGOO-006"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["global-stall"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "batch", count = 20, text_prefix = "item" },
+  { do = "write", device = "a", path = "big/stuck.bin", text = "the one that keeps failing" },
+  { do = "fault", fail_keys = ["big/stuck.bin"] },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_count", glob = "batch/*", count = 20 },
+  { do = "check", check = "remote_file", key = "big/stuck.bin", absent = true },
+  { do = "check", check = "problem", device = "a", code = "transient", key = "big/stuck.bin", when = "last" },
+  { do = "fault", clear = true },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "remote_file", key = "big/stuck.bin", text = "the one that keeps failing" },
+  { check = "problem", device = "a", code = "transient", key = "big/stuck.bin", absent = true, when = "last" },
+]

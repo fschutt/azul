@@ -62,7 +62,10 @@ impl FakeKomoju {
 
     /// Whether `req` carries this shape's secret key as Basic authentication.
     fn authorized(cfg: &Config, req: &Request<'_>) -> bool {
-        let want = format!("Basic {}", util::b64(format!("{}:", cfg.komoju.secret_key).as_bytes()));
+        let want = format!(
+            "Basic {}",
+            util::b64(format!("{}:", cfg.komoju.secret_key).as_bytes())
+        );
         req.header("authorization") == Some(want.as_str())
     }
 
@@ -73,7 +76,11 @@ impl FakeKomoju {
             State::Paid => "captured",
             State::Rejected | State::Cancelled => "cancelled",
         };
-        let refunds: Vec<Value> = p.refunds.iter().map(|r| json!({"id": r.id, "amount": r.amount, "currency": p.currency})).collect();
+        let refunds: Vec<Value> = p
+            .refunds
+            .iter()
+            .map(|r| json!({"id": r.id, "amount": r.amount, "currency": p.currency}))
+            .collect();
         json!({
             "id": p.id, "resource": "payment", "status": status, "amount": p.amount, "currency": p.currency,
             "external_order_num": p.order, "session": p.id, "metadata": {"provider_ref": p.order},
@@ -103,14 +110,27 @@ impl FakeKomoju {
 
     fn create(&mut self, cx: &mut Cx<'_>, req: &Request<'_>) -> Response {
         let b = req.json();
-        let text = |k: &str| b.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let text = |k: &str| {
+            b.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
         let types: Vec<String> = b
             .get("payment_types")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         let [method] = types.as_slice() else {
-            return error(400, "bad_request", "payment_types: one payment type (this test shape)");
+            return error(
+                400,
+                "bad_request",
+                "payment_types: one payment type (this test shape)",
+            );
         };
         let currency = text("currency").unwrap_or("").to_ascii_uppercase();
         let takes = self
@@ -118,12 +138,22 @@ impl FakeKomoju {
             .and_then(|r| SHAPE.local(r, method))
             .map(|l| l.route.currencies.contains(&currency));
         match takes {
-            None => return error(400, "bad_request", "payment_types: no documented test-mode behaviour for it here"),
+            None => {
+                return error(
+                    400,
+                    "bad_request",
+                    "payment_types: no documented test-mode behaviour for it here",
+                )
+            }
             Some(false) => return error(400, "bad_request", "currency"),
             Some(true) => {}
         }
         let Some(amount) = b.get("amount").and_then(Value::as_i64).filter(|a| *a > 0) else {
-            return error(400, "bad_request", "amount: an integer in the currency's smallest unit");
+            return error(
+                400,
+                "bad_request",
+                "amount: an integer in the currency's smallest unit",
+            );
         };
         let Some(order) = text("external_order_num").map(str::to_string) else {
             return error(400, "bad_request", "external_order_num");
@@ -180,7 +210,12 @@ impl FakeKomoju {
             done: false,
         });
         let answer = Self::payment_json(p);
-        self.steps.push((cx.now + cx.cfg.step_secs, Step::Refunded { pay: id.to_string() }));
+        self.steps.push((
+            cx.now + cx.cfg.step_secs,
+            Step::Refunded {
+                pay: id.to_string(),
+            },
+        ));
         Response::json(200, answer)
     }
 
@@ -189,9 +224,15 @@ impl FakeKomoju {
             return error(401, "unauthorized", "Invalid secret key");
         }
         // a POST with a key used before gets the first answer again (the same body), or a 409
-        let key = (req.method == "POST").then(|| req.header("x-komoju-idempotency").map(String::from)).flatten();
+        let key = (req.method == "POST")
+            .then(|| req.header("x-komoju-idempotency").map(String::from))
+            .flatten();
         if let Some((body, answer)) = key.as_ref().and_then(|k| self.idem.get(k)) {
-            return if body.as_slice() == req.body { answer.clone() } else { error(409, "idempotency_conflict", "another request used this key") };
+            return if body.as_slice() == req.body {
+                answer.clone()
+            } else {
+                error(409, "idempotency_conflict", "another request used this key")
+            };
         }
         let answer = match (req.method, segs) {
             ("POST", ["sessions"]) => self.create(cx, req),
@@ -200,10 +241,12 @@ impl FakeKomoju {
                 None => error(404, "not_found", "Session not found"),
             },
             ("POST", ["sessions", id, "cancel"]) => self.cancel(cx, id),
-            ("GET", ["payments", id]) => match self.pays.get(*id).filter(|p| p.state != State::Open) {
-                Some(p) => Response::json(200, Self::payment_json(p)),
-                None => error(404, "not_found", "Payment not found"),
-            },
+            ("GET", ["payments", id]) => {
+                match self.pays.get(*id).filter(|p| p.state != State::Open) {
+                    Some(p) => Response::json(200, Self::payment_json(p)),
+                    None => error(404, "not_found", "Payment not found"),
+                }
+            }
             ("POST", ["payments", id, "refund"]) => self.refund(cx, id, req),
             _ => Response::not_found(),
         };
@@ -222,7 +265,11 @@ impl FakeKomoju {
             _ => None,
         };
         if let Some(t) = decided {
-            let (state, kind) = if t.outcome == Outcome::Succeeded { (State::Paid, "payment.captured") } else { (State::Cancelled, "payment.cancelled") };
+            let (state, kind) = if t.outcome == Outcome::Succeeded {
+                (State::Paid, "payment.captured")
+            } else {
+                (State::Cancelled, "payment.cancelled")
+            };
             if let Some(p) = self.pays.get_mut(id) {
                 p.state = state;
             }
@@ -290,7 +337,10 @@ impl FakeProvider for FakeKomoju {
     }
 
     fn sign(&self, cfg: &Config, body: &[u8], _now: i64) -> (&'static str, String) {
-        ("X-Komoju-Signature", util::hmac_hex(cfg.komoju.webhook_secret.as_bytes(), body))
+        (
+            "X-Komoju-Signature",
+            util::hmac_hex(cfg.komoju.webhook_secret.as_bytes(), body),
+        )
     }
 
     fn keys(&self, cfg: &Config, base: &str) -> Value {
@@ -298,7 +348,13 @@ impl FakeProvider for FakeKomoju {
         // documented test-mode behaviour
         let methods: Vec<&str> = self
             .registry()
-            .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
+            .map(|r| {
+                r.routes
+                    .iter()
+                    .filter(|x| x.provider == SHAPE.provider && x.faked())
+                    .map(|x| x.method.as_str())
+                    .collect()
+            })
             .unwrap_or_default();
         json!({"api": format!("{base}{}/api/v1", Kind::Komoju.prefix()), "methods": methods,
                "secret_key": cfg.komoju.secret_key, "webhook_secret": cfg.komoju.webhook_secret, "api_version": VERSION})

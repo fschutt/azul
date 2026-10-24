@@ -330,6 +330,78 @@ impl StateMachine {
             .map(|(_, v)| v)
     }
 
+    /// Brings a snapshot damaged or lost on one device back from the other device's copy: each
+    /// snapshot the SSD's or the mirror's info files name whose file is gone or no longer matches
+    /// its hash is reported (`meta_corrupt`) and copied from the other device when that one's
+    /// copy still matches (synced, then renamed into place), with a `meta_restored` event.
+    /// Without a good copy it stays refused until the next snapshot replaces it. Runs at start
+    /// and every hour. Returns what came back, a sentence each.
+    pub fn heal_snapshots(&self) -> Vec<String> {
+        let Some(mirror) = self.snap_mirror.as_deref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (to, from) in [
+            (self.snap_dir.as_path(), mirror),
+            (mirror, self.snap_dir.as_path()),
+        ] {
+            for name in [CURRENT, PREVIOUS] {
+                let Some(info) = read_info(&to.join(name)) else {
+                    continue;
+                };
+                let Some(want) = info.blake3.clone() else {
+                    continue;
+                };
+                let target = to.join(&info.file);
+                let state = match file_blake3(&target) {
+                    Ok(got) if got == want => continue,
+                    Ok(_) => "damaged",
+                    Err(_) => "missing",
+                };
+                // damage to a copy is found and said, whether or not it comes back: the device
+                // under it may be failing
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "snapshot {} in {} is {state}",
+                    info.file,
+                    to.display()
+                );
+                let source = from.join(&info.file);
+                if file_blake3(&source).ok().as_deref() != Some(want.as_str()) {
+                    continue;
+                }
+                let copied = (|| -> std::io::Result<()> {
+                    let tmp = to.join("healing-copy.db");
+                    std::fs::copy(&source, &tmp)?;
+                    std::fs::File::open(&tmp)?.sync_all()?;
+                    std::fs::rename(&tmp, &target)
+                })();
+                match copied {
+                    Ok(()) => {
+                        let what = format!(
+                            "snapshot {} in {} was {state}; restored from the copy in {}",
+                            info.file,
+                            to.display(),
+                            from.display()
+                        );
+                        crate::event!(log::Level::Warn, "meta_restored", "{what}");
+                        out.push(what);
+                    }
+                    Err(e) => crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "snapshot {} in {} is {state} and its good copy in {} could not be put back: {e}",
+                        info.file,
+                        to.display(),
+                        from.display()
+                    ),
+                }
+            }
+        }
+        out
+    }
+
     /// The current snapshot's last log index as its info file records it (no hashing).
     pub fn snapshot_index(&self) -> Option<u64> {
         read_info(&self.snap_dir.join(CURRENT))
@@ -1061,5 +1133,41 @@ mod tests {
             "snap-1234.db"
         );
         assert_eq!(snapshot_file(&meta(None, "empty")), "snap-empty.db");
+    }
+
+    /// A snapshot damaged or lost on one device comes back from the other device's copy and
+    /// says so (`meta_restored`). Before, the node only refused it (`meta_corrupt`) and kept
+    /// one good copy fewer until the next hourly snapshot.
+    #[tokio::test]
+    async fn a_snapshot_damaged_or_lost_on_one_device_comes_back_from_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("mirror");
+        let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let v = sm.verified_snapshot().unwrap();
+        let good = std::fs::read(&v.path).unwrap();
+        let mut bad = good.clone();
+        let mid = bad.len() / 2;
+        bad[mid] ^= 0xff;
+        std::fs::write(&v.path, &bad).unwrap();
+        assert!(sm.verified_snapshot().is_none());
+        assert_eq!(sm.heal_snapshots().len(), 1);
+        assert_eq!(std::fs::read(&v.path).unwrap(), good);
+        assert_eq!(sm.verified_snapshot().unwrap().index, Some(2));
+        std::fs::remove_file(&v.path).unwrap();
+        assert_eq!(sm.heal_snapshots().len(), 1, "a deleted one too");
+        assert_eq!(std::fs::read(&v.path).unwrap(), good);
+        let on_mirror = mirror.join(v.path.file_name().unwrap());
+        std::fs::write(&on_mirror, &bad).unwrap();
+        assert_eq!(
+            sm.heal_snapshots().len(),
+            1,
+            "and the mirror's from the SSD's"
+        );
+        assert_eq!(std::fs::read(&on_mirror).unwrap(), good);
+        assert!(sm.heal_snapshots().is_empty(), "nothing left to heal");
     }
 }

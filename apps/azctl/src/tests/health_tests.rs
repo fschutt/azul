@@ -53,6 +53,7 @@ fn the_repair_status_reads_into_the_backlog_and_each_disk_s_line() {
         .iter()
         .find(|x| x.condition == "compacting")
         .unwrap();
+    crate::l10n::in_english();
     assert_eq!(
         compacting_words(compacting.compaction.as_ref().unwrap()),
         "Compacting: 42 % - temporarily read via parity"

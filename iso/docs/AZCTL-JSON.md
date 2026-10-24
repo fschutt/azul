@@ -288,6 +288,45 @@ hardware reports (empty without the inventory key).
 `out-now`. `advice`: the next commands (`azctl disk burnin n1 azlin-data2`, `azctl disk weight 12
 500`, `azctl disk state 12 draining`, ...). `stale`: the row is older than 30 minutes.
 
+### `locate object <bucket> <key>` / `locate chunk <id>` / `locate disk <node> <disk> [--limit 200] [--after-pg P]`
+
+Where data lies: the proof, after a test upload, that it landed on separate disks, servers and
+datacenters as the stage's rule allows, and reached the off-site copy. Every chunk's six shard
+positions as the map places them (disk, server, datacenter), what the nodes actually hold (`ok`
+at its home, `substitute` held elsewhere, `missing`, `unreachable`; `unknown` when no node
+answered), the spread against the rule, and the copy's answer. `whole`: all six at home;
+`readable`: at least four held. No data leaves the servers: the nodes are asked what they hold.
+Exit 1 unless every chunk is whole and keeps the rule and (an object) the copy does not say the
+version is missing.
+
+```json
+{"contract":1,"command":"locate object","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "rule":{"name":"one-server","max_per_dc":6,"max_per_server":6},
+ "bucket":"d-devtest","key":"photos/2026/a.jpg","version":7,"size":12582912,"deleted_at":null,
+ "node":"ams1-s1",
+ "chunks":[{"chunk":"<32 hex>","pg":7,"len":4194304,
+   "shards":[{"pos":0,"disk":3,"disk_tag":"azlin-data3","server":1,"server_name":"ams1-s1","dc":1,"dc_name":"ams1","state":"ok","at":3,"len":1048576}],
+   "spread":{"disks":6,"servers":1,"datacenters":1,"max_per_disk":1,"max_per_server":6,"max_per_dc":6,"rule_kept":true},
+   "relax":0,"whole":true,"readable":true,"asked":"ams1-s1","errors":[]}],
+ "offsite":{"node":"ams1-s1","target":"https://u1.your-storagebox.de/azlin/","version":7,"present":true,"detail":""},
+ "summary":{"chunks":3,"whole":3,"readable":3,"rule_kept":3,"disks":12,"servers":1,"datacenters":1},
+ "errors":[]}
+```
+
+`locate chunk` answers `cluster`, `epoch`, `rule` and one `chunk` of the same shape (`len`
+null). `locate disk` lists the live shards a disk holds, a page at a time:
+
+```json
+{"contract":1,"command":"locate disk","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "node":"ams1-s1","disk":3,"disk_tag":"azlin-data3","total_shards":8192,"groups":2730,
+ "shown":200,"more":true,"next_pg":61,
+ "entries":[{"pg":2,"chunk":"<32 hex>","pos":4,"len":1048576,"epoch":4}],"errors":[]}
+```
+
+The nodes answer `POST /admin/pg/object` (the object's chunks), `POST /admin/pg/locate` (one
+chunk's shards), `POST /admin/pg/disk` (a disk's shards) and `POST /admin/offsite/locate` (the
+copy); azctl joins them with the map's placement (`azlin_proto::placement::locate`).
+
 ### `repair <block>`
 
 ```json
@@ -946,13 +985,14 @@ A failed drill is a finding (exit 1).
 
 ```json
 {"contract":1,"command":"offsite status","env":"dev","at":1759900000,
- "target":"http://127.0.0.1:8797/","lag_secs":0,"last_error":null,"copied_objects":42,
+ "target":"http://127.0.0.1:8797/","lag_secs":0,"waiting":false,"last_error":null,"copied_objects":42,
  "copied_bytes":104857600,"snapshot_index":1200,"updated_at":1759899990,
  "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[]}}
 ```
 
 `lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
-the leader does). `offsite repair --node <n> --bucket <b> --key <k>` answers
+the leader does); `waiting` says whether any version waits at all (a version written this second has a lag
+of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k>` answers
 `{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
 restore's totals (a `failed` entry is a finding, exit 1).
 
@@ -964,9 +1004,13 @@ restore's totals (a `failed` entry is a finding, exit 1).
 ```
 
 A table whose reloaded rows do not give the digest recorded at the export is a finding (exit 1).
-`backup export [--out F] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,"rows":5120,
-"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb"}`; `backup restore --from F
---into-env E [--force]` answers `{"into_env":"drill","rows":5120,"tables":61}`.
+`backup export [--out F | --dir D] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,
+"rows":5120,"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb","pruned":[],
+"pruned_offsite":["turso-live-2026-09-14.azlb"]}` (`pruned`: the exports older than
+`envs.<env>.backup_keep_days` deleted from `--dir`, `pruned_offsite` from the copy; the newest always
+stays); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
+`details.keep_days`); `backup restore --from F --into-env E [--force]` answers
+`{"into_env":"drill","rows":5120,"tables":61}`.
 
 ### `node-config` (no arguments)
 
@@ -980,9 +1024,12 @@ A key holding `secret` or `sealed` shows only its size. `signed` false: the node
 
 ### `cert status`
 
-`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due"}],"failover":{...}
-(D36, when configured),"schedule":{"installed":bool,"file":path} (the daily renewal job of this
-computer, `cert schedule`; null without a HOME)}`.
+`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due","own"}],
+"failover":{...} (D36, when configured),"schedule":{"installed":bool,"file":path} (the daily
+renewal job of this computer, `cert schedule`; null without a HOME),"nodes":[{"node","block_id",
+"not_after","days_left","phase","failing","error"}] (each node's own certificate)}`. `own`: every
+node of the block serves its own certificate for these names, so the shared one is not needed and
+`due` is false.
 
 ### `site list` / `site create` / `site set` / `site prefer`
 
@@ -1081,7 +1128,11 @@ euros for the taxable amounts). `figures` also carries `kz46_euros`, `kz47_cents
 of the books; `--input-vat` overrides Kz 66). `checks`: the dry run, `[{"level":"error"|"warn"|
 "info","text"}]` (against the last period too; an `error` exits 1); `xml_path`: where `--xml FILE`
 wrote ELSTER's XML (`Anmeldungssteuern` 2026); `--corrected` marks a corrected return (Kz 10);
-`purchase_findings`: invoices of the period whose record looks wrong. `<filing>`: `{"id",
+`purchase_findings`: invoices of the period whose record looks wrong; `rates`: the rates the sales
+in other currencies were converted with, `[{"currency":"PLN","rule":"bmf_monthly_average"|
+"ecb_period_end","at":"2026-10","per_eur_micro":4374400}]` (`notes` says the same in words);
+`by_settlement`: the entries (`seq`) declared at their provider's euros, their currency quoted by
+neither the ECB nor the BMF. `<filing>`: `{"id",
 "return_kind","period","figures","journal_seq_to","filed_day","reference","paid_day","note"}`.
 
 `finance oss <YYYY-Qn> [--csv FILE]`:
@@ -1104,8 +1155,10 @@ for its quarter); `--csv` then exits 1.
 "chain_error":null|{"kind":"gap"|"bad_link"|"bad_hash",...},"error":null|"..."}`; a broken chain
 exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_permille",
 "gross_cents","net_cents","vat_cents","month","quarter","corrects_period","evidence":"FR,FR,LT",
-"rule","conflict","service","provider_ref"}`; `rule`: `two_items` | `one_item` |
-`declared_fallback` | `single_item` | `no_evidence`.
+"rule","conflict","service","provider_ref","charged"}`; `rule`: `two_items` | `one_item` |
+`declared_fallback` | `single_item` | `no_evidence`; `charged`: null for a sale in euros, else
+`{"currency":"PLN","gross":26199}` (the minor units the payer was charged; `gross_cents` is then the
+euros its provider settled, and the returns convert `charged` at the law's rates).
 
 `finance evidence [--days 90]`: `{"days","from","sales","review":[<entry>],"conflicts":[<entry>],
 "blocked":[<entry>],"rules":{"two_items":3},"notes":[..]}`.
