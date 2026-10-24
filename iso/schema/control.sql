@@ -458,6 +458,12 @@ create table if not exists restore_requests (  -- "restore the drive as of ..." 
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
   done_at integer, objects integer, error text,
   sig text);                            -- AZLINSEC17: the leader applies only signed requests
+create table if not exists restore_announcements (  -- a restore the clients take as one, not as a rollback (V3)
+  bucket text not null, epoch integer not null,       -- one above the bucket's newest
+  kind text not null, as_of integer, prefix text not null default '',   -- offsite | point_in_time
+  announced_at integer not null, announced_by text not null,
+  sig text,                                           -- Ed25519 of a token-master generation (announce.rs)
+  primary key (bucket, epoch));
 create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
   bucket text primary key, window_start integer not null, count integer not null);
 create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once

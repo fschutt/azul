@@ -572,6 +572,8 @@ fn customers_reports_incidents_and_link_blocks() {
     assert_eq!(d.drive.tier, "100GB");
     assert_eq!(d.members[1].removed_at, Some(1_759_800_100));
     assert_eq!(d.revoked_token_families[0].family.as_deref(), Some("f_19"));
+    assert_eq!(d.restore_announcements[0].kind, "point_in_time");
+    assert!(d.restore_announcements[0].verified);
     let Body::LinkList(l) = doc(fixture!("link-list.json")).body else {
         panic!("not a link list document")
     };

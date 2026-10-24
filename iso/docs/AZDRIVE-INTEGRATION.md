@@ -259,6 +259,19 @@ What the app must know besides the format:
   stop uploads and shares, keep downloading; members, keys and restores answer 403
   `drive_banned`. After `ban_until` the refresh answers 403 `drive_banned` (no credentials): show
   the reason; the drive is gone 30 days later unless the operator lifts the ban.
+- **A restore is announced** (V3, `azlin_proto::announce`): every refresh and `GET /v1/drives/{id}`
+  carry `"restore"`: null, or the newest restore of the drive's bucket a token master signed,
+  `{"epoch", "kind": "offsite" | "point_in_time", "as_of", "prefix", "announced_at", "generation",
+  "sig"}` (times RFC 3339; `sig` is the generation's Ed25519 over the fields as the module's doc
+  gives them). The sync keeps the newest epoch it has acted on in its base. An index older than the
+  one it saw before is a rollback and is refused (nothing changes, the problem `remote-rollback`)
+  unless the answer's `epoch` is above the base's: then it is that restore (the problem
+  `server-restored`): files the restored index lacks are sent again from here, never deleted, and
+  the base takes the epoch, so the same announcement never excuses a second rollback. On an older
+  index, ask `GET /v1/drives/{id}` before deciding (a refresh may be an hour old). The operator
+  announces after `azctl offsite restore --wait` (or `offsite announce`); a drive's own
+  point-in-time restore is announced when it is queued, so the epoch may arrive before the older
+  index does.
 - **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
   `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
   encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.

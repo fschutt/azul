@@ -732,7 +732,22 @@ pub async fn signup_response<H: HttpPost>(
         crate::ban::add_fields(&mut out, b);
         out["read_only"] = json!(true);
     }
+    // the newest restore of the bucket: the client takes an older index as it, once (V3)
+    out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
     Ok(out)
+}
+
+/// The newest restore announcement of `bucket` a token master signed, as clients get it, or
+/// null (azlin_proto::announce).
+pub async fn restore_answer<H: HttpPost>(
+    svc: &Service<H>,
+    bucket: &str,
+    now: i64,
+) -> Result<J, Response> {
+    let masters = svc.verifying_masters(now).await?;
+    azlin_proto::announce::answer_for(&svc.db, bucket, &masters)
+        .await
+        .map_err(db_err)
 }
 
 /// Creates the drive, its bucket and the first token family on the spot: the dev signup
@@ -933,6 +948,7 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     if let Some(ban) = &drive.ban {
         crate::ban::add_fields(&mut out, ban);
     }
+    out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
     Ok(Response::json(200, out))
 }
 
@@ -1469,9 +1485,27 @@ pub async fn restore<H: HttpPost>(
         .execute(&crate::schema_table("restore_requests"), vec![])
         .await
         .map_err(db_err)?;
+    svc.db
+        .execute(&crate::schema_table("restore_announcements"), vec![])
+        .await
+        .map_err(db_err)?;
     let rid = azlin_proto::random_id("r_");
     // signed (AZLINSEC17 fix 5): the leader applies no request a generation did not sign
     let master = svc.current_master().await?;
+    // announced before it is queued: the older index the restore brings back is then taken as
+    // this restore by every device, not refused as a rollback (V3)
+    azlin_proto::announce::announce(
+        &svc.db,
+        &master,
+        &drive.bucket,
+        azlin_proto::announce::KIND_POINT_IN_TIME,
+        Some(as_of),
+        &prefix,
+        "device",
+        now,
+    )
+    .await
+    .map_err(db_err)?;
     let insert = rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now);
     svc.db
         .execute(&insert.sql, insert.args)
@@ -1905,3 +1939,7 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/pending_tests.rs"]
 pub(crate) mod pending_tests;
+
+#[cfg(test)]
+#[path = "tests/announce_tests.rs"]
+mod announce_tests;

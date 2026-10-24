@@ -51,6 +51,8 @@ pub struct DriveDoc {
     pub revocations: Vec<RevocationRow>,
     pub revoked_token_families: Vec<TokenFamilyRow>,
     pub restores: Vec<RestoreRow>,
+    /// The restores announced to the bucket's devices, newest first (azlin_proto::announce).
+    pub restore_announcements: Vec<AnnouncementRow>,
     pub events: Vec<EventRow>,
 }
 
@@ -154,6 +156,42 @@ pub struct RestoreRow {
     pub error: Option<String>,
 }
 
+/// One restore announcement; `verified` when a generation the keychain holds signed it (only
+/// those reach the devices).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AnnouncementRow {
+    pub epoch: i64,
+    pub kind: String,
+    pub as_of: Option<i64>,
+    pub prefix: String,
+    pub announced_at: i64,
+    pub announced_by: String,
+    pub verified: bool,
+}
+
+/// The rows of `announce::SELECT_SQL`, each checked against `masters`.
+pub fn announcement_rows(
+    rows: &azlin_proto::hrana::Rows,
+    masters: &[azlin_proto::master::MasterKey],
+) -> Vec<AnnouncementRow> {
+    use azlin_proto::announce::{newest_verified, Announcement};
+    rows.iter()
+        .map(|r| {
+            let (a, sig) = Announcement::of_row(&r);
+            let verified = newest_verified(&[(a.clone(), sig)], masters).is_some();
+            AnnouncementRow {
+                epoch: a.epoch,
+                kind: a.kind,
+                as_of: a.as_of,
+                prefix: a.prefix,
+                announced_at: a.announced_at,
+                announced_by: a.announced_by,
+                verified,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EventRow {
     pub node_id: i64,
@@ -230,6 +268,12 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         .await
         .unwrap_or_default();
     // an older database without these tables shows none of them
+    let announcements = ctl
+        .client
+        .query(azlin_proto::announce::SELECT_SQL, args![bucket.clone()])
+        .await
+        .unwrap_or_default();
+    let masters = ctl.token_masters().unwrap_or_default();
     let claims = ctl
         .client
         .query(
@@ -294,6 +338,7 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
             })
             .collect(),
         restores: restores.iter().map(restore_row).collect(),
+        restore_announcements: announcement_rows(&announcements, &masters),
         events: events
             .iter()
             .map(|r| EventRow {
@@ -392,6 +437,22 @@ pub fn drive_text(doc: &DriveDoc) -> String {
                 .as_ref()
                 .map(|e| format!(" error: {e}"))
                 .unwrap_or_default()
+        ));
+    }
+    out.push_str(&format!(
+        "\nrestore announcements ({}):\n",
+        doc.restore_announcements.len()
+    ));
+    for a in &doc.restore_announcements {
+        out.push_str(&format!(
+            "  {}  epoch {}  {}  as of {}  prefix '{}'  by {}{}\n",
+            rfc3339(a.announced_at),
+            a.epoch,
+            a.kind,
+            time_text(a.as_of),
+            a.prefix,
+            a.announced_by,
+            if a.verified { "" } else { "  NOT SIGNED (the devices ignore it)" }
         ));
     }
     out.push_str(&format!(
@@ -844,4 +905,52 @@ pub fn link_blocks_text(doc: &LinkBlocksDoc) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod announcement_tests {
+    use super::*;
+    use azlin_proto::announce::{Announcement, KIND_OFFSITE};
+    use azlin_proto::hrana::{Rows, Value};
+    use azlin_proto::master::MasterKey;
+
+    /// `incident drive` lists every announcement of the bucket and says which ones a generation
+    /// signed: a planted row shows, marked, since the devices ignore it.
+    #[test]
+    fn the_drive_s_announcements_are_listed_and_a_planted_one_is_marked() {
+        let m = MasterKey::new(0, [7; 32]);
+        let a = Announcement {
+            bucket: "d-x".into(),
+            epoch: 2,
+            kind: KIND_OFFSITE.into(),
+            as_of: Some(1_000),
+            prefix: String::new(),
+            announced_at: 2_000,
+            announced_by: "ctl".into(),
+        };
+        let row = |epoch: i64, sig: String| {
+            vec![
+                Value::Text("d-x".into()),
+                Value::Integer(epoch),
+                Value::Text(KIND_OFFSITE.into()),
+                Value::Integer(1_000),
+                Value::Text(String::new()),
+                Value::Integer(2_000),
+                Value::Text("ctl".into()),
+                Value::Text(sig),
+            ]
+        };
+        let rows = Rows {
+            cols: ["bucket", "epoch", "kind", "as_of", "prefix", "announced_at", "announced_by", "sig"]
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
+            rows: vec![row(3, "AAAA".into()), row(2, m.sign_row(&a.msg()))],
+            ..Rows::default()
+        };
+        let listed = announcement_rows(&rows, std::slice::from_ref(&m));
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[0].epoch, listed[0].verified), (3, false));
+        assert_eq!((listed[1].epoch, listed[1].verified), (2, true));
+    }
 }

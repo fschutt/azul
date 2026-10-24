@@ -181,6 +181,62 @@ pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value>
     }
 }
 
+/// The buckets a finished restore wrote, with the moment each one's data is from (the restore
+/// report's `buckets`).
+pub fn restored_buckets(report: &Value) -> Vec<(String, Option<i64>)> {
+    report
+        .get("buckets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let name = b.get("bucket").and_then(Value::as_str)?;
+            Some((name.to_string(), b.get("as_of").and_then(Value::as_i64)))
+        })
+        .collect()
+}
+
+/// Announces the restore of each bucket of `buckets` to its devices (azlin_proto::announce),
+/// signed by the keychain's generation: they take the older index they now meet as this
+/// restore, sending again what the restore lacks, instead of refusing it as a rollback.
+/// Returns `[{"bucket", "epoch"}]`.
+pub async fn announce(
+    ctl: &super::control::Ctl,
+    buckets: &[(String, Option<i64>)],
+    kind: &str,
+    now: i64,
+) -> anyhow::Result<Value> {
+    let master = ctl.token_master()?;
+    // a database before `schema apply` reached the table gets it here
+    ctl.client
+        .execute(&azlin_token::schema_table("restore_announcements"), vec![])
+        .await?;
+    let mut out = Vec::with_capacity(buckets.len());
+    for (bucket, as_of) in buckets {
+        let a = azlin_proto::announce::announce(
+            &ctl.client, &master, bucket, kind, *as_of, "", "ctl", now,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{bucket}: {e}"))?;
+        out.push(json!({ "bucket": bucket, "epoch": a.epoch }));
+    }
+    Ok(Value::Array(out))
+}
+
+/// The buckets of node `node`'s block that are not deleted: what a restore of that server holds.
+pub async fn block_buckets(ops: &Ops, node: &str) -> anyhow::Result<Vec<(String, Option<i64>)>> {
+    let n = ops.ctl.node_by_name(node).await?;
+    let rows = ops
+        .ctl
+        .client
+        .query(
+            "select name from buckets where block_id = ? and deleted_at is null order by name",
+            azlin_proto::args![n.block_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| (r.str("name"), None)).collect())
+}
+
 /// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
 /// (only the leader copies; the others report none). None when no server copies.
 pub fn lag_of(docs: &[Value]) -> Option<i64> {
@@ -253,6 +309,22 @@ pub fn audit_text(a: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A finished restore names each bucket it wrote and the moment its data is from: what the
+    /// announcement tells the devices.
+    #[test]
+    fn a_restore_report_names_the_buckets_to_announce() {
+        let report = json!({ "state": "done", "failed": [], "buckets": [
+            { "bucket": "d-a", "as_of": 1000 },
+            { "bucket": "d-b", "as_of": null },
+            { "as_of": 5 },
+        ]});
+        assert_eq!(
+            restored_buckets(&report),
+            vec![("d-a".to_string(), Some(1000)), ("d-b".to_string(), None)]
+        );
+        assert!(restored_buckets(&json!({ "state": "done" })).is_empty());
+    }
 
     /// `offsite status` says what the last audit found, and names each gap it could not write
     /// again (the ones a restore would miss).

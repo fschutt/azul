@@ -4679,10 +4679,24 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
                     let st = r.status().await;
                     let restore = st.offsite.and_then(|o| o.restore).unwrap_or_default();
                     if restore["state"] == "done" {
-                        return match restore.get("error") {
-                            Some(e) if !e.is_null() => Err(format!("the restore failed: {e}")),
-                            _ => Ok(super::truncate(&restore.to_string(), 300)),
-                        };
+                        if let Some(e) = restore.get("error").filter(|e| !e.is_null()) {
+                            return Err(format!("the restore failed: {e}"));
+                        }
+                        // as `offsite restore --wait` does: the devices take the older index
+                        // as this restore, not as a rollback (V3)
+                        let buckets = crate::ctl::offsite::restored_buckets(&restore);
+                        let announced = crate::ctl::offsite::announce(
+                            &r.dev().ctl(),
+                            &buckets,
+                            azlin_proto::announce::KIND_OFFSITE,
+                            azinit::util::now(),
+                        )
+                        .await
+                        .map_err(|e| format!("the restore's announcement: {e:#}"))?;
+                        return Ok(super::truncate(
+                            &format!("{restore}; announced {announced}"),
+                            300,
+                        ));
                     }
                     if Instant::now() > deadline {
                         return Err(format!("the restore is not done after 900 s: {restore}"));

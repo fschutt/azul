@@ -2038,6 +2038,17 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         }
         clients.insert(g.generation, dav);
     }
+    // each bucket's newest write in the copy: the moment its restored data is from, which the
+    // restore's announcement names to the clients
+    let mut newest: BTreeMap<String, i64> = BTreeMap::new();
+    for (_, s) in &all {
+        let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
+        *at = (*at).max(s.created_at);
+    }
+    let buckets: Vec<serde_json::Value> = newest
+        .iter()
+        .map(|(b, at)| json!({ "bucket": b, "as_of": at }))
+        .collect();
     let live = newest_live_across(all);
     let total = live.len();
     let (mut done, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
@@ -2065,8 +2076,14 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
             }
         }
     }
-    let report =
-        json!({ "state": "done", "done": done, "total": total, "bytes": bytes, "failed": failed });
+    let report = json!({
+        "state": "done",
+        "done": done,
+        "total": total,
+        "bytes": bytes,
+        "failed": failed,
+        "buckets": buckets,
+    });
     progress(report.clone());
     // a restore is what a disaster ends with: it reaches node_events either way
     if failed.is_empty() {

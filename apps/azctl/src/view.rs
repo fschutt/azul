@@ -3775,6 +3775,40 @@ fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
         log,
         app,
     ));
+    let announced = d
+        .restore_announcements
+        .iter()
+        .map(|a| {
+            Row::texts(vec![
+                format::utc(a.announced_at),
+                a.epoch.to_string(),
+                a.kind.clone(),
+                a.as_of.map_or_else(|| "-".to_string(), format::utc),
+                a.announced_by.clone(),
+                t(if a.verified { "azctl-word-yes" } else { "azctl-word-no" }),
+            ])
+        })
+        .collect();
+    col.add_child(hrow(
+        "gap: 4px; padding-top: 8px;",
+        vec![
+            para(tr("azctl-customers-restore-announcements"), "font-weight: 600;"),
+            ui::info("azctl-customers-restore-announcements-tip"),
+        ],
+    ));
+    col.add_child(table(
+        "drive-restore-announcements",
+        &[
+            ("azctl-customers-col-at", 24.0),
+            ("azctl-customers-col-epoch", 10.0),
+            ("azctl-customers-col-kind", 16.0),
+            ("azctl-customers-col-as-of", 24.0),
+            ("azctl-customers-col-by", 14.0),
+            ("azctl-customers-col-signed", 12.0),
+        ],
+        announced,
+        app,
+    ));
     let events = d
         .events
         .iter()
