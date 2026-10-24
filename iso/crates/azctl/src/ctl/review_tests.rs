@@ -870,7 +870,8 @@ fn the_follow_the_watcher_and_the_verify_loop_keep_going_through_a_turso_blip() 
     let m = flat(include_str!("mod.rs"));
     let watch = &m[m.find("Cmd::Watch { dry_run, interval } =>").unwrap()..];
     assert!(watch[..2000].contains("loop_failed("), "watch --interval");
-    let verify = &m[m.find("Cmd::Verify {").unwrap()..];
+    // " Cmd::Verify {": the arm of `azctl verify`, not `ImageCmd::Verify {`
+    let verify = &m[m.find(" Cmd::Verify {").unwrap()..];
     assert!(verify[..1500].contains("loop_failed("), "verify --loop");
 }
 
