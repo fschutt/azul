@@ -475,12 +475,18 @@ pub fn no_image(profile: &str) -> String {
     format!("no active image with a disk image covers profile {profile}: `azctl image activate` one first")
 }
 
-/// Runs `image/provision-rescue.sh` on the rescue system: the disk image (copied over SSH from
-/// this machine's verified copy, `image media`, and checked there against `image_sha256` before a
+/// The script a rescue system runs to provision a server (iso/image/provision-rescue.sh), built
+/// into azctl: provisioning needs no checkout of the source.
+pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-rescue.sh");
+
+/// Runs [`PROVISION_SCRIPT`] on the rescue system: the disk image (copied over SSH from this
+/// machine's verified copy, `image media`, and checked there against `image_sha256` before a
 /// byte is written) onto `boot`, node.toml into the ESP, the profile's `boot_args` into the ESP's
 /// limine.conf, XFS on the boot disk's data partition and the data disks (kept when `keep_data`
 /// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH trusts its
-/// host key on first sight and holds the run to it (a known_hosts file per run).
+/// host key on first sight and holds the run to it (a known_hosts file per run). OpenSSH's `scp`
+/// and `ssh` do the copying and the running (ctl/tools.rs finds them, and names them when they
+/// are missing before anything waits for the server).
 #[allow(clippy::too_many_arguments)]
 pub fn flash(
     ip: &str,
@@ -494,10 +500,10 @@ pub fn flash(
     password: &str,
     dry_run: bool,
 ) -> anyhow::Result<()> {
+    use super::tools::{self, Program};
+    use std::io::Write;
+
     check_disks(boot, disks)?;
-    let script = super::build::iso_dir()?
-        .join("image")
-        .join("provision-rescue.sh");
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
         "{} bash -s -- /tmp/azlin-image.img.zst /tmp/node.toml {}",
@@ -506,14 +512,19 @@ pub fn flash(
     );
     if dry_run {
         say!(
-            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/azlin-image.img.zst\n  scp {} root@{ip}:/tmp/node.toml\n  ssh root@{ip} \"{remote}\" < {}",
+            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/azlin-image.img.zst\n  scp {} root@{ip}:/tmp/node.toml\n  ssh root@{ip} \"{remote}\" < (the provisioning script built into azctl)",
             if password.is_empty() { "<one-time>" } else { "<set>" },
             image.display(),
             toml_path.display(),
-            script.display()
         );
         return Ok(());
     }
+    // both programs before the wait: a missing one is said at once, not after ten minutes
+    let copy = "copy the disk image and node.toml to the rescue system";
+    let run = "run the provisioning script on the rescue system";
+    let mut copy_image = tools::command(Program::Scp, copy)?;
+    let mut copy_toml = tools::command(Program::Scp, copy)?;
+    let mut provision = tools::command(Program::Ssh, run)?;
     let known = std::env::temp_dir().join(format!(
         "azlin-rescue-{ip}-{}.known_hosts",
         std::process::id()
@@ -527,25 +538,36 @@ pub fn flash(
     ];
     say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, 600)?;
-    let st = crate::ctx::command("scp")
+    copy_image
         .args(&opts)
         .arg(image)
-        .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"))
-        .status()?;
-    anyhow::ensure!(st.success(), "scp of the disk image failed");
-    let st = crate::ctx::command("scp")
+        .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"));
+    anyhow::ensure!(
+        tools::status(&mut copy_image, Program::Scp, copy)?.success(),
+        "scp of the disk image failed"
+    );
+    copy_toml
         .args(&opts)
         .arg(toml_path)
-        .arg(format!("root@{ip}:/tmp/node.toml"))
-        .status()?;
-    anyhow::ensure!(st.success(), "scp node.toml failed");
-    let st = crate::ctx::command("ssh")
+        .arg(format!("root@{ip}:/tmp/node.toml"));
+    anyhow::ensure!(
+        tools::status(&mut copy_toml, Program::Scp, copy)?.success(),
+        "scp node.toml failed"
+    );
+    provision
         .args(&opts)
         .arg(format!("root@{ip}"))
         .arg(&remote)
-        .stdin(std::fs::File::open(&script)?)
-        .status()?;
+        .stdin(std::process::Stdio::piped());
+    let mut child = tools::spawn(&mut provision, Program::Ssh, run)?;
+    // the script goes on ssh's stdin, which `bash -s` reads; closing it ends the script's input
+    let fed = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(PROVISION_SCRIPT.as_bytes()),
+        None => Err(std::io::Error::other("ssh took no stdin")),
+    };
+    let st = child.wait()?;
     let _ = std::fs::remove_file(&known);
+    fed.map_err(|e| anyhow::anyhow!("the provisioning script did not reach ssh: {e}"))?;
     anyhow::ensure!(st.success(), "provisioning script failed");
     Ok(())
 }
