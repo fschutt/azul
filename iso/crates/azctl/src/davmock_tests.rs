@@ -154,3 +154,23 @@ fn damage_deletes_or_flips_a_stored_file_behind_the_copiers_back() {
     assert_ne!(flipped, b"bbbb");
     assert_eq!(flipped.len(), 4, "a flipped byte keeps the size");
 }
+
+/// `mode: find` names a stored file and changes nothing, so a test can damage a file beside it
+/// (its sidecar).
+#[test]
+fn find_names_a_stored_file_and_changes_nothing() {
+    let (_dir, d) = dav();
+    d.handle("MKCOL", "/f", &[], b"");
+    d.handle("PUT", "/f/a.obj", &[], b"aaaa");
+    d.handle("PUT", "/f/a.json", &[], b"{}");
+    let v: serde_json::Value =
+        serde_json::from_slice(&d.admin("POST", "/_damage", br#"{"suffix": ".obj", "nth": 0, "mode": "find"}"#).body)
+            .unwrap();
+    assert_eq!(v["damaged"], serde_json::json!(["/f/a.obj"]));
+    assert_eq!(d.handle("GET", "/f/a.obj", &[], b"").body, b"aaaa", "unchanged");
+    let v: serde_json::Value =
+        serde_json::from_slice(&d.admin("POST", "/_damage", br#"{"path": "/f/a.json", "mode": "delete"}"#).body)
+            .unwrap();
+    assert_eq!(v["damaged"], serde_json::json!(["/f/a.json"]));
+    assert_eq!(d.handle("GET", "/f/a.json", &[], b"").status, 404);
+}
