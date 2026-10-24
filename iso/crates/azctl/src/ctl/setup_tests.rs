@@ -180,15 +180,36 @@ fn a_setting_is_checked_before_it_is_kept() {
     assert!(config_change(&mut cfg, "ci.repo", "not a repository").is_err());
 }
 
+/// Planning a connection reads the keys' public halves from a test's key store (never this
+/// computer's keychain), names the address it replaces and writes nothing.
 #[test]
 fn connecting_is_planned_first_and_says_which_address_it_replaces() {
-    let mut cfg = CtlConfig::default();
-    cfg.set("envs.trial.turso_url", "libsql://old-acme.turso.io").unwrap();
-    let a = connect(&mut cfg, "trial", "libsql://new-acme.turso.io", None, true).expect("a plan");
+    use std::sync::Arc;
+    let dir = std::env::temp_dir().join(format!("azctl-setup-connect-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let config = dir.join("config").join("ctl.toml");
+    std::fs::write(&config, "[envs.trial]\nturso_url = \"libsql://old-acme.turso.io\"\n").unwrap();
+    let store = Arc::new(crate::ctl::keychain::tests::Counting::default());
+    let keys = Arc::new(crate::ctl::keychain::Keyring::new(store.clone()));
+    let io = || {
+        let mut io = crate::ctx::Io::new(std::io::sink(), std::io::sink()).with_keyring(keys.clone());
+        for (k, v) in [
+            ("HOME", dir.join("home")),
+            ("AZLIN_CONFIG_DIR", dir.join("config")),
+            ("AZLIN_DEV_STATE", dir.join("dev")),
+        ] {
+            io = io.with_var(k, v);
+        }
+        io
+    };
+    let a = crate::ctl::api::setup_connect(io(), Some("trial"), "libsql://new-acme.turso.io", true).expect("a plan");
     assert!(a.dry_run && !a.done);
     assert!(a.steps.iter().any(|s| s.contains("old-acme")), "{:?}", a.steps);
-    assert_eq!(cfg.turso_url("trial").as_deref(), Some("libsql://old-acme.turso.io"), "a plan changes nothing");
-    assert!(connect(&mut cfg, "trial", "new-acme", None, true).is_err(), "no address");
+    let after = std::fs::read_to_string(&config).unwrap();
+    assert!(after.contains("old-acme") && !after.contains("new-acme"), "a plan changes nothing: {after}");
+    assert!(crate::ctl::api::setup_connect(io(), Some("trial"), "new-acme", true).is_err(), "no address");
+    assert_eq!(store.confirms(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
