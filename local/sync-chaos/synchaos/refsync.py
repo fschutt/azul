@@ -641,6 +641,14 @@ class Engine:
             if unknown:
                 self.problem("update-needed", "", f"the drive uses format features this version does not know ({', '.join(sorted(unknown))}); it is left as it is until the app is updated")
                 return self.finish(2)
+            if gen < base["generation"] and self.remote.restore_epoch > base.get("restore_epoch", 0) and not unsafe("no-rollback-check"):
+                # The server was restored from its off-site copy, which lags: files committed
+                # after the copy are missing there. They are no deletes: this device still has
+                # them and sends them again.
+                lost = [k for k in base["files"] if k not in files and k not in deleted]
+                self.problem("server-restored", "", f"the drive was restored from its backup; {len(lost)} file(s) newer than the backup are sent again from here", "warning")
+                base = dict(base, generation=gen, restore_epoch=self.remote.restore_epoch,
+                            files={k: v for k, v in base["files"].items() if k not in lost})
             if gen < base["generation"] and not unsafe("no-rollback-check"):
                 self.problem("remote-rollback", "", f"the drive answered generation {gen}, older than {base['generation']} seen before: a rolled-back or replayed index; nothing changed")
                 return self.finish(2)
@@ -663,7 +671,8 @@ class Engine:
                 return self.finish(1)
             new_files = self.apply(plan, files, scan, base, uploaded)
             step("before-base-save")
-            base = {"generation": committed, "scanned_at_ns": scan.started_ns, "files": new_files}
+            base = {"generation": committed, "scanned_at_ns": scan.started_ns, "files": new_files,
+                    "restore_epoch": max(base.get("restore_epoch", 0), self.remote.restore_epoch)}
             write_json(self._s("base.json"), base)
             return self.finish(0)
         self.problem("busy", "", "other devices kept committing; the next pass tries again", "warning")

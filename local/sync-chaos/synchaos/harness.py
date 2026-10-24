@@ -112,6 +112,7 @@ class World:
     def subst(self, v):
         if isinstance(v, str):
             v = v.replace("{outside}", self.outside).replace("{run}", self.run).replace("{secret}", self.secret)
+            v = v.replace("{harness}", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             for d in self.devices:
                 v = v.replace(f"{{root:{d.name}}}", d.root)
             return v
@@ -683,6 +684,8 @@ def st_tamper(w, s):
         r.tamper_delete(s["key"])
     elif op == "rollback":
         r.tamper_rollback(int(s.get("generations", 1)))
+    elif op == "restore":
+        r.tamper_restore(int(s.get("generations", 1)))
     elif op == "corrupt_index":
         r.tamper_corrupt_index()
     elif op == "corrupt_blob":
@@ -1117,6 +1120,8 @@ class Outcome:
 def skip_reason(sc, client, mode, system):
     if sc.status == "pending":
         return "pending", sc.pending
+    if sc.doc.get("drill"):
+        return "skip", f"a drill run from the host: {sc.linux_round}"
     if sc.mode != mode and not (mode == "vm" and sc.mode == "host"):
         return "skip", f"a {sc.mode} scenario ({sc.linux_round})" if sc.linux_round else f"a {sc.mode} scenario"
     if system not in sc.platforms:

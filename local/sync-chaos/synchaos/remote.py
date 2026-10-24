@@ -79,6 +79,7 @@ def _write_atomic(path, data):
 class Remote:
     def __init__(self, path, device="harness", now=time.time):
         self.features = []
+        self.restore_epoch = 0
         self.path = os.path.abspath(path)
         self.device = device
         self.now = now
@@ -210,6 +211,10 @@ class Remote:
             # The format features a newer writer used; a reader that does not know one must
             # leave the drive as it is.
             self.features = list(doc.get("features", []))
+            # Raised by the operator's restore of the server from its off-site copy (signed in
+            # production): an older generation with a newer restore epoch is a restore, not a
+            # rollback.
+            self.restore_epoch = int(doc.get("restore_epoch", 0))
         except (ValueError, KeyError, TypeError) as e:
             raise IndexCorrupt(f"the index cannot be read ({e})") from e
         return gen, files, deleted
@@ -357,6 +362,18 @@ class Remote:
             target = max(0, gen - generations)
             with open(self._p("index-history", f"{target}.json"), "rb") as f:
                 data = f.read()
+            _write_atomic(self._p("index.json"), data)
+
+    def tamper_restore(self, generations):
+        """The server is restored from a copy `generations` behind, and says so."""
+        with self._locked():
+            gen, _, _ = self._read_unlocked()
+            with open(self._p("index-history", f"{max(0, gen - generations)}.json"), "rb") as f:
+                doc = json.loads(f.read().decode("utf-8", "surrogateescape"))
+            with open(self._p("index.json"), "rb") as f:
+                epoch = int(json.loads(f.read().decode("utf-8", "surrogateescape")).get("restore_epoch", 0))
+            doc["restore_epoch"] = epoch + 1
+            data = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8", "surrogateescape")
             _write_atomic(self._p("index.json"), data)
 
     def tamper_corrupt_index(self):
