@@ -110,3 +110,16 @@ fn a_stack_that_does_not_run_is_stopped_and_has_nothing_to_check_or_open() {
     let (io, _, _) = io_in(dir.path());
     assert_eq!(open_azdrive(io, TestProfile::A).unwrap_err().kind, "no_environment");
 }
+
+/// Without QEMU the servers cannot run as VMs: the GUI greys VM mode out with a plain reason and
+/// one line on how to get it; process mode still works.
+#[test]
+fn without_qemu_vm_mode_says_why_in_plain_words() {
+    let mut cfg = crate::localcfg::LocalConfig::default();
+    cfg.paths.qemu_arm = Some(std::path::PathBuf::from("/nonexistent/qemu-system-aarch64"));
+    cfg.paths.qemu_x86 = Some(std::path::PathBuf::from("/nonexistent/qemu-system-x86_64"));
+    let why = vms_unavailable(&cfg).expect("no QEMU");
+    assert!(why.contains("QEMU is not installed"), "{why}");
+    assert!(why.contains("brew install qemu"), "{why}");
+    assert!(why.contains("processes"), "process mode still works: {why}");
+}

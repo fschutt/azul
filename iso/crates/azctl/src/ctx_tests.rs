@@ -225,3 +225,24 @@ fn a_run_handed_local_settings_sees_them_and_the_next_run_does_not() {
     assert!(local().is_none(), "the next run was handed none");
     drop(entered);
 }
+
+/// AzCtl started from Finder has a PATH of /usr/bin:/bin: a child the run starts looks in the
+/// Homebrew folders too (after the run's own PATH), where QEMU, sqld and Node.js usually are.
+#[cfg(unix)]
+#[test]
+fn a_child_finds_programs_in_the_homebrew_folders_too() {
+    let (io, _out, _err) = io();
+    let (_run, entered) = begin(io.with_var("PATH", "/usr/bin:/bin"));
+    let c = command("anything");
+    drop(entered);
+    let path = c
+        .get_envs()
+        .find(|(k, _)| *k == OsStr::new("PATH"))
+        .and_then(|(_, v)| v)
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(path.starts_with("/usr/bin:/bin:"), "the run's own first: {path}");
+    for b in crate::localcfg::HOMEBREW_BINS {
+        assert_eq!(path.split(':').filter(|p| p == &b).count(), 1, "{b} once in {path}");
+    }
+}

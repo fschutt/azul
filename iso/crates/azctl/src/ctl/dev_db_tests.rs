@@ -120,3 +120,22 @@ fn a_node_runs_as_azctl_itself_unless_the_settings_name_a_node_program() {
     assert!(gone.is_err(), "a chosen program that is gone is said, never replaced");
     assert_eq!(NODE_ROLE, "s3d");
 }
+
+/// A program that does not start is said with what it is for and how to get it, never as a bare
+/// "No such file or directory".
+#[test]
+fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
+    use std::ffi::OsStr;
+    use std::io::{Error, ErrorKind};
+    let missing = Error::from(ErrorKind::NotFound);
+    let qemu = super::super::localrun::spawn_error("n1", OsStr::new("/opt/homebrew/bin/qemu-system-aarch64"), &missing).to_string();
+    assert!(qemu.contains("QEMU is not installed") && qemu.contains("brew install qemu"), "{qemu}");
+    let sqld = super::super::localrun::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
+    assert!(sqld.contains("sqld") && sqld.contains("built-in"), "{sqld}");
+    let node = super::super::localrun::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
+    assert!(node.contains("Node.js"), "{node}");
+    let other = super::super::localrun::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();
+    assert!(other.contains("frobnicate") && other.contains("not found"), "{other}");
+    let denied = super::super::localrun::spawn_error("x", OsStr::new("/bin/thing"), &Error::from(ErrorKind::PermissionDenied)).to_string();
+    assert!(denied.contains("/bin/thing") && denied.to_lowercase().contains("permission"), "{denied}");
+}
