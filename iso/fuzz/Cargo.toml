@@ -21,8 +21,8 @@ http = "1.3"
 tokio = { version = "=1.53.2", features = ["rt"] }
 # AzDrive's client-side compression: the container, the segments, the transforms (Lepton and
 # deflate reconstruction), and the vendored preflate on its own
-azlin-compress = { path = "../crates/azlin-compress" }
-azlin-preflate = { path = "../crates/azlin-preflate" }
+azlin-compress = { path = "../../../azul/examples/azlin-compress" }
+azlin-preflate = { path = "../../../azul/examples/azlin-preflate" }
 # real deflate streams and PNG chunk CRCs for the compression targets' inputs
 flate2 = "1"
 crc32fast = "1"
