@@ -395,8 +395,10 @@ What the app must know besides the format:
   not spent. A token of another tier without `change_tier` buys its month's worth in the drive's
   tier.
 - **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
-  days after that, and is then closed: its data is deleted 30 days later. AzDrive reminds 30, 7
-  and 1 days before each of these, unless a month is kept for the drive.
+  days after that, and then goes to an operator's review. The account policy deletes nothing
+  (V7): the drive stays read-only with its files, its owner can still read, delete and pay to
+  write again, and only an operator who reviewed it deletes it. AzDrive reminds 30, 7 and 1 days
+  before each of these, unless a month is kept for the drive.
 - **Every request says which app and contract it is: `x-azlin-client: azdrive/0.3.0; contract=3`**
   (azlin-contract `ClientHello`; the kit stamps it on every token-server, node and iroh call). The
   token server and every node hold it against the contract's `ClientMinimum` (`MIN_CONTRACT`, the

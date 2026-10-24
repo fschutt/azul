@@ -5,6 +5,8 @@
 //! - **Unpaid:** the period ends, then [`GRACE_SECS`] of grace, then the drive is read-only: reads
 //!   and the owner's deletes still work, writes wait for a payment. Each step is a numbered notice
 //!   in every refresh and in the drive's info, and the step to read-only is in the drive's log.
+//!   When the read-only time of the contract is over, the drive goes to an operator's review
+//!   (`drives::review_lapsed`), still read-only: only an operator who reviewed it deletes it.
 //! - **Over quota, or a smaller plan:** the nodes refuse the writes that do not fit; reads and
 //!   deletes go on. No tier change lowers a drive's quota here, and no usage counter changes a
 //!   drive's status, so a counter that lags can never push an active drive anywhere. Only a

@@ -143,41 +143,32 @@ pub(crate) fn revocation(
 }
 
 /// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days
-/// after the period, then read-only for 90): closed - the drive row first, guarded by its period
-/// so a drive paid meanwhile stays, then its bucket marked deleted (the leader purges it 30 days
-/// later, the cancelled drives' rule), every credential cut and the drive's log saying so. Run by
-/// the tick, a hundred at a time.
-pub async fn close_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
+/// after the period, then read-only for 90): handed to an operator's review, once, with a line in
+/// the drive's log. The account policy deletes nothing (V7): the drive stays read-only with its
+/// files (one the tick finds still active turns read-only as a refresh would turn it), its owner
+/// can pay to write again, and only an operator who reviewed it deletes it (`azctl bucket
+/// delete`). Run by the tick, a hundred at a time.
+pub async fn review_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - azlin_contract::WRITABLE_GRACE_SECS - azlin_contract::READ_ONLY_SECS;
-    let sql = "select d.id, d.bucket from drives d join buckets b on b.name = d.bucket where d.status in ('active', 'read_only') and d.period_until is not null and d.period_until < ? and b.deleted_at is null and d.deleted_at is null limit 100";
+    let sql = "select d.id, d.bucket from drives d join buckets b on b.name = d.bucket where d.status in ('active', 'read_only') and d.period_until is not null and d.period_until < ? and b.deleted_at is null and d.deleted_at is null and not exists (select 1 from lockdown_log l where l.drive = d.id and l.action = 'lapsed_review' and l.at > d.period_until) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
         let id = r.str("id");
-        let closed = svc
-            .db
+        svc.db
             .execute(
-                "update drives set status = 'closed', deleted_at = ? where id = ? and period_until < ? and deleted_at is null",
-                args![now, id.clone(), cutoff],
+                "update drives set status = 'read_only' where id = ? and status = 'active'",
+                args![id.clone()],
             )
             .await
             .map_err(db_err)?;
-        if closed != 1 {
-            continue;
-        }
-        let master = svc.current_master().await?;
         change_bucket(svc, &r.str("bucket"), |b| {
             b.set_read_only(Some(azlin_proto::control::ReadOnlyWhy::Unpaid));
-            b.deleted_at = Some(now);
         })
         .await?;
-        let detail = "unpaid past its read-only time; purged 30 days after this";
-        svc.db
-            .execute_many(&[
-                revocation(&master, &id, None, now),
-                azlin_proto::stmts::lockdown_log(&id, now, "lapsed_closed", "unpaid", Some(detail)),
-            ])
-            .await
-            .map_err(db_err)?;
+        let detail = "unpaid past its read-only time: kept read-only for an operator's review; the policy deletes nothing";
+        let log =
+            azlin_proto::stmts::lockdown_log(&id, now, "lapsed_review", "unpaid", Some(detail));
+        svc.db.execute_many(&[log]).await.map_err(db_err)?;
     }
     Ok(())
 }

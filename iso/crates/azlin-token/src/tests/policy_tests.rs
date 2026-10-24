@@ -265,11 +265,24 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
             "status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
         ),
         ("pool.rs", "b.deleted_at = Some(at)"),
-        // unpaid past the grace: read-only, never deleted (the tests above)
+        // unpaid past the grace: read-only, never deleted (the tests above); past the read-only
+        // time too, then for an operator's review (expiry_tests)
         (
             "drives.rs",
             "set status = 'read_only' where id = ? and status = 'active'",
         ),
+        // the drive's own tier change on a redeem: a bigger tier at once, a smaller one only at
+        // the period end and when the stored bytes fit, the bucket taking the tier's quota
+        // (tier_change_tests)
+        (
+            "blind.rs",
+            "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ?",
+        ),
+        (
+            "blind.rs",
+            "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?",
+        ),
+        ("blind.rs", "b.quota_bytes = q"),
         // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
         // back when it ends: the grantee's choice, never a deletion (share_tests)
         ("shares.rs", "b.quota_bytes = left"),
