@@ -266,6 +266,21 @@ class FakeAzctl(unittest.TestCase):
         self.assertTrue(plan["dry_run"] and plan["destructive"])
         self.assertTrue(self.run_fake(*words, "--yes")["done"])
 
+    def test_the_map_editors_calls_answer_its_view_a_step_the_preview_and_the_moves(self):
+        view = self.run_fake("map", "editor")
+        self.assertEqual(view["command"], "map editor")
+        self.assertEqual(view["draft_epoch"], 4)
+        step = json.dumps({"edit": "set_rule", "rule": {"kind": "three-servers"}},
+                          separators=(",", ":"))
+        edited = self.run_fake("map", "edit", step)
+        self.assertEqual(edited["rule"], {"kind": "three-servers"})
+        preview = self.run_fake("map", "preview", "--link-mbps", "8000")
+        self.assertEqual(preview["confirm_word"], "eu1")
+        self.assertTrue(preview["ok"] and preview["drops"])
+        self.assertEqual(self.run_fake("map", "moves")["map_epoch"], 4)
+        self.assertTrue(self.run_fake("map", "key", "status")["present"])
+        self.assertTrue(self.run_fake("map", "apply", "--yes")["done"])
+
 
 if __name__ == "__main__":
     unittest.main()
