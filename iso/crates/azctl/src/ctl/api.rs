@@ -24,6 +24,9 @@ pub use super::secrets::{ListDoc as SecretsListDoc, RecoveryKey, RepoFile, Secre
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
+/// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
+/// the restore drill, vouchers.
+pub use super::api_golive::*;
 pub use super::setup::{
     control_url_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState, EncryptionCheck, EncryptionDoc,
     EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
@@ -67,7 +70,7 @@ impl Failure {
 /// `f` as one run with `io`: what [`crate::run`] does before a ctl command (the HTTP client, the
 /// dev port base, the configuration), then `f` with the configuration and the environment it
 /// works on (`env`, else the configured default).
-fn call<T, F>(
+pub(super) fn call<T, F>(
     io: Io,
     env: Option<&str>,
     f: impl FnOnce(super::config::CtlConfig, String) -> F,
@@ -124,7 +127,7 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
 
 /// The secrets the commands on `env` use: the local environment's are its own throwaway repo and
 /// test identity, as the CLI's `secrets` commands take them.
-fn secrets_env(env: &str) {
+pub(super) fn secrets_env(env: &str) {
     if super::dev::is_dev(env) {
         super::dev::dev_secret_env_public();
     }

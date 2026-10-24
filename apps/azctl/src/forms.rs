@@ -218,6 +218,9 @@ pub enum Field {
     OffsiteNode,
     OffsiteBucket,
     OffsiteKey,
+    /// The Add-server wizard: the server whose place the new one takes (`server add --replace`,
+    /// under the same name): a lost server's, or the restore drill's stand-in and back.
+    SrvReplace,
     /// Settings > Local testing: a program's or folder's path (blank: found by itself).
     LtAzinit,
     LtVmImage,

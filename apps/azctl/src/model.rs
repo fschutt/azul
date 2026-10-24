@@ -60,6 +60,9 @@ pub enum Parsed {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     Status(StatusDoc),
+    /// What a call of the Go-live page's screens answered (crate::golive), a change's action
+    /// document aside (that one is an [`Body::Action`]).
+    GoLive(Box<crate::golive::Reply>),
     /// `dev settings`: the local settings as Settings > Local testing shows them.
     LocalReport(azctl::localcfg::LocalReport),
     Connections(ConnectionsDoc),
@@ -2035,6 +2038,10 @@ pub fn of_answer(
                 )),
                 Answer::Rebalance(d) => Body::Rebalance(d),
                 Answer::LocalReport(r) => Body::LocalReport(r),
+                Answer::GoLive(r) => match *r {
+                    crate::golive::Reply::Action(a) => Body::Action(action_of(a)),
+                    other => Body::GoLive(Box::new(other)),
+                },
                 Answer::Setup(b) => Body::Setup(b),
                 // the private key is the recovery step's alone (`crate::recovery`)
                 Answer::SecretsInit(d) => Body::Action(done_of(

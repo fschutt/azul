@@ -223,6 +223,8 @@ pub enum Call {
     /// `dev settings`: the local settings as Settings > Local testing shows them (what is found
     /// where, the versions, the problems).
     LocalReport,
+    /// A call of the Go-live page's screens (`golive ...`, [`crate::golive::Call`]).
+    GoLive(crate::golive::Call),
     /// A call of the Setup page (`setup <what> ...`, crate::setup::calls).
     Setup(crate::setup::calls::SetupCall),
 }
@@ -332,6 +334,7 @@ impl Call {
             }
             ["dev", "rebalance"] => Some(Call::Rebalance),
             ["dev", "settings"] => Some(Call::LocalReport),
+            ["golive", rest @ ..] => crate::golive::Call::of_words(rest).map(Call::GoLive),
             ["setup", rest @ ..] => crate::setup::calls::SetupCall::of_args(rest).map(Call::Setup),
             ["secrets", "init", rest @ ..] => {
                 let f = Flags::of(rest, &[], &["--local", "--yes"])?;
@@ -391,6 +394,7 @@ impl Call {
             ]),
             Call::Rebalance => owned(&["dev", "rebalance"]),
             Call::LocalReport => owned(&["dev", "settings"]),
+            Call::GoLive(c) => c.args(),
             Call::Setup(c) => c.args(),
             Call::SecretsInit { local } => {
                 let mut w = owned(&["secrets", "init"]);
@@ -417,6 +421,7 @@ impl Call {
             Call::Rebalance => "dev rebalance",
             Call::SecretsInit { .. } => "secrets init",
             Call::LocalReport => "dev settings",
+            Call::GoLive(c) => c.command(),
             Call::Setup(c) => c.command(),
         }
     }
@@ -443,6 +448,7 @@ impl Call {
                 azctl::api::secrets_init(io, env, *local).map(Answer::SecretsInit)
             }
             Call::LocalReport => Ok(Answer::LocalReport(azctl::api::local_report(io))),
+            Call::GoLive(c) => c.run(io, env).map(|r| Answer::GoLive(Box::new(r))),
             Call::Setup(c) => c.run(io, env),
         }
     }
@@ -466,6 +472,8 @@ pub enum Answer {
     SecretsInit(azctl::api::SecretsInit),
     /// The local settings as a settings page shows them.
     LocalReport(azctl::localcfg::LocalReport),
+    /// What a call of the Go-live page's screens answered.
+    GoLive(Box<crate::golive::Reply>),
     /// What a setup call that is no change answered (a change answers [`Answer::Action`]).
     Setup(Box<crate::setup::calls::SetupBody>),
 }

@@ -227,9 +227,20 @@ pub struct EnvConfig {
     /// [`DEFAULT_BACKUP_AT`].
     #[serde(default)]
     pub backup_at: Option<String>,
+    /// The environment's own settings of its cloud services, by Worker (`token-server`,
+    /// `watcher`): an upper-case name a setting of the Worker over its `wrangler.toml`, `domain`
+    /// the address it answers at (`workers::with_overrides`). AzCtl's go-live screens write them
+    /// (the certificates' challenge zone, the payment providers); never a secret.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worker_vars: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl EnvConfig {
+    /// The environment's own settings of the Worker `worker` (none set: empty).
+    pub fn worker_settings(&self, worker: &str) -> BTreeMap<String, String> {
+        self.worker_vars.get(worker).cloned().unwrap_or_default()
+    }
+
     /// Whether provisioned nodes get the node firewall.
     pub fn node_firewall_on(&self) -> bool {
         self.node_firewall.unwrap_or(true)
@@ -359,6 +370,27 @@ impl CtlConfig {
             ["ci", "workflow"] => self.ci.workflow = some(value),
             ["hetzner", "dns_api"] => {
                 self.hetzner.dns_api = HetznerDnsApi::parse(value).map_err(anyhow::Error::msg)?
+            }
+            ["envs", env, "worker_vars", worker, name] => {
+                anyhow::ensure!(
+                    super::workers::Worker::parse(worker).is_some(),
+                    "envs.{env}.worker_vars.{worker}: the Workers are token-server and watcher"
+                );
+                anyhow::ensure!(
+                    *name == super::workers::DOMAIN_KEY || super::workers::is_var_name(name),
+                    "envs.{env}.worker_vars.{worker}.{name}: a setting is an upper-case name or domain"
+                );
+                let worker = super::workers::Worker::parse(worker).map_or(*worker, |w| w.name());
+                let e = self.envs.entry(env.to_string()).or_default();
+                let vars = e.worker_vars.entry(worker.to_string()).or_default();
+                if value.trim().is_empty() {
+                    vars.remove(*name);
+                } else {
+                    vars.insert(name.to_string(), value.trim().to_string());
+                }
+                if vars.is_empty() {
+                    e.worker_vars.remove(worker);
+                }
             }
             ["envs", env, field] => {
                 let e = self.envs.entry(env.to_string()).or_default();

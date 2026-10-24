@@ -119,6 +119,19 @@ pub async fn upload_export(
     Ok((format!("{shown}{at}"), gone))
 }
 
+/// The names in the off-site copy's backups folder (the exports `backup export --offsite` put
+/// there, any environment's).
+pub async fn exports(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<String>> {
+    use azinit::s3d::offsite::{shown_url, DavClient};
+    let target = target(cfg, env, None)?;
+    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
+    let dav = DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))?;
+    let shown = shown_url(dav.target());
+    dav.list(BACKUPS)
+        .await
+        .map_err(|e| anyhow::anyhow!("{shown}{BACKUPS}: {e}"))
+}
+
 /// `offsite status --node N`: the copier's state on that node.
 pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
     let n = ops.ctl.node_by_name(node).await?;
@@ -230,6 +243,16 @@ pub async fn announce(
         out.push(json!({ "bucket": bucket, "epoch": a.epoch }));
     }
     Ok(Value::Array(out))
+}
+
+/// `offsite restore --node N --wait`: the restore to its end, then every bucket it wrote
+/// announced to its devices ([`announce`], one epoch up), its report with `announced` added. A
+/// failed restore is announced too: the files it did write are older than the devices' index.
+pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Value> {
+    let mut v = restore(ops, node, true).await?;
+    let buckets = restored_buckets(&v);
+    v["announced"] = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
+    Ok(v)
 }
 
 /// The buckets of node `node`'s block that are not deleted: what a restore of that server holds.

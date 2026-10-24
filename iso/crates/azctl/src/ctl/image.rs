@@ -314,7 +314,13 @@ pub struct ImportDoc {
 /// `image import-ci --run <id> | --dir <path>`: the CI artifact of one image into its staging
 /// directory (a run's from GitHub's API, ctl/github.rs), then every check. A finding is not an
 /// error: the document lists it and the exit is 1.
-pub async fn import_ci(ctl: &Ctl, run: Option<&str>, dir: Option<&Path>, image_slug: &str, version: &str) -> anyhow::Result<ImportDoc> {
+pub async fn import_ci(
+    ctl: &Ctl,
+    run: Option<&str>,
+    dir: Option<&Path>,
+    image_slug: &str,
+    version: &str,
+) -> anyhow::Result<ImportDoc> {
     let stage = staging(image_slug, version)?;
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;

@@ -12,7 +12,7 @@
 //! renewal is switched on (the signed node_config `tls_domains`) only with `--enable` once every
 //! check passed.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use azlin_proto::acme::node::{node_names, TLS_DOMAINS_KEY};
 use azlin_proto::acme::{caa_value, delegated_name};
@@ -24,7 +24,7 @@ use super::control::Ctl;
 pub const DOH: &str = "https://cloudflare-dns.com/dns-query";
 
 /// What a record is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordKind {
     Caa,
@@ -32,7 +32,7 @@ pub enum RecordKind {
 }
 
 /// One DNS record the setup wants.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub kind: RecordKind,
     /// The owner name, no trailing dot.
@@ -131,7 +131,7 @@ pub fn present(record: &Record, answers: &[String]) -> bool {
 }
 
 /// One record and what DNS said.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub record: Record,
     pub ok: bool,
@@ -140,7 +140,7 @@ pub struct Check {
 }
 
 /// `cert setup`'s result.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupDoc {
     pub env: String,
     pub directory: String,

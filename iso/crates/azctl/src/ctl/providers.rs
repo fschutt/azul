@@ -115,7 +115,7 @@ fn transport_of(pick: Pick) -> Transport {
 
 /// Where a call goes: the stand-in server's `<base>/<provider folder><path>` when one is named
 /// (`mock`), else the provider's own API.
-fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
+pub(crate) fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
     match mock {
         Some(base) => format!("{}/{}{path}", base.trim_end_matches('/'), p.dir()),
         None => format!("{}{path}", p.base()),

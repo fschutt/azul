@@ -85,6 +85,15 @@ pub mod runbooks;
 pub mod prices;
 pub mod format;
 pub mod forms;
+pub mod golive;
+pub mod golive_backups;
+pub mod golive_boot;
+pub mod golive_certs;
+pub mod golive_cloud;
+pub mod golive_dns;
+pub mod golive_drill;
+pub mod golive_payments;
+pub mod golive_vouchers;
 pub mod ids;
 pub mod l10n;
 pub mod local;
@@ -461,6 +470,8 @@ pub struct AzCtl {
     pub local_cfg: azctl::localcfg::LocalConfig,
     /// What Save refused on Settings > Local testing (cleared by a Save that kept the fields).
     pub lt_problems: Vec<azctl::localcfg::Problem>,
+    /// The Go-live page's fields and choices ([`golive`]): what its forms hold between layouts.
+    pub golive: golive::State,
     /// The Setup page's fields and open editor ([`setup`]).
     pub setup: setup::SetupState,
 }
@@ -896,6 +907,8 @@ pub enum Act {
     SaveProviderProject,
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
+    /// A button of the Go-live page's screens ([`golive::GAct`]).
+    GoLive(golive::GAct),
     /// A button of the Setup page: the checklist's, or a setup screen's ([`setup::act`]).
     Setup(setup::SetupAct),
 }
@@ -2675,6 +2688,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::Browse { field, folder } => browse(app, field, folder),
         Act::LocalSettingsUse { field, path } => s.forms.set(field, &path),
+        Act::GoLive(a) => golive::act(app, s, info, a),
         Act::Setup(a) => setup::act(app, s, info, a),
         Act::RecoveryClose => {
             if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
@@ -3286,6 +3300,7 @@ pub fn start() {
         recovery: None,
         local_cfg: local_cfg.clone(),
         lt_problems: Vec::new(),
+        golive: golive::State::default(),
         setup: setup::SetupState::default(),
     };
     let mut config = kit::app_config(&kit_ref);

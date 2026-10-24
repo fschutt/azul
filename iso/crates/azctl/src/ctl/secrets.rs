@@ -698,8 +698,8 @@ pub async fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> any
 }
 
 /// The `wrangler.toml` of the Worker in `iso/azworker/<worker>/`, built into azctl so a push
-/// needs no checkout of the source.
-fn wrangler_text(worker: &str) -> Option<&'static str> {
+/// needs no checkout of the source (the cloud services' deploy reads it too, `workers`).
+pub(super) fn wrangler_text(worker: &str) -> Option<&'static str> {
     match worker {
         "token" => Some(include_str!("../../../../azworker/token/wrangler.toml")),
         "watcher" => Some(include_str!("../../../../azworker/watcher/wrangler.toml")),
