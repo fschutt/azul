@@ -1,0 +1,123 @@
+{
+ "contract": 1,
+ "command": "dev rebalance",
+ "env": "dev",
+ "at": 1759900000,
+ "at_ms": 1759900000000,
+ "store": "block",
+ "state": "rebalancing",
+ "nodes": [
+  {
+   "name": "n1",
+   "used": 67645734912,
+   "total": 206158430208,
+   "fill_permille": 328,
+   "state": "rebalancing",
+   "disks": [
+    {
+     "label": "azlin-data0",
+     "used": 32212254720,
+     "total": 68719476736,
+     "fill_permille": 468,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    },
+    {
+     "label": "azlin-data1",
+     "used": 32212254720,
+     "total": 68719476736,
+     "fill_permille": 468,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    },
+    {
+     "label": "azlin-data2",
+     "used": 3221225472,
+     "total": 68719476736,
+     "fill_permille": 46,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    }
+   ],
+   "moved_bytes": 3221225472,
+   "moved_pieces": 120,
+   "remaining_bytes": 16106127360,
+   "rate": null,
+   "error": null
+  },
+  {
+   "name": "n2",
+   "used": 42949672960,
+   "total": 137438953472,
+   "fill_permille": 312,
+   "state": "idle",
+   "disks": [
+    {
+     "label": "azlin-data0",
+     "used": 21474836480,
+     "total": 68719476736,
+     "fill_permille": 312,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    },
+    {
+     "label": "azlin-data1",
+     "used": 21474836480,
+     "total": 68719476736,
+     "fill_permille": 312,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    }
+   ],
+   "moved_bytes": 0,
+   "moved_pieces": 0,
+   "remaining_bytes": 0,
+   "rate": null,
+   "error": null
+  },
+  {
+   "name": "n3",
+   "used": 42949672960,
+   "total": 137438953472,
+   "fill_permille": 312,
+   "state": "idle",
+   "disks": [
+    {
+     "label": "azlin-data0",
+     "used": 21474836480,
+     "total": 68719476736,
+     "fill_permille": 312,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    },
+    {
+     "label": "azlin-data1",
+     "used": 21474836480,
+     "total": 68719476736,
+     "fill_permille": 312,
+     "failed": false,
+     "evacuating": false,
+     "moved_bytes": null
+    }
+   ],
+   "moved_bytes": 0,
+   "moved_pieces": 0,
+   "remaining_bytes": 0,
+   "rate": null,
+   "error": null
+  }
+ ],
+ "moved_bytes": 3221225472,
+ "moved_pieces": 120,
+ "remaining_bytes": 16106127360,
+ "rate": null,
+ "eta_secs": null,
+ "map_epoch": null,
+ "settled": null
+}

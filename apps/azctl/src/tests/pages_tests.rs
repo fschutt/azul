@@ -62,7 +62,11 @@ fn each_page_fetches_its_commands() {
     assert_eq!(args(&Page::Keys.fetches(&f), "secrets-list"), v(&["secrets", "list"]));
     assert_eq!(args(&Page::Customers.fetches(&f), "reports"), v(&["reports"]));
     assert_eq!(args(&Page::Releases.fetches(&f), "rollout"), v(&["rollout", "status"]));
-    assert_eq!(keys(&Page::Local.fetches(&f)), ["dev-quick", "dev-keys", "dev-logs"]);
+    assert_eq!(
+        keys(&Page::Local.fetches(&f)),
+        ["dev-quick", "dev-keys", "dev-logs", "dev-rebalance"]
+    );
+    assert_eq!(args(&Page::Local.fetches(&f), "dev-rebalance"), v(&["dev", "rebalance"]));
     assert_eq!(args(&Page::Local.fetches(&f), "dev-quick"), v(&["dev", "status", "--quick"]));
     assert_eq!(
         keys(&Page::Settings.fetches(&f)),

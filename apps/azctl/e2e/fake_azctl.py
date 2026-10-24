@@ -35,7 +35,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   progress on stderr for a second and a half; `dev keys` lists the fixture's test drive and every
   one `dev drive create` made (d_9c41, d_9c42, ...) and not deleted, their secrets masked unless
   `--show-secrets`; what the apps use follows `dev use-local --yes` / `dev use-default --yes`
-  ($AZCTL_FAKE_APPS=local or production, the default, before either).
+  ($AZCTL_FAKE_APPS=local or production, the default, before either); `dev rebalance` answers
+  the moves' fixture (n1 rebalancing onto its new disk), `dev disk add` and `dev node add` their
+  done documents after a few progress lines, and `dev disk evacuate` is an action (plan, then
+  confirm).
 
 No network, no real azctl, no secrets: it only reads the fixtures.
 """
@@ -457,6 +460,30 @@ def dev(env, words, flags):
         return doc, 0
     if what == "open-azdrive":
         return load("dev-open-azdrive-done.json"), 0
+    if what == "rebalance":
+        if not dev_running():
+            error("dev rebalance", env, "no_environment",
+                  "no running dev environment: run `azctl dev up` first")
+        return load("dev-rebalance.json"), 0
+    if words[:3] == ["dev", "disk", "add"]:
+        node = flags.get("--node") if isinstance(flags.get("--node"), str) else "n1"
+        for step in ("%s: the directory disk azlin-data2" % node, "%s: azlin-data2 picked up" % node,
+                     "%s: rebalancing over its disks" % node):
+            progress(step)
+            time.sleep(0.2)
+        doc = load("dev-disk-add-done.json")
+        doc["result"]["node"] = node
+        return doc, 0
+    if words[:3] == ["dev", "node", "add"]:
+        progress("server-dev1-2: started, 12 disks burned in")
+        return load("dev-node-add-done.json"), 0
+    if words[:3] == ["dev", "disk", "evacuate"]:
+        if "--dry-run" in flags:
+            return load("dev-disk-evacuate-plan.json"), 0
+        if "--yes" not in flags:
+            error("dev disk evacuate", env, "needs_confirmation",
+                  "dev disk evacuate asks first: plan it with --dry-run, then run it with --yes")
+        return load("dev-disk-evacuate-done.json"), 0
     return None, 0
 
 

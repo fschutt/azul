@@ -17,6 +17,11 @@ macro_rules! fixture {
 
 /// Every fixture with the exit code azctl gives it.
 const FIXTURES: &[(&str, &str, i32)] = &[
+    ("dev-rebalance", fixture!("dev-rebalance.json"), 0),
+    ("dev-disk-add-done", fixture!("dev-disk-add-done.json"), 0),
+    ("dev-node-add-done", fixture!("dev-node-add-done.json"), 0),
+    ("dev-disk-evacuate-plan", fixture!("dev-disk-evacuate-plan.json"), 0),
+    ("dev-disk-evacuate-done", fixture!("dev-disk-evacuate-done.json"), 0),
     ("config-show", fixture!("config-show.json"), 0),
     ("status", fixture!("status.json"), 0),
     ("status-b1", fixture!("status-b1.json"), 0),
@@ -961,4 +966,65 @@ fn no_fixture_shows_a_command_to_type_once_read() {
         read += 1;
     }
     assert!(read > 100, "{read} fixtures");
+}
+
+/// The Local page's typed answers: a start and an evacuation are the action documents the CLI
+/// prints, a new disk or server an action document of its own with what it did, the moves a
+/// body of their own that reads the same as the CLI's document.
+#[test]
+fn the_local_environments_typed_answers_are_documents_the_pages_read() {
+    use crate::runner::Answer;
+    let mut a = azctl::api::Action::new("dev up", false, "Started the local environment: 1 of 1 nodes up");
+    a.finish(serde_json::json!({ "already_up": false }));
+    let Parsed::Doc(d) = of_answer(Ok(Answer::Action(a)), Some("dev"), "dev up") else {
+        panic!("a typed answer is a document")
+    };
+    match d.body {
+        Body::Action(x) => {
+            assert!(x.done && !x.dry_run);
+            assert_eq!(x.summary, "Started the local environment: 1 of 1 nodes up");
+        }
+        other => panic!("not an action: {other:?}"),
+    }
+    let added = azctl::api::DiskAdded {
+        node: "n1".into(),
+        label: "azlin-data3".into(),
+        bay: 3,
+        tag: None,
+        size_bytes: None,
+        store: azctl::api::StoreKind::Block,
+        rebalancing: true,
+        map_epoch: None,
+    };
+    let Parsed::Doc(d) = of_answer(Ok(Answer::DiskAdded(added.clone())), Some("dev"), "dev disk add") else {
+        panic!("a typed answer is a document")
+    };
+    match d.body {
+        Body::Action(x) => {
+            assert!(x.done);
+            assert_eq!(x.action, "dev disk add");
+            assert_eq!(x.summary, added.summary());
+            assert_eq!(x.result["label"], "azlin-data3");
+        }
+        other => panic!("not an action: {other:?}"),
+    }
+    let moves: azctl::api::RebalanceDoc = serde_json::from_str(fixture!("dev-rebalance.json")).unwrap();
+    let Parsed::Doc(d) = of_answer(Ok(Answer::Rebalance(moves.clone())), Some("dev"), "dev rebalance") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(d.body, Body::Rebalance(moves));
+    assert_eq!(doc(fixture!("dev-rebalance.json")).body, d.body, "the CLI's document reads the same");
+}
+
+/// The light's document says how the environment was started: its preset, its store, whether
+/// its VMs take a new disk, what each node has.
+#[test]
+fn the_quick_status_names_the_preset_the_store_and_the_disks() {
+    let Body::DevStatus(q) = doc(fixture!("dev-status-quick.json")).body else {
+        panic!("a dev status")
+    };
+    assert_eq!(q.preset, None);
+    assert_eq!(q.store, "block");
+    assert!(!q.hotplug);
+    assert_eq!((q.disks_per_node, q.vm_memory_mb), (2, 1024));
 }

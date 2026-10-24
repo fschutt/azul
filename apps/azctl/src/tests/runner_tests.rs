@@ -269,3 +269,63 @@ fn the_backend_is_the_library_unless_the_e2e_names_its_fake() {
         Backend::Fake(std::path::PathBuf::from("/repo/apps/azctl/e2e/fake_azctl.py"))
     );
 }
+
+/// The Local page's start, its disk and server adds, an evacuation's plan and run and the moves
+/// are typed calls too; what the typed start does not take stays a command line.
+#[test]
+fn the_local_environments_starts_adds_evacuations_and_moves_are_typed_calls() {
+    use azctl::api::{Preset, UpRequest};
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let up = Call::DevUp(UpRequest {
+        preset: Some(Preset::Single),
+        ..UpRequest::default()
+    });
+    assert_eq!(up.args(), a(&["dev", "up", "--processes", "--preset", "single"]));
+    assert_eq!(
+        Call::of_args(&a(&["dev", "up", "--processes", "--nodes", "3", "--layout", "2+1"])),
+        Some(Call::DevUp(UpRequest {
+            nodes: Some(3),
+            layout: Some("2+1".into()),
+            ..UpRequest::default()
+        }))
+    );
+    assert_eq!(Call::of_args(&a(&["dev", "up", "--vms", "--fault-proxy"])), None);
+    assert_eq!(Call::of_args(&a(&["dev", "up", "--nodes", "x"])), None);
+    let evacuate = |dry_run| Call::DevDiskEvacuate {
+        node: "n1".into(),
+        disk: "azlin-data0".into(),
+        dry_run,
+    };
+    let words = ["dev", "disk", "evacuate", "--node", "n1", "--disk", "azlin-data0"];
+    let with = |last: &str| {
+        let mut w = a(&words);
+        w.push(last.to_string());
+        w
+    };
+    assert_eq!(Call::of_args(&with("--dry-run")), Some(evacuate(true)));
+    assert_eq!(Call::of_args(&with("--yes")), Some(evacuate(false)));
+    assert_eq!(Call::of_args(&a(&words)), None, "a run without its confirm is no typed call");
+    let calls = [
+        up,
+        Call::DevUp(UpRequest::default()),
+        Call::DevUp(UpRequest {
+            nodes: Some(6),
+            layout: Some("4+2".into()),
+            vms: true,
+            disks_per_node: Some(2),
+            preset: None,
+        }),
+        Call::DevDiskAdd { node: "n1".into(), size: None },
+        Call::DevDiskAdd { node: "n2".into(), size: Some("8GiB".into()) },
+        Call::DevNodeAdd,
+        evacuate(true),
+        evacuate(false),
+        Call::Rebalance,
+    ];
+    for call in calls {
+        assert_eq!(Call::of_args(&call.args()), Some(call.clone()), "{call:?}");
+    }
+    assert_eq!(Call::Rebalance.command(), "dev rebalance");
+    assert_eq!(Call::DevUp(UpRequest::default()).command(), "dev up");
+    assert_eq!(Call::DevNodeAdd.args(), a(&["dev", "node", "add"]));
+}

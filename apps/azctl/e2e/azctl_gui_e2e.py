@@ -35,8 +35,11 @@ job ever spawns and only under the E2E - and checks that
        test drive" runs `dev drive create` and the new drive is listed; "Use this environment in
        my apps" plans `dev use-local` and runs it after Confirm (AzCtl itself on dev); Teardown
        with "Wipe data" plans `dev down --wipe` and runs it after Confirm, the light goes to
-       stopped; Create runs `dev up --processes --nodes 3 --layout 2+1` with its progress shown
-       and the light comes back to running; no shell command shows anywhere;
+       stopped; Create runs the Single preset (`dev up --processes --preset single`) with its
+       progress shown and the light comes back to running; the storage view shows each node's
+       disks and the moves, "Add disk" on n1 runs `dev disk add --node n1`, "Evacuate" on its
+       azlin-data0 plans `dev disk evacuate` and runs it after Confirm; no shell command shows
+       anywhere;
     7. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
        its lines (each new event in its place in the Logs table's order) and Stop ends it;
     7b. the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage"): the Overview's placement
@@ -438,11 +441,27 @@ def local_environment(app, fake_log, out):
     app.screenshot(os.path.join(out, "15g-local-starting.png"))
     app.until("started", lambda: app.last("AZCTL_ACTION") == "dev up done")
     up = called(fake_log, "dev", "up", "--processes")
-    if not up or not all(x in up[-1] for x in ("--nodes", "3", "--layout", "2+1")):
-        raise Failure("Create did not run `dev up --processes --nodes 3 --layout 2+1`: %s" % up)
+    if not up or not all(x in up[-1] for x in ("--preset", "single")):
+        raise Failure("Create did not start the Single preset (`dev up --processes --preset single`): %s" % up)
     app.until("the light running again", lambda: light_says(app, "running"))
     app.screenshot(os.path.join(out, "15h-local-running.png"))
     app.log("local: torn down with its data, created again")
+
+    # the storage view: each node's disks and the moves; a disk added, a disk evacuated
+    app.until("the storage view", lambda: app.has_id(P + "local-storage"))
+    must_show(app, "Rebalancing", "azlin-data2")
+    app.screenshot(os.path.join(out, "15i-local-storage.png"))
+    done_after(app, "dev disk add", lambda: app.click(selector=P + "local-add-disk-n1"))
+    if not called(fake_log, "dev", "disk", "add", "--node", "n1"):
+        raise Failure("Add disk did not run `dev disk add --node n1`")
+    window = next_plan_window(app, "dev disk evacuate",
+                              lambda: app.click(selector=P + "local-evacuate-n1-azlin-data0"))
+    confirm_numbers_the_steps(app, window, plan_steps("dev-disk-evacuate"))
+    done_after(app, "dev disk evacuate", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "dev", "disk", "evacuate", "--node", "n1", "--disk", "azlin-data0", "--yes"):
+        raise Failure("Confirm did not run `dev disk evacuate --node n1 --disk azlin-data0 --yes`")
+    no_shell_command(app)
+    app.log("local: the storage view, a disk added, a disk evacuated")
 
 
 def coverage(app, fake_log, out):

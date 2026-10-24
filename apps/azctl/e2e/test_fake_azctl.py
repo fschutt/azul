@@ -251,6 +251,21 @@ class FakeAzctl(unittest.TestCase):
         self.assertEqual(self.run_fake(*stop)["error"]["kind"], "needs_confirmation")
         self.assertTrue(self.run_fake(*stop, "--dry-run")["dry_run"])
 
+    def test_the_local_storage_answers_its_moves_its_adds_and_an_evacuation_after_a_plan(self):
+        moves = self.run_fake("dev", "rebalance")
+        self.assertEqual(moves["command"], "dev rebalance")
+        self.assertEqual(moves["state"], "rebalancing")
+        self.assertEqual([n["name"] for n in moves["nodes"]], ["n1", "n2", "n3"])
+        added = self.run_fake("dev", "disk", "add", "--node", "n2")
+        self.assertTrue(added["done"])
+        self.assertEqual(added["result"]["node"], "n2")
+        self.assertEqual(self.run_fake("dev", "node", "add")["action"], "dev node add")
+        words = ["dev", "disk", "evacuate", "--node", "n1", "--disk", "azlin-data0"]
+        self.assertEqual(self.run_fake(*words)["error"]["kind"], "needs_confirmation")
+        plan = self.run_fake(*words, "--dry-run")
+        self.assertTrue(plan["dry_run"] and plan["destructive"])
+        self.assertTrue(self.run_fake(*words, "--yes")["done"])
+
 
 if __name__ == "__main__":
     unittest.main()

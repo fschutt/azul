@@ -192,3 +192,134 @@ fn the_sidebars_light_says_its_state_in_a_few_words_and_the_status_bar_says_all(
     assert_eq!(light(None, None, true, false).short, "Starting\u{2026}");
     assert_eq!(light(None, None, false, false).short, "Checking\u{2026}");
 }
+
+// ---- presets, adding storage ---------------------------------------------------------------------
+
+use azctl::api::{Preset, UpRequest};
+
+use crate::runner::Call;
+
+/// A running environment's light: `mode`, `store`, the hot-plug controller.
+fn running_quick(mode: &str, store: &str, hotplug: bool) -> DevStatusDoc {
+    DevStatusDoc {
+        state: "running".to_string(),
+        mode: mode.to_string(),
+        store: store.to_string(),
+        hotplug,
+        nodes_up: 1,
+        nodes_total: 1,
+        disks_per_node: 12,
+        vm_memory_mb: 1024,
+        ..DevStatusDoc::default()
+    }
+}
+
+#[test]
+fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cannot_hold() {
+    en();
+    let o = start_options(true, Some(8192));
+    let choices: Vec<StartChoice> = o.iter().map(|x| x.choice).collect();
+    assert_eq!(choices, StartChoice::ALL.to_vec());
+    assert!(o[0].fits && o[1].fits && o[3].fits, "{o:?}");
+    assert!(!o[2].fits, "six VMs do not fit 8 GB");
+    let why = o[2].why.clone().unwrap_or_default();
+    assert!(why.contains("8 GB in total") && why.contains("Linux PC"), "{why}");
+    assert!(!why.contains('`'), "{why}");
+    assert!(start_options(false, Some(8192)).iter().all(|x| x.fits), "as processes all fit");
+    assert!(start_options(true, None).iter().all(|x| x.fits), "nothing to check against");
+    assert_eq!(o[1].detail, "Nodes: 1, disks per node: 12, layout 4+2, 2.5 GB per VM");
+    let p = start_options(false, Some(8192));
+    assert_eq!(p[0].detail, "Nodes: 1, disks per node: 3, layout 1+0, each disk 1.1 GB");
+    assert!(o[3].detail.is_empty(), "Custom shows its fields instead");
+}
+
+#[test]
+fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
+    en();
+    let call = start_call(StartChoice::Preset(Preset::Stage0), true, "", "", Some(8192))
+        .expect("stage 0 fits 8 GB");
+    assert_eq!(
+        call,
+        Call::DevUp(UpRequest {
+            preset: Some(Preset::Stage0),
+            vms: true,
+            ..UpRequest::default()
+        })
+    );
+    assert_eq!(call.args(), v(&["dev", "up", "--vms", "--preset", "stage0"]));
+    let e = start_call(StartChoice::Preset(Preset::Cluster), true, "", "", Some(8192))
+        .expect_err("a preset that does not fit does not start");
+    assert!(e.contains("Linux PC"), "{e}");
+}
+
+#[test]
+fn a_custom_start_checks_its_fields_as_before() {
+    en();
+    let call = start_call(StartChoice::Custom, false, "3", "2+1", Some(8192)).expect("valid");
+    assert_eq!(
+        call.args(),
+        v(&["dev", "up", "--processes", "--nodes", "3", "--layout", "2+1"])
+    );
+    assert!(start_call(StartChoice::Custom, false, "4", "2+1", None).is_err(), "2+1 is three nodes");
+    assert!(start_call(StartChoice::Custom, false, "13", "12+1", None).is_err());
+    assert!(start_call(StartChoice::Custom, true, "x", "2+1", None).is_err());
+}
+
+#[test]
+fn the_choices_keep_their_place_in_the_form() {
+    for (i, c) in StartChoice::ALL.iter().enumerate() {
+        assert_eq!(c.index(), i);
+        assert_eq!(StartChoice::of_index(i), *c);
+    }
+    assert_eq!(StartChoice::of_index(99), StartChoice::Custom);
+    assert_eq!(StartChoice::of_index(0), StartChoice::Preset(Preset::Single), "the simplest first");
+}
+
+#[test]
+fn add_disk_is_offered_unless_a_vm_cannot_take_one_or_an_add_runs() {
+    en();
+    assert_eq!(disk_add_blocked(&running_quick("processes", "block", false), false), None);
+    assert_eq!(disk_add_blocked(&running_quick("vms", "v1", true), false), None);
+    assert_eq!(
+        disk_add_blocked(&running_quick("vms", "block", false), false),
+        Some("azctl-local-add-disk-no-hotplug")
+    );
+    assert_eq!(
+        disk_add_blocked(&running_quick("processes", "block", false), true),
+        Some("azctl-local-adding")
+    );
+}
+
+#[test]
+fn add_node_is_offered_on_the_v1_store_when_one_more_server_fits() {
+    en();
+    let why = node_add_blocked(&running_quick("processes", "block", false), false, Some(8192))
+        .expect("the block store keeps its nodes");
+    assert!(why.contains("Stage 0"), "{why}");
+    assert_eq!(node_add_blocked(&running_quick("processes", "v1", false), false, Some(8192)), None);
+    let mut vm = running_quick("vms", "v1", true);
+    vm.vm_memory_mb = 2560;
+    let why = node_add_blocked(&vm, false, Some(8192)).expect("2.5 GB more do not fit 8 GB");
+    assert!(why.starts_with("one more server needs about 2.5 GB"), "{why}");
+    assert_eq!(node_add_blocked(&vm, false, Some(15_872)), None);
+    assert!(node_add_blocked(&vm, true, Some(15_872)).is_some(), "one add at a time");
+}
+
+#[test]
+fn add_disk_names_the_node_and_a_vms_size() {
+    assert_eq!(
+        disk_add_call("n1", false, "4GiB"),
+        Ok(Call::DevDiskAdd { node: "n1".into(), size: None }),
+        "a directory disk has no size of its own"
+    );
+    assert_eq!(
+        disk_add_call("n1", true, " 8GiB "),
+        Ok(Call::DevDiskAdd { node: "n1".into(), size: Some("8GiB".into()) })
+    );
+    assert_eq!(
+        disk_add_call("n1", true, ""),
+        Ok(Call::DevDiskAdd { node: "n1".into(), size: None })
+    );
+    assert!(disk_add_call(" ", true, "").is_err());
+    assert!(is_add("dev disk add") && is_add("dev node add") && !is_add("dev up"));
+}

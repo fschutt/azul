@@ -456,3 +456,22 @@ fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval()
     assert_eq!(image_retire("generic-x86-v1", "v0.3.0").args, v(&["image", "retire", "generic-x86-v1", "v0.3.0"]));
     assert_eq!(image_gc().plan_args(), v(&["image", "gc", "--dry-run"]));
 }
+
+/// Evacuating a disk of the local environment plans first, like every change that takes data
+/// off a disk, and runs after the confirm.
+#[test]
+fn evacuating_a_local_disk_is_a_plan_then_a_confirmed_run() {
+    let r = dev_disk_evacuate(" n1 ", " azlin-data0 ").expect("valid");
+    assert_eq!(r.kind, ActionKind::DevDiskEvacuate);
+    assert_eq!(r.label(), "dev disk evacuate");
+    assert_eq!(
+        r.plan_args(),
+        v(&["dev", "disk", "evacuate", "--node", "n1", "--disk", "azlin-data0", "--dry-run"])
+    );
+    assert_eq!(
+        r.run_args(),
+        v(&["dev", "disk", "evacuate", "--node", "n1", "--disk", "azlin-data0", "--yes"])
+    );
+    assert!(dev_disk_evacuate("n1", " ").is_err());
+    assert!(dev_disk_evacuate("", "azlin-data0").is_err());
+}
