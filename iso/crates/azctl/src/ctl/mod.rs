@@ -31,6 +31,7 @@ pub mod connections;
 pub mod control;
 pub mod dev;
 pub mod devenv;
+pub mod devsim;
 pub mod disklife;
 pub mod drives;
 pub mod eric;
@@ -2877,16 +2878,24 @@ pub enum DevCmd {
         processes: bool,
         #[arg(long)]
         vms: bool,
-        #[arg(long, default_value_t = 0)]
-        nodes: u32,
-        #[arg(long, default_value = "2+1")]
-        layout: String,
+        /// A shape sized for this machine: `single` (one node, 1+0, three small disks), `stage0`
+        /// (one server, 4+2 across twelve disks), `cluster` (six nodes, 4+2 across them). It sets
+        /// the nodes, the layout and the disks; one this machine's memory cannot hold is refused.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Default: as many as the layout has slots.
+        #[arg(long)]
+        nodes: Option<u32>,
+        /// Default: 2+1.
+        #[arg(long)]
+        layout: Option<String>,
         #[arg(long)]
         no_token: bool,
         #[arg(long)]
         fast_raft: bool,
-        #[arg(long, default_value_t = 2)]
-        disks_per_node: u32,
+        /// Default: 2.
+        #[arg(long)]
+        disks_per_node: Option<u32>,
         /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.
         #[arg(long)]
         fault_proxy: bool,
@@ -4150,6 +4159,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             DevCmd::Up {
                 processes,
                 vms,
+                preset,
                 nodes,
                 layout,
                 no_token,
@@ -4160,19 +4170,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 profile,
                 dry_run,
             } => {
-                let opts = dev::UpOpts {
-                    processes: processes || !vms,
-                    nodes,
-                    layout,
-                    no_token,
-                    fast_raft,
-                    disks_per_node,
-                    extra_node_args: vec![],
-                    fault_proxy,
-                    canary_release,
-                    target: profile,
-                };
-                let a = devenv::up(opts, dry_run).await?;
+                let choice =
+                    devsim::up_choice(preset.as_deref(), nodes, layout.as_deref(), disks_per_node)?;
+                let mut opts = devsim::up_opts(&choice, processes || !vms, profile);
+                opts.no_token = no_token;
+                opts.fast_raft = fast_raft;
+                opts.fault_proxy = fault_proxy;
+                opts.canary_release = canary_release;
+                let a = devenv::up_sized(opts, &choice.sizing, dry_run).await?;
                 out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
             }
             DevCmd::Down { wipe, dry_run } => {

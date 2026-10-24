@@ -152,6 +152,42 @@ pub struct DevJson {
     /// v1 checkout only.
     #[serde(default)]
     pub pay_sandbox: Option<String>,
+    /// The preset `dev up --preset` started (`single`, `stage0`, `cluster`); none: the nodes and
+    /// the layout as given. The status and the GUI name it.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// The store: `block`, or `v1` (stage 0 and the servers added to it). Empty in a dev.json
+    /// from before the field: [`DevJson::store_kind`] tells it from the environment's shape.
+    #[serde(default)]
+    pub store: String,
+    /// VM mode: the data disks hang off the SCSI controller that takes a new disk while the VM
+    /// runs (`dev disk add`). Kept for the restarts, so a VM comes back with the same controller.
+    #[serde(default)]
+    pub hotplug: bool,
+    /// Process mode: what each directory disk reports as its size when the preset chose one; the
+    /// nodes added later (`dev node add`) get it too (`<node dir>/disk-total`).
+    #[serde(default)]
+    pub disk_bytes: Option<u64>,
+}
+
+impl DevJson {
+    /// The store the environment runs: the recorded one, else (a dev.json from before the
+    /// field) stage 0's shape, one node with a larger layout, is the v1 store.
+    pub fn store_kind(&self) -> super::devsim::StoreKind {
+        use super::devsim::StoreKind;
+        match self.store.as_str() {
+            "v1" => StoreKind::V1,
+            "block" => StoreKind::Block,
+            _ => {
+                let larger = control::parse_layout(&self.layout).is_ok_and(|(k, m)| k + m > 1);
+                if self.nodes.len() == 1 && larger {
+                    StoreKind::V1
+                } else {
+                    StoreKind::Block
+                }
+            }
+        }
+    }
 }
 
 fn two() -> u32 {
@@ -665,19 +701,27 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
 /// Starts the environment; while it runs the state dir holds `up.json` (the status light's
 /// `starting`), and after a failure the reason (`failed`).
 pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
+    up_sized(opts, &super::devsim::Sizing::default()).await
+}
+
+/// [`up`] with what a preset sized: the VMs' memory, the directory disks' size, the disk
+/// controller that takes new disks. A fresh start that would not fit this machine's memory is
+/// refused before anything starts (and before the light says `starting`).
+pub async fn up_sized(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
     let fresh = !dev_json_path().exists();
     if fresh {
+        super::devsim::check_up_memory(&opts, sizing)?;
         let mode = if opts.processes { "processes" } else { "vms" };
         super::devenv::mark_starting(mode, &opts.layout);
     }
-    let r = up_inner(opts).await;
+    let r = up_inner(opts, sizing).await;
     if fresh {
         super::devenv::mark_done(&r);
     }
     r
 }
 
-async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
+async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
     // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
@@ -807,6 +851,12 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         };
         nodes.push(register_node(&ctl, &block, &box_key, spec).await?);
     }
+    // a preset's small directory disks: what each reports as its size, read at every start
+    if let (Some(bytes), None) = (sizing.disk_bytes, &vm_target) {
+        for nd in &nodes {
+            write_disk_total(nd, bytes)?;
+        }
+    }
     // test drives: one normal, one canary
     let quota = control::parse_size("100GB")?;
     ctl.bucket_create("d-devtest", &block, quota, false, 14)
@@ -842,10 +892,24 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
             .then(|| format!("127.0.0.1:{}", port(PROXY_ADMIN_PORT))),
         canary_release: opts.canary_release.clone(),
         disks_per_node: opts.disks_per_node.max(1),
-        vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
+        vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB").or(sizing.vm_memory_mb),
         vm_cpus: env_u32("AZLIN_VM_CPUS"),
         iroh_relay: dev_iroh_relay(),
         pay_sandbox: Some(sandbox_url()),
+        preset: sizing.preset.map(|p| p.name().to_string()),
+        store: if stage0 {
+            super::devsim::StoreKind::V1
+        } else {
+            super::devsim::StoreKind::Block
+        }
+        .name()
+        .to_string(),
+        hotplug: sizing.hotplug && vm_target.is_some(),
+        disk_bytes: if vm_target.is_some() {
+            None
+        } else {
+            sizing.disk_bytes
+        },
     };
 
     // 3. the fault proxy, then the nodes
@@ -1377,6 +1441,9 @@ async fn add_block_until(
             iroh_relay: dev.iroh_relay.clone(),
         };
         let nd = register_node(&ctl, &block, &box_key, spec).await?;
+        if let (Some(bytes), false) = (dev.disk_bytes, vm) {
+            write_disk_total(&nd, bytes)?;
+        }
         spawn_node(&dev, &nd)?;
         added.push(nd);
     }
@@ -1550,6 +1617,13 @@ pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
 /// (`<node dir>/disk-total`, read at every start).
 pub const DISK_TOTAL_FILE: &str = "disk-total";
 
+/// Makes every directory disk of `nd` report `bytes` as its size from its next start on.
+fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
+    let file = Path::new(&nd.dir).join(DISK_TOTAL_FILE);
+    std::fs::write(&file, bytes.to_string())
+        .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
+}
+
 /// Starts one node's `s3d` process with the arguments `up` used.
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
@@ -1608,8 +1682,10 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         memory_mb: vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node),
         cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
-        // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks
-        drill_disks: crate::ctx::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
+        // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks; a preset's
+        // VMs take a new disk while they run (`dev disk add`) on the same controller
+        drill_disks: dev.hotplug
+            || crate::ctx::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
@@ -1626,7 +1702,8 @@ pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
     asked.unwrap_or(if disks >= SERVER_DISKS { 2560 } else { 1024 })
 }
 
-fn env_u32(name: &str) -> Option<u32> {
+/// A whole number from the run's variable `name`.
+pub fn env_u32(name: &str) -> Option<u32> {
     crate::ctx::var(name).ok()?.trim().parse().ok()
 }
 
@@ -2133,6 +2210,10 @@ pub fn status_doc(
         nodes,
         services,
         apps_config: None,
+        preset: dev.preset.clone(),
+        store: dev.store_kind().name().to_string(),
+        hotplug: dev.hotplug,
+        disks_per_node: dev.disks_per_node,
     }
 }
 
@@ -2199,6 +2280,15 @@ pub struct DevStatusDoc {
     pub services: Vec<DevService>,
     /// What the Azlin apps on this computer use (the shared Azlin config).
     pub apps_config: Option<super::devenv::AppsConfig>,
+    /// The preset it was started with (none: a custom layout, or nothing runs).
+    pub preset: Option<String>,
+    /// `block` or `v1` ("" when nothing runs): whether a server can join (`dev node add`, v1
+    /// only) and where the rebalance progress comes from.
+    pub store: String,
+    /// VM mode: its VMs take a new disk while they run (`dev disk add`).
+    pub hotplug: bool,
+    /// The data disks each node started with.
+    pub disks_per_node: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

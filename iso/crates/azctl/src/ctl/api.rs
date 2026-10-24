@@ -8,8 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::alerts::{SilenceRow, SilencesDoc};
+pub use super::devsim::{Fit, Preset, PresetFit, PresetPlan, StoreKind, UpRequest};
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
+pub use super::out::Action;
 
 use crate::ctx::{self, Halt, Io};
 
@@ -91,5 +93,30 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
     call(io, env, |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::alerts::silence_list(&ctl).await
+    })
+}
+
+// ---- the local environment ------------------------------------------------------------------------
+
+/// This machine's memory, MB (none where it cannot be read).
+pub fn host_memory_mb() -> Option<u64> {
+    super::devsim::host_memory_mb()
+}
+
+/// Every preset with whether it fits a machine of `total_mb` as VMs (`vms`) or processes: what
+/// the GUI offers, a preset that does not fit greyed out with its reason. Nothing starts.
+pub fn preset_fits(vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
+    super::devsim::preset_fits(vms, total_mb)
+}
+
+/// `dev up` as `req` asks: a preset, or a custom layout. Its progress goes to the run's stderr
+/// line by line; the answer is the action document the CLI prints (`result.environment` the
+/// `dev status --quick` body). A start this machine cannot hold is refused before anything starts.
+pub fn dev_up(io: Io, req: &UpRequest) -> Result<Action, Failure> {
+    let req = req.clone();
+    call(io, None, |_, _| async move {
+        let choice = req.choice()?;
+        let opts = super::devsim::up_opts(&choice, !req.vms, None);
+        super::devenv::up_sized(opts, &choice.sizing, false).await
     })
 }

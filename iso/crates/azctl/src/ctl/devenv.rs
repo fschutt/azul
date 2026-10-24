@@ -264,16 +264,57 @@ pub fn up_plan(
     Ok(a)
 }
 
+/// [`up_plan`] of a start a preset sized (`sizing`), with what it asks of this machine's memory
+/// (`fit`): the preset in the summary and the details, the memory as a step, and a warning when
+/// it does not fit (the start itself is refused then).
+pub fn up_plan_sized(
+    opts: &dev::UpOpts,
+    sizing: &super::devsim::Sizing,
+    fit: &super::devsim::Fit,
+    already_up: bool,
+    leftovers: Option<&Path>,
+) -> anyhow::Result<Action> {
+    let mut a = up_plan(opts, already_up, leftovers)?;
+    if let Some(p) = sizing.preset {
+        a.summary = format!("{} (the {} preset)", a.summary, p.name());
+    }
+    // after the nodes' step: what they take of the machine
+    let at = a.steps.len().min(2);
+    a.steps
+        .insert(at, super::devsim::fit_step(fit, !opts.processes));
+    if let Some(why) = fit.reason.clone().filter(|_| !fit.fits) {
+        a.warnings.push(why);
+    }
+    if let Some(details) = a.details.as_object_mut() {
+        details.insert(
+            "preset".into(),
+            sizing.preset.map_or(Value::Null, |p| Value::from(p.name())),
+        );
+        details.insert("memory".into(), serde_json::to_value(fit)?);
+    }
+    Ok(a)
+}
+
 /// `dev up [--dry-run]`: the plan, or the start; the result is the environment
 /// (`dev status --quick`'s document) and whether it was up already.
 pub async fn up(opts: dev::UpOpts, dry_run: bool) -> anyhow::Result<Action> {
+    up_sized(opts, &super::devsim::Sizing::default(), dry_run).await
+}
+
+/// [`up`] with what a preset sized.
+pub async fn up_sized(
+    opts: dev::UpOpts,
+    sizing: &super::devsim::Sizing,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let already = dev::dev_json_path().exists();
     let dir = dev::state_dir();
     let leftovers = (dir.join("sqld").exists() || dir.join("nodes").exists()) && !already;
     if dry_run {
-        return up_plan(&opts, already, leftovers.then_some(dir.as_path()));
+        let fit = super::devsim::up_fit(&opts, sizing, super::devsim::host_memory_mb())?;
+        return up_plan_sized(&opts, sizing, &fit, already, leftovers.then_some(dir.as_path()));
     }
-    dev::up(opts).await?;
+    dev::up_sized(opts, sizing).await?;
     let env = quick_status();
     let summary = if already {
         "The local environment is already up".to_string()

@@ -367,7 +367,7 @@ pub fn print_error(e: &anyhow::Error) {
 
 /// What a paid or destructive command answers: its plan under `--dry-run` (nothing changed), its
 /// outcome after `--yes` (AZCTL-JSON.md, "The action document").
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Action {
     pub action: String,
     pub dry_run: bool,
