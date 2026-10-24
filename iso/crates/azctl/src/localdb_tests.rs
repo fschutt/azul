@@ -48,7 +48,10 @@ fn token(with: &ed25519_dalek::SigningKey, claims: &Json) -> String {
 }
 
 fn rw() -> String {
-    token(&key(), &json!({"a": "rw", "exp": azinit::util::now() + 3600}))
+    token(
+        &key(),
+        &json!({"a": "rw", "exp": azinit::util::now() + 3600}),
+    )
 }
 
 /// A stand-in in memory that wants the test key's tokens.
@@ -97,7 +100,10 @@ async fn the_hrana_client_creates_a_table_inserts_and_reads_every_kind_of_value_
         .unwrap();
     assert_eq!(inserted[0].affected_rows, 1);
     assert_eq!(inserted[0].last_insert_rowid, Some(1));
-    let rows = c.query("select id, name, data, score, gone from t", vec![]).await.unwrap();
+    let rows = c
+        .query("select id, name, data, score, gone from t", vec![])
+        .await
+        .unwrap();
     assert_eq!(rows.cols, ["id", "name", "data", "score", "gone"]);
     assert_eq!(
         rows.rows,
@@ -121,9 +127,12 @@ async fn the_hrana_client_creates_a_table_inserts_and_reads_every_kind_of_value_
 async fn a_transaction_batch_commits_every_statement_or_none() {
     let db = standin();
     let c = client(&db, Some(rw()));
-    c.execute("create table k (id integer primary key, v text not null unique)", vec![])
-        .await
-        .unwrap();
+    c.execute(
+        "create table k (id integer primary key, v text not null unique)",
+        vec![],
+    )
+    .await
+    .unwrap();
     let ins = |v: &str| Stmt::new("insert into k (v) values (?)", vec![Value::Text(v.into())]);
     c.transaction(&[ins("a"), ins("b")]).await.unwrap();
     let err = c.transaction(&[ins("c"), ins("a")]).await.unwrap_err();
@@ -147,19 +156,38 @@ fn a_batchs_conditions_skip_the_steps_whose_condition_is_false() {
     let steps = json!([
         step(None, "create table c (x integer)"),
         step(None, "insert into nowhere values (1)"),
-        step(Some(json!({"type": "ok", "step": 0})), "insert into c values (2)"),
-        step(Some(json!({"type": "ok", "step": 1})), "insert into c values (3)"),
-        step(Some(json!({"type": "error", "step": 1})), "insert into c values (4)"),
-        step(Some(json!({"type": "not", "cond": {"type": "ok", "step": 2}})), "insert into c values (5)"),
         step(
-            Some(json!({"type": "and", "conds": [{"type": "ok", "step": 0}, {"type": "ok", "step": 2}]})),
+            Some(json!({"type": "ok", "step": 0})),
+            "insert into c values (2)"
+        ),
+        step(
+            Some(json!({"type": "ok", "step": 1})),
+            "insert into c values (3)"
+        ),
+        step(
+            Some(json!({"type": "error", "step": 1})),
+            "insert into c values (4)"
+        ),
+        step(
+            Some(json!({"type": "not", "cond": {"type": "ok", "step": 2}})),
+            "insert into c values (5)"
+        ),
+        step(
+            Some(
+                json!({"type": "and", "conds": [{"type": "ok", "step": 0}, {"type": "ok", "step": 2}]})
+            ),
             "insert into c values (6)"
         ),
         step(
-            Some(json!({"type": "or", "conds": [{"type": "ok", "step": 3}, {"type": "error", "step": 3}]})),
+            Some(
+                json!({"type": "or", "conds": [{"type": "ok", "step": 3}, {"type": "error", "step": 3}]})
+            ),
             "insert into c values (7)"
         ),
-        step(Some(json!({"type": "is_autocommit"})), "insert into c values (8)"),
+        step(
+            Some(json!({"type": "is_autocommit"})),
+            "insert into c values (8)"
+        ),
     ]);
     let (status, v) = pipeline(
         &db,
@@ -175,8 +203,14 @@ fn a_batchs_conditions_skip_the_steps_whose_condition_is_false() {
     let ran: Vec<bool> = results.iter().map(|x| !x.is_null()).collect();
     let failed: Vec<bool> = errors.iter().map(|x| !x.is_null()).collect();
     // step 3 is skipped (step 1 failed), so neither "ok 3" nor "error 3" holds for step 7
-    assert_eq!(ran, [true, false, true, false, true, false, true, false, true]);
-    assert_eq!(failed, [false, true, false, false, false, false, false, false, false]);
+    assert_eq!(
+        ran,
+        [true, false, true, false, true, false, true, false, true]
+    );
+    assert_eq!(
+        failed,
+        [false, true, false, false, false, false, false, false, false]
+    );
     assert_eq!(v["results"][1]["response"]["type"], "close");
     let (_, rows) = pipeline(&db, Some(&t), json!([exec("select x from c order by x")]));
     let xs: Vec<String> = rows["results"][0]["response"]["result"]["rows"]
@@ -197,12 +231,27 @@ fn a_request_without_a_valid_token_is_refused_as_sqld_refuses_it() {
     assert_eq!(pipeline(&db, None, select.clone()).0, 401, "no token");
     let other = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
     let forged = token(&other, &json!({"a": "rw"}));
-    assert_eq!(pipeline(&db, Some(&forged), select.clone()).0, 401, "another key's token");
-    let old = token(&key(), &json!({"a": "rw", "exp": azinit::util::now() - 3600}));
-    assert_eq!(pipeline(&db, Some(&old), select.clone()).0, 401, "an expired token");
+    assert_eq!(
+        pipeline(&db, Some(&forged), select.clone()).0,
+        401,
+        "another key's token"
+    );
+    let old = token(
+        &key(),
+        &json!({"a": "rw", "exp": azinit::util::now() - 3600}),
+    );
+    assert_eq!(
+        pipeline(&db, Some(&old), select.clone()).0,
+        401,
+        "an expired token"
+    );
     assert_eq!(pipeline(&db, Some("not.a.token"), select.clone()).0, 401);
     let forever = token(&key(), &json!({"a": "rw"}));
-    assert_eq!(pipeline(&db, Some(&forever), select.clone()).0, 200, "no expiry: Turso's never");
+    assert_eq!(
+        pipeline(&db, Some(&forever), select.clone()).0,
+        200,
+        "no expiry: Turso's never"
+    );
     assert_eq!(db.handle("GET", "/health", None, b"").status, 200);
 
     let ro = token(&key(), &json!({"a": "ro", "exp": azinit::util::now() + 60}));
@@ -212,7 +261,10 @@ fn a_request_without_a_valid_token_is_refused_as_sqld_refuses_it() {
         json!([exec("select 1 as one"), exec("create table w (x integer)")]),
     );
     assert_eq!(status, 200, "{v}");
-    assert_eq!(v["results"][0]["type"], "ok", "a read-only token reads: {v}");
+    assert_eq!(
+        v["results"][0]["type"], "ok",
+        "a read-only token reads: {v}"
+    );
     assert_eq!(v["results"][1]["type"], "error", "and does not write: {v}");
 }
 
@@ -234,7 +286,11 @@ async fn the_control_planes_schema_applies_on_the_stand_in() {
     let n = c.apply_schema(control).await.unwrap();
     assert!(n > 20, "{n} statements");
     c.apply_schema(tax).await.unwrap();
-    assert_eq!(c.apply_schema(control).await.unwrap(), n, "again: nothing breaks");
+    assert_eq!(
+        c.apply_schema(control).await.unwrap(),
+        n,
+        "again: nothing breaks"
+    );
     let info = c.query("pragma table_info(drives)", vec![]).await.unwrap();
     assert!(!info.is_empty(), "the tables are there");
 }
@@ -243,7 +299,11 @@ async fn the_control_planes_schema_applies_on_the_stand_in() {
 fn a_pipeline_that_leaves_a_transaction_open_has_it_rolled_back() {
     let db = standin();
     let t = rw();
-    pipeline(&db, Some(&t), json!([exec("create table o (x integer)"), {"type": "close"}]));
+    pipeline(
+        &db,
+        Some(&t),
+        json!([exec("create table o (x integer)"), {"type": "close"}]),
+    );
     let (status, v) = pipeline(
         &db,
         Some(&t),
@@ -255,7 +315,10 @@ fn a_pipeline_that_leaves_a_transaction_open_has_it_rolled_back() {
         Some(&t),
         json!([exec("select count(*) as n from o"), {"type": "get_autocommit"}]),
     );
-    assert_eq!(v["results"][0]["response"]["result"]["rows"][0][0]["value"], "0", "{v}");
+    assert_eq!(
+        v["results"][0]["response"]["result"]["rows"][0][0]["value"], "0",
+        "{v}"
+    );
     assert_eq!(v["results"][1]["response"]["is_autocommit"], true, "{v}");
 }
 
@@ -274,7 +337,10 @@ fn named_arguments_bind_with_their_prefix_or_without() {
             ]
         }}]),
     );
-    assert_eq!(v["results"][0]["response"]["result"]["rows"][0][0]["value"], "42", "{v}");
+    assert_eq!(
+        v["results"][0]["response"]["result"]["rows"][0][0]["value"], "42",
+        "{v}"
+    );
 }
 
 #[test]
@@ -317,12 +383,18 @@ fn a_disk_database_keeps_its_rows_across_a_restart() {
         pipeline(
             &db,
             Some(&t),
-            json!([exec("create table d (x integer)"), exec("insert into d values (5)")]),
+            json!([
+                exec("create table d (x integer)"),
+                exec("insert into d values (5)")
+            ]),
         );
     }
     let db = Standin::open(Some(dir.path()), Some(key().verifying_key())).unwrap();
     let (_, v) = pipeline(&db, Some(&t), json!([exec("select x from d")]));
-    assert_eq!(v["results"][0]["response"]["result"]["rows"][0][0]["value"], "5", "{v}");
+    assert_eq!(
+        v["results"][0]["response"]["result"]["rows"][0][0]["value"], "5",
+        "{v}"
+    );
     assert!(dir.path().join(DATA_FILE).is_file());
 }
 
@@ -330,7 +402,9 @@ fn a_disk_database_keeps_its_rows_across_a_restart() {
 fn the_public_key_file_sqld_reads_is_the_key_the_stand_in_checks_with() {
     let pem = azlin_proto::keys::ed::spki_pem(&key().verifying_key());
     assert_eq!(public_key_of_pem(&pem).unwrap(), key().verifying_key());
-    assert!(public_key_of_pem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n").is_err());
+    assert!(
+        public_key_of_pem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n").is_err()
+    );
 }
 
 /// A transport over a real socket: what the nodes and azctl use.
@@ -370,9 +444,17 @@ async fn the_stand_in_answers_the_same_over_its_own_port() {
     let base = format!("http://{addr}");
     let health = reqwest::get(format!("{base}/health")).await.unwrap();
     assert_eq!(health.status().as_u16(), 200);
-    let c = Client::new(OverHttp(reqwest::Client::new()), &format!("libsql://{addr}?tls=0"), Some(rw()));
-    c.execute("create table h (x integer)", vec![]).await.unwrap();
-    c.execute("insert into h values (?)", vec![Value::Integer(3)]).await.unwrap();
+    let c = Client::new(
+        OverHttp(reqwest::Client::new()),
+        &format!("libsql://{addr}?tls=0"),
+        Some(rw()),
+    );
+    c.execute("create table h (x integer)", vec![])
+        .await
+        .unwrap();
+    c.execute("insert into h values (?)", vec![Value::Integer(3)])
+        .await
+        .unwrap();
     let rows = c.query("select x from h", vec![]).await.unwrap();
     assert_eq!(rows.rows, vec![vec![Value::Integer(3)]]);
     let anonymous = Client::new(OverHttp(reqwest::Client::new()), &base, None);

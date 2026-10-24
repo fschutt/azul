@@ -29,7 +29,10 @@ fn a_signal_to_a_process_group_ends_its_children_too() {
     let grandchild_file = dir.path().join("grandchild");
     let mut cmd = std::process::Command::new("/bin/sh");
     cmd.arg("-c")
-        .arg(format!("sleep 30 & echo $! > '{}'; wait", grandchild_file.display()))
+        .arg(format!(
+            "sleep 30 & echo $! > '{}'; wait",
+            grandchild_file.display()
+        ))
         .process_group(0);
     let child = cmd.spawn().expect("spawns");
     let pid = child.id();

@@ -107,7 +107,10 @@ fn the_stack_plan_says_what_would_start_and_starts_nothing() {
     let (io, _, _) = io_in(dir.path());
     let s = stack_plan(io, &StackRequest::default()).expect("a plan");
     assert!(s.on(Component::ControlDb) && s.on(Component::Storage));
-    assert!(!dir.path().join("dev").join("dev.json").exists(), "nothing started");
+    assert!(
+        !dir.path().join("dev").join("dev.json").exists(),
+        "nothing started"
+    );
 }
 
 #[test]
@@ -116,12 +119,19 @@ fn a_stack_that_does_not_run_is_stopped_and_has_nothing_to_check_or_open() {
     let (io, _, _) = io_in(dir.path());
     let st = stack_status(io, false).expect("a status");
     assert_eq!(st.state, StackState::Stopped);
-    assert!(st.parts.iter().all(|p| p.state == PartState::Off), "{:?}", st.parts);
+    assert!(
+        st.parts.iter().all(|p| p.state == PartState::Off),
+        "{:?}",
+        st.parts
+    );
     assert_eq!(st.parts.len(), Component::ALL.len());
     let (io, _, _) = io_in(dir.path());
     assert_eq!(stack_check(io).unwrap_err().kind, "no_environment");
     let (io, _, _) = io_in(dir.path());
-    assert_eq!(open_azdrive(io, TestProfile::A).unwrap_err().kind, "no_environment");
+    assert_eq!(
+        open_azdrive(io, TestProfile::A).unwrap_err().kind,
+        "no_environment"
+    );
 }
 
 /// Without QEMU the servers cannot run as VMs: the GUI greys VM mode out with a plain reason and

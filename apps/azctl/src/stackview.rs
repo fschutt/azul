@@ -3,7 +3,10 @@
 
 use azul::prelude::*;
 
-use azctl::api::{Component, LocalStack, PartState, PartStatus, StackRequest, StackState, StackStatus, TestProfile};
+use azctl::api::{
+    Component, LocalStack, PartState, PartStatus, StackRequest, StackState, StackStatus,
+    TestProfile,
+};
 
 use crate::{
     forms::Field,
@@ -63,7 +66,14 @@ fn part_tone(s: PartState) -> Tone {
 }
 
 /// A button that acts, or says why it cannot.
-fn act_or(label: &str, id: &str, app: &RefAny, act: StackAct, blocked: Option<String>, main: bool) -> Dom {
+fn act_or(
+    label: &str,
+    id: &str,
+    app: &RefAny,
+    act: StackAct,
+    blocked: Option<String>,
+    main: bool,
+) -> Dom {
     match blocked {
         Some(why) => unable(label, &why, id),
         None if main => ui::primary(label, id, app, Act::Stack(act)),
@@ -147,9 +157,30 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
             stackcard::start_blocked(state, problems.as_deref()),
             true,
         ),
-        act_or("azctl-stack-stop", "stack-stop", app, StackAct::Stop, stackcard::stop_blocked(state), false),
-        act_or("azctl-stack-wipe", "stack-wipe", app, StackAct::WipeAsk, None, false),
-        act_or("azctl-stack-check", "stack-check", app, StackAct::Check, stackcard::check_blocked(state), false),
+        act_or(
+            "azctl-stack-stop",
+            "stack-stop",
+            app,
+            StackAct::Stop,
+            stackcard::stop_blocked(state),
+            false,
+        ),
+        act_or(
+            "azctl-stack-wipe",
+            "stack-wipe",
+            app,
+            StackAct::WipeAsk,
+            None,
+            false,
+        ),
+        act_or(
+            "azctl-stack-check",
+            "stack-check",
+            app,
+            StackAct::Check,
+            stackcard::check_blocked(state),
+            false,
+        ),
         act_or(
             "azctl-stack-open-a",
             "stack-open-a",
@@ -169,7 +200,10 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
     ]));
     if let Some(why) = &problems {
         body.add_child(ui::note(
-            t_args("azctl-stack-cannot-start", &[("why", Arg::from(why.as_str()))]),
+            t_args(
+                "azctl-stack-cannot-start",
+                &[("why", Arg::from(why.as_str()))],
+            ),
             Tone::Warn,
         ));
     }
@@ -182,20 +216,36 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
         ask.add_child(ui::note(
             t_args(
                 "azctl-stack-wipe-ask",
-                &[("word", Arg::from(stackcard::wipe_word())), ("dir", Arg::from(dir))],
+                &[
+                    ("word", Arg::from(stackcard::wipe_word())),
+                    ("dir", Arg::from(dir)),
+                ],
             ),
             Tone::Bad,
         ));
         // the field says nothing back while it is typed in: Wipe checks the word when pressed
         ask.add_child(form_row(vec![
-            field("azctl-stack-wipe-type", Field::StackWipeWord, s, app, "stack-wipe-word", "", 160.0),
+            field(
+                "azctl-stack-wipe-type",
+                Field::StackWipeWord,
+                s,
+                app,
+                "stack-wipe-word",
+                "",
+                160.0,
+            ),
             ui::button(
                 "azctl-stack-wipe-confirm",
                 "stack-wipe-confirm",
                 app,
                 Act::Stack(StackAct::WipeConfirm),
             ),
-            ui::button("azctl-stack-wipe-cancel", "stack-wipe-cancel", app, Act::Stack(StackAct::WipeCancel)),
+            ui::button(
+                "azctl-stack-wipe-cancel",
+                "stack-wipe-cancel",
+                app,
+                Act::Stack(StackAct::WipeCancel),
+            ),
         ]));
         body.add_child(ask);
     }
@@ -223,7 +273,8 @@ fn part_row(s: &AzCtl, app: &RefAny, p: &PartStatus, state: StackState) -> Dom {
     let mut row = vec![
         div(&format!("{} width: 200px;", look::CELL)).with_child(text(stackcard::part_name(c))),
         badge(stackcard::part_state_words(p.state), part_tone(p.state)),
-        div(&format!("{} flex-grow: 1;", look::CELL)).with_child(text(p.address.clone().unwrap_or_default())),
+        div(&format!("{} flex-grow: 1;", look::CELL))
+            .with_child(text(p.address.clone().unwrap_or_default())),
     ];
     if !p.logs.is_empty() {
         let label = if s.stack.log == Some(c) {
@@ -231,7 +282,12 @@ fn part_row(s: &AzCtl, app: &RefAny, p: &PartStatus, state: StackState) -> Dom {
         } else {
             "azctl-stack-log"
         };
-        row.push(ui::button(label, &format!("stack-log-{}", c.key()), app, Act::Stack(StackAct::Log(c))));
+        row.push(ui::button(
+            label,
+            &format!("stack-log-{}", c.key()),
+            app,
+            Act::Stack(StackAct::Log(c)),
+        ));
     }
     let restartable = state != StackState::Stopped && p.state != PartState::Off;
     if restartable {
@@ -276,16 +332,27 @@ pub fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: StackAct) {
             }
         }
         StackAct::Start => match current_request(s)
-            .and_then(|r| match azctl::api::vms_unavailable(&s.local_cfg).filter(|_| r.vms) {
-                Some(why) => Err(why),
-                None => Ok(r),
-            })
+            .and_then(
+                |r| match azctl::api::vms_unavailable(&s.local_cfg).filter(|_| r.vms) {
+                    Some(why) => Err(why),
+                    None => Ok(r),
+                },
+            )
             .and_then(|r| s.stack.plan(&s.local_cfg, &r).map(|_| r))
         {
-            Ok(r) => crate::submit(app, s, info, stackcard::start_args(&r), "dev stack up", true),
+            Ok(r) => crate::submit(
+                app,
+                s,
+                info,
+                stackcard::start_args(&r),
+                "dev stack up",
+                true,
+            ),
             Err(why) => crate::form_error(s, Page::Local, &why),
         },
-        StackAct::Stop => crate::submit(app, s, info, stackcard::stop_args(), "dev stack down", true),
+        StackAct::Stop => {
+            crate::submit(app, s, info, stackcard::stop_args(), "dev stack down", true)
+        }
         StackAct::WipeAsk => {
             s.stack.wiping = true;
             s.forms.clear(Field::StackWipeWord);
@@ -308,14 +375,39 @@ pub fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: StackAct) {
             }
         }
         StackAct::Restart(c) => {
-            crate::submit(app, s, info, stackcard::restart_args(c), "dev stack restart", true);
+            crate::submit(
+                app,
+                s,
+                info,
+                stackcard::restart_args(c),
+                "dev stack restart",
+                true,
+            );
         }
         StackAct::Log(c) => {
-            s.stack.log = if s.stack.log == Some(c) { None } else { Some(c) };
+            s.stack.log = if s.stack.log == Some(c) {
+                None
+            } else {
+                Some(c)
+            };
         }
-        StackAct::Check => crate::submit(app, s, info, stackcard::check_args(), "dev stack check", true),
+        StackAct::Check => crate::submit(
+            app,
+            s,
+            info,
+            stackcard::check_args(),
+            "dev stack check",
+            true,
+        ),
         StackAct::OpenAzdrive(p) => {
-            crate::submit(app, s, info, stackcard::open_args(p), "dev stack open-azdrive", false);
+            crate::submit(
+                app,
+                s,
+                info,
+                stackcard::open_args(p),
+                "dev stack open-azdrive",
+                false,
+            );
         }
     }
 }

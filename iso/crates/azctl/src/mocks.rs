@@ -263,11 +263,9 @@ pub fn host_args(args: &[String]) -> anyhow::Result<HostPlan> {
     }
     if let Some(url) = v.get("tick-url") {
         let every = match v.get("tick-every") {
-            Some(s) => s
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .ok_or_else(|| anyhow::anyhow!("mock-host: --tick-every takes seconds above 0, not {s}"))?,
+            Some(s) => s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                anyhow::anyhow!("mock-host: --tick-every takes seconds above 0, not {s}")
+            })?,
             None => 300,
         };
         plan.tick = Some((url.clone(), Duration::from_secs(every)));
@@ -299,7 +297,11 @@ where
 /// ends; one that stops ends the host (its log says why), so the stack sees it down.
 pub async fn host_main(args: Vec<String>) -> anyhow::Result<i32> {
     let plan = host_args(&args)?;
-    azinit::util::logging::init("[mock-host] ", azinit::util::logging::level_from_env(), true);
+    azinit::util::logging::init(
+        "[mock-host] ",
+        azinit::util::logging::level_from_env(),
+        true,
+    );
     let mut threads = Vec::new();
     if let Some(d) = plan.dav {
         let dav = Arc::new(crate::davmock::Dav::new(&d.root, d.user.as_deref())?);

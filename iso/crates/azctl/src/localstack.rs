@@ -8,12 +8,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::localcfg::{
-    on_base, DbEngine, DbSettings, LocalConfig, LocalServices, Preset, Role, APPS_DB_PORT, HOOK_PORT,
-    MEET_PORT, NODE_S3_PORT, SQLD_PORT, WATCHER_PORT,
+    on_base, DbEngine, DbSettings, LocalConfig, LocalServices, Preset, Role, APPS_DB_PORT,
+    HOOK_PORT, MEET_PORT, NODE_S3_PORT, SQLD_PORT, WATCHER_PORT,
 };
 
 /// A part of the stack. The order of [`Component::ALL`] is the order they start in.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Component {
     /// The control plane's database: the servers, the drives, the payments, the books.
@@ -263,7 +265,12 @@ pub struct LocalStack {
 }
 
 /// Why `c` cannot run on this machine, if it cannot.
-fn unavailable(c: Component, cfg: &LocalConfig, token_worker: bool, found: &Found) -> Option<String> {
+fn unavailable(
+    c: Component,
+    cfg: &LocalConfig,
+    token_worker: bool,
+    found: &Found,
+) -> Option<String> {
     let workers = |what: &str| {
         if !found.checkout {
             Some(format!(
@@ -325,7 +332,11 @@ impl LocalStack {
     /// Every reason the start cannot go ahead: a required part left out, a part asked for that
     /// this machine cannot run, AzMeet's server without the apps' database, a check without
     /// the token server or the payment sandbox.
-    pub fn plan(cfg: &LocalConfig, req: &StackRequest, found: &Found) -> Result<LocalStack, Vec<StackProblem>> {
+    pub fn plan(
+        cfg: &LocalConfig,
+        req: &StackRequest,
+        found: &Found,
+    ) -> Result<LocalStack, Vec<StackProblem>> {
         let token_worker = req.token_worker.unwrap_or_else(|| cfg.stack.token_worker());
         let asked = |c: Component| {
             if req.with.contains(&c) {
@@ -352,7 +363,10 @@ impl LocalStack {
             if c.required() && asked(c) == Some(false) {
                 problem(
                     c,
-                    format!("{} cannot be left out: the stack does not run without it", c.words()),
+                    format!(
+                        "{} cannot be left out: the stack does not run without it",
+                        c.words()
+                    ),
                 );
             }
             let mut on = c.required() || asked(c).unwrap_or(by_settings);
@@ -383,11 +397,13 @@ impl LocalStack {
             if asked(Component::Meet) == Some(true) {
                 problem(
                     Component::Meet,
-                    "AzMeet's server keeps its rooms in the apps' database: start that too".to_string(),
+                    "AzMeet's server keeps its rooms in the apps' database: start that too"
+                        .to_string(),
                 );
             } else if let Some(m) = parts.iter_mut().find(|p| p.component == Component::Meet) {
                 m.on = false;
-                m.why_not = Some("it keeps its rooms in the apps' database, which is left out".to_string());
+                m.why_not =
+                    Some("it keeps its rooms in the apps' database, which is left out".to_string());
             }
         }
         if req.check {

@@ -34,7 +34,8 @@ use super::devsim::UpRequest;
 use super::out::{self, Action};
 use super::workers::{self, Inputs, Runner, Worker};
 use crate::localcfg::{
-    self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, DAV_ADMIN_PORT, DAV_PORT, HOOK_PORT,
+    self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, DAV_ADMIN_PORT, DAV_PORT,
+    HOOK_PORT,
 };
 use crate::localstack::{
     self, part_state, stack_state, CheckOutcome, CheckStep, Component, Found, LocalStack, Part,
@@ -158,7 +159,10 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
     std::fs::create_dir_all(p.keys.join("apps-db"))?;
     let seed_path = p.apps_db_seed();
     if !seed_path.exists() {
-        write_private(&seed_path, azlin_proto::keys::Seed::generate().to_b64().as_bytes())?;
+        write_private(
+            &seed_path,
+            azlin_proto::keys::Seed::generate().to_b64().as_bytes(),
+        )?;
     }
     let text = std::fs::read_to_string(&seed_path)
         .map_err(|e| anyhow::anyhow!("{}: {e}", seed_path.display()))?;
@@ -197,7 +201,6 @@ pub fn found_here(local: &LocalConfig) -> Found {
 fn checkout() -> Option<PathBuf> {
     dev::workspace_root().filter(|r| Worker::Token.dir(r).join("wrangler.toml").is_file())
 }
-
 
 /// The problems of a plan as the run's error: what to change, part by part.
 fn refused(problems: &[StackProblem]) -> anyhow::Error {
@@ -375,24 +378,25 @@ pub fn part_statuses(
         .iter()
         .map(|p| {
             let c = p.component;
-            let (procs, pids, logs): (Vec<ProcState>, Vec<u32>, Vec<String>) = if c == Component::Storage {
-                (
-                    nodes.iter().map(|n| of(n.pid)).collect(),
-                    nodes.iter().filter_map(|n| n.pid).collect(),
-                    nodes.iter().map(|n| n.log.clone()).collect(),
-                )
-            } else {
-                let names = c.processes(s.token_worker);
-                let found: Vec<Option<u32>> = names.iter().map(|n| look.pid(n)).collect();
-                (
-                    found.iter().map(|x| of(*x)).collect(),
-                    found.iter().flatten().copied().collect(),
-                    names
-                        .iter()
-                        .map(|n| dir.join(format!("{n}.log")).display().to_string())
-                        .collect(),
-                )
-            };
+            let (procs, pids, logs): (Vec<ProcState>, Vec<u32>, Vec<String>) =
+                if c == Component::Storage {
+                    (
+                        nodes.iter().map(|n| of(n.pid)).collect(),
+                        nodes.iter().filter_map(|n| n.pid).collect(),
+                        nodes.iter().map(|n| n.log.clone()).collect(),
+                    )
+                } else {
+                    let names = c.processes(s.token_worker);
+                    let found: Vec<Option<u32>> = names.iter().map(|n| look.pid(n)).collect();
+                    (
+                        found.iter().map(|x| of(*x)).collect(),
+                        found.iter().flatten().copied().collect(),
+                        names
+                            .iter()
+                            .map(|n| dir.join(format!("{n}.log")).display().to_string())
+                            .collect(),
+                    )
+                };
             let state = part_state(p.on, &procs, healthy(c));
             let detail = match state {
                 PartState::Off => p.why_not.clone(),
@@ -415,10 +419,9 @@ pub fn part_statuses(
 fn health_url(s: &LocalStack, c: Component) -> Option<String> {
     let url = s.url(c);
     match c {
-        Component::ControlDb
-        | Component::AppsDb
-        | Component::PaymentSandbox
-        | Component::Meet => Some(format!("{url}/health")),
+        Component::ControlDb | Component::AppsDb | Component::PaymentSandbox | Component::Meet => {
+            Some(format!("{url}/health"))
+        }
         Component::Relay => Some(format!("{url}/ping")),
         Component::LocalCa => Some(url),
         Component::TokenServer => Some(format!("{url}/v1/tiers")),
@@ -527,7 +530,12 @@ fn this_year() -> i64 {
 /// What the Workers of `s` are handed: the stack's addresses, its keys, the sandbox's own keys.
 async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<Inputs> {
     let need = |path: &Path| {
-        text_of(path).ok_or_else(|| anyhow::anyhow!("{} is missing: the stack's keys were not made", path.display()))
+        text_of(path).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} is missing: the stack's keys were not made",
+                path.display()
+            )
+        })
     };
     let both = |a: &Path, b: &Path| text_of(a).zip(text_of(b));
     let mut issuer_keys = String::new();
@@ -564,9 +572,15 @@ async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<In
         issuer_keys,
         issuer_year: this_year(),
         webhook_secret: need(&dir.join(dev::WEBHOOK_SECRET_FILE))?,
-        cash: both(&dir.join(dev::CASH_KEY_FILE), &dir.join(dev::CASH_MAIL_TO_FILE)),
+        cash: both(
+            &dir.join(dev::CASH_KEY_FILE),
+            &dir.join(dev::CASH_MAIL_TO_FILE),
+        ),
         acme: if s.on(Component::LocalCa) {
-            both(&dir.join(dev::ACME_ACCOUNT_FILE), &dir.join(dev::ACME_ZONE_TOKEN_FILE))
+            both(
+                &dir.join(dev::ACME_ACCOUNT_FILE),
+                &dir.join(dev::ACME_ZONE_TOKEN_FILE),
+            )
         } else {
             None
         },
@@ -600,19 +614,38 @@ async fn start_apps_db(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Re
         on_base(s.port_base, APPS_DB_PORT),
     )?;
     let url = s.url(Component::AppsDb);
-    wait_for("the apps' database", &format!("{url}/health"), DB_WAIT, &dir.join("apps-db.log")).await?;
+    wait_for(
+        "the apps' database",
+        &format!("{url}/health"),
+        DB_WAIT,
+        &dir.join("apps-db.log"),
+    )
+    .await?;
     let token = text_of(&p.apps_db_token()).unwrap_or_default();
-    let body = json!({"requests": [{"type": "execute", "stmt": {"sql": "select 1"}}, {"type": "close"}]});
+    let body =
+        json!({"requests": [{"type": "execute", "stmt": {"sql": "select 1"}}, {"type": "close"}]});
     let client = super::http::shared();
     let pipeline = format!("{url}/v2/pipeline");
-    let with = client.post(&pipeline).bearer_auth(&token).json(&body).send().await?.status();
-    anyhow::ensure!(with.is_success(), "the apps' database refused its own token ({with})");
+    let with = client
+        .post(&pipeline)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await?
+        .status();
+    anyhow::ensure!(
+        with.is_success(),
+        "the apps' database refused its own token ({with})"
+    );
     let without = client.post(&pipeline).json(&body).send().await?.status();
     anyhow::ensure!(
         without.as_u16() == 401,
         "the apps' database answered {without} without a token (want 401): its key is not checked"
     );
-    say!("the apps' database: {url} (the Workers' token {})", p.apps_db_token().display());
+    say!(
+        "the apps' database: {url} (the Workers' token {})",
+        p.apps_db_token().display()
+    );
     Ok(())
 }
 
@@ -677,8 +710,17 @@ async fn start_mocks(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
     cmd.args(mocks_args(s, dir));
     dev::stop(dir, dev::MOCKS);
     dev::spawn_named(dir, dev::MOCKS, cmd)?;
-    let admin = format!("http://127.0.0.1:{}/_stats", on_base(s.port_base, DAV_ADMIN_PORT));
-    wait_for("the stack's test stand-ins", &admin, DB_WAIT, &dir.join("mocks.log")).await?;
+    let admin = format!(
+        "http://127.0.0.1:{}/_stats",
+        on_base(s.port_base, DAV_ADMIN_PORT)
+    );
+    wait_for(
+        "the stack's test stand-ins",
+        &admin,
+        DB_WAIT,
+        &dir.join("mocks.log"),
+    )
+    .await?;
     crate::ctx::set_var(
         dev::DEV_DAV_ENV,
         format!("http://127.0.0.1:{}/", on_base(s.port_base, DAV_PORT)),
@@ -688,7 +730,12 @@ async fn start_mocks(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
 
 /// Starts the Workers `ws` of `s`, then waits for each (a Rust Worker compiles on its first
 /// start). The watcher's test webhook and its tick run in the mock host already.
-async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]) -> anyhow::Result<()> {
+async fn start_workers(
+    s: &LocalStack,
+    dir: &Path,
+    p: &StackPaths,
+    ws: &[Worker],
+) -> anyhow::Result<()> {
     if ws.is_empty() {
         return Ok(());
     }
@@ -704,17 +751,37 @@ async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]
             "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)",
         )
     })?;
-    let path = path_with(&runner.dir().map(Path::to_path_buf).into_iter().collect::<Vec<_>>());
+    let path = path_with(
+        &runner
+            .dir()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .collect::<Vec<_>>(),
+    );
     let i = inputs(s, dir, p).await?;
     for w in ws {
-        say!("the {} Worker: starting with {}", w.name(), runner.words().0.display());
+        say!(
+            "the {} Worker: starting with {}",
+            w.name(),
+            runner.words().0.display()
+        );
         workers::start(dir, *w, &runner, &checkout, worker_port(s, *w), &i, &path)?;
     }
     for w in ws {
         let url = format!("http://127.0.0.1:{}{}", worker_port(s, *w), w.health_path());
         let log = dir.join(format!("{}.log", w.process()));
-        wait_for(&format!("the {} Worker", w.name()), &url, workers::START_WAIT, &log).await?;
-        say!("the {} Worker: http://127.0.0.1:{}", w.name(), worker_port(s, *w));
+        wait_for(
+            &format!("the {} Worker", w.name()),
+            &url,
+            workers::START_WAIT,
+            &log,
+        )
+        .await?;
+        say!(
+            "the {} Worker: http://127.0.0.1:{}",
+            w.name(),
+            worker_port(s, *w)
+        );
     }
     Ok(())
 }
@@ -741,11 +808,26 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
         let token = s.url(Component::TokenServer);
         let client = super::http::shared();
         // the token server reads the new ladder at its next tick
-        let tick = client.post(format!("{token}/v1/dev/tick")).send().await?.status();
-        anyhow::ensure!(tick.is_success(), "the token server did not take the tick ({tick}) at {token}");
-        let tiers: Value = client.get(format!("{token}/v1/tiers")).send().await?.json().await?;
+        let tick = client
+            .post(format!("{token}/v1/dev/tick"))
+            .send()
+            .await?
+            .status();
+        anyhow::ensure!(
+            tick.is_success(),
+            "the token server did not take the tick ({tick}) at {token}"
+        );
+        let tiers: Value = client
+            .get(format!("{token}/v1/tiers"))
+            .send()
+            .await?
+            .json()
+            .await?;
         let version = ladder_version(&tiers).unwrap_or(0);
-        anyhow::ensure!(version >= 1, "the token server sells no signed price ladder");
+        anyhow::ensure!(
+            version >= 1,
+            "the token server sells no signed price ladder"
+        );
         say!("the price ladder: version {version}, signed with the map key, sold by the token server");
     }
     super::secrets::list_doc(cfg)?;
@@ -758,7 +840,11 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
     super::config::write_private(&file, &sealed)?;
     let back = super::backup::decode(&super::secrets::decrypt(&std::fs::read(&file)?)?)?;
     let drill = super::backup::drill(&back)?;
-    anyhow::ensure!(drill.ok, "the encrypted backup does not open: {}", file.display());
+    anyhow::ensure!(
+        drill.ok,
+        "the encrypted backup does not open: {}",
+        file.display()
+    );
     say!(
         "the secrets repo: {}; an encrypted backup drilled: {}",
         repo.display(),
@@ -804,8 +890,12 @@ async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result
     say!("the local stack: {}", words.join(", "));
     say!("step 1 of 5: the stack's keys");
     dev::dev_secret_env_public();
-    let control = super::control::jwt_seed(DEV_ENV)
-        .ok_or_else(|| anyhow::anyhow!("the local environment's control-plane key is missing in {}", dir.display()))?;
+    let control = super::control::jwt_seed(DEV_ENV).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the local environment's control-plane key is missing in {}",
+            dir.display()
+        )
+    })?;
     let p = StackPaths::of(dir);
     make_keys(&p, &control)?;
 
@@ -829,7 +919,14 @@ async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result
     }
 
     let ws = workers_of(s);
-    say!("step 4 of 5: the Workers ({})", if ws.is_empty() { "none".to_string() } else { ws.iter().map(|w| w.name()).collect::<Vec<_>>().join(", ") });
+    say!(
+        "step 4 of 5: the Workers ({})",
+        if ws.is_empty() {
+            "none".to_string()
+        } else {
+            ws.iter().map(|w| w.name()).collect::<Vec<_>>().join(", ")
+        }
+    );
     start_workers(s, dir, &p, &ws).await?;
 
     say!("step 5 of 5: the operator's first steps");
@@ -1061,9 +1158,13 @@ pub fn open_azdrive(profile: TestProfile, dry_run: bool) -> anyhow::Result<Actio
     let mut a = Action::new(
         "dev stack open-azdrive",
         dry_run,
-        format!("Open AzDrive as test profile {} on the local stack", profile.key().to_uppercase()),
+        format!(
+            "Open AzDrive as test profile {} on the local stack",
+            profile.key().to_uppercase()
+        ),
     );
-    a.steps.push(format!("start {} {}", bin.display(), l.args.join(" ")));
+    a.steps
+        .push(format!("start {} {}", bin.display(), l.args.join(" ")));
     a.steps.push(format!(
         "its own data, drives and keyring file in {}: the login keychain is never asked",
         l.dir.display()
@@ -1240,13 +1341,14 @@ pub struct UpArgs {
 /// (`usage`).
 pub fn request_of(a: &UpArgs) -> anyhow::Result<StackRequest> {
     let usage = |m: String| out::err(out::USAGE, m);
-    let custom = (a.nodes.is_some() || a.layout.is_some() || a.disks_per_node.is_some()).then(|| {
-        localstack::CustomStart {
-            nodes: a.nodes,
-            layout: a.layout.clone(),
-            disks_per_node: a.disks_per_node,
-        }
-    });
+    let custom =
+        (a.nodes.is_some() || a.layout.is_some() || a.disks_per_node.is_some()).then(|| {
+            localstack::CustomStart {
+                nodes: a.nodes,
+                layout: a.layout.clone(),
+                disks_per_node: a.disks_per_node,
+            }
+        });
     let preset = match a.preset.as_deref() {
         Some(w) => {
             let p = Preset::parse(w)
@@ -1292,7 +1394,8 @@ pub fn plan_action(s: &LocalStack) -> Action {
     let shape = match &s.custom {
         Some(c) => format!(
             "{} servers as {how}, layout {}",
-            c.nodes.map_or_else(|| "as many".to_string(), |n| n.to_string()),
+            c.nodes
+                .map_or_else(|| "as many".to_string(), |n| n.to_string()),
             c.layout.as_deref().unwrap_or("2+1")
         ),
         None => format!("the {} preset as {how}", s.preset.name()),
@@ -1333,7 +1436,11 @@ pub fn plan_action(s: &LocalStack) -> Action {
 
 /// A start's outcome in a sentence: how many of its parts run.
 fn up_summary(st: &StackStatus) -> String {
-    let on: Vec<&PartStatus> = st.parts.iter().filter(|p| p.state != PartState::Off).collect();
+    let on: Vec<&PartStatus> = st
+        .parts
+        .iter()
+        .filter(|p| p.state != PartState::Off)
+        .collect();
     let running = on.iter().filter(|p| p.state == PartState::Running).count();
     format!(
         "The local stack is {}: {running} of {} parts run",
@@ -1391,21 +1498,28 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
             let st = up(cfg, &req).await?;
             let mut a = Action::new("dev stack up", false, up_summary(&st));
             if let Some(c) = st.check.as_ref().filter(|_| req.check) {
-                a.warnings.extend(c.first_failure().map(|f| check_summary_of(f)));
+                a.warnings
+                    .extend(c.first_failure().map(|f| check_summary_of(f)));
             }
             a.finish(json!({ "stack": st }));
-            out::emit(&a, |a| format!("{}\n{}", a.summary, localstack::status_text(&st)))?;
+            out::emit(&a, |a| {
+                format!("{}\n{}", a.summary, localstack::status_text(&st))
+            })?;
             let failed = req.check && st.check.as_ref().is_some_and(|c| !c.ok);
             Ok(i32::from(failed))
         }
         StackCmd::Down { dry_run } => {
             let a = super::devenv::down(false, dry_run, yes).await?;
-            out::emit(&a, |a| super::devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+            out::emit(&a, |a| {
+                super::devenv::action_text(a, |a| format!("{}\n", a.summary))
+            })?;
             Ok(0)
         }
         StackCmd::Wipe { dry_run } => {
             let a = super::devenv::down(true, dry_run, yes).await?;
-            out::emit(&a, |a| super::devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+            out::emit(&a, |a| {
+                super::devenv::action_text(a, |a| format!("{}\n", a.summary))
+            })?;
             Ok(0)
         }
         StackCmd::Status { ask } => {
@@ -1439,10 +1553,13 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
             Ok(i32::from(!c.ok))
         }
         StackCmd::OpenAzdrive { profile, dry_run } => {
-            let p = TestProfile::parse(&profile)
-                .ok_or_else(|| out::err(out::USAGE, format!("test profile a or b, not {profile}")))?;
+            let p = TestProfile::parse(&profile).ok_or_else(|| {
+                out::err(out::USAGE, format!("test profile a or b, not {profile}"))
+            })?;
             let a = open_azdrive(p, dry_run)?;
-            out::emit(&a, |a| super::devenv::action_text(a, super::devenv::result_text))?;
+            out::emit(&a, |a| {
+                super::devenv::action_text(a, super::devenv::result_text)
+            })?;
             Ok(0)
         }
     }

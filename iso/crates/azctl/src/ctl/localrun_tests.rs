@@ -162,8 +162,15 @@ fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() 
     }
     assert_eq!(s.need, Need::Always);
     let a = r.items.iter().find(|i| i.tool == Tool::Azinit).unwrap();
-    assert!(a.used.is_none(), "the chosen one is gone: nothing is used in its place");
-    assert_eq!(a.need, Need::Optional, "azctl runs a process-mode node itself");
+    assert!(
+        a.used.is_none(),
+        "the chosen one is gone: nothing is used in its place"
+    );
+    assert_eq!(
+        a.need,
+        Need::Optional,
+        "azctl runs a process-mode node itself"
+    );
     let relay = r.items.iter().find(|i| i.tool == Tool::IrohRelay).unwrap();
     assert_eq!(relay.need, Need::Always, "the relay is on");
     let fields: Vec<&str> = r.problems.iter().map(|p| p.field.as_str()).collect();
@@ -190,7 +197,11 @@ fn sqld_is_needed_only_when_the_settings_choose_it() {
     let r = report();
     drop(entered);
     let s = r.items.iter().find(|i| i.tool == Tool::Sqld).unwrap();
-    assert_eq!(s.need, Need::Optional, "the built-in database needs no sqld");
+    assert_eq!(
+        s.need,
+        Need::Optional,
+        "the built-in database needs no sqld"
+    );
     let mut chosen = in_dir(dir.path());
     chosen.db.engine = Some(DbEngine::Sqld);
     let (_run, entered) = begin(io().with_local(chosen));
@@ -207,7 +218,10 @@ fn a_missing_sqld_points_at_the_built_in_database() {
     let (_run, entered) = begin(io());
     let cli = missing(&Missing::NotFound(Tool::Sqld)).to_string();
     drop(entered);
-    assert!(cli.contains("AZLIN_DEV_DB") && cli.contains("AZLIN_SQLD"), "{cli}");
+    assert!(
+        cli.contains("AZLIN_DEV_DB") && cli.contains("AZLIN_SQLD"),
+        "{cli}"
+    );
     assert!(!cli.contains("run `azctl build fetch`, or"), "{cli}");
     let (_run, entered) = begin(io().with_local(LocalConfig::default()));
     let gui = missing(&Missing::NotFound(Tool::Sqld)).to_string();

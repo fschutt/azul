@@ -18,7 +18,10 @@ fn inputs() -> Inputs {
         issuer_keys: r#"{"1TB":{"2026":"k"}}"#.into(),
         issuer_year: 2026,
         webhook_secret: "whsec_abc".into(),
-        cash: Some(("cash_key".into(), r#"{"name":"Azlin local test environment"}"#.into())),
+        cash: Some((
+            "cash_key".into(),
+            r#"{"name":"Azlin local test environment"}"#.into(),
+        )),
         acme: None,
         sandbox_keys: Some(json!({"providers": {
             "fake-stripe": {
@@ -56,22 +59,39 @@ fn the_token_workers_secrets_are_the_stacks_own_and_its_settings_name_the_sandbo
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
     }
-    assert!(!text.contains("ACME_ACCOUNT_KEY"), "no CA's key without one");
+    assert!(
+        !text.contains("ACME_ACCOUNT_KEY"),
+        "no CA's key without one"
+    );
     let vars = worker_vars(Worker::Token, &inputs());
     assert!(has(&vars, "BASE_URL", "http://127.0.0.1:8081"));
     assert!(has(&vars, "DEV", "1"));
     assert!(has(&vars, "LONG_LIVED", "0"));
     assert!(has(&vars, "ISSUER_YEAR", "2026"));
-    assert!(has(&vars, "PROVIDERS", "fake-ebanx:test,fake-stripe:test"), "{vars:?}");
-    assert!(has(&vars, "PROVIDER_FAKE_STRIPE_API", "http://127.0.0.1:8784/stripe"));
+    assert!(
+        has(&vars, "PROVIDERS", "fake-ebanx:test,fake-stripe:test"),
+        "{vars:?}"
+    );
+    assert!(has(
+        &vars,
+        "PROVIDER_FAKE_STRIPE_API",
+        "http://127.0.0.1:8784/stripe"
+    ));
     assert!(has(&vars, "PROVIDER_FAKE_STRIPE_PUBLIC", "pk_test_1"));
-    assert!(has(&vars, "PROVIDER_FAKE_STRIPE_FIELDS_PAGE", "http://127.0.0.1:8784/stripe/fields"));
+    assert!(has(
+        &vars,
+        "PROVIDER_FAKE_STRIPE_FIELDS_PAGE",
+        "http://127.0.0.1:8784/stripe/fields"
+    ));
     assert!(has(&vars, "PROVIDER_FAKE_EBANX_METHODS", "pix,boleto"));
     assert!(has(&vars, "PROVIDER_FAKE_EBANX_JWS_KID", "kid-1"));
     let mut bare = inputs();
     bare.sandbox_keys = None;
     let vars = worker_vars(Worker::Token, &bare);
-    assert!(!vars.iter().any(|(n, _)| n == "PROVIDERS"), "no sandbox: no provider");
+    assert!(
+        !vars.iter().any(|(n, _)| n == "PROVIDERS"),
+        "no sandbox: no provider"
+    );
 }
 
 #[test]
@@ -86,13 +106,21 @@ fn the_watcher_pages_the_test_webhook_and_meet_keeps_its_rooms_in_the_apps_datab
     ] {
         assert!(w.lines().any(|l| l == line), "{line} in\n{w}");
     }
-    assert!(has(&worker_vars(Worker::Watcher, &inputs()), "DOWN_SECS", "60"));
+    assert!(has(
+        &worker_vars(Worker::Watcher, &inputs()),
+        "DOWN_SECS",
+        "60"
+    ));
     let m = dev_vars(Worker::Meet, &inputs()).unwrap();
     assert_eq!(
         m,
         "LIBSQL_URL='http://127.0.0.1:8082'\nLIBSQL_AUTH_TOKEN='ey.apps.rw'\n"
     );
-    assert!(has(&worker_vars(Worker::Meet, &inputs()), "DOWNLOAD_URL", "https://azul.rs/"));
+    assert!(has(
+        &worker_vars(Worker::Meet, &inputs()),
+        "DOWNLOAD_URL",
+        "https://azul.rs/"
+    ));
 }
 
 #[test]
@@ -108,7 +136,10 @@ fn wrangler_runs_a_worker_on_its_port_with_its_state_and_its_settings() {
     let args = worker_args(
         8081,
         Path::new("/s/workers/token"),
-        &[("DEV".to_string(), "1".to_string()), ("BASE_URL".to_string(), "http://127.0.0.1:8081".to_string())],
+        &[
+            ("DEV".to_string(), "1".to_string()),
+            ("BASE_URL".to_string(), "http://127.0.0.1:8081".to_string()),
+        ],
     );
     assert_eq!(
         args,
@@ -130,7 +161,11 @@ fn wrangler_runs_a_worker_on_its_port_with_its_state_and_its_settings() {
     );
     let (p, lead) = Runner::Npx("/opt/homebrew/bin/npx".into()).words();
     assert_eq!(p, Path::new("/opt/homebrew/bin/npx"));
-    assert_eq!(lead, ["--yes", "wrangler@4.148.0", "dev"], "the pinned wrangler");
+    assert_eq!(
+        lead,
+        ["--yes", "wrangler@4.148.0", "dev"],
+        "the pinned wrangler"
+    );
     let (p, lead) = Runner::Wrangler("/c/node_modules/.bin/wrangler".into()).words();
     assert_eq!(p, Path::new("/c/node_modules/.bin/wrangler"));
     assert_eq!(lead, ["dev"]);
@@ -175,5 +210,9 @@ fn the_runner_is_wrangler_else_npx_on_the_path_or_in_homebrew() {
         "a wrangler anywhere wins over an npx"
     );
     let r = Runner::Npx(second.path().join("npx"));
-    assert_eq!(r.dir(), Some(second.path()), "node beside it goes on the Worker's PATH");
+    assert_eq!(
+        r.dir(),
+        Some(second.path()),
+        "node beside it goes on the Worker's PATH"
+    );
 }

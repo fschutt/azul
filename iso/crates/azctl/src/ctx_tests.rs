@@ -262,8 +262,15 @@ fn a_child_finds_programs_in_the_homebrew_folders_too() {
         .and_then(|(_, v)| v)
         .map(|v| v.to_string_lossy().into_owned())
         .unwrap_or_default();
-    assert!(path.starts_with("/usr/bin:/bin:"), "the run's own first: {path}");
+    assert!(
+        path.starts_with("/usr/bin:/bin:"),
+        "the run's own first: {path}"
+    );
     for b in crate::localcfg::HOMEBREW_BINS {
-        assert_eq!(path.split(':').filter(|p| p == &b).count(), 1, "{b} once in {path}");
+        assert_eq!(
+            path.split(':').filter(|p| p == &b).count(),
+            1,
+            "{b} once in {path}"
+        );
     }
 }

@@ -179,7 +179,12 @@ fn keys(parts: &[Component]) -> String {
 /// Start all: `dev stack up` with the request's shape and parts.
 #[must_use]
 pub fn start_args(r: &StackRequest) -> Vec<String> {
-    let mut a = words(&["dev", "stack", "up", if r.vms { "--vms" } else { "--processes" }]);
+    let mut a = words(&[
+        "dev",
+        "stack",
+        "up",
+        if r.vms { "--vms" } else { "--processes" },
+    ]);
     match &r.custom {
         Some(c) => {
             if let Some(n) = c.nodes {
@@ -294,7 +299,10 @@ pub fn check_words(c: &CheckOutcome) -> (bool, String) {
             false,
             t_args(
                 "azctl-stack-check-fails",
-                &[("step", Arg::from(f.name.as_str())), ("why", Arg::from(f.detail.as_str()))],
+                &[
+                    ("step", Arg::from(f.name.as_str())),
+                    ("why", Arg::from(f.detail.as_str())),
+                ],
             ),
         ),
     }

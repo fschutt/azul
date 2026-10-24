@@ -168,7 +168,9 @@ pub struct Inputs {
 /// A `.dev.vars` line with a literal value: single quotes, so JSON and keys pass as they are.
 fn dotenv(out: &mut String, name: &str, value: &str) -> Result<(), String> {
     if value.contains('\'') {
-        return Err(format!("{name}: a value with a single quote cannot go into .dev.vars"));
+        return Err(format!(
+            "{name}: a value with a single quote cannot go into .dev.vars"
+        ));
     }
     out.push_str(&format!("{name}='{value}'\n"));
     Ok(())
@@ -230,7 +232,11 @@ pub fn dev_vars(w: Worker, i: &Inputs) -> Result<String, String> {
             let hook = i.hook_url.trim_end_matches('/');
             dotenv(&mut out, "CONTROL_URL", &i.control_url)?;
             dotenv(&mut out, "CONTROL_TOKEN", &i.control_token)?;
-            dotenv(&mut out, "DISCORD_WEBHOOK", &format!("{hook}/discord/local"))?;
+            dotenv(
+                &mut out,
+                "DISCORD_WEBHOOK",
+                &format!("{hook}/discord/local"),
+            )?;
             // the second channel gets every notice, so a test sees both
             dotenv(&mut out, "ALERT_WEBHOOK", &format!("{hook}/hook/local"))?;
             dotenv(&mut out, "ALERT_SECOND", "always")?;

@@ -188,7 +188,9 @@ pub fn report() -> LocalReport {
                     }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
-                    Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => Need::Always,
+                    Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => {
+                        Need::Always
+                    }
                     Tool::Sqld => Need::Optional,
                     Tool::StateDir => Need::Always,
                 },

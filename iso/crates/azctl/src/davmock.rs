@@ -171,7 +171,10 @@ fn parse_range(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()
     let Some(h) = header else {
         return Ok(None);
     };
-    let spec = h.strip_prefix("bytes=").filter(|s| !s.contains(',')).ok_or(())?;
+    let spec = h
+        .strip_prefix("bytes=")
+        .filter(|s| !s.contains(','))
+        .ok_or(())?;
     let (first, last) = spec.split_once('-').ok_or(())?;
     if first.is_empty() {
         let n: u64 = last.parse().map_err(|_| ())?;
@@ -251,7 +254,8 @@ impl Dav {
             let want = format!("Basic {}", azlin_proto::b64(a.as_bytes()));
             if header(headers, "authorization") != Some(want.as_str()) {
                 return Some(
-                    Reply::text(401, "unauthorized\n").with("www-authenticate", "Basic realm=\"mockdav\""),
+                    Reply::text(401, "unauthorized\n")
+                        .with("www-authenticate", "Basic realm=\"mockdav\""),
                 );
             }
         }
@@ -261,14 +265,21 @@ impl Dav {
     }
 
     /// The answer to one WebDAV request; `headers` by their names in lowercase.
-    pub fn handle(&self, method: &str, target: &str, headers: &[(String, String)], body: &[u8]) -> Reply {
+    pub fn handle(
+        &self,
+        method: &str,
+        target: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Reply {
         if let Some(r) = self.gate(method, headers) {
             return r;
         }
         match method {
-            "OPTIONS" => Reply::text(200, "")
-                .with("dav", "1, 2")
-                .with("allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, MOVE"),
+            "OPTIONS" => Reply::text(200, "").with("dav", "1, 2").with(
+                "allow",
+                "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, MOVE",
+            ),
             "PUT" => self.put(target, body),
             "GET" => self.get(target, headers),
             "HEAD" => match self.local(target).filter(|p| p.is_file()) {
@@ -340,7 +351,8 @@ impl Dav {
         };
         let size = u64::try_from(data.len()).unwrap_or(u64::MAX);
         match parse_range(header(headers, "range"), size) {
-            Err(()) => Reply::text(416, "range not satisfiable\n").with("content-range", format!("bytes */{size}")),
+            Err(()) => Reply::text(416, "range not satisfiable\n")
+                .with("content-range", format!("bytes */{size}")),
             Ok(None) => Reply::new(200, &data, "application/octet-stream"),
             Ok(Some((start, end))) => {
                 let (s, e) = (
@@ -425,7 +437,8 @@ impl Dav {
             children.sort();
             entries.extend(children);
         }
-        let mut doc = String::from(r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">"#);
+        let mut doc =
+            String::from(r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">"#);
         for e in entries {
             let is_dir = e.is_dir();
             let mut href = self.href(&e);
@@ -433,7 +446,11 @@ impl Dav {
                 href.push('/');
             }
             let meta = std::fs::metadata(&e).ok();
-            let size = if is_dir { 0 } else { meta.as_ref().map_or(0, std::fs::Metadata::len) };
+            let size = if is_dir {
+                0
+            } else {
+                meta.as_ref().map_or(0, std::fs::Metadata::len)
+            };
             let mtime = meta
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -484,7 +501,10 @@ impl Dav {
             .and_then(Value::as_u64)
             .and_then(|s| u16::try_from(s).ok());
         f.full_after = v.get("full_after_bytes").and_then(Value::as_u64);
-        f.drop_puts = v.get("drop_puts").and_then(Value::as_u64).filter(|n| *n > 0);
+        f.drop_puts = v
+            .get("drop_puts")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0);
         f.puts = 0;
     }
 
@@ -590,7 +610,11 @@ pub async fn serve(dav: Arc<Dav>, listen: &str, admin: &str) -> anyhow::Result<(
     accept(dav_listener, dav, Port::Dav).await
 }
 
-async fn accept(listener: tokio::net::TcpListener, dav: Arc<Dav>, port: Port) -> anyhow::Result<()> {
+async fn accept(
+    listener: tokio::net::TcpListener,
+    dav: Arc<Dav>,
+    port: Port,
+) -> anyhow::Result<()> {
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
     use hyper::body::Incoming;
@@ -612,7 +636,11 @@ async fn accept(listener: tokio::net::TcpListener, dav: Arc<Dav>, port: Port) ->
                     let headers: Vec<(String, String)> = req
                         .headers()
                         .iter()
-                        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
+                        .filter_map(|(k, v)| {
+                            v.to_str()
+                                .ok()
+                                .map(|v| (k.as_str().to_string(), v.to_string()))
+                        })
                         .collect();
                     let body = http_body_util::Limited::new(req.into_body(), MAX_BODY)
                         .collect()
@@ -631,11 +659,14 @@ async fn accept(listener: tokio::net::TcpListener, dav: Arc<Dav>, port: Port) ->
                     for (k, v) in &reply.headers {
                         b = b.header(k, v);
                     }
-                    let answer = b.body(Full::new(Bytes::from(reply.body))).unwrap_or_else(|_| {
-                        let mut r = Response::new(Full::new(Bytes::from_static(b"internal error")));
-                        *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
-                        r
-                    });
+                    let answer = b
+                        .body(Full::new(Bytes::from(reply.body)))
+                        .unwrap_or_else(|_| {
+                            let mut r =
+                                Response::new(Full::new(Bytes::from_static(b"internal error")));
+                            *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+                            r
+                        });
                     Ok::<_, std::convert::Infallible>(answer)
                 }
             });

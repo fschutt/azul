@@ -89,7 +89,10 @@ impl Standin {
     ///
     /// # Errors
     /// The folder cannot be made, or SQLite cannot open the file.
-    pub fn open(dir: Option<&Path>, key: Option<ed25519_dalek::VerifyingKey>) -> anyhow::Result<Standin> {
+    pub fn open(
+        dir: Option<&Path>,
+        key: Option<ed25519_dalek::VerifyingKey>,
+    ) -> anyhow::Result<Standin> {
         let conn = match dir {
             Some(d) => {
                 std::fs::create_dir_all(d)?;
@@ -108,7 +111,13 @@ impl Standin {
     }
 
     /// The answer to one HTTP request: `authorization` is the request's header as sent.
-    pub fn handle(&self, method: &str, path: &str, authorization: Option<&str>, body: &[u8]) -> Reply {
+    pub fn handle(
+        &self,
+        method: &str,
+        path: &str,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> Reply {
         let path = path.split('?').next().unwrap_or_default();
         match (method, path) {
             ("GET", "/health") => Reply::text(200, "ok"),
@@ -127,7 +136,12 @@ impl Standin {
         };
         let req: Json = match serde_json::from_slice(body) {
             Ok(v) => v,
-            Err(e) => return Reply::json(400, &json!({ "error": format!("the body is no JSON: {e}") })),
+            Err(e) => {
+                return Reply::json(
+                    400,
+                    &json!({ "error": format!("the body is no JSON: {e}") }),
+                )
+            }
         };
         if req.get("baton").is_some_and(|b| !b.is_null()) {
             return Reply::json(
@@ -277,12 +291,16 @@ fn request(conn: &rusqlite::Connection, access: Access, r: &Json) -> Result<Json
                 .and_then(Json::as_str)
                 .ok_or_else(|| error("a sequence needs its sql: stored statements are not supported by the local stand-in"))?;
             if access == Access::ReadOnly {
-                return Err(error("Authorization forbidden: a read-only token runs no sequence here"));
+                return Err(error(
+                    "Authorization forbidden: a read-only token runs no sequence here",
+                ));
             }
             conn.execute_batch(sql).map_err(|e| sql_error(&e))?;
             Ok(json!({ "type": "sequence" }))
         }
-        Some("get_autocommit") => Ok(json!({ "type": "get_autocommit", "is_autocommit": conn.is_autocommit() })),
+        Some("get_autocommit") => {
+            Ok(json!({ "type": "get_autocommit", "is_autocommit": conn.is_autocommit() }))
+        }
         Some("close") => Ok(json!({ "type": "close" })),
         Some(other) => Err(error(format!(
             "the request {other} is not supported by the local stand-in for Turso"
@@ -306,11 +324,15 @@ fn parameter(st: &rusqlite::Statement<'_>, name: &str) -> Result<Option<usize>, 
 
 /// One statement: its columns, its rows, what it changed.
 fn execute(conn: &rusqlite::Connection, access: Access, stmt: &Json) -> Result<Json, Json> {
-    let sql = stmt
-        .get("sql")
-        .and_then(Json::as_str)
-        .ok_or_else(|| error("a statement needs its sql: stored statements are not supported by the local stand-in"))?;
-    let want_rows = stmt.get("want_rows").and_then(Json::as_bool).unwrap_or(true);
+    let sql = stmt.get("sql").and_then(Json::as_str).ok_or_else(|| {
+        error(
+            "a statement needs its sql: stored statements are not supported by the local stand-in",
+        )
+    })?;
+    let want_rows = stmt
+        .get("want_rows")
+        .and_then(Json::as_bool)
+        .unwrap_or(true);
     let mut st = conn.prepare(sql).map_err(|e| sql_error(&e))?;
     let readonly = st.readonly();
     if access == Access::ReadOnly && !readonly {
@@ -404,7 +426,12 @@ fn batch(conn: &rusqlite::Connection, access: Access, steps: &[Json]) -> Json {
 }
 
 /// Whether the condition `c` holds after the steps answered so far.
-fn condition(conn: &rusqlite::Connection, c: &Json, results: &[Json], errors: &[Json]) -> Result<bool, Json> {
+fn condition(
+    conn: &rusqlite::Connection,
+    c: &Json,
+    results: &[Json],
+    errors: &[Json],
+) -> Result<bool, Json> {
     let step = || -> Result<usize, Json> {
         c.get("step")
             .and_then(Json::as_u64)
@@ -541,7 +568,8 @@ pub async fn serve(listener: tokio::net::TcpListener, db: Arc<Standin>) -> anyho
                         .body(Full::new(Bytes::from(reply.body)))
                         .unwrap_or_else(|e| {
                             log::error!("local-db: an answer could not be built: {e}");
-                            let mut r = Response::new(Full::new(Bytes::from_static(b"internal error")));
+                            let mut r =
+                                Response::new(Full::new(Bytes::from_static(b"internal error")));
                             *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
                             r
                         });
@@ -594,7 +622,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         Some(f) => {
             let pem = std::fs::read_to_string(f)
                 .map_err(|e| anyhow::anyhow!("local-db: {}: {e}", f.display()))?;
-            Some(public_key_of_pem(&pem).map_err(|e| anyhow::anyhow!("local-db: {}: {e}", f.display()))?)
+            Some(
+                public_key_of_pem(&pem)
+                    .map_err(|e| anyhow::anyhow!("local-db: {}: {e}", f.display()))?,
+            )
         }
         None => None,
     };
@@ -604,9 +635,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         .map_err(|e| anyhow::anyhow!("local-db: {listen}: {e}"))?;
     log::info!(
         "a stand-in for Turso on http://{listen} ({}), tokens {}",
-        dir.as_ref()
-            .map_or_else(|| "in memory".to_string(), |d| d.join(DATA_FILE).display().to_string()),
-        if key_file.is_some() { "checked" } else { "not checked" }
+        dir.as_ref().map_or_else(
+            || "in memory".to_string(),
+            |d| d.join(DATA_FILE).display().to_string()
+        ),
+        if key_file.is_some() {
+            "checked"
+        } else {
+            "not checked"
+        }
     );
     serve(listener, db).await?;
     Ok(0)

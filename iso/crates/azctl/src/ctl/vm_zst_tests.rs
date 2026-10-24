@@ -19,9 +19,15 @@ fn a_blank_disk_unpacks_in_process_with_its_zeros_as_holes() {
     {
         use std::os::unix::fs::MetadataExt;
         let used = std::fs::metadata(&dest).unwrap().blocks() * 512;
-        assert!(used < data.len() as u64, "{used} bytes on disk: the zeros are holes");
+        assert!(
+            used < data.len() as u64,
+            "{used} bytes on disk: the zeros are holes"
+        );
     }
-    assert!(!dest.with_extension("part").exists(), "no half-written disk is left");
+    assert!(
+        !dest.with_extension("part").exists(),
+        "no half-written disk is left"
+    );
 }
 
 #[test]
@@ -31,5 +37,8 @@ fn a_file_that_is_no_zstd_is_refused_and_leaves_no_disk() {
     let dest = dir.path().join("disk0.img");
     std::fs::write(&src, b"not zstd at all").unwrap();
     assert!(unpack_zst(&src, &dest).is_err());
-    assert!(!dest.exists(), "a broken image leaves no disk a VM would boot with");
+    assert!(
+        !dest.exists(),
+        "a broken image leaves no disk a VM would boot with"
+    );
 }

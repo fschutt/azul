@@ -32,7 +32,9 @@ impl Sig {
 
 #[cfg(unix)]
 fn pid_of(pid: u32) -> Option<rustix::process::Pid> {
-    i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw)
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
 }
 
 #[cfg(unix)]

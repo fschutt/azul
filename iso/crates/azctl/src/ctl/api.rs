@@ -252,13 +252,13 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
 
 // ---- the whole local stack ------------------------------------------------------------------------
 
-/// The local stack's plan, parts and states, as the GUI's Local stack card shows them.
-pub use crate::localstack::{
-    CheckOutcome, CheckStep, Component, CustomStart, LocalStack, PartState, PartStatus, StackProblem,
-    StackRequest, StackState, StackStatus,
-};
 /// A computer AzDrive runs as on the local stack.
 pub use super::stack::TestProfile;
+/// The local stack's plan, parts and states, as the GUI's Local stack card shows them.
+pub use crate::localstack::{
+    CheckOutcome, CheckStep, Component, CustomStart, LocalStack, PartState, PartStatus,
+    StackProblem, StackRequest, StackState, StackStatus,
+};
 
 /// The plan of `req` under the run's local settings on this machine: each part on or off (with
 /// why), in order, on its port. Nothing starts.
@@ -272,24 +272,32 @@ pub fn stack_plan(io: Io, req: &StackRequest) -> Result<LocalStack, Failure> {
 /// status (with the check's outcome).
 pub fn stack_up(io: Io, req: &StackRequest) -> Result<StackStatus, Failure> {
     let req = req.clone();
-    call(io, None, |cfg, _| async move { super::stack::up(&cfg, &req).await })
+    call(io, None, |cfg, _| async move {
+        super::stack::up(&cfg, &req).await
+    })
 }
 
 /// `dev stack down`: every part stops; the data stays until the next start.
 pub fn stack_down(io: Io) -> Result<Action, Failure> {
-    call(io, None, |_, _| async move { super::devenv::down(false, false, true).await })
+    call(io, None, |_, _| async move {
+        super::devenv::down(false, false, true).await
+    })
 }
 
 /// `dev stack wipe`: its plan (`dry_run`), or the run the person confirmed (the GUI asks for the
 /// typed word before it calls this without `dry_run`): every part stops and the state goes.
 pub fn stack_wipe(io: Io, dry_run: bool) -> Result<Action, Failure> {
-    call(io, None, move |_, _| async move { super::devenv::down(true, dry_run, true).await })
+    call(io, None, move |_, _| async move {
+        super::devenv::down(true, dry_run, true).await
+    })
 }
 
 /// `dev stack status`: each part's state from its processes; `ask`: each part that runs is asked
 /// whether it answers.
 pub fn stack_status(io: Io, ask: bool) -> Result<StackStatus, Failure> {
-    call(io, None, move |_, _| async move { Ok(super::stack::status(ask).await) })
+    call(io, None, move |_, _| async move {
+        Ok(super::stack::status(ask).await)
+    })
 }
 
 /// `dev stack restart <part>`: the part again, with what it started with; the status after.
@@ -308,7 +316,9 @@ pub fn stack_check(io: Io) -> Result<CheckOutcome, Failure> {
 /// `dev stack open-azdrive --profile a|b`: AzDrive as a test profile on the running stack, its
 /// secrets in the profile's keyring file.
 pub fn open_azdrive(io: Io, profile: TestProfile) -> Result<Action, Failure> {
-    call(io, None, move |_, _| async move { super::stack::open_azdrive(profile, false) })
+    call(io, None, move |_, _| async move {
+        super::stack::open_azdrive(profile, false)
+    })
 }
 
 #[cfg(test)]

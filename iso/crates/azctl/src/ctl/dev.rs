@@ -1741,7 +1741,12 @@ pub fn db_args(
             }
         }
         DbEngine::Sqld => {
-            a.extend(["--db-path".into(), data, "--http-listen-addr".into(), listen]);
+            a.extend([
+                "--db-path".into(),
+                data,
+                "--http-listen-addr".into(),
+                listen,
+            ]);
         }
     }
     a.extend(["--auth-jwt-key-file".into(), key]);
@@ -2335,16 +2340,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
         super::workers::stop(&dir, w, checkout.as_deref());
     }
     for what in [
-        MOCKS,
-        "apps-db",
-        "lb",
-        "token",
-        "acme",
-        "sandbox",
-        "proxy",
-        "relay",
-        "sqld",
-        "dav",
+        MOCKS, "apps-db", "lb", "token", "acme", "sandbox", "proxy", "relay", "sqld", "dav",
     ] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
@@ -2399,12 +2395,24 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         "relay" => dev.iroh_relay.clone(),
-        "apps-db" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::APPS_DB_PORT))),
+        "apps-db" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::APPS_DB_PORT)
+        )),
         "worker-token" => Some(dev.token_url.clone()),
-        "worker-watcher" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::WATCHER_PORT))),
-        "worker-meet" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::MEET_PORT))),
+        "worker-watcher" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::WATCHER_PORT)
+        )),
+        "worker-meet" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::MEET_PORT)
+        )),
         // the off-site WebDAV stand-in's address (the host's other stand-ins are the stack's)
-        "mocks" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::DAV_PORT))),
+        "mocks" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::DAV_PORT)
+        )),
         _ => None,
     }
 }

@@ -88,10 +88,19 @@ fn the_local_environments_secrets_need_no_git_and_its_keys_come_first() {
     let seed = super::super::control::jwt_seed(DEV_ENV);
     let repo = crate::ctx::var(super::super::secrets::REPO_ENV).ok();
     drop(entered);
-    assert!(seed.is_some(), "the control plane's key is there without git");
+    assert!(
+        seed.is_some(),
+        "the control plane's key is there without git"
+    );
     let repo = std::path::PathBuf::from(repo.expect("the secrets repo is set for the run"));
-    assert!(repo.join(".age-recipients").is_file(), "the repo is laid out");
-    assert!(!repo.join(".git").exists(), "the throwaway repo keeps no history");
+    assert!(
+        repo.join(".age-recipients").is_file(),
+        "the repo is laid out"
+    );
+    assert!(
+        !repo.join(".git").exists(),
+        "the throwaway repo keeps no history"
+    );
 }
 
 /// A shipped AzCtl has no second binary: a process-mode node runs as azctl itself (`s3d` is a
@@ -117,7 +126,10 @@ fn a_node_runs_as_azctl_itself_unless_the_settings_name_a_node_program() {
     let (_run, entered) = begin(io().with_local(cfg));
     let gone = node_program();
     drop(entered);
-    assert!(gone.is_err(), "a chosen program that is gone is said, never replaced");
+    assert!(
+        gone.is_err(),
+        "a chosen program that is gone is said, never replaced"
+    );
     assert_eq!(NODE_ROLE, "s3d");
 }
 
@@ -128,16 +140,38 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
     use std::ffi::OsStr;
     use std::io::{Error, ErrorKind};
     let missing = Error::from(ErrorKind::NotFound);
-    let qemu = super::super::localrun::spawn_error("n1", OsStr::new("/opt/homebrew/bin/qemu-system-aarch64"), &missing).to_string();
-    assert!(qemu.contains("QEMU is not installed") && qemu.contains("brew install qemu"), "{qemu}");
-    let sqld = super::super::localrun::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
+    let qemu = super::super::localrun::spawn_error(
+        "n1",
+        OsStr::new("/opt/homebrew/bin/qemu-system-aarch64"),
+        &missing,
+    )
+    .to_string();
+    assert!(
+        qemu.contains("QEMU is not installed") && qemu.contains("brew install qemu"),
+        "{qemu}"
+    );
+    let sqld =
+        super::super::localrun::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
     assert!(sqld.contains("sqld") && sqld.contains("built-in"), "{sqld}");
-    let node = super::super::localrun::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
+    let node =
+        super::super::localrun::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
     assert!(node.contains("Node.js"), "{node}");
-    let other = super::super::localrun::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();
-    assert!(other.contains("frobnicate") && other.contains("not found"), "{other}");
-    let denied = super::super::localrun::spawn_error("x", OsStr::new("/bin/thing"), &Error::from(ErrorKind::PermissionDenied)).to_string();
-    assert!(denied.contains("/bin/thing") && denied.to_lowercase().contains("permission"), "{denied}");
+    let other =
+        super::super::localrun::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();
+    assert!(
+        other.contains("frobnicate") && other.contains("not found"),
+        "{other}"
+    );
+    let denied = super::super::localrun::spawn_error(
+        "x",
+        OsStr::new("/bin/thing"),
+        &Error::from(ErrorKind::PermissionDenied),
+    )
+    .to_string();
+    assert!(
+        denied.contains("/bin/thing") && denied.to_lowercase().contains("permission"),
+        "{denied}"
+    );
 }
 
 /// No keychain prompt from a debug build (every rebuild is a new code signature, and macOS asks
@@ -155,5 +189,9 @@ fn a_debug_build_never_asks_the_os_keychain() {
     let (_run, entered) = begin(io().with_var("AZLIN_KEYCHAIN", "macos"));
     let named = super::super::keychain::backend();
     drop(entered);
-    assert_eq!(named, super::super::keychain::Backend::MacOs, "a choice still wins");
+    assert_eq!(
+        named,
+        super::super::keychain::Backend::MacOs,
+        "a choice still wins"
+    );
 }
