@@ -365,48 +365,33 @@ dependencies = [
  "brotli",
  "bytes",
  "clap",
- "crypto_box",
  "crypto_secretbox",
- "data-encoding",
  "ed25519-dalek 3.0.0",
  "futures",
- "getrandom 0.3.4",
  "hex",
- "hmac 0.13.0",
  "http",
- "http-body",
  "http-body-util",
- "httpdate",
  "hyper",
  "hyper-util",
  "jsonwebtoken",
- "libc",
  "log",
  "mimalloc",
  "openraft",
  "postcard",
  "qrcode",
  "rcgen",
- "reed-solomon-simd",
  "reqwest 0.12.28",
- "roxmltree",
  "rusqlite",
  "rustls",
- "rustls-pki-types",
  "s3s",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-rustls",
  "toml 1.1.6+spec-1.1.0",
  "turmoil",
- "webpki-roots",
- "x25519-dalek 3.0.0",
  "zeroize",
 ]
 
@@ -442,7 +427,6 @@ dependencies = [
  "reed-solomon-erasure",
  "reed-solomon-simd",
  "reqwest 0.12.28",
- "roxmltree",
  "rusqlite",
  "rustix",
  "rustls",
@@ -472,7 +456,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
- "rand 0.9.5",
  "reqwest 0.12.28",
  "rustls",
  "serde",
@@ -4574,12 +4557,6 @@ dependencies = [
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
-
-[[package]]
-name = "roxmltree"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rsa"

@@ -34,43 +34,29 @@ tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 http = { workspace = true }
-http-body = { workspace = true }
 http-body-util = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
 s3s = { workspace = true }
 openraft = { workspace = true }
-reed-solomon-simd = { workspace = true }
 rustls = { workspace = true }
 aws-lc-rs = { workspace = true }
-tokio-rustls = { workspace = true }
 rcgen = { workspace = true }
-webpki-roots = { workspace = true }
-rustls-pki-types = { workspace = true }
 rusqlite = { workspace = true }
-crypto_box = { workspace = true }
 ed25519-dalek = { workspace = true }
-x25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
-hmac = { workspace = true }
 jsonwebtoken = { workspace = true }
-subtle = { workspace = true }
-getrandom = { workspace = true }
 mimalloc = { workspace = true }
 toml = { workspace = true }
-libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
-data-encoding = { workspace = true }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 clap = { workspace = true, optional = true }
-httpdate = { workspace = true }
 log = { workspace = true }
 brotli = { workspace = true }
 qrcode = { workspace = true, optional = true }
@@ -86,4 +72,3 @@ turmoil = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-roxmltree = { workspace = true }

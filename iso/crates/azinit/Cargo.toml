@@ -80,6 +80,5 @@ time = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-roxmltree = { workspace = true }
 # Independent Reed-Solomon witness of the EC property test
 reed-solomon-erasure = { workspace = true }

@@ -1669,10 +1669,6 @@ criteria = "safe-to-deploy"
 version = "0.17.14"
 criteria = "safe-to-deploy"
 
-[[exemptions.roxmltree]]
-version = "0.20.0"
-criteria = "safe-to-run"
-
 [[exemptions.rsa]]
 version = "0.9.10"
 criteria = "safe-to-deploy"

@@ -55,7 +55,6 @@ aws-lc-rs = "=1.18.1"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 webpki-roots = "=1.0.10"
-rustls-pki-types = "1"
 
 # storage
 rusqlite = { version = "=0.40.2", features = ["bundled"] }
@@ -71,7 +70,6 @@ md-5 = "=0.11.0"
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 subtle = "2"
 getrandom = "0.3"
-rand = "0.9"
 blind-rsa-signatures = "=0.18.0"
 
 # misc
@@ -87,12 +85,10 @@ data-encoding = "2"
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4.5", features = ["derive", "env"] }
-httpdate = "1"
 log = "0.4"
 brotli = "8"
 age = { version = "=0.12.1", default-features = false, features = ["armor"] }
 qrcode = { version = "0.14", default-features = false }
-roxmltree = "0.20"
 tempfile = "3"
 async-trait = "0.1"
 time = "0.3"
