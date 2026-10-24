@@ -61,11 +61,65 @@ pub struct DiskOps {
     pub evacuated: Mutex<Vec<String>>,
     /// A rebalance is running. Keeps a second one from starting.
     pub rebalancing: AtomicBool,
-    /// How the last rebalance ended.
+    /// The running rebalance (`running`, its moves so far) or how the last one ended.
     pub last_rebalance: Mutex<Option<Progress>>,
 }
 
+/// Where a move shows its running totals in `GET /admin/disks`.
+#[derive(Debug, Clone, Copy)]
+pub enum Report<'a> {
+    /// The evacuation of this disk: its totals are the move's own (one move per evacuation).
+    Evacuation(&'a str),
+    /// The running rebalance: its totals are the rounds before this move (`moved` pieces,
+    /// `bytes`) and the move's.
+    Rebalance { moved: u64, bytes: u64 },
+}
+
 impl DiskOps {
+    /// A rebalance began at `started_at`: it shows as running from its first move on.
+    pub fn begin_rebalance(&self, started_at: i64) {
+        *self
+            .last_rebalance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Progress {
+            label: "*".into(),
+            state: "running".into(),
+            started_at,
+            ..Default::default()
+        });
+    }
+
+    /// A move's totals so far (`moved` pieces of `bytes`), shown where `to` says. A rebalance that
+    /// ended keeps its final figures.
+    pub fn report(&self, to: Report<'_>, moved: u64, bytes: u64) {
+        match to {
+            Report::Evacuation(label) => {
+                if let Some(p) = self
+                    .evacuations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(label)
+                {
+                    p.moved = moved;
+                    p.bytes = bytes;
+                }
+            }
+            Report::Rebalance {
+                moved: before,
+                bytes: before_bytes,
+            } => {
+                let mut last = self
+                    .last_rebalance
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(p) = last.as_mut().filter(|p| p.state == "running") {
+                    p.moved = before.saturating_add(moved);
+                    p.bytes = before_bytes.saturating_add(bytes);
+                }
+            }
+        }
+    }
+
     pub fn snapshot(&self, node: &Node) -> serde_json::Value {
         let disks: Vec<serde_json::Value> = node
             .store
@@ -102,7 +156,7 @@ async fn move_pieces(
     from: &str,
     to: Option<&str>,
     limit_bytes: Option<u64>,
-    progress: Option<&str>,
+    progress: Option<Report<'_>>,
 ) -> Result<(u64, u64, u64), String> {
     let slot = node.my_slot();
     let cap = node
@@ -163,7 +217,7 @@ async fn move_pieces(
             if moves.len() >= BATCH {
                 flush(node, slot, &mut moves, &mut moved).await?;
                 if let Some(p) = progress {
-                    report(node, p, moved, bytes);
+                    node.disks.report(p, moved, bytes);
                 }
             }
             let want = bytes as f64 / cap as f64;
@@ -174,11 +228,14 @@ async fn move_pieces(
         }
         flush(node, slot, &mut moves, &mut moved).await?;
         if let Some(p) = progress {
-            report(node, p, moved, bytes);
-            if reported.elapsed() > Duration::from_secs(60) {
+            node.disks.report(p, moved, bytes);
+            // a rebalance reports each round as an event of its own
+            if let (Report::Evacuation(label), true) =
+                (p, reported.elapsed() > Duration::from_secs(60))
+            {
                 super::status::status_event(
                     "evacuation",
-                    format!("evacuating {p}: {moved} pieces ({bytes} bytes) moved, {unreadable} unreadable so far"),
+                    format!("evacuating {label}: {moved} pieces ({bytes} bytes) moved, {unreadable} unreadable so far"),
                 );
                 reported = Instant::now();
             }
@@ -210,19 +267,6 @@ async fn flush(
     .map_err(|e| format!("record: {e}"))?;
     *moved += n;
     Ok(())
-}
-
-fn report(node: &Node, label: &str, moved: u64, bytes: u64) {
-    if let Some(p) = node
-        .disks
-        .evacuations
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(label)
-    {
-        p.moved = moved;
-        p.bytes = bytes;
-    }
 }
 
 /// Starts (or resumes) the evacuation of `label` in the background. Idempotent while it runs.
@@ -268,7 +312,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     log::warn!(target: "azlin::disk_evacuating", "evacuating {label} ({})", disk.dir.display());
     tokio::spawn(async move {
-        let res = move_pieces(&node, &label, None, None, Some(&label)).await;
+        let res = move_pieces(&node, &label, None, None, Some(Report::Evacuation(&label))).await;
         let mut ev = node
             .disks
             .evacuations
@@ -319,6 +363,7 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
     }
     tokio::spawn(async move {
         let started = crate::util::now();
+        node.disks.begin_rebalance(started);
         let (mut moved, mut bytes) = (0u64, 0u64);
         let mut err = None;
         for _ in 0..32 {
@@ -352,7 +397,7 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
                 &fullest.0,
                 Some(&emptiest.0),
                 Some(excess.max(1)),
-                None,
+                Some(Report::Rebalance { moved, bytes }),
             )
             .await
             {
@@ -622,3 +667,7 @@ pub(crate) fn request_init_with(what: &str, content: &[u8]) -> Result<(), String
     crate::util::safe_fs::write_atomic(&Path::new(REQUEST_DIR).join(what), content)
         .map_err(|e| format!("asking init for {what}: {e}"))
 }
+
+#[cfg(test)]
+#[path = "disks_tests.rs"]
+mod tests;
