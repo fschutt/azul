@@ -2327,6 +2327,42 @@ pub fn provision_firewall(
 mod move_tests {
     use super::*;
 
+    #[test]
+    fn the_provisioning_script_travels_inside_azctl() {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let on_disk = std::fs::read_to_string(iso.join("image").join("provision-rescue.sh")).unwrap();
+        assert_eq!(PROVISION_SCRIPT, on_disk);
+        assert!(PROVISION_SCRIPT.starts_with("#!/usr/bin/env bash"));
+    }
+
+    #[test]
+    fn a_dry_run_of_a_flash_names_the_copies_and_the_built_in_script_never_a_checkouts_file() {
+        let out = super::super::test_io::Captured::default();
+        let io = crate::Io::new(out.clone(), out.clone());
+        let (_run, _entered) = crate::ctx::begin(io);
+        let boot = BootDisk {
+            device: "/dev/disk/by-id/nvme-boot".into(),
+            data: true,
+        };
+        flash(
+            "203.0.113.10",
+            Path::new("/cache/generic-x86-v1.img.zst"),
+            &"ab".repeat(32),
+            "",
+            Path::new("/cache/node.toml"),
+            &boot,
+            &["/dev/sdb".to_string()],
+            false,
+            "",
+            true,
+        )
+        .expect("a dry run");
+        let said = out.text();
+        assert!(said.contains("root@203.0.113.10:/tmp/azlin-image.img.zst"), "{said}");
+        assert!(said.contains("the provisioning script built into azctl"), "{said}");
+        assert!(!said.contains("image/provision-rescue.sh"), "a checkout's file: {said}");
+    }
+
     /// With the firewall on and no operator address, an empty `admin_from` would mean "the admin
     /// port from anywhere": provisioning refuses instead of writing that.
     #[test]
