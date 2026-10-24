@@ -168,3 +168,23 @@ fn flavour() -> &'static str {
         " (host)"
     }
 }
+
+#[cfg(all(test, feature = "host"))]
+mod tests {
+    use clap::CommandFactory;
+
+    /// A server role is dispatched before the ctl commands, so a role named like a command would
+    /// hide that command whenever it comes first (`azctl lb sync`).
+    #[test]
+    fn no_server_role_hides_a_ctl_command() {
+        let cli = super::ctl::Cli::command();
+        for sub in cli.get_subcommands() {
+            assert!(
+                !super::SERVER_ROLES.contains(&sub.get_name()),
+                "the server role {} hides `azctl {}`",
+                sub.get_name(),
+                sub.get_name()
+            );
+        }
+    }
+}

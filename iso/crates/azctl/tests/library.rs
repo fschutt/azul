@@ -370,3 +370,13 @@ fn the_moves_need_a_running_environment_and_the_tracker_needs_no_node() {
     assert_eq!(v.rate, Some(100));
     assert_eq!(v.eta_secs, Some(9));
 }
+
+/// `azctl lb` is the operator's command for the Cloudflare load balancer and DNS (`lb sync` in the
+/// runbooks), as `azctl --help` lists it. The local stack's balancer is a server role of its own
+/// and must not take the name, or `azctl lb sync` starts a balancer that refuses `sync`.
+#[test]
+fn lb_is_the_operators_command_and_not_the_local_balancer() {
+    let (code, out, err) = run(&["lb", "--help"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("sync"), "{out:?}");
+}
