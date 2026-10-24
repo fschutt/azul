@@ -509,7 +509,7 @@ mod tests {
         let last = line
             .split_whitespace()
             .filter(|a| a.starts_with("console="))
-            .last();
+            .next_back();
         assert_eq!(last, Some("console=ttyS1,115200"), "{line}");
         assert_eq!(
             Target::parse("qemu-x86-v1-virtio").unwrap().console_port(),
