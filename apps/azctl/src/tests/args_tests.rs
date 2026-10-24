@@ -11,7 +11,10 @@ fn the_apps_own_switches_are_taken_out_and_the_rest_left_to_the_kit() {
     let b = parse(["--env=dev", "--screen", "logs"]).expect("valid");
     assert_eq!(b.env.as_deref(), Some("dev"));
     assert_eq!(b.kit.screen.as_deref(), Some("logs"));
-    assert!(parse(["--env", "prod"]).is_err(), "only dev, trial and live");
+    // any environment azctl's configuration names, but no word that is not a name
+    assert_eq!(parse(["--env", "staging"]).expect("a name").env.as_deref(), Some("staging"));
+    assert!(parse(["--env", "two words"]).is_err());
+    assert!(parse(["--env", ""]).is_err());
     assert!(parse(["--bogus"]).is_err());
     assert!(parse(["-h"]).expect("help").help);
     assert!(parse(Vec::<String>::new()).expect("valid").env.is_none());
@@ -60,4 +63,17 @@ fn a_run_that_names_no_environment_starts_on_dev() {
         initial_env(Some(String::from("live")), Some(String::from("trial"))),
         (Some(String::from("live")), EnvSource::Flag)
     );
+}
+
+/// The environment switch offers dev, trial and live, then every other environment azctl's
+/// configuration names, each once.
+#[test]
+fn the_environments_to_choose_are_azctls_own_and_the_configurations() {
+    assert_eq!(env_choices(None), ["dev", "trial", "live"]);
+    let mut c = crate::model::ConfigDoc::default();
+    for name in ["trial", "staging", "eu-west"] {
+        c.envs.insert(name.to_string(), crate::model::EnvConfig::default());
+    }
+    assert_eq!(env_choices(Some(&c)), ["dev", "trial", "live", "eu-west", "staging"]);
+    assert!(env_name_ok("eu-west") && !env_name_ok("a b") && !env_name_ok(""));
 }
