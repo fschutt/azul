@@ -1468,7 +1468,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
         }
         Purpose::Run(request) => {
-            if request.kind == ActionKind::SecretsInit {
+            if matches!(request.kind, ActionKind::SecretsInit | ActionKind::Setup(setup::SECRETS_INIT)) {
                 // a new identity's private key: its own step, never the outcome or a log
                 let step = recovery::RecoveryStep::of_answer(done.answer.as_ref())
                     .or_else(|| recovery::RecoveryStep::take_from(&mut parsed));

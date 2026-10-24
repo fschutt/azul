@@ -14,7 +14,16 @@
 //! [`azctl::api::SECRET_VAR`] ([`SetupAction::secret`]), never as an argument, and is forgotten
 //! as soon as a run took it. The library calls a screen makes are typed ([`calls`]).
 
+pub mod alerts;
 pub mod calls;
+pub mod control;
+pub mod encryption;
+pub mod hardware;
+pub mod mapkey;
+pub mod relkeys;
+pub mod secrets;
+pub mod store;
+pub mod tables;
 
 use std::collections::BTreeMap;
 
@@ -223,15 +232,15 @@ pub const SECTIONS: [Section; 18] = [
 #[must_use]
 pub fn screens() -> Vec<SetupScreen> {
     vec![
-        later("control"),
-        later("tables"),
-        later("store"),
-        later("secrets"),
-        later("encryption"),
-        later("map-key"),
-        later("release-keys"),
-        later("hardware"),
-        later("alerts"),
+        control::screen(),
+        tables::screen(),
+        store::screen(),
+        secrets::screen(),
+        encryption::screen(),
+        mapkey::screen(),
+        relkeys::screen(),
+        hardware::screen(),
+        alerts::screen(),
         later("boot-media"),
         later("certificates"),
         later("cloud"),
@@ -250,10 +259,10 @@ pub fn steps() -> Vec<SetupStep> {
         status_step("control", control_line),
         status_step("tables", tables_line),
         status_step("store", store_line),
-        later_step("secrets", true),
-        later_step("map-key", true),
-        later_step("release-keys", true),
-        later_step("hardware", true),
+        secrets::step(),
+        mapkey::step(),
+        relkeys::step(),
+        hardware::step(),
         image_step(),
         later_step("boot-media", true),
         first_server_step(),
@@ -264,10 +273,10 @@ pub fn steps() -> Vec<SetupStep> {
         later_step("dns", true),
         prices_step(),
         later_step("payments", true),
-        later_step("alerts", true),
+        alerts::step(),
         later_step("backups", true),
         later_step("restore-drill", true),
-        later_step("encryption", true),
+        encryption::step(),
         later_step("vouchers", false),
     ]
 }
@@ -278,6 +287,10 @@ pub fn steps() -> Vec<SetupStep> {
 pub fn no_setup(env: &str) -> bool {
     env == "dev"
 }
+
+/// The change that makes the secrets store's key on this computer: its run opens the recovery
+/// key's step (crate::recovery), as the Keys page's Create does.
+pub const SECRETS_INIT: &str = "setup secrets-init";
 
 // ==== the setup status (azctl's typed `setup_status`) ====
 
@@ -968,6 +981,28 @@ pub fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, label: &'sta
     forget_secret(s, label);
 }
 
+/// The words of `call` as a change's arguments: without the plan's or the run's switch, which
+/// the plan and the run add themselves.
+#[must_use]
+pub fn change_args(call: &calls::SetupCall) -> Vec<String> {
+    let mut args = call.args();
+    if args.last().is_some_and(|a| a == "--dry-run" || a == "--yes") {
+        args.pop();
+    }
+    args
+}
+
+/// Plans the typed call `call` (a change with a plan): its plan in the confirm, its run after
+/// Confirm.
+pub fn plan_call(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call: &calls::SetupCall) {
+    plan(app, s, info, call.command(), change_args(call));
+}
+
+/// Runs the typed call `call` at once (a change without a plan).
+pub fn submit_call(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call: &calls::SetupCall) {
+    submit(app, s, info, call.command(), call.args());
+}
+
 /// A form that does not check out: why, on the page.
 pub fn refuse(s: &mut AzCtl, why: &str) {
     let page = s.page;
@@ -1119,6 +1154,149 @@ extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) 
         s.setup.forms.set(&key, path.inner.as_str());
     }
     Update::RefreshDom
+}
+
+// ==== a secret's editor (Passwords and keys, Alerts) ====
+
+/// The field an open secret editor's new value is typed into (one editor is open at a time).
+pub const SECRET_VALUE: &str = "secret.value";
+
+/// What a secret's value must look like before it is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Any text that is not empty.
+    Text,
+    /// An address that starts with `https://`.
+    Https,
+}
+
+/// One secret a screen offers: stored, never shown back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Secret {
+    /// Its name in the secrets store (`file.key`).
+    pub key: &'static str,
+    /// Its name on screen (a key of the resources).
+    pub label: &'static str,
+    /// What it is and where to find it, a full sentence (a key of the resources).
+    pub tip: &'static str,
+    /// It is a password or token: typed into a field that shows dots.
+    pub hidden: bool,
+    /// Needed for its screen's line to be done.
+    pub required: bool,
+    pub shape: Shape,
+}
+
+/// A secret of a screen's list.
+#[must_use]
+pub const fn secret(key: &'static str, label: &'static str, tip: &'static str, hidden: bool, required: bool, shape: Shape) -> Secret {
+    Secret { key, label, tip, hidden, required, shape }
+}
+
+/// Why `value` cannot be stored as `x`; none when it can.
+#[must_use]
+pub fn refusal(x: &Secret, value: &str) -> Option<String> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Some(t_args("azctl-form-missing", &[("what", Arg::from(t(x.label)))]));
+    }
+    match x.shape {
+        Shape::Https if !(v.starts_with("https://") && v.len() > "https://".len()) => {
+            Some(t_args("azctl-setup-secret-not-https", &[("what", Arg::from(t(x.label)))]))
+        }
+        _ => None,
+    }
+}
+
+/// The badge of a secret: stored, or not set.
+#[must_use]
+pub fn stored_badge(set: bool) -> Dom {
+    if set {
+        badge(tr("azctl-setup-stored"), Tone::Ok)
+    } else {
+        badge(tr("azctl-setup-not-set"), Tone::Warn)
+    }
+}
+
+/// A step's state as a note in its tone.
+#[must_use]
+pub fn state_note(st: &StepStatus) -> Dom {
+    let tone = match st.state {
+        StepState::Done => Tone::Ok,
+        StepState::ToDo => Tone::Bad,
+        StepState::NotNeeded | StepState::Waits | StepState::Unknown => Tone::Muted,
+    };
+    note(st.detail.clone(), tone)
+}
+
+/// A secret's row of `screen`'s list: its name with its tooltip, stored or not, and Change (or
+/// Enter); while its editor is open, the field for the new value with Save and Cancel.
+#[must_use]
+pub fn secret_row(s: &AzCtl, app: &RefAny, screen: &'static str, x: &Secret) -> Row {
+    let set = secret_set(s, x.key) == Some(true);
+    let editing = s.setup.open.as_deref() == Some(&format!("{screen}.{}", x.key)[..]);
+    let mut cells = vec![tip_words(text(t(x.label)), t(x.tip)), stored_badge(set)];
+    if editing {
+        let input = if x.hidden {
+            secret_field(s, app, SECRET_VALUE, x.label, 260.0)
+        } else {
+            field(s, app, SECRET_VALUE, x.label, "", 260.0)
+        };
+        cells.push(crate::ui::form_row(vec![
+            input,
+            screen_primary("azctl-setup-secret-save", "setup-secret-save", app, SetupAct::with(screen, "save", x.key)),
+            screen_button("azctl-setup-secret-cancel", "setup-secret-cancel", app, SetupAct::new(screen, "cancel")),
+        ]));
+    } else {
+        let label = if set { "azctl-setup-secret-change" } else { "azctl-setup-secret-enter" };
+        cells.push(screen_button(
+            label,
+            &format!("setup-secret-edit-{}", x.key.replace(['.', '_'], "-")),
+            app,
+            SetupAct::with(screen, "edit", x.key),
+        ));
+    }
+    Row {
+        label: format!("{} {}", x.key, if set { "set" } else { "unset" }),
+        cells,
+        pick: None,
+        picked: false,
+        values: Vec::new(),
+        menu: Vec::new(),
+    }
+}
+
+/// The secret editor's buttons of `screen` (Change, Cancel, Save; `find` knows its secrets):
+/// whether `a` was one of them. Save checks the value, stores it through the library and closes
+/// the editor; the value goes to the run as its secret and is forgotten here.
+pub fn secret_act(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    screen: &'static str,
+    a: &SetupAct,
+    find: fn(&str) -> Option<Secret>,
+) -> bool {
+    match a.action {
+        "edit" => {
+            s.setup.forms.clear(SECRET_VALUE);
+            s.setup.open = Some(format!("{screen}.{}", a.arg));
+        }
+        "cancel" => {
+            s.setup.forms.clear(SECRET_VALUE);
+            s.setup.open = None;
+        }
+        "save" => {
+            let Some(x) = find(&a.arg) else { return true };
+            if let Some(why) = refusal(&x, s.setup.forms.get(SECRET_VALUE)) {
+                refuse(s, &why);
+                return true;
+            }
+            s.setup.open = None;
+            submit_call(app, s, info, &calls::SetupCall::SecretSet { key: x.key.to_string() });
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// A button of a setup screen.
