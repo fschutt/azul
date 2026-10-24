@@ -3,12 +3,252 @@
 //! Windows. Environment variables override for CI (`AZLIN_SECRET_<NAME>`). Where no keychain exists
 //! (containers, the cloud sandbox) an encrypted file (argon2id + XSalsa20-Poly1305) with a passphrase
 //! from `AZLIN_KEYCHAIN_PASSPHRASE` stands in, and `ctl` says so.
+//!
+//! The keys that sign ([`is_signing_key`]) are unlocked only when an operation signs: the key
+//! store asks its owner once ([`KeyStore::confirm`], Touch ID where it has it), and the keys stay
+//! unlocked in memory for [`UNLOCK_FOR`], so a burst of signatures asks once. What only reads
+//! checks with their public halves, kept beside them as `<name>.pub` ([`public`]), and never
+//! asks. Every other secret (tokens, box keys) is read without asking.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
 
 const SERVICE: &str = "io.azlin.ctl";
+
+/// How long the signing keys stay unlocked after the owner said yes.
+pub const UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Where the secrets live and who confirms an unlock: the OS keychain, or a test's own store.
+pub trait KeyStore: Send + Sync {
+    /// The secret `name` as stored.
+    fn get(&self, name: &str) -> Option<String>;
+    /// Stores `value` as `name`.
+    fn set(&self, name: &str, value: &str) -> Result<(), String>;
+    /// Removes `name`; nothing happens when it is not there.
+    fn delete(&self, name: &str) -> Result<(), String>;
+    /// The owner confirms that this computer may sign now (`reason` says what for).
+    fn confirm(&self, reason: &str) -> Result<(), String>;
+    /// What tells this store's secrets apart from another's of the same name (another file).
+    fn scope(&self) -> String {
+        String::new()
+    }
+}
+
+/// The keychain of this computer ([`backend`]).
+struct OsStore;
+
+impl KeyStore for OsStore {
+    fn get(&self, name: &str) -> Option<String> {
+        backend_get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        backend_set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        backend_delete(name)
+    }
+
+    /// The OS keychains ask on their own when an item they protect is read; there is nothing
+    /// more to ask before.
+    fn confirm(&self, _reason: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn scope(&self) -> String {
+        match backend() {
+            Backend::File => format!("file {}", file_path().display()),
+            b => format!("{b:?}"),
+        }
+    }
+}
+
+/// The signing keys unlocked now, and until when.
+#[derive(Default)]
+struct Unlocked {
+    until: Option<Instant>,
+    keys: BTreeMap<String, Zeroizing<String>>,
+}
+
+/// A key store with the gate in front of its signing keys.
+pub struct Keyring {
+    store: Arc<dyn KeyStore>,
+    unlock_for: Duration,
+    unlocked: Mutex<Unlocked>,
+}
+
+impl Keyring {
+    /// The gate in front of `store`, unlocking for [`UNLOCK_FOR`].
+    pub fn new(store: Arc<dyn KeyStore>) -> Keyring {
+        Keyring {
+            store,
+            unlock_for: UNLOCK_FOR,
+            unlocked: Mutex::new(Unlocked::default()),
+        }
+    }
+
+    /// The same gate, unlocking for `d`.
+    #[must_use]
+    pub fn with_unlock_for(mut self, d: Duration) -> Keyring {
+        self.unlock_for = d;
+        self
+    }
+
+    /// The unlocked keys, emptied once their time is over.
+    fn unlocked(&self) -> MutexGuard<'_, Unlocked> {
+        let mut u = self.unlocked.lock().unwrap_or_else(|p| p.into_inner());
+        if u.until.is_some_and(|t| Instant::now() >= t) {
+            *u = Unlocked::default();
+        }
+        u
+    }
+
+    fn cache_key(&self, name: &str) -> String {
+        format!("{}\n{name}", self.store.scope())
+    }
+
+    /// `name` from the store; a signing key only while unlocked, the first one of a burst after
+    /// the owner confirmed.
+    pub fn get(&self, name: &str) -> Option<String> {
+        if !is_signing_key(name) {
+            return self.store.get(name);
+        }
+        let key = self.cache_key(name);
+        let mut u = self.unlocked();
+        if let Some(v) = u.keys.get(&key) {
+            return Some(String::clone(v));
+        }
+        if u.until.is_none() {
+            if let Err(e) = self.store.confirm(&format!("sign with {name}")) {
+                say!("the signing keys stay locked: {e}");
+                return None;
+            }
+            u.until = Some(Instant::now() + self.unlock_for);
+        }
+        let v = self.store.get(name)?;
+        u.keys.insert(key, Zeroizing::new(v.clone()));
+        drop(u);
+        self.keep_public(name, &v);
+        Some(v)
+    }
+
+    /// Stores `value` as `name`; a signing key's public half goes beside it.
+    pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.store.set(name, value)?;
+        if is_signing_key(name) {
+            let key = self.cache_key(name);
+            let mut u = self.unlocked();
+            if u.until.is_some() {
+                u.keys.insert(key, Zeroizing::new(value.to_string()));
+            } else {
+                u.keys.remove(&key);
+            }
+            drop(u);
+            if let Some(p) = public_half(name, value) {
+                self.store.set(&public_name(name), &p)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes `name`, and a signing key's public half with it.
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        self.store.delete(name)?;
+        if is_signing_key(name) {
+            let key = self.cache_key(name);
+            self.unlocked().keys.remove(&key);
+            self.store.delete(&public_name(name))?;
+        }
+        Ok(())
+    }
+
+    /// The public half of the signing key `name`, without asking anyone: the half kept beside
+    /// it, else the unlocked key's. A key stored before the halves were kept is read once,
+    /// and its half kept from then on.
+    pub fn public(&self, name: &str) -> Option<String> {
+        if let Some(p) = self.store.get(&public_name(name)) {
+            return Some(p);
+        }
+        let key = self.cache_key(name);
+        if let Some(v) = self.unlocked().keys.get(&key) {
+            return public_half(name, v);
+        }
+        let v = Zeroizing::new(self.store.get(name)?);
+        self.keep_public(name, &v)
+    }
+
+    /// Keeps the public half of `value` beside `name` when it is not there yet (or differs).
+    fn keep_public(&self, name: &str, value: &str) -> Option<String> {
+        let p = public_half(name, value)?;
+        let at = public_name(name);
+        if self.store.get(&at).as_deref() != Some(p.as_str()) {
+            if let Err(e) = self.store.set(&at, &p) {
+                say!("the keychain did not take {at} ({e}): the next read asks for {name} again");
+            }
+        }
+        Some(p)
+    }
+
+    /// Forgets the unlocked keys: the next signature asks again.
+    pub fn lock(&self) {
+        *self.unlocked() = Unlocked::default();
+    }
+}
+
+/// The key store this run works with: its own (a test's), else this computer's keychain.
+fn keyring() -> Arc<Keyring> {
+    if let Some(k) = crate::ctx::keyring() {
+        return k;
+    }
+    static OS: OnceLock<Arc<Keyring>> = OnceLock::new();
+    OS.get_or_init(|| Arc::new(Keyring::new(Arc::new(OsStore))))
+        .clone()
+}
+
+/// The last part of a secret's name (`trial/token-master` -> `token-master`).
+fn leaf(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// Whether `name` is a key that signs (rows and credentials, tokens, maps): read only when an
+/// operation signs.
+pub fn is_signing_key(name: &str) -> bool {
+    matches!(
+        leaf(name),
+        "token-master" | "token-master-next" | "jwt-seed" | "map-key"
+    )
+}
+
+/// Where the public half of the signing key `name` is kept.
+fn public_name(name: &str) -> String {
+    format!("{name}.pub")
+}
+
+/// The public half of the signing key `name` holding `value`: `g<N>:<public key>` anchors
+/// (newest first for the token master's generations), or the JWT seed's public key.
+fn public_half(name: &str, value: &str) -> Option<String> {
+    use azlin_proto::master::MasterKey;
+    match leaf(name) {
+        "token-master" => MasterKey::parse_list(value)
+            .ok()
+            .map(|keys| keys.iter().map(MasterKey::anchor).collect::<Vec<_>>().join(",")),
+        "token-master-next" => MasterKey::parse(value).ok().map(|k| k.anchor()),
+        "map-key" => azlin_proto::placement::sign::MapKey::from_entry(value)
+            .ok()
+            .map(|k| k.anchor()),
+        "jwt-seed" => azlin_proto::keys::Seed::from_b64(value)
+            .ok()
+            .map(|s| azlin_proto::b64(s.identity().verifying_key().as_bytes())),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -64,11 +304,22 @@ pub fn env_name(name: &str) -> String {
     )
 }
 
+/// The secret `name`: its environment variable, else the key store (a signing key unlocked
+/// for an operation that signs).
 pub fn get(name: &str) -> Option<String> {
     if let Ok(v) = crate::ctx::var(env_name(name)) {
         return Some(v);
     }
-    backend_get(name)
+    keyring().get(name)
+}
+
+/// The public half of the signing key `name` (from its environment variable, else the key
+/// store), never asking anyone: what checks a signature.
+pub fn public(name: &str) -> Option<String> {
+    if let Ok(v) = crate::ctx::var(env_name(name)) {
+        return public_half(name, &v);
+    }
+    keyring().public(name)
 }
 
 /// `name` from the keychain itself (no environment override).
@@ -92,6 +343,11 @@ fn backend_get(name: &str) -> Option<String> {
 /// user of the computer): the macOS `security` and Windows' PowerShell read it from stdin, as
 /// `secret-tool` does. The macOS write is read back, since `security -i` answers 0 either way.
 pub fn set(name: &str, value: &str) -> Result<(), String> {
+    keyring().set(name, value)
+}
+
+/// [`set`] in the keychain itself.
+fn backend_set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => {
             let cmd = macos_add_command(name, value)?;
@@ -161,6 +417,11 @@ pub fn windows_add_script(name: &str) -> String {
 
 /// Removes `name`; nothing happens when it is not there.
 pub fn delete(name: &str) -> Result<(), String> {
+    keyring().delete(name)
+}
+
+/// [`delete`] in the keychain itself.
+fn backend_delete(name: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => {
             let args = ["delete-generic-password", "-a", SERVICE, "-s", name];

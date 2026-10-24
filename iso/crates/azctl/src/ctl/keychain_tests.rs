@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::*;
 
-/// A key store in memory: it counts the owner's confirmations and the reads of signing keys,
-/// and refuses to confirm while `refuse` is set.
+/// A key store in memory: it counts the owner's confirmations and the signing keys it handed
+/// out, and refuses to confirm while `refuse` is set.
 #[derive(Default)]
 pub(crate) struct Counting {
     items: Mutex<BTreeMap<String, String>>,
@@ -30,10 +30,11 @@ impl Counting {
 
 impl KeyStore for Counting {
     fn get(&self, name: &str) -> Option<String> {
-        if is_signing_key(name) {
+        let found = self.items.lock().unwrap().get(name).cloned();
+        if found.is_some() && is_signing_key(name) {
             self.signing_reads.fetch_add(1, Ordering::SeqCst);
         }
-        self.items.lock().unwrap().get(name).cloned()
+        found
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -197,6 +198,8 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     k.lock();
     let io = crate::Io::new(std::io::sink(), std::io::sink()).with_keyring(k.clone());
     let (_run, _entered) = crate::ctx::begin(io);
+    // the client a Ctl holds needs the process's TLS provider, as a run installs it
+    azinit::util::install_crypto_provider();
     let ctl = super::super::control::Ctl::with_token("http://127.0.0.1:9", None, "trial");
 
     let (newest, next) = ctl.master_pins();

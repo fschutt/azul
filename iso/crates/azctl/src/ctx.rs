@@ -72,6 +72,10 @@ pub struct Io {
     /// the run (the process's variables do not reach them). None: the CLI, whose variables are
     /// its settings.
     pub local: Option<crate::localcfg::LocalConfig>,
+    /// The key store the run reads its secrets from. None: this computer's keychain, whose
+    /// unlocked signing keys every run of the process shares.
+    #[cfg(feature = "host")]
+    pub keyring: Option<Arc<crate::ctl::keychain::Keyring>>,
 }
 
 impl Io {
@@ -89,6 +93,8 @@ impl Io {
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
             local: None,
+            #[cfg(feature = "host")]
+            keyring: None,
         }
     }
 
@@ -106,6 +112,8 @@ impl Io {
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
             local: None,
+            #[cfg(feature = "host")]
+            keyring: None,
         }
     }
 
@@ -141,6 +149,14 @@ impl Io {
     #[must_use]
     pub fn with_local(mut self, settings: crate::localcfg::LocalConfig) -> Io {
         self.local = Some(settings);
+        self
+    }
+
+    /// The key store the run reads its secrets from ([`Io::keyring`]).
+    #[cfg(feature = "host")]
+    #[must_use]
+    pub fn with_keyring(mut self, keyring: Arc<crate::ctl::keychain::Keyring>) -> Io {
+        self.keyring = Some(keyring);
         self
     }
 }
@@ -193,6 +209,9 @@ pub(crate) struct Run {
     vars: Mutex<BTreeMap<OsString, OsString>>,
     /// [`Io::local`]: the settings the dev commands take (`ctl::localrun`).
     local: Option<Arc<crate::localcfg::LocalConfig>>,
+    /// [`Io::keyring`].
+    #[cfg(feature = "host")]
+    keyring: Option<Arc<crate::ctl::keychain::Keyring>>,
     /// The process's default context: variables go to the process environment, as they did
     /// before runs had their own (unit tests read them back with `std::env`).
     process_default: bool,
@@ -219,6 +238,8 @@ impl Run {
             self_command: io.self_command,
             vars: Mutex::new(io.vars.into_iter().collect()),
             local: io.local.map(Arc::new),
+            #[cfg(feature = "host")]
+            keyring: io.keyring,
             process_default: false,
             json: AtomicBool::new(false),
             emitted: AtomicBool::new(false),
@@ -389,6 +410,12 @@ pub fn with_stdin<T>(f: impl FnOnce(&mut dyn BufRead) -> T) -> T {
 /// The local settings this run was handed, if any (a GUI's run).
 pub fn local() -> Option<Arc<crate::localcfg::LocalConfig>> {
     current().local.clone()
+}
+
+/// The key store this run was handed, if any (a test's).
+#[cfg(feature = "host")]
+pub(crate) fn keyring() -> Option<Arc<crate::ctl::keychain::Keyring>> {
+    current().keyring.clone()
 }
 
 /// Whether a person at a terminal answers this run's questions.

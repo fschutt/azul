@@ -123,10 +123,11 @@ impl Ops {
         if gens.is_empty() {
             return Ok(self.admin_url(&row));
         }
-        let mut masters: Vec<_> = self.ctl.token_master().ok().into_iter().collect();
-        masters.extend(self.ctl.token_master_next());
+        // the public halves: reading a node's state unlocks no master
+        let (newest, next) = self.ctl.master_pins();
+        let pins: Vec<_> = newest.into_iter().chain(next).collect();
         // the one check of a signed node row outside the nodes (RCONTROL17 RC22)
-        if !rowsig::node_signed(&masters, &row, &sig) {
+        if !rowsig::node_signed_by_pins(&pins, &row, &sig) {
             return Err(format!(
                 "{}: its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")",
                 n.name
