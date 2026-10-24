@@ -157,13 +157,13 @@ fn the_runner_is_wrangler_else_npx_beside_node() {
     let npx = dir.path().join("npx");
     std::fs::write(&node, b"").unwrap();
     std::fs::write(&npx, b"").unwrap();
-    assert_eq!(Runner::of(None, Some(&node)), Some(Runner::Npx(npx.clone())));
+    assert_eq!(Runner::of(None, Some(node.as_path())), Some(Runner::Npx(npx.clone())));
     let wrangler = dir.path().join("wrangler");
     assert_eq!(
-        Runner::of(Some(&wrangler), Some(&node)),
+        Runner::of(Some(wrangler.as_path()), Some(node.as_path())),
         Some(Runner::Wrangler(wrangler))
     );
     assert_eq!(Runner::of(None, None), None);
     std::fs::remove_file(&npx).unwrap();
-    assert_eq!(Runner::of(None, Some(&node)), None, "node without npx");
+    assert_eq!(Runner::of(None, Some(node.as_path())), None, "node without npx");
 }

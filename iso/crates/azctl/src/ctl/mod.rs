@@ -79,6 +79,8 @@ pub mod trial;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
+// the local stack's Workers under wrangler dev
+pub mod workers;
 
 #[cfg(test)]
 mod disklife_tests;
