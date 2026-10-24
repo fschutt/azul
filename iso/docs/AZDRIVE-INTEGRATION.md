@@ -405,10 +405,12 @@ What the app must know besides the format:
 - **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`
   answers a nonce and an expiry, and `POST /v1/drives/{id}/archive/proof` carries the
   signature of `azlin_contract::archive_statement` (`azlin-archive-restore-v1`, then `drive=`,
-  `nonce=`, `expires=`, `checkout=` lines) by one of the drive's recovery keys, checked as a
-  recovery lockdown's signature is and counted once. A device's own key is one of those keys,
-  added through `POST /v1/drives/{id}/recovery_keys` while the code is at hand (AzDrive does it
-  when a recovery drill passes, and when the code is typed to get a locked drive back). The
+  `nonce=`, `expires=`, `checkout=` lines) by one of the drive's recovery keys (checked as a
+  recovery lockdown's signature is) or by a device key, counted once. Device keys are a list of
+  their own, for restores only (a recovery lockdown never takes one): a device registers its key
+  with `POST /v1/drives/{id}/device_keys` (signed `azlin-device-key-v1` / `drive=` / `key=`)
+  while the drive is open and it holds the drive - AzDrive does it after a join, its
+  encryption's set-up and an unlock. The
   owner pays three months (`RESTORE_OWED_SECS`): a proof naming a paid checkout of the drive's
   tier credits that many of its months not issued yet at once (the log names no payment);
   period tokens on a locked drive count from its old period end and are refused
