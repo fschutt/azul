@@ -1100,7 +1100,8 @@ pub async fn signup_response<H: HttpPost>(
     // the newest restore of the bucket: the client takes an older index as it, once (V3)
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
     // the policy's steps this drive has reached, numbered (V7)
-    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    let notices =
+        crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
     out["notices"] = crate::policy::notices_json(&notices);
     Ok(out)
 }
@@ -1295,7 +1296,8 @@ async fn refresh_checks<H: HttpPost>(
             .map_err(db_err)?;
         if changed > 0 {
             let detail = crate::policy::read_only_detail(d.period_until.unwrap_or(0));
-            let log = azlin_proto::stmts::lockdown_log(id, now, "read_only", "policy", Some(&*detail));
+            let log =
+                azlin_proto::stmts::lockdown_log(id, now, "read_only", "policy", Some(&*detail));
             svc.db.execute_many(&[log]).await.map_err(db_err)?;
         }
         change_bucket(svc, &d.bucket, |b| {
@@ -1369,7 +1371,8 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         crate::ban::add_fields(&mut out, ban);
     }
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
-    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    let notices =
+        crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
     out["notices"] = crate::policy::notices_json(&notices);
     Ok(Response::json(200, out))
 }

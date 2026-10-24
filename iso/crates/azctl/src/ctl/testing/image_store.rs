@@ -43,7 +43,10 @@ pub async fn suite(ctl: &Ctl) -> Suite {
                     bytes.len()
                 ));
             }
-            Ok(format!("{} rows of 1 MiB read back whole", bytes.len() / BLOB_CHUNK))
+            Ok(format!(
+                "{} rows of 1 MiB read back whole",
+                bytes.len() / BLOB_CHUNK
+            ))
         },
     )
     .await;

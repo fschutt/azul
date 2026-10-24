@@ -1274,7 +1274,13 @@ fn audit_all() -> audit::Plan {
 }
 
 /// Runs audit steps until a pass ends; panics after many.
-async fn audit_pass(src: &Mem, c: &DavClient, st: &mut CopyState, now: i64, plan: &audit::Plan) -> audit::Summary {
+async fn audit_pass(
+    src: &Mem,
+    c: &DavClient,
+    st: &mut CopyState,
+    now: i64,
+    plan: &audit::Plan,
+) -> audit::Summary {
     for _ in 0..100 {
         if let Some(s) = audit::step(src, c, st, now, plan).await.unwrap() {
             return s;
@@ -1308,7 +1314,10 @@ async fn the_audit_finds_a_file_the_target_lost_and_writes_it_again() {
         "written again"
     );
     let again = audit_pass(&src, &c, &mut st, 400, &audit_all()).await;
-    assert_eq!(again.found, 0, "the next pass finds the copy whole: {again:?}");
+    assert_eq!(
+        again.found, 0,
+        "the next pass finds the copy whole: {again:?}"
+    );
 }
 
 /// A sidecar the provider lost is a gap too: a restore finds objects by their sidecars.
@@ -1341,20 +1350,35 @@ async fn the_read_back_finds_changed_and_cut_files() {
     round(&src, &c, &mut st, 200).await.unwrap();
     {
         let mut d = dav.lock().unwrap();
-        let f = d.files.get_mut(&format!("/copy/{}", object_path("b", "a", flipped))).unwrap();
+        let f = d
+            .files
+            .get_mut(&format!("/copy/{}", object_path("b", "a", flipped)))
+            .unwrap();
         f[3] ^= 0x01;
-        let g = d.files.get_mut(&format!("/copy/{}", object_path("b", "b", cut))).unwrap();
+        let g = d
+            .files
+            .get_mut(&format!("/copy/{}", object_path("b", "b", cut)))
+            .unwrap();
         g.truncate(4);
     }
     let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
     assert_eq!((s.found, s.rewritten, s.read_back), (2, 2, 0), "{s:?}");
-    assert!(s.gaps.iter().all(|g| matches!(g.kind, audit::GapKind::Damaged(_))), "{s:?}");
+    assert!(
+        s.gaps
+            .iter()
+            .all(|g| matches!(g.kind, audit::GapKind::Damaged(_))),
+        "{s:?}"
+    );
     assert_eq!(
-        c.get(&object_path("b", "a", flipped), None, 1 << 20).await.unwrap(),
+        c.get(&object_path("b", "a", flipped), None, 1 << 20)
+            .await
+            .unwrap(),
         Some(Bytes::from_static(b"0123456789"))
     );
     assert_eq!(
-        c.get(&object_path("b", "b", cut), None, 1 << 20).await.unwrap(),
+        c.get(&object_path("b", "b", cut), None, 1 << 20)
+            .await
+            .unwrap(),
         Some(Bytes::from_static(b"abcdefghij"))
     );
 }
@@ -1381,14 +1405,25 @@ async fn the_read_back_checks_each_chunk_s_blake3() {
             Ok(Bytes::copy_from_slice(y)),
         ]))
     };
-    assert_eq!(audit::verify_stream(pieces(whole.clone()), &meta).await.unwrap(), Ok(17));
+    assert_eq!(
+        audit::verify_stream(pieces(whole.clone()), &meta)
+            .await
+            .unwrap(),
+        Ok(17)
+    );
     let mut bad = whole.clone();
     bad[12] ^= 0x80;
-    let why = audit::verify_stream(pieces(bad), &meta).await.unwrap().unwrap_err();
+    let why = audit::verify_stream(pieces(bad), &meta)
+        .await
+        .unwrap()
+        .unwrap_err();
     assert!(why.contains("chunk 1"), "{why}");
     let mut long = whole;
     long.push(0);
-    assert!(audit::verify_stream(pieces(long), &meta).await.unwrap().is_err());
+    assert!(audit::verify_stream(pieces(long), &meta)
+        .await
+        .unwrap()
+        .is_err());
 }
 
 /// What the copier has not reached, and what it set aside as unreadable here, are no gaps: the
@@ -1428,17 +1463,29 @@ async fn the_audit_runs_when_due_in_steps_and_survives_a_failing_target() {
         step_time: Duration::ZERO,
         ..audit::Plan::default()
     };
-    assert!(audit::step(&src, &c, &mut st, 300, &plan).await.unwrap().is_none());
+    assert!(audit::step(&src, &c, &mut st, 300, &plan)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(st.audit.running.checked, 1, "one version per step");
     dav.lock().unwrap().refuse = Some(503);
     assert!(audit::step(&src, &c, &mut st, 301, &plan).await.is_err());
-    assert_eq!(st.audit.running.checked, 1, "the failed step checked nothing");
+    assert_eq!(
+        st.audit.running.checked, 1,
+        "the failed step checked nothing"
+    );
     dav.lock().unwrap().refuse = None;
     let s = audit_pass(&src, &c, &mut st, 302, &plan).await;
     assert_eq!((s.checked, s.found), (3, 0), "{s:?}");
-    assert!(audit::step(&src, &c, &mut st, 900, &plan).await.unwrap().is_none());
+    assert!(audit::step(&src, &c, &mut st, 900, &plan)
+        .await
+        .unwrap()
+        .is_none());
     assert!(st.audit.cursor.is_none(), "not due before its period");
-    assert!(audit::step(&src, &c, &mut st, 1302, &plan).await.unwrap().is_none());
+    assert!(audit::step(&src, &c, &mut st, 1302, &plan)
+        .await
+        .unwrap()
+        .is_none());
     assert!(st.audit.cursor.is_some(), "due after it");
 }
 
@@ -1454,7 +1501,9 @@ fn the_sample_picks_about_one_in_n_and_the_same_ones_within_a_pass() {
         created_at: 0,
         deleted_at: None,
     };
-    let picked = (0..10_000u64).filter(|v| audit::sampled(7, &row(*v), 100)).count();
+    let picked = (0..10_000u64)
+        .filter(|v| audit::sampled(7, &row(*v), 100))
+        .count();
     assert!((50..200).contains(&picked), "{picked}");
     assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 100) == audit::sampled(7, &row(v), 100)));
     assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 1)));

@@ -208,7 +208,8 @@ pub struct Slug {
 fn is_word(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= PART_MAX
-        && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && p.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// A word of the CPU-level form (`v` and digits): never a storage part, so a slug cannot be read
@@ -235,7 +236,9 @@ pub fn parse_slug(s: &str) -> Result<Slug, String> {
         return bad("each part is 1 to 16 lower-case letters and digits");
     }
     if RESERVED_MODELS.contains(&model) {
-        return bad(&format!("the model {model:?} is reserved (generic-<arch>-<cpu> names an image line)"));
+        return bad(&format!(
+            "the model {model:?} is reserved (generic-<arch>-<cpu> names an image line)"
+        ));
     }
     let Some(arch) = Arch::parse(arch) else {
         return bad("the arch is x86 or arm64");
@@ -275,7 +278,8 @@ pub fn parse_image_slug(s: &str) -> Result<(Arch, CpuLevel), String> {
         let (a, c) = rest
             .split_once('-')
             .ok_or_else(|| format!("image slug {s:?}: generic-<arch>-<cpu>"))?;
-        let arch = Arch::parse(a).ok_or_else(|| format!("image slug {s:?}: the arch is x86 or arm64"))?;
+        let arch =
+            Arch::parse(a).ok_or_else(|| format!("image slug {s:?}: the arch is x86 or arm64"))?;
         let cpu = CpuLevel::parse(c)
             .filter(|l| l.arch() == arch)
             .ok_or_else(|| format!("image slug {s:?}: {c:?} is no CPU level of {a}"))?;
@@ -375,7 +379,11 @@ fn hex_pair(s: &str) -> bool {
     let Some((v, d)) = s.split_once(':') else {
         return false;
     };
-    let hex4 = |p: &str| p.len() == 4 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let hex4 = |p: &str| {
+        p.len() == 4
+            && p.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
     hex4(v) && hex4(d)
 }
 
@@ -395,44 +403,86 @@ impl Profile {
         let f: ProfileFile = toml::from_str(text).map_err(|e| format!("profile file: {e}"))?;
         let slug = parse_slug(&f.slug)?;
         let at = |why: String| format!("profile {}: {why}", f.slug);
-        let arch = Arch::parse(&f.arch).ok_or_else(|| at(format!("arch {:?} is x86 or arm64", f.arch)))?;
+        let arch =
+            Arch::parse(&f.arch).ok_or_else(|| at(format!("arch {:?} is x86 or arm64", f.arch)))?;
         if arch != slug.arch {
-            return Err(at(format!("arch {} disagrees with the slug's {}", arch.as_str(), slug.arch.as_str())));
+            return Err(at(format!(
+                "arch {} disagrees with the slug's {}",
+                arch.as_str(),
+                slug.arch.as_str()
+            )));
         }
         let cpu_level = CpuLevel::parse(&f.cpu_level)
             .filter(|l| l.arch() == arch)
-            .ok_or_else(|| at(format!("cpu_level {:?} is no CPU level of {}", f.cpu_level, arch.as_str())))?;
+            .ok_or_else(|| {
+                at(format!(
+                    "cpu_level {:?} is no CPU level of {}",
+                    f.cpu_level,
+                    arch.as_str()
+                ))
+            })?;
         if slug.cpu.is_some_and(|c| c != cpu_level) {
-            return Err(at(format!("cpu_level {} disagrees with the slug", cpu_level.as_str())));
+            return Err(at(format!(
+                "cpu_level {} disagrees with the slug",
+                cpu_level.as_str()
+            )));
         }
-        if f.boot_args.split_whitespace().any(|a| a == "mitigations=off") {
-            return Err(at("boot_args turn the CPU mitigations off; they stay on everywhere".into()));
+        if f.boot_args
+            .split_whitespace()
+            .any(|a| a == "mitigations=off")
+        {
+            return Err(at(
+                "boot_args turn the CPU mitigations off; they stay on everywhere".into(),
+            ));
         }
-        if f.boot_args.split_whitespace().any(|a| a.starts_with("azlin.")) {
-            return Err(at("boot_args name an azlin.* key; init and the image own those".into()));
+        if f.boot_args
+            .split_whitespace()
+            .any(|a| a.starts_with("azlin."))
+        {
+            return Err(at(
+                "boot_args name an azlin.* key; init and the image own those".into(),
+            ));
         }
         if let Some(bad) = f.firmware.iter().find(|p| !firmware_path_ok(p)) {
             return Err(at(format!("firmware {bad:?} is not a linux-firmware path")));
         }
         if f.devices.is_empty() {
-            return Err(at("no [[device]]: a profile lists its storage controllers and NICs".into()));
+            return Err(at(
+                "no [[device]]: a profile lists its storage controllers and NICs".into(),
+            ));
         }
         for d in &f.devices {
             let dev = |why: &str| at(format!("device {}: {why}", d.pci));
             if !hex_pair(&d.pci) || d.subsys.as_deref().is_some_and(|s| !hex_pair(s)) {
                 return Err(dev("pci and subsys are vendor:device in lower-case hex"));
             }
-            if d.class.len() != 4 || !d.class.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            if d.class.len() != 4
+                || !d
+                    .class
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
                 return Err(dev("class is four lower-case hex digits"));
             }
-            if d.driver.is_empty() || !d.driver.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
+            if d.driver.is_empty()
+                || !d
+                    .driver
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            {
                 return Err(dev("driver is a kernel driver name"));
             }
             if !ROLES.contains(&d.role.as_str()) {
-                return Err(dev(&format!("role {:?} is one of {}", d.role, ROLES.join(", "))));
+                return Err(dev(&format!(
+                    "role {:?} is one of {}",
+                    d.role,
+                    ROLES.join(", ")
+                )));
             }
             if let Some(bad) = d.firmware.iter().find(|p| !firmware_path_ok(p)) {
-                return Err(dev(&format!("firmware {bad:?} is not a linux-firmware path")));
+                return Err(dev(&format!(
+                    "firmware {bad:?} is not a linux-firmware path"
+                )));
             }
         }
         Ok(Profile {
@@ -528,9 +578,13 @@ impl DriverTable {
             if let Some(s) = symbols.iter().find(|s| {
                 s.is_empty()
                     || s.starts_with("CONFIG_")
-                    || !s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
             }) {
-                return Err(format!("drivers.toml: {driver}: {s:?} is a Kconfig symbol without CONFIG_"));
+                return Err(format!(
+                    "drivers.toml: {driver}: {s:?} is a Kconfig symbol without CONFIG_"
+                ));
             }
         }
         Ok(DriverTable(map))
@@ -660,24 +714,27 @@ mod tests {
             assert!(parse_slug(ok).is_ok(), "{ok}: {:?}", parse_slug(ok));
         }
         let s = parse_slug("t640-x86-v4-xfs12disk").unwrap();
-        assert_eq!((s.model.as_str(), s.arch, s.cpu, s.storage.as_str()), ("t640", Arch::X86, Some(CpuLevel::V4), "xfs12disk"));
+        assert_eq!(
+            (s.model.as_str(), s.arch, s.cpu, s.storage.as_str()),
+            ("t640", Arch::X86, Some(CpuLevel::V4), "xfs12disk")
+        );
         assert_eq!(parse_slug("ax42-x86-nvme2").unwrap().cpu, None);
         for bad in [
             "",
-            "T640-x86-v4-xfs12disk",       // upper case
-            "t640_x86-v4-xfs12disk",       // underscore
-            "t640-x86-v4",                 // no storage: the last part is a level
-            "t640-x86-v80-xfs12disk",      // an arm level on x86
-            "qemu-arm64-v4-virtio",        // an x86 level on arm
-            "t640-amd64-v4-xfs12disk",     // no such arch
-            "generic-x86-v1-virtio",       // reserved model
+            "T640-x86-v4-xfs12disk",   // upper case
+            "t640_x86-v4-xfs12disk",   // underscore
+            "t640-x86-v4",             // no storage: the last part is a level
+            "t640-x86-v80-xfs12disk",  // an arm level on x86
+            "qemu-arm64-v4-virtio",    // an x86 level on arm
+            "t640-amd64-v4-xfs12disk", // no such arch
+            "generic-x86-v1-virtio",   // reserved model
             "any-x86-disk",
             "none-arm64-disk",
             "t640-x86-v4-xfs12disk-extra", // five parts
             "t640--v4-xfs12disk",
-            "abcdefghijklmnopq-x86-disk",  // a 17-character model
+            "abcdefghijklmnopq-x86-disk", // a 17-character model
             "aaaaaaaaaaaaaaaa-arm64-v90-bbbbbbbbbbbbbbbb", // 43 characters
-            "t640-x86-v4-v9",              // a storage part of the level form
+            "t640-x86-v4-v9",             // a storage part of the level form
         ] {
             assert!(parse_slug(bad).is_err(), "{bad:?} parsed");
         }
@@ -688,7 +745,8 @@ mod tests {
         let v2 = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3";
         let v3 = format!("{v2} avx avx2 bmi1 bmi2 f16c fma abm movbe xsave");
         let v4 = format!("{v3} avx512f avx512bw avx512cd avx512dq avx512vl");
-        let level = |f: &str| cpu_level_from_flags(Arch::X86, &f.split_whitespace().collect::<Vec<_>>());
+        let level =
+            |f: &str| cpu_level_from_flags(Arch::X86, &f.split_whitespace().collect::<Vec<_>>());
         assert_eq!(level("fpu sse sse2"), CpuLevel::V1);
         assert_eq!(level(v2), CpuLevel::V2);
         assert_eq!(level(&v3), CpuLevel::V3);
@@ -697,30 +755,46 @@ mod tests {
         assert_eq!(level(&v3.replace(" movbe", "")), CpuLevel::V2);
         assert_eq!(level(&v4.replace(" avx512vl", "")), CpuLevel::V3);
         // AVX-512 without the v3 flags is not v4
-        assert_eq!(level(&format!("{v2} avx512f avx512bw avx512cd avx512dq avx512vl")), CpuLevel::V2);
+        assert_eq!(
+            level(&format!("{v2} avx512f avx512bw avx512cd avx512dq avx512vl")),
+            CpuLevel::V2
+        );
     }
 
     #[test]
     fn arm64_features_map_to_the_armv8_levels() {
-        let level = |f: &str| cpu_level_from_flags(Arch::Arm64, &f.split_whitespace().collect::<Vec<_>>());
+        let level =
+            |f: &str| cpu_level_from_flags(Arch::Arm64, &f.split_whitespace().collect::<Vec<_>>());
         // the cortex-a72 QEMU emulates for the arm64 dev VM
-        assert_eq!(level("fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid"), CpuLevel::V80);
+        assert_eq!(
+            level("fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid"),
+            CpuLevel::V80
+        );
         // Neoverse N1
         assert_eq!(
             level("fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp ssbs"),
             CpuLevel::V82
         );
-        assert_eq!(level("fp asimd atomics asimdrdm dcpop sve sve2"), CpuLevel::V90);
+        assert_eq!(
+            level("fp asimd atomics asimdrdm dcpop sve sve2"),
+            CpuLevel::V90
+        );
     }
 
     #[test]
     fn the_lowest_core_decides_the_cpu_level_of_a_machine() {
         let cpuinfo = "processor\t: 0\nflags\t\t: cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3\n\n\
                        processor\t: 1\nflags\t\t: fpu sse2\n";
-        assert_eq!(cpu_level_from_cpuinfo(Arch::X86, cpuinfo), Some(CpuLevel::V1));
+        assert_eq!(
+            cpu_level_from_cpuinfo(Arch::X86, cpuinfo),
+            Some(CpuLevel::V1)
+        );
         assert_eq!(cpu_level_from_cpuinfo(Arch::X86, "processor : 0\n"), None);
         let arm = "processor\t: 0\nFeatures\t: fp asimd atomics asimdrdm dcpop\n";
-        assert_eq!(cpu_level_from_cpuinfo(Arch::Arm64, arm), Some(CpuLevel::V82));
+        assert_eq!(
+            cpu_level_from_cpuinfo(Arch::Arm64, arm),
+            Some(CpuLevel::V82)
+        );
     }
 
     #[test]
@@ -737,9 +811,18 @@ mod tests {
     #[test]
     fn the_image_line_names_its_arch_and_cpu_level() {
         assert_eq!(image_line(Arch::X86, CpuLevel::V1), "generic-x86-v1");
-        assert_eq!(parse_image_slug("generic-arm64-v80"), Ok((Arch::Arm64, CpuLevel::V80)));
-        assert_eq!(parse_image_slug("t640-x86-v4-xfs12disk"), Ok((Arch::X86, CpuLevel::V4)));
-        assert_eq!(parse_image_slug("ax42-x86-nvme2"), Ok((Arch::X86, CpuLevel::V1)));
+        assert_eq!(
+            parse_image_slug("generic-arm64-v80"),
+            Ok((Arch::Arm64, CpuLevel::V80))
+        );
+        assert_eq!(
+            parse_image_slug("t640-x86-v4-xfs12disk"),
+            Ok((Arch::X86, CpuLevel::V4))
+        );
+        assert_eq!(
+            parse_image_slug("ax42-x86-nvme2"),
+            Ok((Arch::X86, CpuLevel::V1))
+        );
         assert!(parse_image_slug("generic-x86-v80").is_err());
         assert!(parse_image_slug("generic-x86").is_err());
     }
@@ -786,7 +869,10 @@ role = "data-hba"
             ("role = \"nic-other\"", "role = \"uplink\""),
             ("driver = \"tg3\"", "driver = \"tg3 \""),
             ("driver = \"tg3\"", "driver = \"Tg3\""),
-            ("firmware = [\"intel-ucode/06-55-04\"]", "firmware = [\"../etc/shadow\"]"),
+            (
+                "firmware = [\"intel-ucode/06-55-04\"]",
+                "firmware = [\"../etc/shadow\"]",
+            ),
             ("watchdog = ", "watchdogs = "),
         ] {
             let text = T640.replace(from, to);
@@ -810,7 +896,11 @@ role = "data-hba"
         );
         let mut reversed = p.devices.clone();
         reversed.reverse();
-        assert_eq!(devices_sha256(&reversed), p.devices_sha256(), "the order does not count");
+        assert_eq!(
+            devices_sha256(&reversed),
+            p.devices_sha256(),
+            "the order does not count"
+        );
         let mut other = p.devices.clone();
         other[0].driver = "bnxt_en".into();
         assert_ne!(devices_sha256(&other), p.devices_sha256());
@@ -828,10 +918,18 @@ mpt3sas = ["SCSI_LOWLEVEL", "SCSI_MPT3SAS"]
         let p = Profile::parse(T640).unwrap();
         assert_eq!(
             table.symbols_for(&p.drivers()),
-            Ok(vec!["NET_VENDOR_BROADCOM".into(), "SCSI_LOWLEVEL".into(), "SCSI_MPT3SAS".into(), "TIGON3".into()])
+            Ok(vec![
+                "NET_VENDOR_BROADCOM".into(),
+                "SCSI_LOWLEVEL".into(),
+                "SCSI_MPT3SAS".into(),
+                "TIGON3".into()
+            ])
         );
         let with_unknown = [p.drivers(), vec!["qede".to_string()]].concat();
-        assert_eq!(table.symbols_for(&with_unknown), Err(vec!["qede".to_string()]));
+        assert_eq!(
+            table.symbols_for(&with_unknown),
+            Err(vec!["qede".to_string()])
+        );
         assert!(DriverTable::parse("tg3 = []").is_err());
         assert!(DriverTable::parse("tg3 = [\"CONFIG_TIGON3\"]").is_err());
     }
@@ -846,14 +944,32 @@ mpt3sas = ["SCSI_LOWLEVEL", "SCSI_MPT3SAS"]
     #[test]
     fn a_sysfs_function_reads_as_a_profile_device_line() {
         assert_eq!(
-            sysfs_device_line("0x1000", "0x0097", "0x1028", "0x1f45", "0x010700\n", Some("mpt3sas")).as_deref(),
+            sysfs_device_line(
+                "0x1000",
+                "0x0097",
+                "0x1028",
+                "0x1f45",
+                "0x010700\n",
+                Some("mpt3sas")
+            )
+            .as_deref(),
             Some("1000:0097 1028:1f45 0107 mpt3sas")
         );
         assert_eq!(
             sysfs_device_line("0x14e4", "0x165f", "", "", "0x020000", None).as_deref(),
             Some("14e4:165f - 0200 -")
         );
-        assert_eq!(sysfs_device_line("0x102b", "0x0536", "0x1028", "0x0716", "0x030000", Some("mgag200")), None);
+        assert_eq!(
+            sysfs_device_line(
+                "0x102b",
+                "0x0536",
+                "0x1028",
+                "0x0716",
+                "0x030000",
+                Some("mgag200")
+            ),
+            None
+        );
     }
 
     #[test]

@@ -171,7 +171,6 @@ fn health_is_probed_at_the_nodes_ip_before_dns_names_it() {
 
 // ---- releases and images --------------------------------------------------------------------------
 
-
 /// A new server is written from the control database's verified copy, carried over SSH: the
 /// rescue system is never handed a URL, and the image is checked there against the signed hash
 /// before a byte is written.
@@ -185,10 +184,16 @@ fn node_provision_never_hands_the_rescue_system_a_url() {
     assert!(env.contains("IMAGE_SHA256='ab12'"), "{env}");
     assert!(env.contains("BOOT_ARGS="), "{env}");
     let script = include_str!("../../../../image/provision-rescue.sh");
-    assert!(!script.contains("curl"), "the rescue system fetches nothing");
+    assert!(
+        !script.contains("curl"),
+        "the rescue system fetches nothing"
+    );
     assert!(script.contains("IMAGE_SHA256:?"), "the hash is required");
     let src = include_str!("fleet.rs");
-    assert!(!src.contains("azlin-releases/current"), "no unpinned fallback URL");
+    assert!(
+        !src.contains("azlin-releases/current"),
+        "no unpinned fallback URL"
+    );
     assert!(!src.contains("presign_get"), "no R2 presigning");
 }
 

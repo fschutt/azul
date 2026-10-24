@@ -1455,9 +1455,9 @@ impl MetaDb {
 
     /// Every share that stores bytes in `bucket`, with its bytes.
     pub fn shares_of(&self, bucket: &str) -> Result<Vec<(String, u64)>> {
-        let mut st = self
-            .conn
-            .prepare("select share, bytes from share_usage where bucket=?1 and bytes > 0 order by share")?;
+        let mut st = self.conn.prepare(
+            "select share, bytes from share_usage where bucket=?1 and bytes > 0 order by share",
+        )?;
         let rows = st.query_map(params![bucket], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
         })?;
@@ -2163,7 +2163,12 @@ fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) ->
 }
 
 /// The share a version's bytes are charged to (S14), none for the bucket's owner.
-fn writer_of(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64) -> Result<Option<String>> {
+fn writer_of(
+    tx: &Transaction<'_>,
+    bucket: &str,
+    key: &str,
+    version: u64,
+) -> Result<Option<String>> {
     Ok(tx
         .query_row(
             "select writer from objects where bucket=?1 and key=?2 and version=?3",
@@ -2175,7 +2180,13 @@ fn writer_of(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64) -> Res
 }
 
 /// Charges version `version` of `key` to `share` (none: the owner, as the column says already).
-fn set_writer(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, share: Option<&str>) -> Result<()> {
+fn set_writer(
+    tx: &Transaction<'_>,
+    bucket: &str,
+    key: &str,
+    version: u64,
+    share: Option<&str>,
+) -> Result<()> {
     if let Some(s) = share {
         tx.execute(
             "update objects set writer=?1 where bucket=?2 and key=?3 and version=?4",
@@ -2186,7 +2197,13 @@ fn set_writer(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, share
 }
 
 /// What `share` stores in `bucket` changes by `bytes` and `objects`; nothing for the owner.
-fn adjust_share(tx: &Transaction<'_>, bucket: &str, share: Option<&str>, bytes: i64, objects: i64) -> Result<()> {
+fn adjust_share(
+    tx: &Transaction<'_>,
+    bucket: &str,
+    share: Option<&str>,
+    bytes: i64,
+    objects: i64,
+) -> Result<()> {
     let Some(s) = share else {
         return Ok(());
     };
@@ -3063,17 +3080,36 @@ mod tests {
     fn a_share_s_writes_fit_its_cap_and_never_count_against_the_owner() {
         let mut db = MetaDb::open_memory().unwrap();
         // the owner's quota holds two objects of 100 bytes
-        assert!(matches!(apply(&mut db, 1, put_req("mine/1", 1, quota(200))), RaftResponse::Written { .. }));
+        assert!(matches!(
+            apply(&mut db, 1, put_req("mine/1", 1, quota(200))),
+            RaftResponse::Written { .. }
+        ));
         // the share may store 300: three objects, not a fourth
         for (i, k) in ["shared/a", "shared/b", "shared/c"].iter().enumerate() {
-            let r = apply(&mut db, 2 + i as u64, charged("s1", 300, put_req(k, 10 + i as u8, quota(200))));
+            let r = apply(
+                &mut db,
+                2 + i as u64,
+                charged("s1", 300, put_req(k, 10 + i as u8, quota(200))),
+            );
             assert!(matches!(r, RaftResponse::Written { .. }), "{k}: {r:?}");
         }
-        let over = apply(&mut db, 5, charged("s1", 300, put_req("shared/d", 20, quota(200))));
+        let over = apply(
+            &mut db,
+            5,
+            charged("s1", 300, put_req("shared/d", 20, quota(200))),
+        );
         assert_eq!(over, RaftResponse::QuotaExceeded, "past the cap");
         assert_eq!(db.share_usage("b", "s1").unwrap(), (300, 3));
-        assert_eq!(db.owner_usage("b").unwrap(), 100, "the owner pays for its own only");
-        assert_eq!(db.usage("b").unwrap(), (400, 4), "the bucket holds everything");
+        assert_eq!(
+            db.owner_usage("b").unwrap(),
+            100,
+            "the owner pays for its own only"
+        );
+        assert_eq!(
+            db.usage("b").unwrap(),
+            (400, 4),
+            "the bucket holds everything"
+        );
         // the owner's second object still fits its quota of 200
         let mine = apply(&mut db, 6, put_req("mine/2", 2, quota(200)));
         assert!(matches!(mine, RaftResponse::Written { .. }), "{mine:?}");
@@ -3086,14 +3122,22 @@ mod tests {
     #[test]
     fn deletes_overwrites_and_restores_move_bytes_between_the_right_accounts() {
         let mut db = MetaDb::open_memory().unwrap();
-        apply(&mut db, 1, charged("s1", 1000, put_req("shared/a", 1, ROOMY)));
+        apply(
+            &mut db,
+            1,
+            charged("s1", 1000, put_req("shared/a", 1, ROOMY)),
+        );
         assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
         // the owner replaces the participant's file: it is the owner's now
         apply(&mut db, 2, put_req("shared/a", 2, ROOMY));
         assert_eq!(db.share_usage("b", "s1").unwrap(), (0, 0));
         assert_eq!(db.owner_usage("b").unwrap(), 100);
         // the participant writes another and deletes it
-        apply(&mut db, 3, charged("s1", 1000, put_req("shared/b", 3, ROOMY)));
+        apply(
+            &mut db,
+            3,
+            charged("s1", 1000, put_req("shared/b", 3, ROOMY)),
+        );
         assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
         let del = RaftRequest::Delete {
             bucket: "b".into(),
@@ -3101,7 +3145,10 @@ mod tests {
             at: 50,
             if_match: None,
         };
-        assert_eq!(apply(&mut db, 4, del), RaftResponse::Deleted { existed: true });
+        assert_eq!(
+            apply(&mut db, 4, del),
+            RaftResponse::Deleted { existed: true }
+        );
         assert_eq!(db.share_usage("b", "s1").unwrap(), (0, 0));
         // restored as of before the delete: charged to the share again
         let restore = RaftRequest::Restore {
@@ -3110,7 +3157,10 @@ mod tests {
             as_of: 49,
             at: 60,
         };
-        assert!(matches!(apply(&mut db, 5, restore), RaftResponse::Restored { .. }));
+        assert!(matches!(
+            apply(&mut db, 5, restore),
+            RaftResponse::Restored { .. }
+        ));
         assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
         assert_eq!(db.owner_usage("b").unwrap(), 100);
     }
@@ -3131,7 +3181,10 @@ mod tests {
             replaces: None,
         };
         // the owner's quota of 50 does not hold a share's session; the share's cap does
-        assert_eq!(apply(&mut db, 1, charged("s1", 500, open(1, 400))), RaftResponse::Ok);
+        assert_eq!(
+            apply(&mut db, 1, charged("s1", 500, open(1, 400))),
+            RaftResponse::Ok
+        );
         assert_eq!(
             apply(&mut db, 2, charged("s1", 500, open(2, 600))),
             RaftResponse::QuotaExceeded
@@ -3142,7 +3195,10 @@ mod tests {
             at: 10,
             if_match: None,
         };
-        assert!(matches!(apply(&mut db, 3, charged("s1", 500, del)), RaftResponse::Error(_)));
+        assert!(matches!(
+            apply(&mut db, 3, charged("s1", 500, del)),
+            RaftResponse::Error(_)
+        ));
         let nested = charged("s1", 500, charged("s2", 500, put_req("y", 1, ROOMY)));
         assert!(matches!(apply(&mut db, 4, nested), RaftResponse::Error(_)));
     }
@@ -3151,7 +3207,11 @@ mod tests {
     #[test]
     fn a_bucket_purge_forgets_its_shares() {
         let mut db = MetaDb::open_memory().unwrap();
-        apply(&mut db, 1, charged("s1", 1000, put_req("shared/a", 1, ROOMY)));
+        apply(
+            &mut db,
+            1,
+            charged("s1", 1000, put_req("shared/a", 1, ROOMY)),
+        );
         let purge = RaftRequest::BucketPurge {
             bucket: "b".into(),
             at: 100,

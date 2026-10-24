@@ -381,7 +381,10 @@ fn devices_rows(inv: &Inventory, cx: &Context<'_>, out: &mut Vec<Row>) {
         out.push(row(
             "pci",
             Level::Green,
-            format!("{} storage and network controller(s), each with its driver", inv.devices.len()),
+            format!(
+                "{} storage and network controller(s), each with its driver",
+                inv.devices.len()
+            ),
             "The kernel drives every disk controller and NIC of the machine.",
             "",
         ));
@@ -427,7 +430,8 @@ fn devices_rows(inv: &Inventory, cx: &Context<'_>, out: &mut Vec<Row>) {
 /// Whether the configuration check holds a server's disks back: a red row about its hardware
 /// identity (an unbound controller, devices other than its profile's).
 pub fn blocks_confirm(rows: &[Row]) -> Option<&Row> {
-    rows.iter().find(|r| r.level == Level::Red && (r.id == "pci" || r.id == "profile"))
+    rows.iter()
+        .find(|r| r.level == Level::Red && (r.id == "pci" || r.id == "profile"))
 }
 
 pub fn worst(rows: &[Row]) -> Level {

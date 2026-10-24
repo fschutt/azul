@@ -2,7 +2,6 @@
 //! ctl-minted credentials; results land in `out/warp/` (the weekly job uploads them). A regression is
 //! judged by reading the numbers; the check here is that warp ran and reported no errors.
 
-
 use super::super::build::{cache_dir, out_dir};
 use super::super::dev;
 use super::Suite;

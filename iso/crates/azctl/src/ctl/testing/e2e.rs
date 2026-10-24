@@ -1465,8 +1465,16 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
         }
     };
     // (drive id, drive token, signup answer) of the owner and the grantee
-    let owner = Arc::new(std::sync::Mutex::new((String::new(), String::new(), Value::Null)));
-    let grantee = Arc::new(std::sync::Mutex::new((String::new(), String::new(), Value::Null)));
+    let owner = Arc::new(std::sync::Mutex::new((
+        String::new(),
+        String::new(),
+        Value::Null,
+    )));
+    let grantee = Arc::new(std::sync::Mutex::new((
+        String::new(),
+        String::new(),
+        Value::Null,
+    )));
     let share = Arc::new(std::sync::Mutex::new((String::new(), Value::Null)));
     const CAP: u64 = 300_000;
 
@@ -1484,105 +1492,233 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
 
     // the drive token rotates at every grant call's refresh; these calls never refresh, so the
     // signup's token stays the one to use
-    s.run("the owner shares a folder; credentials wait for the grantee", || async {
-        let (oid, otok, _) = owner.lock().unwrap().clone();
-        let (gid, gtok, _) = grantee.lock().unwrap().clone();
-        let body = json!({"prefix": "shared/", "grantee": gid, "perms": "rw", "cap_bytes": CAP});
-        let (st, v) = call("POST", format!("/v1/drives/{oid}/shares"), body, Some(otok)).await?;
-        expect(st == 201, format!("share {st} {v}"))?;
-        let sid = v["share"]["id"].as_str().unwrap_or("").to_string();
-        let (st, v) = call("POST", format!("/v1/drives/{gid}/shares/{sid}/credentials"), json!({}), Some(gtok)).await?;
-        expect(st == 403, format!("before it is taken: {st} {v}"))?;
-        *share.lock().unwrap() = (sid.clone(), Value::Null);
-        Ok(sid)
-    })
+    s.run(
+        "the owner shares a folder; credentials wait for the grantee",
+        || async {
+            let (oid, otok, _) = owner.lock().unwrap().clone();
+            let (gid, gtok, _) = grantee.lock().unwrap().clone();
+            let body =
+                json!({"prefix": "shared/", "grantee": gid, "perms": "rw", "cap_bytes": CAP});
+            let (st, v) =
+                call("POST", format!("/v1/drives/{oid}/shares"), body, Some(otok)).await?;
+            expect(st == 201, format!("share {st} {v}"))?;
+            let sid = v["share"]["id"].as_str().unwrap_or("").to_string();
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/credentials"),
+                json!({}),
+                Some(gtok),
+            )
+            .await?;
+            expect(st == 403, format!("before it is taken: {st} {v}"))?;
+            *share.lock().unwrap() = (sid.clone(), Value::Null);
+            Ok(sid)
+        },
+    )
     .await;
 
-    s.run("the grantee takes it and writes into the folder, within the cap", || async {
-        let (gid, gtok, _) = grantee.lock().unwrap().clone();
-        let (sid, _) = share.lock().unwrap().clone();
-        let (st, v) = call("POST", format!("/v1/drives/{gid}/shares/{sid}/accept"), json!({}), Some(gtok.clone())).await?;
-        expect(st == 200, format!("accept {st} {v}"))?;
-        let (st, v) = call("POST", format!("/v1/drives/{gid}/shares/{sid}/credentials"), json!({}), Some(gtok)).await?;
-        expect(st == 200, format!("credentials {st} {v}"))?;
-        let c = share_client(&v);
-        // the nodes take the share at their next poll of the control tables
-        let deadline = Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            let r = send(&t.http, c.put_object((t.now)(), "shared/one.bin", data(100_000, 1), "application/octet-stream", vec![]))
+    s.run(
+        "the grantee takes it and writes into the folder, within the cap",
+        || async {
+            let (gid, gtok, _) = grantee.lock().unwrap().clone();
+            let (sid, _) = share.lock().unwrap().clone();
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/accept"),
+                json!({}),
+                Some(gtok.clone()),
+            )
+            .await?;
+            expect(st == 200, format!("accept {st} {v}"))?;
+            let (st, v) = call(
+                "POST",
+                format!("/v1/drives/{gid}/shares/{sid}/credentials"),
+                json!({}),
+                Some(gtok),
+            )
+            .await?;
+            expect(st == 200, format!("credentials {st} {v}"))?;
+            let c = share_client(&v);
+            // the nodes take the share at their next poll of the control tables
+            let deadline = Instant::now() + std::time::Duration::from_secs(90);
+            loop {
+                let r = send(
+                    &t.http,
+                    c.put_object(
+                        (t.now)(),
+                        "shared/one.bin",
+                        data(100_000, 1),
+                        "application/octet-stream",
+                        vec![],
+                    ),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
-            if r.0 == 200 {
-                break;
+                if r.0 == 200 {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!(
+                        "the share's first write: {} {}",
+                        r.0,
+                        String::from_utf8_lossy(&r.2)
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
-            if Instant::now() > deadline {
-                return Err(format!("the share's first write: {} {}", r.0, String::from_utf8_lossy(&r.2)));
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-        let out = send(&t.http, c.put_object((t.now)(), "outside.bin", data(10, 2), "application/octet-stream", vec![]))
+            let out = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "outside.bin",
+                    data(10, 2),
+                    "application/octet-stream",
+                    vec![],
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        expect(out.0 == 403, format!("outside the folder: {}", out.0))?;
-        let big = send(&t.http, c.put_object((t.now)(), "shared/big.bin", data(250_000, 3), "application/octet-stream", vec![]))
+            expect(out.0 == 403, format!("outside the folder: {}", out.0))?;
+            let big = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "shared/big.bin",
+                    data(250_000, 3),
+                    "application/octet-stream",
+                    vec![],
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        expect(big.0 != 200, format!("past the cap: {}", big.0))?;
-        let head = send(&t.http, c.build((t.now)(), "HEAD", c.bucket_path(), vec![], vec![], vec![], ""))
+            expect(big.0 != 200, format!("past the cap: {}", big.0))?;
+            let head = send(
+                &t.http,
+                c.build(
+                    (t.now)(),
+                    "HEAD",
+                    c.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        let used = header(&head.1, "x-azlin-used-bytes").unwrap_or("").to_string();
-        let quota = header(&head.1, "x-azlin-quota-bytes").unwrap_or("").to_string();
-        expect(used == "100000" && quota == CAP.to_string(), format!("the share's own usage: {used} of {quota}"))?;
-        *share.lock().unwrap() = (sid, v);
-        Ok(format!("{used} of {quota} bytes"))
-    })
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            let quota = header(&head.1, "x-azlin-quota-bytes")
+                .unwrap_or("")
+                .to_string();
+            expect(
+                used == "100000" && quota == CAP.to_string(),
+                format!("the share's own usage: {used} of {quota}"),
+            )?;
+            *share.lock().unwrap() = (sid, v);
+            Ok(format!("{used} of {quota} bytes"))
+        },
+    )
     .await;
 
-    s.run("the owner's quota does not count the grantee's bytes", || async {
-        let (_, _, ov) = owner.lock().unwrap().clone();
-        let c = owner_client(&ov);
-        let head = send(&t.http, c.build((t.now)(), "HEAD", c.bucket_path(), vec![], vec![], vec![], ""))
+    s.run(
+        "the owner's quota does not count the grantee's bytes",
+        || async {
+            let (_, _, ov) = owner.lock().unwrap().clone();
+            let c = owner_client(&ov);
+            let head = send(
+                &t.http,
+                c.build(
+                    (t.now)(),
+                    "HEAD",
+                    c.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        let used = header(&head.1, "x-azlin-used-bytes").unwrap_or("").to_string();
-        expect(used == "0", format!("the owner's used bytes: {used}"))?;
-        let r = send(&t.http, c.put_object((t.now)(), "mine.txt", b"my own work".to_vec(), "text/plain", vec![]))
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            expect(used == "0", format!("the owner's used bytes: {used}"))?;
+            let r = send(
+                &t.http,
+                c.put_object(
+                    (t.now)(),
+                    "mine.txt",
+                    b"my own work".to_vec(),
+                    "text/plain",
+                    vec![],
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        expect(r.0 == 200, format!("the owner's own write: {}", r.0))?;
-        Ok("owner pays for its own only".into())
-    })
+            expect(r.0 == 200, format!("the owner's own write: {}", r.0))?;
+            Ok("owner pays for its own only".into())
+        },
+    )
     .await;
 
-    s.run("revoking ends the share's credentials; its files are the owner's", || async {
-        let (oid, otok, ov) = owner.lock().unwrap().clone();
-        let (sid, sv) = share.lock().unwrap().clone();
-        let (st, v) = call("DELETE", format!("/v1/drives/{oid}/shares/{sid}"), json!({}), Some(otok)).await?;
-        expect(st == 200, format!("revoke {st} {v}"))?;
-        let c = share_client(&sv);
-        let deadline = Instant::now() + std::time::Duration::from_secs(90);
-        loop {
-            let r = send(&t.http, c.get_object((t.now)(), "shared/one.bin", None, vec![]))
+    s.run(
+        "revoking ends the share's credentials; its files are the owner's",
+        || async {
+            let (oid, otok, ov) = owner.lock().unwrap().clone();
+            let (sid, sv) = share.lock().unwrap().clone();
+            let (st, v) = call(
+                "DELETE",
+                format!("/v1/drives/{oid}/shares/{sid}"),
+                json!({}),
+                Some(otok),
+            )
+            .await?;
+            expect(st == 200, format!("revoke {st} {v}"))?;
+            let c = share_client(&sv);
+            let deadline = Instant::now() + std::time::Duration::from_secs(90);
+            loop {
+                let r = send(
+                    &t.http,
+                    c.get_object((t.now)(), "shared/one.bin", None, vec![]),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
-            if r.0 == 403 {
-                break;
+                if r.0 == 403 {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("the revoked share still reads: {}", r.0));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
-            if Instant::now() > deadline {
-                return Err(format!("the revoked share still reads: {}", r.0));
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-        let oc = owner_client(&ov);
-        let head = send(&t.http, oc.build((t.now)(), "HEAD", oc.bucket_path(), vec![], vec![], vec![], ""))
+            let oc = owner_client(&ov);
+            let head = send(
+                &t.http,
+                oc.build(
+                    (t.now)(),
+                    "HEAD",
+                    oc.bucket_path(),
+                    vec![],
+                    vec![],
+                    vec![],
+                    "",
+                ),
+            )
             .await
             .map_err(|e| e.to_string())?;
-        let used = header(&head.1, "x-azlin-used-bytes").unwrap_or("").to_string();
-        let want = (100_000 + "my own work".len()).to_string();
-        expect(used == want, format!("the owner's used bytes after the share: {used}, want {want}"))?;
-        Ok("revoked; the folder is the owner's".into())
-    })
+            let used = header(&head.1, "x-azlin-used-bytes")
+                .unwrap_or("")
+                .to_string();
+            let want = (100_000 + "my own work".len()).to_string();
+            expect(
+                used == want,
+                format!("the owner's used bytes after the share: {used}, want {want}"),
+            )?;
+            Ok("revoked; the folder is the owner's".into())
+        },
+    )
     .await;
     s
 }

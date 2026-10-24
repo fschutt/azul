@@ -31,7 +31,9 @@ pub fn profile(db: &Connection, slug: &str, devices: &str, confirmed: bool) {
 
 /// An uploaded image of `channel`; its id.
 pub fn image(db: &Connection, version: &str, channel: &str) -> i64 {
-    let manifest = format!("{{\"format\":\"azlin-image-v1\",\"channel\":\"{channel}\",\"version\":\"{version}\"}}");
+    let manifest = format!(
+        "{{\"format\":\"azlin-image-v1\",\"channel\":\"{channel}\",\"version\":\"{version}\"}}"
+    );
     db.execute(
         "insert into images(image_slug, version, arch, cpu_baseline, kernel_size, kernel_sha256, manifest, \
          manifest_sha256, uploaded_at, uploaded_by) values('generic-x86-v1', ?1, 'x86', 'v1', 10, 'k', ?2, 'm', 1, 'kid')",
@@ -91,7 +93,11 @@ fn an_unverified_image_cannot_become_active() {
     let direct = db.execute("update images set state = 'active' where id = ?1", [id]);
     assert!(direct.is_err());
     set_state(&db, id, "verified").unwrap();
-    assert_eq!(set_state(&db, id, "active"), Ok(1), "a dev image needs no approval");
+    assert_eq!(
+        set_state(&db, id, "active"),
+        Ok(1),
+        "a dev image needs no approval"
+    );
 }
 
 #[test]
@@ -105,7 +111,11 @@ fn image_states_only_move_forward() {
     assert!(set_state(&db, id, "verified").is_err());
     set_state(&db, id, "retired").unwrap();
     assert!(set_state(&db, id, "active").is_err());
-    assert!(db.execute("delete from images where id = ?1", [id]).is_err(), "never deleted");
+    assert!(
+        db.execute("delete from images where id = ?1", [id])
+            .is_err(),
+        "never deleted"
+    );
     let bytes = db.execute("update images set manifest = '{}' where id = ?1", [id]);
     assert!(bytes.is_err(), "the bytes never change");
 }
@@ -124,7 +134,10 @@ fn a_release_image_becomes_active_only_with_a_phone_approval() {
     )
     .unwrap();
     assert_eq!(set_state(&db, id, "active"), Ok(1));
-    assert!(db.execute("delete from image_approvals", []).is_err(), "approvals are never deleted");
+    assert!(
+        db.execute("delete from image_approvals", []).is_err(),
+        "approvals are never deleted"
+    );
 }
 
 #[test]
@@ -150,12 +163,17 @@ fn the_chunks_of_an_active_image_cannot_be_deleted() {
         .to_string();
     assert!(why.contains("retire it first"), "{why}");
     assert_eq!(
-        db.execute("delete from release_blobs where version = 'v1.1.0'", []).map_err(|e| e.to_string()),
+        db.execute("delete from release_blobs where version = 'v1.1.0'", [])
+            .map_err(|e| e.to_string()),
         Ok(1),
         "chunks of no verified image go"
     );
     set_state(&db, id, "retired").unwrap();
-    assert_eq!(db.execute("delete from release_blobs where version = 'v1.2.0'", []).map_err(|e| e.to_string()), Ok(1));
+    assert_eq!(
+        db.execute("delete from release_blobs where version = 'v1.2.0'", [])
+            .map_err(|e| e.to_string()),
+        Ok(1)
+    );
 }
 
 #[test]
@@ -167,7 +185,10 @@ fn a_manifest_naming_another_device_set_is_refused() {
         "insert into image_profiles(image_id, slug, devices_sha256) values(?1, 'qemu-x86-v1-virtio', 'bb')",
         [id],
     );
-    assert!(wrong.unwrap_err().to_string().contains("another device set"));
+    assert!(wrong
+        .unwrap_err()
+        .to_string()
+        .contains("another device set"));
     let unknown = db.execute(
         "insert into image_profiles(image_id, slug, devices_sha256) values(?1, 't999-x86-disk', 'aa')",
         [id],
@@ -201,8 +222,11 @@ fn a_profile_is_never_deleted_and_a_covered_one_never_changes_its_devices() {
     profile(&db, "qemu-x86-v1-virtio", "aa", true);
     assert!(db.execute("delete from hw_profiles", []).is_err());
     // not covered yet: a capture may still correct it
-    db.execute("update hw_profiles set devices_sha256 = 'cc' where slug = 'qemu-x86-v1-virtio'", [])
-        .unwrap();
+    db.execute(
+        "update hw_profiles set devices_sha256 = 'cc' where slug = 'qemu-x86-v1-virtio'",
+        [],
+    )
+    .unwrap();
     let id = image(&db, "v1.2.0", "dev");
     db.execute(
         "insert into image_profiles(image_id, slug, devices_sha256) values(?1, 'qemu-x86-v1-virtio', 'cc')",
@@ -210,12 +234,19 @@ fn a_profile_is_never_deleted_and_a_covered_one_never_changes_its_devices() {
     )
     .unwrap();
     let why = db
-        .execute("update hw_profiles set devices_sha256 = 'dd' where slug = 'qemu-x86-v1-virtio'", [])
+        .execute(
+            "update hw_profiles set devices_sha256 = 'dd' where slug = 'qemu-x86-v1-virtio'",
+            [],
+        )
         .unwrap_err()
         .to_string();
     assert!(why.contains("new slug"), "{why}");
     assert_eq!(
-        db.execute("update hw_profiles set retired_at = 9 where slug = 'qemu-x86-v1-virtio'", []).map_err(|e| e.to_string()),
+        db.execute(
+            "update hw_profiles set retired_at = 9 where slug = 'qemu-x86-v1-virtio'",
+            []
+        )
+        .map_err(|e| e.to_string()),
         Ok(1),
         "retiring is fine"
     );
@@ -230,9 +261,19 @@ fn a_profile_is_never_deleted_and_a_covered_one_never_changes_its_devices() {
 #[test]
 fn an_approver_list_is_appended_never_changed() {
     let db = database();
-    db.execute("insert into approver_sets(seq, doc, sigs) values(1, 'azlin-approvers-v1', 's')", [])
-        .unwrap();
-    assert!(db.execute("update approver_sets set doc = 'x'", []).is_err());
+    db.execute(
+        "insert into approver_sets(seq, doc, sigs) values(1, 'azlin-approvers-v1', 's')",
+        [],
+    )
+    .unwrap();
+    assert!(db
+        .execute("update approver_sets set doc = 'x'", [])
+        .is_err());
     assert!(db.execute("delete from approver_sets", []).is_err());
-    assert!(db.execute("insert into approver_sets(seq, doc, sigs) values(1, 'other', 's')", []).is_err());
+    assert!(db
+        .execute(
+            "insert into approver_sets(seq, doc, sigs) values(1, 'other', 's')",
+            []
+        )
+        .is_err());
 }

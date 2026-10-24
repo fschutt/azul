@@ -159,7 +159,10 @@ impl Ctl {
             match (has("target"), has("profile")) {
                 (true, false) => {
                     self.client
-                        .execute(&format!("alter table {table} rename column target to profile"), vec![])
+                        .execute(
+                            &format!("alter table {table} rename column target to profile"),
+                            vec![],
+                        )
                         .await?;
                 }
                 (true, true) => {

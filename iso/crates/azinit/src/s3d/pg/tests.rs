@@ -1083,9 +1083,17 @@ async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
     s.store.faults().set(&format!("azlin-data{sub}"), bad);
     let r = s.pass(NOW).await;
     let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
-    assert_eq!((pushed.copied, pushed.left), (0, 1), "unreadable: not pushed");
+    assert_eq!(
+        (pushed.copied, pushed.left),
+        (0, 1),
+        "unreadable: not pushed"
+    );
     let r = s.pass(NOW + 30).await;
-    assert_eq!(healed(&r, c.pg).rebuilt, 1, "rebuilt at home from the others");
+    assert_eq!(
+        healed(&r, c.pg).rebuilt,
+        1,
+        "rebuilt at home from the others"
+    );
     assert_eq!(
         read(&s, p.disks[5], &c, 5).await.as_deref(),
         Some(&c.shards[5][..])

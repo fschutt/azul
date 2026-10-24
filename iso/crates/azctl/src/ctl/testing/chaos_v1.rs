@@ -4870,16 +4870,19 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("an audit every 30 s that reads every version back", || async {
-            let ctl = r.dev().ctl();
-            ctl.node_config_set(azinit::s3d::offsite::audit::AUDIT_KEY, "30")
-                .await
-                .map_err(|e| e.to_string())?;
-            ctl.node_config_set(azinit::s3d::offsite::audit::SAMPLE_KEY, "1")
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok("set".to_string())
-        })
+        .run(
+            "an audit every 30 s that reads every version back",
+            || async {
+                let ctl = r.dev().ctl();
+                ctl.node_config_set(azinit::s3d::offsite::audit::AUDIT_KEY, "30")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ctl.node_config_set(azinit::s3d::offsite::audit::SAMPLE_KEY, "1")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("set".to_string())
+            },
+        )
         .await;
     let before = azinit::util::now();
     // the damaged files' paths in the copy, to find them in the audit's gaps
@@ -4888,9 +4891,12 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
         .run(
             "the provider loses an object and a sidecar and rots an object",
             || async {
-                let lost = dav_damage(json!({"suffix": ".obj", "nth": 1, "mode": "delete"})).await?;
-                let rotted = dav_damage(json!({"suffix": ".obj", "nth": 3, "mode": "flip"})).await?;
-                let beside = dav_damage(json!({"suffix": ".obj", "nth": 6, "mode": "find"})).await?;
+                let lost =
+                    dav_damage(json!({"suffix": ".obj", "nth": 1, "mode": "delete"})).await?;
+                let rotted =
+                    dav_damage(json!({"suffix": ".obj", "nth": 3, "mode": "flip"})).await?;
+                let beside =
+                    dav_damage(json!({"suffix": ".obj", "nth": 6, "mode": "find"})).await?;
                 let side = beside
                     .first()
                     .and_then(|p| p.strip_suffix(".obj"))
@@ -4899,30 +4905,35 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
                 dav_damage(json!({"path": side, "mode": "delete"})).await?;
                 let mut all = damaged.lock().unwrap_or_else(|p| p.into_inner());
                 all.extend(lost.iter().chain(&rotted).chain(&beside).cloned());
-                Ok(format!("lost {lost:?}, rotted {rotted:?}, the sidecar of {beside:?} gone"))
+                Ok(format!(
+                    "lost {lost:?}, rotted {rotted:?}, the sidecar of {beside:?} gone"
+                ))
             },
         )
         .await;
     let hit = damaged.lock().unwrap_or_else(|p| p.into_inner()).clone();
     suite
-        .run("an audit finds each damaged file and writes it again", || {
-            wait_audit(
-                r,
-                before,
-                |l| {
-                    let gaps = l["gaps"].as_array().cloned().unwrap_or_default();
-                    // the copy's request paths carry the group's directory, the gaps do not
-                    !hit.is_empty()
-                        && hit.iter().all(|p| {
-                            gaps.iter().any(|g| {
-                                g["path"].as_str().is_some_and(|gp| p.ends_with(gp))
-                                    && g["rewritten"].as_bool() == Some(true)
+        .run(
+            "an audit finds each damaged file and writes it again",
+            || {
+                wait_audit(
+                    r,
+                    before,
+                    |l| {
+                        let gaps = l["gaps"].as_array().cloned().unwrap_or_default();
+                        // the copy's request paths carry the group's directory, the gaps do not
+                        !hit.is_empty()
+                            && hit.iter().all(|p| {
+                                gaps.iter().any(|g| {
+                                    g["path"].as_str().is_some_and(|gp| p.ends_with(gp))
+                                        && g["rewritten"].as_bool() == Some(true)
+                                })
                             })
-                        })
-                },
-                Duration::from_secs(300),
-            )
-        })
+                    },
+                    Duration::from_secs(300),
+                )
+            },
+        )
         .await;
     let again = azinit::util::now();
     suite
@@ -4944,7 +4955,10 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
             if failed == 0 {
                 Ok(format!("{} objects put back", restore["done"]))
             } else {
-                Err(format!("{failed} failed: {}", super::truncate(&restore["failed"].to_string(), 300)))
+                Err(format!(
+                    "{failed} failed: {}",
+                    super::truncate(&restore["failed"].to_string(), 300)
+                ))
             }
         })
         .await;

@@ -335,7 +335,9 @@ pub const SHARE_MEMBER_PREFIX: &str = "share:";
 
 /// The grant id a credential's member names, when it is a share's.
 pub fn share_of_member(member: Option<&str>) -> Option<&str> {
-    member?.strip_prefix(SHARE_MEMBER_PREFIX).filter(|id| !id.is_empty())
+    member?
+        .strip_prefix(SHARE_MEMBER_PREFIX)
+        .filter(|id| !id.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

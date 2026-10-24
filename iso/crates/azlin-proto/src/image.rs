@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::{ed, KeyError};
 use crate::profile::{missing_drivers, parse_image_slug, Arch, CpuLevel, PciFunction};
-use crate::release::{handover_allowed, is_downgrade, key_id, version_key, HandoverFloor, BLOB_CHUNK};
+use crate::release::{
+    handover_allowed, is_downgrade, key_id, version_key, HandoverFloor, BLOB_CHUNK,
+};
 
 /// The manifest's format and its signature's domain.
 pub const FORMAT: &str = "azlin-image-v1";
@@ -147,10 +149,14 @@ impl ReleaseFile {
         }
         for (what, v) in [("floor", &f.floor), ("min_from", &f.min_from)] {
             if version_key(v).is_none() {
-                return Err(format!("release.toml: {what} {v:?} is not an ordered release version"));
+                return Err(format!(
+                    "release.toml: {what} {v:?} is not an ordered release version"
+                ));
             }
             if is_downgrade(version, v) {
-                return Err(format!("release.toml: {what} {v} is above the release {version}"));
+                return Err(format!(
+                    "release.toml: {what} {v} is above the release {version}"
+                ));
             }
         }
         if f.approvers_min < 1 {
@@ -187,7 +193,10 @@ impl ImageManifest {
         for a in &m.artifacts {
             let want = a.size.div_ceil(BLOB_CHUNK as u64);
             if a.chunk_size != BLOB_CHUNK as u64 || a.chunks.len() as u64 != want {
-                return Err(format!("manifest: artifact {} is not chunked in 1 MiB", a.name));
+                return Err(format!(
+                    "manifest: artifact {} is not chunked in 1 MiB",
+                    a.name
+                ));
             }
         }
         Ok(m)
@@ -280,8 +289,11 @@ pub fn check_manifest(
     trusted: &[String],
     view: &NodeView<'_>,
 ) -> Result<Checked, String> {
-    let key_id = verify_image(trusted, manifest, sig)
-        .map_err(|e| format!("check 1: the image signature does not verify against this node's release keys ({e})"))?;
+    let key_id = verify_image(trusted, manifest, sig).map_err(|e| {
+        format!(
+            "check 1: the image signature does not verify against this node's release keys ({e})"
+        )
+    })?;
     let m = ImageManifest::parse(manifest)?;
     if view.release_build && m.channel != Channel::Release {
         return Err(format!(
@@ -295,11 +307,22 @@ pub fn check_manifest(
         return Err("check 2: this node's arch has no images".into());
     };
     if Arch::parse(&m.arch) != Some(arch) {
-        return Err(format!("check 2: {} is an {} image, this node is {}", m.image_slug, m.arch, arch.as_str()));
+        return Err(format!(
+            "check 2: {} is an {} image, this node is {}",
+            m.image_slug,
+            m.arch,
+            arch.as_str()
+        ));
     }
     if m.channel == Channel::Release || view.release_build {
-        handover_allowed(&m.version, view.running, view.floor, view.permission, trusted)
-            .map_err(|e| format!("check 3: {e}"))?;
+        handover_allowed(
+            &m.version,
+            view.running,
+            view.floor,
+            view.permission,
+            trusted,
+        )
+        .map_err(|e| format!("check 3: {e}"))?;
     }
     if let Some(f) = view.signed_floor {
         if version_key(&m.version).is_none() || is_downgrade(&m.version, f) {
@@ -339,9 +362,15 @@ pub fn check_manifest(
         .artifact("kernel")
         .ok_or_else(|| "check 6: the manifest lists no kernel".to_string())?;
     if kernel.size > KERNEL_CAP || kernel.size == 0 {
-        return Err(format!("check 6: a kernel of {} bytes (at most {KERNEL_CAP})", kernel.size));
+        return Err(format!(
+            "check 6: a kernel of {} bytes (at most {KERNEL_CAP})",
+            kernel.size
+        ));
     }
-    Ok(Checked { manifest: m, key_id })
+    Ok(Checked {
+        manifest: m,
+        key_id,
+    })
 }
 
 /// Check 6 for one chunk as it arrives: chunk `seq` of `artifact` must have its listed SHA-256,
@@ -353,7 +382,10 @@ pub fn check_chunk(artifact: &Artifact, seq: usize, bytes: &[u8]) -> Result<(), 
         .ok_or_else(|| format!("{}: chunk {seq} is not in the manifest", artifact.name))?;
     let got = crate::hex(&crate::sha256(bytes));
     if !crate::ct_eq(got.as_bytes(), want.as_bytes()) {
-        return Err(format!("{}: chunk {seq} has SHA-256 {got}, the manifest lists {want}", artifact.name));
+        return Err(format!(
+            "{}: chunk {seq} has SHA-256 {got}, the manifest lists {want}",
+            artifact.name
+        ));
     }
     Ok(())
 }
@@ -364,14 +396,21 @@ pub fn check_kernel(m: &ImageManifest, bytes: &[u8]) -> Result<(), String> {
         .artifact("kernel")
         .ok_or_else(|| "the manifest lists no kernel".to_string())?;
     if bytes.len() as u64 != a.size {
-        return Err(format!("kernel: {} bytes, the manifest lists {}", bytes.len(), a.size));
+        return Err(format!(
+            "kernel: {} bytes, the manifest lists {}",
+            bytes.len(),
+            a.size
+        ));
     }
     for (seq, c) in bytes.chunks(BLOB_CHUNK).enumerate() {
         check_chunk(a, seq, c)?;
     }
     let got = crate::hex(&crate::sha256(bytes));
     if !crate::ct_eq(got.as_bytes(), a.sha256.as_bytes()) {
-        return Err(format!("kernel: SHA-256 {got}, the manifest lists {}", a.sha256));
+        return Err(format!(
+            "kernel: SHA-256 {got}, the manifest lists {}",
+            a.sha256
+        ));
     }
     Ok(())
 }
@@ -392,7 +431,10 @@ pub async fn read_artifact<H: crate::hrana::HttpPost>(
 ) -> Result<Vec<u8>, String> {
     use crate::release::BLOB_ROWS_PER_READ;
     if artifact.name == "kernel" && artifact.size > KERNEL_CAP {
-        return Err(format!("a kernel of {} bytes (at most {KERNEL_CAP})", artifact.size));
+        return Err(format!(
+            "a kernel of {} bytes (at most {KERNEL_CAP})",
+            artifact.size
+        ));
     }
     let target = blob_target(image_slug, &artifact.name);
     let mut out: Vec<u8> = Vec::new();
@@ -463,7 +505,9 @@ mod tests {
     use super::*;
 
     fn manifest(version: &str, channel: Channel) -> ImageManifest {
-        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10))
+            .map(|i| (i % 253) as u8)
+            .collect();
         ImageManifest {
             format: FORMAT.into(),
             image_slug: "generic-x86-v1".into(),
@@ -479,7 +523,10 @@ mod tests {
             min_from: Some("v1.0.0".into()),
             drivers: vec!["mpt3sas".into(), "tg3".into(), "virtio-pci".into()],
             firmware: vec![],
-            profiles: vec![CoveredProfile { slug: "qemu-x86-v1-virtio".into(), devices_sha256: "ab".repeat(32) }],
+            profiles: vec![CoveredProfile {
+                slug: "qemu-x86-v1-virtio".into(),
+                devices_sha256: "ab".repeat(32),
+            }],
             artifacts: vec![Artifact::of("kernel", &kernel)],
         }
     }
@@ -516,8 +563,15 @@ mod tests {
         let text = String::from_utf8(a).unwrap();
         assert!(!text.contains("built_at"), "no build time");
         assert!(text.find("\"format\"").unwrap() < text.find("\"artifacts\"").unwrap());
-        assert!(ImageManifest::parse(text.replace("azlin-image-v1", "azlin-image-v2").as_bytes()).is_err());
-        assert!(ImageManifest::parse(text.replace("\"arch\": \"x86\"", "\"arch\": \"arm64\"").as_bytes()).is_err());
+        assert!(
+            ImageManifest::parse(text.replace("azlin-image-v1", "azlin-image-v2").as_bytes())
+                .is_err()
+        );
+        assert!(ImageManifest::parse(
+            text.replace("\"arch\": \"x86\"", "\"arch\": \"arm64\"")
+                .as_bytes()
+        )
+        .is_err());
     }
 
     #[test]
@@ -526,22 +580,34 @@ mod tests {
         let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
         let sig = sign_image(&k, &bytes);
         assert!(sig.starts_with("azlin-image-v1 "));
-        assert_eq!(verify_image(std::slice::from_ref(&pk), &bytes, &sig).ok(), Some(key_id(&pk)));
+        assert_eq!(
+            verify_image(std::slice::from_ref(&pk), &bytes, &sig).ok(),
+            Some(key_id(&pk))
+        );
         let mut other = bytes.clone();
         other[10] ^= 1;
         assert!(verify_image(std::slice::from_ref(&pk), &other, &sig).is_err());
         // the same key over the same bytes in another domain does not pass
         let downgrade = crate::release::sign_downgrade(&k, "v1.2.0");
         assert!(verify_image(std::slice::from_ref(&pk), &bytes, &downgrade).is_err());
-        assert!(crate::release::verify_downgrade(std::slice::from_ref(&pk), "v1.2.0", &sig).is_err());
+        assert!(
+            crate::release::verify_downgrade(std::slice::from_ref(&pk), "v1.2.0", &sig).is_err()
+        );
         let (_, stranger) = key(4);
         assert!(verify_image(&[stranger], &bytes, &sig).is_err());
     }
 
     #[test]
     fn the_release_decisions_come_from_the_release_file() {
-        let f = ReleaseFile::parse("floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n", "v1.2.0").unwrap();
-        assert_eq!((f.floor.as_str(), f.min_from.as_str(), f.approvers_min), ("v1.1.0", "v1.0.0", 1));
+        let f = ReleaseFile::parse(
+            "floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n",
+            "v1.2.0",
+        )
+        .unwrap();
+        assert_eq!(
+            (f.floor.as_str(), f.min_from.as_str(), f.approvers_min),
+            ("v1.1.0", "v1.0.0", 1)
+        );
         for bad in [
             "floor = \"v1.3.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n",
             "floor = \"v1.1.0\"\nmin_from = \"v-x\"\napprovers_min = 1\n",
@@ -550,7 +616,11 @@ mod tests {
         ] {
             assert!(ReleaseFile::parse(bad, "v1.2.0").is_err(), "{bad}");
         }
-        assert!(ReleaseFile::parse("floor = \"v1\"\nmin_from = \"v1\"\napprovers_min = 1\n", "v-dev").is_err());
+        assert!(ReleaseFile::parse(
+            "floor = \"v1\"\nmin_from = \"v1\"\napprovers_min = 1\n",
+            "v-dev"
+        )
+        .is_err());
     }
 
     #[test]
@@ -558,11 +628,15 @@ mod tests {
         let (k, pk) = key(3);
         let floor = HandoverFloor::Open;
         let dev = manifest("v1.2.0", Channel::Dev).to_bytes();
-        let why = check_manifest(&dev, &sign_image(&k, &dev), &[pk.clone()], &view(&floor)).unwrap_err();
+        let why =
+            check_manifest(&dev, &sign_image(&k, &dev), &[pk.clone()], &view(&floor)).unwrap_err();
         assert!(why.starts_with("check 1"), "{why}");
         let mut dev_view = view(&floor);
         dev_view.release_build = false;
-        assert!(check_manifest(&dev, &sign_image(&k, &dev), &[pk], &dev_view).is_ok(), "a dev build takes it");
+        assert!(
+            check_manifest(&dev, &sign_image(&k, &dev), &[pk], &dev_view).is_ok(),
+            "a dev build takes it"
+        );
     }
 
     #[test]
@@ -573,7 +647,9 @@ mod tests {
         let sig = sign_image(&k, &bytes);
         let mut v = view(&floor);
         v.arch = Some(Arch::Arm64);
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err().starts_with("check 2"));
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v)
+            .unwrap_err()
+            .starts_with("check 2"));
         v.arch = None;
         assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).is_err());
         assert!(check_manifest(&bytes, &sig, &[pk], &view(&floor)).is_ok());
@@ -587,7 +663,8 @@ mod tests {
         m.image_slug = "generic-x86-v4".into();
         m.cpu_baseline = "v4".into();
         let bytes = m.to_bytes();
-        let why = check_manifest(&bytes, &sign_image(&k, &bytes), &[pk], &view(&floor)).unwrap_err();
+        let why =
+            check_manifest(&bytes, &sign_image(&k, &bytes), &[pk], &view(&floor)).unwrap_err();
         assert!(why.starts_with("check 4"), "{why}");
     }
 
@@ -598,14 +675,26 @@ mod tests {
         let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
         let sig = sign_image(&k, &bytes);
         let pci = [
-            PciFunction { class: "0x010400".into(), driver: Some("megaraid_sas".into()) },
-            PciFunction { class: "0x020000".into(), driver: Some("tg3".into()) },
+            PciFunction {
+                class: "0x010400".into(),
+                driver: Some("megaraid_sas".into()),
+            },
+            PciFunction {
+                class: "0x020000".into(),
+                driver: Some("tg3".into()),
+            },
         ];
         let mut v = view(&floor);
         v.pci = Some(&pci);
         let why = check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err();
-        assert!(why.starts_with("check 5") && why.contains("megaraid_sas"), "{why}");
-        let ok = [PciFunction { class: "0x010700".into(), driver: Some("mpt3sas".into()) }];
+        assert!(
+            why.starts_with("check 5") && why.contains("megaraid_sas"),
+            "{why}"
+        );
+        let ok = [PciFunction {
+            class: "0x010700".into(),
+            driver: Some("mpt3sas".into()),
+        }];
         v.pci = Some(&ok);
         assert!(check_manifest(&bytes, &sig, &[pk], &v).is_ok());
     }
@@ -619,15 +708,26 @@ mod tests {
         let permission = crate::release::sign_downgrade(&k, "v1.2.0");
         let mut v = view(&floor);
         v.running = "v1.3.0";
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err().starts_with("check 3"));
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v)
+            .unwrap_err()
+            .starts_with("check 3"));
         v.permission = Some(&permission);
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).is_ok(), "the permission allows v1.2.0");
+        assert!(
+            check_manifest(&bytes, &sig, &[pk.clone()], &v).is_ok(),
+            "the permission allows v1.2.0"
+        );
         v.signed_floor = Some("v1.2.5");
         let why = check_manifest(&bytes, &sig, &[pk], &v).unwrap_err();
         assert!(why.contains("no permission lifts it"), "{why}");
         let m = manifest("v1.2.0", Channel::Release);
-        assert_eq!(next_signed_floor(Some("v1.0.0"), &m).as_deref(), Some("v1.1.0"));
-        assert_eq!(next_signed_floor(Some("v1.5.0"), &m).as_deref(), Some("v1.5.0"));
+        assert_eq!(
+            next_signed_floor(Some("v1.0.0"), &m).as_deref(),
+            Some("v1.1.0")
+        );
+        assert_eq!(
+            next_signed_floor(Some("v1.5.0"), &m).as_deref(),
+            Some("v1.5.0")
+        );
         assert_eq!(next_signed_floor(None, &m).as_deref(), Some("v1.1.0"));
     }
 
@@ -653,9 +753,15 @@ mod tests {
     fn a_node_with_no_active_image_for_its_profile_installs_nothing() {
         let none: [(i64, &str); 0] = [];
         let why = pick_image(&none, |r| r.1, "v1.2.0", "t640-x86-v4-xfs12disk").unwrap_err();
-        assert!(why.contains("t640-x86-v4-xfs12disk") && why.contains("v1.2.0"), "{why}");
+        assert!(
+            why.contains("t640-x86-v4-xfs12disk") && why.contains("v1.2.0"),
+            "{why}"
+        );
         let other = [(1, "v1.1.0")];
-        assert!(pick_image(&other, |r| r.1, "v1.2.0", "p").is_err(), "no other version instead");
+        assert!(
+            pick_image(&other, |r| r.1, "v1.2.0", "p").is_err(),
+            "no other version instead"
+        );
     }
 
     /// The store the node reads: `release_blobs` rows, answered as sqld answers Hrana.
@@ -670,7 +776,9 @@ mod tests {
             _url: &'a str,
             _bearer: Option<&'a str>,
             body: Vec<u8>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+        > {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let mut results = Vec::new();
             for r in v["requests"].as_array().unwrap() {
@@ -678,19 +786,26 @@ mod tests {
                     results.push(serde_json::json!({"type": "ok", "response": {"type": "close"}}));
                     continue;
                 }
-                let from: i64 = r["stmt"]["args"][2]["value"].as_str().unwrap().parse().unwrap();
+                let from: i64 = r["stmt"]["args"][2]["value"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 let rows: Vec<serde_json::Value> = self
                     .0
                     .lock()
                     .unwrap()
                     .range(from..)
                     .take(crate::release::BLOB_ROWS_PER_READ)
-                    .map(|(seq, b)| serde_json::json!([
-                        {"type": "integer", "value": seq.to_string()},
-                        {"type": "blob", "base64": crate::b64(b)}
-                    ]))
+                    .map(|(seq, b)| {
+                        serde_json::json!([
+                            {"type": "integer", "value": seq.to_string()},
+                            {"type": "blob", "base64": crate::b64(b)}
+                        ])
+                    })
                     .collect();
-                let result = serde_json::json!({"cols": [{"name": "seq"}, {"name": "bytes"}], "rows": rows});
+                let result =
+                    serde_json::json!({"cols": [{"name": "seq"}, {"name": "bytes"}], "rows": rows});
                 results.push(serde_json::json!({"type": "ok", "response": {"type": "execute", "result": result}}));
             }
             let body = serde_json::to_vec(&serde_json::json!({ "results": results })).unwrap();
@@ -701,7 +816,9 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn the_node_reads_the_kernel_chunk_by_chunk_and_stops_at_a_wrong_one() {
-        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10))
+            .map(|i| (i % 253) as u8)
+            .collect();
         let a = Artifact::of("kernel", &kernel);
         let store = Blobs::default();
         for (i, c) in kernel.chunks(BLOB_CHUNK).enumerate() {
@@ -711,17 +828,26 @@ mod tests {
         let back = crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).unwrap();
         assert_eq!(back, kernel);
         store.0.lock().unwrap().insert(1, vec![0; BLOB_CHUNK]);
-        let why = crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).unwrap_err();
+        let why =
+            crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).unwrap_err();
         assert!(why.contains("chunk 1"), "{why}");
         store.0.lock().unwrap().remove(&1);
-        assert!(crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).is_err(), "a gap");
-        assert_eq!(blob_target("generic-x86-v1", "kernel"), "generic-x86-v1/kernel");
+        assert!(
+            crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).is_err(),
+            "a gap"
+        );
+        assert_eq!(
+            blob_target("generic-x86-v1", "kernel"),
+            "generic-x86-v1/kernel"
+        );
     }
 
     #[test]
     fn a_wrong_chunk_is_named_and_the_read_stops() {
         let m = manifest("v1.2.0", Channel::Release);
-        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10))
+            .map(|i| (i % 253) as u8)
+            .collect();
         assert_eq!(check_kernel(&m, &kernel), Ok(()));
         let a = m.artifact("kernel").unwrap();
         let chunks: Vec<&[u8]> = kernel.chunks(BLOB_CHUNK).collect();
@@ -732,6 +858,9 @@ mod tests {
         let mut bad = kernel.clone();
         bad[BLOB_CHUNK + 5] ^= 1;
         assert!(check_kernel(&m, &bad).unwrap_err().contains("chunk 1"));
-        assert!(check_kernel(&m, &kernel[..BLOB_CHUNK]).is_err(), "a short kernel");
+        assert!(
+            check_kernel(&m, &kernel[..BLOB_CHUNK]).is_err(),
+            "a short kernel"
+        );
     }
 }

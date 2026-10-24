@@ -87,7 +87,9 @@ impl Activation {
         }
         let mut fields = Vec::new();
         for key in KEYS {
-            let line = lines.next().ok_or_else(|| format!("approval: {key}= is missing"))?;
+            let line = lines
+                .next()
+                .ok_or_else(|| format!("approval: {key}= is missing"))?;
             let value = line
                 .strip_prefix(key)
                 .and_then(|r| r.strip_prefix('='))
@@ -180,13 +182,18 @@ impl ApproverSet {
                 .strip_prefix("approver=")
                 .ok_or_else(|| format!("approver list: {line:?} is not an approver= line"))?;
             let mut p = rest.splitn(5, ' ');
-            let (Some(id), Some(scheme), Some(key), Some(added)) = (p.next(), p.next(), p.next(), p.next()) else {
+            let (Some(id), Some(scheme), Some(key), Some(added)) =
+                (p.next(), p.next(), p.next(), p.next())
+            else {
                 return Err(format!("approver list: {line:?}"));
             };
             if scheme != "p256-ecdsa" {
-                return Err(format!("approver list: {id}: scheme {scheme}, not p256-ecdsa"));
+                return Err(format!(
+                    "approver list: {id}: scheme {scheme}, not p256-ecdsa"
+                ));
             }
-            let public_key = crate::b64_decode(key).ok_or_else(|| format!("approver list: {id}: key"))?;
+            let public_key =
+                crate::b64_decode(key).ok_or_else(|| format!("approver list: {id}: key"))?;
             p256::ecdsa::VerifyingKey::from_sec1_bytes(&public_key)
                 .map_err(|_| format!("approver list: {id}: not a P-256 public key"))?;
             if id.is_empty() || approvers.iter().any(|a: &Approver| a.device_id == id) {
@@ -195,7 +202,9 @@ impl ApproverSet {
             approvers.push(Approver {
                 device_id: id.to_string(),
                 public_key,
-                added: added.parse().map_err(|_| format!("approver list: {id}: added"))?,
+                added: added
+                    .parse()
+                    .map_err(|_| format!("approver list: {id}: added"))?,
                 name: p.next().unwrap_or("").to_string(),
             });
         }
@@ -233,7 +242,10 @@ pub fn sign_approvers_release(key: &ed25519_dalek::SigningKey, doc: &str) -> Str
 pub fn sign_approvers_device(key: &p256::ecdsa::SigningKey, device_id: &str, doc: &str) -> String {
     use p256::ecdsa::signature::Signer;
     let sig: p256::ecdsa::Signature = key.sign(&approvers_message(doc));
-    format!("approver {device_id} {}\n", crate::b64(sig.to_der().as_bytes()))
+    format!(
+        "approver {device_id} {}\n",
+        crate::b64(sig.to_der().as_bytes())
+    )
 }
 
 fn p256_verify(public_key: &[u8], msg: &[u8], der: &[u8]) -> bool {
@@ -249,7 +261,12 @@ fn p256_verify(public_key: &[u8], msg: &[u8], der: &[u8]) -> bool {
 /// How many different groups signed `doc`: the release keys among `release_keys` that signed
 /// (each a group, at most the current and the next), plus one when an approver of `previous`
 /// signed. Two approvers are one group.
-pub fn groups(doc: &str, sigs: &str, release_keys: &[String], previous: Option<&ApproverSet>) -> usize {
+pub fn groups(
+    doc: &str,
+    sigs: &str,
+    release_keys: &[String],
+    previous: Option<&ApproverSet>,
+) -> usize {
     let msg = approvers_message(doc);
     let mut release_ids: Vec<String> = Vec::new();
     let mut approver = false;
@@ -318,11 +335,17 @@ pub fn walk_chain(
             }
         };
         if set.prev_sha256.as_deref() != Some(cur.sha256().as_str()) {
-            stopped = Some(format!("list {} is not on top of list {}", set.seq, cur.seq));
+            stopped = Some(format!(
+                "list {} is not on top of list {}",
+                set.seq, cur.seq
+            ));
             break;
         }
         if groups(&next.doc, &next.sigs, release_keys, Some(&cur)) < 2 {
-            stopped = Some(format!("list {} lacks signatures of two different groups", set.seq));
+            stopped = Some(format!(
+                "list {} lacks signatures of two different groups",
+                set.seq
+            ));
             break;
         }
         cur = set;
@@ -386,7 +409,10 @@ fn check_one(
         ("image_sig_key_id", sig_key_id),
     ] {
         if a.get(key) != want {
-            return Err(format!("{key} is {:?}, the image's is {want:?}", a.get(key)));
+            return Err(format!(
+                "{key} is {:?}, the image's is {want:?}",
+                a.get(key)
+            ));
         }
     }
     if m.channel != Channel::Release {
@@ -395,11 +421,19 @@ fn check_one(
     if now > a.int("not_after")? {
         return Err(format!("expired at {} (not_after)", a.get("not_after")));
     }
-    let approver = approvers
-        .approver(a.get("approver"))
-        .ok_or_else(|| format!("{} is not in approver list {}", a.get("approver"), approvers.seq))?;
+    let approver = approvers.approver(a.get("approver")).ok_or_else(|| {
+        format!(
+            "{} is not in approver list {}",
+            a.get("approver"),
+            approvers.seq
+        )
+    })?;
     if !matches!(a.get("method"), "face" | "fingerprint") || a.get("tier") != "strong" {
-        return Err(format!("method {} at tier {}: a biometric at the strong tier", a.get("method"), a.get("tier")));
+        return Err(format!(
+            "method {} at tier {}: a biometric at the strong tier",
+            a.get("method"),
+            a.get("tier")
+        ));
     }
     if !p256_verify(&approver.public_key, &a.signed, &a.sig) {
         return Err(format!("the signature is not {}'s", approver.device_id));
@@ -457,13 +491,20 @@ mod tests {
         p256::ecdsa::SigningKey::from_slice(&[n; 32]).unwrap()
     }
 
-    fn list(seq: u64, prev: Option<&ApproverSet>, phones: &[(&str, &p256::ecdsa::SigningKey)]) -> String {
+    fn list(
+        seq: u64,
+        prev: Option<&ApproverSet>,
+        phones: &[(&str, &p256::ecdsa::SigningKey)],
+    ) -> String {
         let mut d = format!(
             "{APPROVERS_FORMAT}\nseq={seq}\nprev_sha256={}\n",
             prev.map(|p| p.sha256()).unwrap_or_else(|| "none".into())
         );
         for (id, k) in phones {
-            d.push_str(&format!("approver={id} p256-ecdsa {} 1792000000 the owner's phone\n", approver_public_key(k)));
+            d.push_str(&format!(
+                "approver={id} p256-ecdsa {} 1792000000 the owner's phone\n",
+                approver_public_key(k)
+            ));
         }
         d
     }
@@ -484,12 +525,21 @@ mod tests {
             min_from: Some("v1.0.0".into()),
             drivers: vec![],
             firmware: vec![],
-            profiles: vec![CoveredProfile { slug: "qemu-x86-v1-virtio".into(), devices_sha256: "0".repeat(64) }],
+            profiles: vec![CoveredProfile {
+                slug: "qemu-x86-v1-virtio".into(),
+                devices_sha256: "0".repeat(64),
+            }],
             artifacts: vec![Artifact::of("kernel", b"kernel")],
         }
     }
 
-    fn approval(m: &ImageManifest, bytes: &[u8], kid: &str, approver: &str, key: &p256::ecdsa::SigningKey) -> String {
+    fn approval(
+        m: &ImageManifest,
+        bytes: &[u8],
+        kid: &str,
+        approver: &str,
+        key: &p256::ecdsa::SigningKey,
+    ) -> String {
         let unsigned = statement(&[
             ("image_slug", m.image_slug.clone()),
             ("version", m.version.clone()),
@@ -516,7 +566,11 @@ mod tests {
         let (cur, cur_pk) = release_key(1);
         let (next, next_pk) = release_key(2);
         let doc = list(1, None, phones);
-        let sigs = format!("{}{}", sign_approvers_release(&cur, &doc), sign_approvers_release(&next, &doc));
+        let sigs = format!(
+            "{}{}",
+            sign_approvers_release(&cur, &doc),
+            sign_approvers_release(&next, &doc)
+        );
         (ListRow { seq: 1, doc, sigs }, vec![cur_pk, next_pk])
     }
 
@@ -528,13 +582,27 @@ mod tests {
         let m = manifest();
         let bytes = m.to_bytes();
         let a = approval(&m, &bytes, "5c1e0000", "phone-1", &p);
-        assert_eq!(check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 1500), Ok("phone-1".into()));
+        assert_eq!(
+            check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 1500),
+            Ok("phone-1".into())
+        );
         // the same approval for another manifest, key, time or phone does not hold
         let mut other = m.clone();
         other.version = "v1.2.1".into();
-        assert!(check_activation(&[a.clone()], &other.to_bytes(), &other, "5c1e0000", &set, 1500).is_err());
+        assert!(check_activation(
+            &[a.clone()],
+            &other.to_bytes(),
+            &other,
+            "5c1e0000",
+            &set,
+            1500
+        )
+        .is_err());
         assert!(check_activation(&[a.clone()], &bytes, &m, "99999999", &set, 1500).is_err());
-        assert!(check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 2001).is_err(), "past not_after");
+        assert!(
+            check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 2001).is_err(),
+            "past not_after"
+        );
         let forged = approval(&m, &bytes, "5c1e0000", "phone-1", &phone(8));
         assert!(check_activation(&[forged], &bytes, &m, "5c1e0000", &set, 1500).is_err());
         let touch = a.replace("method=face", "method=passcode");
@@ -559,8 +627,25 @@ mod tests {
         let (cur, _) = release_key(1);
         let (next, _) = release_key(2);
         let doc2 = list(2, Some(&set1), &[("phone-2", &new)]);
-        let sigs2 = format!("{}{}", sign_approvers_release(&cur, &doc2), sign_approvers_release(&next, &doc2));
-        let set = walk_chain(None, &[g, ListRow { seq: 2, doc: doc2, sigs: sigs2 }], &keys, 1).unwrap();
+        let sigs2 = format!(
+            "{}{}",
+            sign_approvers_release(&cur, &doc2),
+            sign_approvers_release(&next, &doc2)
+        );
+        let set = walk_chain(
+            None,
+            &[
+                g,
+                ListRow {
+                    seq: 2,
+                    doc: doc2,
+                    sigs: sigs2,
+                },
+            ],
+            &keys,
+            1,
+        )
+        .unwrap();
         assert_eq!(set.seq, 2);
         let m = manifest();
         let bytes = m.to_bytes();
@@ -576,16 +661,46 @@ mod tests {
         let (cur, _) = release_key(1);
         let doc2 = list(2, Some(&set1), &[("phone-1", &p1), ("phone-2", &p2)]);
         // the Mac and the current phone: groups 1 and 3
-        let ok = format!("{}{}", sign_approvers_release(&cur, &doc2), sign_approvers_device(&p1, "phone-1", &doc2));
+        let ok = format!(
+            "{}{}",
+            sign_approvers_release(&cur, &doc2),
+            sign_approvers_device(&p1, "phone-1", &doc2)
+        );
         assert_eq!(groups(&doc2, &ok, &keys, Some(&set1)), 2);
         // the release key twice, or an approver not in the previous list, is one group
-        let twice = format!("{}{}", sign_approvers_release(&cur, &doc2), sign_approvers_release(&cur, &doc2));
+        let twice = format!(
+            "{}{}",
+            sign_approvers_release(&cur, &doc2),
+            sign_approvers_release(&cur, &doc2)
+        );
         assert_eq!(groups(&doc2, &twice, &keys, Some(&set1)), 1);
-        let newcomer = format!("{}{}", sign_approvers_release(&cur, &doc2), sign_approvers_device(&p2, "phone-2", &doc2));
+        let newcomer = format!(
+            "{}{}",
+            sign_approvers_release(&cur, &doc2),
+            sign_approvers_device(&p2, "phone-2", &doc2)
+        );
         assert_eq!(groups(&doc2, &newcomer, &keys, Some(&set1)), 1);
-        let rows = [g.clone(), ListRow { seq: 2, doc: doc2.clone(), sigs: twice }];
-        assert_eq!(walk_chain(None, &rows, &keys, 1).unwrap().seq, 1, "list 2 is not taken");
-        let rows = [g, ListRow { seq: 2, doc: doc2, sigs: ok }];
+        let rows = [
+            g.clone(),
+            ListRow {
+                seq: 2,
+                doc: doc2.clone(),
+                sigs: twice,
+            },
+        ];
+        assert_eq!(
+            walk_chain(None, &rows, &keys, 1).unwrap().seq,
+            1,
+            "list 2 is not taken"
+        );
+        let rows = [
+            g,
+            ListRow {
+                seq: 2,
+                doc: doc2,
+                sigs: ok,
+            },
+        ];
         assert_eq!(walk_chain(None, &rows, &keys, 1).unwrap().seq, 2);
     }
 
@@ -597,10 +712,19 @@ mod tests {
         assert!(why.contains("stops at list 1"), "{why}");
         // a genesis signed by one release key only is no genesis
         let (cur, _) = release_key(1);
-        let one = ListRow { seq: 1, doc: g.doc.clone(), sigs: sign_approvers_release(&cur, &g.doc) };
+        let one = ListRow {
+            seq: 1,
+            doc: g.doc.clone(),
+            sigs: sign_approvers_release(&cur, &g.doc),
+        };
         assert!(walk_chain(None, &[one], &keys, 1).is_err());
         // a node never goes below the list it holds
-        let held = ApproverSet::parse(&list(5, Some(&ApproverSet::parse(&g.doc).unwrap()), &[("phone-1", &p)])).unwrap();
+        let held = ApproverSet::parse(&list(
+            5,
+            Some(&ApproverSet::parse(&g.doc).unwrap()),
+            &[("phone-1", &p)],
+        ))
+        .unwrap();
         assert_eq!(walk_chain(Some(&held), &[g], &keys, 1).unwrap().seq, 5);
     }
 

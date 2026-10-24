@@ -57,9 +57,9 @@ pub mod release;
 pub mod retry;
 pub mod rowsig;
 pub mod rpc;
+pub mod s3req;
 #[cfg(feature = "shares")]
 pub mod shamir;
-pub mod s3req;
 pub mod shard;
 pub mod share;
 pub mod sigv4;

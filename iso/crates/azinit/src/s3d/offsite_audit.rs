@@ -152,7 +152,10 @@ pub fn sampled(seed: i64, r: &VersionRow, one_in: u64) -> bool {
 /// The directory of a file in the copy and its name.
 fn split(path: &str) -> (&str, &str) {
     match path.rfind('/') {
-        Some(i) => (path.get(..=i).unwrap_or(""), path.get(i + 1..).unwrap_or(path)),
+        Some(i) => (
+            path.get(..=i).unwrap_or(""),
+            path.get(i + 1..).unwrap_or(path),
+        ),
         None => ("", path),
     }
 }
@@ -237,9 +240,21 @@ async fn read_back(
         return Ok(Err(GapKind::NoSidecar));
     };
     match serde_json::from_slice::<Sidecar>(&side) {
-        Ok(s) if s.bucket == row.bucket && s.key == row.key && s.version == row.version && s.size == meta.size => {}
-        Ok(_) => return Ok(Err(GapKind::Damaged("the sidecar names another object".into()))),
-        Err(e) => return Ok(Err(GapKind::Damaged(format!("the sidecar does not read: {e}")))),
+        Ok(s)
+            if s.bucket == row.bucket
+                && s.key == row.key
+                && s.version == row.version
+                && s.size == meta.size => {}
+        Ok(_) => {
+            return Ok(Err(GapKind::Damaged(
+                "the sidecar names another object".into(),
+            )))
+        }
+        Err(e) => {
+            return Ok(Err(GapKind::Damaged(format!(
+                "the sidecar does not read: {e}"
+            ))))
+        }
     }
     let Some(body) = dav.get_stream(path, meta.size).await.map_err(dav_err)? else {
         return Ok(Err(GapKind::Missing));
@@ -276,7 +291,14 @@ pub async fn step<S: Source + ?Sized>(
         let named: Vec<String> = found_now
             .iter()
             .take(NAMED_PER_EVENT)
-            .map(|g| format!("{} ({:?}{})", g.path, g.kind, if g.rewritten { ", written again" } else { "" }))
+            .map(|g| {
+                format!(
+                    "{} ({:?}{})",
+                    g.path,
+                    g.kind,
+                    if g.rewritten { ", written again" } else { "" }
+                )
+            })
             .collect();
         let more = found_now.len().saturating_sub(NAMED_PER_EVENT);
         crate::event!(
@@ -285,7 +307,11 @@ pub async fn step<S: Source + ?Sized>(
             "the off-site audit found {} gap(s) in the copy: {}{}",
             found_now.len(),
             named.join(", "),
-            if more > 0 { format!(" and {more} more") } else { String::new() }
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
         );
     }
     let done = res?;

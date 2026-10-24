@@ -23,7 +23,11 @@ fn the_settings_of_a_run_are_the_ones_it_was_handed_else_the_clis_variables() {
     let mut cfg = LocalConfig::default();
     cfg.vms.cpus = Some(6);
     let (_run, entered) = begin(io().with_local(cfg.clone()).with_var("AZLIN_VM_CPUS", "3"));
-    assert_eq!(settings(), cfg, "a GUI's run takes its settings, not the variables");
+    assert_eq!(
+        settings(),
+        cfg,
+        "a GUI's run takes its settings, not the variables"
+    );
     drop(entered);
     let (_run, entered) = begin(io().with_var("AZLIN_VM_CPUS", "3"));
     assert_eq!(settings().vms.cpus, Some(3), "the CLI: its variables");
@@ -64,14 +68,20 @@ fn the_program_dev_up_runs_is_the_one_the_settings_name_and_a_gone_one_is_said_i
     assert_eq!(kind_of(&e), "not_configured");
     let said = e.to_string();
     assert!(said.contains("Local testing"), "the GUI's words: {said}");
-    assert!(!said.contains("AZLIN_") && !said.contains('`'), "no terminal advice: {said}");
+    assert!(
+        !said.contains("AZLIN_") && !said.contains('`'),
+        "no terminal advice: {said}"
+    );
     let (_run, entered) = begin(
         io().with_var("AZLIN_AZINIT", dir.path().join("gone"))
             .with_var("AZLIN_DEV_STATE", dir.path()),
     );
     let e = dev::azinit_exe().unwrap_err();
     drop(entered);
-    assert!(e.to_string().contains("AZLIN_AZINIT"), "the CLI names its variable: {e}");
+    assert!(
+        e.to_string().contains("AZLIN_AZINIT"),
+        "the CLI names its variable: {e}"
+    );
 }
 
 #[test]
@@ -151,7 +161,10 @@ fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() 
     }
     assert_eq!(s.need, Need::Always);
     let a = r.items.iter().find(|i| i.tool == Tool::Azinit).unwrap();
-    assert!(a.used.is_none(), "the chosen one is gone: nothing is used in its place");
+    assert!(
+        a.used.is_none(),
+        "the chosen one is gone: nothing is used in its place"
+    );
     assert_eq!(a.need, Need::Processes);
     let relay = r.items.iter().find(|i| i.tool == Tool::IrohRelay).unwrap();
     assert_eq!(relay.need, Need::Always, "the relay is on");

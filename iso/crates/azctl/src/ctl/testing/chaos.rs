@@ -1371,8 +1371,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "a test image signed with this run's key is published and active",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                            .await
+                            .map_err(|e| e.to_string())?;
                         Ok(version.clone())
                     },
                 )
@@ -1429,8 +1429,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "an image signed with an untrusted key is published and active",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, true)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                            .await
+                            .map_err(|e| e.to_string())?;
                         Ok(version.clone())
                     },
                 )
@@ -1773,8 +1773,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     &format!("a release that {behaviour}s on start is published"),
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                            .await
+                            .map_err(|e| e.to_string())?;
                         ctl.node_config_set(&format!("dev_release_behaviour:{version}"), behaviour)
                             .await
                             .map_err(|e| e.to_string())?;
@@ -1873,8 +1873,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "a test release is published and the canary alone moves to it",
                     || async {
                         super::super::release::publish_test_image(&ctl, &version, false)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                            .await
+                            .map_err(|e| e.to_string())?;
                         super::super::release::rollout(&ctl, &version, None, false, true, None)
                             .await
                             .map_err(|e| e.to_string())?;

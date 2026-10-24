@@ -285,7 +285,10 @@ pub fn stale_credentials_refusal(caller: &Caller) -> Option<AzlinError> {
 /// Whether an operation only removes data: what an unpaid drive's owner may still do. Deleting
 /// one version is a DeleteObject too.
 pub fn is_delete(op: &str) -> bool {
-    matches!(op, "DeleteObject" | "DeleteObjects" | "AbortMultipartUpload")
+    matches!(
+        op,
+        "DeleteObject" | "DeleteObjects" | "AbortMultipartUpload"
+    )
 }
 
 /// What a bucket's read-only state and a lockdown's delete pause make of a write, before the
@@ -484,7 +487,12 @@ impl S3Access for Auth {
             }
             if let Some(id) = azlin_proto::control::share_of_member(principal.member.as_deref()) {
                 if let Some(why) = share_refusal(st.share_grant(id), &principal) {
-                    return Err(errors::azlin(AzlinError::CredentialsRevoked, why, &alt, &rid));
+                    return Err(errors::azlin(
+                        AzlinError::CredentialsRevoked,
+                        why,
+                        &alt,
+                        &rid,
+                    ));
                 }
             }
             Caller {
@@ -594,9 +602,7 @@ impl S3Access for Auth {
                         ));
                     }
                 }
-                if !caller.perms.can_write()
-                    && !read_only_owner_deletes(&op, read_only, &caller)
-                {
+                if !caller.perms.can_write() && !read_only_owner_deletes(&op, read_only, &caller) {
                     if let Some(code) = stale_credentials_refusal(&caller) {
                         let why = "credentials from while the drive was read-only: refresh them";
                         return Err(errors::azlin(code, why, &alt, &rid));

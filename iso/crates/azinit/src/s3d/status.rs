@@ -319,7 +319,11 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
     let texts = |k: &str| -> Vec<String> {
         v.get(k)
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let lists: Vec<azlin_proto::approval::ListRow> = v
@@ -329,8 +333,16 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
             a.iter()
                 .map(|l| azlin_proto::approval::ListRow {
                     seq: l.get("seq").and_then(|s| s.as_u64()).unwrap_or(0),
-                    doc: l.get("doc").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                    sigs: l.get("sigs").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                    doc: l
+                        .get("doc")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    sigs: l
+                        .get("sigs")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 })
                 .collect()
         })
@@ -366,7 +378,10 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
             return Err(bad(e));
         }
     };
-    super::status::status_event("upgrade", format!("{version} pushed to the admin port: verified, draining and handing over"));
+    super::status::status_event(
+        "upgrade",
+        format!("{version} pushed to the admin port: verified, draining and handing over"),
+    );
     tokio::spawn(async move {
         super::upgrade::drain(&node).await;
         let r = super::upgrade::apply(&node, plan).await;
@@ -376,7 +391,11 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
                 super::upgrade::leave_maintenance(&node).await;
             }
             node.draining.store(false, Ordering::Relaxed);
-            crate::event!(log::Level::Error, "upgrade", "the pushed image did not hand over: {e}");
+            crate::event!(
+                log::Level::Error,
+                "upgrade",
+                "the pushed image did not hand over: {e}"
+            );
         }
     });
     Ok(version)

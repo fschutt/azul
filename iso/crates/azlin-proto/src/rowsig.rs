@@ -1199,7 +1199,10 @@ pub async fn resign_all<H: HttpPost>(
         Err(e) => return Err(e),
     }
     // restore announcements (V3): the token server answers only signed ones
-    match db.query("select * from restore_announcements", vec![]).await {
+    match db
+        .query("select * from restore_announcements", vec![])
+        .await
+    {
         Ok(rows) => {
             for r in rows.iter() {
                 let (a, old) = crate::announce::Announcement::of_row(&r);
@@ -1209,7 +1212,8 @@ pub async fn resign_all<H: HttpPost>(
                     continue;
                 }
                 let sig = master.sign_row(&msg);
-                let update = "update restore_announcements set sig = ? where bucket = ? and epoch = ?";
+                let update =
+                    "update restore_announcements set sig = ? where bucket = ? and epoch = ?";
                 stmts.push(Stmt::new(update, args![sig, a.bucket, a.epoch]));
                 out.announcements += 1;
             }
@@ -2070,14 +2074,25 @@ mod tests {
             };
             if signed {
                 let msg = share_grant_msg(g, version);
-                snap.sigs.insert(share_grant_key(&g.id), sig(&m0, msg, version));
+                snap.sigs
+                    .insert(share_grant_key(&g.id), sig(&m0, msg, version));
             }
             snap
         };
-        let v = verify_snapshot(snap_of(&grant, 2, true), &t, &Sticky::default(), &policy(T0));
+        let v = verify_snapshot(
+            snap_of(&grant, 2, true),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
         assert_eq!(v.snap.share_grants.len(), 1);
         assert!(v.snap.share_grant("s1").is_some_and(|g| g.writable()));
-        let planted = verify_snapshot(snap_of(&grant, 2, false), &t, &Sticky::default(), &policy(T0));
+        let planted = verify_snapshot(
+            snap_of(&grant, 2, false),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
         assert!(planted.snap.share_grants.is_empty(), "unsigned: no share");
         let bigger = crate::control::ShareGrant {
             cap_bytes: 1 << 40,
@@ -2086,7 +2101,10 @@ mod tests {
         let mut changed = snap_of(&grant, 2, true);
         changed.share_grants = vec![bigger];
         let changed = verify_snapshot(changed, &t, &Sticky::default(), &policy(T0));
-        assert!(changed.snap.share_grants.is_empty(), "a cap changed under the signature");
+        assert!(
+            changed.snap.share_grants.is_empty(),
+            "a cap changed under the signature"
+        );
         let revoked = crate::control::ShareGrant {
             revoked_at: Some(T0),
             ..grant.clone()
@@ -2094,7 +2112,10 @@ mod tests {
         let r = verify_snapshot(snap_of(&revoked, 3, true), &t, &v.sticky, &policy(T0));
         assert!(r.snap.share_grant("s1").is_some_and(|g| !g.live()));
         let replay = verify_snapshot(snap_of(&grant, 2, true), &t, &r.sticky, &policy(T0));
-        assert!(replay.snap.share_grants.is_empty(), "the row from before the revocation");
+        assert!(
+            replay.snap.share_grants.is_empty(),
+            "the row from before the revocation"
+        );
         assert_eq!(
             crate::control::share_of_member(Some("share:s1")),
             Some("s1")

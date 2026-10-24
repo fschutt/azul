@@ -443,8 +443,8 @@ fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
 /// freeze (a bucket move's final pass) holds them too.
 #[test]
 fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
-    use azlin_proto::control::ReadOnlyWhy;
     use auth::WriteGate;
+    use azlin_proto::control::ReadOnlyWhy;
     let now = 1_791_255_600;
     let deletes = ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"];
     let writes = [
@@ -460,7 +460,11 @@ fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
     ];
     let unpaid = Some(ReadOnlyWhy::Unpaid);
     for op in deletes {
-        assert_eq!(auth::write_gate(op, unpaid, None, now), WriteGate::Open, "{op}");
+        assert_eq!(
+            auth::write_gate(op, unpaid, None, now),
+            WriteGate::Open,
+            "{op}"
+        );
     }
     for op in writes {
         assert_eq!(
@@ -499,13 +503,22 @@ fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
         WriteGate::ReadOnly(ReadOnlyWhy::LockdownPending)
     );
     // a writable bucket: open, and a pause holds its deletes alone
-    assert_eq!(auth::write_gate("PutObject", None, None, now), WriteGate::Open);
-    assert_eq!(auth::write_gate("DeleteObject", None, None, now), WriteGate::Open);
+    assert_eq!(
+        auth::write_gate("PutObject", None, None, now),
+        WriteGate::Open
+    );
+    assert_eq!(
+        auth::write_gate("DeleteObject", None, None, now),
+        WriteGate::Open
+    );
     assert_eq!(
         auth::write_gate("DeleteObject", None, until, now),
         WriteGate::DeletePaused(3_600)
     );
-    assert_eq!(auth::write_gate("PutObject", None, until, now), WriteGate::Open);
+    assert_eq!(
+        auth::write_gate("PutObject", None, until, now),
+        WriteGate::Open
+    );
 
     // the owner's read-only credential deletes on the unpaid drive, nowhere else, nothing else
     let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
@@ -527,22 +540,38 @@ fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
     }
     assert!(!auth::read_only_owner_deletes("PutObject", unpaid, &owner));
     assert!(!auth::read_only_owner_deletes("DeleteObject", None, &owner));
-    assert!(!auth::read_only_owner_deletes("DeleteObject", lockdown, &owner));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        lockdown,
+        &owner
+    ));
     assert!(!auth::read_only_owner_deletes(
         "DeleteObject",
         Some(ReadOnlyWhy::Operator),
         &owner
     ));
     let link = caller(Some("shared/"), Some("owner"));
-    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &link));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &link
+    ));
     let operator = caller(None, Some("ctl:ops"));
-    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &operator));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &operator
+    ));
     let long_lived = auth::Caller {
         principal: None,
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
     };
-    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &long_lived));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        unpaid,
+        &long_lived
+    ));
 }
 
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
@@ -632,16 +661,25 @@ fn a_share_s_credential_counts_only_with_its_live_grant() {
         accepted_at: None,
         ..grant.clone()
     };
-    assert!(auth::share_refusal(Some(&pending), &rw).is_some(), "not accepted yet");
+    assert!(
+        auth::share_refusal(Some(&pending), &rw).is_some(),
+        "not accepted yet"
+    );
     let elsewhere = principal(Perms::Rw, Some("other/"));
     assert!(auth::share_refusal(Some(&grant), &elsewhere).is_some());
     let whole = principal(Perms::Rw, None);
-    assert!(auth::share_refusal(Some(&grant), &whole).is_some(), "never the whole bucket");
+    assert!(
+        auth::share_refusal(Some(&grant), &whole).is_some(),
+        "never the whole bucket"
+    );
     let ro = ShareGrant {
         perms: "ro".into(),
         ..grant.clone()
     };
-    assert!(auth::share_refusal(Some(&ro), &rw).is_some(), "a read-only share writes nothing");
+    assert!(
+        auth::share_refusal(Some(&ro), &rw).is_some(),
+        "a read-only share writes nothing"
+    );
     let reader = principal(Perms::Ro, Some("shared/"));
     assert_eq!(auth::share_refusal(Some(&ro), &reader), None);
 }
@@ -668,7 +706,11 @@ fn only_a_share_s_writes_are_charged() {
         at: 0,
         if_match: None,
     };
-    assert_eq!(charged(Some("s1"), del.clone()), del, "a delete frees, it is not charged");
+    assert_eq!(
+        charged(Some("s1"), del.clone()),
+        del,
+        "a delete frees, it is not charged"
+    );
 }
 
 /// A share's multipart parts are charged to it as its whole objects are (S14): a part counts

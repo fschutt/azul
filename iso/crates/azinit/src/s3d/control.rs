@@ -794,7 +794,11 @@ impl Control {
     }
 
     /// The active images covering `profile` for `arch`; empty without a control plane.
-    pub async fn active_images(&self, profile: &str, arch: &str) -> Result<Vec<ImageRow>, ControlError> {
+    pub async fn active_images(
+        &self,
+        profile: &str,
+        arch: &str,
+    ) -> Result<Vec<ImageRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
@@ -817,12 +821,18 @@ impl Control {
     }
 
     /// An image's signatures (`image_sigs.sig`) and its phones' approvals (`image_approvals`).
-    pub async fn image_evidence(&self, image_id: i64) -> Result<(Vec<String>, Vec<String>), ControlError> {
+    pub async fn image_evidence(
+        &self,
+        image_id: i64,
+    ) -> Result<(Vec<String>, Vec<String>), ControlError> {
         let Some(c) = &self.client else {
             return Ok((Vec::new(), Vec::new()));
         };
         let sigs = c
-            .query("select sig from image_sigs where image_id = ?", args![image_id])
+            .query(
+                "select sig from image_sigs where image_id = ?",
+                args![image_id],
+            )
             .await?
             .iter()
             .map(|r| r.str("sig"))
@@ -840,20 +850,24 @@ impl Control {
     }
 
     /// Every approver list (`approver_sets`), oldest first: the node walks them from the one it holds.
-    pub async fn approver_lists(&self) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
+    pub async fn approver_lists(
+        &self,
+    ) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
-        Ok(c
-            .query("select seq, doc, sigs from approver_sets order by seq", vec![])
-            .await?
-            .iter()
-            .map(|r| azlin_proto::approval::ListRow {
-                seq: u64::try_from(r.i64("seq")).unwrap_or(0),
-                doc: r.str("doc"),
-                sigs: r.str("sigs"),
-            })
-            .collect())
+        Ok(c.query(
+            "select seq, doc, sigs from approver_sets order by seq",
+            vec![],
+        )
+        .await?
+        .iter()
+        .map(|r| azlin_proto::approval::ListRow {
+            seq: u64::try_from(r.i64("seq")).unwrap_or(0),
+            doc: r.str("doc"),
+            sigs: r.str("sigs"),
+        })
+        .collect())
     }
 
     /// An image's `artifact` from the control database, every chunk checked against the manifest

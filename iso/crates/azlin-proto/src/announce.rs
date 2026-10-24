@@ -154,7 +154,8 @@ pub async fn answer_for<H: HttpPost>(
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => return Ok(J::Null),
         Err(e) => return Err(e),
     };
-    let all: Vec<(Announcement, Option<String>)> = rows.iter().map(|r| Announcement::of_row(&r)).collect();
+    let all: Vec<(Announcement, Option<String>)> =
+        rows.iter().map(|r| Announcement::of_row(&r)).collect();
     Ok(newest_verified(&all, masters)
         .map(|(a, generation, sig)| a.answer(generation, &sig))
         .unwrap_or(J::Null))
@@ -244,7 +245,8 @@ mod tests {
             signed(ann(2), &m),
             signed(ann(1), &m),
         ];
-        let (a, generation, _) = newest_verified(&rows, std::slice::from_ref(&m)).expect("one verifies");
+        let (a, generation, _) =
+            newest_verified(&rows, std::slice::from_ref(&m)).expect("one verifies");
         assert_eq!((a.epoch, generation), (2, 1));
         assert!(newest_verified(&rows[..3], std::slice::from_ref(&m)).is_none());
     }
@@ -254,13 +256,34 @@ mod tests {
     fn every_field_is_signed() {
         let base = ann(1);
         let variants = [
-            Announcement { bucket: "d-y".into(), ..base.clone() },
-            Announcement { epoch: 2, ..base.clone() },
-            Announcement { kind: KIND_POINT_IN_TIME.into(), ..base.clone() },
-            Announcement { as_of: None, ..base.clone() },
-            Announcement { prefix: "a/".into(), ..base.clone() },
-            Announcement { announced_at: 2_001, ..base.clone() },
-            Announcement { announced_by: "device".into(), ..base.clone() },
+            Announcement {
+                bucket: "d-y".into(),
+                ..base.clone()
+            },
+            Announcement {
+                epoch: 2,
+                ..base.clone()
+            },
+            Announcement {
+                kind: KIND_POINT_IN_TIME.into(),
+                ..base.clone()
+            },
+            Announcement {
+                as_of: None,
+                ..base.clone()
+            },
+            Announcement {
+                prefix: "a/".into(),
+                ..base.clone()
+            },
+            Announcement {
+                announced_at: 2_001,
+                ..base.clone()
+            },
+            Announcement {
+                announced_by: "device".into(),
+                ..base.clone()
+            },
         ];
         for v in variants {
             assert_ne!(v.msg(), base.msg(), "{v:?}");
@@ -271,7 +294,10 @@ mod tests {
     /// the signature and its generation, so a client that pins the masters can check it itself.
     #[test]
     fn the_answer_carries_the_epoch_the_restore_and_the_signature() {
-        let a = Announcement { as_of: Some(1_791_590_400), ..ann(3) };
+        let a = Announcement {
+            as_of: Some(1_791_590_400),
+            ..ann(3)
+        };
         let v = a.answer(2, "c2ln");
         assert_eq!(v["epoch"], 3);
         assert_eq!(v["kind"], "offsite");

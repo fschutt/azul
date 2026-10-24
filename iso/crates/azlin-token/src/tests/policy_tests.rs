@@ -26,17 +26,31 @@ fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() 
     let at = |now: i64| kinds(&policy::notices("active", Some(p), None, now));
     assert!(at(p - 8 * DAY).is_empty(), "nothing to say yet");
     assert_eq!(at(p - 3 * DAY), vec![(1, "period_ends_soon")]);
-    assert_eq!(at(p + DAY), vec![(1, "period_ends_soon"), (2, "period_ended")]);
+    assert_eq!(
+        at(p + DAY),
+        vec![(1, "period_ends_soon"), (2, "period_ended")]
+    );
     let ended = policy::notices("active", Some(p), None, p + DAY);
-    assert_eq!(ended[1].next, Some(("read_only", p + GRACE_SECS)), "it says when");
+    assert_eq!(
+        ended[1].next,
+        Some(("read_only", p + GRACE_SECS)),
+        "it says when"
+    );
     assert!(!policy::read_only_due("active", Some(p), p + GRACE_SECS));
     assert!(policy::read_only_due("active", Some(p), p + GRACE_SECS + 1));
     let late = policy::notices("read_only", Some(p), None, p + 400 * DAY);
     assert_eq!(
         kinds(&late),
-        vec![(1, "period_ends_soon"), (2, "period_ended"), (3, "read_only")]
+        vec![
+            (1, "period_ends_soon"),
+            (2, "period_ended"),
+            (3, "read_only")
+        ]
     );
-    assert_eq!(late[2].next, None, "read-only waits for a payment, never for a deletion");
+    assert_eq!(
+        late[2].next, None,
+        "read-only waits for a payment, never for a deletion"
+    );
     // a paid drive says nothing; a drive already read-only is not turned again
     assert!(at(p - 30 * DAY).is_empty());
     assert!(!policy::read_only_due("read_only", Some(p), p + 400 * DAY));
@@ -82,7 +96,9 @@ fn perms_of(credentials: &J) -> Perms {
     let token = credentials["session_token"].as_str().unwrap_or("");
     let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
     let secret = creds::derive_block_secret(&master.key, block, word);
-    creds::verify(&secret, akid, token, T).expect("credentials a node takes").perms
+    creds::verify(&secret, akid, token, T)
+        .expect("credentials a node takes")
+        .perms
 }
 
 /// Past the grace a refresh turns the drive read-only: the bucket's row read-only (never marked
@@ -99,23 +115,40 @@ fn a_refresh_past_the_grace_makes_the_drive_read_only_logs_it_and_deletes_nothin
         .as_array()
         .unwrap()
         .iter()
-        .map(|x| (x["n"].as_i64().unwrap(), x["kind"].as_str().unwrap().to_string()))
+        .map(|x| {
+            (
+                x["n"].as_i64().unwrap(),
+                x["kind"].as_str().unwrap().to_string(),
+            )
+        })
         .collect();
     assert_eq!(n.last(), Some(&(3, "read_only".to_string())), "{body}");
     let written = writes(&seen);
     assert!(
-        written.iter().any(|w| w.contains("set status = 'read_only'")),
+        written
+            .iter()
+            .any(|w| w.contains("set status = 'read_only'")),
         "{written:#?}"
     );
-    assert!(logged_actions(&sent).iter().any(|a| a == "read_only"), "the drive's log");
+    assert!(
+        logged_actions(&sent).iter().any(|a| a == "read_only"),
+        "the drive's log"
+    );
     let sent = sent.lock().unwrap().clone();
     let bucket = sent
         .iter()
-        .find(|s| s["sql"].as_str().is_some_and(|q| q.starts_with("update buckets set")))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update buckets set"))
+        })
         .expect("the bucket turns read-only");
     // update_bucket's arguments: block, quota, read_only, canary, retention, lockdown, deleted_at
     assert_eq!(bucket["args"][2]["value"], "1", "read-only: {bucket}");
-    assert_eq!(bucket["args"][6]["type"], "null", "never marked deleted: {bucket}");
+    assert_eq!(
+        bucket["args"][6]["type"], "null",
+        "never marked deleted: {bucket}"
+    );
     assert!(
         sent.iter().all(|s| {
             let q = s["sql"].as_str().unwrap_or("");
@@ -156,7 +189,8 @@ fn inactivity_forgets_devices_never_drives() {
         let q = s.sql.to_ascii_lowercase();
         for table in ["drives", "buckets", "drive_members", "recovery_keys"] {
             assert!(
-                !q.starts_with(&format!("delete from {table} ")) && !q.starts_with(&format!("update {table} ")),
+                !q.starts_with(&format!("delete from {table} "))
+                    && !q.starts_with(&format!("update {table} ")),
                 "{}",
                 s.sql
             );
@@ -178,15 +212,30 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("payments.rs", include_str!("../payments.rs")),
         ("policy.rs", include_str!("../policy.rs")),
         ("pool.rs", include_str!("../pool.rs")),
-        ("providers/dlocal.rs", include_str!("../providers/dlocal.rs")),
+        (
+            "providers/dlocal.rs",
+            include_str!("../providers/dlocal.rs"),
+        ),
         ("providers/ebanx.rs", include_str!("../providers/ebanx.rs")),
         ("providers/fake.rs", include_str!("../providers/fake.rs")),
-        ("providers/gocardless.rs", include_str!("../providers/gocardless.rs")),
-        ("providers/komoju.rs", include_str!("../providers/komoju.rs")),
+        (
+            "providers/gocardless.rs",
+            include_str!("../providers/gocardless.rs"),
+        ),
+        (
+            "providers/komoju.rs",
+            include_str!("../providers/komoju.rs"),
+        ),
         ("providers/mod.rs", include_str!("../providers/mod.rs")),
         ("providers/offer.rs", include_str!("../providers/offer.rs")),
-        ("providers/routes.rs", include_str!("../providers/routes.rs")),
-        ("providers/stripe.rs", include_str!("../providers/stripe.rs")),
+        (
+            "providers/routes.rs",
+            include_str!("../providers/routes.rs"),
+        ),
+        (
+            "providers/stripe.rs",
+            include_str!("../providers/stripe.rs"),
+        ),
         ("recovery.rs", include_str!("../recovery.rs")),
         ("renew.rs", include_str!("../renew.rs")),
         ("shares.rs", include_str!("../shares.rs")),
@@ -211,10 +260,16 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         // an operator's ban, MAC'd by a token master, at the end of its grace (ban_tests)
         ("ban.rs", "b.deleted_at = Some(ban.until)"),
         // a pool drive nobody took: it never held data (pool.rs's own tests)
-        ("pool.rs", "status = 'retired', deleted_at = ? where id = ? and status = 'pool'"),
+        (
+            "pool.rs",
+            "status = 'retired', deleted_at = ? where id = ? and status = 'pool'",
+        ),
         ("pool.rs", "b.deleted_at = Some(at)"),
         // unpaid past the grace: read-only, never deleted (the tests above)
-        ("drives.rs", "set status = 'read_only' where id = ? and status = 'active'"),
+        (
+            "drives.rs",
+            "set status = 'read_only' where id = ? and status = 'active'",
+        ),
         // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
         // back when it ends: the grantee's choice, never a deletion (share_tests)
         ("shares.rs", "b.quota_bytes = left"),
@@ -231,7 +286,10 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         .iter()
         .filter(|(f, l)| !KNOWN.iter().any(|(kf, kl)| f == kf && l.contains(kl)))
         .collect();
-    assert!(unknown.is_empty(), "a new path that can delete data or take writes away: {unknown:#?}");
+    assert!(
+        unknown.is_empty(),
+        "a new path that can delete data or take writes away: {unknown:#?}"
+    );
     for (kf, kl) in KNOWN {
         assert!(
             found.iter().any(|(f, l)| f == kf && l.contains(kl)),

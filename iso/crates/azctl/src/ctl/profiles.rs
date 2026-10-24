@@ -64,7 +64,10 @@ pub fn slug_parser() -> clap::builder::PossibleValuesParser {
 /// The checked-in profile `slug`, parsed. An unknown slug names the known ones.
 pub fn get(slug: &str) -> anyhow::Result<Profile> {
     let src = PROFILES.iter().find(|p| p.slug == slug).ok_or_else(|| {
-        anyhow::anyhow!("unknown profile {slug} (the profiles: {})", slugs().join(", "))
+        anyhow::anyhow!(
+            "unknown profile {slug} (the profiles: {})",
+            slugs().join(", ")
+        )
     })?;
     Profile::parse(src.toml).map_err(|e| anyhow::anyhow!(e))
 }
@@ -118,16 +121,28 @@ pub fn merged_fragment(arch: Arch, slugs: &[&str]) -> anyhow::Result<String> {
     let mut wanted = Vec::new();
     for slug in &slugs {
         let p = get(slug)?;
-        anyhow::ensure!(p.arch == arch, "profile {slug} is {}, not {}", p.arch.as_str(), arch.as_str());
+        anyhow::ensure!(
+            p.arch == arch,
+            "profile {slug} is {}, not {}",
+            p.arch.as_str(),
+            arch.as_str()
+        );
         wanted.extend(p.drivers());
-        let src = PROFILES.iter().find(|s| s.slug == *slug).map(|s| s.fragment).unwrap_or("");
+        let src = PROFILES
+            .iter()
+            .find(|s| s.slug == *slug)
+            .map(|s| s.fragment)
+            .unwrap_or("");
         parts.push((format!("profiles/{slug}.config"), src));
     }
     let (text, seen) = merge_parts(&parts)?;
     wanted.sort();
     wanted.dedup();
     let symbols = drivers()?.symbols_for(&wanted).map_err(|unknown| {
-        anyhow::anyhow!("drivers.toml does not know {}: add them with their Kconfig symbols", unknown.join(", "))
+        anyhow::anyhow!(
+            "drivers.toml does not know {}: add them with their Kconfig symbols",
+            unknown.join(", ")
+        )
     })?;
     let off: Vec<String> = symbols
         .into_iter()
@@ -172,7 +187,11 @@ pub fn merge_parts(
 /// The profile a server gets: the one named, else its site's, else what its node row names.
 /// Nothing is guessed: without one the command is refused, since a wrong image cannot drive the
 /// machine's disks.
-pub fn resolve(named: Option<&str>, site: Option<&Site>, node: Option<&Node>) -> anyhow::Result<String> {
+pub fn resolve(
+    named: Option<&str>,
+    site: Option<&Site>,
+    node: Option<&Node>,
+) -> anyhow::Result<String> {
     named
         .map(String::from)
         .or_else(|| site.map(|s| s.profile.clone()))
@@ -246,7 +265,10 @@ pub async fn list(ctl: &Ctl) -> anyhow::Result<Vec<ProfileView>> {
     let mut out = Vec::new();
     for p in all()? {
         let row = rows.iter().find(|r| r.get("slug") == Some(&p.slug));
-        let num = |k: &str| row.and_then(|r| r.get(k)).and_then(|v| v.parse::<i64>().ok());
+        let num = |k: &str| {
+            row.and_then(|r| r.get(k))
+                .and_then(|v| v.parse::<i64>().ok())
+        };
         out.push(ProfileView {
             arch: p.arch.as_str().into(),
             cpu_level: p.cpu_level.as_str().into(),
@@ -287,7 +309,11 @@ pub fn list_text(v: &[ProfileView]) -> String {
             p.cpu_level,
             state,
             p.drivers.join(","),
-            if p.servers.is_empty() { "-".into() } else { p.servers.join(", ") }
+            if p.servers.is_empty() {
+                "-".into()
+            } else {
+                p.servers.join(", ")
+            }
         ));
     }
     t
@@ -357,7 +383,10 @@ pub async fn register(ctl: &Ctl, slugs_wanted: &[String], dry_run: bool) -> anyh
     let mut a = Action::new(
         "profile register",
         dry_run,
-        format!("register {} profile(s) in the control database", wanted.len()),
+        format!(
+            "register {} profile(s) in the control database",
+            wanted.len()
+        ),
     );
     let commit = super::build::iso_dir()
         .map(|d| super::build::git_commit(&d))
@@ -365,7 +394,11 @@ pub async fn register(ctl: &Ctl, slugs_wanted: &[String], dry_run: bool) -> anyh
     let mut done = Vec::new();
     for slug in &wanted {
         let p = get(slug)?;
-        let text = PROFILES.iter().find(|s| s.slug == slug).map(|s| s.toml).unwrap_or("");
+        let text = PROFILES
+            .iter()
+            .find(|s| s.slug == slug)
+            .map(|s| s.toml)
+            .unwrap_or("");
         let row = ctl
             .rows(
                 "select devices_sha256, confirmed_at from hw_profiles where slug = ?",
@@ -388,8 +421,16 @@ pub async fn register(ctl: &Ctl, slugs_wanted: &[String], dry_run: bool) -> anyh
         .map_err(|e| out::err(out::REFUSED, e))?;
         a.steps.push(format!(
             "{slug}: {} {}",
-            if existing.is_some() { "update" } else { "insert" },
-            if p.draft { "(draft: no image covering it is uploaded)" } else { "(confirmed)" }
+            if existing.is_some() {
+                "update"
+            } else {
+                "insert"
+            },
+            if p.draft {
+                "(draft: no image covering it is uploaded)"
+            } else {
+                "(confirmed)"
+            }
         ));
         if !dry_run {
             ctl.client.execute_many(std::slice::from_ref(&stmt)).await?;
@@ -436,9 +477,11 @@ pub fn capture_to_profile(capture: &str, slug: &str) -> Result<String, String> {
             ));
         }
     }
-    let model = cpuinfo
-        .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == "model name").map(|(_, v)| v.trim().to_string()));
+    let model = cpuinfo.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.trim() == "model name")
+            .map(|(_, v)| v.trim().to_string())
+    });
     let devices = lspci_devices(&section("lspci -nnk"));
     if devices.is_empty() {
         return Err("the capture has no storage or network function in lspci -nnk".into());
@@ -456,7 +499,10 @@ pub fn capture_to_profile(capture: &str, slug: &str) -> Result<String, String> {
         t.push_str(&format!(
             "\n[[device]]\npci = \"{}\"\n{}class = \"{}\"\ndriver = \"{}\"\nrole = \"{}\"\n",
             d.pci,
-            d.subsys.as_ref().map(|s| format!("subsys = \"{s}\"\n")).unwrap_or_default(),
+            d.subsys
+                .as_ref()
+                .map(|s| format!("subsys = \"{s}\"\n"))
+                .unwrap_or_default(),
             d.class,
             d.driver,
             d.role
@@ -475,7 +521,9 @@ pub fn lspci_devices(text: &str) -> Vec<Device> {
             .skip(1)
             .filter_map(|g| g.split_once(']').map(|(x, _)| x))
             .collect();
-        groups.get(groups.len().checked_sub(n + 1)?).map(|g| g.to_string())
+        groups
+            .get(groups.len().checked_sub(n + 1)?)
+            .map(|g| g.to_string())
     };
     let mut out: Vec<Device> = Vec::new();
     let mut cur: Option<Device> = None;
@@ -487,7 +535,9 @@ pub fn lspci_devices(text: &str) -> Vec<Device> {
     for l in text.lines() {
         if !l.starts_with(char::is_whitespace) && !l.trim().is_empty() {
             flush(cur.take(), &mut out);
-            let Some((_, rest)) = l.split_once(' ') else { continue };
+            let Some((_, rest)) = l.split_once(' ') else {
+                continue;
+            };
             let (head, _) = rest.split_once(": ").unwrap_or((rest, ""));
             let class = bracket(head, 0).unwrap_or_default();
             let pci = bracket(l.split(" (rev").next().unwrap_or(l), 0).unwrap_or_default();
@@ -543,7 +593,10 @@ mod tests {
             .flat_map(|p| [format!("{}.config", p.slug), format!("{}.toml", p.slug)])
             .collect();
         want.sort();
-        assert_eq!(files, want, "kernel/profiles holds exactly the listed profiles");
+        assert_eq!(
+            files, want,
+            "kernel/profiles holds exactly the listed profiles"
+        );
         let mut sorted = slugs();
         sorted.sort();
         assert_eq!(sorted, slugs(), "PROFILES is sorted by slug");
@@ -560,7 +613,12 @@ mod tests {
         let drafts: Vec<(&str, bool)> = all()
             .unwrap()
             .iter()
-            .map(|p| (PROFILES.iter().find(|s| s.slug == p.slug).unwrap().slug, p.draft))
+            .map(|p| {
+                (
+                    PROFILES.iter().find(|s| s.slug == p.slug).unwrap().slug,
+                    p.draft,
+                )
+            })
             .collect();
         assert_eq!(
             drafts,
@@ -581,30 +639,64 @@ mod tests {
             let slugs: Vec<String> = of_arch(arch).unwrap().into_iter().map(|p| p.slug).collect();
             assert!(!slugs.is_empty(), "{} has profiles", arch.as_str());
             let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
-            let merged = merged_fragment(arch, &refs).unwrap_or_else(|e| panic!("{}: {e}", arch.as_str()));
+            let merged =
+                merged_fragment(arch, &refs).unwrap_or_else(|e| panic!("{}: {e}", arch.as_str()));
             assert!(merged.contains("CONFIG_XFS_FS=y"), "common.config is in");
         }
-        let x86: Vec<String> = of_arch(Arch::X86).unwrap().into_iter().map(|p| p.slug).collect();
-        let merged = merged_fragment(Arch::X86, &x86.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-        for want in ["CONFIG_SCSI_MPT3SAS=y", "CONFIG_TIGON3=y", "CONFIG_SATA_AHCI=y", "CONFIG_I6300ESB_WDT=y", "CONFIG_VT=y"] {
-            assert!(merged.lines().any(|l| l == want), "the x86 image builds {want}");
+        let x86: Vec<String> = of_arch(Arch::X86)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.slug)
+            .collect();
+        let merged = merged_fragment(
+            Arch::X86,
+            &x86.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for want in [
+            "CONFIG_SCSI_MPT3SAS=y",
+            "CONFIG_TIGON3=y",
+            "CONFIG_SATA_AHCI=y",
+            "CONFIG_I6300ESB_WDT=y",
+            "CONFIG_VT=y",
+        ] {
+            assert!(
+                merged.lines().any(|l| l == want),
+                "the x86 image builds {want}"
+            );
         }
-        assert!(merged_fragment(Arch::Arm64, &["t640-x86-v4-xfs12disk"]).is_err(), "another arch");
+        assert!(
+            merged_fragment(Arch::Arm64, &["t640-x86-v4-xfs12disk"]).is_err(),
+            "another arch"
+        );
     }
 
     #[test]
     fn two_fragments_that_set_one_option_two_ways_are_refused() {
-        let same = [("a".to_string(), "CONFIG_VT=y\n"), ("b".to_string(), "# c\nCONFIG_VT=y")];
+        let same = [
+            ("a".to_string(), "CONFIG_VT=y\n"),
+            ("b".to_string(), "# c\nCONFIG_VT=y"),
+        ];
         let (text, seen) = merge_parts(&same).unwrap();
         assert_eq!(seen.get("VT").map(String::as_str), Some("y"));
         assert!(text.contains("# --- b\n# c\nCONFIG_VT=y\n"), "{text}");
-        let clash = [("a".to_string(), "CONFIG_VT=y\n"), ("b".to_string(), "CONFIG_VT=n\n")];
+        let clash = [
+            ("a".to_string(), "CONFIG_VT=y\n"),
+            ("b".to_string(), "CONFIG_VT=n\n"),
+        ];
         let why = merge_parts(&clash).unwrap_err().to_string();
         assert!(why.contains("CONFIG_VT is y in a and n in b"), "{why}");
         // the platform fragments leave off what a profile may turn on, so the union cannot conflict
-        for (name, f) in [("x86", X86_CONFIG), ("arm64", ARM64_CONFIG), ("common", COMMON_CONFIG)] {
+        for (name, f) in [
+            ("x86", X86_CONFIG),
+            ("arm64", ARM64_CONFIG),
+            ("common", COMMON_CONFIG),
+        ] {
             for (k, v) in options(f) {
-                assert!(!(v == "n" && ["VT", "BLK_DEV_NVME"].contains(&k.as_str())), "{name} turns {k} off");
+                assert!(
+                    !(v == "n" && ["VT", "BLK_DEV_NVME"].contains(&k.as_str())),
+                    "{name} turns {k} off"
+                );
             }
         }
     }
@@ -648,10 +740,19 @@ flags\t\t: fpu cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c f
         assert_eq!(p.cpu_level, azlin_proto::profile::CpuLevel::V4);
         assert_eq!(p.drivers(), ["ahci", "mpt3sas", "tg3"]);
         let hba = p.devices.iter().find(|d| d.driver == "mpt3sas").unwrap();
-        assert_eq!((hba.pci.as_str(), hba.subsys.as_deref(), hba.class.as_str()), ("1000:0097", Some("1028:1f45"), "0107"));
+        assert_eq!(
+            (hba.pci.as_str(), hba.subsys.as_deref(), hba.class.as_str()),
+            ("1000:0097", Some("1028:1f45"), "0107")
+        );
         assert!(p.cpu_model.unwrap().contains("Silver 4108"));
-        assert!(capture_to_profile(CAPTURE, "t640-x86-v3-xfs12disk").is_err(), "the flags say v4");
-        assert!(capture_to_profile(CAPTURE, "T640").is_err(), "a slug that does not parse");
+        assert!(
+            capture_to_profile(CAPTURE, "t640-x86-v3-xfs12disk").is_err(),
+            "the flags say v4"
+        );
+        assert!(
+            capture_to_profile(CAPTURE, "T640").is_err(),
+            "a slug that does not parse"
+        );
     }
 
     /// A confirmed profile keeps its device set for good; a draft can still be corrected by the
@@ -661,22 +762,57 @@ flags\t\t: fpu cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c f
         let t640 = get("t640-x86-v4-xfs12disk").unwrap();
         let text = PROFILES.iter().find(|p| p.slug == t640.slug).unwrap().toml;
         assert!(register_row(&t640, text, "c", 1, None).is_ok());
-        assert!(register_row(&t640, text, "c", 1, Some(("other", false))).is_ok(), "a draft is corrected");
+        assert!(
+            register_row(&t640, text, "c", 1, Some(("other", false))).is_ok(),
+            "a draft is corrected"
+        );
         let mut confirmed = t640.clone();
         confirmed.draft = false;
         assert!(register_row(&confirmed, text, "c", 1, Some(("other", true))).is_err());
-        assert!(register_row(&confirmed, text, "c", 1, Some((&t640.devices_sha256(), true))).is_ok());
+        assert!(register_row(
+            &confirmed,
+            text,
+            "c",
+            1,
+            Some((&t640.devices_sha256(), true))
+        )
+        .is_ok());
     }
 
     #[test]
     fn site_create_refuses_a_slug_that_is_not_a_profile_and_a_server_without_one_is_refused() {
         use clap::Parser;
-        let parse = |args: &[&str]| crate::ctl::Cli::try_parse_from(std::iter::once("azctl").chain(args.iter().copied())).is_ok();
-        assert!(!parse(&["site", "create", "--name", "x", "--profile", "t640-x86-v4-xfs16disk"]));
-        assert!(!parse(&["server", "add", "--name", "n1", "--dc", "ams1"]), "server add needs --profile");
-        assert!(parse(&["server", "add", "--name", "n1", "--dc", "ams1", "--profile", "t640-x86-v4-xfs12disk"]));
+        let parse = |args: &[&str]| {
+            crate::ctl::Cli::try_parse_from(std::iter::once("azctl").chain(args.iter().copied()))
+                .is_ok()
+        };
+        assert!(!parse(&[
+            "site",
+            "create",
+            "--name",
+            "x",
+            "--profile",
+            "t640-x86-v4-xfs16disk"
+        ]));
+        assert!(
+            !parse(&["server", "add", "--name", "n1", "--dc", "ams1"]),
+            "server add needs --profile"
+        );
+        assert!(parse(&[
+            "server",
+            "add",
+            "--name",
+            "n1",
+            "--dc",
+            "ams1",
+            "--profile",
+            "t640-x86-v4-xfs12disk"
+        ]));
         // nothing named, no site profile, no node profile: refused, never guessed
         assert!(resolve(None, None, None).is_err());
-        assert_eq!(resolve(Some("qemu-x86-v1-virtio"), None, None).unwrap(), "qemu-x86-v1-virtio");
+        assert_eq!(
+            resolve(Some("qemu-x86-v1-virtio"), None, None).unwrap(),
+            "qemu-x86-v1-virtio"
+        );
     }
 }

@@ -50,7 +50,12 @@ pub fn read_only_due(status: &str, period_until: Option<i64>, now: i64) -> bool 
 }
 
 /// The notices of a drive at `now`, every step it has reached so far, oldest first.
-pub fn notices(status: &str, period_until: Option<i64>, ban: Option<&Ban>, now: i64) -> Vec<Notice> {
+pub fn notices(
+    status: &str,
+    period_until: Option<i64>,
+    ban: Option<&Ban>,
+    now: i64,
+) -> Vec<Notice> {
     let mut out = Vec::new();
     if let Some(b) = ban {
         // a ban speaks for itself: its reason and its end are in the answer's ban fields

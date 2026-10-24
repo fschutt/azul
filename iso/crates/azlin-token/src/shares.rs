@@ -98,8 +98,14 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
         .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
     let bucket = row.str("bucket");
     if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
-        crate::log_err(&format!("drive {id}: its row names bucket {bucket:?}, not its own; refused"));
-        return Err(Response::error(500, "internal", "the drive's record is inconsistent"));
+        crate::log_err(&format!(
+            "drive {id}: its row names bucket {bucket:?}, not its own; refused"
+        ));
+        return Err(Response::error(
+            500,
+            "internal",
+            "the drive's record is inconsistent",
+        ));
     }
     Ok(Drive {
         id: row.str("id"),
@@ -152,9 +158,18 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         return Err(Response::error(403, "drive_read_only", why));
     }
     let body = req.json();
-    let prefix = body.get("prefix").and_then(|p| p.as_str()).unwrap_or("").to_string();
+    let prefix = body
+        .get("prefix")
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
     prefix_ok(&prefix).map_err(bad)?;
-    let grantee_id = body.get("grantee").and_then(|g| g.as_str()).unwrap_or("").trim().to_string();
+    let grantee_id = body
+        .get("grantee")
+        .and_then(|g| g.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if grantee_id == id {
         return Err(bad("a drive does not share with itself"));
     }
@@ -163,13 +178,16 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     let perms = Perms::parse(perms).ok_or_else(|| bad("perms: ro or rw"))?;
     let cap = body.get("cap_bytes").and_then(|c| c.as_i64()).unwrap_or(0);
     if perms.can_write() && !(1..=CAP_MAX).contains(&cap) {
-        return Err(bad(format!("a read-write share needs cap_bytes from 1 to {CAP_MAX}")));
+        return Err(bad(format!(
+            "a read-write share needs cap_bytes from 1 to {CAP_MAX}"
+        )));
     }
     svc.db
         .execute(&crate::schema_table("share_grants"), vec![])
         .await
         .map_err(db_err)?;
-    let count = "select count(*) as n from share_grants where owner_drive = ? and revoked_at is null";
+    let count =
+        "select count(*) as n from share_grants where owner_drive = ? and revoked_at is null";
     let n = svc.db.query(count, args![id]).await.map_err(db_err)?;
     if n.first().map_or(0, |r| r.i64("n")) >= SHARES_MAX {
         let why = format!("a drive gives at most {SHARES_MAX} shares: revoke one first");
@@ -213,10 +231,24 @@ pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         }
         Err(e) => return Err(db_err(e)),
     };
-    let all: Vec<ShareGrant> = rows.iter().map(azlin_proto::control::rows::row_share_grant).collect();
-    let given: Vec<J> = all.iter().filter(|g| g.owner_drive == id).map(share_json).collect();
-    let received: Vec<J> = all.iter().filter(|g| g.grantee_drive == id).map(share_json).collect();
-    Ok(Response::json(200, json!({ "given": given, "received": received })))
+    let all: Vec<ShareGrant> = rows
+        .iter()
+        .map(azlin_proto::control::rows::row_share_grant)
+        .collect();
+    let given: Vec<J> = all
+        .iter()
+        .filter(|g| g.owner_drive == id)
+        .map(share_json)
+        .collect();
+    let received: Vec<J> = all
+        .iter()
+        .filter(|g| g.grantee_drive == id)
+        .map(share_json)
+        .collect();
+    Ok(Response::json(
+        200,
+        json!({ "given": given, "received": received }),
+    ))
 }
 
 /// `POST /v1/drives/{grantee}/shares/{sid}/accept`: the grantee takes the share; a read-write
@@ -236,7 +268,11 @@ pub async fn accept<H: HttpPost>(
         return Err(Response::error(404, "no_such_share", "unknown share"));
     }
     if g.revoked_at.is_some() {
-        return Err(Response::error(409, "share_revoked", "this share was revoked"));
+        return Err(Response::error(
+            409,
+            "share_revoked",
+            "this share was revoked",
+        ));
     }
     if g.accepted_at.is_some() {
         return Ok(Response::json(200, json!({ "share": share_json(&g) })));
@@ -263,7 +299,10 @@ pub async fn accept<H: HttpPost>(
     .map_err(db_err)?
     .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))?;
     reserve(svc, &grantee).await?;
-    let detail = format!("{} {} from {}", taken.perms, taken.prefix, taken.owner_drive);
+    let detail = format!(
+        "{} {} from {}",
+        taken.perms, taken.prefix, taken.owner_drive
+    );
     let log = azlin_proto::stmts::lockdown_log(id, now, "share_accepted", &member, Some(&*detail));
     svc.db.execute_many(&[log]).await.map_err(db_err)?;
     Ok(Response::json(200, json!({ "share": share_json(&taken) })))
@@ -307,8 +346,20 @@ pub async fn end<H: HttpPost>(
     svc.db
         .execute_many(&[
             drives::revocation(&master, &ended.owner_drive, Some(share_member), now),
-            azlin_proto::stmts::lockdown_log(&ended.owner_drive, now, action, &member, Some(&*detail)),
-            azlin_proto::stmts::lockdown_log(&ended.grantee_drive, now, action, &member, Some(&*detail)),
+            azlin_proto::stmts::lockdown_log(
+                &ended.owner_drive,
+                now,
+                action,
+                &member,
+                Some(&*detail),
+            ),
+            azlin_proto::stmts::lockdown_log(
+                &ended.grantee_drive,
+                now,
+                action,
+                &member,
+                Some(&*detail),
+            ),
         ])
         .await
         .map_err(db_err)?;

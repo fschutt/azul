@@ -138,7 +138,9 @@ pub fn repair_action(node: &str, bucket: &str, key: &str, dry_run: bool) -> supe
         dry_run,
         format!("repair {bucket}/{key} from the off-site copy on {node}"),
     );
-    a.steps.push(format!("{node} reads the object's chunks and finds those that no longer read"));
+    a.steps.push(format!(
+        "{node} reads the object's chunks and finds those that no longer read"
+    ));
     a.steps.push("it reads them back from their range in the off-site copy and writes them where they belong".into());
     a.details = json!({ "node": node, "bucket": bucket, "key": key });
     a
@@ -214,7 +216,14 @@ pub async fn announce(
     let mut out = Vec::with_capacity(buckets.len());
     for (bucket, as_of) in buckets {
         let a = azlin_proto::announce::announce(
-            &ctl.client, &master, bucket, kind, *as_of, "", "ctl", now,
+            &ctl.client,
+            &master,
+            bucket,
+            kind,
+            *as_of,
+            "",
+            "ctl",
+            now,
         )
         .await
         .map_err(|e| anyhow::anyhow!("{bucket}: {e}"))?;
@@ -292,7 +301,12 @@ pub fn audit_text(a: Option<&Value>) -> String {
         n("found"),
         n("rewritten")
     );
-    for g in last.get("gaps").and_then(Value::as_array).into_iter().flatten() {
+    for g in last
+        .get("gaps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if g.get("rewritten").and_then(Value::as_bool) == Some(true) {
             continue;
         }
@@ -342,9 +356,17 @@ mod tests {
             ],
         }});
         let t = audit_text(Some(&a));
-        assert!(t.contains("40 versions checked, 2 read back (10 bytes), 2 gaps found, 1 written again"), "{t}");
+        assert!(
+            t.contains(
+                "40 versions checked, 2 read back (10 bytes), 2 gaps found, 1 written again"
+            ),
+            "{t}"
+        );
         assert!(t.contains("open gap objects/a/2.obj (version 2)"), "{t}");
-        assert!(!t.contains("objects/a/1.obj"), "a gap written again is closed: {t}");
+        assert!(
+            !t.contains("objects/a/1.obj"),
+            "a gap written again is closed: {t}"
+        );
     }
 
     #[test]
@@ -371,7 +393,11 @@ mod tests {
         let plan = repair_action("n1", "photos", "2026/beach.jpg", true);
         assert!(plan.dry_run && !plan.done);
         assert_eq!(plan.action, "offsite repair");
-        assert!(plan.summary.contains("photos/2026/beach.jpg") && plan.summary.contains("n1"), "{}", plan.summary);
+        assert!(
+            plan.summary.contains("photos/2026/beach.jpg") && plan.summary.contains("n1"),
+            "{}",
+            plan.summary
+        );
         assert_eq!(plan.steps.len(), 2);
         assert!(!plan.costs_money && !plan.destructive);
         let mut run = repair_action("n1", "photos", "2026/beach.jpg", false);

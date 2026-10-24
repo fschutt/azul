@@ -84,7 +84,10 @@ pub fn decrypt_with(id: &age::x25519::Identity, data: &[u8]) -> anyhow::Result<V
 }
 
 fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = crate::ctx::command("git").args(args).current_dir(repo).output()?;
+    let out = crate::ctx::command("git")
+        .args(args)
+        .current_dir(repo)
+        .output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {}: {}",

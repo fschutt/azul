@@ -197,9 +197,9 @@ pub fn share_rows(
             let g = azlin_proto::control::rows::row_share_grant(r);
             let msg = azlin_proto::rowsig::share_grant_msg(&g, r.i64("version"));
             let sig = r.opt_str("sig").unwrap_or_default();
-            let verified = masters.iter().any(|m| {
-                azlin_proto::keys::ed::verify_b64(&m.public_b64(), &msg, &sig).is_ok()
-            });
+            let verified = masters
+                .iter()
+                .any(|m| azlin_proto::keys::ed::verify_b64(&m.public_b64(), &msg, &sig).is_ok());
             ShareRow {
                 id: g.id,
                 owner: g.owner_drive,
@@ -508,7 +508,11 @@ pub fn drive_text(doc: &DriveDoc) -> String {
             time_text(a.as_of),
             a.prefix,
             a.announced_by,
-            if a.verified { "" } else { "  NOT SIGNED (the devices ignore it)" }
+            if a.verified {
+                ""
+            } else {
+                "  NOT SIGNED (the devices ignore it)"
+            }
         ));
     }
     out.push_str(&format!("\nshares ({}):\n", doc.shares.len()));
@@ -527,7 +531,11 @@ pub fn drive_text(doc: &DriveDoc) -> String {
             x.perms,
             x.cap_bytes,
             state,
-            if x.verified { "" } else { "  NOT SIGNED (the nodes ignore it)" }
+            if x.verified {
+                ""
+            } else {
+                "  NOT SIGNED (the nodes ignore it)"
+            }
         ));
     }
     out.push_str(&format!(
@@ -1016,10 +1024,19 @@ mod announcement_tests {
             ]
         };
         let rows = Rows {
-            cols: ["bucket", "epoch", "kind", "as_of", "prefix", "announced_at", "announced_by", "sig"]
-                .iter()
-                .map(|c| c.to_string())
-                .collect(),
+            cols: [
+                "bucket",
+                "epoch",
+                "kind",
+                "as_of",
+                "prefix",
+                "announced_at",
+                "announced_by",
+                "sig",
+            ]
+            .iter()
+            .map(|c| c.to_string())
+            .collect(),
             rows: vec![row(3, "AAAA".into()), row(2, m.sign_row(&a.msg()))],
             ..Rows::default()
         };

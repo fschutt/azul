@@ -1055,13 +1055,13 @@ pub fn run(o: &SimOpts) -> Suite {
             move || run_seed(seed, &o2),
         )
         .expect("thread")
-            .join()
-            .unwrap_or_else(|_| SeedReport {
-                seed,
-                ok: false,
-                problems: vec!["panicked".into()],
-                ..Default::default()
-            });
+        .join()
+        .unwrap_or_else(|_| SeedReport {
+            seed,
+            ok: false,
+            problems: vec!["panicked".into()],
+            ..Default::default()
+        });
         let detail = format!(
             "{} ops, {} acked, {} unknown, {} faults{}",
             r.ops,

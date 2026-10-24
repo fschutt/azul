@@ -35,7 +35,9 @@ use std::time::Duration;
 use azlin_proto::ingest::{bucket_id, chunk_id, AckCheck, ACK_RECEIPTS};
 use azlin_proto::placement::liveness::OutSet;
 use azlin_proto::placement::map::{ClusterMap, DiskState, ServerId};
-use azlin_proto::placement::{pg_of, DiskId, Placement, Placer, DATA_SHARDS, PARITY_SHARDS, SHARDS};
+use azlin_proto::placement::{
+    pg_of, DiskId, Placement, Placer, DATA_SHARDS, PARITY_SHARDS, SHARDS,
+};
 use azlin_proto::raft::{ChunkRef, CHUNK_SIZE};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutReply, PutShard, ShardKey};

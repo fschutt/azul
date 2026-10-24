@@ -2111,10 +2111,18 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
         .ok_or_else(|| format!("{path} is not in the copy"))?;
     // the operator's restore brings back what the drive held, whatever its quota is now
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-    let written =
-        super::placed::write_body(node, &s.bucket, None, s.size, quota, body, MAX_OBJECT_SIZE, None)
-            .await
-            .map_err(|e| e.to_string())?;
+    let written = super::placed::write_body(
+        node,
+        &s.bucket,
+        None,
+        s.size,
+        quota,
+        body,
+        MAX_OBJECT_SIZE,
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
         written.abort(node).await;
         return Err(format!(

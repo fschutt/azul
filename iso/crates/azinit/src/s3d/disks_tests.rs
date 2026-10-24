@@ -14,7 +14,14 @@ fn a_running_rebalance_shows_its_moves_so_far_across_its_rounds() {
         ("*", "running", 0, 0)
     );
     // the second round, after a first that moved 10 pieces of 1000 bytes, is at 4 of 400
-    ops.report(Report::Rebalance { moved: 10, bytes: 1000 }, 4, 400);
+    ops.report(
+        Report::Rebalance {
+            moved: 10,
+            bytes: 1000,
+        },
+        4,
+        400,
+    );
     let p = ops.last_rebalance.lock().unwrap().clone().unwrap();
     assert_eq!((p.moved, p.bytes), (14, 1400));
     assert_eq!(p.started_at, 1_700_000_000);

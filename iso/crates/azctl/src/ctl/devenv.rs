@@ -268,7 +268,10 @@ pub fn up_plan(
     }
     for (on, what) in [
         (run.ca, "the local CA (the servers' certificates)"),
-        (run.sandbox, "the payment sandbox (test cards and accounts only)"),
+        (
+            run.sandbox,
+            "the payment sandbox (test cards and accounts only)",
+        ),
         (run.proxy, "the fault proxy between the servers"),
         (run.relay, "the local relay"),
     ] {
@@ -351,7 +354,13 @@ pub async fn up_sized(
     let leftovers = (dir.join("sqld").exists() || dir.join("nodes").exists()) && !already;
     if dry_run {
         let fit = super::devsim::up_fit(&opts, sizing, super::devsim::host_memory_mb())?;
-        return up_plan_sized(&opts, sizing, &fit, already, leftovers.then_some(dir.as_path()));
+        return up_plan_sized(
+            &opts,
+            sizing,
+            &fit,
+            already,
+            leftovers.then_some(dir.as_path()),
+        );
     }
     dev::up_sized(opts, sizing).await?;
     let env = quick_status();

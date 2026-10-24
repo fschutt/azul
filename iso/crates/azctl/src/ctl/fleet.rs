@@ -969,7 +969,8 @@ async fn provision_steps(
         Err(e) => a.warnings.push(format!("{e}: the run refuses")),
     }
     if !image.found {
-        a.warnings.push(format!("{}: the run refuses", no_image(&target)));
+        a.warnings
+            .push(format!("{}: the run refuses", no_image(&target)));
     }
     if let Some(n) = &slot_taken_by {
         a.warnings.push(format!(
@@ -1191,7 +1192,16 @@ async fn provision_steps(
     }
     let boot_args = super::profiles::get(&target)?.boot_args;
     flash(
-        &ip, &media, &image.sha256, &boot_args, &toml_path, &boot, &disks, false, &password, false,
+        &ip,
+        &media,
+        &image.sha256,
+        &boot_args,
+        &toml_path,
+        &boot,
+        &disks,
+        false,
+        &password,
+        false,
     )?;
     p.did(format!(
         "wrote the image of profile {target} to {} on {ip} and rebooted",

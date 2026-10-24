@@ -61,8 +61,16 @@ fn a_refresh_and_the_drive_s_info_name_the_newest_signed_restore() {
     assert_eq!(r.status, 200, "{body}");
     assert_eq!(body["restore"]["epoch"], 2, "{body}");
     assert_eq!(body["restore"]["kind"], "offsite", "{body}");
-    assert_eq!(body["restore"]["as_of"], azlin_proto::time::rfc3339(T - 3_600), "{body}");
-    assert_eq!(body["restore"]["sig"], master().sign_row(&newest.msg()), "{body}");
+    assert_eq!(
+        body["restore"]["as_of"],
+        azlin_proto::time::rfc3339(T - 3_600),
+        "{body}"
+    );
+    assert_eq!(
+        body["restore"]["sig"],
+        master().sign_row(&newest.msg()),
+        "{body}"
+    );
     let (svc, _) = scripted(answers(rows));
     let r = ready(svc.handle(call("GET", "/v1/drives/d_x", ""), T));
     let body = body_of(&r);
@@ -74,7 +82,10 @@ fn a_refresh_and_the_drive_s_info_name_the_newest_signed_restore() {
 /// answer skips it for the newest signed one, or names none.
 #[test]
 fn a_planted_announcement_names_no_restore() {
-    let (svc, _) = scripted(answers(vec![row(&announcement(9), false), row(&announcement(1), true)]));
+    let (svc, _) = scripted(answers(vec![
+        row(&announcement(9), false),
+        row(&announcement(1), true),
+    ]));
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     let body = body_of(&r);
     assert_eq!(body["restore"]["epoch"], 1, "{body}");
@@ -114,7 +125,11 @@ fn a_point_in_time_restore_is_announced_before_it_is_queued() {
     let sent = sent.lock().unwrap();
     let stmt = sent
         .iter()
-        .find(|s| s["sql"].as_str().is_some_and(|q| q.starts_with("insert into restore_announcements")))
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("insert into restore_announcements"))
+        })
         .unwrap();
     let arg = |i: usize| stmt["args"][i]["value"].as_str().unwrap_or("").to_string();
     assert_eq!(arg(1), "5", "one above the newest");
@@ -130,5 +145,9 @@ fn a_point_in_time_restore_is_announced_before_it_is_queued() {
         announced_at: T,
         announced_by: "device".into(),
     };
-    assert_eq!(arg(7), master().sign_row(&want.msg()), "signed by the server's master");
+    assert_eq!(
+        arg(7),
+        master().sign_row(&want.msg()),
+        "signed by the server's master"
+    );
 }

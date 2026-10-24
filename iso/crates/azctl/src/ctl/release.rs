@@ -60,7 +60,10 @@ pub fn trusted_keys_from(compiled: Option<&str>, dev: Vec<String>, dev_build: bo
 }
 
 fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = crate::ctx::command("git").args(args).current_dir(iso).output()?;
+    let out = crate::ctx::command("git")
+        .args(args)
+        .current_dir(iso)
+        .output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {}: {}",
@@ -85,7 +88,13 @@ pub fn release_file(floor: &str, min_from: &str, approvers_min: u64) -> String {
 /// `release prepare <tag> --floor <v> --min-from <v> [--approvers-min <n>]`: the release file
 /// committed and the tag set on that commit; CI builds the tag (`gh workflow run iso-image.yml`),
 /// the owner's machine builds it again.
-pub fn prepare(tag: &str, floor: &str, min_from: &str, approvers_min: u64, yes: bool) -> anyhow::Result<()> {
+pub fn prepare(
+    tag: &str,
+    floor: &str,
+    min_from: &str,
+    approvers_min: u64,
+    yes: bool,
+) -> anyhow::Result<()> {
     ordered_tag(tag)?;
     let text = release_file(floor, min_from, approvers_min);
     azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
@@ -93,14 +102,28 @@ pub fn prepare(tag: &str, floor: &str, min_from: &str, approvers_min: u64, yes: 
     let dir = iso.join("releases").join(tag);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("release.toml"), &text)?;
-    say!("{}: floor {floor}, min_from {min_from}, approvers_min {approvers_min}", dir.display());
+    say!(
+        "{}: floor {floor}, min_from {min_from}, approvers_min {approvers_min}",
+        dir.display()
+    );
     anyhow::ensure!(
         confirm(&format!("commit releases/{tag} and tag {tag}?"), yes)?,
         "cancelled"
     );
     git(&iso, &["add", &format!("releases/{tag}")])?;
-    git(&iso, &["commit", "-q", "-m", &format!("release {tag}: the release decisions")])?;
-    git(&iso, &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")])?;
+    git(
+        &iso,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            &format!("release {tag}: the release decisions"),
+        ],
+    )?;
+    git(
+        &iso,
+        &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
+    )?;
     say!("committed and tagged {tag}; `git push origin {tag}`, then `gh workflow run iso-image.yml -f tag={tag}`");
     Ok(())
 }
@@ -120,7 +143,11 @@ fn ordered_tag(tag: &str) -> anyhow::Result<()> {
 /// for this machine's arch covering the VM profile of its arch (the profile the dev nodes run as),
 /// signed with this run's key (ctl/relkey.rs) or, with `bad_signature`, with a key nobody trusts.
 /// The process-mode nodes check its manifest and re-execute themselves; nothing boots it.
-pub async fn publish_test_image(ctl: &Ctl, version: &str, bad_signature: bool) -> anyhow::Result<()> {
+pub async fn publish_test_image(
+    ctl: &Ctl,
+    version: &str,
+    bad_signature: bool,
+) -> anyhow::Result<()> {
     use azlin_proto::image::{Artifact, Channel, CoveredProfile, ImageManifest, FORMAT};
     let vm = super::vm::Target::native();
     let profile = super::profiles::get(vm.slug)?;
@@ -463,7 +490,13 @@ pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
     targets
         .iter()
         .filter(|n| n.profile.as_ref().is_none_or(|p| !covered.contains(p)))
-        .map(|n| format!("{} ({})", n.name, n.profile.clone().unwrap_or_else(|| "no profile".into())))
+        .map(|n| {
+            format!(
+                "{} ({})",
+                n.name,
+                n.profile.clone().unwrap_or_else(|| "no profile".into())
+            )
+        })
         .collect()
 }
 
@@ -729,7 +762,10 @@ pub async fn rollout(
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
     let order = rollout_order(&blocks, &nodes, &statuses, version);
-    let targets: Vec<&Node> = nodes.iter().filter(|n| order.iter().any(|s| s.node_id == n.id)).collect();
+    let targets: Vec<&Node> = nodes
+        .iter()
+        .filter(|n| order.iter().any(|s| s.node_id == n.id))
+        .collect();
     image_gate(ctl, version, &targets).await?;
     let mut a = Action::new(
         "rollout start",
@@ -913,15 +949,20 @@ pub async fn rollout(
 mod tests {
     use super::trusted_keys_from;
 
-
     /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:
     /// a release-configured azctl that also trusted whatever key sits in its state directory
     /// would verify and publish a release signed by any process that wrote that file.
     #[test]
     fn only_a_dev_build_trusts_the_local_dev_key() {
         let dev = vec!["devkey".to_string()];
-        assert_eq!(trusted_keys_from(Some("k1, k2"), dev.clone(), false), ["k1", "k2"]);
-        assert_eq!(trusted_keys_from(Some("k1"), dev.clone(), true), ["k1", "devkey"]);
+        assert_eq!(
+            trusted_keys_from(Some("k1, k2"), dev.clone(), false),
+            ["k1", "k2"]
+        );
+        assert_eq!(
+            trusted_keys_from(Some("k1"), dev.clone(), true),
+            ["k1", "devkey"]
+        );
         assert!(trusted_keys_from(None, dev, false).is_empty());
     }
 
@@ -930,7 +971,10 @@ mod tests {
     fn the_release_file_of_a_tag_parses_as_the_build_reads_it() {
         let text = super::release_file("v1.1.0", "v1.0.0", 1);
         let f = azlin_proto::image::ReleaseFile::parse(&text, "v1.2.0").unwrap();
-        assert_eq!((f.floor.as_str(), f.min_from.as_str(), f.approvers_min), ("v1.1.0", "v1.0.0", 1));
+        assert_eq!(
+            (f.floor.as_str(), f.min_from.as_str(), f.approvers_min),
+            ("v1.1.0", "v1.0.0", 1)
+        );
     }
 
     /// A rollout names only nodes an active image covers: a node with another profile, or none,
@@ -954,7 +998,11 @@ mod tests {
             profile: profile.map(String::from),
             datacenter: None,
         };
-        let (a, b, c) = (node("n1", Some("qemu-x86-v1-virtio")), node("n2", Some("t640-x86-v4-xfs12disk")), node("n3", None));
+        let (a, b, c) = (
+            node("n1", Some("qemu-x86-v1-virtio")),
+            node("n2", Some("t640-x86-v4-xfs12disk")),
+            node("n3", None),
+        );
         let covered = vec!["qemu-x86-v1-virtio".to_string()];
         assert!(super::uncovered(&[&a], &covered).is_empty());
         assert_eq!(super::uncovered(&[&a, &b, &c], &covered).len(), 2);
