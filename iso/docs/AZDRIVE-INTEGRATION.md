@@ -402,13 +402,17 @@ What the app must know besides the format:
   (`azctl archive`), where they are kept ten years at the least and never deleted by age. The
   account policy deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
   month is kept for the drive, and shows a bar with the exact days while it is unpaid.
-- **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`,
-  then `POST /v1/drives/{id}/archive/proof` with the challenge signed as
-  `archive-restore:<drive>:<challenge>` by a recovery key or by the device key this device
-  registered while the drive was open (`POST /v1/drives/{id}/device_keys`, signed
-  `device-key:<drive>:<public key>`; the kit's daily look does it once) - and pays three months
-  (`RESTORE_OWED_SECS`): period tokens on a locked drive count from its old period end and are
-  refused `403 archive_proof_required` (not spent) before the proof. Proven and paid through
+- **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`
+  answers a nonce and an expiry, and `POST /v1/drives/{id}/archive/proof` carries the
+  signature of `azlin_contract::archive_statement` (`azlin-archive-restore-v1`, then `drive=`,
+  `nonce=`, `expires=`, `checkout=` lines) by one of the drive's recovery keys, checked as a
+  recovery lockdown's signature is and counted once. A device's own key is one of those keys,
+  added through `POST /v1/drives/{id}/recovery_keys` while the code is at hand (AzDrive does it
+  when a recovery drill passes, and when the code is typed to get a locked drive back). The
+  owner pays three months (`RESTORE_OWED_SECS`): a proof naming a paid checkout of the drive's
+  tier credits that many of its months not issued yet at once (the log names no payment);
+  period tokens on a locked drive count from its old period end and are refused
+  `403 archive_proof_required` (not spent) before the proof. Proven and paid through
   `pay_through`, the drive opens at once if its files never left the servers, else it is
   `restore_pending` until the operator brings them back (`azctl archive import`); the days paid
   beyond `pay_through` start when it is back.
