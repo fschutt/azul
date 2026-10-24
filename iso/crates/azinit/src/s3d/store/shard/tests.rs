@@ -1,5 +1,5 @@
 use super::*;
-use crate::s3d::store::faults::{CrashArm, DiskFault, PowerCut, TornWrite};
+use crate::s3d::store::faults::{CrashArm, DiskFault, EioRule, PowerCut, TornWrite};
 use azlin_proto::shard::data_ranges;
 use ed25519_dalek::SigningKey;
 
@@ -1211,6 +1211,41 @@ async fn an_idle_disk_that_dies_is_failed_by_the_liveness_probe_and_reported_onc
     );
     let (_, got) = store.get(Some(1), &skey(chunk(40), 0), None).await.unwrap();
     assert_eq!(got.len(), 1000, "the other disk still serves");
+}
+
+/// A disk that answers some reads with EIO is a disk with read errors, which the disk monitor
+/// drains while it serves: the probe fails it only when its id file stayed unreadable over
+/// [`PROBE_STREAK`] probes in a row. One probe's two failed reads are 1 in 400 for a disk that
+/// fails 5 % of its reads, which made such a disk fail in the middle of its drain.
+#[tokio::test]
+async fn a_disk_with_read_errors_is_failed_only_when_probes_in_a_row_cannot_read_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let wait = Duration::from_secs(5);
+    let unreadable = DiskFault {
+        read_eio: Some(EioRule {
+            ranges: vec![(0, 1 << 20)],
+            volume: Some(DISK_ID_FILE.to_string()),
+            per_million: 0,
+        }),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data2", unreadable.clone());
+    for _ in 1..PROBE_STREAK {
+        assert!(store.probe(wait).await.is_empty(), "read errors, still in");
+    }
+    store.faults().set("azlin-data2", DiskFault::default());
+    assert!(store.probe(wait).await.is_empty());
+    store.faults().set("azlin-data2", unreadable);
+    for _ in 1..PROBE_STREAK {
+        assert!(
+            store.probe(wait).await.is_empty(),
+            "a probe that read the disk starts the count again"
+        );
+    }
+    let failed: Vec<u32> = store.probe(wait).await.iter().map(|(d, _)| *d).collect();
+    assert_eq!(failed, vec![2], "unreadable for {PROBE_STREAK} probes in a row");
+    assert!(store.is_failed(2));
 }
 
 /// A disk that does not answer the probe's one-page read within its time is as good as dead to
