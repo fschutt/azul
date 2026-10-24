@@ -79,6 +79,10 @@ pub mod localcfg;
 mod ctl;
 #[cfg(feature = "dev")]
 mod lb;
+// the local stack's stand-in for Turso (`azctl local-db`); its tests run in every test build
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod localdb;
 #[cfg(feature = "dev")]
 mod pay_sandbox;
 #[cfg(feature = "dev")]
@@ -94,7 +98,7 @@ pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 5] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox"];
+const SERVER_ROLES: [&str; 6] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox", "local-db"];
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
 /// [`CANCELLED`] run printed no document.
@@ -133,6 +137,9 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the local stack's payment sandbox (`azctl dev up` starts it)
         #[cfg(feature = "dev")]
         Some("pay-sandbox") => pay_sandbox::main(tail(&args)),
+        // the local stack's databases without sqld (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -146,7 +153,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox"
+                    "|lb|proxy|acme-mock|pay-sandbox|local-db"
                 } else {
                     ""
                 }
