@@ -73,6 +73,7 @@ pub mod speed;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
+pub mod tools;
 pub mod trial;
 pub mod verify;
 pub mod vm;
