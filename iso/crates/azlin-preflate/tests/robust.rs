@@ -90,13 +90,19 @@ fn mutate(rng: &mut Rng, bytes: &[u8]) -> Vec<u8> {
             out[at] ^= 1 << rng.below(8);
         }
         1 => out.truncate(rng.below(out.len() + 1)),
-        2 => out.extend(rng.bytes(1 + rng.below(64))),
+        2 => {
+            let len = 1 + rng.below(64);
+            out.extend(rng.bytes(len));
+        }
         3 if !out.is_empty() => {
             let at = rng.below(out.len());
             let len = (1 + rng.below(16)).min(out.len() - at);
             out[at..at + len].copy_from_slice(&rng.bytes(len));
         }
-        4 => out = rng.bytes(rng.below(bytes.len() + 64)),
+        4 => {
+            let len = rng.below(bytes.len() + 64);
+            out = rng.bytes(len);
+        }
         _ => {
             for _ in 0..1 + rng.below(4) {
                 if !out.is_empty() {

@@ -607,31 +607,3 @@ impl TokenPredictor {
         }
     }
 }
-
-#[cfg(test)]
-fn zlib_level_1_params() -> TokenPredictorParameters {
-    use crate::estimator::add_policy_estimator::DictionaryAddPolicy;
-    use crate::estimator::preflate_parameter_estimator::{BlockTypeStrategy, PreflateStrategy};
-    use crate::hash_algorithm::HashAlgorithm;
-
-    TokenPredictorParameters {
-        matches_to_start_detected: false,
-        very_far_matches_detected: false,
-        window_bits: 15,
-        strategy: PreflateStrategy::Default,
-        nice_length: 8,
-        add_policy: DictionaryAddPolicy::AddFirst(4),
-        max_token_count: 16383,
-        zlib_compatible: true,
-        max_dist_3_matches: 32488,
-        matching_type: MatchingType::Greedy,
-        max_chain: 4,
-        min_len: 3,
-        block_type_strategy: BlockTypeStrategy::Dynamic,
-        hash_algorithm: HashAlgorithm::Zlib {
-            hash_mask: 32767,
-            hash_shift: 5,
-        },
-    }
-}
-

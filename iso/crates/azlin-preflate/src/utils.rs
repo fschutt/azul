@@ -1,3 +1,33 @@
+/// A raw deflate stream of `data` at `level`, made with flate2 (the unit tests' streams).
+#[cfg(test)]
+pub fn deflate_for_tests(data: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// `len` bytes of prose-like text from a seeded generator, with repeats near and far.
+#[cfg(test)]
+pub fn text_for_tests(len: usize) -> Vec<u8> {
+    const WORDS: &[&str] = &[
+        "the", "stream", "is", "rebuilt", "from", "its", "plain", "text", "and", "a", "few",
+        "corrections", "bit", "for", "bit", "every", "time",
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut out = Vec::with_capacity(len + 16);
+    while out.len() < len {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        out.extend_from_slice(WORDS[(seed % WORDS.len() as u64) as usize].as_bytes());
+        out.push(if seed % 11 == 0 { b'\n' } else { b' ' });
+    }
+    out.truncate(len);
+    out
+}
+
 #[allow(dead_code)]
 /// handy function to compare two arrays, and print the first mismatch. Useful for debugging.
 #[cfg(test)]

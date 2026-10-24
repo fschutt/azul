@@ -296,31 +296,29 @@ impl PredictionDecoder for PredictionDecoderRc<'_> {
 
 #[test]
 fn corrections_round_trip() {
-    let operations = [
-        (5, CodecCorrection::DistanceCountCorrection),
-        (1, CodecCorrection::BlockTypeCorrection),
-        (2, CodecCorrection::BlockTypeCorrection),
-        (0, CodecCorrection::BlockTypeCorrection),
-        (0, CodecCorrection::BlockTypeCorrection),
-        (4, CodecCorrection::BlockTypeCorrection),
-        (0, CodecCorrection::DistAfterLenCorrection),
-        (0, CodecCorrection::DistOnlyCorrection),
-        (7, CodecCorrection::LDTypeCorrection),
-        (9, CodecCorrection::LenCorrection),
-        (0, CodecCorrection::LiteralPredictionWrong),
-        (100000, CodecCorrection::TokenCount),
-        (u32::MAX, CodecCorrection::TokenCount),
-        (1, CodecCorrection::ReferencePredictionWrong),
+    use crate::statistical_codec::{CodecAction, drive_encoder, verify_decoder};
+
+    let actions = [
+        CodecAction::Correction(CodecCorrection::DistanceCountCorrection, 5),
+        CodecAction::Correction(CodecCorrection::BlockTypeCorrection, 1),
+        CodecAction::Correction(CodecCorrection::BlockTypeCorrection, 2),
+        CodecAction::Correction(CodecCorrection::BlockTypeCorrection, 0),
+        CodecAction::Correction(CodecCorrection::BlockTypeCorrection, 0),
+        CodecAction::Correction(CodecCorrection::BlockTypeCorrection, 4),
+        CodecAction::Correction(CodecCorrection::DistAfterLenCorrection, 0),
+        CodecAction::Correction(CodecCorrection::DistOnlyCorrection, 0),
+        CodecAction::Correction(CodecCorrection::LDTypeCorrection, 7),
+        CodecAction::Correction(CodecCorrection::LenCorrection, 9),
+        CodecAction::Correction(CodecCorrection::LiteralPredictionWrong, 0),
+        CodecAction::Correction(CodecCorrection::TokenCount, 100000),
+        CodecAction::Correction(CodecCorrection::TokenCount, u32::MAX),
+        CodecAction::Correction(CodecCorrection::ReferencePredictionWrong, 1),
     ];
     let mut encoder = PredictionEncoderRc::new();
-    for &(value, kind) in operations.iter() {
-        encoder.encode_correction(kind, value);
-    }
+    drive_encoder(&mut encoder, &actions);
     encoder.finish();
     let bytes = encoder.into_bytes();
     let mut decoder = PredictionDecoderRc::new(&bytes);
-    for (i, &(value, kind)) in operations.iter().enumerate() {
-        assert_eq!(value, decoder.decode_correction(kind), "operation {i}");
-    }
+    verify_decoder(&mut decoder, &actions);
     assert!(!decoder.overran());
 }

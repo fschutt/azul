@@ -362,6 +362,16 @@ pub fn parse_deflate_whole(compressed_data: &[u8]) -> Result<(DeflateContents, P
     Ok((deflate_content, parse.plain_text))
 }
 
+/// A stream read in pieces gives the same blocks as one read, and writing them gives back its
+/// bytes (the streams made with flate2 in place of upstream's sample files).
+#[test]
+fn reading_a_stream_in_pieces_gives_the_blocks_and_bytes_of_one_read() {
+    let text = crate::utils::text_for_tests(300_000);
+    for level in [0, 1, 6, 9] {
+        test_partial_read_for_buffer(&crate::utils::deflate_for_tests(&text, level));
+    }
+}
+
 #[cfg(test)]
 pub fn test_partial_read_for_buffer(d: &[u8]) {
     use crate::utils::{assert_block_eq, assert_eq_array};

@@ -483,11 +483,25 @@ dependencies = [
 name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
+ "azlin-preflate",
  "blake3",
  "brotli",
+ "crc32fast",
+ "flate2",
  "lepton_jpeg",
+ "sha2 0.11.0",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "azlin-preflate"
+version = "0.1.0"
+dependencies = [
+ "byteorder",
+ "default-boxed",
+ "deranged",
+ "flate2",
 ]
 
 [[package]]

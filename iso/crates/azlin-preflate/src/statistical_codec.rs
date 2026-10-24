@@ -267,23 +267,6 @@ pub fn verify_decoder<T: PredictionDecoder>(decoder: &mut T, actions: &[CodecAct
     }
 }
 
-// used by tests to ensure that perfect prediction is performed for data
-// that we know should be encoded without any mispredictions or corrections
-#[cfg(test)]
-#[derive(Default)]
-pub struct AssertDefaultOnlyEncoder {}
-
-#[cfg(test)]
-impl PredictionEncoder for AssertDefaultOnlyEncoder {
-    fn encode_correction(&mut self, action: CodecCorrection, value: u32) {
-        assert_eq!(0, value, "unexpected correction {:?}", action);
-    }
-
-    fn encode_verify_state(&mut self, _message: &'static str, _checksum: u64) {}
-
-    fn finish(&mut self) {}
-}
-
 #[cfg(test)]
 #[derive(Default)]
 pub struct AssertDefaultOnlyDecoder {}
