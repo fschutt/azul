@@ -7,8 +7,7 @@
 //! ([`kind_of`]), and every paid or destructive command answers with an [`Action`]: its plan under
 //! `--dry-run`, its outcome after `--yes`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -27,58 +26,57 @@ pub const UNREACHABLE: &str = "unreachable";
 pub const DENIED: &str = "denied";
 pub const FAILED: &str = "failed";
 
-static JSON: AtomicBool = AtomicBool::new(false);
-
-/// A document went to stdout (`main` prints `{"exit": code}` for a command that printed none).
-static EMITTED: AtomicBool = AtomicBool::new(false);
-
-/// The command path and the environment of this run, for the envelope.
-static CONTEXT: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+// The machine mode, whether a document went out, and the envelope's command and environment
+// belong to the run (`crate::ctx`): two runs in one process (the GUI's jobs) never share them.
 
 /// Turns the machine mode on (`--json`).
 pub fn set_json(on: bool) {
-    JSON.store(on, Ordering::Relaxed);
+    crate::ctx::current().json.store(on, Ordering::Relaxed);
 }
 
 /// Whether this run prints JSON documents.
 pub fn json() -> bool {
-    JSON.load(Ordering::Relaxed)
+    crate::ctx::current().json.load(Ordering::Relaxed)
 }
 
 /// Whether a document went to stdout already.
 pub fn emitted() -> bool {
-    EMITTED.load(Ordering::Relaxed)
+    crate::ctx::current().emitted.load(Ordering::Relaxed)
 }
 
 fn print_document(doc: &str) {
-    EMITTED.store(true, Ordering::Relaxed);
-    println!("{doc}");
+    crate::ctx::current().emitted.store(true, Ordering::Relaxed);
+    crate::ctx::out_line(doc);
 }
 
 /// The subcommand path of this run (`"rollout status"`), for the envelope.
 pub fn set_command(command: &str) {
-    if let Ok(mut c) = CONTEXT.lock() {
+    if let Ok(mut c) = crate::ctx::current().envelope.lock() {
         c.0 = Some(command.to_string());
     }
 }
 
 /// The environment this run works on, for the envelope.
 pub fn set_env(env: &str) {
-    if let Ok(mut c) = CONTEXT.lock() {
+    if let Ok(mut c) = crate::ctx::current().envelope.lock() {
         c.1 = Some(env.to_string());
     }
 }
 
 fn context() -> (Option<String>, Option<String>) {
-    CONTEXT.lock().map(|c| c.clone()).unwrap_or((None, None))
+    crate::ctx::current()
+        .envelope
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or((None, None))
 }
 
 /// A line for the person at the terminal: stdout, or stderr under `--json`.
 pub fn say_line(line: &str) {
     if json() {
-        eprintln!("{line}");
+        crate::ctx::err_line(line);
     } else {
-        println!("{line}");
+        crate::ctx::out_line(line);
     }
 }
 
@@ -124,7 +122,7 @@ pub fn emit<T: Serialize>(body: &T, text: impl FnOnce(&T) -> String) -> anyhow::
     if json() {
         print_document(&document(body)?);
     } else {
-        print!("{}", text(body));
+        crate::ctx::out_str(&text(body));
     }
     Ok(())
 }

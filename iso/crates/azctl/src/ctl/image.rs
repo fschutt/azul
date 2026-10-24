@@ -27,7 +27,7 @@ pub fn staging(image_slug: &str, version: &str) -> anyhow::Result<PathBuf> {
     azlin_proto::profile::parse_image_slug(image_slug).map_err(|e| out::err(out::USAGE, e))?;
     let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
     anyhow::ensure!(plain(version) && version != "." && version != "..", "{version:?} is not a version");
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
     Ok(PathBuf::from(home)
         .join(".cache/azlin/images")
         .join(image_slug)
@@ -137,7 +137,7 @@ pub fn local_checks(dir: &Path, image_slug: &str, version: &str) -> (Option<Imag
 /// The commit a tag points at, in the repository azctl runs in.
 fn tag_commit(tag: &str) -> Option<String> {
     let iso = super::build::iso_dir().ok()?;
-    let o = std::process::Command::new("git")
+    let o = crate::ctx::command("git")
         .args(["rev-list", "-n", "1", tag])
         .current_dir(iso)
         .output()
@@ -231,7 +231,7 @@ pub async fn import_ci(ctl: &Ctl, run: Option<&str>, dir: Option<&Path>, image_s
     match (run, dir) {
         (Some(id), None) => {
             let name = format!("image-{image_slug}-{version}");
-            let st = std::process::Command::new("gh")
+            let st = crate::ctx::command("gh")
                 .args(["run", "download", id, "--name", &name, "--dir"])
                 .arg(&stage)
                 .status()?;

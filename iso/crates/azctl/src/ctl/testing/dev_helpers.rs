@@ -137,7 +137,7 @@ pub fn kill_node(n: &DevNode, hard: bool) {
 
 pub fn signal_node(n: &DevNode, sig: &str) {
     if let Some(pid) = node_pid(n) {
-        let _ = std::process::Command::new("kill")
+        let _ = crate::ctx::command("kill")
             .args([&format!("-{sig}"), &pid.to_string()])
             .status();
     }

@@ -476,10 +476,10 @@ fn schedule_unit(env: &str) -> String {
 }
 
 /// The daily `backup export --offsite --dir <dir>` of `env` at `at` (hour, minute) on this
-/// computer's clock, running the azctl at `azctl`, its output in `log_dir`: a launchd agent's
-/// plist and a systemd user service with its timer.
+/// computer's clock, running azctl as `azctl` says (its program, and `--cli` when that is AzCtl),
+/// its output in `log_dir`: a launchd agent's plist and a systemd user service with its timer.
 pub fn schedule_files(
-    azctl: &str,
+    azctl: &[String],
     env: &str,
     at: (u8, u8),
     dir: &str,
@@ -503,9 +503,10 @@ pub fn schedule_files(
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
+    let program: Vec<String> = azctl.iter().map(|w| sh(w.as_str())).collect();
     let cmd = format!(
         "{} backup export --offsite --dir {} --env {env} --yes",
-        sh(azctl),
+        program.join(" "),
         sh(dir)
     );
     let label = schedule_label(env);
@@ -571,8 +572,8 @@ pub fn schedule(
     env: &str,
     dry_run: bool,
 ) -> anyhow::Result<super::out::Action> {
-    let azctl = std::env::current_exe()?.display().to_string();
-    let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
+    let azctl = crate::ctx::self_program().words();
+    let home = crate::ctx::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
     let mac = cfg!(target_os = "macos");
     let log_dir = if mac {
         format!("{home}/Library/Logs")

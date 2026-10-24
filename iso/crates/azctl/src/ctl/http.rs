@@ -1,9 +1,11 @@
 //! The one HTTP client azctl builds (REVIEW-AZCTL-2026-10 D2): rustls with the bundled roots, a
 //! connect timeout, the azctl user agent, and an overall timeout (a request can set its own).
-//! `ctl::main` builds the process's client first ([`init`]) and stops with an error when it
-//! cannot; every use after that clones it ([`shared`]), so one connection pool serves a run.
+//! `ctl::main` builds the run's client first ([`init`]) and stops with an error when it cannot;
+//! every use after that clones it ([`shared`]), so one connection pool serves a run. The client
+//! belongs to the run (`crate::ctx`), not the process: its pooled connections live on the run's
+//! runtime, and a runtime that ended takes them with it, so a later run in the same process
+//! (the GUI's next job) builds its own.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// How long a connection may take to open.
@@ -11,8 +13,6 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The overall timeout of the shared client (a provider's slow answer, an S3 object).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-
-static SHARED: OnceLock<reqwest::Client> = OnceLock::new();
 
 /// A builder with azctl's defaults; callers add their own options (a pinned address).
 pub fn builder(timeout: Duration) -> reqwest::ClientBuilder {
@@ -34,23 +34,25 @@ pub fn client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
         .map_err(|e| anyhow::anyhow!("the HTTP client: {e}"))
 }
 
-/// Builds the process's client: `ctl::main` calls it before any command runs.
+/// Builds the run's client: `ctl::main` calls it before any command runs.
 pub fn init() -> anyhow::Result<()> {
-    if SHARED.get().is_none() {
+    let run = crate::ctx::current();
+    if run.http.get().is_none() {
         let c = client(DEFAULT_TIMEOUT)?;
         // a second caller in between set one already: that one serves
-        let _ = SHARED.set(c);
+        let _ = run.http.set(c);
     }
     Ok(())
 }
 
-/// The process's client (a clone shares its pool). Before [`init`] (a unit test, the `token`
+/// The run's client (a clone shares its pool). Before [`init`] (a unit test, the `token`
 /// and `lb` roles) it is built here; `init` has shown in the CLI that the build succeeds, and the
 /// default client stands in if a role that skipped it cannot build one either.
 pub fn shared() -> reqwest::Client {
-    if let Some(c) = SHARED.get() {
+    let run = crate::ctx::current();
+    if let Some(c) = run.http.get() {
         return c.clone();
     }
     let c = builder(DEFAULT_TIMEOUT).build().unwrap_or_default();
-    SHARED.get_or_init(|| c).clone()
+    run.http.get_or_init(|| c).clone()
 }

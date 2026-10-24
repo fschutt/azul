@@ -316,7 +316,7 @@ pub(super) fn azctl_doc(args: &[&str]) -> Result<Value, String> {
 }
 
 fn azctl_run(args: &[&str], findings_ok: bool) -> Result<Value, String> {
-    let out = std::process::Command::new(dev::self_exe())
+    let out = crate::ctx::self_command()
         .args(["--env", dev::DEV_ENV, "--json", "--yes"])
         .args(args)
         .output()
@@ -462,7 +462,7 @@ impl Stack {
     /// The running stack's token server (`AZLIN_TOKEN_URL`, else the environment's) and payment
     /// sandbox (`AZLIN_PAY_SANDBOX`, else the environment's).
     pub(super) fn of(view: &DevView) -> Result<Stack, String> {
-        let sandbox = std::env::var("AZLIN_PAY_SANDBOX")
+        let sandbox = crate::ctx::var("AZLIN_PAY_SANDBOX")
             .ok()
             .filter(|v| !v.is_empty())
             .or_else(|| view.dev.pay_sandbox.clone())
@@ -472,7 +472,7 @@ impl Stack {
             .no_proxy()
             .build()
             .map_err(|e| e.to_string())?;
-        let token = std::env::var("AZLIN_TOKEN_URL")
+        let token = crate::ctx::var("AZLIN_TOKEN_URL")
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| view.dev.token_url.clone());

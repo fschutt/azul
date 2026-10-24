@@ -19,7 +19,7 @@ pub enum Backend {
 }
 
 pub fn backend() -> Backend {
-    if let Ok(b) = std::env::var("AZLIN_KEYCHAIN") {
+    if let Ok(b) = crate::ctx::var("AZLIN_KEYCHAIN") {
         return match b.as_str() {
             "macos" => Backend::MacOs,
             "secret-tool" => Backend::SecretTool,
@@ -31,7 +31,7 @@ pub fn backend() -> Backend {
         Backend::MacOs
     } else if cfg!(target_os = "windows") {
         Backend::Windows
-    } else if which("secret-tool") && std::env::var("DBUS_SESSION_BUS_ADDRESS").is_ok() {
+    } else if which("secret-tool") && crate::ctx::var("DBUS_SESSION_BUS_ADDRESS").is_ok() {
         Backend::SecretTool
     } else {
         Backend::File
@@ -51,7 +51,7 @@ pub fn describe() -> String {
 }
 
 fn which(bin: &str) -> bool {
-    std::env::var_os("PATH")
+    crate::ctx::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
         .unwrap_or(false)
 }
@@ -65,7 +65,7 @@ pub fn env_name(name: &str) -> String {
 }
 
 pub fn get(name: &str) -> Option<String> {
-    if let Ok(v) = std::env::var(env_name(name)) {
+    if let Ok(v) = crate::ctx::var(env_name(name)) {
         return Some(v);
     }
     backend_get(name)
@@ -74,10 +74,10 @@ pub fn get(name: &str) -> Option<String> {
 /// `name` from the keychain itself (no environment override).
 fn backend_get(name: &str) -> Option<String> {
     match backend() {
-        Backend::MacOs => run(Command::new("security").args(["find-generic-password", "-a", SERVICE, "-s", name, "-w"]), None),
-        Backend::SecretTool => run(Command::new("secret-tool").args(["lookup", "service", SERVICE, "key", name]), None),
+        Backend::MacOs => run(crate::ctx::command("security").args(["find-generic-password", "-a", SERVICE, "-s", name, "-w"]), None),
+        Backend::SecretTool => run(crate::ctx::command("secret-tool").args(["lookup", "service", SERVICE, "key", name]), None),
         Backend::Windows => run(
-            Command::new("powershell").args(["-NoProfile", "-Command", &format!(
+            crate::ctx::command("powershell").args(["-NoProfile", "-Command", &format!(
                 "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;$c=$v.Retrieve('{SERVICE}','{name}');$c.RetrievePassword();$c.Password"
             )]),
             None,
@@ -95,14 +95,14 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => {
             let cmd = macos_add_command(name, value)?;
-            run(Command::new("security").arg("-i"), Some(&cmd)).ok_or("security failed")?;
+            run(crate::ctx::command("security").arg("-i"), Some(&cmd)).ok_or("security failed")?;
             match backend_get(name) {
                 Some(v) if v == value.trim_end_matches(['\r', '\n']) => Ok(()),
                 _ => Err(format!("the macOS keychain did not take {name}")),
             }
         }
         Backend::SecretTool => run(
-            Command::new("secret-tool").args([
+            crate::ctx::command("secret-tool").args([
                 "store",
                 "--label",
                 &format!("azlin ctl: {name}"),
@@ -122,7 +122,7 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
             let script = windows_add_script(name);
             let args = ["-NoProfile", "-Command", script.as_str()];
             run(
-                Command::new("powershell").args(args),
+                crate::ctx::command("powershell").args(args),
                 Some(&format!("{value}\n")),
             )
             .map(|_| ())
@@ -164,12 +164,12 @@ pub fn delete(name: &str) -> Result<(), String> {
     match backend() {
         Backend::MacOs => {
             let args = ["delete-generic-password", "-a", SERVICE, "-s", name];
-            run(Command::new("security").args(args), None);
+            run(crate::ctx::command("security").args(args), None);
             Ok(())
         }
         Backend::SecretTool => {
             let args = ["clear", "service", SERVICE, "key", name];
-            run(Command::new("secret-tool").args(args), None);
+            run(crate::ctx::command("secret-tool").args(args), None);
             Ok(())
         }
         Backend::Windows => {
@@ -177,7 +177,7 @@ pub fn delete(name: &str) -> Result<(), String> {
                 "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{name}'))}}catch{{}}"
             );
             run(
-                Command::new("powershell").args(["-NoProfile", "-Command", &script]),
+                crate::ctx::command("powershell").args(["-NoProfile", "-Command", &script]),
                 None,
             );
             Ok(())
@@ -217,7 +217,7 @@ mod file {
     use crypto_secretbox::XSalsa20Poly1305;
 
     fn passphrase() -> Result<String, String> {
-        std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
+        crate::ctx::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
     }
 
     /// The file's key: the derivation the release keys' sealed files use too (ctl/relkey.rs).

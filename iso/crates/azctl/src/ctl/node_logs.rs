@@ -214,7 +214,7 @@ fn show_line(name: &str, node_id: i64, boot: &str, l: &LogLine) -> anyhow::Resul
     if out::json() {
         out::line(&json!({"node": name, "node_id": node_id, "boot_id": boot, "line": l}))
     } else {
-        println!("{}", text_line(l));
+        outln!("{}", text_line(l));
         Ok(())
     }
 }
@@ -274,12 +274,15 @@ pub async fn run(
     // new lines every 2 s; a newer boot (the node rebooted or kexec'd) every 10 s
     let mut round = 0u64;
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // a cancelled follow ends between rounds, with the lines it showed
+        if crate::ctx::sleep(Duration::from_secs(2)).await {
+            return Ok(());
+        }
         round += 1;
         if round.is_multiple_of(5) {
             if let Some(newer) = newest_boot(ctl, node.id).await?.filter(|b| *b != boot_id) {
                 if !out::json() {
-                    println!("-- {} booted again: boot {newer} --", node.name);
+                    outln!("-- {} booted again: boot {newer} --", node.name);
                 }
                 boot_id = newer;
                 after = 0;

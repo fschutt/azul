@@ -332,7 +332,7 @@ impl Ops {
                     })?;
                 }
             } else {
-                print!("{}", rollups_text(&rollups));
+                out_text!("{}", rollups_text(&rollups));
             }
         }
         let mut last_id = 0;
@@ -350,7 +350,9 @@ impl Ops {
                     // a Turso blip does not end the follow (M7)
                     failures += 1;
                     let wait = out::loop_failed("logs", failures, e)?;
-                    tokio::time::sleep(wait).await;
+                    if crate::ctx::sleep(wait).await {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
@@ -359,10 +361,13 @@ impl Ops {
                 if out::json() {
                     out::line(&EventLine::of(e))?;
                 } else {
-                    println!("{}", event_text(e));
+                    outln!("{}", event_text(e));
                 }
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // a cancelled follow ends between rounds, with the events it showed
+            if crate::ctx::sleep(Duration::from_secs(2)).await {
+                return Ok(());
+            }
         }
     }
 

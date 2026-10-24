@@ -138,7 +138,7 @@ pub const RUST_VERSION: &str = "1.99.1";
 pub const ZIGBUILD_VERSION: &str = "0.23.4";
 
 pub fn cache_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("AZLIN_BUILD_CACHE") {
+    if let Ok(d) = crate::ctx::var("AZLIN_BUILD_CACHE") {
         return PathBuf::from(d);
     }
     if let Ok(cfg) = CtlConfig::load() {
@@ -146,7 +146,7 @@ pub fn cache_dir() -> PathBuf {
             return PathBuf::from(d);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join(".cache")
         .join("azlin")
@@ -223,7 +223,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     let vendor = dir.join("vendor");
     if wanted("crates") {
         say!("crates   vendoring into {}", vendor.display());
-        let st = Command::new("cargo")
+        let st = crate::ctx::command("cargo")
             .args(["vendor", "--locked", "--versioned-dirs"])
             .arg(&vendor)
             .current_dir(iso_dir()?)
@@ -235,8 +235,8 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             let oci = dir.join("debian-build-image.tar");
             if !oci.exists() {
                 say!("image    saving {DEBIAN_IMAGE} as an OCI archive");
-                let _ = Command::new(&rt).args(["pull", DEBIAN_IMAGE]).status();
-                let _ = Command::new(&rt)
+                let _ = crate::ctx::command(&rt).args(["pull", DEBIAN_IMAGE]).status();
+                let _ = crate::ctx::command(&rt)
                     .args(["save", "-o"])
                     .arg(&oci)
                     .arg(DEBIAN_IMAGE)
@@ -249,7 +249,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     let tools = dir.join("tools");
     if wanted("s3s-fs") && !tools.join("bin").join("s3s-fs").exists() {
         say!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
-        let st = Command::new("cargo")
+        let st = crate::ctx::command("cargo")
             .args([
                 "install",
                 "s3s-fs",
@@ -266,7 +266,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     }
     if wanted("minio") && !tools.join("bin").join("minio").exists() {
         say!("minio    go install {MINIO_SOURCE}");
-        let st = Command::new("go")
+        let st = crate::ctx::command("go")
             .args(["install", MINIO_SOURCE])
             .env("GOBIN", tools.join("bin"))
             .env("GOPATH", dir.join("go"))
@@ -292,7 +292,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         let tar = dir.join("warp_Linux_x86_64.tar.gz");
         std::fs::write(&tar, &bytes)?;
         std::fs::create_dir_all(tools.join("bin"))?;
-        let st = Command::new("tar")
+        let st = crate::ctx::command("tar")
             .arg("-xzf")
             .arg(&tar)
             .arg("-C")
@@ -319,12 +319,12 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
         .build
         .cache_endpoint
         .clone()
-        .or_else(|| std::env::var("AZLIN_CACHE_ENDPOINT").ok())
+        .or_else(|| crate::ctx::var("AZLIN_CACHE_ENDPOINT").ok())
         .ok_or_else(|| anyhow::anyhow!("build.cache_endpoint"))?;
-    let akid = std::env::var("AZLIN_CACHE_ACCESS_KEY").or_else(|_| {
+    let akid = crate::ctx::var("AZLIN_CACHE_ACCESS_KEY").or_else(|_| {
         super::keychain::get("build/cache-access-key").ok_or(std::env::VarError::NotPresent)
     })?;
-    let secret = std::env::var("AZLIN_CACHE_SECRET_KEY").or_else(|_| {
+    let secret = crate::ctx::var("AZLIN_CACHE_SECRET_KEY").or_else(|_| {
         super::keychain::get("build/cache-secret-key").ok_or(std::env::VarError::NotPresent)
     })?;
     let s3 = azlin_proto::s3req::S3Client::with_static_keys(&endpoint, &bucket, &akid, &secret);
@@ -370,7 +370,7 @@ pub fn container_runtime() -> Option<String> {
 }
 
 fn which(bin: &str) -> bool {
-    std::env::var_os("PATH")
+    crate::ctx::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
         .unwrap_or(false)
 }
@@ -410,11 +410,11 @@ pub fn image_lines(named: &[String]) -> anyhow::Result<Vec<String>> {
 
 /// `SOURCE_DATE_EPOCH` for reproducibility: the commit time of HEAD (D59).
 pub fn source_date_epoch(iso: &Path) -> i64 {
-    std::env::var("SOURCE_DATE_EPOCH")
+    crate::ctx::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|s| s.parse().ok())
         .or_else(|| {
-            Command::new("git")
+            crate::ctx::command("git")
                 .args(["log", "-1", "--format=%ct"])
                 .current_dir(iso)
                 .output()
@@ -425,7 +425,7 @@ pub fn source_date_epoch(iso: &Path) -> i64 {
 }
 
 pub fn git_commit(iso: &Path) -> String {
-    Command::new("git")
+    crate::ctx::command("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(iso)
         .output()
@@ -449,9 +449,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             format!(
                 "--remap-path-prefix={}=/src --remap-path-prefix={}=/cargo",
                 iso.display(),
-                std::env::var("CARGO_HOME").unwrap_or_else(|_| format!(
+                crate::ctx::var("CARGO_HOME").unwrap_or_else(|_| format!(
                     "{}/.cargo",
-                    std::env::var("HOME").unwrap_or_default()
+                    crate::ctx::var("HOME").unwrap_or_default()
                 ))
             ),
         ),
@@ -471,7 +471,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     if all || o.host {
         say!("== host binaries ({profile})");
         // azctl (dev) plus azinit (dev): `dev up --processes` starts azinit next to azctl
-        let mut cmd = Command::new("cargo");
+        let mut cmd = crate::ctx::command("cargo");
         cmd.args([
             "build",
             "-p",
@@ -495,7 +495,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             iso.join("target").join(profile).join("azinit"),
             out.join(format!("azinit-host-dev-{suffix}")),
         )?;
-        let mut cmd = Command::new("cargo");
+        let mut cmd = crate::ctx::command("cargo");
         cmd.args(["build", "-p", "azctl", "--features", "host"]);
         if profile == "release" {
             cmd.arg("--release");
@@ -517,13 +517,13 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             "{}:{}:{}",
             zigbuild_root.join("bin").display(),
             zig.display(),
-            std::env::var("PATH").unwrap_or_default()
+            crate::ctx::var("PATH").unwrap_or_default()
         );
         let mut env2 = env.clone();
         env2.push(("PATH".into(), path));
         if !zigbuild_root.join("bin").join("cargo-zigbuild").is_file() {
             say!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
-            let mut cmd = Command::new("cargo");
+            let mut cmd = crate::ctx::command("cargo");
             cmd.args([
                 "install",
                 "cargo-zigbuild",
@@ -545,17 +545,17 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             }
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
-            let mut cmd = Command::new(zigbuild_root.join("bin").join("cargo-zigbuild"));
+            let mut cmd = crate::ctx::command(zigbuild_root.join("bin").join("cargo-zigbuild"));
             cmd.args(image_cargo_args(target));
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
             let mut env3 = env2.clone();
-            let control_url = std::env::var("AZLIN_CONTROL_URL")
+            let control_url = crate::ctx::var("AZLIN_CONTROL_URL")
                 .ok()
                 .filter(|s| !s.is_empty());
             release_keys_ok(
-                std::env::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
+                crate::ctx::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
                 control_url.is_some(),
                 super::relkey::dev_public_key(&super::dev::state_dir()).as_deref(),
             )
@@ -596,7 +596,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         }
         run_image_build(&iso, &cache, &args, &env)?;
         for line in &lines {
-            let release_build = std::env::var("AZLIN_CONTROL_URL").is_ok_and(|u| !u.is_empty());
+            let release_build = crate::ctx::var("AZLIN_CONTROL_URL").is_ok_and(|u| !u.is_empty());
             let m = write_image_manifest(&out, &iso, line, sde, release_build)?;
             say!("   {}/images/{line}/manifest.json: {} {}", out.display(), m.version, m.channel.as_str());
         }
@@ -780,7 +780,7 @@ fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
         let tar = cache.join(pin.file);
         if tar.exists() {
             std::fs::create_dir_all(&dir)?;
-            let st = Command::new("tar")
+            let st = crate::ctx::command("tar")
                 .arg("-xf")
                 .arg(&tar)
                 .arg("-C")
@@ -823,19 +823,19 @@ fn run_image_build(
     env: &[(String, String)],
 ) -> anyhow::Result<()> {
     let script = iso.join("image").join("build.sh");
-    if cfg!(target_os = "linux") && std::env::var("AZLIN_BUILD_IN_CONTAINER").is_err() {
-        let mut cmd = Command::new("bash");
+    if cfg!(target_os = "linux") && crate::ctx::var("AZLIN_BUILD_IN_CONTAINER").is_err() {
+        let mut cmd = crate::ctx::command("bash");
         cmd.arg(&script).args(args).env("AZLIN_BUILD_CACHE", cache);
         return run(&mut cmd, iso, env);
     }
     let rt = container_runtime().ok_or_else(|| anyhow::anyhow!("kernels and images need a Linux container runtime on this OS (Docker, colima or OrbStack)"))?;
     let image = "azlin-build:local";
-    let mut b = Command::new(&rt);
+    let mut b = crate::ctx::command(&rt);
     b.args(["build", "--platform", BUILD_PLATFORM, "-t", image, "-f"])
         .arg(iso.join("image").join("Dockerfile"))
         .arg(iso.join("image"));
     run(&mut b, iso, &[])?;
-    let mut cmd = Command::new(&rt);
+    let mut cmd = crate::ctx::command(&rt);
     cmd.args(["run", "--rm", "--platform", BUILD_PLATFORM, "-v"])
         .arg(format!("{}:/work/iso", iso.display()))
         .arg("-v")
@@ -901,12 +901,12 @@ pub fn manifest_inputs() -> std::collections::BTreeMap<String, String> {
 /// tag), else the tag on the commit, else a dev label `v-dev-<commit>` that no release build
 /// takes.
 pub fn image_version(iso: &Path) -> String {
-    if let Ok(v) = std::env::var("AZLIN_IMAGE_VERSION") {
+    if let Ok(v) = crate::ctx::var("AZLIN_IMAGE_VERSION") {
         if !v.is_empty() {
             return v;
         }
     }
-    let tag = Command::new("git")
+    let tag = crate::ctx::command("git")
         .args(["describe", "--tags", "--exact-match", "HEAD"])
         .current_dir(iso)
         .output()

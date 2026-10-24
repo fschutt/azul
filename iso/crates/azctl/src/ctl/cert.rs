@@ -650,7 +650,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         None => None,
     };
     let served = served_by_own(&nodes, &own, &domain, now());
-    let schedule = std::env::var("HOME")
+    let schedule = crate::ctx::var("HOME")
         .ok()
         .map(|home| schedule_state(&home, env, cfg!(target_os = "macos"), Path::exists));
     Ok(StatusDoc {
@@ -1136,8 +1136,9 @@ pub fn schedule_state(
     }
 }
 
-/// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
-pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
+/// The scheduled renewal for `env`, running azctl as `azctl` says (its program, and `--cli` when
+/// that is AzCtl), its output in `log_dir`.
+pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
         !env.is_empty()
             && env
@@ -1151,8 +1152,9 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    let main = format!("{} cert renew --env {env} --yes", sh(azctl));
-    let failover = format!("{} cert renew --failover --env {env} --yes", sh(azctl));
+    let program = azctl.iter().map(|w| sh(w.as_str())).collect::<Vec<_>>().join(" ");
+    let main = format!("{program} cert renew --env {env} --yes");
+    let failover = format!("{program} cert renew --failover --env {env} --yes");
     let label = schedule_label(env);
     let log = format!(
         "{}/azlin-cert-renew-{env}.log",
@@ -1211,8 +1213,8 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
 /// timer elsewhere), written to the user's agent directory; the plan names the files and the one
 /// command that loads them.
 pub fn schedule(env: &str, dry_run: bool) -> anyhow::Result<Action> {
-    let azctl = std::env::current_exe()?.display().to_string();
-    let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
+    let azctl = crate::ctx::self_program().words();
+    let home = crate::ctx::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
     let mac = cfg!(target_os = "macos");
     let log_dir = if mac {
         format!("{home}/Library/Logs")
@@ -1429,7 +1431,7 @@ mod tests {
 
     #[test]
     fn the_scheduled_renewal_runs_both_certificates_every_day_for_its_environment() {
-        let f = schedule_files("/opt/azlin bin/azctl", "trial", "/Users/op/Library/Logs").unwrap();
+        let f = schedule_files(&["/opt/azlin bin/azctl".to_string()], "trial", "/Users/op/Library/Logs").unwrap();
         let (name, plist) = &f.launchd;
         assert_eq!(name, "io.azlin.cert-renew.trial.plist");
         assert!(
@@ -1464,7 +1466,7 @@ mod tests {
             "{timer}"
         );
         assert!(
-            schedule_files("/usr/bin/azctl", "trial; rm -rf ~", "/tmp").is_err(),
+            schedule_files(&["/usr/bin/azctl".to_string()], "trial; rm -rf ~", "/tmp").is_err(),
             "an environment is a plain name"
         );
     }

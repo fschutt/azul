@@ -94,7 +94,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 /// stack's (`AZLIN_LOCAL_STATE`: the Workers' logs and state, the notices).
 fn stack_dirs() -> Vec<PathBuf> {
     let dev = crate::ctl::dev::state_dir();
-    match std::env::var_os("AZLIN_LOCAL_STATE").map(PathBuf::from) {
+    match crate::ctx::var_os("AZLIN_LOCAL_STATE").map(PathBuf::from) {
         // the local stack keeps the environment's state inside its own
         Some(local) if dev.starts_with(&local) => vec![local],
         Some(local) => vec![dev, local],

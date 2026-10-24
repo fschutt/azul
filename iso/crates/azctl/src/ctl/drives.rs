@@ -159,8 +159,8 @@ pub fn bans_text(d: &BansDoc) -> String {
 }
 
 pub fn operator() -> String {
-    let login = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
+    let login = crate::ctx::var("USER")
+        .or_else(|_| crate::ctx::var("LOGNAME"))
         .unwrap_or_default();
     let clean: String = login
         .chars()

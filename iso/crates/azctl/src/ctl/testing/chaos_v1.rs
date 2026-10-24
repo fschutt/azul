@@ -1658,7 +1658,7 @@ async fn wait_dead(n: &DevNode, timeout: Duration) -> Result<String, String> {
 /// Runs `azctl --json --env dev --yes <args>` (this binary) and returns its document. A document
 /// with an `error` is an error.
 pub async fn azctl(args: &[&str]) -> Result<Value, String> {
-    let mut cmd = tokio::process::Command::new(dev::self_exe());
+    let mut cmd = crate::ctx::async_self_command();
     cmd.args(["--json", "--env", dev::DEV_ENV, "--yes"])
         .args(args);
     let out = tokio::time::timeout(Duration::from_secs(600), cmd.output())
@@ -2157,7 +2157,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
 /// The admin address of the WebDAV stand-in for the off-site target: `AZLIN_DEV_DAV_ADMIN`, else
 /// 127.0.0.1:8798 on the environment's port base (`local/mockdav.py --admin`).
 fn dav_admin() -> String {
-    std::env::var("AZLIN_DEV_DAV_ADMIN")
+    crate::ctx::var("AZLIN_DEV_DAV_ADMIN")
         .unwrap_or_else(|_| format!("127.0.0.1:{}", dev::port(8798)))
 }
 
@@ -5414,7 +5414,7 @@ async fn conn_reset(r: &Run<'_>, suite: &mut Suite) {
         suite.add("two free ports", Instant::now(), Err("none".into()));
         return;
     };
-    let proxy = std::process::Command::new(dev::self_exe())
+    let proxy = crate::ctx::self_command()
         .args([
             "proxy",
             "--admin",
@@ -5549,7 +5549,7 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
     };
     suite
         .run("the node may open 256 files", || async {
-            let st = tokio::process::Command::new("prlimit")
+            let st = crate::ctx::async_command("prlimit")
                 .args([format!("--pid={pid}"), "--nofile=256:256".to_string()])
                 .status()
                 .await

@@ -604,12 +604,12 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
     let text = serde_json::to_string(&keys)?;
     if json {
         let doc = keys_document(&keys, &new, file.as_deref(), year);
-        println!(
+        outln!(
             "{}",
             crate::ctl::out::envelope(&doc, Some("token keys"), None, azinit::util::now())?
         );
     } else {
-        println!("{text}");
+        outln!("{text}");
     }
     Ok(0)
 }

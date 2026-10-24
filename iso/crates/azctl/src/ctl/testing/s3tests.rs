@@ -5,7 +5,6 @@
 //! list lives in `iso/tests/s3tests-subset.txt`; a line is a pytest node id or a `-k` expression.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::super::build::{cache_dir, iso_dir};
 use super::super::control::Ctl;
@@ -17,7 +16,7 @@ pub const S3TESTS_REPO: &str = "https://github.com/ceph/s3-tests.git";
 fn checkout() -> anyhow::Result<PathBuf> {
     let dir = cache_dir().join("s3-tests");
     if !dir.join("s3tests_boto3").exists() {
-        let st = Command::new("git")
+        let st = crate::ctx::command("git")
             .args(["clone", "-q", "--depth", "1", S3TESTS_REPO])
             .arg(&dir)
             .status()?;
@@ -25,12 +24,12 @@ fn checkout() -> anyhow::Result<PathBuf> {
     }
     let venv = dir.join(".venv");
     if !venv.join("bin").join("pytest").exists() {
-        let st = Command::new("python3")
+        let st = crate::ctx::command("python3")
             .args(["-m", "venv"])
             .arg(&venv)
             .status()?;
         anyhow::ensure!(st.success(), "python3 -m venv failed");
-        let st = Command::new(venv.join("bin").join("pip"))
+        let st = crate::ctx::command(venv.join("bin").join("pip"))
             .args(["install", "-q", "-r"])
             .arg(dir.join("requirements.txt"))
             .status()?;
@@ -128,7 +127,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         .map(|s| format!("({s})"))
         .collect::<Vec<_>>()
         .join(" or ");
-    let out = Command::new(dir.join(".venv").join("bin").join("pytest"))
+    let out = crate::ctx::command(dir.join(".venv").join("bin").join("pytest"))
         .current_dir(&dir)
         .env("S3TEST_CONF", &conf)
         .args([

@@ -13,7 +13,6 @@
 //! environment's addresses from the variables set here, never from the user's `~/.azlin`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 use super::Suite;
@@ -43,7 +42,7 @@ const SUITES: &[(&str, &str, &[&str])] = &[
 pub fn azul_dir(explicit: Option<&str>) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = match explicit {
         Some(d) => vec![PathBuf::from(d)],
-        None => std::env::var_os("AZUL_DIR")
+        None => crate::ctx::var_os("AZUL_DIR")
             .map(PathBuf::from)
             .into_iter()
             .chain(super::super::dev::workspace_root().map(|r| r.join("..").join("azul")))
@@ -79,7 +78,7 @@ pub async fn run(o: GuiOpts) -> Suite {
 }
 
 fn run_one(o: &GuiOpts, azul: &Path, script: &str, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("python3");
+    let mut cmd = crate::ctx::command("python3");
     cmd.arg(azul.join("scripts").join(script))
         .args(args)
         .current_dir(azul)
@@ -94,7 +93,7 @@ fn run_one(o: &GuiOpts, azul: &Path, script: &str, args: &[&str]) -> Result<Stri
         cmd.env("AZMEET_RELAY", relay);
     }
     // the apps link the dylib the azul checkout built, not whatever an older install left
-    if std::env::var_os("DYLD_LIBRARY_PATH").is_none() {
+    if crate::ctx::var_os("DYLD_LIBRARY_PATH").is_none() {
         cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
     }
     let out = cmd.output().map_err(|e| format!("python3 {script}: {e}"))?;

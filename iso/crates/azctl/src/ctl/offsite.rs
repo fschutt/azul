@@ -20,10 +20,10 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
         anyhow::anyhow!("no off-site target: --to, or {env}/offsite.url in the secrets repo")
     })?;
-    let user = std::env::var("AZLIN_OFFSITE_USER")
+    let user = crate::ctx::var("AZLIN_OFFSITE_USER")
         .ok()
         .or_else(|| from_repo("user"));
-    let password = std::env::var("AZLIN_OFFSITE_PASSWORD")
+    let password = crate::ctx::var("AZLIN_OFFSITE_PASSWORD")
         .ok()
         .or_else(|| from_repo("password"));
     // a target under another CA than the Storage Box's DigiCert names its roots here (PEM)

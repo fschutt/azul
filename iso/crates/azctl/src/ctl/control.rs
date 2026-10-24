@@ -494,7 +494,7 @@ impl Ctl {
     fn adoption(&self, first: bool) -> (bool, bool) {
         let marker = secret_name(&self.env, ROWS_ADOPTED);
         let dev = super::dev::is_dev(&self.env);
-        let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
+        let forced = crate::ctx::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
         (
             first || dev || forced || keychain::get(&marker).is_none(),
             dev,

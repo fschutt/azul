@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use azlin_proto::s3req::{self, S3Client};
@@ -51,7 +51,7 @@ fn tool(name: &str) -> Option<PathBuf> {
     if cached.exists() {
         return Some(cached);
     }
-    std::env::var_os("PATH").and_then(|p| {
+    crate::ctx::var_os("PATH").and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join(name))
             .find(|p| p.is_file())
@@ -79,7 +79,7 @@ pub async fn references(http: &reqwest::Client, bucket: &str) -> (Vec<Reference>
     let now = azinit::util::now;
     if let Some(bin) = tool("s3s-fs") {
         let dir = tempfile::tempdir().expect("tempdir");
-        let child = Command::new(&bin)
+        let child = crate::ctx::command(&bin)
             .args([
                 "--host",
                 "127.0.0.1",
@@ -123,7 +123,7 @@ pub async fn references(http: &reqwest::Client, bucket: &str) -> (Vec<Reference>
     }
     if let Some(bin) = tool("minio") {
         let dir = tempfile::tempdir().expect("tempdir");
-        let child = Command::new(&bin)
+        let child = crate::ctx::command(&bin)
             .args([
                 "server",
                 "--address",

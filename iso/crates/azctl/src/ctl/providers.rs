@@ -150,8 +150,8 @@ fn read_through(mock: Option<String>, dev: bool) -> Option<Pick> {
 
 impl Api {
     pub fn new(cfg: CtlConfig, env: String, dry_run: bool) -> Api {
-        let fixtures = std::env::var("AZLIN_PROVIDER_FIXTURES").ok();
-        let mock = std::env::var("AZLIN_PROVIDER_API").ok();
+        let fixtures = crate::ctx::var("AZLIN_PROVIDER_FIXTURES").ok();
+        let mock = crate::ctx::var("AZLIN_PROVIDER_API").ok();
         let dev = super::dev::is_dev(&env);
         let pick = pick_transport(fixtures, mock.clone(), dry_run, dev);
         let reads = if pick == Pick::DryRun && dry_run {

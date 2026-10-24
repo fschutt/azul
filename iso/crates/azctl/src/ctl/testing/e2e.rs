@@ -1467,7 +1467,7 @@ pub async fn aws_cli(t: &Target) -> Suite {
     let run = |args: Vec<String>| {
         let t = t.clone();
         async move {
-            let o = tokio::process::Command::new("aws")
+            let o = crate::ctx::async_command("aws")
                 .args(["--endpoint-url", &t.endpoint, "--region", "us-east-1"])
                 .args(&args)
                 // v1 has no --no-cli-pager; the variable works for both
@@ -1624,7 +1624,7 @@ pub async fn rclone(t: &Target) -> Suite {
     let run = |args: Vec<String>| {
         let t = t.clone();
         async move {
-            let o = tokio::process::Command::new("rclone")
+            let o = crate::ctx::async_command("rclone")
                 .args(&args)
                 .env("RCLONE_CONFIG_AZ_TYPE", "s3")
                 .env("RCLONE_CONFIG_AZ_PROVIDER", "Other")
@@ -1696,7 +1696,7 @@ pub async fn rclone(t: &Target) -> Suite {
 }
 
 fn which(bin: &str) -> bool {
-    std::env::var_os("PATH")
+    crate::ctx::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
         .unwrap_or(false)
 }

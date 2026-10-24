@@ -81,7 +81,7 @@ impl Channels {
     /// The channels of `env` on this machine.
     pub fn for_env(cfg: &CtlConfig, env: &str) -> Channels {
         let get = |s: Source<'_>| match s {
-            Source::Env(var) => std::env::var(var).ok(),
+            Source::Env(var) => crate::ctx::var(var).ok(),
             Source::Keychain(name) => keychain::get(&secret_name(env, name)),
             Source::Secret(file, key) => secrets::provider(cfg, env, file, key),
             Source::Config => cfg.envs.get(env).and_then(|e| e.healthchecks_ping.clone()),
@@ -552,8 +552,8 @@ pub fn silence_ends_at(duration: &str, now: i64) -> Result<i64, String> {
 /// Who makes a silence: `--author`, else `AZLIN_OPERATOR`, else the login name.
 pub fn silence_author(given: Option<String>) -> String {
     given
-        .or_else(|| std::env::var("AZLIN_OPERATOR").ok())
-        .or_else(|| std::env::var("USER").ok())
+        .or_else(|| crate::ctx::var("AZLIN_OPERATOR").ok())
+        .or_else(|| crate::ctx::var("USER").ok())
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "operator".to_string())
