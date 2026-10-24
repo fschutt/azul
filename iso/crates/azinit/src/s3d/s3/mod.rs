@@ -54,6 +54,8 @@ struct Ctx {
     started: Instant,
     /// The operation's name, for the request stats and the error log.
     op: &'static str,
+    /// Counts the request as being answered while it is.
+    _in_flight: crate::s3d::status::InFlight,
 }
 
 /// What HeadBucket tells a client about its drive's quota: the stored bytes the node counts
@@ -108,6 +110,7 @@ impl AzlinS3 {
             caller,
             started: Instant::now(),
             op,
+            _in_flight: crate::s3d::status::InFlight::new(self.node.clone()),
         })
     }
 
