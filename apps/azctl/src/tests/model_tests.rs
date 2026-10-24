@@ -763,12 +763,104 @@ fn a_drive_s_ban_shows_and_its_actions_plan_first() {
 #[test]
 fn a_message_quoting_commands_keeps_its_words_and_loses_the_commands() {
     assert_eq!(
-        plain_message(
+        without_commands(
             "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`"
         ),
         "no secrets repo"
     );
-    assert_eq!(plain_message("the key is missing (run `azctl keys make`)"), "the key is missing");
-    assert_eq!(plain_message("`azctl` is too old"), "azctl is too old", "no words before: the backticks go");
-    assert_eq!(plain_message("connection refused"), "connection refused");
+    assert_eq!(without_commands("the key is missing (run `azctl keys make`)"), "the key is missing");
+    assert_eq!(without_commands("`azctl` is too old"), "azctl is too old", "a name is no command");
+    assert_eq!(without_commands("connection refused"), "connection refused");
+    assert_eq!(without_commands("no jwt-seed for env trial: run `azctl init`"), "no jwt-seed for env trial");
+}
+
+/// azctl writes its prose for a person at a terminal and quotes the commands to type. AzCtl
+/// shows the same prose without them: the page offers the action itself.
+#[test]
+fn every_way_azctl_quotes_a_command_reads_without_it() {
+    let cases = [
+        // a command in brackets goes with its brackets
+        (
+            "Look at the node's last boot (`azctl node logs 3 --boot`). If the server hangs, reset it (`azctl node reset`); if it is gone, replace it (`azctl node replace`).",
+            "Look at the node's last boot. If the server hangs, reset it; if it is gone, replace it.",
+        ),
+        // the clause about the command goes, the rest of the sentence stays
+        (
+            "Nothing to do unless it stays: `azctl repair status` shows the backlog.",
+            "Nothing to do unless it stays.",
+        ),
+        ("Nothing to do; `azctl repair status` shows the progress.", "Nothing to do."),
+        (
+            "`azctl scrub start --disk <id> --deep`; many findings on one disk: look at its SMART values.",
+            "many findings on one disk: look at its SMART values.",
+        ),
+        ("`azctl offsite status`", ""),
+        (
+            "test alert recorded: the watcher sends it on its next run (within 5 minutes); `azctl alerts list` shows when it went out",
+            "test alert recorded: the watcher sends it on its next run (within 5 minutes)",
+        ),
+        (
+            "the cloud API holds the failover zone and the configured legacy API does not: `azctl config set hetzner.dns_api cloud`",
+            "the cloud API holds the failover zone and the configured legacy API does not",
+        ),
+        // other quoted words stay; only the command and its separator go
+        (
+            "Check that the node reaches its time servers (node.toml `ntp`, `azctl firewall status`).",
+            "Check that the node reaches its time servers (node.toml `ntp`).",
+        ),
+        (
+            "only the token stands in front of them (node.toml [firewall] enabled = true, `azctl node provision` with envs.<env>.node_firewall)",
+            "only the token stands in front of them (node.toml [firewall] enabled = true)",
+        ),
+        (
+            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall.",
+            "Turn on the node firewall or configure the provider's (Robot) firewall.",
+        ),
+        // a lead word that only introduced the command goes with it
+        (
+            "the dev environment runs on port base 8000, AZLIN_DEV_PORT_BASE asks for 9000: unset it, or `azctl dev down` first",
+            "the dev environment runs on port base 8000, AZLIN_DEV_PORT_BASE asks for 9000: unset it",
+        ),
+        ("reset it with `azctl node reset` if it hangs", "reset it if it hangs"),
+        // a command a sentence cannot lose is named, never quoted as something to type
+        (
+            "customers of older versions keep their prices until `azctl prices schedule` moves them, with notice",
+            "customers of older versions keep their prices until prices schedule moves them, with notice",
+        ),
+    ];
+    for (azctls, shown) in cases {
+        assert_eq!(without_commands(azctls), shown, "from {azctls:?}");
+        assert!(!without_commands(azctls).contains("azctl "), "{azctls:?}");
+    }
+}
+
+/// What finishes a run that stopped halfway: azctl names the command; AzCtl keeps only the
+/// words a person acts on and shows nothing when the command was all.
+#[test]
+fn the_next_step_of_a_halfway_run_shows_without_its_command() {
+    assert_eq!(next_words("azctl status b1"), None);
+    assert_eq!(
+        next_words("azctl server add --name s2 ... again is refused; finish by hand: node.toml, secrets, draft")
+            .as_deref(),
+        Some("finish by hand: node.toml, secrets, draft")
+    );
+    assert_eq!(next_words("ask the provider; then `azctl block secret-rotate b1`").as_deref(), Some("ask the provider"));
+}
+
+/// No document AzCtl reads shows a command to type: every fixture parsed, every word of it.
+#[test]
+fn no_fixture_shows_a_command_to_type_once_read() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).expect("the fixtures") {
+        let path = entry.expect("an entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a fixture");
+        let shown = format!("{:?}", parse(&text, Some(0)));
+        assert!(!shown.contains("`azctl "), "{}: {shown}", path.display());
+        read += 1;
+    }
+    assert!(read > 100, "{read} fixtures");
 }

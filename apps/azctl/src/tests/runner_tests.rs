@@ -50,6 +50,7 @@ fn job(args: &[&str], cancel: &Arc<AtomicBool>, stream: bool) -> Vec<JobEvent> {
         args.iter().map(|s| s.to_string()).collect(),
         stream,
         None,
+        Vec::new(),
         cancel,
         |batch| {
             events.extend(batch);
@@ -141,6 +142,7 @@ fn a_job_whose_window_is_gone_is_cancelled() {
         vec!["--json".to_string(), "config".to_string(), "show".to_string()],
         false,
         None,
+        Vec::new(),
         &cancel,
         |batch| {
             events.extend(batch);
@@ -150,6 +152,41 @@ fn a_job_whose_window_is_gone_is_cancelled() {
     );
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(done_of(&events).cancelled);
+}
+
+/// A job's variables are the run's own (a secret a form hands azctl, never on its command line):
+/// azctl sees them, AzCtl's process does not.
+#[test]
+fn a_jobs_variables_reach_its_run_and_stay_out_of_the_process() {
+    let dir = std::env::temp_dir().join(format!("azctl-runner-vars-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = vec![
+        ("AZLIN_CONFIG_DIR".to_string(), at("config")),
+        ("AZLIN_DEV_STATE".to_string(), at("dev")),
+        ("AZLIN_KEYCHAIN".to_string(), "file".to_string()),
+        ("AZLIN_KEYCHAIN_PASSPHRASE".to_string(), "test".to_string()),
+        ("AZLIN_TURSO_URL".to_string(), "libsql://handed-by-the-job.example".to_string()),
+    ];
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        ["--json", "--env", "trial", "config", "show"].iter().map(|s| s.to_string()).collect(),
+        false,
+        None,
+        vars,
+        &Arc::new(AtomicBool::new(false)),
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || false,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let done = done_of(&events);
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    let doc: serde_json::Value = serde_json::from_str(done.stdout.trim()).expect("one document");
+    assert_eq!(doc["effective"]["turso_url"], "libsql://handed-by-the-job.example", "{doc}");
+    assert!(std::env::var("AZLIN_TURSO_URL").map_or(true, |v| !v.contains("handed-by-the-job")));
 }
 
 /// The commands a job runs start azctl again as AzCtl itself (`--cli`), never as a binary

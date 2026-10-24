@@ -55,3 +55,12 @@ fn a_destructive_plan_cannot_be_undone_and_a_harmless_one_keeps_a_plain_confirm(
     harmless.steps.clear();
     assert_eq!(confirm_text(&harmless, false), "", "nothing to say over no steps");
 }
+
+/// The confirm names where the action runs, never the command line it would be in a terminal.
+#[test]
+fn the_confirm_names_the_environment_and_no_command_line() {
+    crate::l10n::in_english();
+    let detail = confirm_detail("trial");
+    assert_eq!(detail, "Runs on the trial environment.");
+    assert!(!detail.contains("azctl") && !detail.contains("--yes"), "{detail}");
+}

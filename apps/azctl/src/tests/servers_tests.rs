@@ -157,6 +157,25 @@ fn register_plans_server_add_with_the_details_and_the_costs() {
     assert!(add_request(&nameless).is_err());
 }
 
+/// The IPMI password is typed in the wizard, not in a terminal: it goes to azctl as the run's
+/// own variable (azctl stores it in the secrets repo with the server), never on its command
+/// line, which AzCtl prints.
+#[test]
+fn the_ipmi_password_goes_to_azctl_as_a_variable_of_the_run_never_as_an_argument() {
+    let mut f = wizard_forms();
+    assert!(add_vars(&f).is_empty(), "none typed: none handed");
+    f.set(Field::SrvIpmiPassword, "  hunter2-ipmi ");
+    assert_eq!(
+        add_vars(&f),
+        vec![("AZLIN_IPMI_PASSWORD".to_string(), "hunter2-ipmi".to_string())]
+    );
+    let r = add_request(&f).expect("the form checks out");
+    assert!(
+        !r.plan_args().iter().chain(r.run_args().iter()).any(|x| x.contains("hunter2")),
+        "the password never on the command line"
+    );
+}
+
 #[test]
 fn drain_remove_replace_and_apply_are_planned_before_they_run() {
     assert_eq!(

@@ -45,6 +45,31 @@ fn switching_the_language_changes_a_label_and_how_money_is_written() {
     set_locale("en-US");
 }
 
+/// AzCtl's own words never tell the operator to type an azctl command, use a terminal or pass a
+/// switch: every action is a button or a form.
+#[test]
+fn no_word_of_azctl_tells_the_operator_to_type_a_command() {
+    // azctl's commands, as they would follow its name in a terminal
+    const COMMANDS: &[&str] = &[
+        "alert", "alerts", "authority", "backup", "block", "build", "cert", "check", "config",
+        "dev", "disk", "dns", "drives", "finance", "firewall", "hetzner", "image", "init", "logs",
+        "map", "net", "node", "offsite", "overflow", "payments", "prices", "release", "repair",
+        "reports", "rollout", "schema", "scrub", "secrets", "selftest", "server", "speed",
+        "status", "test", "trial", "vswitch",
+    ];
+    for (lang, source) in [("en", EN), ("de", DE)] {
+        for line in source.lines().filter(|l| l.starts_with("azctl-")) {
+            let Some((id, words)) = line.split_once(" = ") else { continue };
+            for c in COMMANDS {
+                assert!(!words.contains(&format!("azctl {c} ")), "{lang} {id}: {words}");
+            }
+            for needle in ["in a terminal", "im Terminal", "--yes", "--azctl", "AZCTL_BIN", "`azctl"] {
+                assert!(!words.contains(needle), "{lang} {id}: {words}");
+            }
+        }
+    }
+}
+
 /// Fluent keeps the first of two messages with one id and the window shows the wrong words
 /// (a disks card titled like a cost field). The ids of a resource are unique.
 #[test]
