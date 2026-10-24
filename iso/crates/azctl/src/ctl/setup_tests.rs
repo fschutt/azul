@@ -127,19 +127,10 @@ fn the_schema_gap_names_missing_tables_and_the_columns_a_migration_adds() {
 }
 
 #[test]
-fn a_github_remote_names_its_repository_and_ci_is_started_there() {
-    assert_eq!(github_repo_of("git@github.com:acme/azul-apps.git").as_deref(), Some("acme/azul-apps"));
-    assert_eq!(github_repo_of("https://github.com/acme/azul-apps").as_deref(), Some("acme/azul-apps"));
-    assert_eq!(github_repo_of("https://github.com/acme/azul-apps.git/").as_deref(), Some("acme/azul-apps"));
-    assert_eq!(github_repo_of("ssh://git@github.com/acme/azul-apps.git").as_deref(), Some("acme/azul-apps"));
-    assert_eq!(github_repo_of("git@gitlab.example.com:acme/azul-apps.git"), None);
-    assert!(repo_name_ok("acme/azul-apps"));
-    assert!(!repo_name_ok("acme"));
-    assert!(!repo_name_ok("acme/azul apps"));
-    assert_eq!(
-        dispatch_url("acme/azul-apps", "iso-image.yml"),
-        "https://api.github.com/repos/acme/azul-apps/actions/workflows/iso-image.yml/dispatches"
-    );
+fn a_ci_repository_is_owner_and_name() {
+    assert!(super::super::github::repo_name_ok("acme/azul-apps"));
+    assert!(!super::super::github::repo_name_ok("acme"));
+    assert!(!super::super::github::repo_name_ok("acme/azul apps"));
 }
 
 #[test]
@@ -242,26 +233,22 @@ fn no_approver_list_is_no_list() {
     assert!(!l.valid && l.problem.is_some() && l.approvers.is_empty());
 }
 
-/// CI's repository comes from the source folder's own git configuration, read as a file: no git
-/// program is needed to show where the images are built.
+/// CI's repository comes from the source folder's own git configuration (gix, EXTFIX25's
+/// ctl/git.rs): no git program is needed to show where the images are built.
 #[test]
-fn the_origin_remote_is_read_from_the_git_configuration_itself() {
-    let config = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@github.com:other/x.git\n\
-                  [remote \"origin\"]\n\turl = git@github.com:acme/azul-apps.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
-    assert_eq!(remote_url(config, "origin").as_deref(), Some("git@github.com:acme/azul-apps.git"));
-    assert_eq!(remote_url(config, "upstream").as_deref(), Some("git@github.com:other/x.git"));
-    assert_eq!(remote_url("[core]\n", "origin"), None);
-    // a worktree's .git is a file naming its git folder, whose commondir holds the config
+fn the_ci_repository_is_the_source_folders_github_origin_unless_one_is_set() {
     let dir = std::env::temp_dir().join(format!("azctl-setup-origin-{}", std::process::id()));
-    let main = dir.join("main");
-    let wt = dir.join("wt");
-    std::fs::create_dir_all(main.join(".git").join("worktrees").join("wt")).unwrap();
-    std::fs::create_dir_all(wt.join("iso")).unwrap();
-    std::fs::write(main.join(".git").join("config"), config).unwrap();
-    std::fs::write(main.join(".git").join("worktrees").join("wt").join("commondir"), "../..\n").unwrap();
-    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git").join("worktrees").join("wt").display())).unwrap();
-    assert_eq!(origin_url(&wt.join("iso")).as_deref(), Some("git@github.com:acme/azul-apps.git"));
-    std::fs::create_dir_all(main.join("iso")).unwrap();
-    assert_eq!(origin_url(&main.join("iso")).as_deref(), Some("git@github.com:acme/azul-apps.git"));
+    std::fs::create_dir_all(dir.join("iso")).unwrap();
+    super::super::git::init(&dir).unwrap();
+    let config = dir.join(".git").join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("[remote \"origin\"]\n\turl = git@github.com:acme/azul-apps.git\n");
+    std::fs::write(&config, text).unwrap();
+    let mut cfg = CtlConfig::default();
+    let source = dir.join("iso");
+    assert_eq!(ci_repo(&cfg, Some(&source)).as_deref(), Some("acme/azul-apps"));
+    cfg.ci.repo = Some("other/fork".to_string());
+    assert_eq!(ci_repo(&cfg, Some(&source)).as_deref(), Some("other/fork"), "the setting wins");
+    assert_eq!(ci_repo(&CtlConfig::default(), None), None, "no source folder, no setting");
     let _ = std::fs::remove_dir_all(&dir);
 }
