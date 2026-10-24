@@ -130,6 +130,14 @@ pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsIni
 
 // ---- the local environment ------------------------------------------------------------------------
 
+/// The local settings the run was handed (else the CLI's) as a settings page shows them: every
+/// program and folder with what is used, where else it was looked for and its version, and what
+/// the checks refuse. Runs each used program's `--version`, so a GUI calls it off its UI thread.
+pub fn local_report(io: Io) -> crate::localcfg::LocalReport {
+    let (_run, _entered) = ctx::begin(io);
+    super::localrun::report()
+}
+
 /// This machine's memory, MB (none where it cannot be read).
 pub fn host_memory_mb() -> Option<u64> {
     super::devsim::host_memory_mb()

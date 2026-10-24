@@ -1160,6 +1160,47 @@ pub fn resolve(tool: Tool, cfg: &LocalConfig, places: &Places, look: &dyn Look) 
         .ok_or(Missing::NotFound(tool))
 }
 
+// ---- the report a settings page shows -------------------------------------------------------------
+
+/// When a start needs a program or folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    /// Every start.
+    Always,
+    /// A start with the servers as processes on this computer.
+    Processes,
+    /// A start with the servers as VMs.
+    Vms,
+    /// No start: the tools around it (the Workers' local run), or QEMU of the other arch.
+    Optional,
+}
+
+/// One program or folder as a settings page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolReport {
+    pub tool: Tool,
+    /// What the environment uses: the setting, else the first found. None: nothing (a chosen
+    /// one that is gone stands for nothing; nothing else is taken in its place).
+    pub used: Option<Candidate>,
+    /// Every place looked at, the setting first ([`candidates`]).
+    pub candidates: Vec<Candidate>,
+    /// What the used one says of its version (a program's `--version`, an image's manifest).
+    pub version: Option<String>,
+    pub need: Need,
+}
+
+/// The local settings as a settings page shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalReport {
+    /// Every program and folder, in [`Tool::ALL`]'s order.
+    pub items: Vec<ToolReport>,
+    /// What the checks refuse, the paths' too.
+    pub problems: Vec<Problem>,
+    /// The VM profiles a VM can be.
+    pub vm_profiles: Vec<String>,
+}
+
 #[cfg(test)]
 #[path = "localcfg_tests.rs"]
 mod tests;

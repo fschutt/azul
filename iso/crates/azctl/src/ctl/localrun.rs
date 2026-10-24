@@ -6,9 +6,11 @@
 //! what is found nowhere is a `not_configured` error in the words of whoever asked: a GUI's
 //! names its settings page, the CLI's how to make the program or which variable sets it.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::localcfg::{self, LocalConfig, Missing, OnDisk, Places, Tool};
+use crate::localcfg::{self, LocalConfig, LocalReport, Missing, Need, OnDisk, Places, Role, Tool, ToolReport};
 
 use super::out;
 
@@ -113,6 +115,103 @@ pub fn missing(m: &Missing) -> anyhow::Error {
         ),
     };
     out::err(out::NOT_CONFIGURED, message)
+}
+
+/// The settings of this run as a settings page shows them: every program and folder with what
+/// is used, where else it was looked for and its version, when a start needs it, and what the
+/// checks refuse. It runs each used program's `--version` (a few seconds at most each).
+pub fn report() -> LocalReport {
+    let cfg = settings();
+    let places = places();
+    let native = super::vm::Target::native();
+    let vm_tool = cfg
+        .vms
+        .profile
+        .as_deref()
+        .and_then(|p| super::vm::Target::parse(p).ok())
+        .unwrap_or(native)
+        .qemu_tool();
+    let items = Tool::ALL
+        .into_iter()
+        .map(|tool| {
+            let used = localcfg::resolve(tool, &cfg, &places, &OnDisk).ok();
+            let version = used.as_ref().and_then(|c| version_of(tool, &c.path));
+            ToolReport {
+                tool,
+                candidates: localcfg::candidates(tool, &cfg, &places, &OnDisk),
+                used,
+                version,
+                need: match tool {
+                    Tool::Azinit => Need::Processes,
+                    Tool::VmImage | Tool::VmDisks => Need::Vms,
+                    Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
+                    Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler => Need::Optional,
+                    Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
+                    Tool::IrohRelay => Need::Optional,
+                    Tool::Sqld | Tool::StateDir => Need::Always,
+                },
+            }
+        })
+        .collect();
+    let mut problems = cfg.check_paths(&OnDisk);
+    problems.extend(cfg.check());
+    if let Some(p) = cfg.vms.profile.as_deref() {
+        if super::vm::Target::parse(p).is_err() {
+            problems.push(localcfg::Problem {
+                field: "vms.profile".to_string(),
+                message: format!("{p} is not a VM profile"),
+            });
+        }
+    }
+    LocalReport {
+        items,
+        problems,
+        vm_profiles: super::vm::Target::names().into_iter().map(String::from).collect(),
+    }
+}
+
+/// What `path`, a `tool`, says of its version: a program's first line of `--version` (it may
+/// take 3 s, then it is stopped), a built image's manifest.
+fn version_of(tool: Tool, path: &Path) -> Option<String> {
+    match tool {
+        Tool::VmImage => {
+            let dir = if path.is_dir() { path } else { path.parent()? };
+            let m: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
+            m["version"].as_str().map(str::to_string)
+        }
+        Tool::VmDisks | Tool::StateDir => None,
+        _ => program_version(path),
+    }
+}
+
+/// The first line `program --version` prints, at most 80 characters.
+fn program_version(program: &Path) -> Option<String> {
+    let mut child = crate::ctx::command(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.chars().take(80).collect())
 }
 
 #[cfg(test)]
