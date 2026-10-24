@@ -568,10 +568,38 @@ fn scaled(secs: i64, num: i64, den: i64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
+/// The bytes the drive's bucket holds as a node of its block counted and signed them
+/// (HeadBucket's `x-azlin-usage-proof`, which the app passes on as `usage_proof`), fresh;
+/// `None` without such a statement. The app's own figure decides nothing: under-reported, it
+/// would let a drive keep more data than the smaller tier it pays for.
+async fn node_count<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &drives::Drive,
+    body: &serde_json::Value,
+    now: i64,
+) -> Result<Option<u64>, Response> {
+    use azlin_proto::usage::UsageProof;
+    let Some(header) = body.get("usage_proof").and_then(|p| p.as_str()) else {
+        return Ok(None);
+    };
+    let signers = svc.signers(now).await?;
+    let nodes = drives::signed_nodes(svc, drive.block_id, signers.as_deref()).await?;
+    let key_of = |id: i64| {
+        nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.sign_pubkey.clone())
+    };
+    Ok(UsageProof::verify(header, &drive.bucket, now, key_of)
+        .ok()
+        .map(|proof| proof.held))
+}
+
 /// [`redeem`] of a token of another tier than the drive's (`tier`). With `"change_tier": true`
 /// it moves the drive to that tier (decision 5): a bigger one at once, the remaining days
 /// credited at their worth in it, from tomorrow plus the token's month; a smaller one only from
-/// [`CHANGE_AHEAD_SECS`] before the period ends and only when the drive's `stored_bytes` fit,
+/// [`CHANGE_AHEAD_SECS`] before the period ends and only when the drive's bytes fit as a node
+/// counted them ([`node_count`]),
 /// the month after the paid period. Without it the month buys its worth in the drive's tier
 /// (a month left from before a change). Refused before anything is spent; the spend, the drive
 /// row and the bucket's quota follow as in a month's redemption.
@@ -604,8 +632,8 @@ async fn redeem_other_tier<H: HttpPost>(
             let why = "a smaller tier is taken at the end of the paid period";
             return Err(redeem_refused(RedeemRefusal::ChangeNotDue { from }, why));
         }
-        let Some(stored) = body.get("stored_bytes").and_then(|s| s.as_u64()) else {
-            let why = "a move to a smaller tier names the drive's stored bytes";
+        let Some(stored) = node_count(svc, drive, body, now).await? else {
+            let why = "a move to a smaller tier needs a node's fresh signed count of the drive's bytes";
             return Err(redeem_refused(RedeemRefusal::StoredBytesRequired, why));
         };
         let quota = u64::try_from(quota_new).unwrap_or(0);

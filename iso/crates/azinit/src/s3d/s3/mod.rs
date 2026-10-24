@@ -58,14 +58,41 @@ struct Ctx {
     op: &'static str,
 }
 
-/// What HeadBucket tells a client about its drive's quota: the stored bytes the node counts
-/// (each object's size as it arrived, after the client's compression and encryption) and the
-/// quota they are held against, `x-azlin-used-bytes` / `x-azlin-quota-bytes`.
-pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
-    vec![
+/// What HeadBucket tells a client about its drive's quota: the bytes the quota holds (each
+/// object's size as it arrived, after the client's compression and encryption, and the parts of
+/// unfinished uploads) and the quota, `x-azlin-used-bytes` / `x-azlin-quota-bytes`, with the
+/// node's signed statement of the bytes ([`usage_proof`]) when it has one.
+pub fn usage_headers(
+    used: u64,
+    quota: i64,
+    proof: Option<String>,
+) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
         ("x-azlin-used-bytes", used.to_string()),
         ("x-azlin-quota-bytes", quota.max(0).to_string()),
-    ]
+    ];
+    if let Some(proof) = proof {
+        headers.push((azlin_proto::usage::USAGE_PROOF_HEADER, proof));
+    }
+    headers
+}
+
+/// Node `node_id`'s statement that `bucket` holds `held` bytes at `now`, signed with its
+/// identity: the app hands it to the token server, which takes a smaller tier only when it fits.
+pub fn usage_proof(
+    node_id: i64,
+    bucket: &str,
+    held: u64,
+    seed: &azlin_proto::keys::Seed,
+    now: i64,
+) -> String {
+    azlin_proto::usage::UsageProof {
+        node_id,
+        bucket: bucket.to_string(),
+        held,
+        at: now,
+    }
+    .header(seed)
 }
 
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
@@ -1300,12 +1327,16 @@ impl S3 for AzlinS3 {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
         });
-        // What the quota counts: the stored bytes that arrived, and the quota.
+        // What the quota holds (the stored bytes and the unfinished uploads' parts), the quota,
+        // and the node's signed word on the bytes.
         let bucket = req.input.bucket.to_string();
-        let (used, _) = self.node.usage(&bucket);
+        let held = self.node.held(&bucket);
         let st = self.node.control.get();
         let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
-        for (name, value) in usage_headers(used, quota) {
+        let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
+        let now = crate::util::now();
+        let proof = usage_proof(node_id, &bucket, held, &self.node.cfg.seed, now);
+        for (name, value) in usage_headers(held, quota, Some(proof)) {
             if let Ok(v) = http::HeaderValue::from_str(&value) {
                 resp.headers.insert(name, v);
             }

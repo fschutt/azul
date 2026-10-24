@@ -58,6 +58,7 @@ pub mod share;
 pub mod sigv4;
 pub mod stmts;
 pub mod time;
+pub mod usage;
 pub mod voucher;
 pub mod watcher;
 

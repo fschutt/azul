@@ -784,13 +784,14 @@ pub async fn failover_domain<H: HttpPost>(
     Ok(Some(value))
 }
 
-/// The node list for a drive, ordered by release (D53).
-pub async fn node_list<H: HttpPost>(
+/// The nodes of `block_id` in slot order: once generations exist, only rows a master this
+/// server holds signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere, nor
+/// slip in a node key of its own).
+pub async fn signed_nodes<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
-    canary: bool,
-    now: i64,
-) -> Result<(Vec<J>, Vec<String>), Response> {
+    signers: Option<&[MasterKey]>,
+) -> Result<Vec<Node>, Response> {
     let found = svc
         .db
         .query(
@@ -799,13 +800,10 @@ pub async fn node_list<H: HttpPost>(
         )
         .await
         .map_err(db_err)?;
-    // clients go to these addresses: once generations exist, only rows a master this server holds
-    // signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere)
-    let signers = svc.signers(now).await?;
     let mut nodes: Vec<Node> = Vec::new();
     for r in found.iter() {
         let n = rows::row_node(r);
-        let counts = match signers.as_deref() {
+        let counts = match signers {
             Some(masters) => rowsig::node_signed(masters, &n, &rows::row_sig(r)),
             None => true,
         };
@@ -813,6 +811,19 @@ pub async fn node_list<H: HttpPost>(
             nodes.push(n);
         }
     }
+    Ok(nodes)
+}
+
+/// The node list for a drive, ordered by release (D53).
+pub async fn node_list<H: HttpPost>(
+    svc: &Service<H>,
+    block_id: i64,
+    canary: bool,
+    now: i64,
+) -> Result<(Vec<J>, Vec<String>), Response> {
+    // clients go to these addresses
+    let signers = svc.signers(now).await?;
+    let nodes = signed_nodes(svc, block_id, signers.as_deref()).await?;
     let statuses: Vec<NodeStatus> = svc
         .db
         .query(
