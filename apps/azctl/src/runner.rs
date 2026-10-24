@@ -217,6 +217,9 @@ pub enum Call {
     },
     /// `dev rebalance`: one look at the moves.
     Rebalance,
+    /// `secrets init [--local] --yes`: the run after the confirm (its plan stays a command line).
+    /// A new identity's private key comes back as data, never as a line of the job's output.
+    SecretsInit { local: bool },
 }
 
 /// The flags after a command's words: `--name value` for the names it takes a value of, lone
@@ -323,6 +326,12 @@ impl Call {
                 })
             }
             ["dev", "rebalance"] => Some(Call::Rebalance),
+            ["secrets", "init", rest @ ..] => {
+                let f = Flags::of(rest, &[], &["--local", "--yes"])?;
+                f.has("--yes").then_some(Call::SecretsInit {
+                    local: f.has("--local"),
+                })
+            }
             _ => None,
         }
     }
@@ -374,6 +383,14 @@ impl Call {
                 if *dry_run { "--dry-run" } else { "--yes" },
             ]),
             Call::Rebalance => owned(&["dev", "rebalance"]),
+            Call::SecretsInit { local } => {
+                let mut w = owned(&["secrets", "init"]);
+                if *local {
+                    w.push("--local".to_string());
+                }
+                w.push("--yes".to_string());
+                w
+            }
         }
     }
 
@@ -389,6 +406,7 @@ impl Call {
             Call::DevNodeAdd => "dev node add",
             Call::DevDiskEvacuate { .. } => "dev disk evacuate",
             Call::Rebalance => "dev rebalance",
+            Call::SecretsInit { .. } => "secrets init",
         }
     }
 
@@ -410,6 +428,9 @@ impl Call {
                 dry_run,
             } => azctl::api::dev_disk_evacuate(io, node, disk, *dry_run).map(Answer::Action),
             Call::Rebalance => azctl::api::rebalance(io).map(Answer::Rebalance),
+            Call::SecretsInit { local } => {
+                azctl::api::secrets_init(io, env, *local).map(Answer::SecretsInit)
+            }
         }
     }
 }
@@ -428,6 +449,8 @@ pub enum Answer {
     NodeAdded(azctl::api::NodeAdded),
     /// One look at the moves.
     Rebalance(azctl::api::RebalanceDoc),
+    /// What `secrets init` did, a new identity's private key with it.
+    SecretsInit(azctl::api::SecretsInit),
 }
 
 /// What a job runs.

@@ -1992,6 +1992,12 @@ pub fn of_answer(
                     serde_json::to_value(&n).unwrap_or(Value::Null),
                 )),
                 Answer::Rebalance(d) => Body::Rebalance(d),
+                // the private key is the recovery step's alone (`crate::recovery`)
+                Answer::SecretsInit(d) => Body::Action(done_of(
+                    command,
+                    format!("secrets repo at {} (recipient {})", d.repo, d.public_key),
+                    serde_json::json!({ "public_key": d.public_key, "repo": d.repo }),
+                )),
             },
             findings: false,
         }),

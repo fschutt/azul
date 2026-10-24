@@ -177,6 +177,11 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
 pub struct RecoveryKey(zeroize::Zeroizing<String>);
 
 impl RecoveryKey {
+    /// A key read back from where it was handed over (`secrets init`'s `--json` document).
+    pub fn new(text: impl Into<String>) -> RecoveryKey {
+        RecoveryKey(zeroize::Zeroizing::new(text.into()))
+    }
+
     /// The key's text (`AGE-SECRET-KEY-1...`), for the one place that shows or saves it.
     pub fn expose(&self) -> &str {
         &self.0

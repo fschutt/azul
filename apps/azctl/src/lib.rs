@@ -109,6 +109,7 @@ use std::{
 
 use azul::{
     callbacks::WriteBackCallbackType,
+    dialog::FileDialog,
     dom::{ClipboardContent, VirtualKeyCode},
     prelude::*,
     shells::{MediaShell, ShellThemeAccent, ShellThemeScope},
@@ -448,6 +449,9 @@ pub struct AzCtl {
     /// This machine's memory, MB, read once at the start (none: unreadable): the Start greys out
     /// a preset that does not fit it, Add node a server that does not.
     pub host_mb: Option<u64>,
+    /// The recovery key of a secrets identity `secrets init` just made, open in its own step
+    /// until the person stored it ([`recovery`]); nothing else holds the key.
+    pub recovery: Option<recovery::RecoveryStep>,
 }
 
 impl AzCtl {
@@ -841,6 +845,14 @@ pub enum Act {
     PlanDiskCompact(u32),
     /// `disk compact <id> --abort`: the disk back at once (Health).
     CompactAbort(u32),
+    /// The recovery step's Copy: the key onto the clipboard (marked secret).
+    RecoveryCopy,
+    /// The recovery step's Save to file: the key as an age identity file where the person picks.
+    RecoverySave,
+    /// The recovery step's tick "I stored it somewhere safe" (on, off).
+    RecoveryStored,
+    /// The recovery step's Close, once the key is stored: the key is gone from AzCtl.
+    RecoveryClose,
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1292,7 +1304,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
         s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(&job.label))]));
         return;
     }
-    let parsed = match &done.spawn_error {
+    let mut parsed = match &done.spawn_error {
         Some(e) => Parsed::Error(Failure {
             kind: "failed".to_string(),
             message: format!("the command did not run to its end: {e}"),
@@ -1376,6 +1388,15 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
         }
         Purpose::Run(request) => {
+            if request.kind == ActionKind::SecretsInit {
+                // a new identity's private key: its own step, never the outcome or a log
+                let step = recovery::RecoveryStep::of_answer(done.answer.as_ref())
+                    .or_else(|| recovery::RecoveryStep::take_from(&mut parsed));
+                if let Some(step) = step {
+                    println!("AZCTL_RECOVERY_SHOWN");
+                    s.recovery = Some(step);
+                }
+            }
             if done_action(&parsed) {
                 after_local_change(app, s, info, request.kind);
             }
@@ -1555,6 +1576,21 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
     });
     println!("AZCTL_COPIED {what}");
     s.say(t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]));
+}
+
+/// The recovery step's Save to file: the system's save dialog with the key as an age identity
+/// file ([`recovery::RecoveryStep::file_text`]); what happened goes to the status bar.
+fn save_recovery(s: &mut AzCtl) {
+    let Some(text) = s.recovery.as_ref().map(recovery::RecoveryStep::file_text) else {
+        return;
+    };
+    let saved = FileDialog::save_bytes(recovery::FILE_NAME, "text/plain", text.into_bytes());
+    println!("AZCTL_RECOVERY_SAVED {saved}");
+    s.say(t(if saved {
+        "azctl-recovery-saved"
+    } else {
+        "azctl-recovery-not-saved"
+    }));
 }
 
 /// The status light asks `dev status --quick` (not while it asks already).
@@ -2459,6 +2495,23 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
+        Act::RecoveryCopy => {
+            if let Some(key) = s.recovery.as_ref().map(|r| r.key.clone()) {
+                copy(s, info, "azctl-recovery-key", key.expose());
+            }
+        }
+        Act::RecoverySave => save_recovery(s),
+        Act::RecoveryStored => {
+            if let Some(r) = s.recovery.as_mut() {
+                r.stored = !r.stored;
+            }
+        }
+        Act::RecoveryClose => {
+            if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
+                s.recovery = None;
+                println!("AZCTL_RECOVERY_CLOSED");
+            }
+        }
         Act::LogsOf(node) => node_log(app, s, info, &node),
         Act::ImageImport => {
             let run = s.forms.get(Field::ImageRun).trim().to_string();
@@ -2784,6 +2837,18 @@ pub extern "C" fn on_confirm_closed(mut data: RefAny, _info: CallbackInfo, _stat
     Update::RefreshDom
 }
 
+/// The recovery step's close button: as its Close, only once the key is stored (the step stays
+/// open otherwise; it is drawn open on the next layout).
+pub extern "C" fn on_recovery_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+        if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {
+            s.recovery = None;
+            println!("AZCTL_RECOVERY_CLOSED");
+        }
+    }
+    Update::RefreshDom
+}
+
 /// The kit's keys, then AzCtl's: Escape closes the confirm (else cancels the page's running
 /// command), F5 fetches the page again, Mod+1 .. Mod+0 open the first ten pages.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -2940,6 +3005,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(c) = s.confirm.as_ref() {
         column.add_child(ui::confirm_dom(s, c, &app));
     }
+    if let Some(r) = s.recovery.as_ref() {
+        column.add_child(ui::recovery_dom(r, &app));
+    }
     // The scope as the window's body: no UA margin, the full window height.
     ShellThemeScope::create(column)
         .with_accent(ShellThemeAccent::Slate)
@@ -3013,6 +3081,7 @@ pub fn start() {
         moves: azctl::api::Tracker::default(),
         moves_view: None,
         host_mb: azctl::api::host_memory_mb(),
+        recovery: None,
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

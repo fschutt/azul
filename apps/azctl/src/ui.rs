@@ -25,8 +25,9 @@ use crate::{
     local::{self, LocalState},
     look,
     model::{ActionDoc, Body, Failure},
-    on_act, on_confirm_answer, on_confirm_closed, on_field, on_seg, on_table,
+    on_act, on_confirm_answer, on_confirm_closed, on_field, on_recovery_closed, on_seg, on_table,
     pages::Page,
+    recovery::RecoveryStep,
     table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, RowAct, Seg, SegRef, TableRef,
     TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS,
     forms::{Field, Toggle},
@@ -1164,6 +1165,49 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
         .with_title(t_args("azctl-confirm-title", &[("label", Arg::from(c.request.label()))]))
         .with_open(true)
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
+        .dom()
+}
+
+/// The recovery key's step after `secrets init` made a new identity: what the key is for, the
+/// key in mono type with Copy and Save to file, the tick "I stored it somewhere safe", and Close,
+/// which acts only once the tick is on. The window's close button does the same as Close.
+#[must_use]
+pub fn recovery_dom(r: &RecoveryStep, app: &RefAny) -> Dom {
+    let close = if r.can_close() {
+        primary("azctl-recovery-close", ids::RECOVERY_CLOSE, app, Act::RecoveryClose)
+    } else {
+        unable("azctl-recovery-close", "azctl-recovery-close-first", ids::RECOVERY_CLOSE)
+    };
+    let body = vcol(
+        "gap: 10px; padding: 16px; max-width: 560px;",
+        vec![
+            para(tr("azctl-recovery-text"), look::FIELD_LABEL),
+            quiet(t_args(
+                "azctl-recovery-public-key",
+                &[("key", Arg::from(r.public_key.as_str()))],
+            )),
+            para(r.key.expose().to_string(), look::MONO).with_id(ids::id(ids::RECOVERY_KEY)),
+            form_row(vec![
+                tip(
+                    icon_button("azctl-recovery-copy", "content_copy", ids::RECOVERY_COPY, app, Act::RecoveryCopy),
+                    "azctl-recovery-copy-tip",
+                ),
+                tip(
+                    icon_button("azctl-recovery-save", "save", ids::RECOVERY_SAVE, app, Act::RecoverySave),
+                    "azctl-recovery-save-tip",
+                ),
+            ]),
+            form_row(vec![
+                choice("azctl-recovery-stored", r.stored, ids::RECOVERY_STORED, app, Act::RecoveryStored),
+                close,
+            ]),
+        ],
+    )
+    .with_id(ids::id(ids::RECOVERY));
+    Modal::create(body)
+        .with_title(t("azctl-recovery-title"))
+        .with_open(true)
+        .with_on_close(app.clone(), on_recovery_closed as ModalOnCloseCallbackType)
         .dom()
 }
 

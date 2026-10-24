@@ -1941,6 +1941,21 @@ azctl-keys-repo-use-tip = Speichert das Repository in azctls Konfiguration; die 
 azctl-keys-repo-or = oder
 azctl-keys-repo-create-local = Lokal anlegen
 azctl-keys-repo-create-local-tip = Plant ein neues, leeres Secrets-Repo auf diesem Rechner. Bestätigen legt es an.
+
+## Der Schritt mit dem Wiederherstellungsschlüssel, nachdem „Lokal anlegen“ eine neue Identität erzeugt hat
+azctl-recovery-title = Bewahren Sie den Wiederherstellungsschlüssel Ihrer Geheimnisse auf
+azctl-recovery-text = Ohne diesen Schlüssel kann niemand den Geheimnisspeicher öffnen, wenn dieser Computer verloren geht. Speichern Sie ihn auf einem USB-Stick oder drucken Sie ihn aus, und bewahren Sie ihn sicher auf: nicht auf diesem Computer und nicht im Geheimnisspeicher. AzCtl zeigt ihn nur jetzt.
+azctl-recovery-public-key = Er gehört zum Geheimnisspeicher mit dem öffentlichen Schlüssel { $key }.
+azctl-recovery-key = Wiederherstellungsschlüssel
+azctl-recovery-copy = Kopieren
+azctl-recovery-copy-tip = Kopiert den Schlüssel. Er ist als geheim markiert, damit Verläufe der Zwischenablage ihn nicht behalten. Fügen Sie ihn dort ein, wo Sie ihn aufbewahren, und kopieren Sie danach etwas anderes.
+azctl-recovery-save = In Datei speichern…
+azctl-recovery-save-tip = Speichert den Schlüssel in einer Datei Ihrer Wahl, zum Beispiel auf einem USB-Stick. Bewahren Sie die Datei getrennt von diesem Computer auf.
+azctl-recovery-stored = Ich habe ihn sicher aufbewahrt
+azctl-recovery-close = Schließen
+azctl-recovery-close-first = Bewahren Sie den Schlüssel zuerst auf und haken Sie „Ich habe ihn sicher aufbewahrt“ an. Sobald dieses Fenster geschlossen ist, kann AzCtl den Schlüssel nicht mehr zeigen.
+azctl-recovery-saved = Der Wiederherstellungsschlüssel wurde gespeichert.
+azctl-recovery-not-saved = Der Wiederherstellungsschlüssel wurde nicht gespeichert.
 azctl-keys-repo-not-set-up = Kein Secrets-Repo
 azctl-keys-repo-set-up = Einrichten
 azctl-notice-repo-empty = Erst das Repository eingeben.

@@ -1943,6 +1943,21 @@ azctl-keys-repo-use-tip = Saves the repository in azctl's configuration; the sec
 azctl-keys-repo-or = or
 azctl-keys-repo-create-local = Create local
 azctl-keys-repo-create-local-tip = Plans a new, empty secrets repo on this computer. Confirm creates it.
+
+## The recovery key's step after Create local made a new identity
+azctl-recovery-title = Keep the recovery key of your secrets
+azctl-recovery-text = Without this key nobody can open the secrets store if this computer is lost. Save it to a USB stick or print it, and keep it in a safe place: not on this computer and not in the secrets store. AzCtl shows it only now.
+azctl-recovery-public-key = It belongs to the secrets store with the public key { $key }.
+azctl-recovery-key = recovery key
+azctl-recovery-copy = Copy
+azctl-recovery-copy-tip = Copies the key. It is marked as secret, so clipboard histories do not keep it. Paste it where you keep it, then copy something else.
+azctl-recovery-save = Save to file…
+azctl-recovery-save-tip = Saves the key in a file you choose, for example on a USB stick. Keep the file away from this computer.
+azctl-recovery-stored = I stored it somewhere safe
+azctl-recovery-close = Close
+azctl-recovery-close-first = First keep the key and tick "I stored it somewhere safe". Once this window is closed, AzCtl cannot show the key again.
+azctl-recovery-saved = The recovery key was saved.
+azctl-recovery-not-saved = The recovery key was not saved.
 azctl-keys-repo-not-set-up = No secrets repo
 azctl-keys-repo-set-up = Set up
 azctl-notice-repo-empty = Type the repository first.

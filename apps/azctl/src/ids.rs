@@ -119,6 +119,14 @@ pub const PROJ_FILL: &str = "proj-fill";
 // ---- the confirm (azul's MessageBox; its buttons are addressed by their labels) ----
 pub const CONFIRM: &str = "confirm";
 
+// ---- the recovery key's step after `secrets init` ----
+pub const RECOVERY: &str = "recovery";
+pub const RECOVERY_KEY: &str = "recovery-key";
+pub const RECOVERY_COPY: &str = "recovery-copy";
+pub const RECOVERY_SAVE: &str = "recovery-save";
+pub const RECOVERY_STORED: &str = "recovery-stored";
+pub const RECOVERY_CLOSE: &str = "recovery-close";
+
 // ---- Overview ----
 pub const BLOCKS: &str = "blocks";
 pub const OPEN_PAGES: &str = "open-pages";
