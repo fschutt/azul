@@ -46,6 +46,7 @@ pub mod image;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod localrun;
 pub mod locate;
 pub mod map;
 pub mod net;

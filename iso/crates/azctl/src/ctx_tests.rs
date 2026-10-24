@@ -210,3 +210,18 @@ fn an_error_of_the_command_goes_to_the_runs_stderr_with_exit_1() {
     assert_eq!(err.text(), "error: it broke\n");
     assert!(out.text().is_empty());
 }
+
+#[test]
+fn a_run_handed_local_settings_sees_them_and_the_next_run_does_not() {
+    let mut cfg = crate::localcfg::LocalConfig::default();
+    cfg.paths.azinit = Some(PathBuf::from("/opt/test/azinit"));
+    let (first, _out, _err) = io();
+    let (_run, entered) = begin(first.with_local(cfg.clone()));
+    assert_eq!(local().as_deref(), Some(&cfg));
+    drop(entered);
+    assert!(local().is_none(), "outside a run: no settings handed");
+    let (next, _out, _err) = io();
+    let (_run, entered) = begin(next);
+    assert!(local().is_none(), "the next run was handed none");
+    drop(entered);
+}

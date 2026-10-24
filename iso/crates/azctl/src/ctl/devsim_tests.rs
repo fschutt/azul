@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ctl::dev::{block_layout, DevJson, DevNode};
+use crate::localcfg::{LocalConfig, Shape};
 
 /// The owner's Mac: 8 GB.
 const MAC_8GB: Option<u64> = Some(8192);
@@ -11,24 +12,76 @@ const MAC_8GB: Option<u64> = Some(8192);
 const LINUX_16GB: Option<u64> = Some(15_872);
 
 #[test]
-fn the_three_presets_start_one_node_stage_0_and_six_nodes() {
+fn the_three_presets_start_one_node_stage_0_and_six_servers_of_the_cluster_map() {
     let single = Preset::Single.plan();
     assert_eq!(
-        (single.nodes, single.layout, single.disks_per_node, single.store),
+        (single.nodes, single.layout.as_str(), single.disks_per_node, single.store),
         (1, "1+0", 3, StoreKind::Block)
     );
     let stage0 = Preset::Stage0.plan();
     assert_eq!(
-        (stage0.nodes, stage0.layout, stage0.disks_per_node, stage0.store),
+        (stage0.nodes, stage0.layout.as_str(), stage0.disks_per_node, stage0.store),
         (1, "4+2", 12, StoreKind::V1),
         "one server, 4+2 across its twelve disks, as the T640 runs it"
     );
     let cluster = Preset::Cluster.plan();
     assert_eq!(
-        (cluster.nodes, cluster.layout, cluster.disks_per_node, cluster.store),
-        (6, "4+2", 2, StoreKind::Block),
-        "4+2 across six nodes"
+        (cluster.nodes, cluster.layout.as_str(), cluster.disks_per_node, cluster.store),
+        (6, "4+2", 2, StoreKind::V1),
+        "six servers on the cluster map, so a seventh can join it"
     );
+}
+
+#[test]
+fn a_preset_starts_from_the_shape_the_settings_give_it() {
+    let mut cfg = LocalConfig::default();
+    cfg.shapes.insert(
+        Preset::Cluster,
+        Shape { servers: 8, disks_per_server: 3, k: 4, m: 2 },
+    );
+    let c = up_choice_in(&cfg, Some("cluster"), None, None, None).unwrap();
+    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (8, "4+2", 3));
+    assert_eq!(c.store, Some(StoreKind::V1));
+    assert_eq!(Preset::Cluster.plan_in(&cfg).nodes, 8);
+    let f = preset_fit_in(&cfg, Preset::Cluster, false, LINUX_16GB);
+    assert_eq!(f.need_mb, 8 * PROCESS_NODE_MB + SERVICES_MB);
+    assert_eq!(
+        preset_fits_in(&cfg, false, LINUX_16GB)
+            .iter()
+            .find(|p| p.plan.preset == Preset::Cluster)
+            .map(|p| p.plan.nodes),
+        Some(8)
+    );
+}
+
+#[test]
+fn a_shape_the_store_cannot_run_is_refused_before_anything_starts() {
+    let mut cfg = LocalConfig::default();
+    cfg.shapes.insert(
+        Preset::Cluster,
+        Shape { servers: 3, disks_per_server: 1, k: 4, m: 2 },
+    );
+    let e = up_choice_in(&cfg, Some("cluster"), None, None, None).unwrap_err();
+    assert!(e.to_string().contains("at least 2 disks"), "{e}");
+}
+
+#[test]
+fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_each() {
+    let shape = LocalConfig::default().shape(Preset::Cluster);
+    let servers: Vec<(Server, Vec<String>)> = (1..=6)
+        .map(|id| (server(id, 0), vec![format!("tag-{id}-a"), format!("tag-{id}-b")]))
+        .collect();
+    let m = first_map_of("eu1", DEV_DC, shape.rule(), 1_700_000_000, 64, servers).unwrap();
+    m.validate().expect("a map nodes take");
+    assert_eq!(m.epoch, 1);
+    assert_eq!(m.servers.len(), 6);
+    assert_eq!(m.disks.len(), 12);
+    assert!(m.disks.iter().all(|d| d.state == DiskState::In));
+    assert_eq!(m.rule.max_per_server, 1, "one piece of a chunk per server");
+    assert!(m.servers.iter().all(|s| m.dc(s.dc).is_some_and(|d| d.name == DEV_DC)));
+    let one = vec![(server(1, 0), (0..12).map(|i| format!("t{i}")).collect())];
+    let s0 = first_map_of("eu1", DEV_DC, Rule::ONE_SERVER, 1_700_000_000, 64, one).unwrap();
+    assert_eq!((s0.servers.len(), s0.disks.len(), s0.rule), (1, 12, Rule::ONE_SERVER), "stage 0");
 }
 
 #[test]
@@ -53,7 +106,11 @@ fn every_preset_is_a_layout_dev_up_takes() {
     };
     assert_eq!(layout("single"), (1, 0, 1, false), "a block of one slot");
     assert_eq!(layout("stage0"), (1, 0, 1, true), "stage 0: the map places 4+2");
-    assert_eq!(layout("cluster"), (4, 2, 6, false));
+    assert_eq!(
+        layout("cluster"),
+        (6, 0, 6, true),
+        "six servers of the cluster map: one group from the start, the map places 4+2"
+    );
 }
 
 #[test]
