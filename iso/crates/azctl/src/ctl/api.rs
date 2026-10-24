@@ -14,6 +14,9 @@ pub use super::devsim::{
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
 pub use super::out::Action;
+/// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
+/// which read it back, and the spare pieces it may lose.
+pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{RecoveryKey, SecretsInit};
 

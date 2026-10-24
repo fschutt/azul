@@ -33,6 +33,7 @@ use crate::ui::{
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
+use azctl::api::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 
 // ==== the documents ====
 
@@ -532,9 +533,36 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     );
 }
 
-/// The placement groups: how many have all 6 shards, 5, 4, fewer.
+/// The data-safety rows: the groups with all their pieces, with each count of missing pieces
+/// (still safe while a spare is left), the unreadable ones, the chunks lost here and since when
+/// a group has had no spare left (`at_risk`, already in words).
+#[must_use]
+pub fn group_rows(h: &Histogram, lost: u64, at_risk: String) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        t_args("azctl-health-all-pieces", &[("total", Arg::from(SHARDS))]),
+        count(h.at(SHARDS)),
+    )];
+    for missing in 1..=PARITY_SHARDS {
+        let key = if missing < PARITY_SHARDS {
+            "azctl-health-missing-safe"
+        } else {
+            "azctl-health-missing-last"
+        };
+        rows.push((t_args(key, &[("n", Arg::from(missing))]), count(h.at(SHARDS - missing))));
+    }
+    rows.push((
+        t_args("azctl-health-unreadable", &[("k", Arg::from(DATA_SHARDS))]),
+        count(h.below(DATA_SHARDS)),
+    ));
+    rows.push((t("azctl-health-lost"), count(lost)));
+    rows.push((t("azctl-health-at-risk-since"), at_risk));
+    rows
+}
+
+/// The data safety: how many groups have all their pieces, how many miss some, since when one
+/// has had no spare left.
 fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
-    let mut h = Histogram { pgs: vec![0; 7] };
+    let mut h = Histogram { pgs: vec![0; SHARDS + 1] };
     let mut at_risk: Option<i64> = None;
     let mut lost = 0u64;
     for n in &d.nodes {
@@ -554,10 +582,11 @@ fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let total = h.total().max(1);
     #[allow(clippy::cast_precision_loss)] // a share for a meter
-    let whole = h.at(6) as f64 / total as f64;
-    let tone = if h.below(5) > 0 || lost > 0 {
+    let whole = h.at(SHARDS) as f64 / total as f64;
+    // no spare left anywhere is red, a piece missing somewhere amber
+    let tone = if h.below(DATA_SHARDS + 1) > 0 || lost > 0 {
         Tone::Bad
-    } else if h.below(6) > 0 {
+    } else if h.below(SHARDS) > 0 {
         Tone::Warn
     } else {
         Tone::Ok
@@ -566,23 +595,15 @@ fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
     let label = t_args(
         "azctl-health-groups-whole",
         &[
-            ("whole", Arg::from(count(h.at(6)))),
+            ("whole", Arg::from(count(h.at(SHARDS)))),
             ("total", Arg::from(count(h.total()))),
+            ("pieces", Arg::from(SHARDS)),
         ],
     );
     body.add_child(text(label.clone()));
     body.add_child(meter(whole, &[], tone, &label));
-    body.add_child(facts(vec![
-        ("azctl-health-6-of-6", count(h.at(6))),
-        ("azctl-health-5-of-6", count(h.at(5))),
-        ("azctl-health-4-of-6", count(h.at(4))),
-        ("azctl-health-below-4", count(h.below(4))),
-        ("azctl-health-lost", count(lost)),
-        (
-            "azctl-health-at-risk-since",
-            at_risk.map_or_else(|| "-".to_string(), |t| ago(now, Some(t))),
-        ),
-    ]));
+    let since = at_risk.map_or_else(|| "-".to_string(), |t| ago(now, Some(t)));
+    body.add_child(crate::ui::facts_words(group_rows(&h, lost, since)));
     col.add_child(
         card_help("azctl-health-groups", "azctl-health-groups-tip", Vec::new(), body)
             .with_id(ids::id(id::GROUPS)),
@@ -617,7 +638,7 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
                 "compacting" => Tone::Warn,
                 _ => Tone::Bad,
             };
-            let mut state = vec![badge(l.condition.clone(), tone)];
+            let mut state = vec![badge(crate::plain::disk_condition(&l.condition), tone)];
             if let Some(c) = &l.compaction {
                 state.push(quiet(compacting_words(c)));
             }

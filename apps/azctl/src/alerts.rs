@@ -219,7 +219,7 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
             Row {
                 label: format!("{} {}", a.severity, a.key),
                 cells: vec![
-                    badge(a.severity.clone(), tone(&a.severity)),
+                    badge(crate::plain::severity(&a.severity), tone(&a.severity)),
                     vcol(
                         "min-width: 0px;",
                         vec![
@@ -382,7 +382,7 @@ fn history_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
         .iter()
         .map(|a| {
             Row::texts(vec![
-                a.severity.clone(),
+                crate::plain::severity(&a.severity),
                 a.key.clone(),
                 crate::format::utc(a.opened_at),
                 a.resolved_at.map(crate::format::utc).unwrap_or_default(),

@@ -218,6 +218,20 @@ pub fn facts(rows: Vec<(&str, String)>) -> Dom {
     col
 }
 
+/// Labels and their values, both as words (a label that takes arguments).
+#[must_use]
+pub fn facts_words(rows: Vec<(String, String)>) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    for (label, value) in rows {
+        col.add_child(
+            div(look::FACT_ROW)
+                .with_child(para(label, look::FACT_LABEL))
+                .with_child(para(value, look::FACT_VALUE)),
+        );
+    }
+    col
+}
+
 /// Labels (keys of the resources) and their values as DOM: a badge, a count that stands out.
 #[must_use]
 pub fn facts_dom(rows: Vec<(&str, Dom)>) -> Dom {

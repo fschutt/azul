@@ -901,7 +901,7 @@ fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
                         cells: vec![
                             text(k.id.to_string()),
                             text(k.tag.clone()),
-                            badge(k.state.clone(), state_tone(&k.state)),
+                            badge(crate::plain::map_disk_state(&k.state), state_tone(&k.state)),
                             text(k.weight_milli.to_string()),
                             text(gb(u64::from(k.capacity_gb))),
                             text(progress),
@@ -1107,7 +1107,7 @@ pub(crate) fn check_rows(body: &mut Dom, rows: &[CheckRow], table_id: &str, app:
         .map(|r| Row {
             label: format!("{} {}", r.level, r.title),
             cells: vec![
-                badge(r.level.clone(), level_tone(&r.level)),
+                badge(crate::plain::check_level(&r.level), level_tone(&r.level)),
                 vcol(
                     "min-width: 0px;",
                     vec![text(r.title.clone()), quiet(r.detail.clone())],
@@ -1311,7 +1311,7 @@ pub(crate) fn burnin_text(b: &BurnInBody) -> String {
                 "azctl-servers-burnin-phase",
                 &[
                     ("percent", Arg::from(permille_text(b.permille))),
-                    ("phase", Arg::from(&b.phase)),
+                    ("phase", Arg::from(crate::plain::burnin_phase(&b.phase))),
                 ],
             );
             if let Some(s) = b.eta_secs {
@@ -1322,25 +1322,31 @@ pub(crate) fn burnin_text(b: &BurnInBody) -> String {
             }
             words
         }
-        Some(r) if b.reason.is_empty() => r.clone(),
-        Some(r) => format!("{r}: {}", b.reason),
+        Some(r) if b.reason.is_empty() => crate::plain::burnin_result(r),
+        Some(r) => format!("{}: {}", crate::plain::burnin_result(r), b.reason),
     }
 }
 
+/// A disk's SMART counters in words: the replaced, waiting and unreadable sectors, its
+/// temperature and hours in use, and the verdict when it failed.
 fn smart_text(m: &SmartBody) -> String {
-    let n = |v: Option<u64>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-    let mut t = format!(
-        "5={} 197={} 187={} 198={}",
-        n(m.reallocated),
-        n(m.pending),
-        n(m.uncorrectable),
-        n(m.offline_uncorrectable)
+    let n = |v: Option<u64>| Arg::from(v.map_or_else(|| "-".to_string(), |v| v.to_string()));
+    let mut t = t_args(
+        "azctl-servers-smart-counters",
+        &[
+            ("reallocated", n(m.reallocated)),
+            ("pending", n(m.pending)),
+            ("uncorrectable", n(m.uncorrectable)),
+            ("offline", n(m.offline_uncorrectable)),
+        ],
     );
     if let Some(c) = m.temp_c {
-        t.push_str(&format!(", {c} C"));
+        t.push_str(", ");
+        t.push_str(&t_args("azctl-servers-smart-temp", &[("c", Arg::from(c.to_string()))]));
     }
     if let Some(h) = m.power_on_hours {
-        t.push_str(&format!(", {h} h"));
+        t.push_str(", ");
+        t.push_str(&t_args("azctl-servers-smart-hours", &[("h", Arg::from(h.to_string()))]));
     }
     if m.passed == Some(false) {
         t.push_str(", ");
@@ -1408,8 +1414,8 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     };
     let mut health = vec![text(
         r.level
-            .clone()
-            .unwrap_or_else(|| t("azctl-servers-not-read")),
+            .as_deref()
+            .map_or_else(|| t("azctl-servers-not-read"), crate::plain::disk_health),
     )];
     if !r.reasons.is_empty() {
         health.push(quiet(r.reasons.join("; ")));
@@ -1433,7 +1439,7 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     if let Some(t) = r.smart.as_ref().and_then(|m| m.last_self_test.clone()) {
         smart.push(quiet(t_args("azctl-servers-self-test", &[("when", Arg::from(t))])));
     }
-    let mut state = vec![badge(r.lifecycle.clone(), life_tone(&r.lifecycle))];
+    let mut state = vec![badge(crate::plain::lifecycle(&r.lifecycle), life_tone(&r.lifecycle))];
     if r.stale {
         state.push(badge(tr("azctl-servers-stale"), Tone::Warn));
     }

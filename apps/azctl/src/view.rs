@@ -302,7 +302,7 @@ fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
             text(img.version.clone()),
             text(format!("{} {}", img.arch, img.cpu_baseline)),
             text(img.profiles.join(", ")),
-            badge(img.state.clone(), image_tone(&img.state)),
+            badge(crate::plain::image_state(&img.state), image_tone(&img.state)),
             text(format::bytes(img.kernel_size)),
             text(img.uploaded_by.clone()),
             text(approvals.clone()),
@@ -1366,7 +1366,7 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
         );
         col.add_child(card_with(
             &t_args("azctl-overview-block", &[("name", Arg::from(&b.name))]),
-            vec![badge(b.flag.clone(), tone)],
+            vec![badge(crate::plain::capacity_level(&b.level), tone)],
             body,
         ));
     }
@@ -1376,7 +1376,7 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
             list.add_child(hrow(
                 "gap: 8px; padding: 4px 0px;",
                 vec![
-                    badge(sug.level.clone(), level_tone(&sug.level)),
+                    badge(crate::plain::capacity_level(&sug.level), level_tone(&sug.level)),
                     text(format!("{}: {}", sug.block, sug.message)),
                     ui::spacer(),
                     primary("azctl-capacity-plan", &format!("suggestion-{i}"), app, Act::Suggestion(i)),
@@ -1734,7 +1734,7 @@ impl DiskView<'_> {
     fn state(&self) -> (String, Tone) {
         if let Some(x) = self.smart {
             if x.state != "ok" {
-                return (x.state.clone(), disk_state_tone(&x.state));
+                return (crate::plain::smart_state(&x.state), disk_state_tone(&x.state));
             }
         }
         if let Some(st) = self.status {
@@ -1751,10 +1751,10 @@ impl DiskView<'_> {
                 Some("suspect") => Tone::Warn,
                 _ => crate::servers::life_tone(&l.lifecycle),
             };
-            return (l.lifecycle.clone(), tone);
+            return (crate::plain::lifecycle(&l.lifecycle), tone);
         }
         match self.smart {
-            Some(x) => (x.state.clone(), disk_state_tone(&x.state)),
+            Some(x) => (crate::plain::smart_state(&x.state), disk_state_tone(&x.state)),
             None => (t("azctl-disks-unknown"), Tone::Muted),
         }
     }
@@ -2214,7 +2214,7 @@ fn disk_details(app: &RefAny, v: &DiskView<'_>) -> Dom {
         }
         rows.push((
             "azctl-disks-lifecycle",
-            badge(l.lifecycle.clone(), crate::servers::life_tone(&l.lifecycle)),
+            badge(crate::plain::lifecycle(&l.lifecycle), crate::servers::life_tone(&l.lifecycle)),
         ));
         if let Some(level) = &l.level {
             let mut health = vcol("min-width: 0px;", vec![text(level.clone())]);
@@ -3252,8 +3252,8 @@ fn generation_badge(state: &str) -> Dom {
 
 fn trust_badge(mode: &str) -> Dom {
     match mode {
-        "anchored" | "pinned" => badge(mode.to_string(), Tone::Ok),
-        "tofu" => badge("tofu", Tone::Warn),
+        "anchored" | "pinned" => badge(crate::plain::trust_mode(mode), Tone::Ok),
+        "tofu" | "legacy" => badge(crate::plain::trust_mode(mode), Tone::Warn),
         // a release build without an anchor trusts nothing until anchored (AZLINSEC17 fix 6)
         "unanchored" => badge(tr("azctl-keys-unanchored"), Tone::Bad),
         "" => quiet("-"),
