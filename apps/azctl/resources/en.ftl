@@ -2956,3 +2956,50 @@ azctl-golive-dns-status-differ = { $n ->
     [one] 1 DNS record differs.
    *[other] { $n } DNS records differ.
     }
+
+## setup-b-payments: Go-live > Payments (golive_payments.rs)
+azctl-golive-payments-intro = The payment providers the token server sells through. At least one must take payments before going live. Keys are stored encrypted and never shown again.
+azctl-golive-pay-off = not offered
+azctl-golive-pay-mode-test = test mode
+azctl-golive-pay-mode-live = live
+azctl-golive-pay-offer-test = Test mode
+azctl-golive-pay-offer-test-tip = Offers this provider with its test keys: no real money moves.
+azctl-golive-pay-offer-live = Live
+azctl-golive-pay-offer-live-tip = Offers this provider with its live keys: customers pay real money.
+azctl-golive-pay-offer-off = Off
+azctl-golive-pay-offer-off-tip = Stops offering this provider; its stored keys stay.
+azctl-golive-pay-secret-key = Secret key
+azctl-golive-pay-secret-key-tip = The provider's secret API key, from its dashboard; a test key for test mode, a live key for live.
+azctl-golive-pay-webhook-secret = Webhook secret
+azctl-golive-pay-webhook-secret-tip = The secret the provider shows when you add the webhook address below; it proves a message really comes from the provider.
+azctl-golive-pay-login = Login
+azctl-golive-pay-login-tip = The login the provider gave you with your contract.
+azctl-golive-pay-trans-key = Second key
+azctl-golive-pay-trans-key-tip = The second key the provider sends with every request, from your contract.
+azctl-golive-pay-other-secret = Key
+azctl-golive-pay-other-secret-tip = A key the provider gave you.
+azctl-golive-pay-public = Publishable key
+azctl-golive-pay-public-tip = Stripe's publishable key starts with pk_ and is public: the customer's app shows Stripe's card fields with it.
+azctl-golive-pay-public-save = Keep it
+azctl-golive-pay-public-save-tip = Keeps Stripe's publishable key for the token server.
+azctl-golive-pay-webhook-url = Webhook address
+azctl-golive-pay-webhook-url-tip = Enter this address at the provider as the place its messages go; it then shows you the webhook secret.
+azctl-golive-pay-test = Test the webhook
+azctl-golive-pay-test-tip = Sends the token server a message without a payment in it and says what came back.
+azctl-golive-pay-test-matches = The address works and its secret matches (answer { $status }).
+azctl-golive-pay-test-differs = The address answers, but its secret is not the one stored here (answer { $status }): send the secrets and deploy again.
+azctl-golive-pay-test-reachable = The address works and checks every message (answer { $status }).
+azctl-golive-pay-test-not-offered = The token server does not offer this provider yet (answer { $status }): deploy it again.
+azctl-golive-pay-test-server-error = The token server answered with an error ({ $status }): see its log at Cloudflare.
+azctl-golive-pay-test-unreachable = The token server did not answer.
+azctl-golive-pay-test-unexpected = The token server answered { $status }, which the test cannot read.
+azctl-golive-pay-signup-tip = You open an account at this provider yourself; its test mode needs no business check.
+azctl-golive-pay-contract-tip = This provider works by contract: its sales team sets up your account and gives you the keys.
+azctl-golive-pay-takes-effect = Changes reach customers when the token server is deployed again.
+azctl-golive-pay-err-mode = This is a key for { $is }, but { $provider } is set to { $want }.
+azctl-golive-pay-err-public = Stripe's publishable key starts with pk_.
+azctl-golive-pay-status-local = The local test environment pays through its own sandbox: nothing to set up.
+azctl-golive-pay-status-none = No payment provider is switched on: one is needed before going live.
+azctl-golive-pay-status-keys = { $provider } still lacks some of its keys.
+azctl-golive-pay-status-test = { $provider } is still in test mode on the live environment.
+azctl-golive-pay-status-done = Takes payments through { $providers }.

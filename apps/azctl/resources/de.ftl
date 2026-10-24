@@ -2954,3 +2954,50 @@ azctl-golive-dns-status-differ = { $n ->
     [one] 1 DNS-Eintrag weicht ab.
    *[other] { $n } DNS-Einträge weichen ab.
     }
+
+## setup-b-payments: Inbetriebnahme > Zahlungen (golive_payments.rs)
+azctl-golive-payments-intro = Die Zahlungsanbieter, über die der Token-Server verkauft. Mindestens einer muss vor dem Start Zahlungen annehmen. Schlüssel werden verschlüsselt gespeichert und nie wieder angezeigt.
+azctl-golive-pay-off = nicht angeboten
+azctl-golive-pay-mode-test = Testmodus
+azctl-golive-pay-mode-live = live
+azctl-golive-pay-offer-test = Testmodus
+azctl-golive-pay-offer-test-tip = Bietet diesen Anbieter mit seinen Testschlüsseln an: Es fließt kein echtes Geld.
+azctl-golive-pay-offer-live = Live
+azctl-golive-pay-offer-live-tip = Bietet diesen Anbieter mit seinen Live-Schlüsseln an: Kunden zahlen echtes Geld.
+azctl-golive-pay-offer-off = Aus
+azctl-golive-pay-offer-off-tip = Bietet diesen Anbieter nicht mehr an; seine gespeicherten Schlüssel bleiben.
+azctl-golive-pay-secret-key = Geheimer Schlüssel
+azctl-golive-pay-secret-key-tip = Der geheime API-Schlüssel des Anbieters aus seiner Oberfläche; ein Testschlüssel für den Testmodus, ein Live-Schlüssel für live.
+azctl-golive-pay-webhook-secret = Webhook-Geheimnis
+azctl-golive-pay-webhook-secret-tip = Das Geheimnis, das der Anbieter zeigt, wenn Sie die Webhook-Adresse unten eintragen; es beweist, dass eine Nachricht wirklich vom Anbieter kommt.
+azctl-golive-pay-login = Anmeldename
+azctl-golive-pay-login-tip = Der Anmeldename, den Ihnen der Anbieter mit Ihrem Vertrag gegeben hat.
+azctl-golive-pay-trans-key = Zweiter Schlüssel
+azctl-golive-pay-trans-key-tip = Der zweite Schlüssel, den der Anbieter mit jeder Anfrage mitschickt, aus Ihrem Vertrag.
+azctl-golive-pay-other-secret = Schlüssel
+azctl-golive-pay-other-secret-tip = Ein Schlüssel, den Ihnen der Anbieter gegeben hat.
+azctl-golive-pay-public = Öffentlicher Schlüssel
+azctl-golive-pay-public-tip = Der öffentliche Schlüssel von Stripe beginnt mit pk_ und ist öffentlich: Die App der Kunden zeigt damit die Kartenfelder von Stripe.
+azctl-golive-pay-public-save = Behalten
+azctl-golive-pay-public-save-tip = Behält den öffentlichen Stripe-Schlüssel für den Token-Server.
+azctl-golive-pay-webhook-url = Webhook-Adresse
+azctl-golive-pay-webhook-url-tip = Tragen Sie diese Adresse beim Anbieter als Ziel seiner Nachrichten ein; danach zeigt er Ihnen das Webhook-Geheimnis.
+azctl-golive-pay-test = Webhook testen
+azctl-golive-pay-test-tip = Sendet dem Token-Server eine Nachricht ohne Zahlung darin und sagt, was zurückkam.
+azctl-golive-pay-test-matches = Die Adresse funktioniert und ihr Geheimnis stimmt (Antwort { $status }).
+azctl-golive-pay-test-differs = Die Adresse antwortet, aber ihr Geheimnis ist nicht das hier gespeicherte (Antwort { $status }): Senden Sie die Geheimnisse und stellen Sie erneut bereit.
+azctl-golive-pay-test-reachable = Die Adresse funktioniert und prüft jede Nachricht (Antwort { $status }).
+azctl-golive-pay-test-not-offered = Der Token-Server bietet diesen Anbieter noch nicht an (Antwort { $status }): Stellen Sie ihn erneut bereit.
+azctl-golive-pay-test-server-error = Der Token-Server antwortete mit einem Fehler ({ $status }): Sehen Sie in sein Protokoll bei Cloudflare.
+azctl-golive-pay-test-unreachable = Der Token-Server hat nicht geantwortet.
+azctl-golive-pay-test-unexpected = Der Token-Server antwortete { $status }, was der Test nicht deuten kann.
+azctl-golive-pay-signup-tip = Ein Konto bei diesem Anbieter eröffnen Sie selbst; sein Testmodus braucht keine Prüfung des Unternehmens.
+azctl-golive-pay-contract-tip = Dieser Anbieter arbeitet per Vertrag: Sein Vertrieb richtet Ihr Konto ein und gibt Ihnen die Schlüssel.
+azctl-golive-pay-takes-effect = Änderungen erreichen die Kunden, wenn der Token-Server erneut bereitgestellt wird.
+azctl-golive-pay-err-mode = Das ist ein Schlüssel für { $is }, aber { $provider } ist auf { $want } gestellt.
+azctl-golive-pay-err-public = Der öffentliche Stripe-Schlüssel beginnt mit pk_.
+azctl-golive-pay-status-local = Die lokale Testumgebung zahlt über ihre eigene Sandbox: nichts einzurichten.
+azctl-golive-pay-status-none = Kein Zahlungsanbieter ist eingeschaltet: Vor dem Start wird einer gebraucht.
+azctl-golive-pay-status-keys = { $provider } fehlen noch einige Schlüssel.
+azctl-golive-pay-status-test = { $provider } ist in der Live-Umgebung noch im Testmodus.
+azctl-golive-pay-status-done = Nimmt Zahlungen über { $providers } an.
