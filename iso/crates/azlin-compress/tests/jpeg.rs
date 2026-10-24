@@ -98,7 +98,8 @@ fn a_pdf_with_a_photo_gets_the_photo_recompressed() {
     );
     let report = round_trip(&input, &single_threaded());
     assert_eq!(report.kind, Kind::Pdf);
-    assert_eq!(report.transform, TransformId::Jpeg, "{report:?}");
+    // A PDF goes through the containers transform, which takes its pictures to Lepton.
+    assert_eq!(report.transform, TransformId::Containers, "{report:?}");
     assert_eq!(report.jpeg.recompressed, 1);
     // The text around it is still compressed per segment.
     assert!(report.codec.compressed > 0, "{report:?}");

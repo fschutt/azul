@@ -96,7 +96,7 @@ fn what_a_newer_version_wrote_is_refused_by_name() {
     for bytes in [
         header(2, 0, 0, 0, 1 << 20),
         header(1, 1, 0, 0, 1 << 20),
-        header(1, 0, 2, 1, 1 << 20), // deflate reconstruction
+        header(1, 0, 2, 2, 1 << 20), // containers transform version 2
         header(1, 0, 1, 2, 1 << 20), // JPEG transform version 2
         header(1, 0, 9, 1, 1 << 20),
     ] {

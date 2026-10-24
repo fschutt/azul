@@ -108,26 +108,40 @@ pub fn pdf(streams: &[(&str, &[u8])], lines: usize) -> Vec<u8> {
 
 /// A ZIP archive whose members are all stored (method 0).
 pub fn stored_zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+    zip(members, None)
+}
+
+/// A ZIP archive whose members are deflated (method 8) at `level`, as Word, Excel and
+/// PowerPoint write them.
+pub fn deflated_zip(members: &[(&str, &[u8])], level: u32) -> Vec<u8> {
+    zip(members, Some(level))
+}
+
+/// A ZIP archive with real CRC-32s; members stored, or deflated at `level`.
+fn zip(members: &[(&str, &[u8])], level: Option<u32>) -> Vec<u8> {
+    let method: u8 = if level.is_some() { 8 } else { 0 };
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in members {
         let offset = out.len() as u32;
-        let crc = 0u32; // nobody here checks it; the bytes must only come back unchanged
-        let mut local = Vec::new();
-        local.extend_from_slice(b"PK\x03\x04");
-        local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        local.extend_from_slice(&crc.to_le_bytes());
-        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&local);
-        out.extend_from_slice(data);
+        let crc = crc32fast::hash(data);
+        let packed = match level {
+            Some(level) => deflate(data, level),
+            None => data.to_vec(),
+        };
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&[20, 0, 0, 0, method, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&packed);
         central.extend_from_slice(b"PK\x01\x02");
-        central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&[20, 0, 20, 0, 0, 0, method, 0, 0, 0, 0, 0]);
         central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(packed.len() as u32).to_le_bytes());
         central.extend_from_slice(&(data.len() as u32).to_le_bytes());
         central.extend_from_slice(&(name.len() as u16).to_le_bytes());
         central.extend_from_slice(&[0; 12]);
@@ -142,5 +156,76 @@ pub fn stored_zip(members: &[(&str, &[u8])]) -> Vec<u8> {
     out.extend_from_slice(&(central.len() as u32).to_le_bytes());
     out.extend_from_slice(&central_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Text whose repeats lie farther apart than deflate's 32 KiB window: a deflate encoder cannot
+/// reach them and zstd can, so rebuilding a deflate stream of it from its plain text pays.
+pub fn far_repeats(rng: &mut Rng, block: usize, times: usize) -> Vec<u8> {
+    text(rng, block).repeat(times)
+}
+
+/// `data` as raw deflate at `level` (0 to 9).
+pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// `data` as a zlib stream at `level`.
+pub fn zlib(data: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// `data` as a one-member gzip file at `level`.
+pub fn gzip(data: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(kind);
+    crc.update(data);
+    out.extend_from_slice(&crc.finalize().to_be_bytes());
+}
+
+/// An RGB PNG, `width` x `height`, whose rows repeat a random tile of `tile_rows` rows (a tile
+/// over 32 KiB puts its repeats beyond deflate's window), its zlib stream cut into IDAT chunks
+/// of `chunk` bytes.
+pub fn png(rng: &mut Rng, width: u32, height: u32, tile_rows: u32, chunk: usize) -> Vec<u8> {
+    let row_len = 1 + width as usize * 3;
+    let tile: Vec<Vec<u8>> = (0..tile_rows)
+        .map(|_| {
+            let mut row = rng.bytes(row_len);
+            row[0] = 0; // filter type None
+            row
+        })
+        .collect();
+    let mut raw = Vec::with_capacity(row_len * height as usize);
+    for y in 0..height {
+        raw.extend_from_slice(&tile[(y % tile_rows) as usize]);
+    }
+    let stream = zlib(&raw, 6);
+    let mut out = b"\x89PNG\r\n\x1A\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &header);
+    png_chunk(&mut out, b"tEXt", b"Comment\x00made for the azlin-compress tests");
+    for part in stream.chunks(chunk) {
+        png_chunk(&mut out, b"IDAT", part);
+    }
+    png_chunk(&mut out, b"IEND", b"");
     out
 }
