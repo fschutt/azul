@@ -1064,7 +1064,7 @@ async fn a_group_only_mid_write_does_not_keep_the_engine_from_settling() {
 /// A stray whose copy cannot be read (a bad sector under it on a disk being drained) never goes
 /// home by a push, and the group's repair waited for that push: the drain never ended. The pass
 /// that could not read it hands the position to the next pass's repair, which rebuilds it at
-/// home from the other shards; the pass after drops the unreadable copy without reading it.
+/// home from the other shards; that pass's push then drops the unreadable copy unread.
 #[tokio::test]
 async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
     let s = Stage0::new();
@@ -1090,8 +1090,11 @@ async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
         read(&s, p.disks[5], &c, 5).await.as_deref(),
         Some(&c.shards[5][..])
     );
-    let r = s.pass(NOW + 60).await;
     let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
-    assert_eq!(pushed.deleted, 1, "the unreadable copy goes once its home holds the shard");
-    assert!(s.pass(NOW + 90).await.tasks.is_empty());
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (0, 1),
+        "the unreadable copy goes once its home holds the shard"
+    );
+    assert!(s.pass(NOW + 60).await.tasks.is_empty());
 }
