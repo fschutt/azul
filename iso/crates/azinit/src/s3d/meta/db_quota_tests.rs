@@ -293,3 +293,59 @@ fn a_session_for_an_overwrite_holds_only_what_it_adds_over_the_version_it_replac
         "a new key frees nothing"
     );
 }
+
+fn charged(share: &str, cap: u64, inner: RaftRequest) -> RaftRequest {
+    RaftRequest::Charged {
+        share: share.into(),
+        cap_bytes: cap,
+        inner: Box::new(inner),
+    }
+}
+
+/// A share's multipart parts and upload sessions are held against the share's cap from the first
+/// part on, never against the owner's quota (S14): a participant fills no owner's drive with parts
+/// it never completes, and a full owner's drive stops no share upload that fits its cap. The
+/// owner's own session still finds the owner's last room. Before, a part could not be charged to
+/// a share at all, and every open session held room against the owner.
+#[test]
+fn a_share_s_parts_and_sessions_count_against_its_cap_not_the_owner_s_quota() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let cap = 12 * MIB;
+    assert!(written(&apply(&mut db, 1, put("have", Q - MIB, quota()))));
+    apply(&mut db, 2, create("u"));
+    // two parts of 5 MiB fit the share's cap, though the owner has 1 MiB left
+    for (i, n) in [1, 2].into_iter().enumerate() {
+        let r = apply(
+            &mut db,
+            3 + i as u64,
+            charged("s1", cap, part("u", n, 5 * MIB)),
+        );
+        assert!(written(&r), "part {n}: {r:?}");
+    }
+    assert_eq!(
+        db.held(B).unwrap(),
+        Q - MIB,
+        "the owner holds its own bytes only"
+    );
+    // a third would take the share past its cap
+    assert_eq!(
+        apply(&mut db, 5, charged("s1", cap, part("u", 3, 5 * MIB))),
+        RaftResponse::QuotaExceeded
+    );
+    // the share's sessions hold against its cap and its parts: 10 MiB + 3 MiB is past 12 MiB
+    assert_eq!(
+        apply(&mut db, 6, charged("s1", cap, open(1, 3 * MIB))),
+        RaftResponse::QuotaExceeded
+    );
+    assert_eq!(
+        apply(&mut db, 7, charged("s1", cap, open(2, MIB))),
+        RaftResponse::Ok
+    );
+    // the share's open session takes none of the owner's last MiB
+    assert_eq!(apply(&mut db, 8, open(3, MIB)), RaftResponse::Ok);
+    // the completed upload is the share's object, its parts no longer held twice
+    let done = apply(&mut db, 9, charged("s1", cap, complete("u", &[1, 2])));
+    assert!(written(&done), "{done:?}");
+    assert_eq!(db.share_usage(B, "s1").unwrap(), (10 * MIB, 1));
+    assert_eq!(db.held(B).unwrap(), Q - MIB);
+}

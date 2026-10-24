@@ -670,3 +670,26 @@ fn only_a_share_s_writes_are_charged() {
     };
     assert_eq!(charged(Some("s1"), del.clone()), del, "a delete frees, it is not charged");
 }
+
+/// A share's multipart parts are charged to it as its whole objects are (S14): a part counts
+/// against the share's cap from the moment it is stored, not against the owner's quota.
+#[test]
+fn a_share_s_parts_are_charged_to_it() {
+    let part = RaftRequest::PartPut {
+        bucket: "d-x".into(),
+        upload_id: "u".into(),
+        part: azlin_proto::raft::PartMeta {
+            number: 1,
+            size: 5,
+            etag: "e".into(),
+            chunks: Vec::new(),
+            at: 0,
+        },
+        quota: QuotaCheck::of_quota(None),
+    };
+    assert!(matches!(
+        charged(Some("s1"), part.clone()),
+        RaftRequest::Charged { ref share, .. } if share == "s1"
+    ));
+    assert_eq!(charged(None, part.clone()), part);
+}
