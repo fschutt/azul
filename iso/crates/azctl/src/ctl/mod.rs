@@ -5024,7 +5024,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Err(out::err(out::USAGE, why));
                     };
                     live_guard_unless(dry_run, &e, yes)?;
-                    secrets::push(&cfg, &e, target, dry_run)?;
+                    secrets::push(&cfg, &e, target, dry_run).await?;
                 }
                 SecretsCmd::Rotate {
                     name,

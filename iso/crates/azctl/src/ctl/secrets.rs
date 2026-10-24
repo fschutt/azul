@@ -571,8 +571,6 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// `azctl secrets push token-server --env live`: the Worker's secrets through `wrangler secret put`.
-/// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
 /// The Worker secrets `secrets push token-server` installs: `(key in <env>/token-server.yaml,
 /// Worker secret)`.
 pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
@@ -662,7 +660,8 @@ pub struct PushTarget {
     pub file: &'static str,
     /// Each key of the file and the Worker secret it becomes.
     pub secrets: &'static [(&'static str, &'static str)],
-    /// The Worker's folder under `iso/azworker/`, where `wrangler secret put` runs.
+    /// The Worker's folder under `iso/azworker/`, whose `wrangler.toml` (built into azctl) names
+    /// its script in each environment ([`worker_script`]).
     pub worker: &'static str,
 }
 
@@ -709,16 +708,58 @@ pub fn turso_platform(cfg: &CtlConfig, env: &str) -> Option<azlin_token::upkeep:
     )
 }
 
-pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
+pub async fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
     let target = push_target("token-server")
         .ok_or_else(|| anyhow::anyhow!("no push target token-server"))?;
-    push(cfg, env, target, dry_run)
+    push(cfg, env, target, dry_run).await
+}
+
+/// The `wrangler.toml` of the Worker in `iso/azworker/<worker>/`, built into azctl so a push
+/// needs no checkout of the source.
+fn wrangler_text(worker: &str) -> Option<&'static str> {
+    match worker {
+        "token" => Some(include_str!("../../../../azworker/token/wrangler.toml")),
+        "watcher" => Some(include_str!("../../../../azworker/watcher/wrangler.toml")),
+        _ => None,
+    }
+}
+
+/// The script name at Cloudflare of `worker` (`token`, `watcher`) in `env`: the `name` of its
+/// `[env.<env>]` section. An environment without a section of its own is an error, not the
+/// top-level name (that is live's script).
+///
+/// # Errors
+/// An unknown Worker, a `wrangler.toml` that does not read, no section for `env`.
+pub fn worker_script(worker: &str, env: &str) -> anyhow::Result<String> {
+    let text = wrangler_text(worker).ok_or_else(|| anyhow::anyhow!("no Worker {worker}"))?;
+    let doc: toml::Table = toml::from_str(text).map_err(|e| anyhow::anyhow!("the {worker} Worker's wrangler.toml: {e}"))?;
+    doc.get("env")
+        .and_then(|e| e.get(env))
+        .and_then(|s| s.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!("the {worker} Worker has no settings for the environment {env} (no [env.{env}] in its wrangler.toml)"),
+            )
+        })
 }
 
 /// `azctl secrets push <target> --env <env>`: each secret of `target` from `<env>/<file>.yaml`
-/// through `wrangler secret put`, the value on stdin. The watcher's Discord webhook may still sit
-/// in the older `<env>/discord.yaml` (`webhook`).
-pub fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> anyhow::Result<()> {
+/// sent to the environment's Worker through Cloudflare's API (`PUT .../secrets`, one request
+/// each, the value only in the request's body), with the environment's Cloudflare token and
+/// account id from the secrets repo. `--dry-run` names the secrets and their sizes, never a
+/// value. The watcher's Discord webhook may still sit in the older `<env>/discord.yaml`
+/// (`webhook`).
+pub async fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> anyhow::Result<()> {
+    if super::dev::is_dev(env) {
+        return Err(out::err(
+            out::REFUSED,
+            "the local environment runs its own token server and watcher: nothing to send to Cloudflare",
+        ));
+    }
+    let script = worker_script(target.worker, env)?;
     let repo = repo(cfg, true)?;
     let read = |file: &str| -> anyhow::Result<String> {
         let data = std::fs::read(file_path(&repo, &format!("{env}/{file}.yaml")))
@@ -734,50 +775,55 @@ pub fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> an
     } else {
         None
     };
-    let workers = worker_dir(&super::build::iso_dir()?, target.worker);
+    let mut values: Vec<(&str, String)> = Vec::new();
     for &(key, var) in target.secrets {
         let value = yaml_get(&plain, key).filter(|v| !v.is_empty()).or_else(|| {
             (var == "DISCORD_WEBHOOK")
                 .then(|| older_discord.clone())
                 .flatten()
         });
-        let Some(v) = value else {
-            say!("{var}: not set in {env}/{}.yaml (skipped)", target.file);
-            continue;
-        };
-        if dry_run {
-            say!(
-                "wrangler secret put {var} --env {env}   ({} bytes)",
-                v.len()
-            );
-            continue;
+        match value {
+            Some(v) => values.push((var, v)),
+            None => say!("{var}: not set in {env}/{}.yaml (skipped)", target.file),
         }
-        let mut c = crate::ctx::command("npx")
-            .args(["wrangler", "secret", "put", var, "--env", env])
-            .current_dir(&workers)
-            .stdin(std::process::Stdio::piped())
-            .spawn()?;
-        // the child was spawned with a piped stdin, so it has one; the value goes through it
-        let Some(mut stdin) = c.stdin.take() else {
-            anyhow::bail!("wrangler secret put {var}: no stdin to send the value through");
-        };
-        stdin.write_all(v.as_bytes())?;
-        drop(stdin);
-        anyhow::ensure!(c.wait()?.success(), "wrangler secret put {var} failed");
+    }
+    if dry_run {
+        for (var, v) in &values {
+            say!("send {var} to the Worker {script}   ({} bytes)", v.len());
+        }
+        return Ok(());
+    }
+    let account = provider(cfg, env, "cloudflare", "account_id").ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("Cloudflare's account id is not in the secrets repo: `azctl secrets set {env}/cloudflare.account_id <id>`"),
+        )
+    })?;
+    let api = super::providers::Api::new(cfg.clone(), env.to_string(), false);
+    send_secrets(&api, &account, &script, &values).await
+}
+
+/// Sends each of `values` (Worker secret, value) to the Worker `script` of `account`, one
+/// request each; a failure halfway lists what was sent before it.
+async fn send_secrets(
+    api: &super::providers::Api,
+    account: &str,
+    script: &str,
+    values: &[(&str, String)],
+) -> anyhow::Result<()> {
+    let path = format!("/accounts/{account}/workers/scripts/{script}/secrets");
+    for (var, v) in values {
+        api.call(
+            super::providers::Provider::Cloudflare,
+            "PUT",
+            &path,
+            Some(json!({ "name": var, "text": v, "type": "secret_text" })),
+        )
+        .await
+        .map_err(|e| api.halfway(e, "send the secrets again (`azctl secrets push`)"))?;
         say!("{var}: installed");
     }
     Ok(())
-}
-
-/// A Worker's folder under `iso/` (`token`, `watcher`): `wrangler secret put` runs there, next
-/// to its `wrangler.toml`.
-fn worker_dir(iso: &Path, worker: &str) -> PathBuf {
-    iso.join("azworker").join(worker)
-}
-
-#[cfg(test)]
-fn token_worker_dir(iso: &Path) -> PathBuf {
-    worker_dir(iso, "token")
 }
 
 /// `secrets list`: the files of the secrets repo and when each last changed (its git history).
@@ -1450,7 +1496,7 @@ pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
     ));
     if !f.dev {
         a.warnings
-            .push("the push runs wrangler with your Cloudflare login".into());
+            .push(format!("the push sends them to Cloudflare with {env}/cloudflare.token and account_id from the secrets repo"));
     }
     let token_server = if f.dev {
         "restart (dev)"
@@ -1556,7 +1602,7 @@ pub async fn rotate(
         let pending_name = config::secret_name(env, "token-master-next");
         keep(&pending_name, &next.entry())?;
         set(cfg, &format!("{env}/token-server.token_master"), &both)?;
-        push_token_server(cfg, env, false).map_err(|e| {
+        push_token_server(cfg, env, false).await.map_err(|e| {
             out::err(
                 out::FAILED,
                 format!(
@@ -2161,13 +2207,12 @@ mod tests {
     }
 
     #[test]
-    fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
+    fn the_built_in_wrangler_settings_of_a_push_are_the_workers_own_files() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let dir = token_worker_dir(&iso);
-        assert!(
-            dir.join("wrangler.toml").is_file(),
-            "no wrangler.toml in {}",
-            dir.display()
-        );
+        for worker in ["token", "watcher"] {
+            let on_disk = std::fs::read_to_string(iso.join("azworker").join(worker).join("wrangler.toml")).unwrap();
+            assert_eq!(wrangler_text(worker), Some(on_disk.as_str()), "{worker}");
+        }
+        assert_eq!(wrangler_text("meet"), None);
     }
 }
