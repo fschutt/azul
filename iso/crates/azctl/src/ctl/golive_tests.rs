@@ -51,7 +51,8 @@ fn the_config_disk_of_a_server_holds_its_node_toml_and_says_its_size_and_hash() 
     assert_eq!(saved.bytes, u64::from(super::super::fatimg::SECTORS) * 512);
     assert_eq!(saved.sha256.len(), 64);
     let img = std::fs::read(&dest).unwrap();
-    assert!(img.windows(20).any(|w| w == b"[node]\nname = \"s2\"\n"));
+    let toml = b"[node]\nname = \"s2\"\n";
+    assert!(img.windows(toml.len()).any(|w| w == toml));
     // a server registered elsewhere has no node.toml here
     assert!(save_config_disk("trial", "s7", &dest, 0).is_err());
 }
