@@ -1,0 +1,24 @@
+{"contract":1,"command":"dev stack status","env":"dev","at":1759900000,
+ "state":"degraded",
+ "parts":[
+  {"component":"control-db","state":"running","address":"http://127.0.0.1:8080","pids":[4101],"logs":["/Users/me/azul-apps/iso/dev/state/sqld.log"],"detail":null},
+  {"component":"relay","state":"off","address":"http://127.0.0.1:3340","pids":[],"logs":["/Users/me/azul-apps/iso/dev/state/relay.log"],"detail":null},
+  {"component":"fault-proxy","state":"off","address":"http://127.0.0.1:9095","pids":[],"logs":["/Users/me/azul-apps/iso/dev/state/proxy.log"],"detail":null},
+  {"component":"storage","state":"running","address":"http://127.0.0.1:9001","pids":[4102],"logs":["/Users/me/azul-apps/iso/dev/state/nodes/n1/s3d.log"],"detail":null},
+  {"component":"load-balancer","state":"running","address":"http://127.0.0.1:9000","pids":[4103],"logs":["/Users/me/azul-apps/iso/dev/state/lb.log"],"detail":null},
+  {"component":"local-ca","state":"running","address":"http://127.0.0.1:8785/acme/directory","pids":[4104],"logs":["/Users/me/azul-apps/iso/dev/state/acme.log"],"detail":null},
+  {"component":"payment-sandbox","state":"running","address":"http://127.0.0.1:8784","pids":[4105],"logs":["/Users/me/azul-apps/iso/dev/state/sandbox.log"],"detail":null},
+  {"component":"token-server","state":"running","address":"http://127.0.0.1:8081","pids":[4106],"logs":["/Users/me/azul-apps/iso/dev/state/token.log"],"detail":null},
+  {"component":"apps-db","state":"running","address":"http://127.0.0.1:8082","pids":[4107],"logs":["/Users/me/azul-apps/iso/dev/state/apps-db.log"],"detail":null},
+  {"component":"watcher","state":"failed","address":"http://127.0.0.1:8783","pids":[4108,4109],"logs":["/Users/me/azul-apps/iso/dev/state/worker-watcher.log","/Users/me/azul-apps/iso/dev/state/hook.log","/Users/me/azul-apps/iso/dev/state/watcher-tick.log"],"detail":"a process of it ended: its log says why"},
+  {"component":"meet","state":"off","address":"http://127.0.0.1:8790","pids":[],"logs":["/Users/me/azul-apps/iso/dev/state/worker-meet.log"],"detail":"AzMeet's server needs the azul-apps checkout (the Workers' sources), and AzCtl does not run from one"}
+ ],
+ "plan":null,
+ "state_dir":"/Users/me/azul-apps/iso/dev/state",
+ "failure":null,
+ "started_at":1759899000,
+ "check":{"ok":false,"at":1759899600,"steps":[
+  {"name":"a signed price ladder","ok":true,"detail":"version 1","ms":40},
+  {"name":"a card paid on the sandbox's page","ok":true,"detail":"4242 4242 4242 4242","ms":900},
+  {"name":"a file on the new drive","ok":false,"detail":"403 from the S3 endpoint","ms":120}
+ ]}}
