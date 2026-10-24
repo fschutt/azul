@@ -264,6 +264,8 @@ pub enum Field {
     LtClusterDisks,
     LtClusterK,
     LtClusterM,
+    /// The Local stack card's Wipe: the word typed to confirm it (`crate::stackcard`).
+    StackWipeWord,
 }
 
 /// Every on / off choice of the pages.

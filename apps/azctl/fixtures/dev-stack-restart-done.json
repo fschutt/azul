@@ -1,0 +1,18 @@
+{
+ "contract": 1,
+ "command": "dev stack restart",
+ "env": "dev",
+ "at": 1759900300,
+ "action": "dev stack restart",
+ "dry_run": false,
+ "summary": "the watcher started again",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "part": "watcher"
+ }
+}

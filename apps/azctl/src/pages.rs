@@ -282,6 +282,8 @@ impl Page {
                 Fetch::new("dev-logs", &["dev", "logs", "--lines", LOG_TAIL]),
                 // the storage view: polled while the page shows a running environment
                 Fetch::new(crate::moves::REBALANCE_KEY, &crate::moves::REBALANCE),
+                // the Local stack card: each part's state
+                Fetch::new(crate::stackcard::STATUS_KEY, &crate::stackcard::STATUS),
             ],
             Page::Finance => crate::finance::fetches(f),
             Page::Prices => crate::prices::fetches(f),

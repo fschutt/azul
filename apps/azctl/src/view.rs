@@ -4726,6 +4726,8 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     let light = s.light();
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
     col.add_child(local_state(s, app, &light));
+    // the whole local stack: the databases, the relay, the Workers beside the storage
+    col.add_child(crate::stackview::card(s, app));
     if light.state.runs() {
         col.add_child(local_storage(s, app));
     }
