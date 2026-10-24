@@ -244,18 +244,49 @@ pub fn node_fill_v1(d: &DiskStatusDoc, pg: Option<&PgHealth>, draining: &[DiskId
     for x in &mut disks {
         x.evacuating |= drained.contains(&x.label.as_str());
     }
-    let mut n = node_of(&d.node, disks);
+    with_pg(node_of(&d.node, disks), h, !drained.is_empty())
+}
+
+/// `n` with what its PG engine `h` says it moved, has left and does (`draining`: one of its
+/// disks is drained by the map).
+fn with_pg(mut n: NodeFill, h: &PgHealth, draining: bool) -> NodeFill {
     n.moved_bytes = h.bytes_moved;
     n.moved_pieces = h.repaired;
     n.remaining_bytes = h.bytes_left;
     n.rate = Some(h.rate);
     let busy = !h.settled || h.bytes_left > 0;
-    n.state = match (busy, drained.is_empty()) {
+    n.state = match (busy, draining) {
         (false, _) => MoveState::Idle,
-        (true, true) => MoveState::Rebalancing,
-        (true, false) => MoveState::Evacuating,
+        (true, false) => MoveState::Rebalancing,
+        (true, true) => MoveState::Evacuating,
     };
     n
+}
+
+/// A server of a real environment from its heartbeat: its disks' bytes `used` of `total` and its
+/// PG engine's report (`pg`; none before its first), `draining` the map's disks that drain. The
+/// heartbeat has no disk of its own, so the node has none.
+pub fn node_fill_heartbeat(
+    name: &str,
+    used: u64,
+    total: u64,
+    pg: Option<&PgHealth>,
+    draining: &[DiskId],
+) -> NodeFill {
+    let n = NodeFill {
+        name: name.to_string(),
+        used,
+        total,
+        fill_permille: fill_permille(used, total),
+        ..Default::default()
+    };
+    match pg {
+        Some(h) => {
+            let drains = h.disks.iter().any(|x| draining.contains(&x.disk));
+            with_pg(n, h, drains)
+        }
+        None => n,
+    }
 }
 
 /// The environment's look from its nodes' (`map_epoch`, `settled`: the v1 store's map).
@@ -524,6 +555,76 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
         nodes.push(fill);
     }
     Ok(combine(store, at_ms, nodes, map_epoch, settled))
+}
+
+/// How the data of a real environment moves: each server of `cluster`'s published map from its
+/// newest heartbeat in the control database (`node_status`: its fill and its PG engine's report).
+/// A server that never reported is left out; so is a node the map does not list.
+///
+/// # Errors
+/// The control database does not answer.
+pub async fn of_heartbeats(
+    ctl: &super::control::Ctl,
+    env: &str,
+    cluster: &str,
+) -> anyhow::Result<RebalanceDoc> {
+    let at_ms = now_ms();
+    let published = super::map::published(ctl, env, cluster)
+        .await?
+        .map(|(_, m)| m);
+    let draining: Vec<DiskId> = published
+        .iter()
+        .flat_map(|m| m.disks.iter())
+        .filter(|d| d.state == DiskState::Draining)
+        .map(|d| d.id)
+        .collect();
+    let names: std::collections::BTreeMap<i64, String> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .map(|n| (n.id, n.name))
+        .collect();
+    let rows = ctl
+        .rows(
+            "select node_id, disk_used, disk_total, pg_health from node_status order by node_id",
+            vec![],
+        )
+        .await?;
+    let mut settled = published.as_ref().map(|_| true);
+    let mut nodes = Vec::new();
+    for r in &rows {
+        let Some(id) = r.get("node_id").and_then(|v| v.parse::<i64>().ok()) else {
+            continue;
+        };
+        let in_map = published
+            .as_ref()
+            .is_none_or(|m| u32::try_from(id).is_ok_and(|s| m.server(s).is_some()));
+        if !in_map {
+            continue;
+        }
+        let number = |k: &str| r.get(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let pg = r
+            .get("pg_health")
+            .and_then(|b| serde_json::from_str::<PgHealth>(b).ok());
+        if let (Some(s), Some(h)) = (settled.as_mut(), pg.as_ref()) {
+            *s &= h.settled;
+        }
+        let name = names.get(&id).cloned().unwrap_or_else(|| id.to_string());
+        nodes.push(node_fill_heartbeat(
+            &name,
+            number("disk_used"),
+            number("disk_total"),
+            pg.as_ref(),
+            &draining,
+        ));
+    }
+    Ok(combine(
+        StoreKind::V1,
+        at_ms,
+        nodes,
+        published.map(|m| m.epoch),
+        settled,
+    ))
 }
 
 /// `dev rebalance --watch`: a look every `every`, each through `on` with the tracker's view,

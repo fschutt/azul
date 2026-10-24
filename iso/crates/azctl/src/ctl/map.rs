@@ -83,6 +83,11 @@ pub struct Draft {
     /// Disks that `server confirm` refused, with the reason, until the server is confirmed again.
     #[serde(default)]
     pub refused: Vec<RefusedDisk>,
+    /// The cluster-map editor's steps on the draft, oldest first: who did what and when, and the
+    /// map before each (its Undo puts that back). The command line and the Add-server wizard
+    /// change the draft without a step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<super::mapedit::DraftStep>,
 }
 
 impl Draft {
@@ -97,6 +102,7 @@ impl Draft {
                 pending: Vec::new(),
                 serials: BTreeMap::new(),
                 refused: Vec::new(),
+                steps: Vec::new(),
             },
             None => Draft {
                 v: 1,
@@ -106,6 +112,7 @@ impl Draft {
                 pending: Vec::new(),
                 serials: BTreeMap::new(),
                 refused: Vec::new(),
+                steps: Vec::new(),
             },
         }
     }

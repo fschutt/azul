@@ -49,6 +49,7 @@ pub mod keychain;
 pub mod localrun;
 pub mod locate;
 pub mod map;
+pub mod mapedit;
 pub mod net;
 pub mod netops;
 pub mod node_admin;

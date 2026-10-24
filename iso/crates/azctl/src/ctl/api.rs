@@ -12,6 +12,14 @@ pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
+/// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
+/// `map_preview`), and what a layout survives, computed here without Turso.
+pub use super::mapedit::{
+    capacity, confirmed, next_states, rule_options, survival, Capacity, Change, DcTile, DiskTile,
+    Edit, EditError, EditorDoc, Mark, Preview, Problem, RuleChoice, RuleOption, ServerTile, Shape,
+    StepLine, Survives, TestGap,
+};
+pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
 pub use super::out::Action;
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
@@ -218,6 +226,65 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
     call(io, None, |cfg, _| async move {
         let ops = super::ops::Ops::new(cfg, super::dev::DEV_ENV.to_string())?;
         super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
+    })
+}
+
+// ---- the cluster-map editor -----------------------------------------------------------------------
+
+/// The speed a preview estimates its time at when the caller names none, bytes a second.
+pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = super::map::DEFAULT_LINK_BYTES_PER_SEC;
+
+/// What the cluster-map editor shows of `env`: the published map and the draft on this computer
+/// as a picture, the rules with what each survives, the space, the changes, the steps, what
+/// stands in the way. Reads Turso; changes nothing.
+pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::load(&ctl, &env, None).await
+    })
+}
+
+/// One step on `env`'s draft (`Edit::Discard` drops it, `Edit::Undo` takes the newest step
+/// back); the editor's view after it. A step the editor refuses changes nothing and comes back
+/// as [`EditorDoc::refused`].
+pub fn map_edit(io: Io, env: Option<&str>, edit: &Edit) -> Result<EditorDoc, Failure> {
+    let edit = edit.clone();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::edit(&ctl, &env, &edit).await
+    })
+}
+
+/// The preview of publishing `env`'s draft (`map plan`): what moves, how long it takes at
+/// `link_bytes_per_sec` (none: [`DEFAULT_LINK_BYTES_PER_SEC`]), the protection before, during
+/// and after, what stops it. May wait up to a minute for a passed disk test's record.
+pub fn map_preview(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Preview, Failure> {
+    let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::preview_of(&ctl, &env, link).await
+    })
+}
+
+/// Signs `env`'s draft with this computer's cluster-map key and publishes it (`map apply
+/// --yes`): the caller showed its preview and the operator confirmed it.
+pub fn map_apply(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Action, Failure> {
+    let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::apply(&ctl, &env, link).await
+    })
+}
+
+/// One look at how `env`'s data moves after a change: the local environment's nodes, else the
+/// servers' heartbeats. The caller keeps a [`Tracker`] for the rate and the time to go.
+pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        if super::dev::is_dev(&env) {
+            return super::rebalance::rebalance().await;
+        }
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::mapedit::progress(&ctl, &env).await
     })
 }
 
