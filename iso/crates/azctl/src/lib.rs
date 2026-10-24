@@ -74,6 +74,9 @@ mod ctx;
 /// The local test environment's settings (paths, services, VMs, the presets' shapes) and where
 /// discovery finds what is not set.
 pub mod localcfg;
+/// The local stack as one thing: its parts, the order they start in, their addresses on the port
+/// base, and the state each part and the whole stack is in.
+pub mod localstack;
 
 #[cfg(feature = "host")]
 mod ctl;

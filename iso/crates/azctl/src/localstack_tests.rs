@@ -217,7 +217,7 @@ fn each_part_names_the_processes_it_runs() {
         .copied()
         .collect();
     for name in STACK_PROCESSES {
-        assert!(all.contains(name), "{name} belongs to a part");
+        assert!(all.contains(&name), "{name} belongs to a part");
     }
 }
 
