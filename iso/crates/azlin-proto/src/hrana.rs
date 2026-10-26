@@ -791,6 +791,40 @@ mod tests {
         assert_eq!(c.token(), None, "an empty token is none, as in Client::new");
     }
 
+    /// A transport that records every request's body and answers one empty result.
+    #[derive(Default, Clone)]
+    struct Bodies {
+        sent: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl HttpPost for Bodies {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            let v = serde_json::from_slice(&body).unwrap_or_default();
+            self.sent.lock().unwrap().push(v);
+            let ok = r#"{"results":[{"type":"ok","response":{"type":"batch","result":{"step_results":[],"step_errors":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+            Box::pin(async move { Ok((200, ok.as_bytes().to_vec())) })
+        }
+    }
+
+    /// FULLFLOW26: on sqld two transactions that read before they write, begun deferred, fail
+    /// each other with "database is locked" (the token server's renewal and its drive pool's
+    /// refill, at once); begun immediate, the second waits for the first's write lock.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_transaction_takes_the_write_lock_at_its_begin() {
+        let c = Client::new(Bodies::default(), "http://127.0.0.1:8080", None);
+        let _ = ready(c.transaction(&[Stmt::new("select 1", vec![])]));
+        let sent = c.http().sent.lock().unwrap().clone();
+        let steps = &sent[0]["requests"][0]["batch"]["steps"];
+        assert_eq!(steps[0]["stmt"]["sql"], "BEGIN IMMEDIATE", "{steps}");
+    }
+
     #[test]
     fn a_tokens_expiry_is_read_from_its_claims() {
         let claims = br#"{"a":"rw","exp":1798588800,"iat":1790812800}"#;
