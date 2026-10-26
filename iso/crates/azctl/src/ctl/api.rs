@@ -18,6 +18,8 @@ pub use super::archive::{ArchiveRow, ReviewDoc, ReviewRow, VerifiedExport, CONTA
 pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
+/// `block placement`: every block's (or one block's) placement and its warnings.
+pub use super::fleet::{BlockPlacement, PlacementDoc};
 /// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
 pub use super::github::{repo_name_ok, repo_of_remote, TOKEN_SECRET as CI_TOKEN};
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
@@ -43,6 +45,7 @@ pub use super::setup::{
     EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState,
     SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
 };
+pub use azlin_proto::control::SlotPlace;
 pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.

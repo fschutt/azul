@@ -91,30 +91,30 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         .blocks
         .iter()
         .flat_map(|b| {
-            b.nodes.iter().map(move |n| {
-                Row::texts(vec![
-                    b.name.clone(),
-                    n.name.clone(),
-                    if n.datacenter.is_empty() {
-                        t("azctl-overview-not-known")
-                    } else {
-                        n.datacenter.clone()
+            b.slots.iter().map(move |n| {
+                let row = Row::texts(vec![
+                    b.block.clone(),
+                    n.node.clone().unwrap_or_else(|| "-".to_string()),
+                    match n.datacenter.as_deref() {
+                        Some(dc) if !dc.trim().is_empty() => dc.to_string(),
+                        _ => t("azctl-overview-not-known"),
                     },
                     n.site.clone().unwrap_or_else(|| "-".to_string()),
-                    n.location.clone().unwrap_or_else(|| "-".to_string()),
-                ])
-                .with_menu(crate::ui::node_menu(&n.name))
+                ]);
+                match &n.node {
+                    Some(node) => row.with_menu(crate::ui::node_menu(node)),
+                    None => row,
+                }
             })
         })
         .collect();
     body.add_child(table(
         "placement-table",
         &[
-            ("azctl-overview-col-block", 14.0),
-            ("azctl-overview-col-node", 14.0),
-            ("azctl-overview-col-datacenter", 26.0),
-            ("azctl-overview-col-site", 24.0),
-            ("azctl-overview-col-location", 22.0),
+            ("azctl-overview-col-block", 16.0),
+            ("azctl-overview-col-node", 18.0),
+            ("azctl-overview-col-datacenter", 36.0),
+            ("azctl-overview-col-site", 30.0),
         ],
         rows,
         app,

@@ -1234,9 +1234,9 @@ def real_body(args, logs, out):
         window = next_plan_window(app, action, lambda: app.click(selector=P + button))
         app.click_exact("Cancel", window=window)
         app.until("the decline of %s" % action, lambda: app.last("AZCTL_DECLINED") == action)
-        # `secrets list` has no repo in dev; `block placement` is RCLUSTER17's and answers usage
-        # until it is merged (the Placement card says so instead of a warning)
-        allowed = ("keys not_configured", "overview usage")
+        # `secrets list` has no repo in dev; `block placement` answers every block's (with its
+        # warnings: exit 1, a document all the same)
+        allowed = ("keys not_configured",)
         errors = [e for e in app.printed("AZCTL_ERROR") if e not in allowed]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)

@@ -1744,41 +1744,20 @@ pub struct NodeBoot {
     pub dropped: i64,
 }
 
-/// `block placement` (RCLUSTER17; its shape as AzCtl reads it until the real one lands).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct PlacementDoc {
-    pub blocks: Vec<BlockPlacement>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct BlockPlacement {
-    pub name: String,
-    pub nodes: Vec<PlacedNode>,
-    pub datacenters: i64,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct PlacedNode {
-    pub name: String,
-    pub site: Option<String>,
-    pub location: Option<String>,
-    pub datacenter: String,
-}
+// `block placement` (every block's) is the library's own struct (azctl::api), the same the CLI
+// prints as JSON.
+pub use azctl::api::{BlockPlacement, PlacementDoc, SlotPlace};
 
 /// Every block of `status` that would not survive the loss of one datacenter: one holding more
 /// than `m` of its `k + m` pieces (a node per slot), or one whose nodes' datacenters are not all
 /// known. The user's production layout (4+2 over three datacenters, two pieces each) has none.
-/// `block placement`'s own warnings are added as they came.
+/// The words are AzCtl's own (the library's warnings are English and say the same).
 #[must_use]
 pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<String> {
     let mut out = Vec::new();
     for b in &status.blocks {
         let pieces = b.nodes.len();
-        let Some(p) = placement.blocks.iter().find(|p| p.name == b.name) else {
+        let Some(p) = placement.blocks.iter().find(|p| p.block == b.name) else {
             out.push(t_args(
                 "azctl-placement-unknown-block",
                 &[("block", Arg::from(&b.name))],
@@ -1787,7 +1766,13 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
         };
         let mut per_dc: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for n in &b.nodes {
-            match p.nodes.iter().find(|x| x.name == n.name).map(|x| x.datacenter.trim()) {
+            let dc = p
+                .slots
+                .iter()
+                .find(|x| x.node.as_deref() == Some(n.name.as_str()))
+                .and_then(|x| x.datacenter.as_deref())
+                .map(str::trim);
+            match dc {
                 Some(dc) if !dc.is_empty() => *per_dc.entry(dc).or_insert(0) += 1,
                 _ => out.push(t_args(
                     "azctl-placement-unknown-node",
@@ -1810,7 +1795,6 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
                 ));
             }
         }
-        out.extend(p.warnings.iter().map(|w| format!("{}: {w}", b.name)));
     }
     out
 }

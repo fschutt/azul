@@ -616,7 +616,8 @@ pub fn failure_domain(n: &Node) -> Option<String> {
 }
 
 /// One piece position of a block and where its node stands.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SlotPlace {
     pub slot: u32,
     pub node: Option<String>,

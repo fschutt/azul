@@ -450,7 +450,6 @@ azctl-overview-not-known = not known
 azctl-overview-col-block = Block
 azctl-overview-col-datacenter = Datacenter
 azctl-overview-col-site = Site
-azctl-overview-col-location = Location
 azctl-placement-unknown-block = { $block }: placement not known
 azctl-placement-unknown-node = { $block }: the datacenter of { $node } is not known
 azctl-placement-cannot-survive = { $block } would lose data if { $dc } failed: { $held } of its { $pieces } pieces lie there, and it can lose only { $m }

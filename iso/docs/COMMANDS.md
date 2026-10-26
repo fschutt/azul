@@ -246,13 +246,13 @@ Options:
 
 #### `azctl block placement`
 
-Where a block's pieces live: the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
+Where a block's pieces live (every block's when none is named): the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
 
 ```
-azctl block placement [OPTIONS] <BLOCK>
+azctl block placement [OPTIONS] [BLOCK]
 
 Arguments:
-  <BLOCK>  
+  [BLOCK]  
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)

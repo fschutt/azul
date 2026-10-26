@@ -1,5 +1,11 @@
 {"contract":1,"command":"block placement","env":"dev","at":1759900000,
- "blocks":[{"name":"b1","nodes":[{"name":"n1","site":"fsn1-dc8","location":"fsn1","datacenter":"FSN1-DC8"},
-   {"name":"n2","site":"fsn1-dc8","location":"fsn1","datacenter":"FSN1-DC8"},
-   {"name":"n3","site":"nbg1-dc3","location":"nbg1","datacenter":"NBG1-DC3"}],
-   "datacenters":2,"warnings":[]}]}
+ "blocks":[{"block":"b1","k":2,"m":1,
+   "slots":[{"slot":0,"node":"n1","site":"fsn1","datacenter":"FSN1-DC8"},
+   {"slot":1,"node":"n2","site":"fsn1","datacenter":"FSN1-DC8"},
+   {"slot":2,"node":"n3","site":"nbg1","datacenter":"NBG1-DC3"}],
+   "per_datacenter":{"fsn1/FSN1-DC8":2,"nbg1/NBG1-DC3":1},"max_per_datacenter":2,
+   "survives_datacenter_loss":false,
+   "verdict":"losing fsn1/FSN1-DC8 leaves 1 of the 2 pieces a chunk needs",
+   "production_rule":"4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)",
+   "follows_production_rule":false,
+   "warnings":["block b1 does NOT survive the loss of one datacenter: losing fsn1/FSN1-DC8 leaves 1 of the 2 pieces a chunk needs"]}]}

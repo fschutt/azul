@@ -448,7 +448,6 @@ azctl-overview-not-known = unbekannt
 azctl-overview-col-block = Block
 azctl-overview-col-datacenter = Rechenzentrum
 azctl-overview-col-site = Standort
-azctl-overview-col-location = Ort
 azctl-placement-unknown-block = { $block }: Platzierung unbekannt
 azctl-placement-unknown-node = { $block }: das Rechenzentrum von { $node } ist unbekannt
 azctl-placement-cannot-survive = { $block } würde Daten verlieren, wenn { $dc } ausfiele: { $held } seiner { $pieces } Teile liegen dort, und er darf nur { $m } verlieren

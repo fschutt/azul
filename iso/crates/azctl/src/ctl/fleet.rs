@@ -9,6 +9,7 @@ use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::node_toml::{Dev, Ports, Tls};
 use azlin_proto::s3req::S3Client;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
@@ -1505,9 +1506,34 @@ pub async fn sync_datacenters(
 /// The production placement (DECISIONS-2026-10-10): 4+2 over 3 datacenters, 2 pieces each.
 pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)";
 
+/// `block placement <block>`'s document: where the block's pieces live and the loud warnings
+/// (it does not survive the loss of a datacenter; live off the production rule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockPlacement {
+    pub block: String,
+    pub k: u32,
+    pub m: u32,
+    pub slots: Vec<azlin_proto::control::SlotPlace>,
+    pub per_datacenter: std::collections::BTreeMap<String, u32>,
+    pub max_per_datacenter: u32,
+    pub survives_datacenter_loss: bool,
+    pub verdict: String,
+    pub production_rule: String,
+    pub follows_production_rule: bool,
+    pub warnings: Vec<String>,
+}
+
+/// `block placement` without a block: every block's placement.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlacementDoc {
+    pub blocks: Vec<BlockPlacement>,
+}
+
 /// `block placement <block>`: the placement and the loud warnings (wrong layout, unknown
 /// datacenters, too many pieces in one).
-pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> (Value, Vec<String>) {
+pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> BlockPlacement {
     let mut warnings = Vec::new();
     if !p.survives_datacenter_loss {
         warnings.push(format!(
@@ -1527,20 +1553,19 @@ pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> (Value
             p.block, p.k, p.m
         ));
     }
-    let doc = json!({
-        "block": p.block,
-        "k": p.k,
-        "m": p.m,
-        "slots": p.slots,
-        "per_datacenter": p.per_datacenter,
-        "max_per_datacenter": p.max_per_datacenter,
-        "survives_datacenter_loss": p.survives_datacenter_loss,
-        "verdict": p.verdict,
-        "production_rule": PRODUCTION_LAYOUT,
-        "follows_production_rule": production,
-        "warnings": warnings,
-    });
-    (doc, warnings)
+    BlockPlacement {
+        block: p.block.clone(),
+        k: p.k,
+        m: p.m,
+        slots: p.slots.clone(),
+        per_datacenter: p.per_datacenter.clone(),
+        max_per_datacenter: p.max_per_datacenter,
+        survives_datacenter_loss: p.survives_datacenter_loss,
+        verdict: p.verdict.clone(),
+        production_rule: PRODUCTION_LAYOUT.to_string(),
+        follows_production_rule: production,
+        warnings,
+    }
 }
 
 /// The text of `block placement`.

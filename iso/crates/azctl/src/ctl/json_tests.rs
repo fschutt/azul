@@ -116,6 +116,37 @@ fn an_error_document_names_its_kind_and_its_message() {
     );
 }
 
+/// The Overview asks `block placement` without a block (it was a usage error, exit 2): every
+/// block's placement, in the library's struct the GUI reads back.
+#[test]
+fn block_placement_without_a_block_is_every_blocks() {
+    use clap::Parser;
+    for c in ["azctl block placement", "azctl block placement b1"] {
+        let r = super::Cli::try_parse_from(c.split_whitespace());
+        assert!(r.is_ok(), "`{c}`: {:?}", r.err().map(|e| e.to_string()));
+    }
+    let nodes: Vec<Node> = (0..3)
+        .map(|i| Node {
+            datacenter: Some(format!("dc{}", i + 1)),
+            ..node(i + 1, 1, u32::try_from(i).unwrap())
+        })
+        .collect();
+    let b = block(1, "b1");
+    let doc = super::fleet::PlacementDoc {
+        blocks: vec![super::fleet::placement_doc(
+            &azlin_proto::control::placement(&b, &nodes),
+            true,
+        )],
+    };
+    let v = serde_json::to_value(&doc).unwrap();
+    assert_eq!(v["blocks"][0]["block"], "b1");
+    assert_eq!(v["blocks"][0]["slots"][2]["datacenter"], "dc3");
+    assert_eq!(v["blocks"][0]["survives_datacenter_loss"], true);
+    assert!(v["blocks"][0]["warnings"].as_array().unwrap().is_empty());
+    let back: crate::ctl::api::PlacementDoc = serde_json::from_value(v).unwrap();
+    assert_eq!(back, doc, "the GUI reads the library's struct back");
+}
+
 #[test]
 fn the_kind_of_an_error_comes_from_its_cause() {
     assert_eq!(

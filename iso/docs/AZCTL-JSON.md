@@ -640,6 +640,25 @@ device token), and the opt-in client error counts.
    "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null}]}
 ```
 
+### `block placement [<block>]`
+
+Where a block's pieces live: each slot's node, site and datacenter, the pieces per datacenter,
+whether the block survives the loss of one datacenter, and the warnings (exit 1 when there are
+any). Without a block, every block's under `blocks` (the AzCtl Overview's Placement card). The
+library's struct: `azctl::api::BlockPlacement`, `azctl::api::PlacementDoc`.
+
+```json
+{"contract":1,"command":"block placement","env":"dev","at":1759900000,
+ "blocks":[{"block":"b1","k":2,"m":1,
+   "slots":[{"slot":0,"node":"n1","site":null,"datacenter":"dev1"}],
+   "per_datacenter":{"dev1":3},"max_per_datacenter":3,"survives_datacenter_loss":false,
+   "verdict":"...","production_rule":"4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)",
+   "follows_production_rule":false,
+   "warnings":["block b1 does NOT survive the loss of one datacenter: ..."]}]}
+```
+
+With a block, the document is that block's object itself (no `blocks`).
+
 ### `node logs <node> [--boot] [--follow] [--since <secs>] [--level warn] [--limit 500]`
 
 What the node's init and `azinit logship` reported to Turso, with no ssh (`node_logs`, `node_boot`,

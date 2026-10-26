@@ -4,8 +4,8 @@
 
 use crate::actions;
 use crate::model::{
-    parse, placement_warnings, BlockPlacement, BlockStatus, Body, NodeStatus, Parsed, PlacedNode,
-    PlacementDoc, StatusDoc,
+    parse, placement_warnings, BlockPlacement, BlockStatus, Body, NodeStatus, Parsed, PlacementDoc,
+    SlotPlace, StatusDoc,
 };
 use crate::pages::{Filters, Page};
 
@@ -101,7 +101,10 @@ fn every_coverage_document_reads_into_its_own_view() {
         other => panic!("{other:?}"),
     }
     match body(fixture!("block-placement.json")) {
-        Body::Placement(p) => assert_eq!(p.blocks[0].nodes[2].datacenter, "NBG1-DC3"),
+        Body::Placement(p) => {
+            assert_eq!(p.blocks[0].slots[2].datacenter.as_deref(), Some("NBG1-DC3"));
+            assert_eq!(p.blocks[0].block, "b1");
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -165,13 +168,15 @@ fn block(name: &str, k: u32, m: u32, nodes: &[&str]) -> BlockStatus {
 
 fn placed(name: &str, nodes: &[(&str, &str)]) -> BlockPlacement {
     BlockPlacement {
-        name: name.into(),
-        nodes: nodes
+        block: name.into(),
+        slots: nodes
             .iter()
-            .map(|(n, dc)| PlacedNode {
-                name: (*n).into(),
-                datacenter: (*dc).into(),
-                ..PlacedNode::default()
+            .zip(0..)
+            .map(|((n, dc), slot)| SlotPlace {
+                slot,
+                node: Some((*n).into()),
+                datacenter: Some((*dc).into()),
+                ..SlotPlace::default()
             })
             .collect(),
         ..BlockPlacement::default()

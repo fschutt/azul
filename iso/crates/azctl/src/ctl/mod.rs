@@ -2781,10 +2781,11 @@ pub enum BlockCmd {
         backend: String,
     },
     List,
-    /// Where a block's pieces live: the datacenter of each slot, the pieces per datacenter, and
-    /// whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each).
+    /// Where a block's pieces live (every block's when none is named): the datacenter of each
+    /// slot, the pieces per datacenter, and whether the block survives the loss of one datacenter
+    /// (production: 4+2 over 3, 2 each).
     Placement {
-        block: String,
+        block: Option<String>,
     },
     /// Seal the block secrets for the current and the next epoch (run monthly, or by cron).
     SecretRotate {
@@ -3969,14 +3970,39 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 BlockCmd::Placement { block } => {
-                    let b = ctl.block_by_name(&block).await?;
-                    let nodes = ctl.nodes(Some(b.id)).await?;
-                    let p = azlin_proto::control::placement(&b, &nodes);
+                    let blocks = match &block {
+                        Some(name) => vec![ctl.block_by_name(name).await?],
+                        None => ctl.blocks().await?,
+                    };
+                    let nodes = ctl.nodes(None).await?;
                     // the trial and dev environments run 2+1 on purpose; live must follow the rule
                     let trial = e != "live";
-                    let (doc, warnings) = fleet::placement_doc(&p, trial);
-                    out::emit(&doc, |_| fleet::placement_text(&p, &warnings))?;
-                    if !warnings.is_empty() {
+                    let placed: Vec<_> = blocks
+                        .iter()
+                        .map(|b| {
+                            let p = azlin_proto::control::placement(b, &nodes);
+                            let doc = fleet::placement_doc(&p, trial);
+                            (p, doc)
+                        })
+                        .collect();
+                    let text = || {
+                        placed
+                            .iter()
+                            .map(|(p, d)| fleet::placement_text(p, &d.warnings))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    let warned = placed.iter().any(|(_, d)| !d.warnings.is_empty());
+                    match (block, placed.first()) {
+                        (Some(_), Some((_, doc))) => out::emit(doc, |_| text())?,
+                        _ => {
+                            let doc = fleet::PlacementDoc {
+                                blocks: placed.iter().map(|(_, d)| d.clone()).collect(),
+                            };
+                            out::emit(&doc, |_| text())?;
+                        }
+                    }
+                    if warned {
                         return Ok(1);
                     }
                 }
