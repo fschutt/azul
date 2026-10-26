@@ -85,8 +85,17 @@ pub fn tip(anchor: Dom, key: &str) -> Dom {
 #[must_use]
 pub fn info(key: &str) -> Dom {
     tip(Dom::create_icon("info").with_css(look::INFO), key)
-        .with_accessibility_name(t(key))
+        .with_accessibility_assign(AccessibilityInfo::named(t(key), AccessibilityRole::Graphic))
         .with_tab_index(TabIndex::Auto)
+}
+
+/// `dom` (an icon beside words that name it) as decoration a screen reader skips.
+#[must_use]
+pub fn decorative(dom: Dom) -> Dom {
+    dom.with_accessibility_info(AccessibilityInfo {
+        role: AccessibilityRole::Nothing,
+        ..AccessibilityInfo::default()
+    })
 }
 
 /// A block of text with `css` (a `<p>` without the UA margin).
@@ -570,14 +579,8 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
             r.add_child(div(&format!("{wrap} width: {share}%;")).with_child(cell));
         }
         if let Some(act) = pick {
-            r = r
-                .with_tab_index(TabIndex::Auto)
-                .with_accessibility_name(label)
-                .with_callback(
-                    EventFilter::Hover(HoverEventFilter::Click),
-                    act_ref(app, act),
-                    on_act,
-                );
+            // a row a click opens: a row of the table, its words its name
+            r = r.clickable_as(&label, AccessibilityRole::Row, act_ref(app, act), on_act);
         }
         t.add_child(r);
     }
@@ -739,7 +742,10 @@ pub fn meter(fill: f64, marks: &[f64], tone: Tone, label: &str) -> Dom {
     #[allow(clippy::cast_possible_truncation)] // a percentage
     let width = (fill.clamp(0.0, 1.0) * 100.0) as f32;
     let mut track = div(look::METER)
-        .with_accessibility_name(format!("{}: {}", t_label(label), format::percent(fill)))
+        .with_accessibility_assign(AccessibilityInfo::named(
+            format!("{}: {}", t_label(label), format::percent(fill)),
+            AccessibilityRole::ProgressBar,
+        ))
         .with_child(div(&format!(
             "height: 100%; width: {width}%; {}",
             tone.css()
@@ -908,9 +914,9 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
         )],
     )
     .with_id(ids::id(ids::PROGRESS))
-    .with_accessibility_name(t_args(
-        "azctl-frame-running-name",
-        &[("label", Arg::from(job_name(job)))],
+    .with_accessibility_assign(AccessibilityInfo::named(
+        t_args("azctl-frame-running-name", &[("label", Arg::from(job_name(job)))]),
+        AccessibilityRole::Grouping,
     ));
     let lines = job.progress.lines();
     let skip = lines.len().saturating_sub(12);
@@ -1075,7 +1081,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     );
     let mut list = div(look::SIDEBAR_LIST)
         .with_id(ids::id(ids::SIDEBAR))
-        .with_accessibility_name(t("azctl-sidebar-pages"));
+        .with_accessibility_assign(AccessibilityInfo::named(t("azctl-sidebar-pages"), AccessibilityRole::Grouping));
     for page in Page::ALL {
         if page == Page::Local && !local_listed(s, &light) {
             continue;
@@ -1086,22 +1092,18 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
         } else {
             look::NAV_ROW.to_string()
         };
+        let name = if current {
+            t_args("azctl-sidebar-shown", &[("page", Arg::from(t(page.title())))])
+        } else {
+            t(page.title())
+        };
+        // a row of the sidebar goes to its page: a link; its icon only decorates the words
         let mut row = Dom::create_div()
             .with_css(css)
             .with_id(ids::nav(page.name()))
-            .with_tab_index(TabIndex::Auto)
-            .with_accessibility_name(if current {
-                t_args("azctl-sidebar-shown", &[("page", Arg::from(t(page.title())))])
-            } else {
-                t(page.title())
-            })
-            .with_callback(
-                EventFilter::Hover(HoverEventFilter::Click),
-                act_ref(app, Act::Page(page)),
-                on_act,
-            )
-            .with_child(Dom::create_icon(page.icon()).with_css(look::NAV_ICON))
-            .with_child(div(look::NAV_LABEL).with_child(text(tr(page.title()))));
+            .with_child(decorative(Dom::create_icon(page.icon()).with_css(look::NAV_ICON)))
+            .with_child(div(look::NAV_LABEL).with_child(text(tr(page.title()))))
+            .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Page(page)), on_act);
         if let Some((count, alert)) = nav_badge(s, page) {
             row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
         }
@@ -1136,22 +1138,17 @@ fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
             look::NAV_SUBROW.to_string()
         };
         let name = t(section.title);
+        let name = if i == shown {
+            t_args("azctl-sidebar-shown", &[("page", Arg::from(name))])
+        } else {
+            name
+        };
         group.add_child(
             Dom::create_div()
                 .with_css(css)
                 .with_id(ids::id(&format!("nav-{}-{}", page.name(), section.name)))
-                .with_tab_index(TabIndex::Auto)
-                .with_accessibility_name(if i == shown {
-                    t_args("azctl-sidebar-shown", &[("page", Arg::from(name))])
-                } else {
-                    name
-                })
-                .with_callback(
-                    EventFilter::Hover(HoverEventFilter::Click),
-                    act_ref(app, Act::Section(page, i)),
-                    on_act,
-                )
-                .with_child(div(look::NAV_LABEL).with_child(text(tr(section.title)))),
+                .with_child(div(look::NAV_LABEL).with_child(text(tr(section.title))))
+                .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Section(page, i)), on_act),
         );
     }
     Some(group)

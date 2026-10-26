@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use azul::error::ResultParsedSvgSvgParseError;
+use azul::dom::{AccessibilityInfo, AccessibilityRole};
 use azul::image::ImageRef;
 use azul::prelude::*;
 use azul::svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions};
@@ -914,7 +915,7 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     for (title, light, dark) in &s.price_charts.images {
         charts.add_child(
             Dom::create_image(light.clone())
-                .with_accessibility_name(title.as_str())
+                .with_accessibility_assign(AccessibilityInfo::named(title.as_str(), AccessibilityRole::Chart))
                 .with_css(format!(
                     "width: {CHART_WIDTH}px; height: {}px; flex-shrink: 0; margin: 6px 0px; @media (prefers-color-scheme: dark) {{ display: none; }}",
                     CHART_WIDTH / 2
@@ -922,7 +923,7 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         );
         charts.add_child(
             Dom::create_image(dark.clone())
-                .with_accessibility_name(title.as_str())
+                .with_accessibility_assign(AccessibilityInfo::named(title.as_str(), AccessibilityRole::Chart))
                 .with_css(format!(
                     "width: {CHART_WIDTH}px; height: {}px; flex-shrink: 0; margin: 6px 0px; display: none; @media (prefers-color-scheme: dark) {{ display: flex; }}",
                     CHART_WIDTH / 2
