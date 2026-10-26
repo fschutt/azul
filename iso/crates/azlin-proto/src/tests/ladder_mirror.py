@@ -7,6 +7,7 @@ numbers, div_euclid where a value can be negative), so both print the same cents
 
     python3 ladder_mirror.py            # the default table at the standard sizes
     python3 ladder_mirror.py --json     # the whole default table, both periods, as JSON
+    python3 ladder_mirror.py --table-2026-10-14   # against the table the default seed is frozen on
 """
 
 import json
@@ -14,7 +15,8 @@ import sys
 
 MICRO = 1_000_000
 
-COMPETITORS = {
+# The table of 2026-10-14 (version 1): the `default` seed ladder is computed from it.
+COMPETITORS_2026_10_14 = {
     "version": 1,
     "read_on": "2026-10-14",
     "plans": [
@@ -35,6 +37,19 @@ COMPETITORS = {
         ("pCloud", "Premium 500 GB", 500, 499, 4999, "https://www.pcloud.com/cloud-storage-pricing-plans.html"),
         ("pCloud", "Premium Plus 2 TB", 2000, 999, 9999, "https://www.pcloud.com/cloud-storage-pricing-plans.html"),
         ("pCloud", "Ultra 10 TB", 10000, 2999, 29999, "https://www.pcloud.com/cloud-storage-pricing-plans.html"),
+    ],
+}
+
+# The seed table (version 2): Filen added on 2026-10-24, its binary sizes as decimal GB rounded down.
+COMPETITORS = {
+    "version": 2,
+    "read_on": "2026-10-24",
+    "plans": COMPETITORS_2026_10_14["plans"] + [
+        ("Filen", "Starter 100 GiB (yearly only)", 107, None, 1199, "https://filen.io/pricing"),
+        ("Filen", "Pro I 200 GiB", 214, 199, 1999, "https://filen.io/pricing"),
+        ("Filen", "Pro II 500 GiB", 536, 399, 3999, "https://filen.io/pricing"),
+        ("Filen", "Pro III 2 TiB", 2199, 899, 8999, "https://filen.io/pricing"),
+        ("Filen", "Pro X 10 TiB", 10995, 3999, 39999, "https://filen.io/pricing"),
     ],
 }
 
@@ -240,7 +255,8 @@ def margin(n, gross, period, fill, cost, p=PARAMS):
 
 
 def main():
-    rows = table()
+    plans = COMPETITORS_2026_10_14["plans"] if "--table-2026-10-14" in sys.argv else COMPETITORS["plans"]
+    rows = table(plans=plans)
     if "--json" in sys.argv:
         print(json.dumps(rows))
         return

@@ -1304,7 +1304,7 @@ fn draft(name: &str, tiers: Vec<LadderTier>, note: &str) -> Ladder {
 pub fn seeds() -> Vec<Ladder> {
     let mut out = Vec::new();
     let params = LadderParams::default();
-    if let Ok(rows) = ladder::freeze(&params, &ladder::seed_competitors()) {
+    if let Ok(rows) = ladder::freeze(&params, &ladder::competitors_2026_10_14()) {
         let tiers = rows
             .iter()
             .map(|r| tier(r.size_gb, r.month_cents, r.year_cents, false))

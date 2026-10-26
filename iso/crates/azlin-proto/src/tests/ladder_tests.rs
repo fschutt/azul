@@ -35,15 +35,16 @@ fn the_envelope_is_the_cheapest_plan_at_least_as_big() {
     assert_eq!(c.validate(), Ok(()));
     let at = |gb: u32, period: Period| c.envelope(gb, period, "EUR").map(|(cents, _)| cents);
     assert_eq!(at(50, Period::Month), Some(99), "iCloud 50 GB");
-    assert_eq!(at(150, Period::Month), Some(299), "iCloud 200 GB");
-    assert_eq!(at(300, Period::Month), Some(499), "pCloud 500 GB");
+    assert_eq!(at(150, Period::Month), Some(199), "Filen Pro I 200 GiB");
+    assert_eq!(at(300, Period::Month), Some(399), "Filen Pro II 500 GiB");
     assert_eq!(at(2500, Period::Month), Some(2199), "Google 5 TB");
     assert_eq!(at(11_000, Period::Month), Some(5999), "iCloud 12 TB");
     assert_eq!(at(13_000, Period::Month), None, "nobody sells more");
-    assert_eq!(at(50, Period::Year), Some(1999), "Google 100 GB");
-    assert_eq!(at(150, Period::Year), Some(4788), "Proton 200 GB");
+    assert_eq!(at(50, Period::Year), Some(1199), "Filen Starter 100 GiB");
+    assert_eq!(at(150, Period::Year), Some(1999), "Filen Pro I 200 GiB");
     assert_eq!(at(10_000, Period::Year), Some(29_999), "pCloud 10 TB");
-    assert_eq!(at(10_050, Period::Year), None);
+    assert_eq!(at(10_050, Period::Year), Some(39_999), "Filen Pro X 10 TiB");
+    assert_eq!(at(11_000, Period::Year), None);
     let (_, plan) = c.envelope(10_000, Period::Month, "EUR").expect("10 TB");
     assert_eq!((plan.provider.as_str(), plan.size_gb), ("pCloud", 10_000));
     assert_eq!(c.envelope(50, Period::Month, "USD"), None, "no USD plans");
@@ -90,8 +91,16 @@ fn the_default_ladder_matches_or_undercuts_every_competitor_up_to_ten_tb() {
     let month = |gb: u32| row(&rows, gb).month_cents;
     assert_eq!(month(50), 99, "iCloud's 50 GB, the floor allows no less");
     assert_eq!(month(100), 149, "25 % under Google's 1.99");
-    assert_eq!(month(1000), 899, "10 % under Proton's 9.99");
-    assert_eq!(month(5000), 2199, "Google's 5 TB");
+    assert_eq!(
+        month(1000),
+        649,
+        "550 GB's price per GB (3.49), one point up; Filen's 2 TiB is 8.99"
+    );
+    assert_eq!(
+        month(5000),
+        1999,
+        "2 TB's price per GB (7.99), one point up; Google's 5 TB is 21.99"
+    );
     assert_eq!(month(10_000), 2999, "pCloud's 10 TB, the riskiest point");
     for gb in standard_sizes(&p, &c) {
         if gb > 10_000 {
@@ -271,7 +280,7 @@ fn a_scenario_adds_up_and_knows_when_the_server_is_sold_out() {
         permille: 1000,
     }];
     let s = scenario(&rows, &mix, 100, 0, 300, stage0, &p);
-    assert_eq!(s.revenue_cents_month, 75_546, "100 x 8.99 without VAT");
+    assert_eq!(s.revenue_cents_month, 54_538, "100 x 6.49 without VAT");
     let parts =
         s.revenue_cents_month - s.fees_cents_month - s.support_cents_month - s.infra_cents_month;
     assert!((parts - s.profit_cents_month).abs() <= 1, "{s:?}");

@@ -328,7 +328,7 @@ pub async fn draft_seed(ctl: &Ctl, dry_run: bool, yes: bool) -> anyhow::Result<A
         let d = Draft {
             ladder: l.clone(),
             params: computed.then(|| params.clone()),
-            competitors_version: computed.then_some(ladder::seed_competitors().version),
+            competitors_version: computed.then_some(ladder::competitors_2026_10_14().version),
         };
         save_draft(ctl, &l.name, &d).await?;
     }

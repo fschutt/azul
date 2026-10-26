@@ -112,15 +112,34 @@ fn the_seeds_are_valid_drafts_and_the_default_one_is_the_frozen_ladder_function(
     );
     let frozen = crate::ladder::freeze(
         &crate::ladder::LadderParams::default(),
-        &crate::ladder::seed_competitors(),
+        &crate::ladder::competitors_2026_10_14(),
     )
     .expect("freeze");
     for f in &frozen {
         let p = eur(default, &crate::ladder::size_id(f.size_gb));
         assert_eq!((p.month_cents, p.year_cents), (f.month_cents, f.year_cents));
     }
-    assert_eq!(eur(default, "1TB").month_cents, 899);
-    assert_eq!(eur(default, "10TB").month_cents, 2999);
+    // what the default seed sells (a dev token server without a signed ladder, the finance
+    // projection before one is signed) stays put when the competitor table grows
+    // (tests/ladder_mirror.py --table-2026-10-14)
+    let want = [
+        ("50GB", 99, 749),
+        ("100GB", 149, 1499),
+        ("200GB", 249, 2949),
+        ("500GB", 449, 4499),
+        ("1TB", 899, 8649),
+        ("2TB", 899, 8999),
+        ("3TB", 1349, 13_499),
+        ("5TB", 2199, 21_999),
+        ("6TB", 2649, 24_199),
+        ("10TB", 2999, 29_999),
+        ("12TB", 3599, 35_999),
+        ("20TB", 5999, 59_999),
+    ];
+    for (id, month, year) in want {
+        let p = eur(default, id);
+        assert_eq!((p.month_cents, p.year_cents), (month, year), "{id}");
+    }
     for l in &seeds[1..] {
         assert_eq!(
             ids(l),

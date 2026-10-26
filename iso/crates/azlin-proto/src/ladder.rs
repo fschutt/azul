@@ -227,12 +227,13 @@ impl Competitors {
     }
 }
 
-/// The plans read on 2026-10-14 (prices in EUR for Germany, including VAT).
+/// The plans read on 2026-10-14, Filen on 2026-10-24 (prices in EUR for Germany, including VAT).
 pub fn seed_competitors() -> Competitors {
     const ICLOUD: &str = "https://support.apple.com/en-us/108047";
     const GOOGLE: &str = "https://one.google.com/about/plans?hl=de&gl=DE";
     const PROTON: &str = "https://proton.me/drive/pricing?currency=EUR";
     const PCLOUD: &str = "https://www.pcloud.com/cloud-storage-pricing-plans.html";
+    const FILEN: &str = "https://filen.io/pricing";
     let plan = |provider: &str,
                 name: &str,
                 size_gb: u32,
@@ -248,9 +249,19 @@ pub fn seed_competitors() -> Competitors {
         read_on: "2026-10-14".to_string(),
         source: source.to_string(),
     };
+    let filen = |name: &str, size_gb: u32, month: Option<i64>, year: Option<i64>| Plan {
+        provider: "Filen".to_string(),
+        plan: name.to_string(),
+        size_gb,
+        month_cents: month,
+        year_cents: year,
+        currency: "EUR".to_string(),
+        read_on: "2026-10-24".to_string(),
+        source: FILEN.to_string(),
+    };
     Competitors {
-        version: 1,
-        read_on: "2026-10-14".to_string(),
+        version: 2,
+        read_on: "2026-10-24".to_string(),
         plans: vec![
             plan("iCloud+", "iCloud+ 50 GB", 50, Some(99), None, ICLOUD),
             plan("iCloud+", "iCloud+ 200 GB", 200, Some(299), None, ICLOUD),
@@ -345,9 +356,29 @@ pub fn seed_competitors() -> Competitors {
                 Some(29_999),
                 PCLOUD,
             ),
+            // Filen sells binary sizes (GiB, TiB); size_gb is the decimal equivalent, rounded down,
+            // so the envelope answers "does this plan cover n GB?" correctly. Read from the pricing
+            // page's own embedded plan data on 2026-10-24: no sale, no lifetime plans on offer.
+            filen("Starter 100 GiB (yearly only)", 107, None, Some(1199)),
+            filen("Pro I 200 GiB", 214, Some(199), Some(1999)),
+            filen("Pro II 500 GiB", 536, Some(399), Some(3999)),
+            filen("Pro III 2 TiB", 2199, Some(899), Some(8999)),
+            filen("Pro X 10 TiB", 10_995, Some(3999), Some(39_999)),
         ],
-        note: "Google One, iCloud+, Proton Drive and pCloud for consumers in Germany".to_string(),
+        note: "Google One, iCloud+, Proton Drive, pCloud and Filen for consumers in Germany"
+            .to_string(),
     }
+}
+
+/// The table of 2026-10-14 (version 1, before Filen): the `default` seed ladder is computed from
+/// it, so the prices that ladder sells stay what they were when the table grows.
+pub fn competitors_2026_10_14() -> Competitors {
+    let mut c = seed_competitors();
+    c.plans.retain(|p| p.read_on == "2026-10-14");
+    c.version = 1;
+    c.read_on = "2026-10-14".to_string();
+    c.note = "Google One, iCloud+, Proton Drive and pCloud for consumers in Germany".to_string();
+    c
 }
 
 /// Up to `up_to_gb` (inclusive) the undercut is `permille` of the competitors' price.
