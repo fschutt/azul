@@ -187,7 +187,7 @@ fn when_or_dash(at: Option<i64>) -> String {
 
 /// The images and the one being prepared.
 fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let doc = slot(s, "images", "azctl-images-slot", col);
+    let doc = slot(s, app, "images", "azctl-images-slot", col);
     let Some(Body::Images(d)) = doc.map(|d| &d.body) else {
         col.add_child(pending(s, "images", "azctl-images-slot"));
         return;
@@ -455,7 +455,7 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
 
 /// The hardware profiles: what each image line is built for, and which servers run each.
 fn profiles_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let doc = slot(s, "profiles", "azctl-images-profiles-slot", col);
+    let doc = slot(s, app, "profiles", "azctl-images-profiles-slot", col);
     let Some(Body::Profiles(d)) = doc.map(|d| &d.body) else {
         col.add_child(pending(s, "profiles", "azctl-images-profiles-slot"));
         return;
@@ -521,7 +521,7 @@ fn profiles_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// The release key (what this computer holds, never the key itself) and the approvers.
 fn keys_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut key = vcol("min-width: 0px;", Vec::new());
-    if let Some(Body::ReleaseKey(k)) = slot(s, "release-key", "azctl-images-key-slot", &mut key).map(|d| &d.body) {
+    if let Some(Body::ReleaseKey(k)) = slot(s, app, "release-key", "azctl-images-key-slot", &mut key).map(|d| &d.body) {
         let yes_no = |b: bool| if b { badge(tr("azctl-word-yes"), Tone::Ok) } else { badge(tr("azctl-word-no"), Tone::Bad) };
         let mut rows: Vec<(&str, Dom)> = vec![(
             "azctl-images-key-phase",
@@ -558,7 +558,7 @@ fn keys_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(ui::card_help("azctl-images-key", "azctl-images-key-tip", Vec::new(), key));
     let mut approvers = vcol("min-width: 0px;", Vec::new());
     let mut head = Vec::new();
-    if let Some(Body::Approvers(a)) = slot(s, "approvers", "azctl-images-approvers-slot", &mut approvers).map(|d| &d.body) {
+    if let Some(Body::Approvers(a)) = slot(s, app, "approvers", "azctl-images-approvers-slot", &mut approvers).map(|d| &d.body) {
         head.push(badge(
             t_args("azctl-images-approvers-seq", &[("seq", Arg::from(a.seq)), ("min", Arg::from(a.min))]),
             Tone::Muted,
@@ -640,6 +640,10 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     for job in s.long_jobs(s.page) {
         pane.add_child(ui::progress_panel(job, app));
     }
+    // the local environment does not run, the control database does not answer: one banner
+    if let Some(f) = page_trouble(s) {
+        pane.add_child(ui::error_banner(s, app, PAGE_TROUBLE, s.page.title(), f));
+    }
     let body = match s.page {
         Page::Overview => overview(s, app),
         Page::Connections => connections(s, app),
@@ -668,10 +672,13 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
 }
 
 /// The slot `key`'s document and its error banner (if its last fetch failed); `what` names it
-/// (a key of the resources).
-pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
+/// (a key of the resources). A failure that takes the whole page down has the page's one banner
+/// instead ([`page_trouble`]).
+pub(crate) fn slot<'a>(s: &'a AzCtl, app: &RefAny, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
     if let Some(f) = s.slots.get(key).and_then(|slot| slot.error.as_ref()) {
-        col.add_child(ui::error_banner(what, f));
+        if !(crate::trouble::page_wide(f, s.env_or_dev()) && page_trouble(s).is_some()) {
+            col.add_child(ui::error_banner(s, app, key, what, f));
+        }
     }
     let doc = s.doc(key);
     if let Some(d) = doc {
@@ -682,18 +689,37 @@ pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Op
     doc
 }
 
-/// What a page shows before its first document (`what` names it: a key of the resources).
+/// The banner key of the page's one banner.
+const PAGE_TROUBLE: &str = "page";
+
+/// The failure of one of the page's own slots that takes the whole page down (the local
+/// environment does not run, the control database does not answer): the page shows it once,
+/// over everything. The Local page says it with its light and Start instead, and Setup's
+/// screens with their own banners.
+pub(crate) fn page_trouble(s: &AzCtl) -> Option<&model::Failure> {
+    if matches!(s.page, Page::Local | Page::Setup) {
+        return None;
+    }
+    let fetches = s.page.fetches(&s.filters);
+    let failures = fetches
+        .iter()
+        .filter_map(|f| s.slots.get(&f.key).and_then(|x| x.error.as_ref()));
+    crate::trouble::page_failure(failures, s.env_or_dev())
+}
+
+/// What a page shows before its first document (`what` names it: a key of the resources): it is
+/// on its way, the banner above says why there is none, or Refresh fetches it.
 pub(crate) fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
     let what = [("what", Arg::from(t_label(what)))];
-    let (title, detail) = if s.fetching(key) {
-        (t_args("azctl-frame-fetching-what", &what), t("azctl-frame-fetching-bg"))
+    let (title, detail, icon) = if s.fetching(key) {
+        (t_args("azctl-frame-fetching-what", &what), t("azctl-frame-fetching-bg"), "hourglass_empty")
     } else if s.slots.get(key).is_some_and(|slot| slot.error.is_some()) {
-        (t_args("azctl-frame-none", &what), t("azctl-frame-none-why"))
+        (t_args("azctl-frame-none", &what), t("azctl-frame-none-why"), "cloud_off")
     } else {
-        (t_args("azctl-frame-none-yet", &what), t("azctl-frame-refresh-fetches"))
+        (t_args("azctl-frame-none-yet", &what), t("azctl-frame-refresh-fetches"), "refresh")
     };
     ShellEmptyState::create(title)
-        .with_icon("hourglass_empty")
+        .with_icon(icon)
         .with_detail(detail)
         .dom()
         .with_id(ids::id(ids::EMPTY))
@@ -1163,7 +1189,7 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
         2 if !s.filters.providers => col.add_child(provider_setup_card(s, app)),
         2 => {
             let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
-            match slot(s, "hetzner", "azctl-capacity-hetzner-slot", &mut hz).map(|d| &d.body) {
+            match slot(s, app, "hetzner", "azctl-capacity-hetzner-slot", &mut hz).map(|d| &d.body) {
                 Some(Body::Hetzner(h)) => hetzner_tables(&mut hz, h, app),
                 _ => hz.add_child(pending(s, "hetzner", "azctl-capacity-hetzner-slot")),
             }
@@ -1178,7 +1204,7 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
             crate::cover::buckets(&mut col, s, app);
             crate::cover::cold(&mut col, s, app);
         }
-        _ => match slot(s, "capacity", "azctl-capacity-slot", &mut col).map(|d| &d.body) {
+        _ => match slot(s, app, "capacity", "azctl-capacity-slot", &mut col).map(|d| &d.body) {
             Some(Body::Capacity(c)) => capacity_blocks(&mut col, c, app),
             _ => col.add_child(pending(s, "capacity", "azctl-capacity-slot")),
         },
@@ -1654,9 +1680,9 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         button("azctl-logs-trace", ids::TRACE_RUN, app, Act::Trace),
     ]));
     if let Some(f) = &s.follow.error {
-        col.add_child(ui::error_banner("azctl-logs-following", f));
+        col.add_child(ui::error_banner(s, app, "azctl-logs-following", "azctl-logs-following", f));
     }
-    let doc = slot(s, "logs", "azctl-logs-slot", col);
+    let doc = slot(s, app, "logs", "azctl-logs-slot", col);
     if doc.is_none() && s.follow.events.is_empty() {
         col.add_child(pending(s, "logs", "azctl-logs-slot"));
     }
@@ -1762,7 +1788,7 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ));
     }
     let mut tr_col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::TRACE));
-    if let Some(Body::Trace(t)) = slot(s, "trace", "azctl-logs-trace-slot", &mut tr_col).map(|d| &d.body) {
+    if let Some(Body::Trace(t)) = slot(s, app, "trace", "azctl-logs-trace-slot", &mut tr_col).map(|d| &d.body) {
         let rows: Vec<Row> = t
             .events
             .iter()
@@ -1899,7 +1925,7 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         locate_page(&mut col, s, app);
         return col;
     }
-    let doc = slot(s, "disks", "azctl-disks-slot", &mut col);
+    let doc = slot(s, app, "disks", "azctl-disks-slot", &mut col);
     let boxes = s.filters.disks_view == 0;
     let mut controls = Vec::new();
     if boxes {
@@ -1955,7 +1981,7 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         vcol("", vec![form_row(actions)]),
     ));
     let mut nd = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_DISKS));
-    if let Some(Body::DiskStatus(ds)) = slot(s, "disk-status", "azctl-disks-node-slot", &mut nd).map(|d| &d.body) {
+    if let Some(Body::DiskStatus(ds)) = slot(s, app, "disk-status", "azctl-disks-node-slot", &mut nd).map(|d| &d.body) {
         node_disks(&mut nd, ds, app);
         col.add_child(card(
             &t_args("azctl-disks-of", &[("node", Arg::from(&ds.node))]),
@@ -2005,7 +2031,7 @@ fn locate_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ),
     ));
     let mut out = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCATE));
-    match slot(s, "locate", "azctl-locate-slot", &mut out).map(|d| &d.body) {
+    match slot(s, app, "locate", "azctl-locate-slot", &mut out).map(|d| &d.body) {
         Some(Body::Locate(d)) => locate_result(&mut out, app, d),
         _ => {
             if !s.fetching("locate") && !s.slots.contains_key("locate") {
@@ -2015,7 +2041,7 @@ fn locate_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     col.add_child(out);
     let mut disk = vcol("min-width: 0px;", Vec::new());
-    if let Some(Body::LocateDisk(d)) = slot(s, "locate-disk", "azctl-locate-disk-slot", &mut disk).map(|d| &d.body) {
+    if let Some(Body::LocateDisk(d)) = slot(s, app, "locate-disk", "azctl-locate-disk-slot", &mut disk).map(|d| &d.body) {
         locate_disk_result(&mut disk, app, d);
         col.add_child(card(
             &t_args(
@@ -2611,7 +2637,7 @@ fn network_checks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ]),
     ));
     let mut net = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NET));
-    if let Some(Body::Net(n)) = slot(s, "net", "azctl-network-net-slot", &mut net).map(|d| &d.body) {
+    if let Some(Body::Net(n)) = slot(s, app, "net", "azctl-network-net-slot", &mut net).map(|d| &d.body) {
         net_tables(&mut net, n, app);
         col.add_child(card_with(
             "azctl-network-result",
@@ -2647,7 +2673,7 @@ fn network_speed(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ]),
     ));
     let mut sp = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SPEED));
-    if let Some(Body::Speed(sd)) = slot(s, "speed", "azctl-network-speed-slot", &mut sp).map(|d| &d.body) {
+    if let Some(Body::Speed(sd)) = slot(s, app, "speed", "azctl-network-speed-slot", &mut sp).map(|d| &d.body) {
         speed_table(&mut sp, sd, app);
         col.add_child(card(
             &t_args("azctl-network-throughput", &[("bucket", Arg::from(&sd.bucket))]),
@@ -2879,7 +2905,7 @@ fn selftest(s: &AzCtl, app: &RefAny) -> Dom {
         ]),
     ));
     let mut st = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SELFTEST));
-    if let Some(Body::SelfTest(t)) = slot(s, "selftest", "azctl-selftest-slot", &mut st).map(|d| &d.body) {
+    if let Some(Body::SelfTest(t)) = slot(s, app, "selftest", "azctl-selftest-slot", &mut st).map(|d| &d.body) {
         selftest_targets(&mut st, t, app);
         col.add_child(card_with(
             "azctl-selftest-result",
@@ -2955,7 +2981,7 @@ fn keys(s: &AzCtl, app: &RefAny) -> Dom {
         1 => secrets_repo(&mut col, s, app),
         2 => crate::cover::certs(&mut col, s, app),
         3 => crate::cover::node_tokens(&mut col, s, app),
-        _ => match slot(s, "secrets-status", "azctl-keys-status-slot", &mut col).map(|d| &d.body) {
+        _ => match slot(s, app, "secrets-status", "azctl-keys-status-slot", &mut col).map(|d| &d.body) {
             Some(Body::SecretsStatus(st)) => secrets_cards(&mut col, s, app, st),
             _ => col.add_child(pending(s, "secrets-status", "azctl-keys-status-slot")),
         },
@@ -3016,7 +3042,7 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         repo_setup(col, s, app);
     }
     let mut repo = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPO_FILES));
-    match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
+    match slot(s, app, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
             repo.add_child(quiet(t_args("azctl-keys-repository", &[("path", Arg::from(&l.repo))])));
             if let Some(why) = &l.history_error {
@@ -3392,7 +3418,7 @@ fn reports(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         Toggle::ReportsAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORTS));
-    match slot(s, "reports", "azctl-customers-reports-slot", &mut list).map(|d| &d.body) {
+    match slot(s, app, "reports", "azctl-customers-reports-slot", &mut list).map(|d| &d.body) {
         Some(Body::Reports(r)) => report_rows(&mut list, s, app, r),
         _ => list.add_child(pending(s, "reports", "azctl-customers-reports-slot")),
     }
@@ -3403,7 +3429,7 @@ fn reports(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         list,
     ));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORT));
-    if let Some(Body::ReportShow(r)) = slot(s, "report-show", "azctl-customers-report-slot", &mut detail).map(|d| &d.body)
+    if let Some(Body::ReportShow(r)) = slot(s, app, "report-show", "azctl-customers-report-slot", &mut detail).map(|d| &d.body)
     {
         report_detail(&mut detail, s, app, r);
         col.add_child(card(
@@ -3545,7 +3571,7 @@ fn report_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportShowDoc) {
 /// with its ban and its objects' deletion.
 fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::INCIDENTS));
-    match slot(s, "incidents", "azctl-customers-incidents-slot", &mut list).map(|d| &d.body) {
+    match slot(s, app, "incidents", "azctl-customers-incidents-slot", &mut list).map(|d| &d.body) {
         Some(Body::IncidentList(i)) => incident_tables(&mut list, app, i),
         _ => list.add_child(pending(s, "incidents", "azctl-customers-incidents-slot")),
     }
@@ -3568,7 +3594,7 @@ fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ),
     ));
     let mut drive = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DRIVE));
-    if let Some(Body::IncidentDrive(d)) = slot(s, "incident-drive", "azctl-customers-drive-slot", &mut drive).map(|d| &d.body) {
+    if let Some(Body::IncidentDrive(d)) = slot(s, app, "incident-drive", "azctl-customers-drive-slot", &mut drive).map(|d| &d.body) {
         drive_detail(&mut drive, s, app, d);
         col.add_child(card(
             &t_args("azctl-customers-drive-n", &[("id", Arg::from(&d.drive.id))]),
@@ -3951,7 +3977,7 @@ fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
 
 fn link_blocks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LINKS));
-    match slot(s, "links", "azctl-customers-links-slot", &mut list).map(|d| &d.body) {
+    match slot(s, app, "links", "azctl-customers-links-slot", &mut list).map(|d| &d.body) {
         Some(Body::LinkList(l)) => link_rows(&mut list, app, l),
         _ => list.add_child(pending(s, "links", "azctl-customers-links-slot")),
     }
@@ -4036,7 +4062,7 @@ fn payments(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         Toggle::PaymentsAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENTS));
-    match slot(s, "payments", "azctl-customers-payments-slot", &mut list).map(|d| &d.body) {
+    match slot(s, app, "payments", "azctl-customers-payments-slot", &mut list).map(|d| &d.body) {
         Some(Body::Payments(p)) => payment_rows(&mut list, s, app, p),
         _ => list.add_child(pending(s, "payments", "azctl-customers-payments-slot")),
     }
@@ -4048,7 +4074,7 @@ fn payments(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENT));
     if let Some(Body::PaymentShow(p)) =
-        slot(s, "payment-show", "azctl-customers-payment-slot", &mut detail).map(|d| &d.body)
+        slot(s, app, "payment-show", "azctl-customers-payment-slot", &mut detail).map(|d| &d.body)
     {
         payment_detail(&mut detail, s, app, p);
         col.add_child(card(
@@ -4244,7 +4270,7 @@ fn cash(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ]));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CASH));
     if let Some(Body::CashShow(c)) =
-        slot(s, "cash-show", "azctl-customers-cash-slot", &mut detail).map(|d| &d.body)
+        slot(s, app, "cash-show", "azctl-customers-cash-slot", &mut detail).map(|d| &d.body)
     {
         cash_detail(&mut detail, s, app, c);
         body.add_child(detail);
@@ -4395,7 +4421,7 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         Toggle::AuthorityAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY));
-    match slot(s, "authority", "azctl-customers-authority-slot", &mut list).map(|d| &d.body) {
+    match slot(s, app, "authority", "azctl-customers-authority-slot", &mut list).map(|d| &d.body) {
         Some(Body::Authority(a)) => authority_rows(&mut list, s, app, a),
         _ => list.add_child(pending(s, "authority", "azctl-customers-authority-slot")),
     }
@@ -4408,7 +4434,7 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut detail =
         vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY_REQUEST));
     if let Some(Body::AuthorityShow(a)) =
-        slot(s, "authority-show", "azctl-customers-request-slot", &mut detail).map(|d| &d.body)
+        slot(s, app, "authority-show", "azctl-customers-request-slot", &mut detail).map(|d| &d.body)
     {
         authority_detail(&mut detail, s, app, a);
         col.add_child(card(
@@ -4608,7 +4634,7 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
 /// halt, resume, roll back.
 fn releases(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::ROLLOUT));
-    match slot(s, "rollout", "azctl-releases-slot", &mut col).map(|d| &d.body) {
+    match slot(s, app, "rollout", "azctl-releases-slot", &mut col).map(|d| &d.body) {
         Some(Body::RolloutStatus(r)) => rollout_tables(&mut col, s, app, r),
         _ => col.add_child(pending(s, "rollout", "azctl-releases-slot")),
     }
@@ -4783,7 +4809,7 @@ fn light_badge(state: LocalState) -> Dom {
         LocalState::Running => Tone::Ok,
         LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
         LocalState::Failed => Tone::Bad,
-        LocalState::Stopped | LocalState::Unknown => Tone::Muted,
+        LocalState::Stopped | LocalState::Down | LocalState::Unknown => Tone::Muted,
     };
     let words = match state {
         LocalState::Unknown => "azctl-light-checking",
@@ -4792,6 +4818,7 @@ fn light_badge(state: LocalState) -> Dom {
         LocalState::Stopping => "azctl-light-stopping",
         LocalState::Running => "azctl-local-running",
         LocalState::Degraded => "azctl-overview-degraded",
+        LocalState::Down => "azctl-light-down",
         LocalState::Failed => "azctl-light-failed",
     };
     badge(tr(words), tone)
@@ -4860,7 +4887,7 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         ]));
     }
     body.add_child(local_start(s, app, light));
-    let teardown = if light.state.runs() || light.state == LocalState::Failed {
+    let teardown = if light.state.runs() || matches!(light.state, LocalState::Failed | LocalState::Down) {
         button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown)
     } else {
         unable("azctl-local-teardown", "azctl-local-nothing-runs", ids::LOCAL_TEARDOWN)
@@ -4928,6 +4955,9 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         col.add_child(ui::note(why.clone(), Tone::Warn));
     }
     let create = match picked_option {
+        _ if light.state == LocalState::Down => {
+            unable("azctl-local-create", "azctl-local-kept", ids::LOCAL_CREATE)
+        }
         _ if !light.state.startable() => {
             unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
         }
@@ -4994,7 +5024,7 @@ fn local_storage(s: &AzCtl, app: &RefAny) -> Dom {
         .get(crate::moves::REBALANCE_KEY)
         .and_then(|x| x.error.as_ref());
     if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-        body.add_child(ui::error_banner("azctl-local-storage-slot", f));
+        body.add_child(ui::error_banner(s, app, "azctl-local-storage-slot", "azctl-local-storage-slot", f));
     }
     let adding = s.jobs.iter().any(|j| local::is_add(&j.label));
     if let Some(q) = s.quick() {
@@ -5202,7 +5232,7 @@ fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
         _ => {
             let failed = s.slots.get("dev-logs").and_then(|x| x.error.as_ref());
             if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-                tails.add_child(ui::error_banner("azctl-local-logs-slot", f));
+                tails.add_child(ui::error_banner(s, app, "azctl-local-logs-slot", "azctl-local-logs-slot", f));
             }
         }
     }
@@ -5215,7 +5245,7 @@ fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_KEYS));
     let failed = s.slots.get("dev-keys").and_then(|x| x.error.as_ref());
     if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-        body.add_child(ui::error_banner("azctl-local-keys-slot", f));
+        body.add_child(ui::error_banner(s, app, "azctl-local-keys-slot", "azctl-local-keys-slot", f));
     }
     let keys = match s.doc("dev-keys").map(|d| &d.body) {
         Some(Body::DevKeys(k)) if light.state.runs() => k,
@@ -5425,7 +5455,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
 /// azctl's configuration (`config show`): what the commands work with.
 fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut cfg = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CONFIG));
-    if let Some(Body::Config(c)) = slot(s, "config", "azctl-settings-config-slot", &mut cfg).map(|d| &d.body) {
+    if let Some(Body::Config(c)) = slot(s, app, "config", "azctl-settings-config-slot", &mut cfg).map(|d| &d.body) {
         cfg.add_child(facts(vec![
             ("azctl-settings-turso-url", or_dash(c.effective.turso_url.as_deref())),
             ("azctl-settings-for-env", c.effective.env.clone()),
@@ -5499,7 +5529,7 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         dev.add_child(quiet(tr("azctl-settings-dev-stopped")));
         None
     } else {
-        slot(s, "dev-status", "azctl-settings-dev-slot", &mut dev).map(|d| &d.body)
+        slot(s, app, "dev-status", "azctl-settings-dev-slot", &mut dev).map(|d| &d.body)
     };
     if let Some(Body::DevStatus(d)) = doc {
         dev.add_child(facts(vec![

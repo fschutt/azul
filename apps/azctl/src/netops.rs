@@ -397,7 +397,7 @@ pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     let mut head = Vec::new();
     let mut check = vcol("min-width: 0px;", Vec::new());
-    if let Some(Body::DnsCheck(d)) = slot(s, "dns-check", "azctl-network-dns-check-slot", &mut check).map(|d| &d.body) {
+    if let Some(Body::DnsCheck(d)) = slot(s, app, "dns-check", "azctl-network-dns-check-slot", &mut check).map(|d| &d.body) {
         let rows = d
             .apis
             .iter()
@@ -450,7 +450,7 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         primary("azctl-network-check-firewalls", id::FIREWALL_RUN, app, Act::FirewallCheck)
     }]));
     let mut head = Vec::new();
-    if let Some(Body::Firewall(d)) = slot(s, "firewall", "azctl-network-firewalls-slot", &mut body).map(|d| &d.body) {
+    if let Some(Body::Firewall(d)) = slot(s, app, "firewall", "azctl-network-firewalls-slot", &mut body).map(|d| &d.body) {
         let rows = d
             .nodes
             .iter()
@@ -544,7 +544,7 @@ fn vswitch_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         button("azctl-network-off-vswitch", id::VSWITCH_OFF, app, Act::PlanVswitch(true)),
     ]));
     let mut head = Vec::new();
-    if let Some(Body::Vswitch(d)) = slot(s, "vswitch", "azctl-network-vswitch-slot", &mut body).map(|d| &d.body) {
+    if let Some(Body::Vswitch(d)) = slot(s, app, "vswitch", "azctl-network-vswitch-slot", &mut body).map(|d| &d.body) {
         let rows = d
             .nodes
             .iter()
@@ -604,7 +604,7 @@ fn vswitch_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 fn stale_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let mut head = Vec::new();
-    match slot(s, "dns-stale", "azctl-network-stale-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "dns-stale", "azctl-network-stale-slot", &mut body).map(|d| &d.body) {
         Some(Body::DnsStale(d)) => {
             let mut rows = Vec::new();
             for n in &d.nodes {

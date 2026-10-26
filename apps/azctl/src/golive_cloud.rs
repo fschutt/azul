@@ -283,7 +283,7 @@ fn worker_tip(w: Worker) -> &'static str {
 
 /// The screen: Cloudflare, then each Worker.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::WORKERS_KEY, "azctl-golive-section-cloud", col);
+    let _ = golive::slot(s, app, golive::WORKERS_KEY, "azctl-golive-section-cloud", col);
     let doc = golive::workers_doc(s);
     if doc.is_some_and(|d| d.local) {
         col.add_child(note(tr("azctl-golive-cloud-status-local"), Tone::Muted));

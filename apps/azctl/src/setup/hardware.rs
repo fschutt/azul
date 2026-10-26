@@ -163,7 +163,7 @@ fn approvers_min(s: &AzCtl) -> String {
 fn types_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if let Some(f) = s.slots.get(KEY).and_then(|slot| slot.error.as_ref()) {
-        body.add_child(crate::ui::error_banner("azctl-setup-hw-slot", f));
+        body.add_child(crate::ui::error_banner(s, app, "azctl-setup-hw-slot", "azctl-setup-hw-slot", f));
     }
     match profiles(s) {
         Some(v) if v.is_empty() => body.add_child(quiet(tr("azctl-setup-hw-none"))),

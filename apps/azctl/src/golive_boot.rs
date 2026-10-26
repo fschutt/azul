@@ -201,7 +201,7 @@ fn image_card(s: &AzCtl, app: &RefAny) -> Dom {
         ]));
         body.add_child(form_row(vec![golive::primary("azctl-golive-boot-save-iso", "golive-save-iso", app, GAct::SaveIso)]));
     }
-    let _ = golive::slot(s, golive::MEDIA_KEY, "azctl-golive-boot-iso", &mut body);
+    let _ = golive::slot(s, app, golive::MEDIA_KEY, "azctl-golive-boot-iso", &mut body);
     if let Some(m) = saved(s, golive::MEDIA_KEY) {
         body.add_child(saved_facts(m, app));
     }
@@ -245,7 +245,7 @@ fn config_card(s: &AzCtl, app: &RefAny, only: Option<&str>) -> Dom {
             info("azctl-golive-boot-disk-tip"),
         ]));
     }
-    let _ = golive::slot(s, golive::CONFIG_DISK_KEY, "azctl-golive-boot-disk", &mut body);
+    let _ = golive::slot(s, app, golive::CONFIG_DISK_KEY, "azctl-golive-boot-disk", &mut body);
     if let Some(m) = saved(s, golive::CONFIG_DISK_KEY) {
         body.add_child(saved_facts(m, app));
     }
@@ -270,7 +270,7 @@ fn attach_card(app: &RefAny) -> Dom {
 
 /// The screen: the ISO, the config disk, how they are attached.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::BOOT_KEY, "azctl-golive-section-boot", col);
+    let _ = golive::slot(s, app, golive::BOOT_KEY, "azctl-golive-section-boot", col);
     col.add_child(image_card(s, app));
     col.add_child(config_card(s, app, None));
     col.add_child(attach_card(app));

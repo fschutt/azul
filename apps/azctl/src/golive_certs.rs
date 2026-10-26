@@ -152,7 +152,7 @@ fn zone_card(s: &AzCtl, app: &RefAny) -> Dom {
 /// The records and keys the last check found, each with what to enter.
 fn records_card(s: &AzCtl, app: &RefAny) -> Dom {
     let mut body = vcol("gap: 10px; min-width: 0px;", Vec::new());
-    let _ = golive::slot(s, golive::CERT_CHECK_KEY, "azctl-golive-certs-records", &mut body);
+    let _ = golive::slot(s, app, golive::CERT_CHECK_KEY, "azctl-golive-certs-records", &mut body);
     match check_of(s) {
         None => body.add_child(quiet(tr("azctl-golive-certs-not-checked"))),
         Some(d) => {
@@ -180,7 +180,7 @@ fn records_card(s: &AzCtl, app: &RefAny) -> Dom {
 
 /// The screen: the zone and its token, the records, the switch.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::CERT_KEY, "azctl-golive-section-certs", col);
+    let _ = golive::slot(s, app, golive::CERT_KEY, "azctl-golive-section-certs", col);
     col.add_child(zone_card(s, app));
     col.add_child(records_card(s, app));
 }

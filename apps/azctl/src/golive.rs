@@ -1232,8 +1232,8 @@ pub fn when(at: i64) -> String {
 }
 
 /// The document of slot `key` with its error banner, as every page shows a slot (`what` names it).
-pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
-    crate::view::slot(s, key, what, col)
+pub(crate) fn slot<'a>(s: &'a AzCtl, app: &RefAny, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
+    crate::view::slot(s, app, key, what, col)
 }
 
 /// Words for a count of `n` things (`key` takes `$n`).

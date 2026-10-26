@@ -245,7 +245,7 @@ fn provider_card(s: &AzCtl, app: &RefAny, id: &'static str, what: &'static [&'st
             GAct::WebhookTest(id),
         )]));
         let key = golive::webhook_key(id);
-        let _ = golive::slot(s, &key, "azctl-golive-pay-test", &mut body);
+        let _ = golive::slot(s, app, &key, "azctl-golive-pay-test", &mut body);
         if let Some(Reply::Webhook(test)) = golive::reply(s, &key) {
             let (words, tone) = verdict_words(test);
             body.add_child(note(words, tone));
@@ -261,7 +261,7 @@ fn provider_card(s: &AzCtl, app: &RefAny, id: &'static str, what: &'static [&'st
 
 /// The screen: every provider, and where a change takes effect.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::PAYMENTS_KEY, "azctl-golive-section-payments", col);
+    let _ = golive::slot(s, app, golive::PAYMENTS_KEY, "azctl-golive-section-payments", col);
     let doc = golive::payments_doc(s);
     if doc.is_some_and(|d| d.local) {
         col.add_child(note(tr("azctl-golive-pay-status-local"), Tone::Muted));

@@ -340,7 +340,7 @@ fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
 /// The silences in force, each with what it matches, until when, why, who, and its Expire.
 fn silences_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "silences", "azctl-alerts-silences-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "silences", "azctl-alerts-silences-slot", &mut body).map(|d| &d.body) {
         Some(Body::Silences(d)) => {
             if d.silences.is_empty() {
                 body.add_child(quiet(tr("azctl-alerts-no-silences")));
@@ -441,7 +441,7 @@ fn delivery_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
 /// The Alerts page.
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "alerts", "azctl-alerts-slot", &mut col).map(|d| &d.body) {
+    match slot(s, app, "alerts", "azctl-alerts-slot", &mut col).map(|d| &d.body) {
         Some(Body::Alerts(d)) => {
             open_card(&mut col, s, d, app);
             mutes_card(&mut col, d, app);

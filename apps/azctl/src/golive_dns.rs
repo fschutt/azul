@@ -45,7 +45,7 @@ fn plan_lines(body: &mut Dom, plan: &ActionDoc) {
 /// The records card: what differs, and the button that makes them match.
 fn records_card(s: &AzCtl, app: &RefAny) -> Dom {
     let mut body = vcol("gap: 6px; min-width: 0px;", Vec::new());
-    let _ = golive::slot(s, golive::DNS_KEY, "azctl-golive-dns-records", &mut body);
+    let _ = golive::slot(s, app, golive::DNS_KEY, "azctl-golive-dns-records", &mut body);
     let plan = golive::dns_plan(s, golive::DNS_KEY);
     match plan {
         None => body.add_child(quiet(tr("azctl-golive-dns-not-read"))),
@@ -67,7 +67,7 @@ fn records_card(s: &AzCtl, app: &RefAny) -> Dom {
 /// The reverse DNS card: every address and the name it should answer to, and the button.
 fn rdns_card(s: &AzCtl, app: &RefAny) -> Dom {
     let mut body = vcol("gap: 6px; min-width: 0px;", Vec::new());
-    let _ = golive::slot(s, golive::RDNS_KEY, "azctl-golive-dns-rdns", &mut body);
+    let _ = golive::slot(s, app, golive::RDNS_KEY, "azctl-golive-dns-rdns", &mut body);
     match golive::dns_plan(s, golive::RDNS_KEY) {
         None => body.add_child(quiet(tr("azctl-golive-dns-not-read"))),
         Some(p) if p.steps.is_empty() => body.add_child(quiet(tr("azctl-golive-dns-rdns-none"))),

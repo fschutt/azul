@@ -1283,7 +1283,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Servers) {
         1 => {
-            if let Some(Body::Servers(b)) = slot(s, LIFE_KEY, "azctl-servers-life-slot", &mut col).map(|d| &d.body) {
+            if let Some(Body::Servers(b)) = slot(s, app, LIFE_KEY, "azctl-servers-life-slot", &mut col).map(|d| &d.body) {
                 if let ServersBody::Life(d) = &**b {
                     life_card(&mut col, s, d, app);
                 }

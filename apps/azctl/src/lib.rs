@@ -112,6 +112,7 @@ pub mod setup;
 // the Local page's Local stack card: its model, and its view and buttons
 pub mod stackcard;
 pub mod stackview;
+pub mod trouble;
 pub mod ui;
 pub mod view;
 
@@ -483,6 +484,8 @@ pub struct AzCtl {
     pub stack: stackcard::StackCard,
     /// The cluster-map editor's own state: its preview shown, the moves it watches ([`mapedit`]).
     pub map: mapedit::EditorState,
+    /// The error banners whose Details are open, by banner (a slot's key, or the page's).
+    pub details: std::collections::BTreeSet<String>,
 }
 
 impl AzCtl {
@@ -753,6 +756,13 @@ pub enum Act {
     PlanDevEvacuate { node: String, disk: String },
     /// Stop: `dev down` (the data stays until the next start).
     LocalDown,
+    /// Start of a kept environment that does not run, and Restart of a half-running one: `dev
+    /// up` on it starts what is down and keeps its data.
+    LocalResume,
+    /// Delete…: the plan of `dev down --wipe`, then its confirm.
+    LocalDelete,
+    /// An error banner's Details: shown or hidden (the banner's key).
+    Details(String),
     /// Teardown: Stop, or with "wipe data" the plan of `dev down --wipe`.
     LocalTeardown,
     /// `dev drive create` with the page's tier and name.
@@ -2689,6 +2699,13 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, actions::dev_disk_evacuate(&node, &disk));
         }
         Act::LocalDown => submit(app, s, info, local::down_args(), "dev down", true),
+        Act::LocalResume => submit(app, s, info, local::resume_args(), "dev up", true),
+        Act::LocalDelete => plan(app, s, info, Ok(actions::dev_down_wipe())),
+        Act::Details(key) => {
+            if !s.details.remove(&key) {
+                s.details.insert(key);
+            }
+        }
         Act::LocalTeardown => {
             if s.forms.local_wipe {
                 plan(app, s, info, Ok(actions::dev_down_wipe()));
@@ -3341,6 +3358,7 @@ pub fn start() {
         setup: setup::SetupState::default(),
         stack: stackcard::StackCard::default(),
         map: mapedit::EditorState::default(),
+        details: std::collections::BTreeSet::new(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

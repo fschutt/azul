@@ -1266,8 +1266,8 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
 }
 
 /// The finance document in slot `key` (and its error banner over `col`).
-fn finance_doc<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a FinanceBody> {
-    match slot(s, key, what, col).map(|d| &d.body) {
+fn finance_doc<'a>(s: &'a AzCtl, app: &RefAny, key: &str, what: &str, col: &mut Dom) -> Option<&'a FinanceBody> {
+    match slot(s, app, key, what, col).map(|d| &d.body) {
         Some(Body::Finance(b)) => Some(b.as_ref()),
         _ => None,
     }
@@ -1355,13 +1355,13 @@ const DEADLINE_COLS: [(&str, f32); 6] = [
 
 fn overview(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut year = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_YEAR));
-    match finance_doc(s, "finance-summary", "azctl-finance-summary-slot", &mut year) {
+    match finance_doc(s, app, "finance-summary", "azctl-finance-summary-slot", &mut year) {
         Some(FinanceBody::Summary(d)) => summary(&mut year, d, app),
         _ => year.add_child(pending(s, "finance-summary", "azctl-finance-summary-slot")),
     }
     col.add_child(year);
     let mut due = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_DEADLINES));
-    match finance_doc(s, "finance-deadlines", "azctl-finance-deadlines-slot", &mut due) {
+    match finance_doc(s, app, "finance-deadlines", "azctl-finance-deadlines-slot", &mut due) {
         Some(FinanceBody::Deadlines(d)) => {
             let rows = deadline_rows(&d.deadlines);
             due.add_child(table("fin-deadlines-table", &DEADLINE_COLS, rows, app));
@@ -1507,7 +1507,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ]));
     let mut ustva = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_USTVA));
     let mut title = t_args("azctl-finance-ustva-title", &[("period", Arg::from(&s.filters.finance_month))]);
-    match finance_doc(s, "finance-ustva", "azctl-finance-ustva-slot", &mut ustva) {
+    match finance_doc(s, app, "finance-ustva", "azctl-finance-ustva-slot", &mut ustva) {
         Some(FinanceBody::Ustva(u)) => {
             title = t_args(
                 "azctl-finance-ustva-due",
@@ -1555,7 +1555,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(card(&title, ustva));
     let mut oss = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_OSS));
     let mut title = t_args("azctl-finance-oss-title", &[("period", Arg::from(&s.filters.finance_quarter))]);
-    match finance_doc(s, "finance-oss", "azctl-finance-oss-slot", &mut oss) {
+    match finance_doc(s, app, "finance-oss", "azctl-finance-oss-slot", &mut oss) {
         Some(FinanceBody::Oss(o)) => {
             title = t_args(
                 "azctl-finance-oss-due",
@@ -1572,7 +1572,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         button("azctl-finance-datev", ids::FIN_DATEV, app, Act::FinanceDatev),
         button("azctl-finance-record-filed", ids::FIN_FILED_OSS, app, Act::PlanFiledOss),
     ]));
-    if let Some(FinanceBody::Zm(z)) = finance_doc(s, "finance-zm", "azctl-finance-zm-slot", &mut oss) {
+    if let Some(FinanceBody::Zm(z)) = finance_doc(s, app, "finance-zm", "azctl-finance-zm-slot", &mut oss) {
         let what = t_args(
             "azctl-finance-zm-lines",
             &[("quarter", Arg::from(&z.quarter)), ("n", Arg::from(z.lines.len()))],
@@ -1589,7 +1589,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             (None, None) => oss.add_child(note(what, Tone::Muted)),
         }
     }
-    if let Some(FinanceBody::Datev(d)) = finance_doc(s, "finance-datev", "azctl-finance-datev-slot", &mut oss) {
+    if let Some(FinanceBody::Datev(d)) = finance_doc(s, app, "finance-datev", "azctl-finance-datev-slot", &mut oss) {
         oss.add_child(note(
             t_args(
                 "azctl-finance-datev-batch",
@@ -1697,7 +1697,7 @@ const ENTRY_COLS: [(&str, f32); 6] = [
 
 fn evidence(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut ev = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_EVIDENCE));
-    match finance_doc(s, "finance-evidence", "azctl-finance-evidence-slot", &mut ev) {
+    match finance_doc(s, app, "finance-evidence", "azctl-finance-evidence-slot", &mut ev) {
         Some(FinanceBody::Evidence(d)) => {
             let rules: Vec<String> = d.rules.iter().map(|(k, n)| format!("{} {n}", k.replace('_', " "))).collect();
             ev.add_child(facts(vec![
@@ -1724,7 +1724,7 @@ fn evidence(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     col.add_child(card_help("azctl-finance-country-evidence", "azctl-finance-country-evidence-tip", Vec::new(), ev));
     let mut journal = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_JOURNAL));
-    match finance_doc(s, "finance-journal", "azctl-finance-journal-slot", &mut journal) {
+    match finance_doc(s, app, "finance-journal", "azctl-finance-journal-slot", &mut journal) {
         Some(FinanceBody::Journal(j)) => {
             let verdict = match (&j.error, j.verified) {
                 (Some(e), _) => note(t_args("azctl-finance-chain-broken", &[("error", Arg::from(e))]), Tone::Bad),
@@ -1752,13 +1752,13 @@ fn projection(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         primary("azctl-finance-apply", ids::FIN_APPLY, app, Act::FinanceApply),
     ]));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_PROJECT));
-    match finance_doc(s, "finance-project", "azctl-finance-project-slot", &mut body) {
+    match finance_doc(s, app, "finance-project", "azctl-finance-project-slot", &mut body) {
         Some(FinanceBody::Project(p)) => project_body(&mut body, p, app),
         _ => body.add_child(pending(s, "finance-project", "azctl-finance-project-slot")),
     }
     col.add_child(card_help("azctl-finance-revenue-costs", "azctl-finance-revenue-costs-tip", Vec::new(), body));
     let mut costs = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_COSTS));
-    match finance_doc(s, "finance-costs", "azctl-finance-costs-slot", &mut costs) {
+    match finance_doc(s, app, "finance-costs", "azctl-finance-costs-slot", &mut costs) {
         Some(FinanceBody::Costs(c)) => {
             let rows = c
                 .items
@@ -1910,7 +1910,7 @@ fn costs_tab(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ]));
     let mut model = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_MODEL));
     let mut month = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_MONTH_COSTS));
-    match finance_doc(s, "finance-model", "azctl-finance-model-slot", &mut model) {
+    match finance_doc(s, app, "finance-model", "azctl-finance-model-slot", &mut model) {
         Some(FinanceBody::Costs(c)) => {
             match &c.model {
                 Some(m) => model_body(&mut model, m, app),
@@ -1933,7 +1933,7 @@ fn costs_tab(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
     let mut assets = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ASSETS));
     let mut title = t("azctl-finance-asset-register");
-    match finance_doc(s, "finance-assets", "azctl-finance-assets-slot", &mut assets) {
+    match finance_doc(s, app, "finance-assets", "azctl-finance-assets-slot", &mut assets) {
         Some(FinanceBody::Assets(a)) => {
             title = t_args("azctl-finance-asset-register-year", &[("year", Arg::from(a.year))]);
             assets_body(&mut assets, a, app);
@@ -2221,13 +2221,13 @@ const POSITION_COLS: [(&str, f32); 4] = [
     ("azctl-finance-col-accounts", 18.0),
 ];
 
-fn files_result(col: &mut Dom, s: &AzCtl) {
+fn files_result(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     for (key, what) in [
         ("finance-export", "azctl-finance-export-slot"),
         ("finance-ebilanz", "azctl-finance-ebilanz-slot"),
         ("finance-deposit", "azctl-finance-deposit-slot"),
     ] {
-        if let Some(FinanceBody::Files(f)) = finance_doc(s, key, what, col) {
+        if let Some(FinanceBody::Files(f)) = finance_doc(s, app, key, what, col) {
             for file in &f.files {
                 col.add_child(note(
                     t_args("azctl-finance-written", &[("path", Arg::from(&file.path)), ("what", Arg::from(&file.what))]),
@@ -2262,11 +2262,11 @@ fn books(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         button("azctl-finance-close-year", ids::FIN_CLOSE, app, Act::PlanYearend),
     ]));
     let mut files = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_FILES));
-    files_result(&mut files, s);
+    files_result(&mut files, s, app);
     col.add_child(files);
     let mut ye = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_YEAREND));
     let mut title = t_args("azctl-finance-year-end", &[("year", Arg::from(&s.filters.finance_year))]);
-    match finance_doc(s, "finance-yearend", "azctl-finance-yearend-slot", &mut ye) {
+    match finance_doc(s, app, "finance-yearend", "azctl-finance-yearend-slot", &mut ye) {
         Some(FinanceBody::Yearend(y)) => {
             title = t_args("azctl-finance-year-end", &[("year", Arg::from(y.year))]);
             yearend_body(&mut ye, y, app);
@@ -2275,13 +2275,13 @@ fn books(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     col.add_child(card(&title, ye));
     let mut annual = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ANNUAL));
-    match finance_doc(s, "finance-annual", "azctl-finance-annual-slot", &mut annual) {
+    match finance_doc(s, app, "finance-annual", "azctl-finance-annual-slot", &mut annual) {
         Some(FinanceBody::Annual(a)) => annual_body(&mut annual, a, app),
         _ => annual.add_child(pending(s, "finance-annual", "azctl-finance-annual-slot")),
     }
     col.add_child(card("azctl-finance-annual-returns", annual));
     let mut ledger = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_LEDGER));
-    match finance_doc(s, "finance-ledger", "azctl-finance-ledger-slot", &mut ledger) {
+    match finance_doc(s, app, "finance-ledger", "azctl-finance-ledger-slot", &mut ledger) {
         Some(FinanceBody::Ledger(l)) => ledger_body(&mut ledger, l, app),
         _ => ledger.add_child(pending(s, "finance-ledger", "azctl-finance-ledger-slot")),
     }
@@ -2436,7 +2436,7 @@ fn abroad(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         primary("azctl-finance-checklist", ids::FIN_CODE_SHOW, app, Act::FinanceAbroadCode),
     ]));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ABROAD));
-    match finance_doc(s, "finance-jurisdictions", "azctl-finance-jurisdictions-slot", &mut body) {
+    match finance_doc(s, app, "finance-jurisdictions", "azctl-finance-jurisdictions-slot", &mut body) {
         Some(FinanceBody::Jurisdictions(j)) => {
             for a in &j.alerts {
                 body.add_child(note(a.text.clone(), Tone::Bad));

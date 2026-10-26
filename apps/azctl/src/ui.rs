@@ -8,7 +8,7 @@ use azul::{
         DropDownOnChoiceChangeCallbackType, ModalOnCloseCallbackType, SegmentedOnChangeCallbackType,
         StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType,
     },
-    dom::{AttributeType, TabIndex},
+    dom::{AccessibilityInfo, AccessibilityRole, AttributeType, TabIndex},
     menu::{Menu, MenuItem, StringMenuItem},
     prelude::*,
     str::String as AzString,
@@ -18,6 +18,8 @@ use azul::{
         MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
     },
 };
+
+use azul_appkit::pieces::Clickable;
 
 use crate::{
     act_ref, format, ids,
@@ -768,19 +770,26 @@ pub fn kind_words(kind: &str) -> &'static str {
     }
 }
 
-/// An error document as a banner: what failed, azctl's message, AzCtl's hint. azctl's message
-/// comes without the commands it quotes for a terminal (`model::strip_commands`): the page
-/// offers the action. A stopped local environment shows the hint alone (the light's Start
-/// starts it here).
+/// An error document as a banner in plain words ([`crate::trouble::banner`]): a title, one
+/// sentence, the one button that helps (start the local environment, open Setup), and azctl's
+/// own message only under Details (`key` keeps its toggle). A run that stopped halfway lists
+/// what it had changed.
 #[must_use]
-pub fn error_banner(what: &str, f: &Failure) -> Dom {
-    let mut lines = vec![para(
-        format!("{}: {}", t(kind_words(&f.kind)), t_label(what)),
-        look::BANNER_TITLE,
-    )];
-    if f.kind != "no_environment" && !f.message.is_empty() {
-        lines.push(para(f.message.clone(), "overflow-wrap: anywhere;"));
+pub fn error_banner(s: &AzCtl, app: &RefAny, key: &str, what: &str, f: &Failure) -> Dom {
+    let b = crate::trouble::banner(what, f, s.env_or_dev());
+    let mut head = vec![para(b.title, look::BANNER_TITLE), spacer()];
+    if let Some(fix) = b.fix {
+        head.push(fix_button(s, app, fix, key));
     }
+    let open = s.details.contains(key);
+    if !b.details.is_empty() {
+        let label = if open { "azctl-trouble-hide-details" } else { "azctl-trouble-details" };
+        head.push(button(label, &format!("{}-{}", ids::ERROR_DETAILS, slug_of(key)), app, Act::Details(key.to_string())));
+    }
+    let mut lines = vec![
+        hrow("gap: 8px; align-items: center; flex-wrap: wrap;", head),
+        para(b.sentence, "overflow-wrap: anywhere;"),
+    ];
     // a run that stopped halfway: what it had changed, and what is left to do by hand
     if !f.completed.is_empty() {
         let mut done = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HALFWAY));
@@ -796,8 +805,39 @@ pub fn error_banner(what: &str, f: &Failure) -> Dom {
         }
         lines.push(done);
     }
-    lines.push(para(tr(crate::model::hint(&f.kind)), look::QUIET));
+    if open && !b.details.is_empty() {
+        lines.push(para(b.details, &format!("{} overflow-wrap: anywhere;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
+    }
     vcol(&format!("{} {}", look::BANNER, look::BANNER_BAD), lines).with_id(ids::id(ids::ERROR))
+}
+
+/// A banner key as an id's tail.
+fn slug_of(key: &str) -> String {
+    key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The button of a banner's `fix`: Start (a kept environment again with its data, else a new
+/// one as last chosen) or Open Setup at the control database.
+fn fix_button(s: &AzCtl, app: &RefAny, fix: crate::trouble::Fix, key: &str) -> Dom {
+    let id = format!("{}-{}", ids::ERROR_FIX, slug_of(key));
+    match fix {
+        crate::trouble::Fix::Start => {
+            let state = s.light().state;
+            if state.busy() {
+                return unable(fix.label(), "azctl-light-busy", &id);
+            }
+            let act = if matches!(state, LocalState::Down | LocalState::Degraded) {
+                Act::LocalResume
+            } else {
+                Act::LocalUp
+            };
+            primary(fix.label(), &id, app, act)
+        }
+        crate::trouble::Fix::OpenSetup => {
+            let control = crate::setup::section_of("control").unwrap_or(0);
+            primary(fix.label(), &id, app, Act::Section(Page::Setup, control))
+        }
+    }
 }
 
 /// A findings banner: azctl ran and found problems.
@@ -930,12 +970,13 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
 }
 
 /// The light's tone.
-fn light_tone(state: LocalState) -> Tone {
+#[must_use]
+pub fn light_tone(state: LocalState) -> Tone {
     match state {
         LocalState::Running => Tone::Ok,
         LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
         LocalState::Failed => Tone::Bad,
-        LocalState::Stopped | LocalState::Unknown => Tone::Muted,
+        LocalState::Stopped | LocalState::Down | LocalState::Unknown => Tone::Muted,
     }
 }
 
@@ -960,25 +1001,11 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         ),
         None => t_args("azctl-light-opens", &[("text", Arg::from(&light.text))]),
     };
+    // it goes to the Local environment page: a link
     let row = hrow(look::LIGHT_ROW, vec![dot, words])
         .with_id(ids::id(ids::LOCAL_LIGHT))
-        .with_tab_index(TabIndex::Auto)
-        .with_accessibility_name(name)
-        .with_callback(
-            EventFilter::Hover(HoverEventFilter::Click),
-            act_ref(app, Act::Page(Page::Local)),
-            on_act,
-        );
-    let mut buttons = Vec::new();
-    match light.state {
-        st if st.busy() => {
-            buttons.push(unable("azctl-light-start", "azctl-light-busy", ids::LOCAL_START));
-        }
-        st if st.startable() => {
-            buttons.push(button("azctl-light-start", ids::LOCAL_START, app, Act::LocalUp));
-        }
-        _ => buttons.push(button("azctl-light-stop", ids::LOCAL_STOP, app, Act::LocalDown)),
-    }
+        .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Page(Page::Local)), on_act);
+    let mut buttons = light_buttons(app, light.state);
     if light.state.runs() {
         buttons.push(if s.local_everywhere() {
             button("azctl-light-default", ids::LOCAL_DEFAULT, app, Act::PlanUseDefault)
@@ -992,6 +1019,28 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     }
     col.add_child(hrow("gap: 4px; flex-wrap: wrap; padding-top: 4px;", buttons));
     col
+}
+
+/// The light's buttons for `state` ([`local::light_buttons`]); while a start or a stop runs, a
+/// Start that cannot act and why.
+#[must_use]
+pub fn light_buttons(app: &RefAny, state: LocalState) -> Vec<Dom> {
+    use local::LightButton;
+    if state.busy() {
+        return vec![unable("azctl-light-start", "azctl-light-busy", ids::LOCAL_START)];
+    }
+    local::light_buttons(state)
+        .into_iter()
+        .map(|b| {
+            let act = match b {
+                LightButton::Start => Act::LocalUp,
+                LightButton::Resume | LightButton::Restart => Act::LocalResume,
+                LightButton::Stop => Act::LocalDown,
+                LightButton::Delete => Act::LocalDelete,
+            };
+            button(b.label(), b.id(), app, act)
+        })
+        .collect()
 }
 
 /// Whether the sidebar lists the Local environment page: on dev, while the environment runs or

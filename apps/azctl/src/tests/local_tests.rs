@@ -87,6 +87,47 @@ fn a_failed_start_says_why_and_a_down_process_is_named() {
     assert_eq!(l.detail.as_deref(), Some("n3 and the token server are down"));
 }
 
+/// After a restart of the computer the environment is kept and nothing of it runs: the light
+/// says so and offers Start (it comes back with its data) and Delete…, never a Stop.
+#[test]
+fn a_kept_environment_that_does_not_run_is_down_and_offers_start_and_delete() {
+    en();
+    let mut d = quick(include_str!("../../fixtures/dev-status-quick.json"));
+    d.state = "down".to_string();
+    d.nodes_up = 0;
+    for n in &mut d.nodes {
+        n.alive = false;
+        n.pid = None;
+    }
+    let l = light(Some(&d), None, false, false);
+    assert_eq!(l.state, LocalState::Down);
+    assert_eq!(l.text, "Local environment: not running; its data is kept");
+    assert_eq!(l.marker(), "down 0/3");
+    assert!(!l.state.runs() && !l.state.busy());
+    assert_eq!(
+        light_buttons(LocalState::Down),
+        [LightButton::Resume, LightButton::Delete]
+    );
+    assert_eq!(resume_args(), v(&["dev", "up"]));
+    assert!(is_start("dev up"), "a resume counts as a start");
+}
+
+/// Each state offers what it can do, the main button first: never Stop while nothing runs.
+#[test]
+fn each_state_offers_its_own_buttons() {
+    use LightButton::{Delete, Restart, Resume, Start, Stop};
+    assert_eq!(light_buttons(LocalState::Degraded), [Restart, Stop]);
+    assert_eq!(light_buttons(LocalState::Running), [Stop]);
+    assert_eq!(light_buttons(LocalState::Failed), [Start, Delete]);
+    assert_eq!(light_buttons(LocalState::Stopped), [Start]);
+    assert!(light_buttons(LocalState::Starting).is_empty());
+    assert!(light_buttons(LocalState::Stopping).is_empty());
+    for st in [LocalState::Down, LocalState::Failed, LocalState::Stopped, LocalState::Unknown] {
+        assert!(!light_buttons(st).contains(&Stop), "{st:?} offers no Stop");
+    }
+    assert_eq!(Resume.id(), crate::ids::LOCAL_START, "where Start was");
+}
+
 /// azctl is linked, so there is always something to ask: before its first answer the light is
 /// only unknown, and its words never show a shell command.
 #[test]

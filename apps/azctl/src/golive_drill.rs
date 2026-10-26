@@ -262,7 +262,7 @@ pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     if s.env_or_dev() == "dev" {
         col.add_child(note(tr("azctl-golive-drill-status-local"), Tone::Muted));
     }
-    let _ = golive::slot(s, golive::DRILL_KEY, "azctl-golive-section-drill", col);
+    let _ = golive::slot(s, app, golive::DRILL_KEY, "azctl-golive-section-drill", col);
     let doc = golive::drill_doc(s);
     match doc.and_then(|d| d.current.as_ref()) {
         Some(st) => col.add_child(steps_card(app, st)),

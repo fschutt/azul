@@ -211,7 +211,7 @@ pub fn found(c: &EncryptionCheck) -> String {
 fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", vec![quiet(tr("azctl-setup-enc-text"))]);
     if let Some(f) = s.slots.get(KEY).and_then(|slot| slot.error.as_ref()) {
-        body.add_child(crate::ui::error_banner("azctl-setup-enc-slot", f));
+        body.add_child(crate::ui::error_banner(s, app, "azctl-setup-enc-slot", "azctl-setup-enc-slot", f));
     }
     match checks(s) {
         Some(checks) => {

@@ -157,7 +157,7 @@ fn list_card(s: &AzCtl, app: &RefAny, d: Option<&BackupsDoc>) -> Dom {
         golive::primary("azctl-golive-backups-now", "golive-backup-now", app, GAct::BackupNow),
         info("azctl-golive-backups-now-help"),
     ]));
-    let _ = golive::slot(s, golive::EXPORT_KEY, "azctl-golive-backups-now", &mut body);
+    let _ = golive::slot(s, app, golive::EXPORT_KEY, "azctl-golive-backups-now", &mut body);
     if let Some(Reply::Export(e)) = golive::reply(s, golive::EXPORT_KEY) {
         body.add_child(export_facts(e));
     }
@@ -226,7 +226,7 @@ fn drill_card(s: &AzCtl, app: &RefAny, d: Option<&BackupsDoc>) -> Dom {
         golive::button("azctl-golive-backups-drill", "golive-backup-drill", app, GAct::BackupDrill),
         info("azctl-golive-backups-drill-why"),
     ]));
-    let _ = golive::slot(s, golive::BACKUP_DRILL_KEY, "azctl-golive-backups-drill", &mut body);
+    let _ = golive::slot(s, app, golive::BACKUP_DRILL_KEY, "azctl-golive-backups-drill", &mut body);
     if let Some(Reply::BackupDrill(rep)) = golive::reply(s, golive::BACKUP_DRILL_KEY) {
         body.add_child(drill_tables(rep));
     }
@@ -255,7 +255,7 @@ fn drill_tables(rep: &DrillReport) -> Dom {
 
 /// The screen: the backups, the daily one, the test restore.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::BACKUPS_KEY, "azctl-golive-section-backups", col);
+    let _ = golive::slot(s, app, golive::BACKUPS_KEY, "azctl-golive-section-backups", col);
     let d = golive::backups_doc(s);
     col.add_child(list_card(s, app, d));
     col.add_child(schedule_card(s, app, d));

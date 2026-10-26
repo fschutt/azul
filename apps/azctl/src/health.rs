@@ -511,7 +511,7 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     if running {
         body.add_child(quiet(tr("azctl-health-checking")));
     }
-    if let Some(Body::Health(b)) = slot(s, CHECK_KEY, "azctl-health-check-slot", &mut body).map(|d| &d.body) {
+    if let Some(Body::Health(b)) = slot(s, app, CHECK_KEY, "azctl-health-check-slot", &mut body).map(|d| &d.body) {
         if let HealthDoc::Check(d) = &**b {
             body.add_child(verdict_badge(&d.verdict));
             let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
@@ -840,7 +840,7 @@ fn repair_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, app: &RefAny) {
 
 fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, INPUTS_KEY, "azctl-health-inputs-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, INPUTS_KEY, "azctl-health-inputs-slot", &mut body).map(|d| &d.body) {
         Some(Body::Health(b)) => {
             if let HealthDoc::Inputs(d) = &**b {
                 let rows = input_rows(d)
@@ -896,7 +896,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     check_card(&mut col, s, app);
     let now = crate::format::now();
-    match slot(s, REPAIR_KEY, "azctl-health-repair-slot", &mut col).map(|d| &d.body) {
+    match slot(s, app, REPAIR_KEY, "azctl-health-repair-slot", &mut col).map(|d| &d.body) {
         Some(Body::Health(b)) => {
             if let HealthDoc::Repair(d) = &**b {
                 groups_card(&mut col, d, now);

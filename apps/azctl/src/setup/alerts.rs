@@ -221,7 +221,7 @@ fn channels_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 fn silences_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if let Some(f) = s.slots.get(SILENCES).and_then(|slot| slot.error.as_ref()) {
-        body.add_child(crate::ui::error_banner("azctl-alerts-silences-slot", f));
+        body.add_child(crate::ui::error_banner(s, app, "azctl-alerts-silences-slot", "azctl-alerts-silences-slot", f));
     }
     match s.doc(SILENCES).map(|d| &d.body) {
         Some(Body::Silences(d)) if d.silences.is_empty() => body.add_child(quiet(tr("azctl-alerts-no-silences"))),

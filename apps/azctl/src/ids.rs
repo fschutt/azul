@@ -26,6 +26,13 @@ pub const PAGE_TITLE: &str = "page-title";
 pub const FETCHED: &str = "fetched";
 pub const REFRESH: &str = "refresh";
 pub const ERROR: &str = "error";
+/// An error banner's Details toggle, its button (Start, Open Setup), and azctl's message under
+/// Details (each id stem followed by the banner's key).
+pub const ERROR_DETAILS: &str = "error-details";
+pub const ERROR_FIX: &str = "error-fix";
+pub const ERROR_TEXT: &str = "error-text";
+/// The Overview's environment card when it has no data yet.
+pub const OVERVIEW_ENV: &str = "overview-env";
 pub const FINDINGS: &str = "findings";
 pub const OUTCOME: &str = "outcome";
 pub const OUTCOME_DISMISS: &str = "outcome-dismiss";
@@ -273,6 +280,9 @@ pub const ROLLBACK_PLAN: &str = "rollback-plan";
 pub const LOCAL_LIGHT: &str = "local-light";
 pub const LOCAL_START: &str = "local-start";
 pub const LOCAL_STOP: &str = "local-stop";
+/// The light's Restart (a half-running environment) and Delete… (a kept or failed one).
+pub const LOCAL_RESTART: &str = "local-restart";
+pub const LOCAL_DELETE: &str = "local-delete";
 pub const LOCAL_EVERYWHERE: &str = "local-everywhere";
 pub const LOCAL_DEFAULT: &str = "local-default";
 

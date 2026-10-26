@@ -135,7 +135,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// The Operator actions card (`audit`): every operator action of the last 30 days.
 pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "audit", "azctl-logs-audit-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "audit", "azctl-logs-audit-slot", &mut body).map(|d| &d.body) {
         Some(Body::Audit(a)) => {
             let rows = a
                 .entries
@@ -200,7 +200,7 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         return;
     }
     body.add_child(form_row(controls));
-    match slot(s, "node-logs", "azctl-logs-node-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "node-logs", "azctl-logs-node-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeLogs(n)) => {
             body.add_child(quiet(t_args(
                 "azctl-logs-lines-of-boot",
@@ -236,7 +236,7 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         _ => body.add_child(pending(s, "node-logs", "azctl-logs-node-slot")),
     }
     let mut boots = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_BOOTS));
-    if let Some(Body::NodeLogs(n)) = slot(s, "node-boots", "azctl-logs-boots-slot", &mut boots).map(|d| &d.body) {
+    if let Some(Body::NodeLogs(n)) = slot(s, app, "node-boots", "azctl-logs-boots-slot", &mut boots).map(|d| &d.body) {
         let rows = n
             .boots
             .iter()
@@ -290,7 +290,7 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn vouchers(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "vouchers", "azctl-customers-vouchers-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "vouchers", "azctl-customers-vouchers-slot", &mut body).map(|d| &d.body) {
         Some(Body::Vouchers(v)) => {
             body.add_child(crate::ui::hrow(
                 "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
@@ -348,7 +348,7 @@ pub fn vouchers(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "bans", "azctl-customers-bans-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "bans", "azctl-customers-bans-slot", &mut body).map(|d| &d.body) {
         Some(Body::Bans(b)) => {
             let rows = b
                 .bans
@@ -395,7 +395,7 @@ pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// The cash checkouts waiting for their money (above the code check of the Cash by post page).
 pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cash-list", "azctl-customers-cash-list-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "cash-list", "azctl-customers-cash-list-slot", &mut body).map(|d| &d.body) {
         Some(Body::CashList(c)) => {
             body.add_child(crate::ui::hrow(
                 "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
@@ -499,7 +499,7 @@ fn cert_rows(prefix: &str, blocks: &[CertState]) -> Vec<Row> {
 
 pub fn certs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cert-status", "azctl-keys-certs-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "cert-status", "azctl-keys-certs-slot", &mut body).map(|d| &d.body) {
         Some(Body::CertStatus(c)) => {
             let mut rows = cert_rows(&c.domain, &c.blocks);
             if let Some(f) = &c.failover {
@@ -593,7 +593,7 @@ fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
 
 pub fn failover(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "failover", "azctl-network-failover-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "failover", "azctl-network-failover-slot", &mut body).map(|d| &d.body) {
         Some(Body::Failover(f)) => {
             let configured = f.zone_id.is_some() && f.dns_token;
             let certs_ok = !f.certs.is_empty() && f.certs.iter().all(|c| !c.due && c.not_after.is_some());
@@ -653,7 +653,7 @@ pub fn failover(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn knobs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "node-config", "azctl-settings-knobs-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "node-config", "azctl-settings-knobs-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeConfig(k)) => {
             let rows = k
                 .knobs
@@ -695,7 +695,7 @@ pub fn knobs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "buckets", "azctl-capacity-buckets-slot", &mut body).map(|d| &d.body) {
+    match slot(s, app, "buckets", "azctl-capacity-buckets-slot", &mut body).map(|d| &d.body) {
         Some(Body::Buckets(b)) => {
             let rows = b
                 .buckets

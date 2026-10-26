@@ -589,8 +589,8 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-fn show_doc<'a>(s: &'a AzCtl, col: &mut Dom) -> Option<&'a ShowDoc> {
-    match slot(s, SHOW_KEY, "azctl-prices-show-slot", col).map(|d| &d.body) {
+fn show_doc<'a>(s: &'a AzCtl, app: &RefAny, col: &mut Dom) -> Option<&'a ShowDoc> {
+    match slot(s, app, SHOW_KEY, "azctl-prices-show-slot", col).map(|d| &d.body) {
         Some(Body::Prices(b)) => match b.as_ref() {
             PricesBody::Show(d) => Some(d),
             _ => None,
@@ -611,7 +611,7 @@ fn money_text(p: Option<&TierPrice>, yearly_only: bool) -> (String, String) {
 /// picked one's plan, the user's open decisions.
 fn ladder(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_LADDER));
-    let Some(d) = show_doc(s, &mut body) else {
+    let Some(d) = show_doc(s, app, &mut body) else {
         body.add_child(pending(s, SHOW_KEY, "azctl-prices-show-slot"));
         col.add_child(card_help("azctl-prices-ladder-card", "azctl-prices-ladder-tip", Vec::new(), body));
         return;
@@ -817,7 +817,7 @@ fn drafts_card(d: &ShowDoc, s: &AzCtl, app: &RefAny) -> Dom {
     }
     body.add_child(form_row(buttons));
     if pick.is_some() {
-        match slot(s, PLAN_KEY, "azctl-prices-plan-slot", &mut body).map(|d| &d.body) {
+        match slot(s, app, PLAN_KEY, "azctl-prices-plan-slot", &mut body).map(|d| &d.body) {
             Some(Body::Prices(b)) => {
                 if let PricesBody::Plan(p) = b.as_ref() {
                     body.add_child(plan_view(p, app));
@@ -869,8 +869,8 @@ fn plan_view(p: &PlanDoc, app: &RefAny) -> Dom {
     body
 }
 
-fn compute_doc<'a>(s: &'a AzCtl, col: &mut Dom) -> Option<&'a ComputeDoc> {
-    match slot(s, COMPUTE_KEY, "azctl-prices-compute-slot", col).map(|d| &d.body) {
+fn compute_doc<'a>(s: &'a AzCtl, app: &RefAny, col: &mut Dom) -> Option<&'a ComputeDoc> {
+    match slot(s, app, COMPUTE_KEY, "azctl-prices-compute-slot", col).map(|d| &d.body) {
         Some(Body::Prices(b)) => match b.as_ref() {
             PricesBody::Compute(d) => Some(d),
             _ => None,
@@ -902,7 +902,7 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         button("azctl-prices-save-draft", ids::PRICES_SAVE, app, Act::PlanPricesDraftCompute),
     ]));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_RESULT));
-    let Some(d) = compute_doc(s, &mut body) else {
+    let Some(d) = compute_doc(s, app, &mut body) else {
         body.add_child(pending(s, COMPUTE_KEY, "azctl-prices-compute-slot"));
         col.add_child(card_help("azctl-prices-function", "azctl-prices-function-tip", Vec::new(), body));
         return;
@@ -1033,7 +1033,7 @@ fn size_text(gb: u32) -> String {
 /// The scheduled changes for existing customers, and a new one.
 fn changes(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_CHANGES));
-    if let Some(d) = show_doc(s, &mut body) {
+    if let Some(d) = show_doc(s, app, &mut body) {
         let rows = d
             .changes
             .iter()

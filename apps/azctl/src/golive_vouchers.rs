@@ -232,7 +232,7 @@ fn cash_card(s: &AzCtl, app: &RefAny) -> Dom {
 
 /// The screen: the sheet, cash by post.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let _ = golive::slot(s, golive::VOUCHERS_KEY, "azctl-golive-section-vouchers", col);
+    let _ = golive::slot(s, app, golive::VOUCHERS_KEY, "azctl-golive-section-vouchers", col);
     col.add_child(sheet_card(s, app));
     col.add_child(cash_card(s, app));
 }

@@ -330,7 +330,7 @@ fn pair_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     for key in [PAIR_KEY, PAIR_CODE_KEY] {
         if let Some(f) = s.slots.get(key).and_then(|slot| slot.error.as_ref()) {
             if !running {
-                body.add_child(crate::ui::error_banner("azctl-setup-pair-slot", f));
+                body.add_child(crate::ui::error_banner(s, app, "azctl-setup-pair-slot", "azctl-setup-pair-slot", f));
             }
         }
     }
@@ -445,7 +445,7 @@ fn approver_rows(d: &ApproversDoc) -> Vec<Row> {
 fn approvers_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if let Some(f) = s.slots.get(APPROVERS_KEY).and_then(|slot| slot.error.as_ref()) {
-        body.add_child(crate::ui::error_banner("azctl-setup-approvers-slot", f));
+        body.add_child(crate::ui::error_banner(s, app, "azctl-setup-approvers-slot", "azctl-setup-approvers-slot", f));
     }
     let Some(d) = approvers(s) else {
         // the approvers' own read is not there yet: the list the release keys' read saw
@@ -534,7 +534,7 @@ fn approvers_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     if let Some(f) = s.slots.get(KEY).and_then(|slot| slot.error.as_ref()) {
-        col.add_child(crate::ui::error_banner("azctl-setup-relkey-slot", f));
+        col.add_child(crate::ui::error_banner(s, app, "azctl-setup-relkey-slot", "azctl-setup-relkey-slot", f));
     }
     let Some(d) = keys(s) else {
         col.add_child(crate::view::pending(s, KEY, "azctl-setup-relkey-slot"));

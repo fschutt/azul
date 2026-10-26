@@ -28,6 +28,9 @@ pub enum LocalState {
     Running,
     /// It runs, but a process of it is down.
     Degraded,
+    /// It is kept with its data and nothing of it runs (after a restart of the computer): Start
+    /// brings it back.
+    Down,
     /// The last start failed (or azctl could not tell).
     Failed,
 }
@@ -43,6 +46,7 @@ impl LocalState {
             LocalState::Stopping => "stopping",
             LocalState::Running => "running",
             LocalState::Degraded => "degraded",
+            LocalState::Down => "down",
             LocalState::Failed => "failed",
         }
     }
@@ -110,6 +114,7 @@ pub fn light(
             (Some(d), _) => match d.state.as_str() {
                 "running" => (LocalState::Running, None),
                 "degraded" => (LocalState::Degraded, Some(down_words(d))),
+                "down" => (LocalState::Down, None),
                 "starting" => (LocalState::Starting, None),
                 "failed" => (LocalState::Failed, d.failure.clone()),
                 "stopped" => (LocalState::Stopped, None),
@@ -131,6 +136,7 @@ pub fn light(
         LocalState::Stopping => ("azctl-light-stopping", "azctl-light-text-stopping"),
         LocalState::Running => ("azctl-light-running", "azctl-light-text-running"),
         LocalState::Degraded => ("azctl-light-degraded", "azctl-light-text-degraded"),
+        LocalState::Down => ("azctl-light-down", "azctl-light-text-down"),
         LocalState::Failed => ("azctl-light-failed", "azctl-light-text-failed"),
     };
     let (short, text) = (t_args(short, &nodes), t_args(text, &nodes));
@@ -200,6 +206,68 @@ pub fn service_title(name: &str) -> String {
         "worker-meet" => t("azctl-stack-part-meet"),
         other => other.to_string(),
     }
+}
+
+/// A button the light offers (the sidebar's, the Overview's environment card).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightButton {
+    /// A new environment, as last chosen on the Local page.
+    Start,
+    /// The kept environment again, with its data.
+    Resume,
+    /// What of the running environment is down, again.
+    Restart,
+    Stop,
+    /// The plan of deleting the environment and its data, then its confirm.
+    Delete,
+}
+
+impl LightButton {
+    /// Its label: a key of the resources (its tooltip is `<label>-tip`).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            LightButton::Start => "azctl-light-start",
+            LightButton::Resume => "azctl-light-resume",
+            LightButton::Restart => "azctl-light-restart",
+            LightButton::Stop => "azctl-light-stop",
+            LightButton::Delete => "azctl-light-delete",
+        }
+    }
+
+    /// Its id stem.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            LightButton::Start | LightButton::Resume => crate::ids::LOCAL_START,
+            LightButton::Restart => crate::ids::LOCAL_RESTART,
+            LightButton::Stop => crate::ids::LOCAL_STOP,
+            LightButton::Delete => crate::ids::LOCAL_DELETE,
+        }
+    }
+}
+
+/// The buttons the light offers in `state`, the main one first: a kept environment that does
+/// not run starts again (or goes with its data), one that runs half restarts what is down or
+/// stops, one that runs stops, a failed start starts anew (or its leftovers go). None while a
+/// start or a stop runs.
+#[must_use]
+pub fn light_buttons(state: LocalState) -> Vec<LightButton> {
+    match state {
+        LocalState::Down => vec![LightButton::Resume, LightButton::Delete],
+        LocalState::Degraded => vec![LightButton::Restart, LightButton::Stop],
+        LocalState::Running => vec![LightButton::Stop],
+        LocalState::Failed => vec![LightButton::Start, LightButton::Delete],
+        LocalState::Stopped | LocalState::Unknown => vec![LightButton::Start],
+        LocalState::Starting | LocalState::Stopping => Vec::new(),
+    }
+}
+
+/// Start again of a kept environment (and Restart of a half-running one): `dev up` on it
+/// starts what does not run and keeps its data.
+#[must_use]
+pub fn resume_args() -> Vec<String> {
+    vec!["dev".to_string(), "up".to_string()]
 }
 
 /// The most nodes a local environment takes.

@@ -1011,7 +1011,7 @@ pub mod id {
 
 /// The Map sub-page: the editor's cards, or what shows before its first view.
 pub fn view(s: &AzCtl, app: &RefAny, col: &mut Dom) {
-    let doc = crate::view::slot(s, EDITOR_KEY, "azctl-mapedit-slot", col)
+    let doc = crate::view::slot(s, app, EDITOR_KEY, "azctl-mapedit-slot", col)
         .and_then(|d| match &d.body {
             Body::MapEditor(b) => match &**b {
                 MapBody::Editor(e) => Some(e),
@@ -1709,7 +1709,7 @@ fn key_row(s: &AzCtl, app: &RefAny) -> Dom {
 /// after, what stands in the way, the word to type when protection drops; Apply.
 fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    let Some(p) = crate::view::slot(s, PREVIEW_KEY, "azctl-mapedit-preview-slot", &mut body).and_then(|d| match &d.body {
+    let Some(p) = crate::view::slot(s, app, PREVIEW_KEY, "azctl-mapedit-preview-slot", &mut body).and_then(|d| match &d.body {
         Body::MapEditor(b) => match &**b {
             MapBody::Preview(p) => Some(p),
             _ => None,

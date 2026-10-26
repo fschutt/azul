@@ -704,7 +704,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
         checklist(&mut col, s, app);
     } else if let Some(sc) = screens().get(i - 1) {
         if let Some(f) = s.slots.get(STATUS_KEY).and_then(|slot| slot.error.as_ref()) {
-            col.add_child(crate::ui::error_banner("azctl-setup-status-slot", f));
+            col.add_child(crate::ui::error_banner(s, app, "azctl-setup-status-slot", "azctl-setup-status-slot", f));
         }
         (sc.view)(&mut col, s, app);
     }
@@ -799,7 +799,7 @@ pub fn checklist(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(quiet(t_args("azctl-setup-intro", &[("env", Arg::from(env.as_str()))])));
     if let Some(f) = s.slots.get(STATUS_KEY).and_then(|slot| slot.error.as_ref()) {
-        body.add_child(crate::ui::error_banner("azctl-setup-status-slot", f));
+        body.add_child(crate::ui::error_banner(s, app, "azctl-setup-status-slot", "azctl-setup-status-slot", f));
     }
     #[allow(clippy::cast_precision_loss)] // a share for a meter
     let share = if required == 0 { 0.0 } else { done as f64 / required as f64 };
