@@ -1504,7 +1504,7 @@ mod tests {
 
     /// A transaction's own steps (transaction() wraps the statements in them).
     fn control_step(sql: &str) -> bool {
-        matches!(sql, "BEGIN" | "COMMIT" | "ROLLBACK")
+        sql == azlin_proto::hrana::BEGIN || matches!(sql, "COMMIT" | "ROLLBACK")
     }
 
     impl Scripted {

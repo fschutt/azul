@@ -237,6 +237,9 @@ impl<'a> Row<'a> {
     }
 }
 
+/// How [`Client::transaction`] begins: with the write lock (see there).
+pub const BEGIN: &str = "BEGIN IMMEDIATE";
+
 #[derive(Debug, thiserror::Error)]
 pub enum HranaError {
     #[error("transport: {0}")]
@@ -417,14 +420,19 @@ impl<H: HttpPost> Client<H> {
         self.query(sql, args).await.map(|r| r.affected_rows)
     }
 
-    /// All statements in one transaction: `BEGIN`, each step only if the previous succeeded, `COMMIT`,
-    /// else `ROLLBACK`. Returns the rows of every statement in order.
+    /// All statements in one transaction: `BEGIN IMMEDIATE`, each step only if the previous
+    /// succeeded, `COMMIT`, else `ROLLBACK`. Returns the rows of every statement in order.
+    ///
+    /// Immediate, so it holds the write lock from its start: on sqld (and Turso) two deferred
+    /// transactions that read before they write, at once, failed each other with "database is
+    /// locked" (FULLFLOW26: a renewal's token issue beside the drive pool's refill); an immediate
+    /// one waits for the other's lock instead.
     pub async fn transaction(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
         let n = stmts.len();
-        let mut steps = vec![json!({"stmt": {"sql": "BEGIN", "args": []}})];
+        let mut steps = vec![json!({"stmt": {"sql": BEGIN, "args": []}})];
         for (i, s) in stmts.iter().enumerate() {
             steps.push(json!({"condition": {"type": "ok", "step": i}, "stmt": s.to_json()}));
         }
