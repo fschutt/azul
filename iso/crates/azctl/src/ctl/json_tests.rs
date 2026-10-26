@@ -191,14 +191,20 @@ fn an_error_says_who_did_not_answer_and_where() {
     assert_eq!(t.address.as_deref(), Some("azlin-live-me.turso.io"));
     let bare: anyhow::Error = HranaError::Transport("connection refused".into()).into();
     let t = out::classify(&bare);
-    assert_eq!((t.kind, t.peer, t.address), ("unreachable", Some(out::Peer::ControlDb), None));
+    assert_eq!(
+        (t.kind, t.peer, t.address),
+        ("unreachable", Some(out::Peer::ControlDb), None)
+    );
     let typed = out::classify(&out::err(out::NOT_CONFIGURED, "no turso url"));
     assert_eq!((typed.kind, typed.peer), ("not_configured", None));
     let body = serde_json::to_value(out::error_body(&local())).unwrap();
     assert_eq!(body["error"]["peer"], "control_db");
     assert_eq!(body["error"]["address"], "127.0.0.1:8080");
     let plain = serde_json::to_value(out::error_body(&anyhow::anyhow!("x"))).unwrap();
-    assert!(plain["error"].get("peer").is_none(), "absent when nobody is named");
+    assert!(
+        plain["error"].get("peer").is_none(),
+        "absent when nobody is named"
+    );
 }
 
 #[test]

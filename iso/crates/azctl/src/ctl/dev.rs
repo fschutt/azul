@@ -3026,20 +3026,31 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let me = std::process::id();
         std::fs::write(pid_path(dir.path(), "token"), me.to_string()).unwrap();
-        assert_eq!(read_pid(dir.path(), "token"), Some(me), "written after the boot");
+        assert_eq!(
+            read_pid(dir.path(), "token"),
+            Some(me),
+            "written after the boot"
+        );
         let boot = super::super::procs::boot_time().expect("the boot reads");
-        let before = std::time::UNIX_EPOCH
-            + Duration::from_secs(u64::try_from(boot - 3600).unwrap());
+        let before =
+            std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(boot - 3600).unwrap());
         std::fs::File::options()
             .write(true)
             .open(pid_path(dir.path(), "token"))
             .unwrap()
             .set_modified(before)
             .unwrap();
-        assert_eq!(read_pid(dir.path(), "token"), None, "written before the boot");
+        assert_eq!(
+            read_pid(dir.path(), "token"),
+            None,
+            "written before the boot"
+        );
         assert!(pid_file_kept(dir.path(), "token"), "a start resumes it");
         assert!(!pid_file_kept(dir.path(), "sandbox"));
-        assert!(!runs_since(me, boot - 3600), "a start recorded before the boot");
+        assert!(
+            !runs_since(me, boot - 3600),
+            "a start recorded before the boot"
+        );
         assert!(runs_since(me, azinit::util::now()), "this test runs");
         assert!(before_boot(99, Some(100)) && !before_boot(100, Some(100)));
         assert!(!before_boot(99, None), "no boot known: nothing is stale");

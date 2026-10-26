@@ -1003,7 +1003,9 @@ pub async fn resume() -> anyhow::Result<Vec<Component>> {
         words.join(", ")
     );
     dev::dev_secret_env_public();
-    if dev::pid_file_kept(&dir, dev::MOCKS) && !dev::read_pid(&dir, dev::MOCKS).is_some_and(dev::pid_alive) {
+    if dev::pid_file_kept(&dir, dev::MOCKS)
+        && !dev::read_pid(&dir, dev::MOCKS).is_some_and(dev::pid_alive)
+    {
         start_mocks(&s, &dir).await?;
     }
     for c in &todo {

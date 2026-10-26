@@ -227,7 +227,11 @@ fn a_start_resumes_each_part_that_does_not_run_in_the_starts_order() {
         .filter(|c| *c != Component::LoadBalancer)
         .collect();
     assert_eq!(todo, want, "all but the load balancer, which runs");
-    assert_eq!(todo.first(), Some(&Component::ControlDb), "the database first");
+    assert_eq!(
+        todo.first(),
+        Some(&Component::ControlDb),
+        "the database first"
+    );
     let running: Vec<PartStatus> = parts
         .iter()
         .map(|p| PartStatus {

@@ -75,7 +75,10 @@ fn this_machines_memory_is_read_without_a_program() {
 fn this_machines_boot_is_read_without_a_program_and_lies_in_the_past() {
     let boot = boot_time().expect("the boot reads");
     let now = azinit::util::now();
-    assert!(boot > 1_500_000_000 && boot <= now, "boot {boot}, now {now}");
+    assert!(
+        boot > 1_500_000_000 && boot <= now,
+        "boot {boot}, now {now}"
+    );
 }
 
 #[test]

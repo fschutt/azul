@@ -221,7 +221,8 @@ fn quoted_url(message: &str) -> Option<reqwest::Url> {
 
 /// Whether `url` is the control database's: Turso's, or its pipeline (the local one's).
 fn control_db_url(url: &reqwest::Url) -> bool {
-    url.host_str().is_some_and(|h| h.ends_with(".turso.io")) || url.path().starts_with("/v2/pipeline")
+    url.host_str().is_some_and(|h| h.ends_with(".turso.io"))
+        || url.path().starts_with("/v2/pipeline")
 }
 
 /// The one mapping from errors to what the GUI says of them: a typed [`CtlError`] anywhere in
