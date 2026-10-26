@@ -116,6 +116,40 @@ fn an_environment_runs_when_every_node_and_every_started_service_runs() {
     );
 }
 
+/// After a restart of the computer dev.json is kept and nothing of it runs: the light says
+/// `down` (Start brings it back with its data), never `degraded` with a Stop to offer.
+#[test]
+fn an_environment_none_of_whose_processes_runs_is_down() {
+    let node = |alive| DevNodeStatus {
+        name: "n1".into(),
+        pid: None,
+        alive,
+        ..Default::default()
+    };
+    let service = |pid: Option<u32>, alive| DevService {
+        name: "sqld".into(),
+        pid,
+        alive,
+        ..Default::default()
+    };
+    assert_eq!(
+        dev::state_of(&[node(false), node(false)], &[service(None, false)]),
+        "down",
+        "pid files from before the boot name nothing"
+    );
+    assert_eq!(
+        dev::state_of(&[node(false)], &[service(Some(7), false)]),
+        "down",
+        "every process ended"
+    );
+    assert_eq!(dev::state_of(&[], &[]), "down");
+    assert_eq!(
+        dev::state_of(&[node(false)], &[service(Some(7), true)]),
+        "degraded",
+        "the database still runs"
+    );
+}
+
 #[test]
 fn without_an_environment_the_light_says_stopped_starting_or_failed_and_why() {
     assert_eq!(state_without_env(None, false), ("stopped", None));

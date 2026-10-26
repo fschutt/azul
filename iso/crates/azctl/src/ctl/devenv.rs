@@ -161,7 +161,9 @@ pub fn quick_status() -> DevStatusDoc {
             doc
         }
         Err(_) => {
-            let alive = marker.as_ref().is_some_and(|m| dev::pid_alive(m.pid));
+            let alive = marker
+                .as_ref()
+                .is_some_and(|m| dev::runs_since(m.pid, m.started_at));
             let (state, failure) = state_without_env(marker.as_ref(), alive);
             let mut doc = DevStatusDoc {
                 state: state.to_string(),
@@ -351,9 +353,12 @@ pub async fn up_sized(
     sizing: &super::devsim::Sizing,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let already = dev::dev_json_path().exists();
+    let kept = dev::dev_json_path().exists();
+    // a kept environment that does not run (after a restart of the computer) starts again
+    let already = kept && quick_status().state == "running";
+    let resumed = kept && !already;
     let dir = dev::state_dir();
-    let leftovers = (dir.join("sqld").exists() || dir.join("nodes").exists()) && !already;
+    let leftovers = (dir.join("sqld").exists() || dir.join("nodes").exists()) && !kept;
     if dry_run {
         let fit = super::devsim::up_fit(&opts, sizing, super::devsim::host_memory_mb())?;
         return up_plan_sized(
@@ -368,6 +373,11 @@ pub async fn up_sized(
     let env = quick_status();
     let summary = if already {
         "The local environment is already up".to_string()
+    } else if resumed {
+        format!(
+            "Started the local environment again with its data: {} of {} nodes up",
+            env.nodes_up, env.nodes_total
+        )
     } else {
         format!(
             "Started the local environment: {} of {} nodes up",
@@ -375,7 +385,7 @@ pub async fn up_sized(
         )
     };
     let mut a = Action::new("dev up", false, summary);
-    a.finish(json!({ "already_up": already, "environment": env }));
+    a.finish(json!({ "already_up": already, "resumed": resumed, "environment": env }));
     Ok(a)
 }
 

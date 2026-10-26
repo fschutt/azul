@@ -67,3 +67,20 @@ fn this_machines_memory_is_read_without_a_program() {
     let mb = host_memory_mb().expect("this machine's memory reads");
     assert!(mb >= 512, "{mb} MB");
 }
+
+/// A pid file older than the boot names a process of an earlier run: the boot is read without a
+/// program, and it lies in the past.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn this_machines_boot_is_read_without_a_program_and_lies_in_the_past() {
+    let boot = boot_time().expect("the boot reads");
+    let now = azinit::util::now();
+    assert!(boot > 1_500_000_000 && boot <= now, "boot {boot}, now {now}");
+}
+
+#[test]
+fn the_boot_is_the_btime_line_of_proc_stat() {
+    let stat = "cpu  1 2 3\nintr 5\nbtime 1761400000\nprocesses 42\n";
+    assert_eq!(btime_of(stat), Some(1_761_400_000));
+    assert_eq!(btime_of("cpu 1\n"), None);
+}

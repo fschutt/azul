@@ -972,8 +972,12 @@ is the dev environment's local sqld. `dev` is null when no dev environment is ru
 ```
 
 - `state`: `running` (every node and every started service runs) | `degraded` (one of them is down)
-  | `starting` (a `dev up` runs: `up.json` in the state dir, its azctl alive) | `failed` (the last
-  `dev up` failed, or ended before it was done; `failure` says why) | `stopped`.
+  | `down` (none of them runs, as after a restart of the computer or a crash: the environment and
+  its data are kept, and `dev up` or `dev stack up` starts its parts again) | `starting` (a `dev up`
+  runs: `up.json` in the state dir, its azctl alive) | `failed` (the last `dev up` failed, or ended
+  before it was done; `failure` says why) | `stopped`.
+- A pid file written before the computer last started names no process (`pid` null, `alive`
+  false): its number may belong to another process now, which is never signalled.
 - `--quick` (`quick` true) asks no node: every `admin` is null; it reads only files and pids, so the
   AzCtl GUI polls it for its status light. A stopped, starting or failed environment is a document
   too (`mode` "", empty lists); without `--quick` such an environment fails with `no_environment`.
@@ -1639,12 +1643,17 @@ answer with an action document with `done` true (`--dry-run` plans each but `dev
 
 | command | details | result |
 |---|---|---|
-| `dev up [--processes \| --vms] [--preset single\|stage0\|cluster \| --nodes N --layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","load_balancer","store","state_dir","preset","memory":{"total_mb","budget_mb","nodes_mb","need_mb","fits","reason"}}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
+| `dev up [--processes \| --vms] [--preset single\|stage0\|cluster \| --nodes N --layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","load_balancer","store","state_dir","preset","memory":{"total_mb","budget_mb","nodes_mb","need_mb","fits","reason"}}` | `{"already_up":bool,"resumed":bool,"environment":<the dev status --quick document's body>}` |
 | `dev disk add --node <n> [--size 4GiB]` | `--dry-run`: the plan's `{"node","bay","label","store","vm","dir","image","size_bytes","serial","monitor","monitor_commands":[..],"steps":[..]}` | `{"node","label","bay","tag","size_bytes","store","rebalancing":bool,"map_epoch"}` |
 | `dev node add [--dc dev1]` | - | `{"name","id","dc","disks","map_epoch"}` |
 | `dev down` (without `--wipe`) | `{"wipe":false,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":false,"state_dir"}` |
 | `dev drive create [--tier 100GB] [--name ..] [--show-secrets]` | `{"tier","name","token_url"}` | `{"drive":<a dev keys drive>,"secrets_shown":bool}` |
 | `dev open-azdrive [--azul <dir>]` | `{"binary","data_dir","variables":[{"name","value"}]}` | `{"pid","binary","log","data_dir"}` |
+
+`dev up` (and `dev stack up`) on an environment that is kept but not running (`state` `down` or
+`degraded`, as after a restart of the computer) starts again each part that does not run, the
+servers one by one, and keeps its data: `resumed` true; on one that runs, nothing starts
+(`already_up` true).
 
 While they run, `dev up` and `dev down` print their progress on stderr, one line per step
 (`sqld: starting on 127.0.0.1:8080`, `n1: starting`, `n1: healthy (s3 :9001, admin :9101)`,

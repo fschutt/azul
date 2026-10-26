@@ -149,6 +149,55 @@ pub fn signal_group(_pgid: u32, _sig: Sig) -> bool {
     false
 }
 
+/// When this machine last started, unix seconds; none where it cannot be read. A pid file
+/// written before it names a process of an earlier run, and the same number may name another
+/// process now.
+pub fn boot_time() -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_boot_time()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        btime_of(&std::fs::read_to_string("/proc/stat").ok()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// The `btime` line of /proc/stat: the boot, unix seconds.
+pub fn btime_of(stat: &str) -> Option<i64> {
+    stat.lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// `kern.boottime`, whole seconds.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn macos_boot_time() -> Option<i64> {
+    let mut tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len: libc::size_t = std::mem::size_of::<libc::timeval>();
+    // SAFETY: the name ends in NUL, the out pointer points at a timeval whose size `len` says,
+    // and no value is set (null, 0)
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            std::ptr::addr_of_mut!(tv).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && len == std::mem::size_of::<libc::timeval>() && tv.tv_sec > 0)
+        .then_some(i64::from(tv.tv_sec))
+}
+
 /// This machine's memory, MB; none where it cannot be read.
 pub fn host_memory_mb() -> Option<u64> {
     #[cfg(target_os = "macos")]

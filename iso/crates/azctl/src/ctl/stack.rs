@@ -240,7 +240,7 @@ pub fn up_request(s: &LocalStack) -> UpRequest {
 
 /// The plan of a stack `dev up` alone started: what dev.json and the pid files say runs.
 pub fn plan_of_dev(dev: &DevJson, local: &LocalConfig, look: &dyn ProcLook) -> LocalStack {
-    let ran = |name: &str| look.pid(name).is_some();
+    let ran = |name: &str| look.ran(name);
     let on = |c: Component| match c {
         Component::ControlDb | Component::Storage => true,
         Component::Relay => ran("relay"),
@@ -339,6 +339,11 @@ fn write_json<T: Serialize>(path: &Path, v: &T) -> anyhow::Result<()> {
 pub trait ProcLook {
     fn pid(&self, name: &str) -> Option<u32>;
     fn alive(&self, pid: u32) -> bool;
+    /// Whether `name` was started at some point (its pid file is there, even one from before a
+    /// restart of the computer, which [`ProcLook::pid`] does not read).
+    fn ran(&self, name: &str) -> bool {
+        self.pid(name).is_some()
+    }
 }
 
 /// The state folder's pid files and this machine's processes.
@@ -350,6 +355,9 @@ impl ProcLook for InDir {
     }
     fn alive(&self, pid: u32) -> bool {
         dev::pid_alive(pid)
+    }
+    fn ran(&self, name: &str) -> bool {
+        dev::pid_file_kept(&self.0, name)
     }
 }
 
@@ -415,6 +423,17 @@ pub fn part_statuses(
         .collect()
 }
 
+/// The storage servers' processes of `dev`.
+fn node_procs(dev: &DevJson) -> Vec<NodeProc> {
+    dev.nodes
+        .iter()
+        .map(|n| NodeProc {
+            pid: dev::read_pid(Path::new(&n.dir), "s3d"),
+            log: Path::new(&n.dir).join("s3d.log").display().to_string(),
+        })
+        .collect()
+}
+
 /// Where a part answers once it serves, if it has such an address.
 fn health_url(s: &LocalStack, c: Component) -> Option<String> {
     let url = s.url(c);
@@ -461,20 +480,9 @@ pub async fn status(ask: bool) -> StackStatus {
     let marker = read_marker(&dir);
     let starting = marker
         .as_ref()
-        .is_some_and(|m| m.failure.is_none() && dev::pid_alive(m.pid));
+        .is_some_and(|m| m.failure.is_none() && dev::runs_since(m.pid, m.started_at));
     let failure = marker.as_ref().and_then(|m| m.failure.clone());
-    let nodes: Vec<NodeProc> = devjson
-        .as_ref()
-        .map(|d| {
-            d.nodes
-                .iter()
-                .map(|n| NodeProc {
-                    pid: dev::read_pid(Path::new(&n.dir), "s3d"),
-                    log: Path::new(&n.dir).join("s3d.log").display().to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let nodes: Vec<NodeProc> = devjson.as_ref().map(node_procs).unwrap_or_default();
     let parts = match &plan {
         Some(s) => {
             let answers = if ask { probe(s).await } else { BTreeMap::new() };
@@ -877,7 +885,8 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
 }
 
 /// Starts the stack `req` asks for under the run's settings: the plan, each part in order, the
-/// operator's first steps, then the check when asked. A stack that runs already is left as it is.
+/// operator's first steps, then the check when asked. A recorded stack is not planned again: what
+/// of it does not run starts again with its data ([`resume`]), and one that runs is left as it is.
 ///
 /// # Errors
 /// The plan's problems before anything starts; else the first part that does not come up, with
@@ -887,10 +896,8 @@ pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStat
     let dir = dev::state_dir();
     std::fs::create_dir_all(&dir)?;
     if dev::dev_json_path().exists() {
-        say!(
-            "the local stack runs already ({}): stop it first to start another",
-            dir.display()
-        );
+        // the recorded stack, as it was planned: what is down starts again with its data
+        resume().await?;
         return Ok(status(false).await);
     }
     write_json(&dir.join(PLAN_FILE), &s)?;
@@ -957,6 +964,70 @@ async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result
 }
 
 // ---- a part again, the check ----------------------------------------------------------------------
+
+/// The parts of the recorded stack `s` a start resumes: each that is part of it and does not run
+/// (`parts`: their states now), in the order a start takes them.
+pub fn resume_parts(s: &LocalStack, parts: &[PartStatus]) -> Vec<Component> {
+    s.running_order()
+        .into_iter()
+        .filter(|c| {
+            parts
+                .iter()
+                .find(|p| p.component == *c)
+                .is_none_or(|p| matches!(p.state, PartState::Stopped | PartState::Failed))
+        })
+        .collect()
+}
+
+/// Starts again what of the recorded stack does not run (after a restart of the computer, or a
+/// crash), keeping its data: the mock host when it ran, then each part that is down in the
+/// start's order, the storage servers one by one. What it started.
+///
+/// # Errors
+/// No stack is recorded, or a part does not come back (with its log).
+pub async fn resume() -> anyhow::Result<Vec<Component>> {
+    let dir = dev::state_dir();
+    let devjson = dev::load_dev()?;
+    let s = running_plan()?;
+    let look = InDir(dir.clone());
+    let parts = part_statuses(&s, &dir, &look, &node_procs(&devjson), &|_| None);
+    let todo = resume_parts(&s, &parts);
+    if todo.is_empty() {
+        say!("the local stack runs already ({})", dir.display());
+        return Ok(todo);
+    }
+    let words: Vec<&str> = todo.iter().map(|c| c.words()).collect();
+    say!(
+        "the local stack is kept in {} and not running: starting again {}, its data stays",
+        dir.display(),
+        words.join(", ")
+    );
+    dev::dev_secret_env_public();
+    if dev::pid_file_kept(&dir, dev::MOCKS) && !dev::read_pid(&dir, dev::MOCKS).is_some_and(dev::pid_alive) {
+        start_mocks(&s, &dir).await?;
+    }
+    for c in &todo {
+        match c {
+            Component::Storage => {
+                for nd in &devjson.nodes {
+                    let ndir = Path::new(&nd.dir);
+                    if !dev::read_pid(ndir, "s3d").is_some_and(dev::pid_alive) {
+                        say!("{}: starting", nd.name);
+                        dev::spawn_node(&devjson, nd)?;
+                    }
+                }
+            }
+            // `dev restart token` leaves a token server alone that has no pid file
+            Component::TokenServer if !s.token_worker => {
+                dev::spawn_token(&dir, &devjson)?;
+                let url = format!("{}/v1/tiers", s.url(Component::TokenServer));
+                wait_for("the token server", &url, DB_WAIT, &dir, "token").await?;
+            }
+            c => restart(*c).await?,
+        }
+    }
+    Ok(todo)
+}
 
 /// The plan of the stack that runs.
 fn running_plan() -> anyhow::Result<LocalStack> {

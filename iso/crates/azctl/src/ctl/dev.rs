@@ -360,12 +360,43 @@ pub fn pid_alive(pid: u32) -> bool {
     super::procs::alive(pid)
 }
 
+/// The pid in the pid file of `what` in `dir`. A pid file written before this machine started
+/// names nothing: after a restart the same number may belong to an unrelated process, which must
+/// never be signalled or counted as the environment's.
 pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
-    std::fs::read_to_string(pid_path(dir, what))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    let path = pid_path(dir, what);
+    if written_before_boot(&path) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Whether the process `what` of `dir` was started at some point: its pid file is there, even
+/// one from before a restart ([`read_pid`] ignores those). What a start resumes.
+pub fn pid_file_kept(dir: &Path, what: &str) -> bool {
+    pid_path(dir, what).exists()
+}
+
+/// Whether something written at `at` (unix seconds) is from before the boot at `boot`.
+pub fn before_boot(at: i64, boot: Option<i64>) -> bool {
+    boot.is_some_and(|b| at < b)
+}
+
+/// Whether the file at `path` was last written before this machine started.
+fn written_before_boot(path: &Path) -> bool {
+    let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let at = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    before_boot(at, super::procs::boot_time())
+}
+
+/// Whether the process `pid`, which a start recorded at `started_at`, still runs: one recorded
+/// before this machine started never does, whatever has that pid now.
+pub fn runs_since(pid: u32, started_at: i64) -> bool {
+    !before_boot(started_at, super::procs::boot_time()) && pid_alive(pid)
 }
 
 /// Stops the process `what` of `dir` and everything it started: it was started as the leader of
@@ -796,15 +827,16 @@ pub async fn up_with(
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
     let fresh = !dev_json_path().exists();
-    if fresh {
-        super::devsim::check_up_memory(&opts, sizing)?;
-        let mode = if opts.processes { "processes" } else { "vms" };
-        super::devenv::mark_starting(mode, &opts.layout);
+    if !fresh {
+        // the environment is kept (as after a restart of the computer): what of it does not run
+        // starts again with its data, nothing is planned again
+        return super::stack::resume().await.map(|_| ());
     }
+    super::devsim::check_up_memory(&opts, sizing)?;
+    let mode = if opts.processes { "processes" } else { "vms" };
+    super::devenv::mark_starting(mode, &opts.layout);
     let r = up_inner(opts, sizing, local).await;
-    if fresh {
-        super::devenv::mark_done(&r);
-    }
+    super::devenv::mark_done(&r);
     r
 }
 
@@ -2482,9 +2514,13 @@ pub fn processes(dev: &DevJson) -> (Vec<DevNodeStatus>, Vec<DevService>) {
     (nodes, services)
 }
 
-/// `running` when every node runs and every service that was started (it has a pid file) runs,
-/// else `degraded`.
+/// `running` when every node runs and every service that was started (it has a pid file) runs;
+/// `down` when none of them runs (the computer restarted, or every process ended: the
+/// environment and its data are kept, and `dev up` starts it again); else `degraded`.
 pub fn state_of(nodes: &[DevNodeStatus], services: &[DevService]) -> &'static str {
+    if !nodes.iter().any(|n| n.alive) && !services.iter().any(|s| s.alive) {
+        return "down";
+    }
     let nodes_run = nodes.iter().all(|n| n.alive);
     let services_run = services.iter().filter(|s| s.pid.is_some()).all(|s| s.alive);
     if nodes_run && services_run {
@@ -2567,8 +2603,9 @@ pub async fn status() -> anyhow::Result<DevStatusDoc> {
 /// `dev status` (`--quick`: no node asked, and a stopped environment is a document too).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DevStatusDoc {
-    /// `running` | `degraded` (a process of it is down) | `starting` (a `dev up` runs) |
-    /// `failed` (the last `dev up` failed) | `stopped`.
+    /// `running` | `degraded` (a process of it is down) | `down` (none of its processes runs,
+    /// as after a restart of the computer: `dev up` starts it again with its data) | `starting`
+    /// (a `dev up` runs) | `failed` (the last `dev up` failed) | `stopped`.
     pub state: String,
     /// No node was asked: every `admin` is null.
     pub quick: bool,
@@ -2978,6 +3015,34 @@ mod tests {
         assert!(!pid_alive(pid), "a zombie is not a running process");
         drop(child);
         assert!(pid_alive(std::process::id()), "this test runs");
+    }
+
+    /// After a restart of the computer the pid files are still there and their numbers may name
+    /// other processes: a pid file older than the boot is never read, so nothing signals or
+    /// counts that process; a start resumes what it named all the same.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_pid_file_from_before_the_boot_names_no_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let me = std::process::id();
+        std::fs::write(pid_path(dir.path(), "token"), me.to_string()).unwrap();
+        assert_eq!(read_pid(dir.path(), "token"), Some(me), "written after the boot");
+        let boot = super::super::procs::boot_time().expect("the boot reads");
+        let before = std::time::UNIX_EPOCH
+            + Duration::from_secs(u64::try_from(boot - 3600).unwrap());
+        std::fs::File::options()
+            .write(true)
+            .open(pid_path(dir.path(), "token"))
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        assert_eq!(read_pid(dir.path(), "token"), None, "written before the boot");
+        assert!(pid_file_kept(dir.path(), "token"), "a start resumes it");
+        assert!(!pid_file_kept(dir.path(), "sandbox"));
+        assert!(!runs_since(me, boot - 3600), "a start recorded before the boot");
+        assert!(runs_since(me, azinit::util::now()), "this test runs");
+        assert!(before_boot(99, Some(100)) && !before_boot(100, Some(100)));
+        assert!(!before_boot(99, None), "no boot known: nothing is stale");
     }
 
     /// `dev restart` names the services a rebuilt azctl runs and the nodes; `all` is each of them,

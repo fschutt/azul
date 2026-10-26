@@ -204,6 +204,69 @@ fn each_parts_state_comes_from_its_processes_and_its_log_is_named() {
     );
 }
 
+/// A start of the recorded stack after a restart of the computer (or a crash) starts each part
+/// that does not run, in the start's order, and leaves what runs alone.
+#[test]
+fn a_start_resumes_each_part_that_does_not_run_in_the_starts_order() {
+    let s = plan();
+    let procs = Procs {
+        // the database's pid file outlived it; nothing else of the stack has one
+        pids: BTreeMap::from([("sqld", 10), ("lb", 11)]),
+        alive: vec![11],
+    };
+    let nodes = vec![NodeProc {
+        pid: None,
+        log: String::new(),
+    }];
+    let parts = part_statuses(&s, Path::new("/s/dev"), &procs, &nodes, &|_| None);
+    let todo = resume_parts(&s, &parts);
+    let on: Vec<Component> = s.running_order();
+    let want: Vec<Component> = on
+        .iter()
+        .copied()
+        .filter(|c| *c != Component::LoadBalancer)
+        .collect();
+    assert_eq!(todo, want, "all but the load balancer, which runs");
+    assert_eq!(todo.first(), Some(&Component::ControlDb), "the database first");
+    let running: Vec<PartStatus> = parts
+        .iter()
+        .map(|p| PartStatus {
+            state: if p.state == PartState::Off {
+                PartState::Off
+            } else {
+                PartState::Running
+            },
+            ..p.clone()
+        })
+        .collect();
+    assert!(resume_parts(&s, &running).is_empty(), "a stack that runs");
+}
+
+/// After a restart of the computer the pid files are from before the boot: they name no
+/// process, but the parts they belong to were started, and a start resumes them.
+#[test]
+fn a_stack_dev_up_alone_started_keeps_its_parts_over_a_restart() {
+    struct Stale;
+    impl ProcLook for Stale {
+        fn pid(&self, _name: &str) -> Option<u32> {
+            None
+        }
+        fn alive(&self, _pid: u32) -> bool {
+            false
+        }
+        fn ran(&self, name: &str) -> bool {
+            name == "token" || name == "acme"
+        }
+    }
+    let s = plan_of_dev(
+        &crate::ctl::dev::DevJson::default(),
+        &LocalConfig::default(),
+        &Stale,
+    );
+    assert!(s.on(Component::TokenServer) && s.on(Component::LocalCa));
+    assert!(!s.on(Component::Relay));
+}
+
 /// A stack `dev up` alone started (no plan recorded): its parts are what dev.json and the pid
 /// files say ran.
 #[test]
