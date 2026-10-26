@@ -14,7 +14,10 @@ fn io_in(dir: &Path) -> Io {
 fn every_server_with_a_node_toml_here_is_a_source_and_the_drafts_pending_ones_wait() {
     let dir = tempfile::tempdir().unwrap();
     let (_run, _entered) = begin(io_in(dir.path()));
-    for (name, text) in [("s2", "[node]\n[offsite]\nurl = \"x\"\n"), ("s1", "[node]\n")] {
+    for (name, text) in [
+        ("s2", "[node]\n[offsite]\nurl = \"x\"\n"),
+        ("s1", "[node]\n"),
+    ] {
         let d = server_dir("trial", name);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("node.toml"), text).unwrap();
@@ -91,9 +94,35 @@ fn a_voucher_sheet_is_months_of_a_tier_or_a_value_and_a_sane_count() {
         count: 1,
     };
     assert!(value.check().is_ok());
-    assert!(VoucherRequest { months: 12, tier: None, ..months.clone() }.check().is_err());
-    assert!(VoucherRequest { value_cents: 100, ..months.clone() }.check().is_err());
-    assert!(VoucherRequest { months: 0, ..months.clone() }.check().is_err());
-    assert!(VoucherRequest { count: 0, ..months.clone() }.check().is_err());
-    assert!(VoucherRequest { count: MAX_VOUCHERS + 1, ..months }.check().is_err());
+    assert!(VoucherRequest {
+        months: 12,
+        tier: None,
+        ..months.clone()
+    }
+    .check()
+    .is_err());
+    assert!(VoucherRequest {
+        value_cents: 100,
+        ..months.clone()
+    }
+    .check()
+    .is_err());
+    assert!(VoucherRequest {
+        months: 0,
+        ..months.clone()
+    }
+    .check()
+    .is_err());
+    assert!(VoucherRequest {
+        count: 0,
+        ..months.clone()
+    }
+    .check()
+    .is_err());
+    assert!(VoucherRequest {
+        count: MAX_VOUCHERS + 1,
+        ..months
+    }
+    .check()
+    .is_err());
 }

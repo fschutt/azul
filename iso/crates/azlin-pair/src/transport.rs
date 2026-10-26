@@ -90,7 +90,9 @@ pub(crate) fn expect_alpn(ch: &dyn Channel, alpn: &[u8]) -> Result<(), PairError
     if ch.alpn() == alpn {
         Ok(())
     } else {
-        Err(PairError::WrongAlpn(String::from_utf8_lossy(alpn).into_owned()))
+        Err(PairError::WrongAlpn(
+            String::from_utf8_lossy(alpn).into_owned(),
+        ))
     }
 }
 
@@ -197,7 +199,11 @@ pub mod memory {
     impl Drop for MemEndpoint {
         fn drop(&mut self) {
             let mut net = self.net.lock();
-            if net.endpoints.get(&self.id).is_some_and(|s| s.token == self.token) {
+            if net
+                .endpoints
+                .get(&self.id)
+                .is_some_and(|s| s.token == self.token)
+            {
                 net.endpoints.remove(&self.id);
             }
         }
@@ -227,7 +233,9 @@ pub mod memory {
                 return Err(PairError::Unreachable(super::id_hex(&to.id)));
             };
             if !served.alpns.iter().any(|a| a == alpn) {
-                return Err(PairError::WrongAlpn(String::from_utf8_lossy(alpn).into_owned()));
+                return Err(PairError::WrongAlpn(
+                    String::from_utf8_lossy(alpn).into_owned(),
+                ));
             }
             let (mine, theirs) = MemChannel::pair(self.id, to.id, alpn, &self.net);
             let allowed = served
@@ -254,7 +262,12 @@ pub mod memory {
 
     impl MemChannel {
         /// Two connected ends: the first is `a`'s (its peer is `b`), the second `b`'s.
-        pub fn pair(a: EndpointId, b: EndpointId, alpn: &[u8], net: &Net) -> (MemChannel, MemChannel) {
+        pub fn pair(
+            a: EndpointId,
+            b: EndpointId,
+            alpn: &[u8],
+            net: &Net,
+        ) -> (MemChannel, MemChannel) {
             let (a_tx, b_rx) = mpsc::unbounded_channel();
             let (b_tx, a_rx) = mpsc::unbounded_channel();
             (

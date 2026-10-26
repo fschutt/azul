@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{self, config_dir, CtlConfig};
-use super::keychain;
 use super::git;
+use super::keychain;
 use super::out::{self, Action};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
@@ -715,7 +715,8 @@ pub(super) fn wrangler_text(worker: &str) -> Option<&'static str> {
 /// An unknown Worker, a `wrangler.toml` that does not read, no section for `env`.
 pub fn worker_script(worker: &str, env: &str) -> anyhow::Result<String> {
     let text = wrangler_text(worker).ok_or_else(|| anyhow::anyhow!("no Worker {worker}"))?;
-    let doc: toml::Table = toml::from_str(text).map_err(|e| anyhow::anyhow!("the {worker} Worker's wrangler.toml: {e}"))?;
+    let doc: toml::Table = toml::from_str(text)
+        .map_err(|e| anyhow::anyhow!("the {worker} Worker's wrangler.toml: {e}"))?;
     doc.get("env")
         .and_then(|e| e.get(env))
         .and_then(|s| s.get("name"))
@@ -735,7 +736,12 @@ pub fn worker_script(worker: &str, env: &str) -> anyhow::Result<String> {
 /// account id from the secrets repo. `--dry-run` names the secrets and their sizes, never a
 /// value. The watcher's Discord webhook may still sit in the older `<env>/discord.yaml`
 /// (`webhook`).
-pub async fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> anyhow::Result<()> {
+pub async fn push(
+    cfg: &CtlConfig,
+    env: &str,
+    target: PushTarget,
+    dry_run: bool,
+) -> anyhow::Result<()> {
     if super::dev::is_dev(env) {
         return Err(out::err(
             out::REFUSED,
@@ -841,7 +847,9 @@ fn repo_files(repo: &Path) -> (Vec<RepoFile>, Option<String>) {
         Ok(c) => (c, None),
         Err(e) => (
             BTreeMap::new(),
-            Some(format!("the history of the secrets store could not be read: {e:#}")),
+            Some(format!(
+                "the history of the secrets store could not be read: {e:#}"
+            )),
         ),
     };
     let files = rels
@@ -2023,8 +2031,16 @@ mod tests {
                 .find(|f| f.path.replace('\\', "/") == name)
                 .and_then(|f| f.changed_at)
         };
-        assert!(changed("trial/cloudflare.yaml.age").is_some(), "{:?}", doc.files);
-        assert!(changed("trial/hetzner.yaml.age").is_some(), "{:?}", doc.files);
+        assert!(
+            changed("trial/cloudflare.yaml.age").is_some(),
+            "{:?}",
+            doc.files
+        );
+        assert!(
+            changed("trial/hetzner.yaml.age").is_some(),
+            "{:?}",
+            doc.files
+        );
         // nothing changed: no second commit, the same dates
         assert!(!commit(Path::new(&made.repo), "again").unwrap());
     }
@@ -2042,7 +2058,10 @@ mod tests {
         let doc = list_doc(&cfg).unwrap();
         assert_eq!(doc.files.len(), 1);
         assert_eq!(doc.files[0].changed_at, None);
-        let why = doc.history_error.clone().expect("the reason the dates are missing");
+        let why = doc
+            .history_error
+            .clone()
+            .expect("the reason the dates are missing");
         assert!(why.contains(&stick.display().to_string()), "{why}");
         assert!(list_text(&doc).contains(&why), "the text says it too");
     }
@@ -2087,32 +2106,55 @@ mod tests {
         let (_run, entered) = crate::ctx::begin(io);
         let mut cfg = CtlConfig::default();
         init(&mut cfg, true).expect("secrets init --local");
-        set(&cfg, "trial/token-server.webhook_secret", "whsec_never_printed").unwrap();
+        set(
+            &cfg,
+            "trial/token-server.webhook_secret",
+            "whsec_never_printed",
+        )
+        .unwrap();
         set(&cfg, "trial/token-server.cash_key", "cash_never_printed").unwrap();
         (cfg, entered)
     }
 
     #[tokio::test]
-    async fn secrets_push_sends_each_stored_secret_to_the_environments_worker_through_cloudflares_api() {
+    async fn secrets_push_sends_each_stored_secret_to_the_environments_worker_through_cloudflares_api(
+    ) {
         use super::super::stub_http::{Reply, Seen, StubServer};
         let server = StubServer::start(|_: &Seen| {
-            Reply::json(200, json!({"success": true, "errors": [], "result": {"name": "x", "type": "secret_text"}}))
+            Reply::json(
+                200,
+                json!({"success": true, "errors": [], "result": {"name": "x", "type": "secret_text"}}),
+            )
         });
         let dir = tempfile::tempdir().unwrap();
         let out = Captured::default();
         let (cfg, _entered) = store_for_push(dir.path(), &server.base, &out);
         let target = push_target("token-server").unwrap();
-        push(&cfg, "trial", target, false).await.expect("secrets push token-server --env trial");
+        push(&cfg, "trial", target, false)
+            .await
+            .expect("secrets push token-server --env trial");
         let seen = server.seen();
         assert_eq!(seen.len(), 2, "one request per stored secret: {seen:?}");
-        for (r, (name, value)) in seen.iter().zip([("WEBHOOK_SECRET", "whsec_never_printed"), ("CASH_KEY", "cash_never_printed")]) {
+        for (r, (name, value)) in seen.iter().zip([
+            ("WEBHOOK_SECRET", "whsec_never_printed"),
+            ("CASH_KEY", "cash_never_printed"),
+        ]) {
             assert_eq!(r.method, "PUT");
-            assert_eq!(r.path, "/cloudflare/accounts/acc1/workers/scripts/azlin-token-trial/secrets");
+            assert_eq!(
+                r.path,
+                "/cloudflare/accounts/acc1/workers/scripts/azlin-token-trial/secrets"
+            );
             assert_eq!(r.header("authorization"), Some("Bearer cf-token"));
-            assert_eq!(r.json(), json!({"name": name, "text": value, "type": "secret_text"}));
+            assert_eq!(
+                r.json(),
+                json!({"name": name, "text": value, "type": "secret_text"})
+            );
         }
         let said = out.text();
-        assert!(!said.contains("never_printed"), "a value reached the run's output: {said}");
+        assert!(
+            !said.contains("never_printed"),
+            "a value reached the run's output: {said}"
+        );
         assert!(said.contains("WEBHOOK_SECRET"), "{said}");
     }
 
@@ -2121,7 +2163,10 @@ mod tests {
         use super::super::stub_http::{Reply, Seen, StubServer};
         let server = StubServer::start(|r: &Seen| {
             if r.json()["name"] == "CASH_KEY" {
-                Reply::json(403, json!({"success": false, "errors": [{"code": 10000, "message": "Authentication error"}]}))
+                Reply::json(
+                    403,
+                    json!({"success": false, "errors": [{"code": 10000, "message": "Authentication error"}]}),
+                )
             } else {
                 Reply::json(200, json!({"success": true, "errors": [], "result": {}}))
             }
@@ -2135,15 +2180,25 @@ mod tests {
         let body = super::super::out::error_body(&e).error;
         assert_eq!(body.kind, super::super::out::DENIED);
         assert_eq!(body.completed.len(), 1, "{:?}", body.completed);
-        assert!(body.completed[0].contains("WEBHOOK_SECRET"), "{:?}", body.completed);
+        assert!(
+            body.completed[0].contains("WEBHOOK_SECRET"),
+            "{:?}",
+            body.completed
+        );
         assert!(!format!("{e:#}").contains("never_printed"));
     }
 
     #[test]
     fn the_worker_of_each_environment_is_the_script_its_built_in_wrangler_settings_name() {
-        assert_eq!(worker_script("token", "trial").unwrap(), "azlin-token-trial");
+        assert_eq!(
+            worker_script("token", "trial").unwrap(),
+            "azlin-token-trial"
+        );
         assert_eq!(worker_script("token", "live").unwrap(), "azlin-token");
-        assert_eq!(worker_script("watcher", "trial").unwrap(), "azlin-watcher-trial");
+        assert_eq!(
+            worker_script("watcher", "trial").unwrap(),
+            "azlin-watcher-trial"
+        );
         assert_eq!(worker_script("watcher", "live").unwrap(), "azlin-watcher");
         // an environment without a section of its own would get the top-level (live) script
         let e = worker_script("token", "staging").expect_err("no section");
@@ -2154,17 +2209,27 @@ mod tests {
 
     #[tokio::test]
     async fn the_local_environment_has_nothing_to_send_to_cloudflare() {
-        let e = push(&CtlConfig::default(), "dev", push_target("watcher").unwrap(), false)
-            .await
-            .expect_err("refused");
-        assert_eq!(super::super::out::error_body(&e).error.kind, super::super::out::REFUSED);
+        let e = push(
+            &CtlConfig::default(),
+            "dev",
+            push_target("watcher").unwrap(),
+            false,
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(
+            super::super::out::error_body(&e).error.kind,
+            super::super::out::REFUSED
+        );
     }
 
     #[test]
     fn the_built_in_wrangler_settings_of_a_push_are_the_workers_own_files() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         for worker in ["token", "watcher"] {
-            let on_disk = std::fs::read_to_string(iso.join("azworker").join(worker).join("wrangler.toml")).unwrap();
+            let on_disk =
+                std::fs::read_to_string(iso.join("azworker").join(worker).join("wrangler.toml"))
+                    .unwrap();
             assert_eq!(wrangler_text(worker), Some(on_disk.as_str()), "{worker}");
         }
         assert_eq!(wrangler_text("meet"), None);

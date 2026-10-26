@@ -826,8 +826,14 @@ mod tests {
             })
             .collect();
         let request = request_text(&fields);
-        assert!(!request.contains("method="), "the phone appends its own lines");
-        assert_eq!(complete(&request, "face", "strong", 1010), statement(&fields));
+        assert!(
+            !request.contains("method="),
+            "the phone appends its own lines"
+        );
+        assert_eq!(
+            complete(&request, "face", "strong", 1010),
+            statement(&fields)
+        );
         let key = approval_key_from_seed([7; 32]).unwrap();
         assert_eq!(
             sign_activation(&key, &statement(&fields)),

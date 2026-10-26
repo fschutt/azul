@@ -172,7 +172,11 @@ impl DrillState {
         let id = self.current_id();
         let moved = id != self.node_id && !self.rounds().contains(&id);
         if !moved {
-            return if rounds == 0 { Step::Replace } else { Step::Back };
+            return if rounds == 0 {
+                Step::Replace
+            } else {
+                Step::Back
+            };
         }
         let restored = self
             .results
@@ -185,7 +189,14 @@ impl DrillState {
         }
     }
 
-    fn record(&mut self, step: Step, at: i64, ok: bool, detail: String, server_id: Option<i64>) -> StepResult {
+    fn record(
+        &mut self,
+        step: Step,
+        at: i64,
+        ok: bool,
+        detail: String,
+        server_id: Option<i64>,
+    ) -> StepResult {
         let r = StepResult {
             step,
             at,
@@ -200,12 +211,16 @@ impl DrillState {
 
 /// The drill's file of `env`.
 fn state_path(env: &str) -> std::path::PathBuf {
-    super::config::config_dir().join(env).join("restore-drill.json")
+    super::config::config_dir()
+        .join(env)
+        .join("restore-drill.json")
 }
 
 /// The last finished drill's file of `env`.
 fn last_path(env: &str) -> std::path::PathBuf {
-    super::config::config_dir().join(env).join("restore-drill-last.json")
+    super::config::config_dir()
+        .join(env)
+        .join("restore-drill-last.json")
 }
 
 /// The drill under way in `env`, if one is.
@@ -281,7 +296,10 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
     if let Some(c) = current(env).filter(|c| c.finished_at.is_none()) {
         return Err(out::err(
             out::REFUSED,
-            format!("a drill on {} is under way since its test bucket {}: finish or clean it up first", c.node, c.bucket),
+            format!(
+                "a drill on {} is under way since its test bucket {}: finish or clean it up first",
+                c.node, c.bucket
+            ),
         ));
     }
     let n = ctl.node_by_name(node).await?;
@@ -292,7 +310,8 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
         .find(|b| b.id == n.block_id)
         .ok_or_else(|| anyhow::anyhow!("the block of {node}"))?;
     let bucket = bucket_name(now);
-    ctl.bucket_create(&bucket, &block, 1 << 30, false, 14).await?;
+    ctl.bucket_create(&bucket, &block, 1 << 30, false, 14)
+        .await?;
     say!("test bucket {bucket} on {node}'s block");
     let mut s = DrillState {
         env: env.to_string(),
@@ -309,7 +328,11 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
     for (key, size) in OBJECTS {
         let body = random_bytes(format!("{bucket}/{key}").as_bytes(), size);
         let hash = blake3::hash(&body).to_hex().to_string();
-        let (st, _, _) = super::testing::send(&http, c.put_object(now, key, body, "application/octet-stream", Vec::new())).await?;
+        let (st, _, _) = super::testing::send(
+            &http,
+            c.put_object(now, key, body, "application/octet-stream", Vec::new()),
+        )
+        .await?;
         anyhow::ensure!(st == 200, "writing {key}: {st}");
         say!("wrote {key} ({size} bytes)");
         s.objects.push(DrillObject {
@@ -318,12 +341,19 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
             blake3: hash,
         });
     }
-    let (st, _, _) = super::testing::send(&http, c.put_object(now, DELETED, b"gone\n".to_vec(), "text/plain", Vec::new())).await?;
+    let (st, _, _) = super::testing::send(
+        &http,
+        c.put_object(now, DELETED, b"gone\n".to_vec(), "text/plain", Vec::new()),
+    )
+    .await?;
     anyhow::ensure!(st == 200, "writing {DELETED}: {st}");
     let (st, _, _) = super::testing::send(&http, c.delete_object(now, DELETED)).await?;
     anyhow::ensure!(st == 204 || st == 200, "deleting {DELETED}: {st}");
     say!("wrote {DELETED} and deleted it again");
-    let detail = format!("{} objects in {bucket}, {DELETED} deleted again", s.objects.len());
+    let detail = format!(
+        "{} objects in {bucket}, {DELETED} deleted again",
+        s.objects.len()
+    );
     s.record(Step::Seed, now, true, detail, Some(n.id));
     save(&s)?;
     Ok(s)
@@ -340,7 +370,10 @@ pub fn copy_passes(status: &Value) -> (bool, String) {
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),
         (Some(l), None) if l < 60 => (true, format!("the copy is {l} seconds behind")),
-        (Some(l), None) => (false, format!("the copy is {l} seconds behind: wait until it is under a minute")),
+        (Some(l), None) => (
+            false,
+            format!("the copy is {l} seconds behind: wait until it is under a minute"),
+        ),
         (None, None) => (false, "the server reports no copy".to_string()),
     }
 }
@@ -348,7 +381,12 @@ pub fn copy_passes(status: &Value) -> (bool, String) {
 fn need(env: &str) -> anyhow::Result<DrillState> {
     current(env)
         .filter(|c| c.finished_at.is_none())
-        .ok_or_else(|| out::err(out::NOT_FOUND, "no drill is under way: start one with its test data"))
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                "no drill is under way: start one with its test data",
+            )
+        })
 }
 
 /// Step 2: the off-site copy has caught up with the test data.
@@ -364,7 +402,12 @@ pub async fn copy(ops: &super::ops::Ops, env: &str, now: i64) -> anyhow::Result<
 
 /// Step 3: the control database exported to the off-site copy and the export opened and
 /// checked, table by table.
-pub async fn turso(cfg: &super::config::CtlConfig, env: &str, ctl: &Ctl, now: i64) -> anyhow::Result<DrillState> {
+pub async fn turso(
+    cfg: &super::config::CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    now: i64,
+) -> anyhow::Result<DrillState> {
     let mut s = need(env)?;
     let o = super::backup::ExportTo {
         dir: Some(super::backup::schedule_dir(env)),
@@ -373,10 +416,25 @@ pub async fn turso(cfg: &super::config::CtlConfig, env: &str, ctl: &Ctl, now: i6
     };
     let (ok, detail) = match super::backup::export_to(cfg, env, ctl, o, now).await {
         Ok(ex) => match super::backup::drill_file(env, std::path::Path::new(&ex.file), now) {
-            Ok(rep) if rep.ok => (true, format!("{} tables, {} rows: the export restores", rep.tables.len(), ex.rows)),
+            Ok(rep) if rep.ok => (
+                true,
+                format!(
+                    "{} tables, {} rows: the export restores",
+                    rep.tables.len(),
+                    ex.rows
+                ),
+            ),
             Ok(rep) => {
-                let bad: Vec<&str> = rep.tables.iter().filter(|t| !t.matches).map(|t| t.name.as_str()).collect();
-                (false, format!("the export does not restore: {}", bad.join(", ")))
+                let bad: Vec<&str> = rep
+                    .tables
+                    .iter()
+                    .filter(|t| !t.matches)
+                    .map(|t| t.name.as_str())
+                    .collect();
+                (
+                    false,
+                    format!("the export does not restore: {}", bad.join(", ")),
+                )
             }
             Err(e) => (false, format!("the export did not open: {e:#}")),
         },
@@ -392,7 +450,11 @@ pub async fn turso(cfg: &super::config::CtlConfig, env: &str, ctl: &Ctl, now: i6
 /// objects came back on last (the stand-in, then the real one back).
 pub async fn moved(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillState> {
     let mut s = need(env)?;
-    let step = if s.rounds().is_empty() { Step::Replace } else { Step::Back };
+    let step = if s.rounds().is_empty() {
+        Step::Replace
+    } else {
+        Step::Back
+    };
     let before = s.current_id();
     let n = ctl.node_by_name(&s.node).await?;
     // a server registered in another's place gets a new node id under the same name
@@ -400,7 +462,10 @@ pub async fn moved(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillState>
     let detail = if ok {
         format!("{} is now the server registered as node {}", s.node, n.id)
     } else {
-        format!("{} is still the same server: register the other one in its place first", s.node)
+        format!(
+            "{} is still the same server: register the other one in its place first",
+            s.node
+        )
     };
     s.record(step, now, ok, detail, Some(n.id));
     save(&s)?;
@@ -410,14 +475,23 @@ pub async fn moved(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillState>
 /// Whether a restore's report passes: done, nothing failed, every object written.
 #[must_use]
 pub fn restore_passes(report: &Value) -> (bool, String) {
-    let state = report.get("state").and_then(Value::as_str).unwrap_or_default();
-    let failed = report.get("failed").and_then(Value::as_array).map_or(0, Vec::len);
+    let state = report
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let failed = report
+        .get("failed")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     let done = report.get("done").and_then(Value::as_u64).unwrap_or(0);
     let total = report.get("total").and_then(Value::as_u64).unwrap_or(0);
     if state == "done" && failed == 0 && done == total {
         (true, format!("{done} of {total} objects written back"))
     } else {
-        (false, format!("{done} of {total} objects written back, {failed} failed ({state})"))
+        (
+            false,
+            format!("{done} of {total} objects written back, {failed} failed ({state})"),
+        )
     }
 }
 
@@ -428,7 +502,10 @@ pub async fn restore(ops: &super::ops::Ops, env: &str, now: i64) -> anyhow::Resu
     let mut s = need(env)?;
     let id = ops.ctl.node_by_name(&s.node).await?.id;
     let report = super::offsite::restore_announced(ops, &s.node, now).await?;
-    let announced = report.get("announced").and_then(Value::as_array).map_or(0, Vec::len);
+    let announced = report
+        .get("announced")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     say!("announced the restore of {announced} buckets to their devices");
     let (ok, detail) = restore_passes(&report);
     s.record(Step::Restore, now, ok, detail, Some(id));
@@ -444,7 +521,8 @@ pub async fn read_back(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillSt
     let http = super::testing::http_client();
     let mut wrong = Vec::new();
     for o in &s.objects {
-        let (st, _, body) = super::testing::send(&http, c.get_object(now, &o.key, None, Vec::new())).await?;
+        let (st, _, body) =
+            super::testing::send(&http, c.get_object(now, &o.key, None, Vec::new())).await?;
         let same = st == 200 && blake3::hash(&body).to_hex().as_str() == o.blake3;
         if !same {
             wrong.push(format!("{} ({st})", o.key));
@@ -452,9 +530,22 @@ pub async fn read_back(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillSt
     }
     let (gone, _, _) = super::testing::send(&http, c.head_object(now, &s.deleted)).await?;
     let (ok, detail) = if wrong.is_empty() && gone == 404 {
-        (true, format!("{} objects back with the same bytes, {} still gone", s.objects.len(), s.deleted))
+        (
+            true,
+            format!(
+                "{} objects back with the same bytes, {} still gone",
+                s.objects.len(),
+                s.deleted
+            ),
+        )
     } else if wrong.is_empty() {
-        (false, format!("{} came back ({gone}): the copy lost its deletion", s.deleted))
+        (
+            false,
+            format!(
+                "{} came back ({gone}): the copy lost its deletion",
+                s.deleted
+            ),
+        )
     } else {
         (false, format!("not back as written: {}", wrong.join(", ")))
     };
@@ -475,7 +566,13 @@ pub async fn cleanup(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillStat
     ctl.bucket_delete(&s.bucket).await?;
     say!("test bucket {} deleted", s.bucket);
     let id = s.current_id();
-    s.record(Step::Cleanup, now, true, format!("test bucket {} deleted", s.bucket), Some(id));
+    s.record(
+        Step::Cleanup,
+        now,
+        true,
+        format!("test bucket {} deleted", s.bucket),
+        Some(id),
+    );
     s.finished_at = Some(now);
     super::config::write_private(&last_path(env), &serde_json::to_vec_pretty(&s)?)?;
     std::fs::remove_file(state_path(env))?;

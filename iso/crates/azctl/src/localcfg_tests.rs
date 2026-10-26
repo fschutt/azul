@@ -643,9 +643,10 @@ fn the_local_settings_ask_for_no_program_nothing_starts() {
         assert!(!keys.contains(&gone), "{gone}: {keys:?}");
     }
     // a settings file from before, naming them, still reads
-    let old: LocalConfig =
-        serde_json::from_str(r#"{"paths": {"node": "/usr/local/bin/node", "wrangler": "/x/wrangler"}}"#)
-            .expect("old settings read");
+    let old: LocalConfig = serde_json::from_str(
+        r#"{"paths": {"node": "/usr/local/bin/node", "wrangler": "/x/wrangler"}}"#,
+    )
+    .expect("old settings read");
     assert_eq!(old, LocalConfig::default());
 }
 

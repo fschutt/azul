@@ -180,7 +180,8 @@ impl serde::Serialize for Secret32 {
 impl<'de> serde::Deserialize<'de> for Secret32 {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Secret32, D::Error> {
         let s = <String as serde::Deserialize>::deserialize(d)?;
-        Secret32::from_b64url(&s).ok_or_else(|| serde::de::Error::custom("not 32 bytes of base64url"))
+        Secret32::from_b64url(&s)
+            .ok_or_else(|| serde::de::Error::custom("not 32 bytes of base64url"))
     }
 }
 
@@ -197,14 +198,14 @@ pub(crate) mod b64_bytes {
 }
 
 #[cfg(test)]
-#[path = "tests/pair_tests.rs"]
-mod pair_tests;
-#[cfg(test)]
 #[path = "tests/approve_tests.rs"]
 mod approve_tests;
 #[cfg(test)]
-#[path = "tests/props.rs"]
-mod props;
-#[cfg(test)]
 #[path = "tests/fixtures.rs"]
 mod fixtures;
+#[cfg(test)]
+#[path = "tests/pair_tests.rs"]
+mod pair_tests;
+#[cfg(test)]
+#[path = "tests/props.rs"]
+mod props;

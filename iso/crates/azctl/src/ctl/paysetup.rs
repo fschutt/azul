@@ -31,11 +31,36 @@ pub struct Provider {
 
 /// Every provider the token server can offer, in the order a window lists them.
 pub const PROVIDERS: [Provider; 5] = [
-    Provider { id: "stripe", contract: false, secrets: &["secret_key", "webhook_secret"], refusal: 401 },
-    Provider { id: "gocardless", contract: false, secrets: &["secret_key", "webhook_secret"], refusal: 498 },
-    Provider { id: "dlocal", contract: true, secrets: &["secret_key", "webhook_secret", "login", "trans_key"], refusal: 401 },
-    Provider { id: "ebanx", contract: true, secrets: &["secret_key", "webhook_secret"], refusal: 401 },
-    Provider { id: "komoju", contract: true, secrets: &["secret_key", "webhook_secret"], refusal: 401 },
+    Provider {
+        id: "stripe",
+        contract: false,
+        secrets: &["secret_key", "webhook_secret"],
+        refusal: 401,
+    },
+    Provider {
+        id: "gocardless",
+        contract: false,
+        secrets: &["secret_key", "webhook_secret"],
+        refusal: 498,
+    },
+    Provider {
+        id: "dlocal",
+        contract: true,
+        secrets: &["secret_key", "webhook_secret", "login", "trans_key"],
+        refusal: 401,
+    },
+    Provider {
+        id: "ebanx",
+        contract: true,
+        secrets: &["secret_key", "webhook_secret"],
+        refusal: 401,
+    },
+    Provider {
+        id: "komoju",
+        contract: true,
+        secrets: &["secret_key", "webhook_secret"],
+        refusal: 401,
+    },
 ];
 
 /// The provider `id`.
@@ -56,7 +81,10 @@ pub fn parse_providers(v: &str) -> Vec<(String, String)> {
     v.split(',')
         .filter_map(|item| {
             let (id, mode) = item.trim().split_once(':')?;
-            Some((id.trim().to_ascii_lowercase(), mode.trim().to_ascii_lowercase()))
+            Some((
+                id.trim().to_ascii_lowercase(),
+                mode.trim().to_ascii_lowercase(),
+            ))
         })
         .collect()
 }
@@ -64,12 +92,19 @@ pub fn parse_providers(v: &str) -> Vec<(String, String)> {
 /// `on` as `PROVIDERS`.
 #[must_use]
 pub fn providers_value(on: &[(String, String)]) -> String {
-    on.iter().map(|(id, mode)| format!("{id}:{mode}")).collect::<Vec<_>>().join(",")
+    on.iter()
+        .map(|(id, mode)| format!("{id}:{mode}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// `on` with `id` switched to `mode` (kept in its place, else added last), or off (`None`).
 #[must_use]
-pub fn with_provider(on: &[(String, String)], id: &str, mode: Option<&str>) -> Vec<(String, String)> {
+pub fn with_provider(
+    on: &[(String, String)],
+    id: &str,
+    mode: Option<&str>,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut placed = false;
     for (i, m) in on {
@@ -95,7 +130,9 @@ pub fn key_mode(id: &str, key: &str) -> Option<&'static str> {
     let k = key.trim();
     match id {
         "stripe" => {
-            let rest = ["sk_", "rk_", "pk_"].iter().find_map(|p| k.strip_prefix(p))?;
+            let rest = ["sk_", "rk_", "pk_"]
+                .iter()
+                .find_map(|p| k.strip_prefix(p))?;
             if rest.starts_with("test_") {
                 Some("test")
             } else if rest.starts_with("live_") {
@@ -174,7 +211,11 @@ impl PaymentsDoc {
 }
 
 /// The token server's address in `env`: the configuration's, else its Worker's `BASE_URL`.
-fn base_url(cfg: &CtlConfig, env: &str, vars: &std::collections::BTreeMap<String, String>) -> Option<String> {
+fn base_url(
+    cfg: &CtlConfig,
+    env: &str,
+    vars: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
     cfg.env_config(env)
         .token_server
         .or_else(|| vars.get("BASE_URL").cloned())
@@ -185,7 +226,11 @@ fn base_url(cfg: &CtlConfig, env: &str, vars: &std::collections::BTreeMap<String
 /// The setup of each provider as the stored token server's file `stored` and its settings
 /// `vars` say.
 #[must_use]
-pub fn setups(stored: Option<&str>, vars: &std::collections::BTreeMap<String, String>, base: Option<&str>) -> Vec<ProviderSetup> {
+pub fn setups(
+    stored: Option<&str>,
+    vars: &std::collections::BTreeMap<String, String>,
+    base: Option<&str>,
+) -> Vec<ProviderSetup> {
     let on = parse_providers(vars.get("PROVIDERS").map_or("", String::as_str));
     PROVIDERS
         .iter()
@@ -257,19 +302,33 @@ pub fn cash_key(cfg: &CtlConfig, env: &str) -> anyhow::Result<Action> {
     }
     let key = azlin_proto::b64(&azlin_proto::keys::Seed::generate().0);
     super::secrets::set(cfg, &format!("{env}/token-server.cash_key"), &key)?;
-    let mut a = Action::new("golive cash-key", false, "the key of the cash activation codes is made and stored");
-    a.steps.push("send the token server its secrets again (Cloud services)".to_string());
+    let mut a = Action::new(
+        "golive cash-key",
+        false,
+        "the key of the cash activation codes is made and stored",
+    );
+    a.steps
+        .push("send the token server its secrets again (Cloud services)".to_string());
     a.finish(serde_json::json!({ "stored": true }));
     Ok(a)
 }
 
 /// Switches `id` on in `mode` (`test`, `live`) or off (`None`) in the token server's `PROVIDERS`
 /// setting; it takes effect at the token server's next deploy.
-pub fn set_mode(cfg: &mut CtlConfig, env: &str, id: &str, mode: Option<&str>) -> anyhow::Result<Action> {
-    let p = provider(id).ok_or_else(|| out::err(out::USAGE, format!("{id:?} is no payment provider")))?;
+pub fn set_mode(
+    cfg: &mut CtlConfig,
+    env: &str,
+    id: &str,
+    mode: Option<&str>,
+) -> anyhow::Result<Action> {
+    let p = provider(id)
+        .ok_or_else(|| out::err(out::USAGE, format!("{id:?} is no payment provider")))?;
     if let Some(m) = mode {
         if m != "test" && m != "live" {
-            return Err(out::err(out::USAGE, format!("the mode is test or live, not {m:?}")));
+            return Err(out::err(
+                out::USAGE,
+                format!("the mode is test or live, not {m:?}"),
+            ));
         }
     }
     let vars = workers::config_of(cfg, env, Worker::TokenServer)
@@ -277,11 +336,20 @@ pub fn set_mode(cfg: &mut CtlConfig, env: &str, id: &str, mode: Option<&str>) ->
         .unwrap_or_default();
     let on = parse_providers(vars.get("PROVIDERS").map_or("", String::as_str));
     let value = providers_value(&with_provider(&on, p.id, mode));
-    cfg.set(&format!("envs.{env}.worker_vars.token-server.PROVIDERS"), &value)?;
+    cfg.set(
+        &format!("envs.{env}.worker_vars.token-server.PROVIDERS"),
+        &value,
+    )?;
     cfg.save()?;
     let summary = match mode {
-        Some(m) => format!("the token server offers {} in {m} mode from its next deploy", p.id),
-        None => format!("the token server stops offering {} at its next deploy", p.id),
+        Some(m) => format!(
+            "the token server offers {} in {m} mode from its next deploy",
+            p.id
+        ),
+        None => format!(
+            "the token server stops offering {} at its next deploy",
+            p.id
+        ),
     };
     let mut a = Action::new("golive payments mode", false, summary);
     a.finish(serde_json::json!({ "providers": value }));
@@ -292,11 +360,21 @@ pub fn set_mode(cfg: &mut CtlConfig, env: &str, id: &str, mode: Option<&str>) ->
 pub fn set_public(cfg: &mut CtlConfig, env: &str, key: &str) -> anyhow::Result<Action> {
     let key = key.trim();
     if !key.is_empty() && !key.starts_with("pk_") {
-        return Err(out::err(out::USAGE, "Stripe's publishable key starts with pk_"));
+        return Err(out::err(
+            out::USAGE,
+            "Stripe's publishable key starts with pk_",
+        ));
     }
-    cfg.set(&format!("envs.{env}.worker_vars.token-server.PROVIDER_STRIPE_PUBLIC"), key)?;
+    cfg.set(
+        &format!("envs.{env}.worker_vars.token-server.PROVIDER_STRIPE_PUBLIC"),
+        key,
+    )?;
     cfg.save()?;
-    let mut a = Action::new("golive payments public", false, "Stripe's publishable key is kept");
+    let mut a = Action::new(
+        "golive payments public",
+        false,
+        "Stripe's publishable key is kept",
+    );
     a.finish(serde_json::json!({ "set": !key.is_empty() }));
     Ok(a)
 }
@@ -359,9 +437,16 @@ pub fn verdict(p: &Provider, signed: bool, status: Option<u16>) -> Verdict {
 /// The body and headers of a test webhook for `p`, signed with `secret` where its scheme is a
 /// plain HMAC (Stripe, GoCardless) at `now`; the body holds no event, so nothing is recorded.
 #[must_use]
-pub fn test_request(p: &Provider, secret: Option<&str>, now: i64) -> (Vec<u8>, Vec<(String, String)>, bool) {
+pub fn test_request(
+    p: &Provider,
+    secret: Option<&str>,
+    now: i64,
+) -> (Vec<u8>, Vec<(String, String)>, bool) {
     let body = b"{\"azlin_webhook_test\":true}".to_vec();
-    let secret = secret.and_then(|s| s.split(',').next()).map(str::trim).filter(|s| !s.is_empty());
+    let secret = secret
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
     match (p.id, secret) {
         ("stripe", Some(s)) => {
@@ -381,15 +466,30 @@ pub fn test_request(p: &Provider, secret: Option<&str>, now: i64) -> (Vec<u8>, V
 }
 
 /// Sends the token server of `env` a test webhook of provider `id` (module docs).
-pub async fn webhook_test(cfg: &CtlConfig, env: &str, id: &str, now: i64) -> anyhow::Result<WebhookTest> {
-    let p = provider(id).ok_or_else(|| out::err(out::USAGE, format!("{id:?} is no payment provider")))?;
+pub async fn webhook_test(
+    cfg: &CtlConfig,
+    env: &str,
+    id: &str,
+    now: i64,
+) -> anyhow::Result<WebhookTest> {
+    let p = provider(id)
+        .ok_or_else(|| out::err(out::USAGE, format!("{id:?} is no payment provider")))?;
     let vars = workers::config_of(cfg, env, Worker::TokenServer)
         .map(|c| c.vars)
         .unwrap_or_default();
-    let base = base_url(cfg, env, &vars)
-        .ok_or_else(|| out::err(out::NOT_CONFIGURED, "the token server's address is not known"))?;
+    let base = base_url(cfg, env, &vars).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "the token server's address is not known",
+        )
+    })?;
     let url = format!("{base}/v1/webhook/{}", p.id);
-    let secret = super::secrets::provider(cfg, env, "token-server", &secret_key(p.id, "webhook_secret"));
+    let secret = super::secrets::provider(
+        cfg,
+        env,
+        "token-server",
+        &secret_key(p.id, "webhook_secret"),
+    );
     let (body, headers, signed) = test_request(&p, secret.as_deref(), now);
     let mut req = super::testing::http_client()
         .post(&url)

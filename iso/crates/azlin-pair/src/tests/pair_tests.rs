@@ -22,7 +22,10 @@ async fn a_phone_that_scanned_the_code_pairs_and_both_sides_keep_the_same_key() 
     assert_eq!(computer.endpoint_id, id_hex(&MAC));
     assert_eq!(computer.my_device_id, phone.record.device_id);
     assert_eq!(computer.info.name, "MacBook Pro (office)");
-    assert_eq!(phone.pair_key, computer.pair_key, "both sides derive one key");
+    assert_eq!(
+        phone.pair_key, computer.pair_key,
+        "both sides derive one key"
+    );
     assert_ne!(phone.pair_key.as_bytes(), &[0u8; 32]);
 }
 
@@ -113,7 +116,10 @@ async fn a_device_that_photographed_the_code_and_dialed_first_is_refused_when_th
         phone_pair(&owner, &photo, phone_info("Phone", &face_key(7)), now),
     )
     .await;
-    assert!(!matches!(owner_try, Ok(Ok(_))), "the owner's phone shows no code");
+    assert!(
+        !matches!(owner_try, Ok(Ok(_))),
+        "the owner's phone shows no code"
+    );
     // so the owner says no on the computer, and the thief's acceptance pairs nothing
     let (m, t) = tokio::join!(m.confirm(false, now), t.confirm(&thief_key, true, now));
     assert_eq!(m.err(), Some(PairError::RefusedHere));
@@ -133,7 +139,10 @@ async fn the_phone_saying_the_digits_differ_pairs_nothing() {
         pairing.wait(&mac_ep, now),
         phone_pair(&phone_ep, &qr, phone_info("Phone", &key), now)
     );
-    let (m, p) = tokio::join!(m.unwrap().confirm(true, now), p.unwrap().confirm(&key, false, now));
+    let (m, p) = tokio::join!(
+        m.unwrap().confirm(true, now),
+        p.unwrap().confirm(&key, false, now)
+    );
     assert_eq!(m.err(), Some(PairError::RefusedOnPhone));
     assert_eq!(p.err(), Some(PairError::RefusedHere));
 }
@@ -173,7 +182,10 @@ async fn an_acceptance_signed_by_another_key_is_refused() {
         pairing.wait(&mac_ep, now),
         phone_pair(&phone_ep, &qr, phone_info("Phone", &liar), now)
     );
-    let (m, p) = tokio::join!(m.unwrap().confirm(true, now), p.unwrap().confirm(&liar, true, now));
+    let (m, p) = tokio::join!(
+        m.unwrap().confirm(true, now),
+        p.unwrap().confirm(&liar, true, now)
+    );
     assert_eq!(m.err(), Some(PairError::BadSignature));
     assert_eq!(p.err(), Some(PairError::RefusedOnComputer));
 }
@@ -191,7 +203,10 @@ async fn an_expired_code_is_refused_on_both_sides() {
     assert_eq!(p.err(), Some(PairError::Expired));
     assert_eq!(qr.check_fresh(later), Err(PairError::Expired));
     assert_eq!(qr.check_fresh(qr.expires - 1), Ok(()));
-    assert_eq!(pairing.wait(&mac_ep, later).await.err(), Some(PairError::Expired));
+    assert_eq!(
+        pairing.wait(&mac_ep, later).await.err(),
+        Some(PairError::Expired)
+    );
 }
 
 #[test]
@@ -200,7 +215,10 @@ fn a_code_reads_back_as_written() {
         endpoint_id: [0xab; 32],
         secret: Secret32::from_bytes([5; 32]),
         expires: 1_792_000_300,
-        addrs: vec!["192.168.1.20:51820".parse().unwrap(), "[fe80::1]:51820".parse().unwrap()],
+        addrs: vec![
+            "192.168.1.20:51820".parse().unwrap(),
+            "[fe80::1]:51820".parse().unwrap(),
+        ],
         relay: Some("https://relay.example/".into()),
     };
     let text = qr.text();
@@ -288,7 +306,13 @@ async fn a_connection_that_proves_another_endpoint_is_refused() {
         me: id(2),
         lands_on: id(6),
     };
-    let p = phone_pair(&dialer, pairing.qr(), phone_info("Phone", &face_key(7)), now).await;
+    let p = phone_pair(
+        &dialer,
+        pairing.qr(),
+        phone_info("Phone", &face_key(7)),
+        now,
+    )
+    .await;
     assert!(matches!(p.err(), Some(PairError::WrongPeer { .. })));
 }
 
@@ -309,7 +333,11 @@ async fn a_peer_that_speaks_another_protocol_is_refused() {
         Box::new(theirs) as Box<dyn Channel>
     }]));
     let m = pairing.wait(&listener, now).await;
-    assert_eq!(m.err(), Some(PairError::Closed), "refused, then nothing else came");
+    assert_eq!(
+        m.err(),
+        Some(PairError::Closed),
+        "refused, then nothing else came"
+    );
     drop((mac_ep, phone_ep, qr));
 }
 
@@ -335,7 +363,10 @@ fn a_device_name_on_two_lines_or_without_a_key_is_refused() {
         assert!(phone_info(name, &key).check(true).is_err(), "{name:?}");
     }
     assert!(mac_info().check(false).is_ok());
-    assert!(mac_info().check(true).is_err(), "an approver has an approval key");
+    assert!(
+        mac_info().check(true).is_err(),
+        "an approver has an approval key"
+    );
     let mut other = phone_info("Phone", &key);
     other.scheme = "rsa-pss".into();
     assert!(other.check(true).is_err());

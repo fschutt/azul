@@ -59,9 +59,12 @@ struct ArtifactList {
 /// Whether `repo` names a GitHub repository: `owner/name`, each of letters, digits, `.`, `-`, `_`.
 pub fn repo_name_ok(repo: &str) -> bool {
     let word = |w: &str| {
-        !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     };
-    repo.split_once('/').is_some_and(|(o, n)| word(o) && word(n))
+    repo.split_once('/')
+        .is_some_and(|(o, n)| word(o) && word(n))
 }
 
 /// The GitHub repository a git remote's address names (`git@github.com:o/n.git`,
@@ -92,9 +95,18 @@ pub fn repo_of_remote(remote: &str) -> Option<String> {
 /// # Errors
 /// A `ci.repo` that names no GitHub repository.
 pub fn repository(cfg: &CtlConfig, source: Option<&Path>) -> anyhow::Result<Option<String>> {
-    if let Some(r) = cfg.ci.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+    if let Some(r) = cfg
+        .ci
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
         if !repo_name_ok(r) {
-            return Err(out::err(out::USAGE, format!("ci.repo {r:?} is no GitHub repository (owner/name)")));
+            return Err(out::err(
+                out::USAGE,
+                format!("ci.repo {r:?} is no GitHub repository (owner/name)"),
+            ));
         }
         return Ok(Some(r.to_string()));
     }
@@ -114,7 +126,11 @@ async fn message(r: reqwest::Response) -> String {
     let body = r.bytes().await.unwrap_or_default();
     serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
-        .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| status.to_string())
 }
 
@@ -178,9 +194,18 @@ impl GitHub {
         let status = r.status().as_u16();
         let why = message(r).await;
         if matches!(status, 401 | 403) {
-            out::err(out::DENIED, format!("GitHub refused the token for {what} of {}: {why}", self.repo))
+            out::err(
+                out::DENIED,
+                format!(
+                    "GitHub refused the token for {what} of {}: {why}",
+                    self.repo
+                ),
+            )
         } else {
-            anyhow::anyhow!("GitHub answered {status} for {what} of {}: {why}", self.repo)
+            anyhow::anyhow!(
+                "GitHub answered {status} for {what} of {}: {why}",
+                self.repo
+            )
         }
     }
 
@@ -188,7 +213,10 @@ impl GitHub {
     /// GitHub answers 404 to everything, which says nothing about a tag or a run.
     async fn shows_repository(&self) -> anyhow::Result<()> {
         let r = self
-            .get(&format!("/repos/{}", self.repo), "application/vnd.github+json")
+            .get(
+                &format!("/repos/{}", self.repo),
+                "application/vnd.github+json",
+            )
             .send()
             .await
             .map_err(no_answer)?;
@@ -210,12 +238,18 @@ impl GitHub {
     /// # Errors
     /// GitHub out of reach, refusing the token, not showing the repository.
     pub async fn tag_commit(&self, tag: &str) -> anyhow::Result<Option<String>> {
-        let plain = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        let plain = !tag.is_empty()
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
         if !plain {
             return Err(out::err(out::USAGE, format!("{tag:?} is no release tag")));
         }
         let r = self
-            .get(&format!("/repos/{}/commits/tags/{tag}", self.repo), "application/vnd.github.sha")
+            .get(
+                &format!("/repos/{}/commits/tags/{tag}", self.repo),
+                "application/vnd.github.sha",
+            )
             .send()
             .await
             .map_err(no_answer)?;
@@ -243,14 +277,27 @@ impl GitHub {
     /// # Errors
     /// A workflow that is no file name, GitHub out of reach, not showing the repository, refusing
     /// the token or the start (its own words).
-    pub async fn start_build(&self, workflow: &str, tag: &str, profile: &str) -> anyhow::Result<()> {
+    pub async fn start_build(
+        &self,
+        workflow: &str,
+        tag: &str,
+        profile: &str,
+    ) -> anyhow::Result<()> {
         let file = !workflow.is_empty()
-            && workflow.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            && workflow
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
         if !file {
-            return Err(out::err(out::USAGE, format!("{workflow:?} is no workflow file")));
+            return Err(out::err(
+                out::USAGE,
+                format!("{workflow:?} is no workflow file"),
+            ));
         }
         let r = self
-            .get(&format!("/repos/{}", self.repo), "application/vnd.github+json")
+            .get(
+                &format!("/repos/{}", self.repo),
+                "application/vnd.github+json",
+            )
             .send()
             .await
             .map_err(no_answer)?;
@@ -265,11 +312,16 @@ impl GitHub {
             .to_string();
         let r = self
             .http
-            .post(format!("{}/repos/{}/actions/workflows/{workflow}/dispatches", self.base, self.repo))
+            .post(format!(
+                "{}/repos/{}/actions/workflows/{workflow}/dispatches",
+                self.base, self.repo
+            ))
             .bearer_auth(&self.token)
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", API_VERSION)
-            .json(&serde_json::json!({ "ref": branch, "inputs": { "tag": tag, "profile": profile } }))
+            .json(
+                &serde_json::json!({ "ref": branch, "inputs": { "tag": tag, "profile": profile } }),
+            )
             .send()
             .await
             .map_err(no_answer)?;
@@ -279,8 +331,15 @@ impl GitHub {
         let status = r.status().as_u16();
         let why = message(r).await;
         Err(out::err(
-            if matches!(status, 401 | 403) { out::DENIED } else { out::REFUSED },
-            format!("GitHub did not start the build of {tag} in {}: {why}", self.repo),
+            if matches!(status, 401 | 403) {
+                out::DENIED
+            } else {
+                out::REFUSED
+            },
+            format!(
+                "GitHub did not start the build of {tag} in {}: {why}",
+                self.repo
+            ),
         ))
     }
 
@@ -290,7 +349,10 @@ impl GitHub {
     /// No such run or artifact (`not_found`), an expired one (`refused`), GitHub refusing.
     pub async fn run_artifact(&self, run: &str, name: &str) -> anyhow::Result<Artifact> {
         if run.is_empty() || !run.chars().all(|c| c.is_ascii_digit()) {
-            return Err(out::err(out::USAGE, format!("{run:?} is no CI run (its number)")));
+            return Err(out::err(
+                out::USAGE,
+                format!("{run:?} is no CI run (its number)"),
+            ));
         }
         let r = self
             .get(
@@ -305,9 +367,16 @@ impl GitHub {
             200 => {}
             404 => {
                 self.shows_repository().await?;
-                return Err(out::err(out::NOT_FOUND, format!("GitHub knows no CI run {run} in {}", self.repo)));
+                return Err(out::err(
+                    out::NOT_FOUND,
+                    format!("GitHub knows no CI run {run} in {}", self.repo),
+                ));
             }
-            _ => return Err(self.refused(&format!("the artifacts of run {run}"), r).await),
+            _ => {
+                return Err(self
+                    .refused(&format!("the artifacts of run {run}"), r)
+                    .await)
+            }
         }
         let list: ArtifactList = r
             .json()
@@ -333,7 +402,11 @@ impl GitHub {
     /// # Errors
     /// GitHub refusing, the download breaking off, a ZIP that does not read or holds a file
     /// that would land outside `to`.
-    pub async fn download_artifact(&self, artifact: &Artifact, to: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    pub async fn download_artifact(
+        &self,
+        artifact: &Artifact,
+        to: &Path,
+    ) -> anyhow::Result<Vec<PathBuf>> {
         let what = format!("the artifact {}", artifact.name);
         let mut r = self
             .get(
@@ -385,9 +458,12 @@ pub fn unzip(zip_path: &Path, to: &Path) -> anyhow::Result<Vec<PathBuf>> {
         if m.is_symlink() {
             anyhow::bail!("the artifact holds a link, {name}: refused");
         }
-        let rel = m
-            .enclosed_name()
-            .ok_or_else(|| anyhow::anyhow!("the artifact holds {name}, which would land outside {}: refused", to.display()))?;
+        let rel = m.enclosed_name().ok_or_else(|| {
+            anyhow::anyhow!(
+                "the artifact holds {name}, which would land outside {}: refused",
+                to.display()
+            )
+        })?;
         if !m.is_dir() {
             members.push((i, rel));
         }

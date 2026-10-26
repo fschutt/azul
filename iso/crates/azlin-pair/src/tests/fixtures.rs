@@ -33,7 +33,12 @@ pub fn phone_info(name: &str, key: &dyn DeviceKey) -> DeviceInfo {
 
 /// A pairing of the computer with the phone at endpoint `phone` holding `key`, run to its end
 /// on `net` with both owners saying yes.
-pub async fn pair(net: &Net, phone: EndpointId, name: &str, key: &SoftwareKey) -> (PairedPhone, PairedComputer) {
+pub async fn pair(
+    net: &Net,
+    phone: EndpointId,
+    name: &str,
+    key: &SoftwareKey,
+) -> (PairedPhone, PairedComputer) {
     let now = crate::now();
     let mac_ep = net.endpoint(MAC, &[ALPN_PAIR]);
     let phone_ep = net.endpoint(phone, &[]);
@@ -51,7 +56,11 @@ pub async fn pair(net: &Net, phone: EndpointId, name: &str, key: &SoftwareKey) -
 
 /// The computer's desk for `phones`.
 pub fn desk(phones: Vec<PairedPhone>) -> Desk {
-    Desk::new(&crate::device::device_id(&MAC), "MacBook Pro (office)", phones)
+    Desk::new(
+        &crate::device::device_id(&MAC),
+        "MacBook Pro (office)",
+        phones,
+    )
 }
 
 /// A release manifest as the nodes check it.
@@ -88,7 +97,10 @@ pub fn image_fields(m: &ImageManifest, kid: &str, not_after: i64) -> Vec<(String
         ("arch".into(), m.arch.clone()),
         ("channel".into(), m.channel.as_str().to_string()),
         ("floor".into(), m.floor.clone().unwrap_or_default()),
-        ("manifest_sha256".into(), ImageManifest::sha256_of(&m.to_bytes())),
+        (
+            "manifest_sha256".into(),
+            ImageManifest::sha256_of(&m.to_bytes()),
+        ),
         ("image_sig_key_id".into(), kid.to_string()),
         ("not_after".into(), not_after.to_string()),
     ]

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use azlin_proto::approval::{self, ApproverSet};
 use azlin_proto::image::ImageManifest;
 
-use crate::approve::{fetch, render, Ask, Asked, Desk, Fetched, NonceBook, Request, Verdict, KIND_ACTIVATE};
+use crate::approve::{
+    fetch, render, Ask, Asked, Desk, Fetched, NonceBook, Request, Verdict, KIND_ACTIVATE,
+};
 use crate::device::{DeviceKey, Method, SoftwareKey, Tier};
 use crate::fixtures::{desk, face_key, genesis, id, image_fields, manifest, pair, MAC};
 use crate::pair::{PairedComputer, PairedPhone};
@@ -55,16 +57,29 @@ async fn the_phone_fetches_the_pending_request_when_its_app_opens() {
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
     let view = d
-        .post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+        .post(
+            activation(crate::now() + 86_400),
+            vec![p.record.device_id.clone()],
+            120,
+        )
         .unwrap();
     assert_eq!(view.eligible, vec!["Anna's iPhone".to_string()]);
-    assert!(d.status().connected.is_empty(), "the phone has not opened its app yet");
+    assert!(
+        d.status().connected.is_empty(),
+        "the phone has not opened its app yet"
+    );
     let a = asked(&net, 7, &c).await;
     assert_eq!(a.request.kind, KIND_ACTIVATE);
     assert_eq!(a.request.id, view.id);
     assert!(a.request.text.contains("image_slug=generic-x86-v1\n"));
-    assert!(a.request.text.contains(&format!("approver={}\n", p.record.device_id)));
-    assert!(!a.request.text.contains("method="), "the phone adds method, tier and time");
+    assert!(a
+        .request
+        .text
+        .contains(&format!("approver={}\n", p.record.device_id)));
+    assert!(
+        !a.request.text.contains("method="),
+        "the phone adds method, tier and time"
+    );
     assert_eq!(d.status().connected, vec!["Anna's iPhone".to_string()]);
     let o = a.approve(&key, crate::now()).await.unwrap();
     assert!(o.accepted, "{}", o.reason);
@@ -95,14 +110,21 @@ async fn an_approval_from_the_phone_passes_the_nodes_check_7() {
     let not_after = crate::now() + 30 * 86_400;
     d.post(activation(not_after), vec![p.record.device_id.clone()], 120)
         .unwrap();
-    let o = asked(&net, 7, &c).await.approve(&key, crate::now()).await.unwrap();
+    let o = asked(&net, 7, &c)
+        .await
+        .approve(&key, crate::now())
+        .await
+        .unwrap();
     assert!(o.accepted, "{}", o.reason);
     let Verdict::Approved { text, .. } = d.wait().await.unwrap() else {
         panic!("approved")
     };
     let m = manifest();
     let bytes = m.to_bytes();
-    assert_eq!(ImageManifest::sha256_of(&bytes), ImageManifest::sha256_of(&manifest().to_bytes()));
+    assert_eq!(
+        ImageManifest::sha256_of(&bytes),
+        ImageManifest::sha256_of(&manifest().to_bytes())
+    );
     assert_eq!(
         approval::check_activation(&[text], &bytes, &m, KID, &set, crate::now()),
         Ok(p.record.device_id.clone())
@@ -116,7 +138,11 @@ async fn the_phone_refuses_to_sign_an_expired_request() {
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
     let view = d
-        .post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+        .post(
+            activation(crate::now() + 86_400),
+            vec![p.record.device_id.clone()],
+            120,
+        )
         .unwrap();
     let a = asked(&net, 7, &c).await;
     let late = view.expires + SKEW_SECS + 1;
@@ -129,8 +155,12 @@ async fn the_mac_reports_a_timeout_and_changes_nothing_when_no_answer_comes() {
     let (p, c, _key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 1)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        1,
+    )
+    .unwrap();
     assert_eq!(d.wait().await.err(), Some(PairError::Timeout));
     assert!(d.status().pending.is_none());
     // a phone opened too late hears what expired
@@ -151,7 +181,11 @@ async fn an_answer_after_the_request_expired_is_refused() {
     let d = desk(vec![p.clone()]).with_clock(Arc::new(move || c2.load(Ordering::SeqCst)));
     let _ep = serve(&net, &d);
     let view = d
-        .post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+        .post(
+            activation(crate::now() + 86_400),
+            vec![p.record.device_id.clone()],
+            120,
+        )
         .unwrap();
     let a = asked(&net, 7, &c).await;
     clock.store(view.expires + 1, Ordering::SeqCst);
@@ -178,13 +212,17 @@ async fn an_approval_for_another_request_is_refused() {
     assert!(first.approve(&key, crate::now()).await.unwrap().accepted);
     d.wait().await.unwrap();
     // a new request: the old approval (another nonce) answers it under its new id
-    d.post(activation(crate::now() + 86_400), eligible, 120).unwrap();
+    d.post(activation(crate::now() + 86_400), eligible, 120)
+        .unwrap();
     let mut second = asked(&net, 7, &c).await;
     let o = second.answer("approve", old_text).await.unwrap();
     assert!(!o.accepted);
     assert!(matches!(d.wait().await.err(), Some(PairError::Mismatch(_))));
     assert!(!d.status().problems.is_empty(), "the computer logs it");
-    assert!(d.status().pending.is_none(), "the request is dropped: asking again makes a new one");
+    assert!(
+        d.status().pending.is_none(),
+        "the request is dropped: asking again makes a new one"
+    );
 }
 
 #[tokio::test]
@@ -193,8 +231,12 @@ async fn an_answer_is_taken_once() {
     let (p, c, key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     let mut a = asked(&net, 7, &c).await;
     let request_id = a.request.id.clone();
     let signed = approval::complete(&a.request.text, "face", "strong", crate::now());
@@ -228,9 +270,17 @@ async fn a_forged_signature_is_refused_and_drops_the_request() {
     let (p, c, _key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
+    let o = asked(&net, 7, &c)
+        .await
+        .approve(&face_key(8), crate::now())
+        .await
         .unwrap();
-    let o = asked(&net, 7, &c).await.approve(&face_key(8), crate::now()).await.unwrap();
     assert!(!o.accepted);
     assert_eq!(d.wait().await.err(), Some(PairError::BadSignature));
     assert!(d.status().pending.is_none());
@@ -242,12 +292,19 @@ async fn a_passcode_never_approves_an_activation() {
     let (p, c, key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     // the phone itself refuses to sign with a passcode gate
     let passcode = SoftwareKey::from_seed([7; 32], Method::Passcode, Tier::Knowledge).unwrap();
     let a = asked(&net, 7, &c).await;
-    assert!(matches!(a.approve(&passcode, crate::now()).await, Err(PairError::Key(_))));
+    assert!(matches!(
+        a.approve(&passcode, crate::now()).await,
+        Err(PairError::Key(_))
+    ));
     // and a phone that signs `method=passcode` anyway is refused by the computer
     let mut a = asked(&net, 7, &c).await;
     let signed = approval::complete(&a.request.text, "passcode", "knowledge", crate::now());
@@ -266,8 +323,12 @@ async fn a_changed_line_in_the_statement_is_refused() {
     let (p, c, key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     let mut a = asked(&net, 7, &c).await;
     let changed = a.request.text.replace("version=v1.2.0", "version=v1.2.1");
     let signed = approval::complete(&changed, "face", "strong", crate::now());
@@ -287,11 +348,21 @@ async fn a_phone_the_request_does_not_name_gets_nothing() {
     let (p2, c2, _k2) = phone(&net, 9, "Tablet").await;
     let d = desk(vec![p1.clone(), p2.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p1.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p1.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     let ep = net.endpoint(id(9), &[]);
-    assert!(matches!(fetch(&ep, &c2, crate::now()).await.unwrap(), Fetched::Nothing(None)));
-    assert!(d.status().pending.is_some(), "the request still waits for the phone it names");
+    assert!(matches!(
+        fetch(&ep, &c2, crate::now()).await.unwrap(),
+        Fetched::Nothing(None)
+    ));
+    assert!(
+        d.status().pending.is_some(),
+        "the request still waits for the phone it names"
+    );
 }
 
 #[tokio::test]
@@ -300,11 +371,19 @@ async fn a_stranger_is_cut_off_before_any_frame() {
     let (p, c, _key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     // the phone's record, on another device
     let stranger = net.endpoint(id(5), &[]);
-    let r = tokio::time::timeout(std::time::Duration::from_secs(5), fetch(&stranger, &c, crate::now())).await;
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fetch(&stranger, &c, crate::now()),
+    )
+    .await;
     assert!(matches!(r, Ok(Err(_))), "the stranger gets nothing");
     assert!(d.status().connected.is_empty());
 }
@@ -316,8 +395,12 @@ async fn a_paired_device_id_from_another_endpoint_is_refused() {
     let d = desk(vec![p.clone()]);
     let ep = serve(&net, &d);
     ep.set_allowed(None);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
     let stranger = net.endpoint(id(5), &[]);
     assert!(fetch(&stranger, &c, crate::now()).await.is_err());
     assert!(d.status().connected.is_empty());
@@ -344,14 +427,33 @@ async fn only_sealed_bytes_cross_the_connection() {
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
     let before = net.frames().len();
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
-        .unwrap();
-    assert!(asked(&net, 7, &c).await.approve(&key, crate::now()).await.unwrap().accepted);
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
+    assert!(
+        asked(&net, 7, &c)
+            .await
+            .approve(&key, crate::now())
+            .await
+            .unwrap()
+            .accepted
+    );
     d.wait().await.unwrap();
     let frames = &net.frames()[before..];
-    assert!(frames.len() >= 6, "greetings, fetch, request, answer, outcome");
+    assert!(
+        frames.len() >= 6,
+        "greetings, fetch, request, answer, outcome"
+    );
     for f in frames {
-        for marker in [&b"generic-x86"[..], b"image_slug", b"azlin-activate", b"sig="] {
+        for marker in [
+            &b"generic-x86"[..],
+            b"image_slug",
+            b"azlin-activate",
+            b"sig=",
+        ] {
             assert!(
                 !f.windows(marker.len()).any(|w| w == marker),
                 "{} crossed in the clear",
@@ -388,7 +490,14 @@ async fn an_approver_list_change_is_signed_by_a_current_approver() {
     )
     .unwrap();
     let a = asked(&net, 7, &c).await;
-    assert!(a.shown.lines.iter().any(|l| l.contains("Adds the new phone")), "{:?}", a.shown.lines);
+    assert!(
+        a.shown
+            .lines
+            .iter()
+            .any(|l| l.contains("Adds the new phone")),
+        "{:?}",
+        a.shown.lines
+    );
     assert!(a.approve(&key, crate::now()).await.unwrap().accepted);
     let Verdict::Approved { text, .. } = d.wait().await.unwrap() else {
         panic!("approved")
@@ -402,12 +511,22 @@ async fn a_refusal_is_signed_and_reported() {
     let (p, c, key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
+    let o = asked(&net, 7, &c)
+        .await
+        .refuse(&key, crate::now())
+        .await
         .unwrap();
-    let o = asked(&net, 7, &c).await.refuse(&key, crate::now()).await.unwrap();
     assert!(o.accepted, "{}", o.reason);
     match d.wait().await.unwrap() {
-        Verdict::Refused { device_id, text, .. } => {
+        Verdict::Refused {
+            device_id, text, ..
+        } => {
             assert_eq!(device_id, p.record.device_id);
             assert!(text.starts_with("azlin-refuse-v1\n"));
         }
@@ -421,9 +540,17 @@ async fn a_refusal_signed_by_another_key_is_not_taken() {
     let (p, c, _key) = phone(&net, 7, "Phone").await;
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
-    d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
+    d.post(
+        activation(crate::now() + 86_400),
+        vec![p.record.device_id.clone()],
+        120,
+    )
+    .unwrap();
+    let o = asked(&net, 7, &c)
+        .await
+        .refuse(&face_key(8), crate::now())
+        .await
         .unwrap();
-    let o = asked(&net, 7, &c).await.refuse(&face_key(8), crate::now()).await.unwrap();
     assert!(!o.accepted);
     assert_eq!(d.wait().await.err(), Some(PairError::BadSignature));
 }
@@ -436,14 +563,26 @@ async fn one_request_waits_at_a_time() {
     let eligible = vec![p.record.device_id.clone()];
     d.post(activation(crate::now() + 86_400), eligible.clone(), 120)
         .unwrap();
-    assert!(d.post(activation(crate::now() + 86_400), eligible, 120).is_err());
+    assert!(d
+        .post(activation(crate::now() + 86_400), eligible, 120)
+        .is_err());
     assert_eq!(
-        d.post(activation(crate::now() + 86_400), vec!["unpaired".into()], 120)
-            .err(),
+        d.post(
+            activation(crate::now() + 86_400),
+            vec!["unpaired".into()],
+            120
+        )
+        .err(),
         Some(PairError::Invalid("a request is waiting already".into()))
     );
     d.cancel();
-    assert!(d.post(activation(crate::now() + 86_400), vec!["unpaired".into()], 120).is_err());
+    assert!(d
+        .post(
+            activation(crate::now() + 86_400),
+            vec!["unpaired".into()],
+            120
+        )
+        .is_err());
 }
 
 #[test]
@@ -464,14 +603,20 @@ fn a_request_with_image_fields_out_of_order_is_not_posted() {
         image,
         approver_set: 1,
     };
-    assert!(matches!(d.post(ask, vec!["d1".into()], 120), Err(PairError::Invalid(_))));
+    assert!(matches!(
+        d.post(ask, vec!["d1".into()], 120),
+        Err(PairError::Invalid(_))
+    ));
     let mut image = image_fields(&manifest(), KID, 1);
     image[1].1 = "v1\nmethod=face".into();
     let ask = Ask::Activate {
         image,
         approver_set: 1,
     };
-    assert!(matches!(d.post(ask, vec!["d1".into()], 120), Err(PairError::Invalid(_))));
+    assert!(matches!(
+        d.post(ask, vec!["d1".into()], 120),
+        Err(PairError::Invalid(_))
+    ));
 }
 
 #[test]
@@ -501,7 +646,11 @@ fn an_activation_is_shown_in_plain_words() {
         .into_iter()
         .map(|(k, v)| (approval::KEYS.iter().copied().find(|x| *x == k).unwrap(), v))
         .collect();
-    fields.extend([("nonce", "ab".repeat(32)), ("created", "1000".into()), ("expires", "1120".into())]);
+    fields.extend([
+        ("nonce", "ab".repeat(32)),
+        ("created", "1000".into()),
+        ("expires", "1120".into()),
+    ]);
     let req = Request {
         id: "ab".repeat(32),
         kind: KIND_ACTIVATE.into(),
@@ -513,15 +662,29 @@ fn an_activation_is_shown_in_plain_words() {
         requester_name: "MacBook Pro (office)".into(),
     };
     let s = render(&req, 1019);
-    assert_eq!(s.title, "AzCtl on \"MacBook Pro (office)\" asks you to put an image live");
-    assert_eq!(s.lines[0], "Image generic-x86-v1, version v1.2.0, for x86 servers");
+    assert_eq!(
+        s.title,
+        "AzCtl on \"MacBook Pro (office)\" asks you to put an image live"
+    );
+    assert_eq!(
+        s.lines[0],
+        "Image generic-x86-v1, version v1.2.0, for x86 servers"
+    );
     assert_eq!(s.lines[1], "Lowest version allowed afterwards: v1.1.0");
     assert!(s.lines[2].starts_with(&format!("Manifest {} ", &hash[..4])));
-    assert!(s.lines.iter().any(|l| l == "Signed with release key 5c1e0000"));
+    assert!(s
+        .lines
+        .iter()
+        .any(|l| l == "Signed with release key 5c1e0000"));
     assert!(s.lines.last().unwrap().ends_with("expires in 1:41"));
     assert_eq!(s.expires_in, 101);
     assert!(s.approvable);
-    assert!(s.all.iter().any(|l| l == &format!("manifest_sha256={hash}")), "every line is there to see");
+    assert!(
+        s.all
+            .iter()
+            .any(|l| l == &format!("manifest_sha256={hash}")),
+        "every line is there to see"
+    );
 }
 
 #[test]

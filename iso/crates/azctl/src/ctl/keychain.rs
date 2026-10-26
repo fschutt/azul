@@ -395,7 +395,12 @@ fn backend_set(name: &str, value: &str) -> Result<(), String> {
             let script = windows_add_script(name);
             let mut c = crate::ctx::command("powershell");
             c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
-            let o = run_tool("PowerShell", &mut c, Some(&format!("{value}\n")), POWERSHELL_INSTALL)?;
+            let o = run_tool(
+                "PowerShell",
+                &mut c,
+                Some(&format!("{value}\n")),
+                POWERSHELL_INSTALL,
+            )?;
             tool_result("the Windows Credential Manager", "take", name, &o)
         }
         Backend::File => file::set(name, value),
@@ -461,13 +466,18 @@ pub const MACOS_NOT_FOUND: i32 = -25300;
 
 /// What a read of the macOS Keychain answered: the item's bytes, or its status code with the
 /// system's words for it. errSecItemNotFound is "not there"; every other status is an error.
-pub fn macos_answer(name: &str, found: Result<Vec<u8>, (i32, String)>) -> Result<Option<String>, String> {
+pub fn macos_answer(
+    name: &str,
+    found: Result<Vec<u8>, (i32, String)>,
+) -> Result<Option<String>, String> {
     match found {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
             .map_err(|_| format!("{name} in the macOS Keychain is not text")),
         Err((MACOS_NOT_FOUND, _)) => Ok(None),
-        Err((code, why)) => Err(format!("the macOS Keychain did not read {name}: {why} (status {code})")),
+        Err((code, why)) => Err(format!(
+            "the macOS Keychain did not read {name}: {why} (status {code})"
+        )),
     }
 }
 
@@ -479,21 +489,29 @@ mod macos {
     use security_framework::passwords;
 
     pub(super) fn read(name: &str) -> Result<Option<String>, String> {
-        let found = passwords::get_generic_password(name, super::SERVICE).map_err(|e| (e.code(), e.to_string()));
+        let found = passwords::get_generic_password(name, super::SERVICE)
+            .map_err(|e| (e.code(), e.to_string()));
         super::macos_answer(name, found)
     }
 
     /// Adds the item, or replaces the value of the one there.
     pub(super) fn write(name: &str, value: &str) -> Result<(), String> {
-        passwords::set_generic_password(name, super::SERVICE, value.as_bytes())
-            .map_err(|e| format!("the macOS Keychain did not take {name}: {e} (status {})", e.code()))
+        passwords::set_generic_password(name, super::SERVICE, value.as_bytes()).map_err(|e| {
+            format!(
+                "the macOS Keychain did not take {name}: {e} (status {})",
+                e.code()
+            )
+        })
     }
 
     pub(super) fn delete(name: &str) -> Result<(), String> {
         match passwords::delete_generic_password(name, super::SERVICE) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == super::MACOS_NOT_FOUND => Ok(()),
-            Err(e) => Err(format!("the macOS Keychain did not remove {name}: {e} (status {})", e.code())),
+            Err(e) => Err(format!(
+                "the macOS Keychain did not remove {name}: {e} (status {})",
+                e.code()
+            )),
         }
     }
 }
@@ -525,7 +543,12 @@ const POWERSHELL_INSTALL: &str = "Windows PowerShell is part of Windows: restore
 /// What `secret-tool lookup` answered: it prints the secret and ends with 0, ends with 1 and says
 /// nothing when nothing matches, and says why on its stderr when it could not ask the Secret
 /// Service (no D-Bus session, a locked collection it was not let into).
-pub(crate) fn secret_tool_answer(name: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<Option<String>, String> {
+pub(crate) fn secret_tool_answer(
+    name: &str,
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<Option<String>, String> {
     if ok {
         return Ok(Some(String::from_utf8_lossy(stdout).into_owned()));
     }
@@ -546,7 +569,12 @@ fn secret_tool_read(name: &str) -> Result<Option<String>, String> {
 }
 
 /// What [`windows_get_script`] answered (`code`: its exit code, none when it was killed).
-pub(crate) fn powershell_answer(name: &str, code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Option<String>, String> {
+pub(crate) fn powershell_answer(
+    name: &str,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<Option<String>, String> {
     match code {
         Some(0) => Ok(Some(String::from_utf8_lossy(stdout).into_owned())),
         Some(VAULT_NOT_FOUND_EXIT) => Ok(None),
@@ -558,7 +586,9 @@ pub(crate) fn powershell_answer(name: &str, code: Option<i32>, stdout: &[u8], st
             } else {
                 why.to_string()
             };
-            Err(format!("the Windows Credential Manager did not read {name}: {why}"))
+            Err(format!(
+                "the Windows Credential Manager did not read {name}: {why}"
+            ))
         }
     }
 }
@@ -573,7 +603,12 @@ fn windows_read(name: &str) -> Result<Option<String>, String> {
 
 /// Runs `cmd`, a keychain's own tool `program`, with `stdin` written to it: its output. One that
 /// is not installed is named with how to get it (`install`).
-fn run_tool(program: &str, cmd: &mut Command, stdin: Option<&str>, install: &str) -> Result<Output, String> {
+fn run_tool(
+    program: &str,
+    cmd: &mut Command,
+    stdin: Option<&str>,
+    install: &str,
+) -> Result<Output, String> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -594,7 +629,9 @@ fn run_tool(program: &str, cmd: &mut Command, stdin: Option<&str>, install: &str
                 .map_err(|e| format!("{program} did not take the value: {e}"))?;
         }
     }
-    child.wait_with_output().map_err(|e| format!("{program}: {e}"))
+    child
+        .wait_with_output()
+        .map_err(|e| format!("{program}: {e}"))
 }
 
 /// A keychain tool's run (`what` it was to do to `name`) as a result: its stderr when it failed.

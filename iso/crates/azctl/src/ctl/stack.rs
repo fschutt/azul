@@ -31,8 +31,8 @@ use serde_json::{json, Value};
 use super::config::CtlConfig;
 use super::dev::{self, DevJson, DEV_ENV};
 use super::devsim::UpRequest;
-use super::out::{self, Action};
 use super::devworkers::{self, Inputs, Runner, Worker};
+use super::out::{self, Action};
 use crate::localcfg::{
     self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, DAV_ADMIN_PORT, DAV_PORT,
     HOOK_PORT,
@@ -761,7 +761,8 @@ async fn start_workers(
             "the Workers' sources are in the azul-apps checkout, and AzCtl does not run from one",
         )
     })?;
-    let runner = Runner::find().ok_or_else(|| out::err(out::NOT_CONFIGURED, super::tools::NODE_MISSING))?;
+    let runner =
+        Runner::find().ok_or_else(|| out::err(out::NOT_CONFIGURED, super::tools::NODE_MISSING))?;
     if let Runner::Wrangler(w) = &runner {
         let version = devworkers::wrangler_version(w);
         if version.as_deref() != Some(devworkers::WRANGLER_VERSION) {
@@ -1521,8 +1522,7 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
             let st = up(cfg, &req).await?;
             let mut a = Action::new("dev stack up", false, up_summary(&st));
             if let Some(c) = st.check.as_ref().filter(|_| req.check) {
-                a.warnings
-                    .extend(c.first_failure().map(check_summary_of));
+                a.warnings.extend(c.first_failure().map(check_summary_of));
             }
             a.finish(json!({ "stack": st }));
             out::emit(&a, |a| {

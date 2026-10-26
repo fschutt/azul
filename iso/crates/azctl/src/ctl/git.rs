@@ -53,23 +53,41 @@ pub fn run(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<S
 /// Copies the repository at `remote` (any address git takes, or a path) into `dir`.
 pub fn clone(remote: &str, dir: &Path) -> anyhow::Result<()> {
     let target = dir.to_string_lossy().into_owned();
-    run(None, &["clone", "-q", remote, &target], &format!("copy the repository {remote}")).map(|_| ())
+    run(
+        None,
+        &["clone", "-q", remote, &target],
+        &format!("copy the repository {remote}"),
+    )
+    .map(|_| ())
 }
 
 /// Brings the repository at `dir` up to date with its remote, only when that needs no merge.
 pub fn pull(dir: &Path) -> anyhow::Result<()> {
-    run(Some(dir), &["pull", "-q", "--ff-only"], "bring the repository up to date with its remote").map(|_| ())
+    run(
+        Some(dir),
+        &["pull", "-q", "--ff-only"],
+        "bring the repository up to date with its remote",
+    )
+    .map(|_| ())
 }
 
 /// Sends the commits of the repository at `dir` to its remote.
 pub fn push(dir: &Path) -> anyhow::Result<()> {
-    run(Some(dir), &["push", "-q"], "send the repository's commits to its remote").map(|_| ())
+    run(
+        Some(dir),
+        &["push", "-q"],
+        "send the repository's commits to its remote",
+    )
+    .map(|_| ())
 }
 
 /// The repository whose work tree is `dir`.
 fn open(dir: &Path) -> anyhow::Result<gix::Repository> {
     gix::open(dir).map_err(|e| {
-        anyhow::anyhow!("{} is not a git repository azctl can use: {e}", dir.display())
+        anyhow::anyhow!(
+            "{} is not a git repository azctl can use: {e}",
+            dir.display()
+        )
     })
 }
 
@@ -97,14 +115,18 @@ pub fn remote_url(dir: &Path, name: &str) -> anyhow::Result<Option<String>> {
     let Some(remote) = repo.try_find_remote(name) else {
         return Ok(None);
     };
-    let remote = remote.map_err(|e| anyhow::anyhow!("the remote {name} of {}: {e}", dir.display()))?;
+    let remote =
+        remote.map_err(|e| anyhow::anyhow!("the remote {name} of {}: {e}", dir.display()))?;
     Ok(remote
         .url(gix::remote::Direction::Fetch)
         .map(|u| u.to_bstring().to_string()))
 }
 
 /// The files (not the folders) of the tree `tree`: `/`-separated path -> object.
-pub(crate) fn files_of(repo: &gix::Repository, tree: ObjectId) -> anyhow::Result<BTreeMap<String, ObjectId>> {
+pub(crate) fn files_of(
+    repo: &gix::Repository,
+    tree: ObjectId,
+) -> anyhow::Result<BTreeMap<String, ObjectId>> {
     let tree = repo.find_tree(tree)?;
     Ok(tree
         .traverse()
@@ -139,7 +161,11 @@ fn executable(_meta: &std::fs::Metadata) -> bool {
 
 /// The files under `root` a commit records: those `tracked` by the last commit and those `keep`
 /// picks, skipping the repository's own `.git`. A name that is not UTF-8 is never one of them.
-fn snapshot(root: &Path, tracked: &BTreeSet<String>, keep: &dyn Fn(&str) -> bool) -> anyhow::Result<Vec<Snapshot>> {
+fn snapshot(
+    root: &Path,
+    tracked: &BTreeSet<String>,
+    keep: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<Vec<Snapshot>> {
     let mut out = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(rel) = folders.pop() {
@@ -215,7 +241,12 @@ pub(crate) fn commit_at(
     let repo = open(dir)?;
     let root = repo
         .workdir()
-        .ok_or_else(|| anyhow::anyhow!("{} is a bare repository: the secrets store keeps its files in a work tree", dir.display()))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} is a bare repository: the secrets store keeps its files in a work tree",
+                dir.display()
+            )
+        })?
         .to_path_buf();
     let parent = repo.head()?.try_into_peeled_id()?.map(|id| id.detach());
     let tracked: BTreeSet<String> = match parent {

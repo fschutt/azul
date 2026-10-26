@@ -203,12 +203,15 @@ pub enum ApproverOutcome {
 
 /// This computer's iroh key, made on first use.
 pub fn endpoint_key() -> anyhow::Result<Secret32> {
-    if let Some(k) = super::keychain::get(ENDPOINT_KEY).and_then(|v| Secret32::from_b64url(v.trim())) {
+    if let Some(k) =
+        super::keychain::get(ENDPOINT_KEY).and_then(|v| Secret32::from_b64url(v.trim()))
+    {
         return Ok(k);
     }
     let k = Secret32::random();
-    super::keychain::set(ENDPOINT_KEY, &k.to_b64url())
-        .map_err(|e| anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}"))?;
+    super::keychain::set(ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
+        anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}")
+    })?;
     Ok(k)
 }
 
@@ -371,7 +374,10 @@ pub fn paired_view(p: &PairedPhone, current: Option<&ApproverSet>) -> PairedView
 /// The stored approver lists, by seq.
 pub async fn lists(ctl: &Ctl) -> anyhow::Result<Vec<ListRow>> {
     Ok(ctl
-        .rows("select seq, doc, sigs from approver_sets order by seq", vec![])
+        .rows(
+            "select seq, doc, sigs from approver_sets order by seq",
+            vec![],
+        )
         .await?
         .iter()
         .map(|r| ListRow {
@@ -396,15 +402,20 @@ fn entry(a: &Approver, phones: &[PairedPhone]) -> ApproverEntry {
         name: a.name.clone(),
         public_key: azlin_proto::b64(&a.public_key),
         added: a.added,
-        paired: phones
-            .iter()
-            .any(|p| p.record.device_id == a.device_id && p.record.info.approval_public == a.public_key),
+        paired: phones.iter().any(|p| {
+            p.record.device_id == a.device_id && p.record.info.approval_public == a.public_key
+        }),
     }
 }
 
 /// The approvers document of `rows` walked under `keys`, with the paired `phones` and this
 /// computer (`me`: device id and name).
-pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (String, String)) -> ApproversDoc {
+pub fn view(
+    rows: &[ListRow],
+    keys: &[String],
+    phones: &[PairedPhone],
+    me: (String, String),
+) -> ApproversDoc {
     let (cur, problem) = match current(rows, keys) {
         Ok(cur) => {
             let top = rows.iter().map(|r| r.seq).max().unwrap_or(0);
@@ -425,7 +436,10 @@ pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (Stri
             approvers: s.approvers.iter().map(|a| entry(a, phones)).collect(),
         }),
         problem,
-        paired: phones.iter().map(|p| paired_view(p, cur.as_ref())).collect(),
+        paired: phones
+            .iter()
+            .map(|p| paired_view(p, cur.as_ref()))
+            .collect(),
         this_computer: me.0,
         this_name: me.1,
     }
@@ -434,7 +448,11 @@ pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (Stri
 /// The next list after `current` with `edit`, the new approver added at `now`. Refused: adding
 /// an approver twice, removing one that is not there, a list left without approvers, a record
 /// whose id is not its key's or whose name would break its line.
-pub fn plan(current: Option<&ApproverSet>, edit: &ApproverEdit, now: i64) -> Result<ApproverPlan, String> {
+pub fn plan(
+    current: Option<&ApproverSet>,
+    edit: &ApproverEdit,
+    now: i64,
+) -> Result<ApproverPlan, String> {
     let before: Vec<Approver> = current.map(|c| c.approvers.clone()).unwrap_or_default();
     let mut after = before.clone();
     let (remove, add) = match edit {
@@ -455,7 +473,10 @@ pub fn plan(current: Option<&ApproverSet>, edit: &ApproverEdit, now: i64) -> Res
     if let Some(r) = add {
         r.info.check(true).map_err(|e| e.to_string())?;
         if r.device_id != azlin_pair::device::device_id(&r.info.approval_public) {
-            return Err(format!("{}: the device id is not its approval key's", r.info.name));
+            return Err(format!(
+                "{}: the device id is not its approval key's",
+                r.info.name
+            ));
         }
         if after.iter().any(|a| a.device_id == r.device_id) {
             return Err(format!("{} is an approver already", r.info.name));
@@ -484,7 +505,11 @@ pub fn plan(current: Option<&ApproverSet>, edit: &ApproverEdit, now: i64) -> Res
 
 /// The plan of a document an earlier run kept: it must be the list after `current` and make
 /// the change `edit` asks for, or it is refused.
-pub fn plan_of_doc(current: Option<&ApproverSet>, edit: &ApproverEdit, doc: &str) -> Result<ApproverPlan, String> {
+pub fn plan_of_doc(
+    current: Option<&ApproverSet>,
+    edit: &ApproverEdit,
+    doc: &str,
+) -> Result<ApproverPlan, String> {
     let next = ApproverSet::parse(doc)?;
     let want_seq = current.map_or(1, |c| c.seq + 1);
     if next.seq != want_seq || next.prev_sha256 != current.map(|c| c.sha256()) {
@@ -516,7 +541,12 @@ pub fn plan_of_doc(current: Option<&ApproverSet>, edit: &ApproverEdit, doc: &str
 /// The groups that signed `doc` with `sigs`, for people: one line per valid signature line
 /// ("release key <id>", "approver <name>"). Two approvers are still one group: the count that
 /// decides is [`approval::groups`].
-pub fn groups_of(doc: &str, sigs: &str, keys: &[String], previous: Option<&ApproverSet>) -> Vec<String> {
+pub fn groups_of(
+    doc: &str,
+    sigs: &str,
+    keys: &[String],
+    previous: Option<&ApproverSet>,
+) -> Vec<String> {
     let mut named = Vec::new();
     for line in sigs.lines() {
         if approval::groups(doc, &format!("{line}\n"), keys, previous) == 0 {
@@ -545,16 +575,19 @@ pub fn eligible_in(set: &ApproverSet, phones: &[PairedPhone]) -> Vec<String> {
     phones
         .iter()
         .filter(|p| {
-            set.approvers
-                .iter()
-                .any(|a| a.device_id == p.record.device_id && a.public_key == p.record.info.approval_public)
+            set.approvers.iter().any(|a| {
+                a.device_id == p.record.device_id && a.public_key == p.record.info.approval_public
+            })
         })
         .map(|p| p.record.device_id.clone())
         .collect()
 }
 
 /// [`eligible_in`], refused when no paired phone may approve: the owner pairs one and adds it.
-pub fn eligible_or_refuse(set: &ApproverSet, phones: &[PairedPhone]) -> anyhow::Result<Vec<String>> {
+pub fn eligible_or_refuse(
+    set: &ApproverSet,
+    phones: &[PairedPhone],
+) -> anyhow::Result<Vec<String>> {
     let eligible = eligible_in(set, phones);
     if eligible.is_empty() {
         return Err(out::err(
@@ -591,11 +624,20 @@ pub async fn approvers(ctl: &Ctl) -> anyhow::Result<ApproversDoc> {
 
 /// Changes the approver list on `env`: the next list (or the kept one), the signatures `cosign`
 /// gathers, then stored and read back when two groups signed.
-pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -> anyhow::Result<ApproverOutcome> {
+pub async fn change(
+    ctl: &Ctl,
+    env: &str,
+    edit: &ApproverEdit,
+    cosign: Cosign,
+) -> anyhow::Result<ApproverOutcome> {
     let rows = lists(ctl).await?;
     let keys = super::release::trusted_pubkeys();
-    let cur = current(&rows, &keys)
-        .map_err(|e| out::err(out::REFUSED, format!("the approver chain does not hold: {e}")))?;
+    let cur = current(&rows, &keys).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!("the approver chain does not hold: {e}"),
+        )
+    })?;
     let plan = match &cosign.doc {
         Some(doc) => plan_of_doc(cur.as_ref(), edit, doc),
         None => plan(cur.as_ref(), edit, azinit::util::now()),
@@ -651,7 +693,10 @@ pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -
     let head = approval::walk_chain(None, &back, &keys, plan.seq).map_err(|e| {
         out::err(
             out::FAILED,
-            format!("list {} was stored but the chain does not reach it: {e}", plan.seq),
+            format!(
+                "list {} was stored but the chain does not reach it: {e}",
+                plan.seq
+            ),
         )
     })?;
     if head.seq != plan.seq || head.doc != plan.doc {
@@ -663,8 +708,12 @@ pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -
     let (doc_file, sigs_file) = kept_files(env, plan.seq);
     let _ = std::fs::remove_file(doc_file);
     let _ = std::fs::remove_file(sigs_file);
-    ctl.log_done("ctl", "approvers-change", Some(&format!("list {}", plan.seq)))
-        .await;
+    ctl.log_done(
+        "ctl",
+        "approvers-change",
+        Some(&format!("list {}", plan.seq)),
+    )
+    .await;
     let phones = paired();
     Ok(ApproverOutcome::Done(ApproverChange {
         seq: plan.seq,
@@ -696,7 +745,12 @@ impl ApproverOp {
                 .into_iter()
                 .find(|p| p.record.device_id == id)
                 .map(|p| p.record)
-                .ok_or_else(|| out::err(out::NOT_FOUND, format!("{id} is not paired with this computer")))
+                .ok_or_else(|| {
+                    out::err(
+                        out::NOT_FOUND,
+                        format!("{id} is not paired with this computer"),
+                    )
+                })
         };
         Ok(match self {
             ApproverOp::Add { device } => ApproverEdit::Add(record(device)?),
@@ -725,9 +779,14 @@ pub async fn change_action(
     let edit = op.edit()?;
     let rows = lists(ctl).await?;
     let keys = super::release::trusted_pubkeys();
-    let cur = current(&rows, &keys)
-        .map_err(|e| out::err(out::REFUSED, format!("the approver chain does not hold: {e}")))?;
-    let p = plan(cur.as_ref(), &edit, azinit::util::now()).map_err(|e| out::err(out::REFUSED, e))?;
+    let cur = current(&rows, &keys).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!("the approver chain does not hold: {e}"),
+        )
+    })?;
+    let p =
+        plan(cur.as_ref(), &edit, azinit::util::now()).map_err(|e| out::err(out::REFUSED, e))?;
     let dev = !super::relkey::KEYCHAIN_SIGNER;
     let mut a = out::Action::new(
         "setup approver-change",
@@ -743,7 +802,8 @@ pub async fn change_action(
         a.steps
             .push("ask a current approver to confirm on its phone (two minutes)".to_string());
     }
-    a.steps.push(format!("store list {} and read the chain back", p.seq));
+    a.steps
+        .push(format!("store list {} and read the chain back", p.seq));
     let names = |l: &[ApproverEntry]| l.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
     a.details = serde_json::json!({
         "seq": p.seq,
@@ -782,10 +842,10 @@ pub async fn change_action(
 /// offline machine): the export sealed under its passphrase, opened for this one signature.
 pub fn sign_next(doc: &str, export: &std::path::Path, pass: Passphrase) -> anyhow::Result<String> {
     ApproverSet::parse(doc).map_err(|e| out::err(out::USAGE, e))?;
-    let sealed = std::fs::read(export)
-        .map_err(|e| anyhow::anyhow!("{}: {e}", export.display()))?;
+    let sealed = std::fs::read(export).map_err(|e| anyhow::anyhow!("{}: {e}", export.display()))?;
     let pass = super::relkey::read_passphrase(pass, "passphrase of the next key's export", false)?;
-    let seed = super::relkey::open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the export: {e}"))?;
+    let seed =
+        super::relkey::open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the export: {e}"))?;
     let seed: [u8; 32] = seed
         .as_slice()
         .try_into()
@@ -907,7 +967,11 @@ impl Waiting {
     pub async fn wait_saying(self) -> Result<Verdict, PairError> {
         let names = self.pending.eligible.join("\", \"");
         errln!("Please confirm with your paired phone \"{names}\". Open its approval app.");
-        errln!("{} - {} s left", self.pending.summary, self.pending.expires - azinit::util::now());
+        errln!(
+            "{} - {} s left",
+            self.pending.summary,
+            self.pending.expires - azinit::util::now()
+        );
         let desk = self.desk();
         let mut said = false;
         let ticker = async {
@@ -928,7 +992,10 @@ impl Waiting {
 
 /// An approver of `current` (paired with this computer) signs the next list `plan` on its
 /// phone: the signature line.
-async fn ask_approvers_change(current: &ApproverSet, plan: &ApproverPlan) -> anyhow::Result<String> {
+async fn ask_approvers_change(
+    current: &ApproverSet,
+    plan: &ApproverPlan,
+) -> anyhow::Result<String> {
     let asker = Asker::load()?;
     let eligible = eligible_or_refuse(current, &asker.phones)?;
     let ask = Ask::Approvers {
@@ -1025,7 +1092,8 @@ impl PairSession {
         }
         let ep = Arc::new(ep);
         let info = DeviceInfo::asker(name, this_platform());
-        let pairing = MacPairing::new(endpoint_id_of(key), info, addrs, None, now).map_err(pair_err)?;
+        let pairing =
+            MacPairing::new(endpoint_id_of(key), info, addrs, None, now).map_err(pair_err)?;
         let qr = pairing.qr();
         let qr_text = qr.text();
         let modules = azlin_pair::qr::QrModules::of(&qr_text)
@@ -1192,7 +1260,8 @@ pub async fn prepare(ctl: &Ctl, what: &AskFor) -> anyhow::Result<Prepared> {
             version,
         } => {
             let rows = lists(ctl).await?;
-            let (ask, set) = super::image::activation_ask(&rows, image_slug, version, azinit::util::now())?;
+            let (ask, set) =
+                super::image::activation_ask(&rows, image_slug, version, azinit::util::now())?;
             let eligible = eligible_or_refuse(&set, &asker.phones)?;
             Ok(Prepared {
                 asker,
@@ -1249,7 +1318,8 @@ impl ApprovalSession {
         let r = rt.block_on(w.wait());
         let connected = !self.desk.status().connected.is_empty();
         let mut outcome = AskOutcome::of(r, connected);
-        if let (AskOutcome::Approved { text, file, .. }, Some(stage)) = (&mut outcome, &self.stage) {
+        if let (AskOutcome::Approved { text, file, .. }, Some(stage)) = (&mut outcome, &self.stage)
+        {
             let path = approval_file(stage, &self.pending.id);
             super::config::write_private(&path, text.as_bytes())?;
             *file = Some(path);

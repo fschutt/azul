@@ -421,8 +421,15 @@ pub fn source_date_epoch(iso: &Path) -> i64 {
             Err(_) => errln!("warning: SOURCE_DATE_EPOCH {s:?} is no number of seconds: the commit's time is used"),
         }
     }
-    let dated = super::git::run(Some(iso), &["log", "-1", "--format=%ct"], "date the build by its commit (SOURCE_DATE_EPOCH)")
-        .and_then(|s| s.parse::<i64>().map_err(|e| anyhow::anyhow!("git log answered {s:?}: {e}")));
+    let dated = super::git::run(
+        Some(iso),
+        &["log", "-1", "--format=%ct"],
+        "date the build by its commit (SOURCE_DATE_EPOCH)",
+    )
+    .and_then(|s| {
+        s.parse::<i64>()
+            .map_err(|e| anyhow::anyhow!("git log answered {s:?}: {e}"))
+    });
     match dated {
         Ok(t) => t,
         Err(e) => {
@@ -439,14 +446,21 @@ pub fn source_date_epoch(iso: &Path) -> i64 {
 /// # Errors
 /// git not installed (named), or no commit to name (not a checkout).
 pub fn head_commit(iso: &Path) -> anyhow::Result<String> {
-    super::git::run(Some(iso), &["rev-parse", "HEAD"], "name the commit an image is built from")
+    super::git::run(
+        Some(iso),
+        &["rev-parse", "HEAD"],
+        "name the commit an image is built from",
+    )
 }
 
 /// [`head_commit`] where a commit is only a note (a profile's registration): empty, after a
 /// warning that says why, when there is none.
 pub fn git_commit(iso: &Path) -> String {
     head_commit(iso).unwrap_or_else(|e| {
-        errln!("warning: the commit of {} is not known: {e:#}", iso.display());
+        errln!(
+            "warning: the commit of {} is not known: {e:#}",
+            iso.display()
+        );
         String::new()
     })
 }
@@ -939,9 +953,13 @@ pub fn image_version(iso: &Path) -> String {
     }
     // no tag on HEAD is the common case (a dev build), not a failure; git missing is said by the
     // commit's lookup below
-    let tag = super::git::run(Some(iso), &["describe", "--tags", "--exact-match", "HEAD"], "find the release tag of the build")
-        .ok()
-        .filter(|t| azlin_proto::release::version_key(t).is_some());
+    let tag = super::git::run(
+        Some(iso),
+        &["describe", "--tags", "--exact-match", "HEAD"],
+        "find the release tag of the build",
+    )
+    .ok()
+    .filter(|t| azlin_proto::release::version_key(t).is_some());
     tag.unwrap_or_else(|| {
         let c = git_commit(iso);
         format!("v-dev-{}", c.get(..12).unwrap_or(&c))
@@ -1784,7 +1802,8 @@ mod tests {
 
     #[test]
     fn a_build_date_from_the_variable_needs_no_git() {
-        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("SOURCE_DATE_EPOCH", "1759000000");
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("SOURCE_DATE_EPOCH", "1759000000");
         let (_run, _entered) = crate::ctx::begin(io);
         let nowhere = tempfile::tempdir().unwrap();
         assert_eq!(super::source_date_epoch(nowhere.path()), 1_759_000_000);

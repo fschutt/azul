@@ -70,7 +70,9 @@ pub fn boot_doc(env: &str) -> BootDoc {
     if let Ok(rd) = std::fs::read_dir(config_dir().join(env).join("servers")) {
         for e in rd.flatten() {
             let path = e.path().join("node.toml");
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let server = e.file_name().to_string_lossy().to_string();
             let written_at = std::fs::metadata(&path)
                 .and_then(|m| m.modified())
@@ -137,7 +139,12 @@ pub async fn save_image_media(
 ///
 /// # Errors
 /// No node.toml of that server on this computer, `dest` not writable.
-pub fn save_config_disk(env: &str, server: &str, dest: &Path, now: i64) -> anyhow::Result<SavedMedia> {
+pub fn save_config_disk(
+    env: &str,
+    server: &str,
+    dest: &Path,
+    now: i64,
+) -> anyhow::Result<SavedMedia> {
     let path = server_dir(env, server).join("node.toml");
     let text = std::fs::read(&path).map_err(|_| {
         out::err(
@@ -220,7 +227,12 @@ pub async fn cert_zone_set(cfg: &mut CtlConfig, env: &str, zone: &str) -> anyhow
     if !super::dev::is_dev(env) {
         let api = super::providers::Api::new(cfg.clone(), env.to_string(), false);
         let found = api
-            .call(super::providers::Provider::Cloudflare, "GET", &format!("/zones?name={zone}"), None)
+            .call(
+                super::providers::Provider::Cloudflare,
+                "GET",
+                &format!("/zones?name={zone}"),
+                None,
+            )
             .await
             .ok()
             .and_then(|v| v["result"][0]["id"].as_str().map(str::to_string));
@@ -260,7 +272,12 @@ pub async fn cert_check(
 
 /// Switches the servers' own certificates on (`cert setup --enable`) once every record and
 /// secret is in place; the plan (`dry_run`) checks them and names the domains.
-pub async fn cert_enable(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn cert_enable(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let zone = super::workers::config_of(cfg, env, super::workers::Worker::TokenServer)
         .ok()
         .and_then(|c| c.vars.get("CHALLENGE_ZONE").cloned())
@@ -273,22 +290,32 @@ pub async fn cert_enable(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool) -
     };
     let d = super::cert_setup::setup(cfg, env, ctl, o).await?;
     if !d.all_ok {
-        let missing = d.checks.iter().filter(|c| !c.ok).count() + d.secrets.iter().filter(|(_, s)| !s).count();
+        let missing = d.checks.iter().filter(|c| !c.ok).count()
+            + d.secrets.iter().filter(|(_, s)| !s).count();
         return Err(out::err(
             out::REFUSED,
-            format!("{missing} of the records and secrets the certificates need are not in place yet"),
+            format!(
+                "{missing} of the records and secrets the certificates need are not in place yet"
+            ),
         ));
     }
     let mut a = Action::new(
         "golive cert enable",
         dry_run,
-        format!("the servers get their own certificates for {}", d.domains.join(", ")),
+        format!(
+            "the servers get their own certificates for {}",
+            d.domains.join(", ")
+        ),
     );
     for dom in &d.domains {
-        a.steps.push(format!("certificates for {dom} and its servers' names"));
+        a.steps
+            .push(format!("certificates for {dom} and its servers' names"));
     }
-    a.steps.push("the token server orders each one and renews it at two thirds of its life".to_string());
-    a.steps.push("then send the token server its secrets again and deploy it".to_string());
+    a.steps.push(
+        "the token server orders each one and renews it at two thirds of its life".to_string(),
+    );
+    a.steps
+        .push("then send the token server its secrets again and deploy it".to_string());
     a.details = json!({ "domains": d.domains, "zone": d.zone });
     a.finish(json!({ "enabled": d.enabled }));
     Ok(a)
@@ -299,7 +326,13 @@ pub async fn cert_enable(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool) -
 /// The DNS records made to match the control database (`lb sync`): its plan lists every record
 /// it would create, change or delete; the run does it. Without `yes` a terminal's person is asked
 /// before each delete (a window shows the plan and asks once instead).
-pub async fn dns_sync(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool, yes: bool) -> anyhow::Result<Action> {
+pub async fn dns_sync(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
     let api = super::providers::Api::new(cfg.clone(), env.to_string(), dry_run);
     let plan = super::providers::lb_sync(&api, ctl, yes || dry_run)
         .await
@@ -344,7 +377,12 @@ pub async fn dns_sync(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool, yes:
 
 /// The servers' reverse DNS (`dns rdns`): the plan names every address and its name, the run
 /// sets them at the provider.
-pub async fn dns_rdns(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn dns_rdns(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let api = super::providers::Api::new(cfg.clone(), env.to_string(), dry_run);
     let records = super::providers::rdns_records(&api, ctl).await?;
     let mut a = Action::new(
@@ -416,13 +454,21 @@ pub struct VoucherSheet {
 /// Issues the vouchers of `r` for cash by post and writes their PDF to `pdf`: the codes go there
 /// and nowhere else (the control database keeps their hashes). The folder is checked first, so a
 /// sheet that cannot be written stops before a voucher exists.
-pub async fn voucher_sheet(ctl: &Ctl, r: &VoucherRequest, pdf: &Path) -> anyhow::Result<VoucherSheet> {
+pub async fn voucher_sheet(
+    ctl: &Ctl,
+    r: &VoucherRequest,
+    pdf: &Path,
+) -> anyhow::Result<VoucherSheet> {
     r.check().map_err(|why| out::err(out::USAGE, why))?;
     std::fs::write(pdf, b"").map_err(|e| anyhow::anyhow!("{}: {e}", pdf.display()))?;
     let issued = super::voucher::issue(
         ctl,
         super::voucher::IssueOpts {
-            tier: r.tier.clone().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+            tier: r
+                .tier
+                .clone()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
             months: r.months,
             value_cents: r.value_cents,
             count: r.count,

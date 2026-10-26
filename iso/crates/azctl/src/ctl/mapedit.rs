@@ -680,7 +680,10 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
             .filter(|k| k.state != DiskState::Out)
             .collect();
         let after_live: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
-        let changed = |k: &Disk| old.disk(k.id).is_none_or(|o| o.state != k.state || o.weight_milli != k.weight_milli);
+        let changed = |k: &Disk| {
+            old.disk(k.id)
+                .is_none_or(|o| o.state != k.state || o.weight_milli != k.weight_milli)
+        };
         if !before.is_empty() && after_live.is_empty() && disks.iter().any(|k| changed(k)) {
             out.push(Change::ServerLeaves {
                 name: s.name.clone(),
@@ -914,7 +917,10 @@ pub fn problems(
     match stopped {
         Some(stopped) => {
             for st in stopped {
-                let server = map.disk(st.disk).map(|k| name_of(k.server)).unwrap_or_default();
+                let server = map
+                    .disk(st.disk)
+                    .map(|k| name_of(k.server))
+                    .unwrap_or_default();
                 out.push(Problem::Untested {
                     disk: st.disk,
                     server,
@@ -1019,19 +1025,33 @@ pub enum EditError {
     /// A datacenter needs a name of letters, digits, dots and dashes, at most 64 of them.
     DcName,
     /// The map has a datacenter of that name already.
-    DcExists { name: String },
-    NoDisk { disk: DiskId },
-    NoServer { server: ServerId },
+    DcExists {
+        name: String,
+    },
+    NoDisk {
+        disk: DiskId,
+    },
+    NoServer {
+        server: ServerId,
+    },
     /// A disk's life does not go from `from` to `to`.
-    StateNotAllowed { disk: DiskId, from: DiskState, to: DiskState },
+    StateNotAllowed {
+        disk: DiskId,
+        from: DiskState,
+        to: DiskState,
+    },
     /// A share above ten times the full one.
     ShareTooHigh,
     /// The custom rule's limits do not make sense.
     RuleLimits,
     /// The server still holds data in the published map: empty it, publish, wait.
-    StillHoldsData { server: String },
+    StillHoldsData {
+        server: String,
+    },
     /// The server has no disk that takes data.
-    NothingToEmpty { server: String },
+    NothingToEmpty {
+        server: String,
+    },
     NothingToUndo,
     /// The draft changed elsewhere since the newest step (the Add-server wizard, the command
     /// line): Undo would take that back too.
@@ -1046,14 +1066,15 @@ pub fn dc_name_ok(name: &str) -> bool {
     let n = name.trim();
     !n.is_empty()
         && n.len() <= MAX_DC_NAME.min(MAX_TEXT)
-        && n
-            .chars()
+        && n.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
 }
 
 /// The name of server `id` of `m`, else its id.
 fn server_name(m: &ClusterMap, id: ServerId) -> String {
-    m.server(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string())
+    m.server(id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// Takes `edit` on `draft` (built on `published`) as `by` at `now`. `Ok(true)`: the draft
@@ -1103,11 +1124,13 @@ pub fn apply_edit(
             if m.disk(*disk).is_none() {
                 return Err(EditError::NoDisk { disk: *disk });
             }
-            map::set_disk_weight(m, *disk, *weight_milli)
-                .map_err(|_| EditError::ShareTooHigh)?;
+            map::set_disk_weight(m, *disk, *weight_milli).map_err(|_| EditError::ShareTooHigh)?;
         }
         Edit::SetDiskState { disk, state } => {
-            let from = m.disk(*disk).map(|k| k.state).ok_or(EditError::NoDisk { disk: *disk })?;
+            let from = m
+                .disk(*disk)
+                .map(|k| k.state)
+                .ok_or(EditError::NoDisk { disk: *disk })?;
             if !from.may_become(*state) {
                 return Err(EditError::StateNotAllowed {
                     disk: *disk,
@@ -1175,7 +1198,9 @@ pub fn is_empty(published: Option<&ClusterMap>, draft: &Draft) -> bool {
 /// The server a step concerns, by name.
 fn step_server(map: &ClusterMap, edit: &Edit) -> Option<String> {
     let id = match edit {
-        Edit::SetDiskShare { disk, .. } | Edit::SetDiskState { disk, .. } => map.disk(*disk)?.server,
+        Edit::SetDiskShare { disk, .. } | Edit::SetDiskState { disk, .. } => {
+            map.disk(*disk)?.server
+        }
         Edit::DrainServer { server } | Edit::RemoveServer { server, .. } => *server,
         _ => return None,
     };
@@ -1253,7 +1278,9 @@ pub fn editor_doc(
         after: survival(shown),
         capacity_before: published.map(|m| capacity(m, used)),
         capacity_after: capacity(shown, used),
-        changes: draft.map(|d| changes(published, &d.map)).unwrap_or_default(),
+        changes: draft
+            .map(|d| changes(published, &d.map))
+            .unwrap_or_default(),
         steps: draft
             .map(|d| {
                 d.steps
@@ -1262,7 +1289,8 @@ pub fn editor_doc(
                         at: s.at,
                         by: s.by.clone(),
                         edit: s.edit.clone(),
-                        server: step_server(&d.map, &s.edit).or_else(|| step_server(&s.before, &s.edit)),
+                        server: step_server(&d.map, &s.edit)
+                            .or_else(|| step_server(&s.before, &s.edit)),
                     })
                     .collect()
             })
@@ -1349,7 +1377,10 @@ pub fn preview(
         });
     }
     if let Some(e) = &plan.error {
-        if !problems.iter().any(|p| matches!(p, Problem::Invalid { .. } | Problem::TooFewDisks { .. })) {
+        if !problems
+            .iter()
+            .any(|p| matches!(p, Problem::Invalid { .. } | Problem::TooFewDisks { .. }))
+        {
             problems.push(Problem::Invalid { why: e.clone() });
         }
     }
@@ -1472,12 +1503,23 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
     let local = env == super::dev::DEV_ENV;
     let (ev, mut promoted, _) = map::promote_waiting(ctl, env, &mut d).await?;
     if local {
-        for k in d.map.disks.iter_mut().filter(|k| k.state == DiskState::BurnIn) {
+        for k in d
+            .map
+            .disks
+            .iter_mut()
+            .filter(|k| k.state == DiskState::BurnIn)
+        {
             k.state = DiskState::In;
             promoted.push(k.id);
         }
     }
-    let plan = map::plan_doc(published.as_ref(), &d, &ev, map::stored_bytes(ctl).await, link);
+    let plan = map::plan_doc(
+        published.as_ref(),
+        &d,
+        &ev,
+        map::stored_bytes(ctl).await,
+        link,
+    );
     let stopped = if local {
         Vec::new()
     } else {
@@ -1500,7 +1542,16 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
 /// Signs and publishes `env`'s draft (the operator confirmed its preview): `map apply --yes`.
 pub async fn apply(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Action> {
     let cluster = cluster_of(map::load_draft(env)?.as_ref());
-    map::apply(ctl, env, &cluster, link, true, false, env == super::dev::DEV_ENV).await
+    map::apply(
+        ctl,
+        env,
+        &cluster,
+        link,
+        true,
+        false,
+        env == super::dev::DEV_ENV,
+    )
+    .await
 }
 
 /// This computer's cluster-map key, which Apply signs with: whether there is one and its

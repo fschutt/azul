@@ -7,13 +7,19 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use super::alerts::RuleRow;
 pub use super::alerts::{SilenceRow, SilencesDoc};
+/// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
+/// the restore drill, vouchers.
+pub use super::api_golive::*;
 /// The cold archive's documents: the review list of unpaid and locked drives, an index row, a
 /// verified export.
 pub use super::archive::{ArchiveRow, ReviewDoc, ReviewRow, VerifiedExport, CONTACT};
 pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
+/// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
+pub use super::github::{repo_name_ok, repo_of_remote, TOKEN_SECRET as CI_TOKEN};
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
 /// for an operation that signs ([`Io::with_keyring`]).
@@ -21,29 +27,26 @@ pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
 /// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
 /// `map_preview`), and what a layout survives, computed here without Turso.
 pub use super::mapedit::{
-    capacity, confirmed, next_states, rule_needs, rule_options, survival, Capacity, Change,
-    DcTile, DiskTile, Edit, EditError, EditorDoc, KeyState, Mark, Preview, Problem, RuleChoice,
-    RuleOption, ServerTile, Shape, StepLine, Survives, TestGap,
+    capacity, confirmed, next_states, rule_needs, rule_options, survival, Capacity, Change, DcTile,
+    DiskTile, Edit, EditError, EditorDoc, KeyState, Mark, Preview, Problem, RuleChoice, RuleOption,
+    ServerTile, Shape, StepLine, Survives, TestGap,
 };
-pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
-pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
+pub use super::ops::{
+    thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds,
+};
 pub use super::out::Action;
+pub use super::profiles::ProfileView;
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{ListDoc as SecretsListDoc, RecoveryKey, RepoFile, SecretsInit};
+pub use super::setup::{
+    control_url_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState,
+    EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState,
+    SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
+};
+pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
-/// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
-/// the restore drill, vouchers.
-pub use super::api_golive::*;
-pub use super::setup::{
-    control_url_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState, EncryptionCheck, EncryptionDoc,
-    EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
-};
-/// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
-pub use super::github::{repo_name_ok, repo_of_remote, TOKEN_SECRET as CI_TOKEN};
-pub use super::alerts::RuleRow;
-pub use super::profiles::ProfileView;
 
 use crate::ctx::{self, Halt, Io};
 
@@ -173,7 +176,12 @@ pub fn setup_status(io: Io, env: Option<&str>) -> Result<SetupDoc, Failure> {
 
 /// Connects the environment to the control database at `url`; its token comes in the run's
 /// [`SECRET_VAR`] (none: a stored one stays). Its plan (`dry_run`) changes nothing.
-pub fn setup_connect(io: Io, env: Option<&str>, url: &str, dry_run: bool) -> Result<Action, Failure> {
+pub fn setup_connect(
+    io: Io,
+    env: Option<&str>,
+    url: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
     let url = url.to_string();
     call(io, env, move |mut cfg, env| async move {
         let token = crate::ctx::var(SECRET_VAR).ok();
@@ -212,7 +220,9 @@ pub fn setup_encryption(io: Io, env: Option<&str>) -> Result<EncryptionDoc, Fail
 /// it, and keeps it.
 pub fn setup_config_set(io: Io, key: &str, value: &str) -> Result<Action, Failure> {
     let (key, value) = (key.to_string(), value.to_string());
-    call(io, None, move |mut cfg, _env| async move { super::setup::config_set(&mut cfg, &key, &value) })
+    call(io, None, move |mut cfg, _env| async move {
+        super::setup::config_set(&mut cfg, &key, &value)
+    })
 }
 
 /// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`], the one importing a CI
@@ -227,7 +237,12 @@ pub fn setup_ci_token(io: Io) -> Result<Action, Failure> {
 
 /// Starts the image build of the release `tag` in CI (`profile`: one hardware type, none for
 /// every type that is not a draft); its plan (`dry_run`) changes nothing.
-pub fn setup_ci_build(io: Io, tag: &str, profile: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+pub fn setup_ci_build(
+    io: Io,
+    tag: &str,
+    profile: Option<&str>,
+    dry_run: bool,
+) -> Result<Action, Failure> {
     let (tag, profile) = (tag.to_string(), profile.map(str::to_string));
     call(io, None, move |cfg, _env| async move {
         super::setup::ci_build(&cfg, &tag, profile.as_deref(), dry_run).await
@@ -261,7 +276,12 @@ pub fn profiles(io: Io, env: Option<&str>) -> Result<Vec<ProfileView>, Failure> 
 
 /// `profile register <slug>...`: the hardware types into the control database; its plan
 /// (`dry_run`) changes nothing.
-pub fn profile_register(io: Io, env: Option<&str>, slugs: &[String], dry_run: bool) -> Result<Action, Failure> {
+pub fn profile_register(
+    io: Io,
+    env: Option<&str>,
+    slugs: &[String],
+    dry_run: bool,
+) -> Result<Action, Failure> {
     let slugs = slugs.to_vec();
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
@@ -293,7 +313,8 @@ pub fn silence_add(
     duration: &str,
     reason: &str,
 ) -> Result<Action, Failure> {
-    let (matchers, duration, reason) = (matchers.to_vec(), duration.to_string(), reason.to_string());
+    let (matchers, duration, reason) =
+        (matchers.to_vec(), duration.to_string(), reason.to_string());
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::alerts::silence_add(&ctl, &matchers, &duration, &reason, None).await
@@ -324,7 +345,10 @@ pub fn setup_turso_create(
     call(io, env, move |mut cfg, env| async move {
         let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         if api_token.trim().is_empty() && !dry_run {
-            return Err(super::out::err(super::out::USAGE, "the Platform API token is missing"));
+            return Err(super::out::err(
+                super::out::USAGE,
+                "the Platform API token is missing",
+            ));
         }
         let p = azlin_token::upkeep::TursoPlatform {
             api_token: api_token.trim().to_string(),
@@ -370,13 +394,20 @@ pub fn setup_secrets_set(io: Io, env: Option<&str>) -> Result<Action, Failure> {
 /// The release keys of this computer and this version, and the environment's approvers.
 /// Unlocks nothing.
 pub fn release_keys(io: Io, env: Option<&str>) -> Result<ReleaseKeysDoc, Failure> {
-    call(io, env, |cfg, env| async move { Ok(super::setup::release_keys(&cfg, &env).await) })
+    call(io, env, |cfg, env| async move {
+        Ok(super::setup::release_keys(&cfg, &env).await)
+    })
 }
 
 /// Makes the development release key with its shares: share B sealed into the file `share_b`,
 /// share C's text into `share_c`; the two passphrases come in the run's [`SECRET_VAR`] as
 /// `{"key": .., "share": ..}`. Its plan (`dry_run`) changes nothing.
-pub fn release_key_new(io: Io, share_b: &str, share_c: &str, dry_run: bool) -> Result<Action, Failure> {
+pub fn release_key_new(
+    io: Io,
+    share_b: &str,
+    share_c: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
     let (share_b, share_c) = (share_b.to_string(), share_c.to_string());
     call(io, None, move |_cfg, _env| async move {
         let values = crate::ctx::var(SECRET_VAR).ok();
@@ -394,7 +425,12 @@ pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Fail
 
 /// Replaces the environment's cluster-map key and signs `cluster`'s published map again with it;
 /// its plan (`dry_run`) changes nothing.
-pub fn setup_map_key_rotate(io: Io, env: Option<&str>, cluster: &str, dry_run: bool) -> Result<Action, Failure> {
+pub fn setup_map_key_rotate(
+    io: Io,
+    env: Option<&str>,
+    cluster: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
     let cluster = cluster.to_string();
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
@@ -533,8 +569,7 @@ pub fn setup_approver_change(
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         let given = crate::ctx::var(SECRET_VAR).ok();
-        super::approvers::change_action(&ctl, &env, &op, ask_phone, given.as_deref(), dry_run)
-            .await
+        super::approvers::change_action(&ctl, &env, &op, ask_phone, given.as_deref(), dry_run).await
     })
 }
 /// The pending request and the waiting screen's status; a paired phone's record.
@@ -636,7 +671,11 @@ pub fn paired_record(io: Io, device_id: &str) -> Option<DeviceRecord> {
 /// Asks the paired approver phones (`ask`, an image to put live): the request waits on this
 /// computer until the phone, opened, fetches it. [`ApprovalSession::status`] tells the waiting
 /// screen whether the phone connected; [`approval_wait`] gives the answer.
-pub fn approval_request(io: Io, env: Option<&str>, ask: AskFor) -> Result<ApprovalSession, Failure> {
+pub fn approval_request(
+    io: Io,
+    env: Option<&str>,
+    ask: AskFor,
+) -> Result<ApprovalSession, Failure> {
     let prepared = call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
         super::approvers::prepare(&ctl, &ask).await
@@ -751,7 +790,11 @@ pub fn map_edit(io: Io, env: Option<&str>, edit: &Edit) -> Result<EditorDoc, Fai
 /// The preview of publishing `env`'s draft (`map plan`): what moves, how long it takes at
 /// `link_bytes_per_sec` (none: [`DEFAULT_LINK_BYTES_PER_SEC`]), the protection before, during
 /// and after, what stops it. May wait up to a minute for a passed disk test's record.
-pub fn map_preview(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Preview, Failure> {
+pub fn map_preview(
+    io: Io,
+    env: Option<&str>,
+    link_bytes_per_sec: Option<u64>,
+) -> Result<Preview, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;
@@ -761,7 +804,11 @@ pub fn map_preview(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -
 
 /// Signs `env`'s draft with this computer's cluster-map key and publishes it (`map apply
 /// --yes`): the caller showed its preview and the operator confirmed it.
-pub fn map_apply(io: Io, env: Option<&str>, link_bytes_per_sec: Option<u64>) -> Result<Action, Failure> {
+pub fn map_apply(
+    io: Io,
+    env: Option<&str>,
+    link_bytes_per_sec: Option<u64>,
+) -> Result<Action, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env)?;

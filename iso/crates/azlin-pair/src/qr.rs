@@ -67,7 +67,8 @@ impl QrPayload {
         else {
             return Err(bad("a part is missing"));
         };
-        let endpoint_id = crate::transport::id_from_hex(id).ok_or_else(|| bad("the endpoint id"))?;
+        let endpoint_id =
+            crate::transport::id_from_hex(id).ok_or_else(|| bad("the endpoint id"))?;
         let secret = Secret32::from_b64url(secret).ok_or_else(|| bad("the secret"))?;
         let expires: i64 = expires
             .parse()
@@ -89,7 +90,10 @@ impl QrPayload {
         };
         if let Some(r) = relay {
             let scheme_ok = r.starts_with("https://") || r.starts_with("http://");
-            if !scheme_ok || r.len() <= "https://".len() || r.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            if !scheme_ok
+                || r.len() <= "https://".len()
+                || r.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
                 return Err(bad("the relay"));
             }
         }
@@ -139,7 +143,8 @@ impl QrModules {
     /// The code of `text` at error-correction level M (still reads with a smudge or a glare);
     /// `None` when the text is too long for any QR code.
     pub fn of(text: &str) -> Option<QrModules> {
-        let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+        let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+            .ok()?;
         let width = qr.width();
         let dark = qr
             .to_colors()

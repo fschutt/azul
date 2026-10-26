@@ -528,8 +528,16 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
     let (key_pass, share_pass) = match o.passphrases {
         Some(given) => given,
         None => (
-            read_passphrase(o.pass, "passphrase of the dev release key", o.pass == Passphrase::Terminal)?,
-            read_passphrase(o.pass, "passphrase of share B", o.pass == Passphrase::Terminal)?,
+            read_passphrase(
+                o.pass,
+                "passphrase of the dev release key",
+                o.pass == Passphrase::Terminal,
+            )?,
+            read_passphrase(
+                o.pass,
+                "passphrase of share B",
+                o.pass == Passphrase::Terminal,
+            )?,
         ),
     };
     let k = make_key(true, Some(&key_pass), &share_pass, COST).map_err(|e| anyhow::anyhow!(e))?;
@@ -841,7 +849,10 @@ mod tests {
         assert!(echoes(slave), "a terminal echoes what is typed");
         {
             let _quiet = EchoOff::on(slave).expect("echo off");
-            assert!(!echoes(slave), "nothing typed is shown while the passphrase is read");
+            assert!(
+                !echoes(slave),
+                "nothing typed is shown while the passphrase is read"
+            );
         }
         assert!(echoes(slave), "the terminal is as it was afterwards");
         // SAFETY: closing the descriptors pty() opened.

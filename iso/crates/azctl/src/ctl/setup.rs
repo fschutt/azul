@@ -221,7 +221,8 @@ pub fn schema_gap(have: &[(String, String)]) -> (Vec<String>, Vec<String>) {
         super::control::TAX_SQL
     ));
     let has_table = |t: &str| have.iter().any(|(x, _)| x.as_str() == t);
-    let has_column = |t: &str, c: &str| have.iter().any(|(x, y)| x.as_str() == t && y.as_str() == c);
+    let has_column =
+        |t: &str, c: &str| have.iter().any(|(x, y)| x.as_str() == t && y.as_str() == c);
     let mut tables: Vec<String> = Vec::new();
     for (t, _, _) in &wanted {
         if !has_table(t.as_str()) && !tables.contains(t) {
@@ -254,12 +255,18 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
         }
     };
     s.recipients = std::fs::read_to_string(repo.join(".age-recipients"))
-        .map(|t| t.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count())
+        .map(|t| {
+            t.lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .count()
+        })
         .unwrap_or(0);
     // each file opened once: the keys asked for are few files' fields
     let mut opened: Vec<(String, Option<String>)> = Vec::new();
     for known in KNOWN_SECRETS {
-        let Some((file, key)) = known.split_once('.') else { continue };
+        let Some((file, key)) = known.split_once('.') else {
+            continue;
+        };
         if !opened.iter().any(|(f, _)| f == file) {
             let path = repo.join(env).join(format!("{file}.yaml.age"));
             let plain = std::fs::read(&path)
@@ -330,9 +337,10 @@ fn offsite_set(s: &SecretsState) -> bool {
 #[must_use]
 pub fn control_url_ok(url: &str) -> bool {
     let u = url.trim();
-    ["libsql://", "https://", "http://"]
-        .iter()
-        .any(|p| u.strip_prefix(p).is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace)))
+    ["libsql://", "https://", "http://"].iter().any(|p| {
+        u.strip_prefix(p)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
+    })
 }
 
 /// Connects `env` to the control database at `url`: the address in azctl's configuration, the
@@ -342,7 +350,13 @@ pub fn control_url_ok(url: &str) -> bool {
 ///
 /// # Errors
 /// An address that is none, the key store or the configuration file refusing the write.
-pub fn connect(cfg: &mut CtlConfig, env: &str, url: &str, token: Option<&str>, dry_run: bool) -> anyhow::Result<Action> {
+pub fn connect(
+    cfg: &mut CtlConfig,
+    env: &str,
+    url: &str,
+    token: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let url = url.trim();
     if !control_url_ok(url) {
         return Err(out::err(
@@ -351,24 +365,35 @@ pub fn connect(cfg: &mut CtlConfig, env: &str, url: &str, token: Option<&str>, d
         ));
     }
     let token = token.map(str::trim).filter(|t| !t.is_empty());
-    let mut a = Action::new("setup connect", dry_run, format!("the control database of {env} is {url}"));
+    let mut a = Action::new(
+        "setup connect",
+        dry_run,
+        format!("the control database of {env} is {url}"),
+    );
     a.steps.push(match cfg.env_config(env).turso_url {
-        Some(old) if old != url => format!("the address of {env}'s control database: {url}, in place of {old}"),
+        Some(old) if old != url => {
+            format!("the address of {env}'s control database: {url}, in place of {old}")
+        }
         _ => format!("the address of {env}'s control database: {url}"),
     });
     if token.is_some() {
-        a.steps.push("its token, in this computer's key store".to_string());
+        a.steps
+            .push("its token, in this computer's key store".to_string());
     } else if cfg.turso_token(env).is_none() && !super::fleet::local_sqld(Some(url)) {
-        a.warnings.push("no token given: the database refuses AzCtl until one is stored".to_string());
+        a.warnings
+            .push("no token given: the database refuses AzCtl until one is stored".to_string());
     }
     // existence checks read the public halves: planning or connecting unlocks no signing key
-    let seed = super::fleet::local_sqld(Some(url)) && keychain::public(&secret_name(env, "jwt-seed")).is_none();
+    let seed = super::fleet::local_sqld(Some(url))
+        && keychain::public(&secret_name(env, "jwt-seed")).is_none();
     if seed {
-        a.steps.push("a seed for the local database's tokens".to_string());
+        a.steps
+            .push("a seed for the local database's tokens".to_string());
     }
     let master = keychain::public(&secret_name(env, "token-master")).is_none();
     if master {
-        a.steps.push("a new master key, in this computer's key store".to_string());
+        a.steps
+            .push("a new master key, in this computer's key store".to_string());
     }
     if dry_run {
         a.finish(serde_json::Value::Null);
@@ -380,7 +405,8 @@ pub fn connect(cfg: &mut CtlConfig, env: &str, url: &str, token: Option<&str>, d
     }
     if seed {
         let seed = azlin_proto::keys::Seed::generate();
-        keychain::set(&secret_name(env, "jwt-seed"), &seed.to_b64()).map_err(|m| anyhow::anyhow!(m))?;
+        keychain::set(&secret_name(env, "jwt-seed"), &seed.to_b64())
+            .map_err(|m| anyhow::anyhow!(m))?;
     }
     if master {
         keychain::set(
@@ -431,7 +457,12 @@ pub fn ctl_token_url(p: &azlin_token::upkeep::TursoPlatform) -> String {
 }
 
 /// The steps of making `env`'s control database at Turso, as its plan names them.
-fn turso_steps(p: &azlin_token::upkeep::TursoPlatform, group: &str, env: &str, store: bool) -> Vec<String> {
+fn turso_steps(
+    p: &azlin_token::upkeep::TursoPlatform,
+    group: &str,
+    env: &str,
+    store: bool,
+) -> Vec<String> {
     let mut steps = vec![
         format!("make the database {} in the group {group} of the organisation {} at Turso", p.database, p.org),
         "make a token for azctl that may read and write it".to_string(),
@@ -483,24 +514,44 @@ pub async fn turso_create(
     if status == 409 {
         return Err(out::err(
             out::REFUSED,
-            format!("a database {} exists already in {}: connect it instead", p.database, p.org),
+            format!(
+                "a database {} exists already in {}: connect it instead",
+                p.database, p.org
+            ),
         ));
     }
     if !(200..300).contains(&status) {
-        let why = v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("status {status}"));
-        return Err(out::err(out::REFUSED, format!("Turso refused the database: {why}")));
+        let why = v["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("status {status}"));
+        return Err(out::err(
+            out::REFUSED,
+            format!("Turso refused the database: {why}"),
+        ));
     }
-    let host = created_host(&v).ok_or_else(|| anyhow::anyhow!("Turso named no host for the new database"))?;
+    let host = created_host(&v)
+        .ok_or_else(|| anyhow::anyhow!("Turso named no host for the new database"))?;
     let (status, answer) = http
-        .post_json(&ctl_token_url(p), Some(p.api_token.as_str()), b"{}".to_vec())
+        .post_json(
+            &ctl_token_url(p),
+            Some(p.api_token.as_str()),
+            b"{}".to_vec(),
+        )
         .await
         .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
     let t: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
     let token = match (status, t["jwt"].as_str()) {
         (200..=299, Some(jwt)) => jwt.to_string(),
         _ => {
-            let why = t["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("status {status}"));
-            return Err(out::err(out::REFUSED, format!("Turso made the database but no token: {why}")));
+            let why = t["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("status {status}"));
+            return Err(out::err(
+                out::REFUSED,
+                format!("Turso made the database but no token: {why}"),
+            ));
         }
     };
     let url = format!("libsql://{host}");
@@ -534,16 +585,28 @@ pub async fn schema_apply(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
     let mut a = Action::new(
         "setup schema-apply",
         dry_run,
-        format!("create the missing tables of the control database {}", ctl.url),
+        format!(
+            "create the missing tables of the control database {}",
+            ctl.url
+        ),
     );
     if tables.is_empty() && columns.is_empty() {
-        a.steps.push("nothing is missing: every table and column is there".to_string());
+        a.steps
+            .push("nothing is missing: every table and column is there".to_string());
     }
     if !tables.is_empty() {
-        a.steps.push(format!("create {} tables: {}", tables.len(), tables.join(", ")));
+        a.steps.push(format!(
+            "create {} tables: {}",
+            tables.len(),
+            tables.join(", ")
+        ));
     }
     if !columns.is_empty() {
-        a.steps.push(format!("add {} columns: {}", columns.len(), columns.join(", ")));
+        a.steps.push(format!(
+            "add {} columns: {}",
+            columns.len(),
+            columns.join(", ")
+        ));
     }
     if dry_run {
         a.finish(serde_json::Value::Null);
@@ -561,7 +624,11 @@ pub async fn schema_apply(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
 /// letters, digits, `-` and `_`.
 #[must_use]
 pub fn secret_key_ok(key: &str) -> bool {
-    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
     key.split_once('.').is_some_and(|(f, k)| word(f) && word(k))
 }
 
@@ -572,13 +639,20 @@ pub fn secret_key_ok(key: &str) -> bool {
 /// A key that is none, an empty value, no secrets store.
 pub fn secret_set(cfg: &CtlConfig, env: &str, key: &str, value: &str) -> anyhow::Result<Action> {
     if !secret_key_ok(key) {
-        return Err(out::err(out::USAGE, format!("{key:?} is no secret's name (file.key)")));
+        return Err(out::err(
+            out::USAGE,
+            format!("{key:?} is no secret's name (file.key)"),
+        ));
     }
     if value.trim().is_empty() {
         return Err(out::err(out::USAGE, "the secret's value is empty"));
     }
     super::secrets::set(cfg, &format!("{env}/{key}"), value.trim())?;
-    let mut a = Action::new("setup secret-set", false, format!("{key} of {env} is stored, encrypted"));
+    let mut a = Action::new(
+        "setup secret-set",
+        false,
+        format!("{key} of {env} is stored, encrypted"),
+    );
     a.finish(json!({ "env": env, "key": key }));
     Ok(a)
 }
@@ -591,13 +665,21 @@ pub fn secret_set(cfg: &CtlConfig, env: &str, key: &str, value: &str) -> anyhow:
 /// No object, a key that is none or a value that is empty (before anything is stored), no
 /// secrets store.
 pub fn secrets_set(cfg: &CtlConfig, env: &str, values: &str) -> anyhow::Result<Action> {
-    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(values)
-        .map_err(|_| out::err(out::USAGE, "the secrets come as an object of names and values"))?;
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(values).map_err(|_| {
+            out::err(
+                out::USAGE,
+                "the secrets come as an object of names and values",
+            )
+        })?;
     let mut pairs = Vec::new();
     for (key, v) in &map {
         let value = v.as_str().unwrap_or_default().trim();
         if !secret_key_ok(key) {
-            return Err(out::err(out::USAGE, format!("{key:?} is no secret's name (file.key)")));
+            return Err(out::err(
+                out::USAGE,
+                format!("{key:?} is no secret's name (file.key)"),
+            ));
         }
         if value.is_empty() {
             return Err(out::err(out::USAGE, format!("the value of {key} is empty")));
@@ -631,7 +713,11 @@ pub fn secrets_set(cfg: &CtlConfig, env: &str, values: &str) -> anyhow::Result<A
 pub async fn map_key_init(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result<Action> {
     let here = super::map::own_anchor(env);
     let rows = super::map::key_rows(ctl).await?;
-    let mut a = Action::new("setup map-key-init", dry_run, format!("the cluster-map key of {env}"));
+    let mut a = Action::new(
+        "setup map-key-init",
+        dry_run,
+        format!("the cluster-map key of {env}"),
+    );
     match (&here, rows.first()) {
         (None, Some(r)) => {
             return Err(out::err(
@@ -667,18 +753,34 @@ pub async fn map_key_init(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result
 ///
 /// # Errors
 /// No map key on this computer, the control database refusing.
-pub async fn map_key_rotate(ctl: &Ctl, env: &str, cluster: &str, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn map_key_rotate(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let current = super::map::own_anchor(env).ok_or_else(|| {
-        out::err(out::NOT_CONFIGURED, "this computer holds no cluster-map key for the environment")
+        out::err(
+            out::NOT_CONFIGURED,
+            "this computer holds no cluster-map key for the environment",
+        )
     })?;
     let mut a = Action::new(
         "setup map-key-rotate",
         dry_run,
-        format!("replace the cluster-map key of {env} (generation {} to {})", current.gen, current.gen + 1),
+        format!(
+            "replace the cluster-map key of {env} (generation {} to {})",
+            current.gen,
+            current.gen + 1
+        ),
     );
     a.destructive = true;
     a.steps = vec![
-        format!("make generation {}, vouched for by generation {}", current.gen + 1, current.gen),
+        format!(
+            "make generation {}, vouched for by generation {}",
+            current.gen + 1,
+            current.gen
+        ),
         "keep the old key in this computer's key store, beside the new one".to_string(),
         format!("sign the published map of {cluster} again with the new key, as its next version"),
     ];
@@ -692,7 +794,9 @@ pub async fn map_key_rotate(ctl: &Ctl, env: &str, cluster: &str, dry_run: bool) 
     let epoch = match published {
         Some((_, m)) => {
             let next = m.successor(azinit::util::now());
-            let row = k.sign(&next).map_err(|err| out::err(out::REFUSED, err.to_string()))?;
+            let row = k
+                .sign(&next)
+                .map_err(|err| out::err(out::REFUSED, err.to_string()))?;
             super::map::publish(ctl, &row).await?;
             Some(row.epoch)
         }
@@ -765,7 +869,12 @@ pub struct SealFacts {
 #[must_use]
 pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
     let yes_no = |ok: bool| if ok { Seal::Encrypted } else { Seal::Open };
-    let one = |id: &str, state: Seal| EncryptionCheck { id: id.to_string(), state, have: 0, of: 0 };
+    let one = |id: &str, state: Seal| EncryptionCheck {
+        id: id.to_string(),
+        state,
+        have: 0,
+        of: 0,
+    };
     let counted = |id: &str, n: Option<(u64, u64)>| match n {
         None => one(id, Seal::Unknown),
         Some((_, 0)) => one(id, Seal::NoneYet),
@@ -802,8 +911,12 @@ const AGE_HEADER: &[u8] = b"age-encryption.org/v1";
 
 /// The environment's files in the secrets store: how many are age-encrypted, of how many.
 fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
-    let Ok(repo) = super::secrets::repo(cfg, false) else { return (0, 0) };
-    let Ok(dir) = std::fs::read_dir(repo.join(env)) else { return (0, 0) };
+    let Ok(repo) = super::secrets::repo(cfg, false) else {
+        return (0, 0);
+    };
+    let Ok(dir) = std::fs::read_dir(repo.join(env)) else {
+        return (0, 0);
+    };
     let mut sealed = 0;
     let mut all = 0;
     for e in dir.flatten() {
@@ -812,7 +925,9 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
             continue;
         }
         all += 1;
-        let head = std::fs::read(e.path()).map(|b| b.starts_with(AGE_HEADER)).unwrap_or(false);
+        let head = std::fs::read(e.path())
+            .map(|b| b.starts_with(AGE_HEADER))
+            .unwrap_or(false);
         if head {
             sealed += 1;
         }
@@ -843,7 +958,13 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
             .and_then(|r| {
                 let r = r.first()?;
                 let n = |k: &str| u64::try_from(r.i64(k)).unwrap_or(0);
-                Some((n("nodes"), n("tokens"), n("block_keys"), n("blocks"), n("secrets")))
+                Some((
+                    n("nodes"),
+                    n("tokens"),
+                    n("block_keys"),
+                    n("blocks"),
+                    n("secrets"),
+                ))
             }),
         Err(_) => None,
     };
@@ -851,7 +972,8 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
         store_files: store_files(cfg, env),
         recipients: secrets.recipients,
         identity: secrets.identity,
-        control_token: cfg.turso_token(env).is_some() || super::fleet::local_sqld(cfg.turso_url(env).as_deref()),
+        control_token: cfg.turso_token(env).is_some()
+            || super::fleet::local_sqld(cfg.turso_url(env).as_deref()),
         token_master: keychain::public(&secret_name(env, "token-master")).is_some(),
         offsite: offsite_set(&secrets),
         node_tokens: counts.map(|(nodes, tokens, _, _, _)| (tokens, nodes)),
@@ -874,10 +996,18 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
 pub fn config_change(cfg: &mut CtlConfig, key: &str, value: &str) -> anyhow::Result<Action> {
     let value = value.trim();
     if key == "ci.repo" && !value.is_empty() && !super::github::repo_name_ok(value) {
-        return Err(out::err(out::USAGE, format!("{value:?} is no GitHub repository (owner/name)")));
+        return Err(out::err(
+            out::USAGE,
+            format!("{value:?} is no GitHub repository (owner/name)"),
+        ));
     }
-    cfg.set(key, value).map_err(|e| out::err(out::USAGE, e.to_string()))?;
-    let mut a = Action::new("setup config-set", false, format!("the setting {key} is {value:?}"));
+    cfg.set(key, value)
+        .map_err(|e| out::err(out::USAGE, e.to_string()))?;
+    let mut a = Action::new(
+        "setup config-set",
+        false,
+        format!("the setting {key} is {value:?}"),
+    );
     a.finish(json!({ "key": key }));
     Ok(a)
 }
@@ -920,7 +1050,11 @@ pub fn ci_token_set(token: &str) -> anyhow::Result<Action> {
         return Err(out::err(out::USAGE, "the GitHub token is empty"));
     }
     keychain::set(super::github::TOKEN_SECRET, token).map_err(|m| anyhow::anyhow!(m))?;
-    let mut a = Action::new("setup ci-token", false, "the GitHub token is in this computer's key store");
+    let mut a = Action::new(
+        "setup ci-token",
+        false,
+        "the GitHub token is in this computer's key store",
+    );
     a.finish(json!({}));
     Ok(a)
 }
@@ -931,18 +1065,41 @@ pub fn ci_token_set(token: &str) -> anyhow::Result<Action> {
 ///
 /// # Errors
 /// No token, no repository, no source folder; git or GitHub refusing.
-pub async fn ci_build(cfg: &CtlConfig, tag: &str, profile: Option<&str>, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn ci_build(
+    cfg: &CtlConfig,
+    tag: &str,
+    profile: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let tag = tag.trim();
     if azlin_proto::release::version_key(tag).is_none() {
-        return Err(out::err(out::USAGE, format!("{tag:?} is no release version (v1, v1.2, v1.2.3)")));
+        return Err(out::err(
+            out::USAGE,
+            format!("{tag:?} is no release version (v1, v1.2, v1.2.3)"),
+        ));
     }
-    let source = super::build::iso_dir()
-        .map_err(|_| out::err(out::NOT_CONFIGURED, "the system's source folder is not on this computer"))?;
-    let repo = ci_repo(cfg, Some(&source))
-        .ok_or_else(|| out::err(out::NOT_CONFIGURED, "no GitHub repository for the image build is set"))?;
+    let source = super::build::iso_dir().map_err(|_| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "the system's source folder is not on this computer",
+        )
+    })?;
+    let repo = ci_repo(cfg, Some(&source)).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "no GitHub repository for the image build is set",
+        )
+    })?;
     let workflow = ci_workflow(cfg);
-    let profile = profile.map(str::trim).filter(|p| !p.is_empty()).unwrap_or("all non-draft");
-    let mut a = Action::new("setup ci-build", dry_run, format!("build the images of {tag} in CI at {repo}"));
+    let profile = profile
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or("all non-draft");
+    let mut a = Action::new(
+        "setup ci-build",
+        dry_run,
+        format!("build the images of {tag} in CI at {repo}"),
+    );
     a.steps = vec![
         format!("send the release {tag} from the source folder to {repo}"),
         format!("start the workflow {workflow} for {tag} ({profile})"),
@@ -954,7 +1111,11 @@ pub async fn ci_build(cfg: &CtlConfig, tag: &str, profile: Option<&str>, dry_run
     }
     let gh = super::github::GitHub::from_config(cfg, Some(&source))?;
     // a remote push: the one git operation that still runs git (ctl/git.rs)
-    super::git::run(Some(&source), &["push", "-q", "origin", tag], &format!("send the release {tag} to GitHub"))?;
+    super::git::run(
+        Some(&source),
+        &["push", "-q", "origin", tag],
+        &format!("send the release {tag} to GitHub"),
+    )?;
     gh.start_build(&workflow, tag, profile).await?;
     a.finish(json!({ "tag": tag, "repo": repo, "workflow": workflow }));
     Ok(a)
@@ -1007,7 +1168,10 @@ pub struct ApproverRow {
 
 /// The newest list of `rows` and whether the servers accept it (`trusted`: the release keys).
 #[must_use]
-pub fn approver_list(rows: &[azlin_proto::approval::ListRow], trusted: &[String]) -> Option<ApproverList> {
+pub fn approver_list(
+    rows: &[azlin_proto::approval::ListRow],
+    trusted: &[String],
+) -> Option<ApproverList> {
     let newest = rows.iter().max_by_key(|r| r.seq)?;
     let parsed = azlin_proto::approval::ApproverSet::parse(&newest.doc);
     let walked = azlin_proto::approval::walk_chain(None, rows, trusted, 0);
@@ -1022,7 +1186,11 @@ pub fn approver_list(rows: &[azlin_proto::approval::ListRow], trusted: &[String]
             .map(|set| {
                 set.approvers
                     .iter()
-                    .map(|a| ApproverRow { device_id: a.device_id.clone(), name: a.name.clone(), added: a.added })
+                    .map(|a| ApproverRow {
+                        device_id: a.device_id.clone(),
+                        name: a.name.clone(),
+                        added: a.added,
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -1035,7 +1203,12 @@ pub fn approver_list(rows: &[azlin_proto::approval::ListRow], trusted: &[String]
 pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
     let state = super::dev::state_dir();
     let compiled: Vec<String> = super::release::RELEASE_PUBKEYS
-        .map(|s| s.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
     let mut d = ReleaseKeysDoc {
         dev_key: super::relkey::dev_public_key(&state)
@@ -1062,16 +1235,31 @@ pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
 ///
 /// # Errors
 /// Not that object, a passphrase missing, both the same.
-pub fn dev_passes(values: &str) -> anyhow::Result<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)> {
-    let v: serde_json::Value = serde_json::from_str(values)
-        .map_err(|_| out::err(out::USAGE, "the passphrases come as an object of key and share"))?;
+pub fn dev_passes(
+    values: &str,
+) -> anyhow::Result<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)> {
+    let v: serde_json::Value = serde_json::from_str(values).map_err(|_| {
+        out::err(
+            out::USAGE,
+            "the passphrases come as an object of key and share",
+        )
+    })?;
     let get = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let (key, share) = (zeroize::Zeroizing::new(get("key")), zeroize::Zeroizing::new(get("share")));
+    let (key, share) = (
+        zeroize::Zeroizing::new(get("key")),
+        zeroize::Zeroizing::new(get("share")),
+    );
     if key.is_empty() || share.is_empty() {
-        return Err(out::err(out::USAGE, "the key's passphrase and share B's are both needed"));
+        return Err(out::err(
+            out::USAGE,
+            "the key's passphrase and share B's are both needed",
+        ));
     }
     if *key == *share {
-        return Err(out::err(out::USAGE, "share B needs a passphrase of its own, not the key's"));
+        return Err(out::err(
+            out::USAGE,
+            "share B needs a passphrase of its own, not the key's",
+        ));
     }
     Ok((key, share))
 }
@@ -1082,7 +1270,12 @@ pub fn dev_passes(values: &str) -> anyhow::Result<(zeroize::Zeroizing<String>, z
 ///
 /// # Errors
 /// A release build, the passphrases, the files.
-pub fn release_key_new(share_b: &str, share_c: &str, values: Option<&str>, dry_run: bool) -> anyhow::Result<Action> {
+pub fn release_key_new(
+    share_b: &str,
+    share_c: &str,
+    values: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let passphrases = match (dry_run, values) {
         (true, _) => None,
         (false, Some(v)) => Some(dev_passes(v)?),

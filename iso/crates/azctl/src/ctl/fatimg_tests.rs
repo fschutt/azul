@@ -27,7 +27,10 @@ fn entries(img: &[u8], at: usize, max: usize) -> Vec<[u8; 32]> {
 
 /// The long name an entry carries (one entry: up to 13 characters).
 fn long_name(e: &[u8; 32]) -> String {
-    let slots = (1..11).step_by(2).chain((14..26).step_by(2)).chain((28..32).step_by(2));
+    let slots = (1..11)
+        .step_by(2)
+        .chain((14..26).step_by(2))
+        .chain((28..32).step_by(2));
     let units: Vec<u16> = slots
         .map(|at| u16::from_le_bytes([e[at], e[at + 1]]))
         .take_while(|u| *u != 0 && *u != 0xFFFF)
@@ -45,7 +48,9 @@ fn read_node_toml(img: &[u8]) -> Option<Vec<u8>> {
         .find(|e| e[11] == 0x10 && &e[0..11] == b"AZLIN      ")?;
     let folder_cluster = u32::from(u16::from_le_bytes([folder[26], folder[27]]));
     let inside = entries(img, cluster_offset(folder_cluster), 128);
-    let lfn = inside.iter().position(|e| e[11] == 0x0F && long_name(e) == FILE)?;
+    let lfn = inside
+        .iter()
+        .position(|e| e[11] == 0x0F && long_name(e) == FILE)?;
     let short = inside.get(lfn + 1)?;
     let mut name = [0u8; 11];
     name.copy_from_slice(&short[0..11]);
@@ -77,14 +82,19 @@ fn the_config_disk_carries_the_label_init_looks_for() {
     const { assert!(CLUSTERS < 4085) };
     // the root directory's volume label says the same
     let root = entries(&img, root_offset(), 512);
-    assert!(root.iter().any(|e| e[11] == 0x08 && &e[0..8] == b"AZLINESP"));
+    assert!(root
+        .iter()
+        .any(|e| e[11] == 0x08 && &e[0..8] == b"AZLINESP"));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_servers_own_reader_finds_the_label() {
     let img = config_disk(b"x", 0).unwrap();
-    assert_eq!(azinit::init::parse::fat_label(&img[..512]).as_deref(), Some(LABEL));
+    assert_eq!(
+        azinit::init::parse::fat_label(&img[..512]).as_deref(),
+        Some(LABEL)
+    );
 }
 
 #[test]

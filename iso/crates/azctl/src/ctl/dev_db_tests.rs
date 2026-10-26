@@ -150,8 +150,7 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
         qemu.contains("QEMU is not installed") && qemu.contains("brew install qemu"),
         "{qemu}"
     );
-    let sqld =
-        super::super::tools::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
+    let sqld = super::super::tools::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
     assert!(sqld.contains("sqld") && sqld.contains("built-in"), "{sqld}");
     let node =
         super::super::tools::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();

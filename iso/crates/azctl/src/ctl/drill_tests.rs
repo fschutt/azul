@@ -34,7 +34,11 @@ fn the_drill_walks_seed_copy_export_then_a_stand_in_restores_and_reads_back() {
     s.results.push(r(Step::Copy, true, 1));
     assert_eq!(s.next(), Step::Turso);
     s.results.push(r(Step::Turso, true, 1));
-    assert_eq!(s.next(), Step::Replace, "the server's name still stands for the server itself");
+    assert_eq!(
+        s.next(),
+        Step::Replace,
+        "the server's name still stands for the server itself"
+    );
     s.results.push(r(Step::Replace, false, 1));
     assert_eq!(s.next(), Step::Replace);
     s.results.push(r(Step::Replace, true, 7));
@@ -57,7 +61,8 @@ fn the_drill_walks_seed_copy_export_then_a_stand_in_restores_and_reads_back() {
 #[test]
 fn a_read_back_counts_only_after_a_passed_restore_on_the_same_server() {
     let mut s = begun();
-    s.results.extend([r(Step::Copy, true, 1), r(Step::Turso, true, 1)]);
+    s.results
+        .extend([r(Step::Copy, true, 1), r(Step::Turso, true, 1)]);
     // the original server reading back proves nothing
     s.results.push(r(Step::Restore, true, 1));
     s.results.push(r(Step::ReadBack, true, 1));
@@ -92,7 +97,9 @@ fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
 #[test]
 fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
     assert!(restore_passes(&json!({ "state": "done", "failed": [], "done": 2, "total": 2 })).0);
-    assert!(!restore_passes(&json!({ "state": "done", "failed": ["d1.bin"], "done": 1, "total": 2 })).0);
+    assert!(
+        !restore_passes(&json!({ "state": "done", "failed": ["d1.bin"], "done": 1, "total": 2 })).0
+    );
     assert!(!restore_passes(&json!({ "state": "running", "failed": [], "done": 1, "total": 2 })).0);
     assert!(!restore_passes(&json!({ "state": "done", "failed": [], "done": 1, "total": 2 })).0);
 }

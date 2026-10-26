@@ -16,10 +16,16 @@ use x25519_dalek_v2::{x25519, X25519_BASEPOINT_BYTES};
 
 use crate::device::{device_id, device_id_of, DeviceInfo, DeviceKey, DeviceRecord};
 use crate::qr::QrPayload;
-use crate::transcript::{accept_message, check_code, confirm_tag, pair_key, Parts, Role, Transcript};
-use crate::transport::{expect_alpn, id_hex, recv_by, Channel, Dialer, EndpointId, Listener, PeerAddr};
+use crate::transcript::{
+    accept_message, check_code, confirm_tag, pair_key, Parts, Role, Transcript,
+};
+use crate::transport::{
+    expect_alpn, id_hex, recv_by, Channel, Dialer, EndpointId, Listener, PeerAddr,
+};
 use crate::wire::{decode, encode, PairFrame, VERSION};
-use crate::{deadline_in, PairError, Secret32, ALPN_PAIR, CONNECT_SECS, MAX_FAILED_PROOFS, QR_TTL_SECS};
+use crate::{
+    deadline_in, PairError, Secret32, ALPN_PAIR, CONNECT_SECS, MAX_FAILED_PROOFS, QR_TTL_SECS,
+};
 
 /// How long one step of a handshake may take: a peer that connects and goes quiet must not
 /// hold the computer until the code expires.
@@ -168,7 +174,11 @@ impl MacPairing {
         }
     }
 
-    async fn handshake(&self, mut ch: Box<dyn Channel>, deadline: Instant) -> Result<MacCheck, PairError> {
+    async fn handshake(
+        &self,
+        mut ch: Box<dyn Channel>,
+        deadline: Instant,
+    ) -> Result<MacCheck, PairError> {
         if let Err(e) = expect_alpn(ch.as_ref(), ALPN_PAIR) {
             ch.close().await;
             return Err(e);
@@ -217,7 +227,11 @@ impl MacPairing {
             }
         };
         if !azlin_proto::ct_eq(&tag, &confirm_tag(&self.qr.secret, Role::Phone, &t)) {
-            abort(ch.as_mut(), "the proof does not match this pairing's secret").await;
+            abort(
+                ch.as_mut(),
+                "the proof does not match this pairing's secret",
+            )
+            .await;
             return Err(PairError::WrongSecret);
         }
         send(
@@ -288,7 +302,11 @@ impl MacCheck {
         };
         let msg = accept_message(&self.t, &self.code);
         if !azlin_proto::approval::p256_verify(&self.phone.approval_public, &msg, &sig) {
-            abort(self.ch.as_mut(), "the acceptance is not signed by the approval key").await;
+            abort(
+                self.ch.as_mut(),
+                "the acceptance is not signed by the approval key",
+            )
+            .await;
             return Err(PairError::BadSignature);
         }
         send(self.ch.as_mut(), &PairFrame::Done).await?;
@@ -363,7 +381,8 @@ pub async fn phone_pair(
     )
     .await?;
     match recv(ch.as_mut(), step(deadline)).await? {
-        PairFrame::Proof { tag } if azlin_proto::ct_eq(&tag, &confirm_tag(&qr.secret, Role::Mac, &t)) => {}
+        PairFrame::Proof { tag }
+            if azlin_proto::ct_eq(&tag, &confirm_tag(&qr.secret, Role::Mac, &t)) => {}
         PairFrame::Proof { .. } | PairFrame::Abort { .. } => {
             ch.close().await;
             return Err(PairError::WrongSecret);
@@ -400,7 +419,12 @@ pub struct PhoneCheck {
 impl PhoneCheck {
     /// The owner compared the digits (`same`). On yes the approval key signs the acceptance
     /// (its biometric prompt), and the computer's confirmation finishes the pairing.
-    pub async fn confirm(mut self, key: &dyn DeviceKey, same: bool, now: i64) -> Result<PairedComputer, PairError> {
+    pub async fn confirm(
+        mut self,
+        key: &dyn DeviceKey,
+        same: bool,
+        now: i64,
+    ) -> Result<PairedComputer, PairError> {
         if !same {
             let _ = send(
                 self.ch.as_mut(),
@@ -413,10 +437,14 @@ impl PhoneCheck {
             return Err(PairError::RefusedHere);
         }
         if key.public_key() != self.me.approval_public {
-            return Err(PairError::Key("this is not the key the pairing named".into()));
+            return Err(PairError::Key(
+                "this is not the key the pairing named".into(),
+            ));
         }
         let reason = format!("Pair with {}", self.computer.name);
-        let sig = key.sign(&accept_message(&self.t, &self.code), &reason).await?;
+        let sig = key
+            .sign(&accept_message(&self.t, &self.code), &reason)
+            .await?;
         // the computer may have said no while the owner looked at the phone: its refusal is
         // still to be read even when the acceptance can no longer be sent
         let sent = send(self.ch.as_mut(), &PairFrame::Accept { sig }).await;

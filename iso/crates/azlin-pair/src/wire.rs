@@ -83,7 +83,9 @@ pub(crate) enum ApproveFrame {
     /// Computer: this request.
     Pending { request: Request },
     /// Computer: nothing; the last request that expired, if one did.
-    Nothing { expired: Option<crate::approve::ExpiredNote> },
+    Nothing {
+        expired: Option<crate::approve::ExpiredNote>,
+    },
     /// Phone: the signed approval (`approve`) or the signed refusal (`refuse`).
     Answer {
         request_id: String,
@@ -118,7 +120,12 @@ pub(crate) struct Sealer {
 
 impl Sealer {
     /// The key of `dir` on the connection greeted with these two nonces.
-    pub(crate) fn new(pair_key: &Secret32, phone_nonce: &[u8], mac_nonce: &[u8], dir: Direction) -> Sealer {
+    pub(crate) fn new(
+        pair_key: &Secret32,
+        phone_nonce: &[u8],
+        mac_nonce: &[u8],
+        dir: Direction,
+    ) -> Sealer {
         let mut salt = phone_nonce.to_vec();
         salt.extend_from_slice(mac_nonce);
         let key = crate::transcript::hkdf32(&salt, pair_key.as_bytes(), dir.info());
@@ -161,7 +168,9 @@ impl Sealer {
                     aad: b"azlin-approve-v1",
                 },
             )
-            .map_err(|_| PairError::Protocol("a frame that does not open under the pair key".into()))?;
+            .map_err(|_| {
+                PairError::Protocol("a frame that does not open under the pair key".into())
+            })?;
         self.counter += 1;
         Ok(pt)
     }
@@ -184,7 +193,10 @@ impl Sealed {
         self.ch.send(&sealed).await
     }
 
-    pub(crate) async fn recv(&mut self, deadline: tokio::time::Instant) -> Result<ApproveFrame, PairError> {
+    pub(crate) async fn recv(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<ApproveFrame, PairError> {
         let sealed = recv_by(self.ch.as_mut(), deadline).await?;
         decode(&self.rx.open(&sealed)?)
     }

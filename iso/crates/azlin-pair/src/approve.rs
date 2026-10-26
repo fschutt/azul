@@ -120,9 +120,7 @@ impl Ask {
                     )));
                 }
                 if image.iter().any(|(_, v)| v.contains(['\n', '\r'])) {
-                    return Err(PairError::Invalid(
-                        "a statement's value is one line".into(),
-                    ));
+                    return Err(PairError::Invalid("a statement's value is one line".into()));
                 }
                 Ok(())
             }
@@ -130,7 +128,9 @@ impl Ask {
                 use azlin_proto::approval::ApproverSet;
                 let next = ApproverSet::parse(doc).map_err(PairError::Invalid)?;
                 let prev = ApproverSet::parse(previous).map_err(PairError::Invalid)?;
-                if next.seq != prev.seq + 1 || next.prev_sha256.as_deref() != Some(prev.sha256().as_str()) {
+                if next.seq != prev.seq + 1
+                    || next.prev_sha256.as_deref() != Some(prev.sha256().as_str())
+                {
                     return Err(PairError::Invalid(format!(
                         "list {} is not the one after list {}",
                         next.seq, prev.seq
@@ -341,7 +341,12 @@ impl Desk {
 
     /// Posts `ask` for the phones `eligible` (device ids of paired phones), valid for `ttl`
     /// seconds. One request at a time: another one still pending is refused.
-    pub fn post(&self, ask: Ask, eligible: Vec<String>, ttl: i64) -> Result<PendingView, PairError> {
+    pub fn post(
+        &self,
+        ask: Ask,
+        eligible: Vec<String>,
+        ttl: i64,
+    ) -> Result<PendingView, PairError> {
         ask.check()?;
         let now = self.now();
         let mut s = self.lock();
@@ -445,7 +450,8 @@ impl Desk {
         let peer = id_hex(&ch.peer());
         if let Err(e) = self.session(ch).await {
             if !matches!(e, PairError::Closed) {
-                self.lock().problem(format!("a connection from {peer}: {e}"));
+                self.lock()
+                    .problem(format!("a connection from {peer}: {e}"));
             }
         }
     }
@@ -453,14 +459,19 @@ impl Desk {
     async fn session(&self, mut ch: Box<dyn Channel>) -> Result<(), PairError> {
         expect_alpn(ch.as_ref(), ALPN_APPROVE)?;
         let step = Instant::now() + Duration::from_secs(STEP_SECS);
-        let (device_id, phone_nonce) = match decode::<ApproveFrame>(&recv_by(ch.as_mut(), step).await?)? {
-            ApproveFrame::Hello {
-                v,
-                device_id,
-                nonce,
-            } if v == VERSION && nonce.len() == 32 => (device_id, nonce),
-            _ => return Err(PairError::Protocol("an approval connection starts with hello".into())),
-        };
+        let (device_id, phone_nonce) =
+            match decode::<ApproveFrame>(&recv_by(ch.as_mut(), step).await?)? {
+                ApproveFrame::Hello {
+                    v,
+                    device_id,
+                    nonce,
+                } if v == VERSION && nonce.len() == 32 => (device_id, nonce),
+                _ => {
+                    return Err(PairError::Protocol(
+                        "an approval connection starts with hello".into(),
+                    ))
+                }
+            };
         let phone = self
             .lock()
             .phones
@@ -481,8 +492,18 @@ impl Desk {
         .await?;
         let mut s = Sealed::new(
             ch,
-            Sealer::new(&phone.pair_key, &phone_nonce, &mac_nonce, Direction::MacToPhone),
-            Sealer::new(&phone.pair_key, &phone_nonce, &mac_nonce, Direction::PhoneToMac),
+            Sealer::new(
+                &phone.pair_key,
+                &phone_nonce,
+                &mac_nonce,
+                Direction::MacToPhone,
+            ),
+            Sealer::new(
+                &phone.pair_key,
+                &phone_nonce,
+                &mac_nonce,
+                Direction::PhoneToMac,
+            ),
         );
         {
             let mut st = self.lock();
@@ -502,14 +523,16 @@ impl Desk {
                     verdict,
                     text,
                 } => {
-                    let (accepted, reason) = match self.take_answer(&phone, &request_id, &verdict, &text) {
-                        Ok(()) => (true, String::new()),
-                        Err(e) => {
-                            let who = phone.record.info.name.clone();
-                            self.lock().problem(format!("the answer from {who} was not taken: {e}"));
-                            (false, e.to_string())
-                        }
-                    };
+                    let (accepted, reason) =
+                        match self.take_answer(&phone, &request_id, &verdict, &text) {
+                            Ok(()) => (true, String::new()),
+                            Err(e) => {
+                                let who = phone.record.info.name.clone();
+                                self.lock()
+                                    .problem(format!("the answer from {who} was not taken: {e}"));
+                                (false, e.to_string())
+                            }
+                        };
                     s.send(&ApproveFrame::Outcome { accepted, reason }).await?;
                     s.ch.close().await;
                     return Ok(());
@@ -571,7 +594,13 @@ impl Desk {
 
     /// Takes a phone's answer when it holds; an answer for this request that fails a check
     /// drops the request.
-    fn take_answer(&self, phone: &PairedPhone, request_id: &str, verdict: &str, text: &str) -> Result<(), PairError> {
+    fn take_answer(
+        &self,
+        phone: &PairedPhone,
+        request_id: &str,
+        verdict: &str,
+        text: &str,
+    ) -> Result<(), PairError> {
         let now = self.now();
         let mut s = self.lock();
         let Some(p) = s.pending.as_ref() else {
@@ -663,14 +692,16 @@ fn verify_answer(
         ("approve", Ask::Approvers { doc, .. }) => {
             let line = text.strip_suffix('\n').unwrap_or(text);
             let mut p = line.split(' ');
-            let (Some("approver"), Some(id), Some(sig), None) = (p.next(), p.next(), p.next(), p.next())
+            let (Some("approver"), Some(id), Some(sig), None) =
+                (p.next(), p.next(), p.next(), p.next())
             else {
                 return Err(mismatch("an approver's signature line was expected"));
             };
             if id != rec.device_id {
                 return Err(mismatch("signed in another device's name"));
             }
-            let der = azlin_proto::b64_decode(sig).ok_or_else(|| mismatch("the signature is not base64"))?;
+            let der = azlin_proto::b64_decode(sig)
+                .ok_or_else(|| mismatch("the signature is not base64"))?;
             if !approval::p256_verify(key, &approval::approvers_message(doc), &der) {
                 return Err(PairError::BadSignature);
             }
@@ -704,7 +735,9 @@ fn verify_answer(
                 .and_then(|t| t.strip_suffix('\n'))
                 .is_some_and(|t| t.parse::<i64>().is_ok());
             if !tail_ok {
-                return Err(mismatch("the refusal is not of this request by this device"));
+                return Err(mismatch(
+                    "the refusal is not of this request by this device",
+                ));
             }
             if !approval::p256_verify(key, signed.as_bytes(), &sig) {
                 return Err(PairError::BadSignature);
@@ -754,7 +787,11 @@ pub struct Asked {
 }
 
 /// The phone's side: dials `computer` and asks what is pending (`now` renders the time left).
-pub async fn fetch(dialer: &dyn Dialer, computer: &PairedComputer, now: i64) -> Result<Fetched, PairError> {
+pub async fn fetch(
+    dialer: &dyn Dialer,
+    computer: &PairedComputer,
+    now: i64,
+) -> Result<Fetched, PairError> {
     let mut s = greet(dialer, computer).await?;
     let step = Instant::now() + Duration::from_secs(STEP_SECS);
     s.send(&ApproveFrame::Fetch).await?;
@@ -772,7 +809,9 @@ pub async fn fetch(dialer: &dyn Dialer, computer: &PairedComputer, now: i64) -> 
             s.ch.close().await;
             Ok(Fetched::Nothing(expired))
         }
-        _ => Err(PairError::Protocol("a request or nothing was expected".into())),
+        _ => Err(PairError::Protocol(
+            "a request or nothing was expected".into(),
+        )),
     }
 }
 
@@ -802,12 +841,26 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
     let step = Instant::now() + Duration::from_secs(STEP_SECS);
     let mac_nonce = match decode::<ApproveFrame>(&recv_by(ch.as_mut(), step).await?)? {
         ApproveFrame::HelloAck { nonce } if nonce.len() == 32 => nonce,
-        _ => return Err(PairError::Protocol("the computer did not greet back".into())),
+        _ => {
+            return Err(PairError::Protocol(
+                "the computer did not greet back".into(),
+            ))
+        }
     };
     Ok(Sealed::new(
         ch,
-        Sealer::new(&computer.pair_key, &phone_nonce, &mac_nonce, Direction::PhoneToMac),
-        Sealer::new(&computer.pair_key, &phone_nonce, &mac_nonce, Direction::MacToPhone),
+        Sealer::new(
+            &computer.pair_key,
+            &phone_nonce,
+            &mac_nonce,
+            Direction::PhoneToMac,
+        ),
+        Sealer::new(
+            &computer.pair_key,
+            &phone_nonce,
+            &mac_nonce,
+            Direction::MacToPhone,
+        ),
     ))
 }
 
@@ -815,7 +868,10 @@ impl Asked {
     /// A greeted connection with an empty request, for the tests of answers nobody fetched
     /// (a replay).
     #[cfg(test)]
-    pub(crate) async fn connect_for_test(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Asked, PairError> {
+    pub(crate) async fn connect_for_test(
+        dialer: &dyn Dialer,
+        computer: &PairedComputer,
+    ) -> Result<Asked, PairError> {
         let s = greet(dialer, computer).await?;
         let request = Request {
             id: String::new(),
@@ -905,7 +961,9 @@ impl Asked {
                 if lines.next() != Some(ACTIVATE_FORMAT) || !r.text.ends_with('\n') {
                     return Err(mismatch("not an activation statement"));
                 }
-                let fields: Vec<(&str, &str)> = lines.map(|l| l.split_once('=').unwrap_or((l, ""))).collect();
+                let fields: Vec<(&str, &str)> = lines
+                    .map(|l| l.split_once('=').unwrap_or((l, "")))
+                    .collect();
                 let want = &KEYS[..KEYS.len() - PHONE_KEYS.len()];
                 if fields.len() != want.len() || fields.iter().zip(want).any(|((k, _), w)| k != w) {
                     return Err(mismatch("the statement's lines are not the requester's"));
@@ -933,7 +991,9 @@ impl Asked {
                 let next = ApproverSet::parse(&r.text).map_err(PairError::Mismatch)?;
                 let prev = ApproverSet::parse(r.previous.as_deref().unwrap_or(""))
                     .map_err(PairError::Mismatch)?;
-                if next.seq != prev.seq + 1 || next.prev_sha256.as_deref() != Some(prev.sha256().as_str()) {
+                if next.seq != prev.seq + 1
+                    || next.prev_sha256.as_deref() != Some(prev.sha256().as_str())
+                {
                     return Err(mismatch("the list is not the one after the current list"));
                 }
                 if !prev
@@ -953,7 +1013,11 @@ impl Asked {
 
     /// Sends `text` as the answer and reads the computer's outcome (the tests also send
     /// answers a real phone never would).
-    pub(crate) async fn answer(&mut self, verdict: &str, text: String) -> Result<Outcome, PairError> {
+    pub(crate) async fn answer(
+        &mut self,
+        verdict: &str,
+        text: String,
+    ) -> Result<Outcome, PairError> {
         self.s
             .send(&ApproveFrame::Answer {
                 request_id: self.request.id.clone(),
@@ -1001,9 +1065,7 @@ pub fn render(req: &Request, now: i64) -> Shown {
                     .to_string()
             };
             let hash = get("manifest_sha256");
-            let groups: Vec<&str> = (0..8)
-                .filter_map(|i| hash.get(i * 4..i * 4 + 4))
-                .collect();
+            let groups: Vec<&str> = (0..8).filter_map(|i| hash.get(i * 4..i * 4 + 4)).collect();
             let mut lines = vec![format!(
                 "Image {}, version {}, for {} servers",
                 get("image_slug"),
@@ -1015,7 +1077,10 @@ pub fn render(req: &Request, now: i64) -> Shown {
                 lines.push(format!("Lowest version allowed afterwards: {floor}"));
             }
             lines.push(format!("Manifest {} ...", groups.join(" ")));
-            lines.push(format!("Signed with release key {}", get("image_sig_key_id")));
+            lines.push(format!(
+                "Signed with release key {}",
+                get("image_sig_key_id")
+            ));
             lines.push(format!(
                 "Installable until {}",
                 get("not_after")
@@ -1040,15 +1105,27 @@ pub fn render(req: &Request, now: i64) -> Shown {
             match (&next, &prev) {
                 (Ok(n), Some(Ok(p))) => {
                     lines.push(format!("List {} replaces list {}", n.seq, p.seq));
-                    for a in n.approvers.iter().filter(|a| !p.approvers.iter().any(|b| b.device_id == a.device_id)) {
+                    for a in n
+                        .approvers
+                        .iter()
+                        .filter(|a| !p.approvers.iter().any(|b| b.device_id == a.device_id))
+                    {
                         lines.push(format!("Adds {} ({})", a.name, a.device_id));
                     }
-                    for a in p.approvers.iter().filter(|a| !n.approvers.iter().any(|b| b.device_id == a.device_id)) {
+                    for a in p
+                        .approvers
+                        .iter()
+                        .filter(|a| !n.approvers.iter().any(|b| b.device_id == a.device_id))
+                    {
                         lines.push(format!("Removes {} ({})", a.name, a.device_id));
                     }
                     lines.push(format!(
                         "May approve afterwards: {}",
-                        n.approvers.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+                        n.approvers
+                            .iter()
+                            .map(|a| a.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
                 _ => lines.extend(all.iter().cloned()),
@@ -1063,7 +1140,9 @@ pub fn render(req: &Request, now: i64) -> Shown {
             }
         }
         other => Shown {
-            title: format!("\"{mac}\" asks you to approve something this app does not know ({other})"),
+            title: format!(
+                "\"{mac}\" asks you to approve something this app does not know ({other})"
+            ),
             lines: all.clone(),
             all,
             expires_in,

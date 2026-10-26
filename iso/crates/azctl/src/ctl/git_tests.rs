@@ -58,7 +58,12 @@ fn a_commit_takes_the_store_files_and_nothing_a_desktop_leaves_beside_them() {
     assert!(commit_at(dir.path(), "secrets: init", &store_file, at(1_000)).unwrap());
     assert_eq!(
         committed(dir.path()),
-        set(&[".age-recipients", "README.md", "live/cloudflare.yaml.age", "trial/hetzner.yaml.age"])
+        set(&[
+            ".age-recipients",
+            "README.md",
+            "live/cloudflare.yaml.age",
+            "trial/hetzner.yaml.age"
+        ])
     );
 }
 
@@ -66,11 +71,17 @@ fn a_commit_takes_the_store_files_and_nothing_a_desktop_leaves_beside_them() {
 fn a_commit_without_a_change_makes_none_and_a_change_or_a_deletion_makes_one() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path()).unwrap();
-    assert!(!commit_at(dir.path(), "nothing yet", &store_file, at(1_000)).unwrap(), "an empty store has nothing to commit");
+    assert!(
+        !commit_at(dir.path(), "nothing yet", &store_file, at(1_000)).unwrap(),
+        "an empty store has nothing to commit"
+    );
     write(dir.path(), "trial/a.yaml.age", "1");
     write(dir.path(), "trial/b.yaml.age", "1");
     assert!(commit_at(dir.path(), "first", &store_file, at(1_000)).unwrap());
-    assert!(!commit_at(dir.path(), "again", &store_file, at(2_000)).unwrap(), "nothing changed");
+    assert!(
+        !commit_at(dir.path(), "again", &store_file, at(2_000)).unwrap(),
+        "nothing changed"
+    );
     write(dir.path(), "trial/a.yaml.age", "2");
     assert!(commit_at(dir.path(), "a changed", &store_file, at(3_000)).unwrap());
     std::fs::remove_file(dir.path().join("trial/b.yaml.age")).unwrap();
@@ -121,10 +132,16 @@ fn each_file_last_changed_when_the_newest_commit_that_changed_it_was_made() {
 fn a_store_without_a_commit_has_no_dates_and_a_folder_that_is_no_repository_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path()).unwrap();
-    assert!(last_changes(dir.path(), &["trial/a.yaml.age".to_string()]).unwrap().is_empty());
+    assert!(last_changes(dir.path(), &["trial/a.yaml.age".to_string()])
+        .unwrap()
+        .is_empty());
     let plain = tempfile::tempdir().unwrap();
-    let e = last_changes(plain.path(), &["trial/a.yaml.age".to_string()]).expect_err("no repository");
-    assert!(format!("{e:#}").contains(&plain.path().display().to_string()), "{e:#}");
+    let e =
+        last_changes(plain.path(), &["trial/a.yaml.age".to_string()]).expect_err("no repository");
+    assert!(
+        format!("{e:#}").contains(&plain.path().display().to_string()),
+        "{e:#}"
+    );
 }
 
 #[test]

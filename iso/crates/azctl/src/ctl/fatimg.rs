@@ -81,7 +81,15 @@ pub fn config_disk(node_toml: &[u8], now: i64) -> anyhow::Result<Vec<u8>> {
     label[..LABEL.len()].copy_from_slice(LABEL.as_bytes());
     img[root..root + 32].copy_from_slice(&entry(&label, 0x08, 0, 0, 0, date, time));
     // case byte 0x08: the short name shows in lower case ("azlin")
-    img[root + 32..root + 64].copy_from_slice(&entry(SHORT_FOLDER, 0x10, 0x08, FOLDER_CLUSTER, 0, date, time));
+    img[root + 32..root + 64].copy_from_slice(&entry(
+        SHORT_FOLDER,
+        0x10,
+        0x08,
+        FOLDER_CLUSTER,
+        0,
+        date,
+        time,
+    ));
 
     // the folder: ".", "..", the long name of node.toml, its short entry
     let folder = cluster_offset(FOLDER_CLUSTER);
@@ -154,7 +162,11 @@ fn fat12_set(fat: &mut [u8], n: u32, value: u32) {
 pub(crate) fn fat12_get(fat: &[u8], n: u32) -> u32 {
     let at = (n as usize * 3) / 2;
     let pair = u16::from_le_bytes([fat[at], fat[at + 1]]);
-    u32::from(if n.is_multiple_of(2) { pair & 0x0FFF } else { pair >> 4 })
+    u32::from(if n.is_multiple_of(2) {
+        pair & 0x0FFF
+    } else {
+        pair >> 4
+    })
 }
 
 /// Where cluster `c` starts in the image.
@@ -174,7 +186,15 @@ pub(crate) fn root_offset() -> usize {
 }
 
 /// A short directory entry.
-fn entry(name: &[u8; 11], attr: u8, case: u8, cluster: u32, size: u32, date: u16, time: u16) -> [u8; 32] {
+fn entry(
+    name: &[u8; 11],
+    attr: u8,
+    case: u8,
+    cluster: u32,
+    size: u32,
+    date: u16,
+    time: u16,
+) -> [u8; 32] {
     let mut e = [0u8; 32];
     e[0..11].copy_from_slice(name);
     e[11] = attr;
@@ -200,7 +220,10 @@ fn long_name_entry(name: &str, sum: u8) -> [u8; 32] {
     e[0] = 0x41;
     e[11] = 0x0F;
     e[13] = sum;
-    let slots = (1..11).step_by(2).chain((14..26).step_by(2)).chain((28..32).step_by(2));
+    let slots = (1..11)
+        .step_by(2)
+        .chain((14..26).step_by(2))
+        .chain((28..32).step_by(2));
     for (c, at) in chars.iter().zip(slots) {
         e[at..at + 2].copy_from_slice(&c.to_le_bytes());
     }
@@ -209,9 +232,9 @@ fn long_name_entry(name: &str, sum: u8) -> [u8; 32] {
 
 /// The checksum of a short name that ties its long-name entries to it.
 pub(crate) fn checksum(short: &[u8; 11]) -> u8 {
-    short
-        .iter()
-        .fold(0u8, |sum, b| ((sum & 1) << 7).wrapping_add(sum >> 1).wrapping_add(*b))
+    short.iter().fold(0u8, |sum, b| {
+        ((sum & 1) << 7).wrapping_add(sum >> 1).wrapping_add(*b)
+    })
 }
 
 /// `now` as a FAT date and time (local time is what FAT means; UTC is what a server reads it as).
@@ -222,7 +245,9 @@ fn dos_stamp(now: i64) -> (u16, u16) {
     // FAT dates start in 1980
     let year = (y - 1980).clamp(0, 127) as u16;
     let date = (year << 9) | ((m as u16) << 5) | d as u16;
-    let time = (((secs / 3600) as u16) << 11) | ((((secs / 60) % 60) as u16) << 5) | (((secs % 60) / 2) as u16);
+    let time = (((secs / 3600) as u16) << 11)
+        | ((((secs / 60) % 60) as u16) << 5)
+        | (((secs % 60) / 2) as u16);
     (date, time)
 }
 

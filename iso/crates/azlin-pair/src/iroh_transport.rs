@@ -91,9 +91,7 @@ impl IrohEndpoint {
             }
         };
         if !setup.relay_roots.is_empty() {
-            b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(
-                setup.relay_roots,
-            ));
+            b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(setup.relay_roots));
         }
         let ep = b
             .secret_key(iroh::SecretKey::from_bytes(&setup.secret))
@@ -117,13 +115,8 @@ impl IrohEndpoint {
     pub async fn direct_addrs(&self, wait: Duration) -> Vec<SocketAddr> {
         let until = tokio::time::Instant::now() + wait;
         loop {
-            let addrs: Vec<SocketAddr> = self
-                .ep
-                .addr()
-                .ip_addrs()
-                .copied()
-                .filter(usable)
-                .collect();
+            let addrs: Vec<SocketAddr> =
+                self.ep.addr().ip_addrs().copied().filter(usable).collect();
             if !addrs.is_empty() || tokio::time::Instant::now() >= until {
                 return addrs;
             }
@@ -198,7 +191,11 @@ impl Dialer for IrohEndpoint {
         for a in &to.addrs {
             addr = addr.with_ip_addr(*a);
         }
-        if let Some(url) = to.relay.as_deref().and_then(|r| r.parse::<iroh::RelayUrl>().ok()) {
+        if let Some(url) = to
+            .relay
+            .as_deref()
+            .and_then(|r| r.parse::<iroh::RelayUrl>().ok())
+        {
             addr = addr.with_relay_url(url);
         }
         let conn = self
@@ -245,8 +242,14 @@ impl Channel for IrohChannel {
             return Err(PairError::Protocol("a frame over the size limit".into()));
         }
         let len = (frame.len() as u32).to_be_bytes();
-        self.send.write_all(&len).await.map_err(|_| PairError::Closed)?;
-        self.send.write_all(frame).await.map_err(|_| PairError::Closed)
+        self.send
+            .write_all(&len)
+            .await
+            .map_err(|_| PairError::Closed)?;
+        self.send
+            .write_all(frame)
+            .await
+            .map_err(|_| PairError::Closed)
     }
 
     async fn recv(&mut self) -> Result<Vec<u8>, PairError> {
@@ -272,6 +275,7 @@ impl Channel for IrohChannel {
     async fn close(&mut self) {
         let _ = self.send.finish();
         let _ = tokio::time::timeout(CLOSE_GRACE, self.recv.read_to_end(MAX_FRAME)).await;
-        self.conn.close(iroh::endpoint::VarInt::from_u32(0), b"done");
+        self.conn
+            .close(iroh::endpoint::VarInt::from_u32(0), b"done");
     }
 }

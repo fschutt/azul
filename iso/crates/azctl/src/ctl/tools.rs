@@ -68,7 +68,10 @@ impl Program {
     /// The program a started file is (`/opt/homebrew/bin/qemu-system-aarch64`, `npx.cmd`), when
     /// azctl knows it.
     pub fn of_file(name: &str) -> Option<Program> {
-        let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+        let stem = name
+            .strip_suffix(".exe")
+            .or_else(|| name.strip_suffix(".cmd"))
+            .unwrap_or(name);
         Some(match stem {
             "git" => Program::Git,
             "ssh" => Program::Ssh,
@@ -87,13 +90,20 @@ impl Program {
     pub fn usual_dirs(self) -> Vec<PathBuf> {
         if cfg!(windows) {
             let root = crate::ctx::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            let programs = crate::ctx::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+            let programs =
+                crate::ctx::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
             return match self {
-                Program::Ssh | Program::Scp => vec![Path::new(&root).join("System32").join("OpenSSH")],
+                Program::Ssh | Program::Scp => {
+                    vec![Path::new(&root).join("System32").join("OpenSSH")]
+                }
                 Program::Git => vec![Path::new(&programs).join("Git").join("cmd")],
                 Program::Wrangler | Program::Npx => {
                     let mut d = vec![Path::new(&programs).join("nodejs")];
-                    d.extend(crate::ctx::var("APPDATA").ok().map(|a| Path::new(&a).join("npm")));
+                    d.extend(
+                        crate::ctx::var("APPDATA")
+                            .ok()
+                            .map(|a| Path::new(&a).join("npm")),
+                    );
                     d
                 }
                 Program::Qemu => vec![Path::new(&programs).join("qemu")],
@@ -191,7 +201,12 @@ pub fn search_dirs(p: Program) -> Vec<PathBuf> {
 
 /// Where `p` is: the run's PATH first, then its usual places.
 pub fn find(p: Program) -> Option<PathBuf> {
-    find_in(&p.file_name(), &search_dirs(p), &|f: &Path| f.is_file(), cfg!(target_os = "macos"))
+    find_in(
+        &p.file_name(),
+        &search_dirs(p),
+        &|f: &Path| f.is_file(),
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// The error of a missing `p`, which `purpose` needed ("send the secrets store to its remote").
@@ -218,7 +233,10 @@ fn not_started(p: Program, purpose: &str, e: std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         missing(p, purpose)
     } else {
-        anyhow::anyhow!("{} did not start ({e}); azctl needed it to {purpose}", p.title())
+        anyhow::anyhow!(
+            "{} did not start ({e}); azctl needed it to {purpose}",
+            p.title()
+        )
     }
 }
 
@@ -228,7 +246,11 @@ pub fn output(c: &mut Command, p: Program, purpose: &str) -> anyhow::Result<Outp
 }
 
 /// Runs `c` with the run's stdio to its end: whether it succeeded.
-pub fn status(c: &mut Command, p: Program, purpose: &str) -> anyhow::Result<std::process::ExitStatus> {
+pub fn status(
+    c: &mut Command,
+    p: Program,
+    purpose: &str,
+) -> anyhow::Result<std::process::ExitStatus> {
     c.status().map_err(|e| not_started(p, purpose, e))
 }
 

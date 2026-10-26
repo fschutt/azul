@@ -21,7 +21,8 @@ fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     {
         let mut w = zip::ZipWriter::new(&mut out);
         for (name, data) in files {
-            w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
             w.write_all(data).unwrap();
         }
         w.finish().unwrap();
@@ -39,7 +40,10 @@ async fn a_tags_commit_is_asked_of_github_with_the_token() {
     assert_eq!(commit.as_deref(), Some(SHA));
     let seen = server.seen();
     assert_eq!(seen[0].method, "GET");
-    assert_eq!(seen[0].header("authorization"), Some("Bearer ghp_test_token"));
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some("Bearer ghp_test_token")
+    );
     assert_eq!(seen[0].header("accept"), Some("application/vnd.github.sha"));
     assert!(seen[0].header("x-github-api-version").is_some());
 }
@@ -61,15 +65,22 @@ async fn a_repository_github_does_not_show_to_the_token_is_an_error_not_a_missin
     // GitHub answers 404 for a private repository the token may not read, so the tag's 404
     // alone says nothing
     let server = StubServer::start(|_: &Seen| Reply::json(404, json!({"message": "Not Found"})));
-    let e = client(&server.base).tag_commit("v1").await.expect_err("an error");
+    let e = client(&server.base)
+        .tag_commit("v1")
+        .await
+        .expect_err("an error");
     let text = format!("{e:#}");
     assert!(text.contains("acme/azul-apps"), "{text}");
 }
 
 #[tokio::test]
 async fn a_refused_token_is_the_error_it_is() {
-    let server = StubServer::start(|_: &Seen| Reply::json(401, json!({"message": "Bad credentials"})));
-    let e = client(&server.base).tag_commit("v1").await.expect_err("an error");
+    let server =
+        StubServer::start(|_: &Seen| Reply::json(401, json!({"message": "Bad credentials"})));
+    let e = client(&server.base)
+        .tag_commit("v1")
+        .await
+        .expect_err("an error");
     let body = super::super::out::error_body(&e).error;
     assert_eq!(body.kind, super::super::out::DENIED);
     assert!(body.message.contains("Bad credentials"), "{}", body.message);
@@ -83,28 +94,46 @@ async fn a_runs_artifact_is_found_by_name_downloaded_and_unpacked() {
         ("SHA256SUMS", b"sums"),
     ]);
     let server = StubServer::start(move |r: &Seen| match r.path.as_str() {
-        "/repos/acme/azul-apps/actions/runs/77/artifacts?name=image-generic-x86-v1-v1.2" => Reply::json(
-            200,
-            json!({"total_count": 1, "artifacts": [
-                {"id": 5, "name": "image-generic-x86-v1-v1.2", "size_in_bytes": 300, "expired": false}
-            ]}),
-        ),
+        "/repos/acme/azul-apps/actions/runs/77/artifacts?name=image-generic-x86-v1-v1.2" => {
+            Reply::json(
+                200,
+                json!({"total_count": 1, "artifacts": [
+                    {"id": 5, "name": "image-generic-x86-v1-v1.2", "size_in_bytes": 300, "expired": false}
+                ]}),
+            )
+        }
         "/repos/acme/azul-apps/actions/artifacts/5/zip" => Reply::redirect("/blob/artifact-5.zip"),
         "/blob/artifact-5.zip" => Reply::bytes(200, zip.clone()),
         _ => Reply::text(404, ""),
     });
     let stage = tempfile::tempdir().unwrap();
     let gh = client(&server.base);
-    let artifact = gh.run_artifact("77", "image-generic-x86-v1-v1.2").await.unwrap();
+    let artifact = gh
+        .run_artifact("77", "image-generic-x86-v1-v1.2")
+        .await
+        .unwrap();
     assert_eq!(artifact.id, 5);
     let files = gh.download_artifact(&artifact, stage.path()).await.unwrap();
     assert_eq!(files.len(), 3, "{files:?}");
-    assert_eq!(std::fs::read(stage.path().join("kernel")).unwrap(), b"the kernel");
-    assert_eq!(std::fs::read(stage.path().join("SHA256SUMS")).unwrap(), b"sums");
-    let left: Vec<_> = std::fs::read_dir(stage.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(
+        std::fs::read(stage.path().join("kernel")).unwrap(),
+        b"the kernel"
+    );
+    assert_eq!(
+        std::fs::read(stage.path().join("SHA256SUMS")).unwrap(),
+        b"sums"
+    );
+    let left: Vec<_> = std::fs::read_dir(stage.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(left.len(), 3, "the ZIP itself is gone: {left:?}");
     let seen = server.seen();
-    assert!(seen.iter().take(2).all(|r| r.header("authorization") == Some("Bearer ghp_test_token")));
+    assert!(seen
+        .iter()
+        .take(2)
+        .all(|r| r.header("authorization") == Some("Bearer ghp_test_token")));
 }
 
 #[tokio::test]
@@ -113,16 +142,23 @@ async fn a_missing_or_expired_artifact_is_named() {
         if r.path.contains("/runs/78/") {
             Reply::json(200, json!({"total_count": 0, "artifacts": []}))
         } else {
-            Reply::json(200, json!({"total_count": 1, "artifacts": [
-                {"id": 6, "name": "image-x", "size_in_bytes": 1, "expired": true}
-            ]}))
+            Reply::json(
+                200,
+                json!({"total_count": 1, "artifacts": [
+                    {"id": 6, "name": "image-x", "size_in_bytes": 1, "expired": true}
+                ]}),
+            )
         }
     });
     let gh = client(&server.base);
     let e = gh.run_artifact("78", "image-x").await.expect_err("none");
     let body = super::super::out::error_body(&e).error;
     assert_eq!(body.kind, super::super::out::NOT_FOUND);
-    assert!(body.message.contains("78") && body.message.contains("image-x"), "{}", body.message);
+    assert!(
+        body.message.contains("78") && body.message.contains("image-x"),
+        "{}",
+        body.message
+    );
     let e = gh.run_artifact("79", "image-x").await.expect_err("expired");
     assert!(format!("{e:#}").contains("expired"), "{e:#}");
 }
@@ -148,9 +184,16 @@ fn the_github_repository_of_a_remote_is_read_in_every_form_git_writes() {
         "ssh://git@github.com/acme/azul-apps.git",
         "https://someone:ghp_secret@github.com/acme/azul-apps.git",
     ] {
-        assert_eq!(repo_of_remote(url).as_deref(), Some("acme/azul-apps"), "{url}");
+        assert_eq!(
+            repo_of_remote(url).as_deref(),
+            Some("acme/azul-apps"),
+            "{url}"
+        );
     }
-    assert_eq!(repo_of_remote("https://gitlab.com/acme/azul-apps.git"), None);
+    assert_eq!(
+        repo_of_remote("https://gitlab.com/acme/azul-apps.git"),
+        None
+    );
     assert_eq!(repo_of_remote("git@github.com:acme"), None);
 }
 
@@ -176,16 +219,25 @@ fn manifest(channel: azlin_proto::image::Channel) -> azlin_proto::image::ImageMa
 }
 
 #[test]
-fn a_release_images_tag_that_could_not_be_looked_up_fails_its_check_with_the_reason_not_as_no_tag() {
+fn a_release_images_tag_that_could_not_be_looked_up_fails_its_check_with_the_reason_not_as_no_tag()
+{
     use azlin_proto::image::Channel;
     let release = manifest(Channel::Release);
-    assert_eq!(super::super::image::tag_check(&release, Ok(Some(SHA.into()))), Ok(SHA.to_string()));
+    assert_eq!(
+        super::super::image::tag_check(&release, Ok(Some(SHA.into()))),
+        Ok(SHA.to_string())
+    );
     let other = super::super::image::tag_check(&release, Ok(Some("f".repeat(40))));
     assert!(other.unwrap_err().contains("the manifest says"));
     let none = super::super::image::tag_check(&release, Ok(None)).unwrap_err();
     assert!(none.contains("no tag v1.2"), "{none}");
-    let failed = super::super::image::tag_check(&release, Err(anyhow::anyhow!("GitHub did not answer"))).unwrap_err();
-    assert!(failed.contains("could not be looked up") && failed.contains("GitHub did not answer"), "{failed}");
+    let failed =
+        super::super::image::tag_check(&release, Err(anyhow::anyhow!("GitHub did not answer")))
+            .unwrap_err();
+    assert!(
+        failed.contains("could not be looked up") && failed.contains("GitHub did not answer"),
+        "{failed}"
+    );
     // a dev image is built from a commit: no tag is needed
     let dev = manifest(Channel::Dev);
     assert!(super::super::image::tag_check(&dev, Ok(None)).is_ok());
@@ -206,7 +258,9 @@ fn without_a_repository_or_a_token_the_error_says_what_to_set() {
     assert_eq!(body.kind, super::super::out::NOT_CONFIGURED);
     assert!(body.message.contains(TOKEN_SECRET), "{}", body.message);
     cfg.ci.repo = None;
-    let e = GitHub::from_config(&cfg, None).err().expect("no repository");
+    let e = GitHub::from_config(&cfg, None)
+        .err()
+        .expect("no repository");
     assert!(format!("{e:#}").contains("ci.repo"), "{e:#}");
 }
 
@@ -215,13 +269,24 @@ fn without_a_repository_or_a_token_the_error_says_what_to_set() {
 #[tokio::test]
 async fn the_image_build_is_started_on_the_default_branch_with_the_tag_as_its_input() {
     let server = StubServer::start(|r: &Seen| match (r.method.as_str(), r.path.as_str()) {
-        ("GET", "/repos/acme/azul-apps") => Reply::json(200, json!({"full_name": "acme/azul-apps", "default_branch": "trunk"})),
-        ("POST", "/repos/acme/azul-apps/actions/workflows/iso-image.yml/dispatches") => Reply::text(204, ""),
+        ("GET", "/repos/acme/azul-apps") => Reply::json(
+            200,
+            json!({"full_name": "acme/azul-apps", "default_branch": "trunk"}),
+        ),
+        ("POST", "/repos/acme/azul-apps/actions/workflows/iso-image.yml/dispatches") => {
+            Reply::text(204, "")
+        }
         _ => Reply::text(404, "{}"),
     });
-    client(&server.base).start_build("iso-image.yml", "v1.2.0", "all non-draft").await.unwrap();
+    client(&server.base)
+        .start_build("iso-image.yml", "v1.2.0", "all non-draft")
+        .await
+        .unwrap();
     let seen = server.seen();
-    let post = seen.iter().find(|s| s.method == "POST").expect("the dispatch");
+    let post = seen
+        .iter()
+        .find(|s| s.method == "POST")
+        .expect("the dispatch");
     assert_eq!(post.header("authorization"), Some("Bearer ghp_test_token"));
     let body = post.json();
     assert_eq!(body["ref"], "trunk");
@@ -230,9 +295,21 @@ async fn the_image_build_is_started_on_the_default_branch_with_the_tag_as_its_in
 
     let refused = StubServer::start(|r: &Seen| match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/repos/acme/azul-apps") => Reply::json(200, json!({"default_branch": "main"})),
-        _ => Reply::json(422, json!({"message": "Workflow does not have 'workflow_dispatch' trigger"})),
+        _ => Reply::json(
+            422,
+            json!({"message": "Workflow does not have 'workflow_dispatch' trigger"}),
+        ),
     });
-    let e = client(&refused.base).start_build("iso-image.yml", "v1.2.0", "all non-draft").await.unwrap_err();
+    let e = client(&refused.base)
+        .start_build("iso-image.yml", "v1.2.0", "all non-draft")
+        .await
+        .unwrap_err();
     assert!(e.to_string().contains("workflow_dispatch"), "{e}");
-    assert!(client(&refused.base).start_build("../x", "v1", "all").await.is_err(), "no workflow file name");
+    assert!(
+        client(&refused.base)
+            .start_build("../x", "v1", "all")
+            .await
+            .is_err(),
+        "no workflow file name"
+    );
 }

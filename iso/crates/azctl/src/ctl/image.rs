@@ -203,10 +203,18 @@ pub fn local_checks(
 pub fn tag_check(m: &ImageManifest, tag: anyhow::Result<Option<String>>) -> Result<String, String> {
     match (m.channel, tag) {
         (_, Ok(Some(c))) if c == m.commit => Ok(c),
-        (_, Ok(Some(c))) => Err(format!("tag {} is {c}, the manifest says {}", m.version, m.commit)),
+        (_, Ok(Some(c))) => Err(format!(
+            "tag {} is {c}, the manifest says {}",
+            m.version, m.commit
+        )),
         (Channel::Dev, _) => Ok(format!("a dev image of {}", m.commit)),
-        (Channel::Release, Ok(None)) => Err(format!("the repository on GitHub has no tag {}", m.version)),
-        (Channel::Release, Err(e)) => Err(format!("the tag {} could not be looked up: {e:#}", m.version)),
+        (Channel::Release, Ok(None)) => {
+            Err(format!("the repository on GitHub has no tag {}", m.version))
+        }
+        (Channel::Release, Err(e)) => Err(format!(
+            "the tag {} could not be looked up: {e:#}",
+            m.version
+        )),
     }
 }
 
@@ -222,7 +230,10 @@ async fn control_checks(ctl: &Ctl, m: &ImageManifest) -> Vec<Check> {
         },
         Channel::Dev => Ok(None),
     };
-    out.push(check("the manifest's commit is its tag's", tag_check(m, tag)));
+    out.push(check(
+        "the manifest's commit is its tag's",
+        tag_check(m, tag),
+    ));
     let existing = ctl
         .rows(
             "select version, state from images where image_slug = ?",
@@ -1616,7 +1627,10 @@ mod tests {
             std::fs::read(d.path().join("manifest.json")).unwrap()
         })
         .unwrap();
-        assert!(tag_check(&m, Ok(None)).is_err(), "no tag: a release is refused");
+        assert!(
+            tag_check(&m, Ok(None)).is_err(),
+            "no tag: a release is refused"
+        );
         assert_eq!(m.channel, Channel::Release);
     }
 

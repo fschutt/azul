@@ -37,8 +37,8 @@ pub mod devenv;
 pub mod devsim;
 // the local stack's Workers under wrangler dev (the go-live deploys are `workers`)
 pub mod devworkers;
-pub mod drill;
 pub mod disklife;
+pub mod drill;
 pub mod drives;
 pub mod eric;
 pub mod failover;
@@ -3660,10 +3660,13 @@ fn paired_record(device_id: &str) -> anyhow::Result<azlin_pair::DeviceRecord> {
 fn cosign_of(a: CosignArgs) -> anyhow::Result<approvers::Cosign> {
     let mut lines = Vec::new();
     for f in &a.sigs {
-        lines.push(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
+        lines
+            .push(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
     }
     let doc = match &a.doc {
-        Some(f) => Some(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?),
+        Some(f) => {
+            Some(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?)
+        }
         None => None,
     };
     Ok(approvers::Cosign {
@@ -3725,7 +3728,10 @@ fn approvers_text(d: &approvers::ApproversDoc) -> String {
     for line in paired_text(&d.paired).lines() {
         t.push_str(&format!("  {line}\n"));
     }
-    t.push_str(&format!("this computer: {} ({})\n", d.this_name, d.this_computer));
+    t.push_str(&format!(
+        "this computer: {} ({})\n",
+        d.this_name, d.this_computer
+    ));
     t
 }
 
@@ -5429,7 +5435,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         let list = |k: &str| -> Vec<String> {
                             a.details[k]
                                 .as_array()
-                                .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                                .map(|v| {
+                                    v.iter()
+                                        .filter_map(|x| x.as_str().map(String::from))
+                                        .collect()
+                                })
                                 .unwrap_or_default()
                         };
                         for c in list("creates") {
@@ -6132,9 +6142,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 cmd => {
                     let (edit, cosign) = match cmd {
-                        ApproversCmd::Add { device_id, cosign } => {
-                            (approvers::ApproverEdit::Add(paired_record(&device_id)?), cosign)
-                        }
+                        ApproversCmd::Add { device_id, cosign } => (
+                            approvers::ApproverEdit::Add(paired_record(&device_id)?),
+                            cosign,
+                        ),
                         ApproversCmd::Remove { device_id, cosign } => {
                             (approvers::ApproverEdit::Remove(device_id), cosign)
                         }
@@ -7278,9 +7289,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             .filter(|v| !v.is_empty()),
                     };
                     let spec = servers::AddSpec {
-                        out_dir: out_dir.unwrap_or_else(|| {
-                            golive::server_dir(&e, &name)
-                        }),
+                        out_dir: out_dir.unwrap_or_else(|| golive::server_dir(&e, &name)),
                         name,
                         cluster,
                         dc,

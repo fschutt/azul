@@ -42,7 +42,12 @@ fn release(n: u8) -> (ed25519_dalek::SigningKey, String) {
 fn genesis(n: u8) -> (ListRow, Vec<String>, ApproverSet) {
     let (cur, cur_pk) = release(41);
     let (next, next_pk) = release(42);
-    let p = plan(None, &ApproverEdit::Add(record(n, "Anna's iPhone")), 1_792_000_000).unwrap();
+    let p = plan(
+        None,
+        &ApproverEdit::Add(record(n, "Anna's iPhone")),
+        1_792_000_000,
+    )
+    .unwrap();
     let sigs = format!(
         "{}{}",
         approval::sign_approvers_release(&cur, &p.doc),
@@ -65,7 +70,9 @@ fn the_first_list_is_the_genesis_naming_the_paired_phone() {
     let r = record(7, "Anna's iPhone");
     let p = plan(None, &ApproverEdit::Add(r.clone()), 1_792_000_000).unwrap();
     assert_eq!(p.seq, 1);
-    assert!(p.doc.starts_with("azlin-approvers-v1\nseq=1\nprev_sha256=none\n"));
+    assert!(p
+        .doc
+        .starts_with("azlin-approvers-v1\nseq=1\nprev_sha256=none\n"));
     assert!(p.doc.ends_with(&r.approver_line(1_792_000_000)));
     assert!(p.previous.is_empty());
     assert!(p.before.is_empty());
@@ -78,10 +85,18 @@ fn the_first_list_is_the_genesis_naming_the_paired_phone() {
 #[test]
 fn the_next_list_is_on_top_of_the_current_one_and_keeps_its_lines() {
     let (row, _keys, set) = genesis(7);
-    let p = plan(Some(&set), &ApproverEdit::Add(record(9, "iPad")), 1_792_100_000).unwrap();
+    let p = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(9, "iPad")),
+        1_792_100_000,
+    )
+    .unwrap();
     assert_eq!(p.seq, 2);
     assert!(p.doc.contains(&format!("prev_sha256={}\n", set.sha256())));
-    assert!(p.doc.contains(set.approvers[0].line().as_str()), "the first phone's line is kept byte for byte");
+    assert!(
+        p.doc.contains(set.approvers[0].line().as_str()),
+        "the first phone's line is kept byte for byte"
+    );
     assert_eq!(p.previous, row.doc);
     assert_eq!((p.before.len(), p.after.len()), (1, 2));
     let next = ApproverSet::parse(&p.doc).unwrap();
@@ -157,14 +172,23 @@ fn two_groups_are_needed_and_two_approvers_are_one() {
     assert_eq!(approval::groups(&p.doc, &both, &keys, Some(&set)), 2);
     let named = groups_of(&p.doc, &both, &keys, Some(&set));
     assert_eq!(named.len(), 2);
-    assert!(named.iter().any(|g| g.contains("Anna's iPhone")), "{named:?}");
-    assert!(named.iter().any(|g| g.starts_with("release key ")), "{named:?}");
+    assert!(
+        named.iter().any(|g| g.contains("Anna's iPhone")),
+        "{named:?}"
+    );
+    assert!(
+        named.iter().any(|g| g.starts_with("release key ")),
+        "{named:?}"
+    );
     let keys_only = format!("{mac}{offline}");
     assert_eq!(approval::groups(&p.doc, &keys_only, &keys, Some(&set)), 2);
     // a signature over another document names no group
     let other = plan(Some(&set), &ApproverEdit::Add(record(11, "other")), 1).unwrap();
     let wrong = approval::sign_approvers_release(&next, &other.doc);
-    assert_eq!(groups_of(&p.doc, &format!("{mac}{wrong}"), &keys, Some(&set)).len(), 1);
+    assert_eq!(
+        groups_of(&p.doc, &format!("{mac}{wrong}"), &keys, Some(&set)).len(),
+        1
+    );
 }
 
 #[test]
@@ -179,24 +203,44 @@ fn the_view_shows_the_list_the_chain_reaches_and_which_paired_phones_approve() {
         sigs: approval::sign_approvers_release(&cur, &p.doc),
     };
     let phones = vec![paired_phone(7, "Anna's iPhone"), paired_phone(9, "iPad")];
-    let v = view(&[row, weak], &keys, &phones, ("mac-id".into(), "AzCtl".into()));
+    let v = view(
+        &[row, weak],
+        &keys,
+        &phones,
+        ("mac-id".into(), "AzCtl".into()),
+    );
     let current = v.current.unwrap();
     assert_eq!(current.seq, 1);
     assert_eq!(current.sha256, set.sha256());
     assert_eq!(current.approvers.len(), 1);
     assert!(current.approvers[0].paired);
     assert!(v.problem.unwrap().contains("list 2"));
-    let in_list: Vec<(String, bool)> = v.paired.iter().map(|p| (p.name.clone(), p.in_list)).collect();
+    let in_list: Vec<(String, bool)> = v
+        .paired
+        .iter()
+        .map(|p| (p.name.clone(), p.in_list))
+        .collect();
     assert_eq!(
         in_list,
-        vec![("Anna's iPhone".to_string(), true), ("iPad".to_string(), false)]
+        vec![
+            ("Anna's iPhone".to_string(), true),
+            ("iPad".to_string(), false)
+        ]
     );
-    assert_eq!((v.this_computer.as_str(), v.this_name.as_str()), ("mac-id", "AzCtl"));
+    assert_eq!(
+        (v.this_computer.as_str(), v.this_name.as_str()),
+        ("mac-id", "AzCtl")
+    );
 }
 
 #[test]
 fn before_the_genesis_there_is_no_list_and_no_problem() {
-    let v = view(&[], &[], &[paired_phone(7, "Phone")], ("m".into(), "AzCtl".into()));
+    let v = view(
+        &[],
+        &[],
+        &[paired_phone(7, "Phone")],
+        ("m".into(), "AzCtl".into()),
+    );
     assert!(v.current.is_none());
     assert!(v.problem.is_none());
     assert_eq!(v.paired.len(), 1);
@@ -218,8 +262,15 @@ fn only_paired_phones_in_the_list_with_the_same_key_are_asked() {
     let (_row, _keys, set) = genesis(7);
     let mut stolen_id = paired_phone(9, "impostor");
     stolen_id.record.device_id = set.approvers[0].device_id.clone();
-    let phones = vec![paired_phone(7, "Anna's iPhone"), paired_phone(11, "not in the list"), stolen_id];
-    assert_eq!(eligible_in(&set, &phones), vec![set.approvers[0].device_id.clone()]);
+    let phones = vec![
+        paired_phone(7, "Anna's iPhone"),
+        paired_phone(11, "not in the list"),
+        stolen_id,
+    ];
+    assert_eq!(
+        eligible_in(&set, &phones),
+        vec![set.approvers[0].device_id.clone()]
+    );
     assert!(eligible_or_refuse(&set, &[]).is_err());
 }
 
@@ -246,7 +297,9 @@ impl super::super::keychain::KeyStore for Memory {
 
 #[test]
 fn a_pairing_is_kept_in_the_keychain_replaced_by_a_new_one_and_forgotten_on_request() {
-    let k = Arc::new(super::super::keychain::Keyring::new(Arc::new(Memory::default())));
+    let k = Arc::new(super::super::keychain::Keyring::new(Arc::new(
+        Memory::default(),
+    )));
     let io = crate::Io::new(std::io::sink(), std::io::sink()).with_keyring(k);
     let (_run, _entered) = crate::ctx::begin(io);
     assert!(paired().is_empty());
@@ -273,7 +326,12 @@ fn a_pairing_is_kept_in_the_keychain_replaced_by_a_new_one_and_forgotten_on_requ
 fn the_endpoint_id_is_the_ed25519_key_iroh_derives() {
     let key = Secret32::from_bytes([3; 32]);
     let id = endpoint_id_of(&key);
-    assert_eq!(id, ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes());
+    assert_eq!(
+        id,
+        ed25519_dalek::SigningKey::from_bytes(&[3; 32])
+            .verifying_key()
+            .to_bytes()
+    );
     assert_eq!(device_id_of(&key), device_id(&id));
 }
 
@@ -286,7 +344,10 @@ fn a_wait_that_ends_without_an_answer_says_so_in_plain_words() {
             phone_connected: false
         }
     );
-    assert_eq!(AskOutcome::of(Err(PairError::RefusedHere), true), AskOutcome::Cancelled);
+    assert_eq!(
+        AskOutcome::of(Err(PairError::RefusedHere), true),
+        AskOutcome::Cancelled
+    );
     assert!(matches!(
         AskOutcome::of(Err(PairError::BadSignature), true),
         AskOutcome::Unverified { .. }

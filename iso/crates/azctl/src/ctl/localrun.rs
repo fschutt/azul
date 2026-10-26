@@ -154,9 +154,7 @@ pub fn report() -> LocalReport {
                     Tool::Azinit => Need::Optional,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
-                    Tool::QemuX86 | Tool::QemuArm | Tool::AzDrive => {
-                        Need::Optional
-                    }
+                    Tool::QemuX86 | Tool::QemuArm | Tool::AzDrive => Need::Optional,
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
                     Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => {

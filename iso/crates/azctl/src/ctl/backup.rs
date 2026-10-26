@@ -702,7 +702,8 @@ pub async fn export_to(
     super::config::write_private(&path, &sealed)?;
     let (mut offsite, mut pruned_offsite) = (None, Vec::new());
     if o.offsite {
-        let (url, gone) = super::offsite::upload_export(cfg, env, o.to, &name, sealed.clone(), now).await?;
+        let (url, gone) =
+            super::offsite::upload_export(cfg, env, o.to, &name, sealed.clone(), now).await?;
         offsite = Some(url);
         pruned_offsite = gone;
     }
@@ -797,7 +798,9 @@ pub fn merge_files(env: &str, here: &[(String, u64)], offsite: &[String]) -> Vec
         }
     }
     for name in offsite {
-        let Some(day) = export_day(env, name) else { continue };
+        let Some(day) = export_day(env, name) else {
+            continue;
+        };
         match out.iter_mut().find(|f| f.name == *name) {
             Some(f) => f.offsite = true,
             None => out.push(BackupFile {
@@ -817,9 +820,11 @@ pub fn merge_files(env: &str, here: &[(String, u64)], offsite: &[String]) -> Vec
 fn schedule_path(env: &str) -> Option<std::path::PathBuf> {
     let home = std::path::PathBuf::from(crate::ctx::var("HOME").ok()?);
     Some(if cfg!(target_os = "macos") {
-        home.join("Library/LaunchAgents").join(format!("{}.plist", schedule_label(env)))
+        home.join("Library/LaunchAgents")
+            .join(format!("{}.plist", schedule_label(env)))
     } else {
-        home.join(".config/systemd/user").join(format!("{}.timer", schedule_unit(env)))
+        home.join(".config/systemd/user")
+            .join(format!("{}.timer", schedule_unit(env)))
     })
 }
 
@@ -836,7 +841,9 @@ pub fn schedule_state(cfg: &super::config::CtlConfig, env: &str) -> ScheduleStat
 
 /// Where the last drill's record is kept.
 fn drill_record_path(env: &str) -> std::path::PathBuf {
-    super::config::config_dir().join(env).join("backup-drill.json")
+    super::config::config_dir()
+        .join(env)
+        .join("backup-drill.json")
 }
 
 /// The last drill a window ran in `env`, if any.
@@ -925,11 +932,15 @@ pub fn schedule_set(
 ) -> anyhow::Result<super::out::Action> {
     let mut next = cfg.clone();
     next.set(&format!("envs.{env}.backup_at"), at)?;
-    next.set(&format!("envs.{env}.backup_keep_days"), &keep_days.to_string())?;
+    next.set(
+        &format!("envs.{env}.backup_keep_days"),
+        &keep_days.to_string(),
+    )?;
     let mut a = schedule(&next, env, true)?;
     a.steps.retain(|s| !s.starts_with("load it:"));
     a.steps.push(LOAD_STEP.to_string());
-    a.steps.push(format!("keep the exports of the last {keep_days} days"));
+    a.steps
+        .push(format!("keep the exports of the last {keep_days} days"));
     if dry_run {
         return Ok(a);
     }
@@ -957,7 +968,11 @@ fn schedule_load(env: &str) -> anyhow::Result<()> {
             .args(["bootout", &format!("gui/{uid}/{}", schedule_label(env))])
             .output();
         let out = crate::ctx::command("launchctl")
-            .args(["bootstrap", &format!("gui/{uid}"), &path.display().to_string()])
+            .args([
+                "bootstrap",
+                &format!("gui/{uid}"),
+                &path.display().to_string(),
+            ])
             .output()?;
         anyhow::ensure!(
             out.status.success(),
@@ -965,7 +980,9 @@ fn schedule_load(env: &str) -> anyhow::Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     } else {
-        let reload = crate::ctx::command("systemctl").args(["--user", "daemon-reload"]).output()?;
+        let reload = crate::ctx::command("systemctl")
+            .args(["--user", "daemon-reload"])
+            .output()?;
         anyhow::ensure!(
             reload.status.success(),
             "the scheduler did not read the daily export: {}",

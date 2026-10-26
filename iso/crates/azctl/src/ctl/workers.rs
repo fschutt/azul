@@ -111,14 +111,27 @@ pub struct WorkerConfig {
 /// A file that does not read as TOML.
 pub fn wrangler_config(text: &str, env: &str) -> anyhow::Result<WorkerConfig> {
     let doc: toml::Table = toml::from_str(text)?;
-    let section = doc.get("env").and_then(|e| e.get(env)).and_then(|e| e.as_table());
+    let section = doc
+        .get("env")
+        .and_then(|e| e.get(env))
+        .and_then(|e| e.as_table());
     let get = |key: &str| section.and_then(|s| s.get(key)).or_else(|| doc.get(key));
-    let text_of = |key: &str| get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let text_of = |key: &str| {
+        get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     let vars = get("vars")
         .and_then(|v| v.as_table())
         .map(|t| {
             t.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string)))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.as_str().map_or_else(|| v.to_string(), str::to_string),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -126,7 +139,11 @@ pub fn wrangler_config(text: &str, env: &str) -> anyhow::Result<WorkerConfig> {
         .get("triggers")
         .and_then(|t| t.get("crons"))
         .and_then(|c| c.as_array())
-        .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let domains = section
         .and_then(|s| s.get("routes"))
@@ -134,7 +151,11 @@ pub fn wrangler_config(text: &str, env: &str) -> anyhow::Result<WorkerConfig> {
         .map(|a| {
             a.iter()
                 .filter(|r| r.get("custom_domain").and_then(|c| c.as_bool()) == Some(true))
-                .filter_map(|r| r.get("pattern").and_then(|p| p.as_str()).map(str::to_string))
+                .filter_map(|r| {
+                    r.get("pattern")
+                        .and_then(|p| p.as_str())
+                        .map(str::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -156,7 +177,10 @@ pub const DOMAIN_KEY: &str = "domain";
 /// `base` with the environment's own Worker settings over it: an upper-case name is a setting
 /// of the Worker, [`DOMAIN_KEY`] the address it answers at.
 #[must_use]
-pub fn with_overrides(mut base: WorkerConfig, overrides: &BTreeMap<String, String>) -> WorkerConfig {
+pub fn with_overrides(
+    mut base: WorkerConfig,
+    overrides: &BTreeMap<String, String>,
+) -> WorkerConfig {
     for (k, v) in overrides {
         if k == DOMAIN_KEY {
             let d = v.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -173,7 +197,9 @@ pub fn with_overrides(mut base: WorkerConfig, overrides: &BTreeMap<String, Strin
 pub fn is_var_name(name: &str) -> bool {
     !name.is_empty()
         && name.starts_with(|c: char| c.is_ascii_uppercase())
-        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The settings of `worker` in `env`, for a change: refused for an environment `wrangler.toml`
@@ -202,7 +228,10 @@ pub fn wrangler_text(worker: Worker) -> &'static str {
 /// A file that does not read as TOML (a build of azctl with a broken one).
 pub fn config_of(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Result<WorkerConfig> {
     let base = wrangler_config(wrangler_text(worker), env)?;
-    Ok(with_overrides(base, &cfg.env_config(env).worker_settings(worker.name())))
+    Ok(with_overrides(
+        base,
+        &cfg.env_config(env).worker_settings(worker.name()),
+    ))
 }
 
 /// Where its build lands in a checkout of the source (`worker-build`'s output folder), when
@@ -251,7 +280,9 @@ pub fn bundle_modules(dir: &Path, main_module: &str) -> anyhow::Result<Vec<Modul
                 stack.push(path);
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(dir) else { continue };
+            let Ok(rel) = path.strip_prefix(dir) else {
+                continue;
+            };
             let name = rel.to_string_lossy().replace('\\', "/");
             if let Some(content_type) = module_type(&name) {
                 out.push(Module {
@@ -313,7 +344,9 @@ pub fn multipart(boundary: &str, metadata: &Value, modules: &[Module]) -> Vec<u8
     let mut part = |name: &str, filename: Option<&str>, content_type: &str, body: &[u8]| {
         b.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         let disposition = match filename {
-            Some(f) => format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{f}\"\r\n"),
+            Some(f) => {
+                format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{f}\"\r\n")
+            }
             None => format!("Content-Disposition: form-data; name=\"{name}\"\r\n"),
         };
         b.extend_from_slice(disposition.as_bytes());
@@ -321,7 +354,12 @@ pub fn multipart(boundary: &str, metadata: &Value, modules: &[Module]) -> Vec<u8
         b.extend_from_slice(body);
         b.extend_from_slice(b"\r\n");
     };
-    part("metadata", None, "application/json", metadata.to_string().as_bytes());
+    part(
+        "metadata",
+        None,
+        "application/json",
+        metadata.to_string().as_bytes(),
+    );
     for m in modules {
         part(&m.name, Some(&m.name), m.content_type, &m.bytes);
     }
@@ -399,7 +437,11 @@ pub(super) fn stored_file(cfg: &CtlConfig, env: &str, file: &str) -> Option<Stri
 /// The secret rows of `worker`: which keys the stored file has a value for, which names
 /// Cloudflare holds (`None`: not asked).
 #[must_use]
-pub fn secret_rows(worker: Worker, stored: Option<&str>, at_cloudflare: Option<&[String]>) -> Vec<SecretRow> {
+pub fn secret_rows(
+    worker: Worker,
+    stored: Option<&str>,
+    at_cloudflare: Option<&[String]>,
+) -> Vec<SecretRow> {
     worker
         .target()
         .secrets
@@ -441,7 +483,12 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let listed: Option<Vec<Value>> = match (&acct, doc.cloudflare) {
         (Some(a), true) => api
-            .call(Provider::Cloudflare, "GET", &format!("/accounts/{a}/workers/scripts"), None)
+            .call(
+                Provider::Cloudflare,
+                "GET",
+                &format!("/accounts/{a}/workers/scripts"),
+                None,
+            )
             .await
             .ok()
             .and_then(|v| result(&v).as_array().cloned()),
@@ -454,7 +501,9 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
         };
         match config_of(cfg, env, w) {
             Ok(c) if !c.own_section => {
-                s.problem = Some(format!("no settings for the environment {env}: nothing is deployed for it"));
+                s.problem = Some(format!(
+                    "no settings for the environment {env}: nothing is deployed for it"
+                ));
             }
             Ok(c) => {
                 s.script = c.script.clone();
@@ -462,7 +511,9 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
                 s.domains = c.domains.clone();
                 if let Some(dir) = default_bundle(w) {
                     s.bundle = Some(dir.display().to_string());
-                    s.local_build = bundle_modules(&dir, &c.main_module).ok().map(|m| build_id(&m));
+                    s.local_build = bundle_modules(&dir, &c.main_module)
+                        .ok()
+                        .map(|m| build_id(&m));
                 }
             }
             Err(e) => s.problem = Some(format!("{e:#}")),
@@ -470,19 +521,40 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
         let stored = stored_file(cfg, env, w.target().file);
         let mut at_cf: Option<Vec<String>> = None;
         if let (Some(list), Some(a)) = (&listed, &acct) {
-            let row = list.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(s.script.as_str()));
+            let row = list
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(s.script.as_str()));
             s.deployed = Some(row.is_some());
-            s.modified_on = row.and_then(|r| r.get("modified_on")).and_then(Value::as_str).map(str::to_string);
+            s.modified_on = row
+                .and_then(|r| r.get("modified_on"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
             if row.is_some() {
                 let base = format!("/accounts/{a}/workers/scripts/{}", s.script);
                 at_cf = api
-                    .call(Provider::Cloudflare, "GET", &format!("{base}/secrets"), None)
+                    .call(
+                        Provider::Cloudflare,
+                        "GET",
+                        &format!("{base}/secrets"),
+                        None,
+                    )
                     .await
                     .ok()
                     .and_then(|v| result(&v).as_array().cloned())
-                    .map(|a| a.iter().filter_map(|x| x.get("name").and_then(Value::as_str).map(str::to_string)).collect());
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| {
+                                x.get("name").and_then(Value::as_str).map(str::to_string)
+                            })
+                            .collect()
+                    });
                 s.deployed_build = api
-                    .call(Provider::Cloudflare, "GET", &format!("{base}/settings"), None)
+                    .call(
+                        Provider::Cloudflare,
+                        "GET",
+                        &format!("{base}/settings"),
+                        None,
+                    )
                     .await
                     .ok()
                     .and_then(|v| deployed_build(result(&v)));
@@ -522,7 +594,9 @@ fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
     account(cfg, env).ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
-            format!("Cloudflare's account id is not in the secrets store ({env}/cloudflare.account_id)"),
+            format!(
+                "Cloudflare's account id is not in the secrets store ({env}/cloudflare.account_id)"
+            ),
         )
     })
 }
@@ -530,7 +604,12 @@ fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
 /// Sends `worker` every secret the secrets store holds for it ([`secrets::push`], the CLI's
 /// `secrets push`: one request each, never printed); the plan names them, never a value, and is
 /// refused before the Worker's first deploy (Cloudflare keeps secrets only for a script it has).
-pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn push_secrets(
+    cfg: &CtlConfig,
+    env: &str,
+    worker: Worker,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let acct = need_account(cfg, env)?;
     let c = config_for_change(cfg, env, worker)?;
     let stored = stored_file(cfg, env, worker.target().file);
@@ -543,28 +622,48 @@ pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: b
     for r in rows.iter().filter(|r| r.stored) {
         a.steps.push(format!("send {}", r.var));
     }
-    let missing: Vec<&str> = rows.iter().filter(|r| !r.stored).map(|r| r.var.as_str()).collect();
+    let missing: Vec<&str> = rows
+        .iter()
+        .filter(|r| !r.stored)
+        .map(|r| r.var.as_str())
+        .collect();
     if !missing.is_empty() {
-        a.warnings.push(format!("not stored, not sent: {}", missing.join(", ")));
+        a.warnings
+            .push(format!("not stored, not sent: {}", missing.join(", ")));
     }
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let listed = api
-        .call(Provider::Cloudflare, "GET", &format!("/accounts/{acct}/workers/scripts"), None)
+        .call(
+            Provider::Cloudflare,
+            "GET",
+            &format!("/accounts/{acct}/workers/scripts"),
+            None,
+        )
         .await
         .ok()
         .and_then(|v| result(&v).as_array().cloned());
-    let exists = listed.map(|l| l.iter().any(|r| r.get("id").and_then(Value::as_str) == Some(c.script.as_str())));
+    let exists = listed.map(|l| {
+        l.iter()
+            .any(|r| r.get("id").and_then(Value::as_str) == Some(c.script.as_str()))
+    });
     if exists == Some(false) {
         return Err(out::err(
             out::REFUSED,
-            format!("{} is not deployed yet: deploy it first, then send its secrets", c.script),
+            format!(
+                "{} is not deployed yet: deploy it first, then send its secrets",
+                c.script
+            ),
         ));
     }
     a.details = json!({ "worker": worker.name(), "script": c.script });
     if dry_run {
         return Ok(a);
     }
-    anyhow::ensure!(!a.steps.is_empty(), "the secrets store holds no secret for {}", worker.name());
+    anyhow::ensure!(
+        !a.steps.is_empty(),
+        "the secrets store holds no secret for {}",
+        worker.name()
+    );
     secrets::push(cfg, env, worker.target(), false).await?;
     a.finish(json!({ "sent": a.steps.len() }));
     Ok(a)
@@ -585,7 +684,10 @@ pub async fn deploy(
     let dir = bundle.or_else(|| default_bundle(worker)).ok_or_else(|| {
         out::err(
             out::NOT_FOUND,
-            format!("no build of the {} on this computer: choose the folder of one", worker.name()),
+            format!(
+                "no build of the {} on this computer: choose the folder of one",
+                worker.name()
+            ),
         )
     })?;
     let modules = bundle_modules(&dir, &c.main_module)?;
@@ -601,16 +703,27 @@ pub async fn deploy(
         dry_run,
         format!("upload build {build} as {}", c.script),
     );
-    a.steps.push(format!("upload {} files of {} as the Worker {}", modules.len(), dir.display(), c.script));
-    a.steps.push(format!("with {} settings; the secrets Cloudflare holds stay", c.vars.len()));
+    a.steps.push(format!(
+        "upload {} files of {} as the Worker {}",
+        modules.len(),
+        dir.display(),
+        c.script
+    ));
+    a.steps.push(format!(
+        "with {} settings; the secrets Cloudflare holds stay",
+        c.vars.len()
+    ));
     if !c.crons.is_empty() {
-        a.steps.push(format!("its schedule: {}", c.crons.join(", ")));
+        a.steps
+            .push(format!("its schedule: {}", c.crons.join(", ")));
     }
     for d in &c.domains {
         a.steps.push(format!("it answers at {d}"));
     }
     if worker == Worker::TokenServer && c.vars.get("MAP_KEYS").is_none_or(|v| v.trim().is_empty()) {
-        a.warnings.push("no cluster-map key: the token server sells nothing until it has one".to_string());
+        a.warnings.push(
+            "no cluster-map key: the token server sells nothing until it has one".to_string(),
+        );
     }
     a.details = json!({ "worker": worker.name(), "script": c.script, "build": build, "domains": c.domains });
     if dry_run {
@@ -621,22 +734,37 @@ pub async fn deploy(
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let base = format!("/accounts/{acct}/workers/scripts/{}", c.script);
     let crons: Vec<Value> = c.crons.iter().map(|x| json!({ "cron": x })).collect();
-    api.call(Provider::Cloudflare, "PUT", &format!("{base}/schedules"), Some(Value::Array(crons)))
-        .await
-        .map_err(|e| api.halfway(e, "deploy it again"))?;
+    api.call(
+        Provider::Cloudflare,
+        "PUT",
+        &format!("{base}/schedules"),
+        Some(Value::Array(crons)),
+    )
+    .await
+    .map_err(|e| api.halfway(e, "deploy it again"))?;
     // only the custom domains answer, not a workers.dev address
-    api.call(Provider::Cloudflare, "POST", &format!("{base}/subdomain"), Some(json!({ "enabled": false })))
-        .await
-        .map_err(|e| api.halfway(e, "deploy it again"))?;
+    api.call(
+        Provider::Cloudflare,
+        "POST",
+        &format!("{base}/subdomain"),
+        Some(json!({ "enabled": false })),
+    )
+    .await
+    .map_err(|e| api.halfway(e, "deploy it again"))?;
     let zone = secrets::provider(cfg, env, "cloudflare", "zone_id");
     for d in &c.domains {
         let mut body = json!({ "environment": "production", "hostname": d, "service": c.script });
         if let Some(z) = &zone {
             body["zone_id"] = json!(z);
         }
-        api.call(Provider::Cloudflare, "PUT", &format!("/accounts/{acct}/workers/domains"), Some(body))
-            .await
-            .map_err(|e| api.halfway(e, "deploy it again"))?;
+        api.call(
+            Provider::Cloudflare,
+            "PUT",
+            &format!("/accounts/{acct}/workers/domains"),
+            Some(body),
+        )
+        .await
+        .map_err(|e| api.halfway(e, "deploy it again"))?;
         say!("{}: answers at {d}", c.script);
     }
     a.finish(json!({ "build": build, "script": c.script }));
@@ -659,21 +787,29 @@ async fn upload(
         )
     })?;
     let path = format!("/accounts/{acct}/workers/scripts/{}", c.script);
-    let mock = crate::ctx::var("AZLIN_PROVIDER_API").ok().filter(|m| !m.trim().is_empty());
+    let mock = crate::ctx::var("AZLIN_PROVIDER_API")
+        .ok()
+        .filter(|m| !m.trim().is_empty());
     let url = super::providers::call_url(Provider::Cloudflare, mock.as_deref(), &path);
     let boundary = format!("azctl-{build}");
     let body = multipart(&boundary, &metadata(c, build), modules);
     let r = super::testing::http_client()
         .put(&url)
         .bearer_auth(token)
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .body(body)
         .send()
         .await?;
     let st = r.status();
     let v = super::providers::body_value(&r.bytes().await?);
     if matches!(st.as_u16(), 401 | 403) {
-        return Err(out::err(out::DENIED, format!("the upload of {}: {st} {v}", c.script)));
+        return Err(out::err(
+            out::DENIED,
+            format!("the upload of {}: {st} {v}", c.script),
+        ));
     }
     anyhow::ensure!(st.is_success(), "the upload of {}: {st} {v}", c.script);
     Ok(())

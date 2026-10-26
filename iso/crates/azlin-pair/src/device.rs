@@ -155,17 +155,26 @@ impl DeviceInfo {
     /// spans lines, another scheme, an approval key that is not P-256 (required of an approver).
     pub fn check(&self, approver: bool) -> Result<(), PairError> {
         let n = self.name.chars().count();
-        if n == 0 || n > NAME_MAX || self.name.chars().any(char::is_control) || self.name.trim() != self.name {
+        if n == 0
+            || n > NAME_MAX
+            || self.name.chars().any(char::is_control)
+            || self.name.trim() != self.name
+        {
             return Err(PairError::Invalid(format!(
                 "a device name is one line of 1 to {NAME_MAX} characters without spaces at its ends"
             )));
         }
         if self.scheme != SCHEME {
-            return Err(PairError::Invalid(format!("scheme {}, not {SCHEME}", self.scheme)));
+            return Err(PairError::Invalid(format!(
+                "scheme {}, not {SCHEME}",
+                self.scheme
+            )));
         }
         let has_key = !self.approval_public.is_empty();
         if has_key && p256::ecdsa::VerifyingKey::from_sec1_bytes(&self.approval_public).is_err() {
-            return Err(PairError::Invalid("the approval key is not a P-256 public key".into()));
+            return Err(PairError::Invalid(
+                "the approval key is not a P-256 public key".into(),
+            ));
         }
         if approver && !has_key {
             return Err(PairError::Invalid("an approver has an approval key".into()));

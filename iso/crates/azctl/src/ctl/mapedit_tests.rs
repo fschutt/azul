@@ -72,7 +72,11 @@ fn a_chunk_is_four_data_and_two_spare_pieces_fixed_by_the_protocol() {
     assert_eq!(Shape::PROTOCOL, Shape { data: 4, spare: 2 });
     assert_eq!(Shape::PROTOCOL.pieces(), 6);
     let doc = editor_doc("trial", "eu1", None, None, &[], 0, None);
-    assert_eq!(doc.shape, Shape::PROTOCOL, "the editor shows the protocol's shape");
+    assert_eq!(
+        doc.shape,
+        Shape::PROTOCOL,
+        "the editor shows the protocol's shape"
+    );
 }
 
 // ---- what a layout survives ----
@@ -97,7 +101,10 @@ fn three_servers_at_most_two_pieces_each_survive_a_server_but_not_a_datacenter()
 
 #[test]
 fn three_datacenters_at_most_two_pieces_each_survive_a_datacenter() {
-    let s = survival(&map_of(Rule::THREE_DCS_TWO_SERVERS, &[&[4, 4], &[4, 4], &[4, 4]]));
+    let s = survival(&map_of(
+        Rule::THREE_DCS_TWO_SERVERS,
+        &[&[4, 4], &[4, 4], &[4, 4]],
+    ));
     assert!(s.disk && s.server && s.dc);
     assert_eq!((s.per_server, s.per_dc), (1, 2));
 }
@@ -107,7 +114,10 @@ fn with_two_servers_the_three_server_rule_loosens_and_one_server_holds_three_pie
     let s = survival(&map_of(Rule::THREE_SERVERS, &[&[6, 6]]));
     assert!(s.placeable && s.loosened);
     assert_eq!(s.per_server, 3);
-    assert!(!s.server, "losing a server leaves 3 of the 4 pieces a chunk needs");
+    assert!(
+        !s.server,
+        "losing a server leaves 3 of the 4 pieces a chunk needs"
+    );
 }
 
 #[test]
@@ -157,7 +167,11 @@ fn every_starting_rule_says_what_it_survives_on_the_map_at_hand() {
     let m = map_of(Rule::ONE_SERVER, &[&[12, 12, 12]]);
     let options = rule_options(&m);
     assert_eq!(options.len(), RuleChoice::PRESETS.len());
-    let current: Vec<RuleChoice> = options.iter().filter(|o| o.current).map(|o| o.choice).collect();
+    let current: Vec<RuleChoice> = options
+        .iter()
+        .filter(|o| o.current)
+        .map(|o| o.choice)
+        .collect();
     assert_eq!(current, vec![RuleChoice::OneServer]);
     let three = options
         .iter()
@@ -169,7 +183,10 @@ fn every_starting_rule_says_what_it_survives_on_the_map_at_hand() {
         .iter()
         .find(|o| o.choice == RuleChoice::ThreeDcs)
         .expect("three datacenters is offered");
-    assert!(dcs.survives.loosened && !dcs.survives.dc, "one datacenter cannot hold that rule");
+    assert!(
+        dcs.survives.loosened && !dcs.survives.dc,
+        "one datacenter cannot hold that rule"
+    );
     assert_eq!(dcs.needs_dcs, 3);
 }
 
@@ -191,21 +208,45 @@ fn a_map_with_its_own_limits_offers_them_as_custom_beside_the_starting_points() 
     assert_eq!(RuleChoice::of(Rule::THREE_DCS), RuleChoice::ThreeDcs);
     let options = rule_options(&map_of(custom, &[&[4, 4, 4]]));
     assert_eq!(options.len(), RuleChoice::PRESETS.len() + 1);
-    assert!(options.last().is_some_and(|o| o.current && o.choice.name() == "custom"));
+    assert!(options
+        .last()
+        .is_some_and(|o| o.current && o.choice.name() == "custom"));
 }
 
 #[test]
 fn a_custom_rule_with_limits_that_make_no_sense_is_refused() {
-    assert!(!RuleChoice::Custom { per_server: 3, per_dc: 2 }.limits_ok());
-    assert!(!RuleChoice::Custom { per_server: 0, per_dc: 2 }.limits_ok());
-    assert!(!RuleChoice::Custom { per_server: 2, per_dc: 7 }.limits_ok());
-    assert!(RuleChoice::Custom { per_server: 2, per_dc: 6 }.limits_ok());
+    assert!(!RuleChoice::Custom {
+        per_server: 3,
+        per_dc: 2
+    }
+    .limits_ok());
+    assert!(!RuleChoice::Custom {
+        per_server: 0,
+        per_dc: 2
+    }
+    .limits_ok());
+    assert!(!RuleChoice::Custom {
+        per_server: 2,
+        per_dc: 7
+    }
+    .limits_ok());
+    assert!(RuleChoice::Custom {
+        per_server: 2,
+        per_dc: 6
+    }
+    .limits_ok());
     let m = map_of(Rule::ONE_SERVER, &[&[12]]);
     let mut d = draft_on(&m);
     let bad = Edit::SetRule {
-        rule: RuleChoice::Custom { per_server: 3, per_dc: 2 },
+        rule: RuleChoice::Custom {
+            per_server: 3,
+            per_dc: 2,
+        },
     };
-    assert_eq!(apply_edit(&mut d, Some(&m), &bad, "felix", T0), Err(EditError::RuleLimits));
+    assert_eq!(
+        apply_edit(&mut d, Some(&m), &bad, "felix", T0),
+        Err(EditError::RuleLimits)
+    );
     assert!(d.steps.is_empty());
 }
 
@@ -259,7 +300,11 @@ fn the_picture_marks_new_changed_leaving_and_gone_things() {
     assert_eq!(tiles[1].servers[0].disks[0].state, DiskState::New);
     let servers = &tiles[0].servers;
     assert_eq!(servers[1].mark, Mark::Leaving, "s2 is emptied");
-    assert_eq!(servers[2].mark, Mark::Changed, "a disk of s3 gets a lower share");
+    assert_eq!(
+        servers[2].mark,
+        Mark::Changed,
+        "a disk of s3 gets a lower share"
+    );
     let half = servers[2].disks.iter().find(|k| k.id == s3).unwrap();
     assert_eq!((half.weight_milli, half.weight_was), (500, Some(1000)));
     let gone = servers[0].disks.iter().find(|k| k.id == s1).unwrap();
@@ -286,7 +331,10 @@ fn a_disk_that_was_out_before_is_history_and_not_drawn() {
 
 #[test]
 fn a_disk_moves_only_the_ways_its_life_allows() {
-    assert_eq!(next_states(DiskState::In), vec![DiskState::Draining, DiskState::Out]);
+    assert_eq!(
+        next_states(DiskState::In),
+        vec![DiskState::Draining, DiskState::Out]
+    );
     assert_eq!(
         next_states(DiskState::BurnIn),
         vec![DiskState::New, DiskState::In, DiskState::Out]
@@ -295,8 +343,17 @@ fn a_disk_moves_only_the_ways_its_life_allows() {
     let m = map_of(Rule::ONE_SERVER, &[&[12]]);
     let mut d = draft_on(&m);
     let disk = first_disk(&m, 1);
-    apply_edit(&mut d, Some(&m), &Edit::SetDiskState { disk, state: DiskState::Out }, "felix", T0)
-        .unwrap();
+    apply_edit(
+        &mut d,
+        Some(&m),
+        &Edit::SetDiskState {
+            disk,
+            state: DiskState::Out,
+        },
+        "felix",
+        T0,
+    )
+    .unwrap();
     let back = Edit::SetDiskState {
         disk,
         state: DiskState::In,
@@ -330,7 +387,10 @@ fn a_server_that_holds_data_can_be_removed_only_once_it_was_emptied_and_publishe
     let mut emptied = published.clone();
     map::drain_server(&mut emptied, 4).unwrap();
     let mut d = draft_on(&emptied);
-    assert_eq!(apply_edit(&mut d, Some(&emptied), &remove, "felix", T0), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&emptied), &remove, "felix", T0),
+        Ok(true)
+    );
     assert!(d.map.disks_of(4).all(|k| k.state == DiskState::Out));
     // a dead server goes at once: its pieces are rebuilt
     let mut d = draft_on(&published);
@@ -338,7 +398,10 @@ fn a_server_that_holds_data_can_be_removed_only_once_it_was_emptied_and_publishe
         server: 4,
         dead: true,
     };
-    assert_eq!(apply_edit(&mut d, Some(&published), &dead, "felix", T0), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &dead, "felix", T0),
+        Ok(true)
+    );
     assert_eq!(rebuilds(Some(&published), &d.map).len(), 4);
 }
 
@@ -441,7 +504,11 @@ fn the_first_map_says_it_is_the_first_and_lists_what_joins() {
             metro: String::new()
         }
     );
-    assert_eq!(lines.len(), 5, "the first map, its datacenter, its three servers");
+    assert_eq!(
+        lines.len(),
+        5,
+        "the first map, its datacenter, its three servers"
+    );
 }
 
 // ---- what stands in the way ----
@@ -462,7 +529,10 @@ fn a_rule_that_needs_three_servers_says_what_one_of_two_would_hold() {
         }),
         "{ps:?}"
     );
-    assert!(ps.iter().all(|p| !p.blocks()), "a loosened rule is a warning: {ps:?}");
+    assert!(
+        ps.iter().all(|p| !p.blocks()),
+        "a loosened rule is a warning: {ps:?}"
+    );
 }
 
 #[test]
@@ -524,7 +594,9 @@ fn a_waiting_server_and_an_empty_datacenter_are_said() {
         added_at: T0,
     });
     let ps = problems(Some(&published), Some(&d), None);
-    assert!(ps.contains(&Problem::Waiting { server: "s5".into() }));
+    assert!(ps.contains(&Problem::Waiting {
+        server: "s5".into()
+    }));
     assert!(ps.contains(&Problem::EmptyDc { name: "dc2".into() }));
 }
 
@@ -538,19 +610,34 @@ fn every_step_records_who_made_it_and_undo_takes_back_the_newest() {
         name: "dc2".into(),
         metro: "fra".into(),
     };
-    assert_eq!(apply_edit(&mut d, Some(&published), &add, "felix", T0), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &add, "felix", T0),
+        Ok(true)
+    );
     let rule = Edit::SetRule {
         rule: RuleChoice::ThreeServers,
     };
-    assert_eq!(apply_edit(&mut d, Some(&published), &rule, "anna", T0 + 5), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &rule, "anna", T0 + 5),
+        Ok(true)
+    );
     assert_eq!(d.steps.len(), 2);
     assert_eq!((d.steps[0].by.as_str(), d.steps[0].at), ("felix", T0));
     assert_eq!(d.steps[1].edit, rule);
     let with_dc = d.steps[1].before.clone();
-    assert_eq!(apply_edit(&mut d, Some(&published), &Edit::Undo, "felix", T0 + 9), Ok(true));
-    assert_eq!(d.map, with_dc, "the rule is as before, the datacenter stays");
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &Edit::Undo, "felix", T0 + 9),
+        Ok(true)
+    );
+    assert_eq!(
+        d.map, with_dc,
+        "the rule is as before, the datacenter stays"
+    );
     assert_eq!(d.steps.len(), 1);
-    assert_eq!(apply_edit(&mut d, Some(&published), &Edit::Undo, "felix", T0 + 9), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &Edit::Undo, "felix", T0 + 9),
+        Ok(true)
+    );
     assert!(same_content(&d.map, &published) && is_empty(Some(&published), &d));
     assert_eq!(
         apply_edit(&mut d, Some(&published), &Edit::Undo, "felix", T0 + 9),
@@ -583,7 +670,10 @@ fn an_edit_that_changes_nothing_records_no_step() {
     let same = Edit::SetRule {
         rule: RuleChoice::OneServer,
     };
-    assert_eq!(apply_edit(&mut d, Some(&published), &same, "felix", T0), Ok(false));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &same, "felix", T0),
+        Ok(false)
+    );
     assert!(d.steps.is_empty());
 }
 
@@ -595,13 +685,22 @@ fn a_datacenter_needs_a_name_and_one_the_map_has_not() {
         name: name.into(),
         metro: String::new(),
     };
-    assert_eq!(apply_edit(&mut d, Some(&published), &edit("  "), "f", T0), Err(EditError::DcName));
-    assert_eq!(apply_edit(&mut d, Some(&published), &edit("a\nb"), "f", T0), Err(EditError::DcName));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &edit("  "), "f", T0),
+        Err(EditError::DcName)
+    );
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &edit("a\nb"), "f", T0),
+        Err(EditError::DcName)
+    );
     assert_eq!(
         apply_edit(&mut d, Some(&published), &edit("DC1"), "f", T0),
         Err(EditError::DcExists { name: "DC1".into() })
     );
-    assert_eq!(apply_edit(&mut d, Some(&published), &edit("fsn1-dc14"), "f", T0), Ok(true));
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &edit("fsn1-dc14"), "f", T0),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -610,8 +709,16 @@ fn emptying_a_server_with_nothing_to_empty_is_refused() {
     map::drain_server(&mut published, 4).unwrap();
     let mut d = draft_on(&published);
     assert_eq!(
-        apply_edit(&mut d, Some(&published), &Edit::DrainServer { server: 4 }, "f", T0),
-        Err(EditError::NothingToEmpty { server: "s4".into() })
+        apply_edit(
+            &mut d,
+            Some(&published),
+            &Edit::DrainServer { server: 4 },
+            "f",
+            T0
+        ),
+        Err(EditError::NothingToEmpty {
+            server: "s4".into()
+        })
     );
 }
 
@@ -657,7 +764,10 @@ fn the_editor_shows_the_changes_steps_space_and_protection_before_and_after() {
     assert_eq!(doc.draft_epoch, Some(2));
     assert_eq!(doc.rule, Some(RuleChoice::ThreeServers));
     assert!(doc.before.is_some_and(|b| !b.server));
-    assert!(doc.after.server, "three servers, 2 pieces each, survive a server");
+    assert!(
+        doc.after.server,
+        "three servers, 2 pieces each, survive a server"
+    );
     assert_eq!(
         doc.changes,
         vec![Change::Rule {
@@ -695,7 +805,14 @@ fn a_change_that_raises_protection_needs_no_typed_word() {
     let published = map_of(Rule::ONE_SERVER, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
     d.map.rule = Rule::THREE_SERVERS;
-    let p = preview(Some(&published), &d, &plan_of(&published, &d, 6_000_000_000_000), &[], &[], &[]);
+    let p = preview(
+        Some(&published),
+        &d,
+        &plan_of(&published, &d, 6_000_000_000_000),
+        &[],
+        &[],
+        &[],
+    );
     assert!(p.ok, "{:?}", p.problems);
     assert!(!p.drops && p.confirm_word.is_none());
     assert!(p.after.server && p.before.is_some_and(|b| !b.server));
@@ -708,13 +825,23 @@ fn a_change_that_lowers_protection_needs_the_clusters_name_typed() {
     let published = map_of(Rule::THREE_SERVERS, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
     d.map.rule = Rule::ONE_SERVER;
-    let p = preview(Some(&published), &d, &plan_of(&published, &d, 0), &[], &[], &[]);
+    let p = preview(
+        Some(&published),
+        &d,
+        &plan_of(&published, &d, 0),
+        &[],
+        &[],
+        &[],
+    );
     assert!(p.drops);
     assert_eq!(p.confirm_word.as_deref(), Some("eu1"));
     assert!(!confirmed(&p, ""));
     assert!(!confirmed(&p, "yes"));
     assert!(confirmed(&p, " eu1 "));
-    assert!(!p.during.server, "while the data moves it is as safe as the weaker layout");
+    assert!(
+        !p.during.server,
+        "while the data moves it is as safe as the weaker layout"
+    );
 }
 
 #[test]
@@ -723,7 +850,14 @@ fn a_disk_that_goes_out_unemptied_is_rebuilt_and_counts_as_lowering_protection()
     let mut d = draft_on(&published);
     let disk = first_disk(&published, 1);
     map::set_disk_state(&mut d.map, disk, DiskState::Out).unwrap();
-    let p = preview(Some(&published), &d, &plan_of(&published, &d, 0), &[], &[], &[]);
+    let p = preview(
+        Some(&published),
+        &d,
+        &plan_of(&published, &d, 0),
+        &[],
+        &[],
+        &[],
+    );
     assert_eq!(p.rebuilds, vec![disk]);
     assert!(p.drops && p.confirm_word.is_some());
     assert!(p.problems.contains(&Problem::Rebuild {
@@ -737,9 +871,18 @@ fn two_unsettled_map_versions_stop_a_change_that_moves_data() {
     let published = map_of(Rule::ONE_SERVER, &[&[4, 4, 4]]);
     let mut d = draft_on(&published);
     d.map.rule = Rule::THREE_SERVERS;
-    let p = preview(Some(&published), &d, &plan_of(&published, &d, 0), &[], &[], &[3, 4]);
+    let p = preview(
+        Some(&published),
+        &d,
+        &plan_of(&published, &d, 0),
+        &[],
+        &[],
+        &[3, 4],
+    );
     assert!(!p.ok);
-    assert!(p.problems.contains(&Problem::StillMoving { epochs: vec![3, 4] }));
+    assert!(p
+        .problems
+        .contains(&Problem::StillMoving { epochs: vec![3, 4] }));
 }
 
 #[test]
@@ -765,7 +908,10 @@ fn a_server_heartbeat_shows_its_fill_and_what_its_pg_engine_moves() {
     };
     let n = crate::ctl::rebalance::node_fill_heartbeat("s1", 250, 1000, Some(&h), &[]);
     assert_eq!((n.used, n.total, n.fill_permille), (250, 1000, 250));
-    assert_eq!((n.remaining_bytes, n.rate, n.moved_bytes), (500, Some(50), 100));
+    assert_eq!(
+        (n.remaining_bytes, n.rate, n.moved_bytes),
+        (500, Some(50), 100)
+    );
     assert_eq!(n.state, crate::ctl::rebalance::MoveState::Rebalancing);
     let quiet = crate::ctl::rebalance::node_fill_heartbeat("s2", 0, 0, None, &[]);
     assert_eq!(quiet.state, crate::ctl::rebalance::MoveState::Idle);

@@ -443,9 +443,18 @@ fn the_macos_keychain_is_used_through_the_security_framework_never_through_a_pro
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(!src.contains("command(\"security\")"), "the macOS Keychain through the `security` program");
-    assert!(src.contains("passwords::get_generic_password("), "the Security framework reads it");
-    assert!(src.contains("passwords::set_generic_password("), "the Security framework writes it");
+    assert!(
+        !src.contains("command(\"security\")"),
+        "the macOS Keychain through the `security` program"
+    );
+    assert!(
+        src.contains("passwords::get_generic_password("),
+        "the Security framework reads it"
+    );
+    assert!(
+        src.contains("passwords::set_generic_password("),
+        "the Security framework writes it"
+    );
 }
 
 #[test]

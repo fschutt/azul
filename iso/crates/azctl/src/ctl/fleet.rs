@@ -2370,7 +2370,8 @@ mod move_tests {
     #[test]
     fn the_provisioning_script_travels_inside_azctl() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let on_disk = std::fs::read_to_string(iso.join("image").join("provision-rescue.sh")).unwrap();
+        let on_disk =
+            std::fs::read_to_string(iso.join("image").join("provision-rescue.sh")).unwrap();
         assert_eq!(PROVISION_SCRIPT, on_disk);
         assert!(PROVISION_SCRIPT.starts_with("#!/usr/bin/env bash"));
     }
@@ -2398,9 +2399,18 @@ mod move_tests {
         )
         .expect("a dry run");
         let said = out.text();
-        assert!(said.contains("root@203.0.113.10:/tmp/azlin-image.img.zst"), "{said}");
-        assert!(said.contains("the provisioning script built into azctl"), "{said}");
-        assert!(!said.contains("image/provision-rescue.sh"), "a checkout's file: {said}");
+        assert!(
+            said.contains("root@203.0.113.10:/tmp/azlin-image.img.zst"),
+            "{said}"
+        );
+        assert!(
+            said.contains("the provisioning script built into azctl"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("image/provision-rescue.sh"),
+            "a checkout's file: {said}"
+        );
     }
 
     /// With the firewall on and no operator address, an empty `admin_from` would mean "the admin

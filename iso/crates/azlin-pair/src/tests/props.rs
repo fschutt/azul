@@ -94,8 +94,14 @@ fn the_check_codes_differ_when_a_third_device_dialed_first() {
             ..owner.clone()
         };
         let (a, b) = (owner.transcript(), third.transcript());
-        assert_ne!(confirm_tag(&secret, Role::Phone, &a), confirm_tag(&secret, Role::Phone, &b));
-        assert_ne!(confirm_tag(&secret, Role::Mac, &a), confirm_tag(&secret, Role::Mac, &b));
+        assert_ne!(
+            confirm_tag(&secret, Role::Phone, &a),
+            confirm_tag(&secret, Role::Phone, &b)
+        );
+        assert_ne!(
+            confirm_tag(&secret, Role::Mac, &a),
+            confirm_tag(&secret, Role::Mac, &b)
+        );
         if check_code(&secret, &a) == check_code(&secret, &b) {
             equal += 1;
         }
@@ -139,14 +145,29 @@ fn every_part_of_the_transcript_changes_the_proofs_the_code_and_the_pair_key() {
         for v in changed {
             let t = v.transcript();
             assert_ne!(t, t0);
-            assert_ne!(confirm_tag(&secret, Role::Phone, &t), confirm_tag(&secret, Role::Phone, &t0));
-            assert_ne!(pair_key(&secret, &shared, &t), pair_key(&secret, &shared, &t0));
+            assert_ne!(
+                confirm_tag(&secret, Role::Phone, &t),
+                confirm_tag(&secret, Role::Phone, &t0)
+            );
+            assert_ne!(
+                pair_key(&secret, &shared, &t),
+                pair_key(&secret, &shared, &t0)
+            );
         }
         // and the roles' proofs and another secret differ too
-        assert_ne!(confirm_tag(&secret, Role::Phone, &t0), confirm_tag(&secret, Role::Mac, &t0));
+        assert_ne!(
+            confirm_tag(&secret, Role::Phone, &t0),
+            confirm_tag(&secret, Role::Mac, &t0)
+        );
         let other = Secret32::from_bytes(g.bytes32());
-        assert_ne!(confirm_tag(&secret, Role::Phone, &t0), confirm_tag(&other, Role::Phone, &t0));
-        assert_ne!(pair_key(&secret, &shared, &t0), pair_key(&other, &shared, &t0));
+        assert_ne!(
+            confirm_tag(&secret, Role::Phone, &t0),
+            confirm_tag(&other, Role::Phone, &t0)
+        );
+        assert_ne!(
+            pair_key(&secret, &shared, &t0),
+            pair_key(&other, &shared, &t0)
+        );
         let code = check_code(&secret, &t0);
         assert_eq!(code.len(), 6);
         assert!(code.bytes().all(|b| b.is_ascii_digit()));
@@ -162,7 +183,9 @@ fn the_check_code_is_the_hmac_as_a_number_mod_a_million() {
     let mut msg = b"azlin-pair-sas".to_vec();
     msg.extend_from_slice(&t.hash());
     let h = azlin_proto::hmac_sha256(secret.as_bytes(), &msg);
-    let n = h.iter().fold(0u64, |r, b| (r * 256 + u64::from(*b)) % 1_000_000);
+    let n = h
+        .iter()
+        .fold(0u64, |r, b| (r * 256 + u64::from(*b)) % 1_000_000);
     assert_eq!(check_code(&secret, &t), format!("{n:06}"));
 }
 
@@ -205,7 +228,12 @@ fn a_pairing_code_reads_back_as_written() {
     let mut g = Gen::new("qr-roundtrip");
     for _ in 0..300 {
         let qr = random_qr(&mut g);
-        assert_eq!(QrPayload::parse(&qr.text()), Ok(qr.clone()), "{}", qr.text());
+        assert_eq!(
+            QrPayload::parse(&qr.text()),
+            Ok(qr.clone()),
+            "{}",
+            qr.text()
+        );
     }
 }
 
@@ -258,9 +286,15 @@ fn a_sealed_frame_opens_only_unchanged_in_order_on_its_own_connection() {
         assert!(rx.open(&f2).is_err());
         // another connection's nonces, the other direction, another pair: never
         let other_conn = g.bytes32();
-        assert!(Sealer::new(&key, &pn, &other_conn, Direction::PhoneToMac).open(&f1).is_err());
-        assert!(Sealer::new(&key, &pn, &mn, Direction::MacToPhone).open(&f1).is_err());
+        assert!(Sealer::new(&key, &pn, &other_conn, Direction::PhoneToMac)
+            .open(&f1)
+            .is_err());
+        assert!(Sealer::new(&key, &pn, &mn, Direction::MacToPhone)
+            .open(&f1)
+            .is_err());
         let other_key = Secret32::from_bytes(g.bytes32());
-        assert!(Sealer::new(&other_key, &pn, &mn, Direction::PhoneToMac).open(&f1).is_err());
+        assert!(Sealer::new(&other_key, &pn, &mn, Direction::PhoneToMac)
+            .open(&f1)
+            .is_err());
     }
 }
