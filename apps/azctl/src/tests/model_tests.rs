@@ -177,12 +177,42 @@ fn a_typed_error_is_the_failure_an_error_document_would_be() {
         message: "no Turso URL for trial: run `azctl init`".into(),
         completed: Vec::new(),
         next: None,
+        peer: None,
+        address: None,
     };
     match of_answer(Err(f), Some("trial"), "status") {
         Parsed::Error(e) => {
             assert_eq!(e.kind, "not_configured");
             assert_eq!(e.message, "no Turso URL for trial");
             assert_eq!(e.head.env.as_deref(), Some("trial"));
+        }
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+/// Who did not answer, and where, reaches the banner from a typed call and from an error
+/// document alike.
+#[test]
+fn a_failure_keeps_who_did_not_answer_and_where() {
+    let f = azctl::api::Failure {
+        kind: "unreachable".into(),
+        message: "status: transport".into(),
+        peer: Some(azctl::api::Peer::ControlDb),
+        address: Some("127.0.0.1:8080".into()),
+        ..azctl::api::Failure::default()
+    };
+    match of_answer(Err(f), Some("dev"), "status") {
+        Parsed::Error(e) => {
+            assert_eq!(e.peer, Some(azctl::api::Peer::ControlDb));
+            assert_eq!(e.address.as_deref(), Some("127.0.0.1:8080"));
+        }
+        other => panic!("not an error: {other:?}"),
+    }
+    let doc = r#"{"contract":1,"command":"status","env":"live","at":1,"error":{"kind":"unreachable","message":"x","peer":"control_db","address":"azlin-live-me.turso.io"}}"#;
+    match parse(doc, Some(1)) {
+        Parsed::Error(e) => {
+            assert_eq!(e.peer, Some(azctl::api::Peer::ControlDb));
+            assert_eq!(e.address.as_deref(), Some("azlin-live-me.turso.io"));
         }
         other => panic!("not an error: {other:?}"),
     }

@@ -175,28 +175,100 @@ pub fn needs_confirmation(question: &str) -> anyhow::Error {
     )
 }
 
-/// The kind of `e`: a typed [`CtlError`] anywhere in its chain, else what its cause says (Turso
-/// or a node not answering, credentials refused), else `failed`.
-pub fn kind_of(e: &anyhow::Error) -> &'static str {
+/// Who did not answer, or refused (an error document's `peer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Peer {
+    /// The control database: Turso, or the local environment's own.
+    ControlDb,
+    /// Another address: a server, a provider's API.
+    Other,
+}
+
+/// What went wrong, typed: the error kind and, when the error names one, who did not answer or
+/// refused, at which address (`127.0.0.1:8080`, `azlin-live.turso.io`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub kind: &'static str,
+    pub peer: Option<Peer>,
+    pub address: Option<String>,
+}
+
+impl Trouble {
+    fn of(kind: &'static str) -> Trouble {
+        Trouble {
+            kind,
+            peer: None,
+            address: None,
+        }
+    }
+}
+
+/// `host:port` of `url` (the port only when the URL names one).
+fn address_of(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    })
+}
+
+/// The URL a transport error quotes (`error sending request for url (http://...)`).
+fn quoted_url(message: &str) -> Option<reqwest::Url> {
+    let rest = &message[message.find("url (")? + 5..];
+    reqwest::Url::parse(&rest[..rest.find(')')?]).ok()
+}
+
+/// Whether `url` is the control database's: Turso's, or its pipeline (the local one's).
+fn control_db_url(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|h| h.ends_with(".turso.io")) || url.path().starts_with("/v2/pipeline")
+}
+
+/// The one mapping from errors to what the GUI says of them: a typed [`CtlError`] anywhere in
+/// the chain, else what its cause says (Turso or a server not answering, credentials refused)
+/// with who and where, else `failed`.
+pub fn classify(e: &anyhow::Error) -> Trouble {
     use azlin_proto::hrana::HranaError;
     for cause in e.chain() {
         if let Some(c) = cause.downcast_ref::<CtlError>() {
-            return c.kind;
+            return Trouble::of(c.kind);
         }
         if let Some(h) = cause.downcast_ref::<HranaError>() {
-            return match h {
+            let kind = match h {
                 HranaError::Transport(_) => UNREACHABLE,
                 HranaError::Http(401 | 403, _) => DENIED,
-                _ => FAILED,
+                _ => return Trouble::of(FAILED),
+            };
+            let address = match h {
+                HranaError::Transport(m) => quoted_url(m).as_ref().and_then(address_of),
+                _ => None,
+            };
+            return Trouble {
+                kind,
+                peer: Some(Peer::ControlDb),
+                address,
             };
         }
         if let Some(r) = cause.downcast_ref::<reqwest::Error>() {
-            if r.is_connect() || r.is_timeout() {
-                return UNREACHABLE;
-            }
-            if matches!(r.status().map(|s| s.as_u16()), Some(401 | 403)) {
-                return DENIED;
-            }
+            let kind = if r.is_connect() || r.is_timeout() {
+                UNREACHABLE
+            } else if matches!(r.status().map(|s| s.as_u16()), Some(401 | 403)) {
+                DENIED
+            } else {
+                continue;
+            };
+            let peer = r.url().map(|u| {
+                if control_db_url(u) {
+                    Peer::ControlDb
+                } else {
+                    Peer::Other
+                }
+            });
+            return Trouble {
+                kind,
+                peer,
+                address: r.url().and_then(address_of),
+            };
         }
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             use std::io::ErrorKind;
@@ -208,11 +280,16 @@ pub fn kind_of(e: &anyhow::Error) -> &'static str {
                     | ErrorKind::TimedOut
                     | ErrorKind::NotConnected
             ) {
-                return UNREACHABLE;
+                return Trouble::of(UNREACHABLE);
             }
         }
     }
-    FAILED
+    Trouble::of(FAILED)
+}
+
+/// The kind of `e` ([`classify`]).
+pub fn kind_of(e: &anyhow::Error) -> &'static str {
+    classify(e).kind
 }
 
 /// The body of an error document.
@@ -231,17 +308,26 @@ pub struct ErrorFields {
     /// The command that finishes (or undoes) a run that stopped halfway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Who did not answer or refused ([`classify`]); absent when the error names nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Peer>,
+    /// Its address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 /// `e` as an error document's body.
 pub fn error_body(e: &anyhow::Error) -> ErrorBody {
     let half = e.downcast_ref::<HalfDone>();
+    let t = classify(e);
     ErrorBody {
         error: ErrorFields {
-            kind: kind_of(e),
+            kind: t.kind,
             message: format!("{e:#}"),
             completed: half.map(|h| h.completed.clone()).unwrap_or_default(),
             next: half.and_then(|h| h.next.clone()),
+            peer: t.peer,
+            address: t.address,
         },
     }
 }

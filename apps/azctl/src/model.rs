@@ -34,6 +34,10 @@ pub struct Failure {
     pub completed: Vec<String>,
     /// The command that finishes it (`next`).
     pub next: Option<String>,
+    /// Who did not answer or refused (`peer`, the library's [`azctl::api::Peer`]) and where
+    /// (`address`): the banner's words come from them.
+    pub peer: Option<azctl::api::Peer>,
+    pub address: Option<String>,
 }
 
 /// A result or action document.
@@ -1858,6 +1862,10 @@ fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
             })
             .unwrap_or_default(),
         next: e.get("next").and_then(Value::as_str).map(String::from),
+        peer: e
+            .get("peer")
+            .and_then(|p| serde_json::from_value(p.clone()).ok()),
+        address: e.get("address").and_then(Value::as_str).map(String::from),
     })
 }
 
@@ -2070,6 +2078,8 @@ pub fn of_answer(
             message: without_commands(&f.message),
             completed: f.completed.iter().map(|c| without_commands(c)).collect(),
             next: f.next,
+            peer: f.peer,
+            address: f.address,
         }),
     }
 }

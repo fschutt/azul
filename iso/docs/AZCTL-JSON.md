@@ -99,6 +99,12 @@ The command's own fields follow at the same level.
 | `denied` | Turso or a provider refused the credentials (401 / 403) | the message |
 | `failed` | anything else | the message |
 
+An `unreachable` or `denied` error names who did not answer or refused when its cause does:
+`peer` is `control_db` (Turso, or the local environment's own database) or `other` (a server, a
+provider), `address` its `host:port` (`127.0.0.1:8080`, `azlin-live-me.turso.io`). Both are absent
+when the error names nobody. The GUI words its banner from them (the local environment is not
+running; the control database does not answer) and keeps the message for its details.
+
 ## The action document
 
 Every mutating command (plan and run) answers with:

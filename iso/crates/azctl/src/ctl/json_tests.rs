@@ -137,6 +137,39 @@ fn the_kind_of_an_error_comes_from_its_cause() {
     );
 }
 
+/// The GUI's banners name who did not answer: the control database at its address (the local
+/// one on dev, Turso on trial and live), another address otherwise; nobody for a typed error.
+#[test]
+fn an_error_says_who_did_not_answer_and_where() {
+    let local = || -> anyhow::Error {
+        HranaError::Transport(
+            "error sending request for url (http://127.0.0.1:8080/v2/pipeline)".into(),
+        )
+        .into()
+    };
+    let t = out::classify(&local().context("status"));
+    assert_eq!(t.kind, "unreachable");
+    assert_eq!(t.peer, Some(out::Peer::ControlDb));
+    assert_eq!(t.address.as_deref(), Some("127.0.0.1:8080"));
+    let turso: anyhow::Error = HranaError::Transport(
+        "error sending request for url (https://azlin-live-me.turso.io/v2/pipeline)".into(),
+    )
+    .into();
+    let t = out::classify(&turso);
+    assert_eq!(t.peer, Some(out::Peer::ControlDb));
+    assert_eq!(t.address.as_deref(), Some("azlin-live-me.turso.io"));
+    let bare: anyhow::Error = HranaError::Transport("connection refused".into()).into();
+    let t = out::classify(&bare);
+    assert_eq!((t.kind, t.peer, t.address), ("unreachable", Some(out::Peer::ControlDb), None));
+    let typed = out::classify(&out::err(out::NOT_CONFIGURED, "no turso url"));
+    assert_eq!((typed.kind, typed.peer), ("not_configured", None));
+    let body = serde_json::to_value(out::error_body(&local())).unwrap();
+    assert_eq!(body["error"]["peer"], "control_db");
+    assert_eq!(body["error"]["address"], "127.0.0.1:8080");
+    let plain = serde_json::to_value(out::error_body(&anyhow::anyhow!("x"))).unwrap();
+    assert!(plain["error"].get("peer").is_none(), "absent when nobody is named");
+}
+
 #[test]
 fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
     let e = out::needs_confirmation("order 3 x EX-HDD in fsn1 (costs money)?");

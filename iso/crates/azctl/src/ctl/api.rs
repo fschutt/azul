@@ -65,7 +65,12 @@ pub struct Failure {
     pub completed: Vec<String>,
     /// What finishes it.
     pub next: Option<String>,
+    /// Who did not answer or refused, and where ([`super::out::classify`]).
+    pub peer: Option<Peer>,
+    pub address: Option<String>,
 }
+
+pub use super::out::Peer;
 
 impl Failure {
     fn of(e: &anyhow::Error) -> Failure {
@@ -75,6 +80,8 @@ impl Failure {
             message: body.message,
             completed: body.completed,
             next: body.next,
+            peer: body.peer,
+            address: body.address,
         }
     }
 }
