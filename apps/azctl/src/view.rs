@@ -991,8 +991,9 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
 
 fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::BLOCKS));
-    let Some(Body::Status(st)) = slot(s, "status", "azctl-overview-status", &mut col).map(|d| &d.body) else {
-        col.add_child(pending(s, "status", "azctl-overview-status"));
+    let Some(Body::Status(st)) = slot(s, app, "status", "azctl-overview-status", &mut col).map(|d| &d.body) else {
+        // no data: what this environment is and what gets it going, never a bare hourglass
+        col.add_child(overview_env(s, app));
         return col;
     };
     if !st.open_pages.is_empty() {
@@ -1041,13 +1042,60 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
+/// The Overview without its status: the environment, when its data last came, and what gets it
+/// going - on dev the local environment's light with its buttons, elsewhere how far Setup is.
+fn overview_env(s: &AzCtl, app: &RefAny) -> Dom {
+    let env = s.env_or_dev().to_string();
+    let fetched = s.slots.get("status").and_then(|x| x.fetched_at);
+    let last = fetched.map_or_else(|| t("azctl-overview-never"), |at| when(Some(at)));
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    if s.fetching("status") {
+        body.add_child(quiet(t_args(
+            "azctl-frame-fetching-what",
+            &[("what", Arg::from(t_label("azctl-overview-status")))],
+        )));
+    }
+    body.add_child(facts(vec![("azctl-overview-env-name", env.clone()), ("azctl-overview-last-data", last)]));
+    if env == "dev" {
+        let light = s.light();
+        body.add_child(hrow(
+            "gap: 8px; padding: 6px 0px; align-items: center;",
+            vec![light_badge(light.state), text(light.text.clone())],
+        ));
+        if let Some(d) = &light.detail {
+            body.add_child(quiet(d.clone()));
+        }
+        body.add_child(form_row(ui::light_buttons(app, light.state)));
+    } else {
+        let steps = crate::setup::steps();
+        let words = if crate::setup::status_doc(s).is_some() {
+            let (done, total) = crate::setup::progress(&steps, &crate::setup::states(s, &steps));
+            t_args(
+                "azctl-overview-setup-progress",
+                &[("done", Arg::from(done)), ("total", Arg::from(total))],
+            )
+        } else {
+            t("azctl-overview-setup-unknown")
+        };
+        body.add_child(quiet(words));
+        body.add_child(form_row(vec![button(
+            "azctl-trouble-open-setup",
+            "overview-open-setup",
+            app,
+            Act::Page(Page::Setup),
+        )]));
+    }
+    ui::card_help("azctl-overview-env", "azctl-overview-env-tip", Vec::new(), body)
+        .with_id(ids::id(ids::OVERVIEW_ENV))
+}
+
 // ==== Connections ====
 
 /// The Connections page: the drives, devices and open S3 connections, the nodes, the load
 /// balancer, the drive pool.
 fn connections(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    let Some(Body::Connections(c)) = slot(s, "connections", "azctl-connections-slot", &mut col).map(|d| &d.body)
+    let Some(Body::Connections(c)) = slot(s, app, "connections", "azctl-connections-slot", &mut col).map(|d| &d.body)
     else {
         col.add_child(pending(s, "connections", "azctl-connections-slot"));
         return col;

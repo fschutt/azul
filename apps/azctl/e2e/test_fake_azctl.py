@@ -23,12 +23,25 @@ class FakeAzctl(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="fake-azctl-test-")
         self.log = os.path.join(self.dir, "fake.log")
 
-    def run_fake(self, *args, env="dev"):
+    def run_fake(self, *args, env="dev", **extra):
         out = subprocess.run(
             [sys.executable, FAKE, "--json", "--env", env] + list(args),
             capture_output=True, text=True, timeout=60,
-            env=dict(os.environ, AZCTL_FAKE_LOG=self.log))
+            env=dict(os.environ, AZCTL_FAKE_LOG=self.log, **extra))
         return json.loads(out.stdout)
+
+    def test_a_kept_environment_after_a_restart_is_down_until_a_start(self):
+        down = dict(AZCTL_FAKE_DEV="down")
+        quick = self.run_fake("dev", "status", "--quick", **down)
+        self.assertEqual(quick["state"], "down")
+        self.assertFalse(any(n["alive"] for n in quick["nodes"]))
+        status = self.run_fake("status", **down)
+        self.assertEqual(status["error"]["kind"], "unreachable")
+        self.assertEqual(status["error"]["peer"], "control_db")
+        self.assertEqual(status["error"]["address"], "127.0.0.1:8080")
+        self.assertIn("blocks", self.run_fake("block", "placement"))
+        self.run_fake("dev", "up", **down)
+        self.assertEqual(self.run_fake("dev", "status", "--quick", **down)["state"], "running")
 
     def event_ids(self, doc):
         return [e["id"] for e in doc["events"]]

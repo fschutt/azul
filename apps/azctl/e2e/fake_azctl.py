@@ -33,7 +33,9 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   an Apply, `map key status|init` the key's state; `map apply --yes` is the action's run;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
-  the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
+  the default), is kept with nothing of it running (`down`, as after a restart of the computer:
+  `dev status` says down, every dev read of the fleet is `unreachable` at the control database)
+  or not there (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
   `--yes`) changes it; `dev status --quick` answers running or stopped, a full `dev status`,
   `dev keys` and `dev logs` of a stopped one the `no_environment` error; `dev up` prints its
   progress on stderr for a second and a half; `dev keys` lists the fixture's test drive and every
@@ -263,9 +265,10 @@ def emit(doc, code=0):
     sys.exit(code)
 
 
-def error(command, env, kind, message, code=1):
+def error(command, env, kind, message, code=1, **named):
+    """An error document; `named`: who did not answer and where (`peer`, `address`)."""
     emit({"contract": 1, "command": command, "env": env, "at": int(time.time()),
-          "error": {"kind": kind, "message": message}}, code)
+          "error": dict({"kind": kind, "message": message}, **named)}, code)
 
 
 def progress(line):
@@ -356,20 +359,39 @@ def calls_logged():
         return []
 
 
-def dev_running():
-    """Whether the local environment runs: AZCTL_FAKE_DEV, then every start and stop since."""
-    running = os.environ.get("AZCTL_FAKE_DEV", "running") != "stopped"
+def dev_state():
+    """The local environment: `running`, `down` (kept, nothing of it runs, as after a restart of
+    the computer) or `stopped`: AZCTL_FAKE_DEV, then every start and stop since."""
+    state = os.environ.get("AZCTL_FAKE_DEV", "running")
+    state = state if state in ("stopped", "down") else "running"
     for words, flags in dev_calls():
         if "--dry-run" in flags:
             continue
         if words[:2] == ["dev", "up"] or words[:3] == ["dev", "stack", "up"]:
-            running = True
+            state = "running"
         elif words[:2] == ["dev", "down"] and ("--wipe" not in flags or "--yes" in flags):
-            running = False
+            state = "stopped"
         elif words[:3] == ["dev", "stack", "down"] or (
                 words[:3] == ["dev", "stack", "wipe"] and "--yes" in flags):
-            running = False
-    return running
+            state = "stopped"
+    return state
+
+
+def dev_running():
+    """Whether the local environment runs."""
+    return dev_state() == "running"
+
+
+def down_status():
+    """`dev status` of a kept environment none of whose processes runs."""
+    doc = load("dev-status-quick.json")
+    doc["state"] = "down"
+    doc["nodes_up"] = 0
+    for n in doc["nodes"]:
+        n["alive"], n["pid"] = False, None
+    for x in doc["services"]:
+        x["alive"], x["pid"] = False, None
+    return doc
 
 
 def apps_local():
@@ -420,6 +442,10 @@ def dev(env, words, flags):
     """A `dev ...` command's document and exit code."""
     what = words[1] if len(words) > 1 else ""
     if what == "status":
+        if dev_state() == "down":
+            doc = down_status()
+            doc["apps_config"] = apps_config()
+            return doc, 0
         if "--quick" in flags:
             doc = load("dev-status-quick.json" if dev_running() else "dev-status-stopped.json")
             doc["apps_config"] = apps_config()
@@ -552,6 +578,12 @@ def main(argv):
         which, kind = failing.split("=", 1)
         if " ".join(words).startswith(which):
             error(which, env, kind, "the fake was told to fail %s with %s" % (which, kind))
+
+    # a kept local environment that does not run: its control database does not answer
+    if env == "dev" and words[:1] != ["dev"] and dev_state() == "down":
+        error(" ".join(words[:2]), env, "unreachable",
+              "transport: error sending request for url (http://127.0.0.1:8080/v2/pipeline)",
+              peer="control_db", address="127.0.0.1:8080")
 
     if words[:1] == ["dev"] and not (words[1:2] == ["drive"] and words[2:3] == ["delete"]) \
             and words[1:2] not in (["use-local"], ["use-default"]):
