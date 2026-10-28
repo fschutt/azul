@@ -87,7 +87,7 @@ zip = { workspace = true, optional = true }
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 # a VM's blank data disks unpack in-process (ctl/vm.rs), no zstd program: the binding azul-storage
 # pins, its libzstd 1.5.7 built by zstd-sys's build.rs (vetted: iso/supply-chain/config.toml)
-zstd = { version = "=0.13.3", default-features = false, optional = true }
+zstd = { version = "=0.14.3", default-features = false, optional = true }
 
 # the passphrase prompt turns the terminal's echo off itself (ctl/relkey.rs); this machine's memory
 # on macOS (ctl/procs.rs: sysctlbyname instead of the sysctl program). The local environment's

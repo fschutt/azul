@@ -2902,14 +2902,14 @@ version = "1.0.23"
 criteria = "safe-to-deploy"
 
 [[exemptions.zstd]]
-version = "0.13.3"
+version = "0.14.3"
 criteria = "safe-to-deploy"
-notes = "the zstd binding azctl unpacks a VM's blank disks with (ctl/vm.rs; the version azul-storage pins); not read."
+notes = "the zstd binding azctl unpacks a VM's blank disks with (ctl/vm.rs; the version azul-storage pins); 0.14.3 fixes RUSTSEC-2026-0391 (0.13.3 was exempted before); not read."
 
 [[exemptions.zstd-safe]]
-version = "7.3.0"
+version = "8.2.0"
 criteria = "safe-to-deploy"
-notes = "zstd's safe layer over zstd-sys; build.rs read (build-script-policy.toml); library not read."
+notes = "zstd's safe layer over zstd-sys; 8.2.0 fixes RUSTSEC-2026-0398 and -0403 (7.3.0 was exempted before); build.rs read (build-script-policy.toml); library not read."
 
 [[exemptions.zstd-sys]]
 version = "2.1.2+zstd.1.5.7"

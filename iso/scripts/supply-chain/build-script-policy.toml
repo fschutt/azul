@@ -1208,8 +1208,8 @@ reviewed = ["1.0.23:3609ee996f9b3c6e7f39fdb2a8d534b77bf806bf6379353b847cc8452a7e
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs reads CARGO_CFG_TARGET_ARCH / _OS and enables the std cfg on wasm32 and hermit; nothing else (read 7.3.0)"
-reviewed = ["7.3.0:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331"]
+reason = "build.rs reads CARGO_CFG_TARGET_ARCH / _OS and enables the std cfg on wasm32 and hermit; nothing else (read 7.3.0; 8.2.0's is the same bytes)"
+reviewed = ["8.2.0:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331"]
 
 [crate."zstd-sys"]  # build-script
 allow = true
