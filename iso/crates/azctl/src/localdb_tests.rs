@@ -437,6 +437,8 @@ impl HttpPost for OverHttp {
 
 #[tokio::test]
 async fn the_stand_in_answers_the_same_over_its_own_port() {
+    // reqwest's rustls needs a crypto provider, which another test may have installed or not
+    azinit::util::install_crypto_provider();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let db = standin();
