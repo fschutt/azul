@@ -108,17 +108,15 @@ async fn pipe(state: Arc<State>, port: u16, target: String, mut client: TcpStrea
     }
     let (mut cr, mut cw) = client.into_split();
     let (mut ur, mut uw) = upstream.into_split();
-    let r1 = rule.clone();
     let s1 = state.clone();
-    let a = tokio::spawn(async move { shape(&mut cr, &mut uw, r1, s1, port).await });
-    let b = tokio::spawn(async move { shape(&mut ur, &mut cw, rule, state, port).await });
+    let a = tokio::spawn(async move { shape(&mut cr, &mut uw, s1, port).await });
+    let b = tokio::spawn(async move { shape(&mut ur, &mut cw, state, port).await });
     let _ = tokio::join!(a, b);
 }
 
 async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
     r: &mut R,
     w: &mut W,
-    rule: Rule,
     state: Arc<State>,
     port: u16,
 ) {
@@ -129,15 +127,16 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        // live rules: a block set mid-stream resets the connection
-        let live = state
+        // live rules: a connection shaped once follows the rule as it is now, so a block set
+        // mid-stream resets it and a changed or cleared latency holds from its next bytes on
+        let rule = state
             .rules
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .get(&port)
             .cloned()
             .unwrap_or_default();
-        if live.block {
+        if rule.block {
             break;
         }
         seed ^= seed << 13;
