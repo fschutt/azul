@@ -5,6 +5,8 @@
 name = "azworker-watcher"
 version = "0.1.0"
 edition = "2021"
+# the workspace's license (iso/Cargo.toml); this crate is no member
+license = "MIT"
 publish = false
 
 [lib]
