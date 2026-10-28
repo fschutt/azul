@@ -30,23 +30,6 @@ yanked = "deny"
 # emSign intermediates (webpki-roots / webpki-root-certs 1.0.10, rustls-webpki 0.103.16). Those
 # three advisories are never ignored: a trust-store update is data, not new code.
 ignore = [
-    # rustls 0.23.45: the four advisories of 2026-10-14 are fixed in 0.23.46, published the same
-    # day and so inside the 14-day cooldown for new versions. Bump on or after 2026-10-28 and
-    # delete these four. None reaches this tree's configuration (aws-lc-rs provider, no ECH, no
-    # brotli feature, no custom session store).
-    { id = "RUSTSEC-2026-0346", reason = "Debug on client session values. The node and azctl use no custom ClientSessionStore and never format session values. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
-    { id = "RUSTSEC-2026-0347", reason = "buffered data sent to the outer server after an ECH rejection. Nothing here enables EchMode::Enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
-    { id = "RUSTSEC-2026-0348", reason = "brotli certificate decompression allocates before authentication. Only with rustls' non-default brotli feature, which this tree does not enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
-    # RUSTSEC-2026-0349 DOES reach this tree, unlike azul: the aws-lc-rs provider offers
-    # X25519MLKEM768 first, and reqwest's rustls clients (the control plane, ACME, releases) and
-    # the cluster's client keep rustls' default session store, so resumption is on. An on-path
-    # attacker who answers one handshake per server name with an X25519 ServerHello makes later
-    # handshakes to that name send only an X25519 share; a server that accepts it without a
-    # HelloRetryRequest then runs classical-only key exchange. The loss is post-quantum
-    # confidentiality of those sessions (recorded now, decrypted later); there is no key
-    # compromise and no authentication bypass (C:L). Accepted until the bump, which is due on
-    # 2026-10-28 and must not slip: delete this entry with it.
-    { id = "RUSTSEC-2026-0349", reason = "an unauthenticated ServerHello downgrades later handshakes to classical key exchange. Reaches us (aws-lc-rs offers X25519MLKEM768; resumption on): loss of post-quantum confidentiality only, no auth bypass. Fixed in 0.23.46; bump on 2026-10-28 when it leaves the cooldown." },
     # Unmaintained, no vulnerability and no fixed release. Each is reviewed at the weekly run; the
     # way out is named.
     { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained (archived). Only azctl, through age -> i18n-embed-fl -> i18n-config, which reads age's own embedded i18n.toml at build time; no input of ours is parsed by it. Goes when age moves off i18n-embed-fl." },

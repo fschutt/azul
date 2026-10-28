@@ -2013,8 +2013,9 @@ version = "1.1.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.45"
+version = "0.23.46"
 criteria = "safe-to-deploy"
+notes = "the release that fixes RUSTSEC-2026-0346 to -0349 (0.23.45 was exempted before); taken once past the 14-day floor (2026-10-28); not read."
 
 [[exemptions.rustls-native-certs]]
 version = "0.8.4"
