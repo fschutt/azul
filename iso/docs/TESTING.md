@@ -144,7 +144,9 @@ disk-hot-add, disk-evacuate, burnin-gate.
 The long ones (run one at a time, `--scenario`): restart-loop, delete-meta-and-log, partition-leader,
 latency, packet-loss, bandwidth, disk-slow, delete-cooloff, compaction, no-dns (VM mode), upgrade-panic,
 upgrade-hang, mixed-versions, node-replace, secret-rotation, master-rotation, bucket-move-under-load,
-list-under-churn, big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain, dns-outage
+list-under-churn, big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain, release-rollback
+(two ordered test releases, then `azctl rollback` refused by the floor and done with a signed permission),
+bad-config (a follower restarted on a node.toml cut in half and on one with another node's id and seed), dns-outage
 (process mode: one node reaches Turso by a name only a fake DNS server on the loopback knows; its
 primary resolver is a black hole, so the fallback answers; then every resolver goes silent and sqld
 restarts, so the next connection takes the last good answer; then the node restarts and finds Turso

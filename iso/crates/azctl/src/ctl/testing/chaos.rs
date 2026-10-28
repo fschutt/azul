@@ -379,6 +379,17 @@ pub const CATALOGUE: &[Scenario] = &[
         about: "a request row another key signed: refused before the CA hears of it, said once, the node's certificate untouched",
         needs_proxy: false,
         quick: false,
+    },    Scenario {
+        name: "release-rollback",
+        about: "two ordered test releases roll out; `azctl rollback` to the first is refused by every node without a downgrade permission (the floor) and done with one the release key signed; nothing acknowledged is lost",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "bad-config",
+        about: "a follower restarted with a node.toml it cannot use (cut in half; another node's id and seed): it never serves under a wrong identity, says why, the block goes on; its own file brings it back",
+        needs_proxy: false,
+        quick: false,
     },
 ];
 
@@ -419,7 +430,12 @@ pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expe
 }
 
 /// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
-pub const LOCAL_DISK_ONLY: &[&str] = &["corrupt-needle", "delete-meta-db", "delete-meta-and-log"];
+pub const LOCAL_DISK_ONLY: &[&str] = &[
+    "corrupt-needle",
+    "delete-meta-db",
+    "delete-meta-and-log",
+    "bad-config",
+];
 
 pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     let mut suite = Suite::new(&format!("chaos/{name}"));
@@ -3227,6 +3243,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "tls-bad-challenge" => super::chaos_tls::bad_challenge(cx, &mut suite).await,
         "tls-bad-csr" => super::chaos_tls::bad_csr(cx, &mut suite).await,
         "burnin-gate" => burnin_gate(cx, &mut suite, m).await,
+        "release-rollback" => super::chaos_ops::release_rollback(cx, &mut suite).await,
+        "bad-config" => super::chaos_ops::bad_config(cx, &mut suite).await,
         other => {
             suite
                 .run("known scenario", || async {
