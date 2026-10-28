@@ -1270,12 +1270,20 @@ mod tests {
             for want in [
                 "-C target-feature=+crt-static",
                 "-C relocation-model=pie",
-                "-C link-arg=-Wl,-z,pack-relative-relocs",
                 &format!("-C target-cpu={cpu}"),
             ] {
                 assert!(f.contains(want), "{triple}: {f} lacks {want}");
             }
             assert!(!f.contains("relocation-model=static"), "{f}");
+            // the linker is the pinned zig's `zig cc` (through cargo-zigbuild), which refuses
+            // `-z pack-relative-relocs` ("unsupported linker extension flag") and
+            // `--pack-dyn-relocs`: a flag it refuses fails every image build
+            for refused in ["pack-relative-relocs", "pack-dyn-relocs"] {
+                assert!(
+                    !f.contains(refused),
+                    "{triple}: zig cc refuses {refused}: {f}"
+                );
+            }
         }
     }
 
