@@ -2168,6 +2168,11 @@ version = "0.4.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha1]]
+version = "0.10.7"
+criteria = "safe-to-deploy"
+notes = "SHA-1 for azul-pay-sandbox, the local stack's payment sandbox (azul's examples/ since 55822a85; it refuses to start in a release build); locked since 2026-10-22 without an exemption; not read."
+
+[[exemptions.sha1]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
 
