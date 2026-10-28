@@ -454,7 +454,7 @@ pub fn unzip(zip_path: &Path, to: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut members = Vec::new();
     for i in 0..archive.len() {
         let m = archive.by_index(i)?;
-        let name = m.name().to_string();
+        let name = m.name()?.into_owned();
         if m.is_symlink() {
             anyhow::bail!("the artifact holds a link, {name}: refused");
         }

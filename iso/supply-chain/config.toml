@@ -1542,6 +1542,11 @@ criteria = "safe-to-deploy"
 version = "0.19.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.nix]]
+version = "0.31.3"
+criteria = "safe-to-deploy"
+notes = "unix calls for zip 9 (new with zip 9.0.3, unix targets only); its build script only sets cfg aliases; not read."
+
 [[exemptions.nom]]
 version = "7.1.3"
 criteria = "safe-to-deploy"
@@ -2379,8 +2384,9 @@ version = "1.13.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio]]
-version = "1.53.2"
+version = "1.53.3"
 criteria = "safe-to-deploy"
+notes = "the release that fixes RUSTSEC-2026-0386 (1.53.2 was exempted before); past the 14-day floor; not read."
 
 [[exemptions.tokio-macros]]
 version = "2.7.2"
@@ -2877,9 +2883,9 @@ version = "0.11.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "8.6.0"
+version = "9.0.3"
 criteria = "safe-to-deploy"
-notes = "image import-ci: GitHub hands a CI run's artifact over as a ZIP; default features off, deflate through flate2 (miniz_oxide); not read."
+notes = "image import-ci: GitHub hands a CI run's artifact over as a ZIP; default features off, deflate through flate2 (miniz_oxide). 9.0.3 fixes RUSTSEC-2026-0367 to -0369 (8.6.0 was exempted before); past the 14-day floor; not read."
 
 [[exemptions.zlib-rs]]
 version = "0.6.8"

@@ -588,6 +588,13 @@ review = "audited"
 reason = "build.rs is one cfg_aliases! call (wasm_browser, posix_minimal, netdev, bsd); no files, env or processes"
 reviewed = ["0.19.3:1a72fe58a155171b221a3c614e65ba46701d29c913f2a595320764ea9a7f6cf7"]
 
+[crate."nix"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs is one cfg_aliases! call (target_os groups: apple_targets, bsd, linux_android, solarish, ...) and three rustc-check-cfg lines; no files, env or processes (read 0.31.3, which zip 9 brings on unix)"
+reviewed = ["0.31.3:9f9debe95cce58beef3537972c14fdef017522dc3a1f4d38cc905c0340f68e7a"]
+
 [crate."noq"]  # build-script
 allow = true
 risk = "low"

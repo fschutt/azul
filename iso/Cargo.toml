@@ -36,7 +36,7 @@ azul-pay-sandbox = { path = "../../azul/examples/azul-pay-sandbox" }
 azul-pay = { path = "../../azul/examples/azul-pay" }
 
 # async + http
-tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }
 hyper = { version = "=1.11.1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "=0.1.21", features = ["tokio", "server", "server-auto", "server-graceful", "http1", "http2", "client", "client-legacy"] }
 http = "1.3"
@@ -105,7 +105,7 @@ s3s-aws = "=0.17.0"
 # that still talks to a remote (clone, pull, push) finds the work tree clean.
 gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
 # `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.0.3", default-features = false, features = ["deflate-flate2"] }
 
 # The image binary: fat LTO, abort on panic (init must never unwind), stripped.
 [profile.release]
