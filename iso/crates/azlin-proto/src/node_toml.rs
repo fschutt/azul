@@ -599,6 +599,24 @@ mod tests {
         assert_eq!(NodeToml::parse(old).unwrap().iroh, Iroh::default());
     }
 
+    /// A node.toml cut short or edited by hand fails to parse, and init and s3d log why (CHAOS27
+    /// bad-config). The broken line may be the node's seed or its Turso token: the error names
+    /// the line and the column, never the text, in its Display and its Debug alike.
+    #[test]
+    fn a_node_toml_that_does_not_parse_is_reported_by_line_never_by_its_text() {
+        let secret = "c2VjcmV0LXNlZWQtYnl0ZXMtdGhhdC1tdXN0LW5vdC1sZWFr";
+        for text in [
+            format!("node_id = 1\nseed = \"base64:{secret}\ncontrol_url = \"x\"\n"),
+            format!("node_id = 1\ncontrol_token = {secret}\n"),
+            format!("node_id = 1\nseed = \"base64:{secret}\"\n[[[\n"),
+        ] {
+            let e = NodeToml::parse(&text).expect_err("does not parse");
+            let shown = format!("{e} {e:?}");
+            assert!(!shown.contains(secret), "the error quotes node.toml: {shown}");
+            assert!(shown.contains("line "), "the error says where: {shown}");
+        }
+    }
+
     #[test]
     fn set_key_changes_one_key_and_keeps_every_other_one() {
         let n = NodeToml {
