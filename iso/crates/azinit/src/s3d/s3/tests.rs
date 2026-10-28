@@ -150,6 +150,24 @@ async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
     assert_eq!(got.len(), 3);
 }
 
+#[tokio::test]
+async fn a_body_read_to_its_end_can_be_drained_again() {
+    // a PUT reads the body to its end, its last chunk's write fails (the node is cut off), and
+    // the error path drains the rest of the body: the chaos scenario partition-leader aborted the
+    // node there ("Unfold must not be polled after it returned Poll::Ready(None)")
+    use std::time::Duration;
+    let one = futures::stream::iter([Ok::<Bytes, NodeError>(Bytes::from_static(b"a"))]);
+    let mut s = idle_limited(one, Duration::from_secs(5));
+    assert!(matches!(s.next().await, Some(Ok(_))));
+    assert!(s.next().await.is_none(), "the end");
+    assert!(s.next().await.is_none(), "and the end again");
+    let silent = futures::stream::pending::<Result<Bytes, NodeError>>();
+    let mut s = idle_limited(silent, Duration::from_millis(50));
+    assert!(matches!(s.next().await, Some(Err(NodeError::BodyTimeout))));
+    assert!(s.next().await.is_none(), "a timeout ends the body");
+    assert!(s.next().await.is_none(), "for good");
+}
+
 #[test]
 fn a_copy_never_serves_a_reported_object_again_under_a_new_key() {
     let block = azlin_proto::control::LinkBlock {
