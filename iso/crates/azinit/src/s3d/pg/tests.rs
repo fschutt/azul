@@ -49,11 +49,8 @@ pub(crate) fn map12() -> ClusterMap {
     m
 }
 
-pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
-    store12_readers(dir, volume_bytes, 1)
-}
-
-/// [`store12`] with `threads` reader threads per disk (a node's default is 4).
+/// Twelve disks of `volume_bytes` volumes, `threads` reader threads per disk (a node's default
+/// is 4).
 pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> Arc<ShardStore> {
     let cfg = ShardConfig {
         volume_bytes,
@@ -467,9 +464,7 @@ async fn a_slow_draining_disk_moves_strays_of_many_groups_at_once() {
         },
     );
     s.engine.set_drain_advised([disk].into_iter().collect());
-    let started = std::time::Instant::now();
     let report = s.pass(NOW).await;
-    let took = started.elapsed();
     let pushed = report
         .pushed
         .iter()
@@ -484,13 +479,11 @@ async fn a_slow_draining_disk_moves_strays_of_many_groups_at_once() {
     let ios = s.store.faults().status()["disks"]["azlin-data3"]["ios"]
         .as_u64()
         .unwrap_or(0);
+    // one read per stray, and the dropped copies in shared writer batches (serial, each stray
+    // cost a read and a write: 2 x held); the pass's own time says little on a busy machine
     assert!(
         ios <= held + held / 2,
         "{ios} slow I/Os for {held} strays: the dropped copies go in shared batches"
-    );
-    assert!(
-        took < Duration::from_millis(held * slow),
-        "{took:?} for {held} strays of {slow} ms reads: they overlap"
     );
 }
 

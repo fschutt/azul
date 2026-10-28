@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use azlin_proto::placement::{DiskId, PG_COUNT};
-use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST};
+use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
 
 use futures::StreamExt;
 
@@ -17,8 +17,12 @@ use super::budget::Budgets;
 use super::members::{Members, ReadFail};
 use super::plan::View;
 
-/// Strays of one page settled at once.
+/// Strays settled at once (a disk has four reader threads).
 const PUSH_PARALLEL: usize = 4;
+/// Strays gathered over consecutive groups before they are settled together. A draining disk
+/// holds one position per group, so a page of one group has about one stray: settled page by
+/// page they went one after another, each with a slow read and a slow write of its own.
+const PUSH_WINDOW: usize = 64;
 
 /// What one disk's stray pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,6 +98,7 @@ pub async fn push_strays(
             return out;
         }
     };
+    let mut window: Vec<(u32, ListEntry)> = Vec::new();
     for pg in groups {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -110,33 +115,39 @@ pub async fn push_strays(
             if let Some(last) = page.entries.last() {
                 after = Some((last.chunk, last.pos));
             }
-            let strays: Vec<&ListEntry> = page
-                .entries
-                .iter()
-                .filter(|e| view.home(pg, usize::from(e.pos)) != Some(disk))
-                .collect();
-            push_page(members, view, budgets, disk, pg, &strays, &mut out).await;
+            for e in page.entries.iter() {
+                if view.home(pg, usize::from(e.pos)) != Some(disk) {
+                    window.push((pg, e.clone()));
+                }
+                if window.len() >= PUSH_WINDOW {
+                    let w = std::mem::take(&mut window);
+                    push_window(members, view, budgets, disk, w, &mut out).await;
+                }
+            }
             if !page.more || page.entries.is_empty() || stop.load(Ordering::Relaxed) {
                 break;
             }
         }
     }
+    if !window.is_empty() && !stop.load(Ordering::Relaxed) {
+        push_window(members, view, budgets, disk, window, &mut out).await;
+    }
     out
 }
 
-/// One page of strays: ask their homes, copy what is absent, delete what is safe.
-async fn push_page(
+/// A window of strays (of any groups): ask their homes, copy what is absent, a few at once,
+/// then drop the copies that are safe together, so the disk's writer takes them in one batch.
+async fn push_window(
     members: &Members,
     view: &View,
     budgets: &Budgets,
     disk: DiskId,
-    pg: u32,
-    strays: &[&ListEntry],
+    strays: Vec<(u32, ListEntry)>,
     out: &mut Pushed,
 ) {
-    // the homes, grouped, so each is asked once per page
-    let mut by_home: Vec<(DiskId, Vec<&ListEntry>)> = Vec::new();
-    for &e in strays {
+    // the homes, grouped, so each is asked once per window
+    let mut by_home: Vec<(DiskId, Vec<(u32, ListEntry)>)> = Vec::new();
+    for (pg, e) in strays {
         let home = view
             .home(pg, usize::from(e.pos))
             .filter(|h| !view.away.contains(h));
@@ -145,47 +156,65 @@ async fn push_page(
             continue;
         };
         match by_home.iter_mut().find(|(h, _)| *h == home) {
-            Some((_, v)) => v.push(e),
-            None => by_home.push((home, vec![e])),
+            Some((_, v)) => v.push((pg, e)),
+            None => by_home.push((home, vec![(pg, e)])),
         }
     }
+    let mut items: Vec<(DiskId, ListEntry, ShardKey, Held)> = Vec::new();
     for (home, entries) in by_home {
-        let keys: Vec<ShardKey> = entries
-            .iter()
-            .map(|e| ShardKey {
-                pg,
-                chunk: e.chunk,
-                pos: e.pos,
-            })
-            .collect();
-        let held = match members.peek(home, keys.clone()).await {
-            Ok(h) => h,
-            Err(e) => {
-                out.left = out.left.saturating_add(entries.len() as u64);
-                out.errors.push(e);
-                continue;
+        for part in entries.chunks(MAX_PEEK) {
+            let keys: Vec<ShardKey> = part
+                .iter()
+                .map(|(pg, e)| ShardKey {
+                    pg: *pg,
+                    chunk: e.chunk,
+                    pos: e.pos,
+                })
+                .collect();
+            match members.peek(home, keys.clone()).await {
+                Ok(held) => items.extend(
+                    part.iter()
+                        .zip(keys)
+                        .zip(held)
+                        .map(|(((_, e), k), h)| (home, e.clone(), k, h)),
+                ),
+                Err(e) => {
+                    out.left = out.left.saturating_add(part.len() as u64);
+                    out.errors.push(e);
+                }
             }
-        };
-        // a few at once: a slow disk's reads and writes overlap, and its writer takes the
-        // dropped copies in one batch
-        let items: Vec<(ListEntry, ShardKey, Held)> = entries
-            .into_iter()
-            .cloned()
-            .zip(keys)
-            .zip(held)
-            .map(|((e, k), h)| (e, k, h))
-            .collect();
-        let mut runs = futures::stream::iter(items)
-            .map(|(e, k, h)| settle(members, view, budgets, disk, home, e, k, h))
-            .buffer_unordered(PUSH_PARALLEL);
-        while let Some(p) = runs.next().await {
-            out.add(p);
+        }
+    }
+    // a few at once: a slow disk's reads overlap
+    let mut safe: Vec<(ShardKey, [u8; 32])> = Vec::new();
+    let mut runs = futures::stream::iter(items)
+        .map(|(home, e, k, h)| async move {
+            let mut o = Pushed::default();
+            let blake3 = e.blake3;
+            let ok = settle(members, view, budgets, disk, home, e, k, h, &mut o).await;
+            (ok.then_some((k, blake3)), o)
+        })
+        .buffer_unordered(PUSH_PARALLEL);
+    while let Some((freed, p)) = runs.next().await {
+        out.add(p);
+        safe.extend(freed);
+    }
+    // the copies are dropped, not deleted: a tombstone here would say the chunk itself was
+    // deleted, and when this disk is the position's home again (its disk fails once more) the
+    // engine would never rebuild the shard on it. All at once: the writer commits them together.
+    let forgets = safe
+        .iter()
+        .map(|(k, b)| members.forget_local(disk, k, Some(*b)));
+    for r in futures::future::join_all(forgets).await {
+        match r {
+            Ok(_) => out.deleted = out.deleted.saturating_add(1),
+            Err(e) => out.errors.push(e),
         }
     }
 }
 
-/// One stray whose home answered `h`: copied home when the home lacks it, then dropped here
-/// once the home holds the same bytes (or deleted them).
+/// One stray whose home answered `h`: copied home when the home lacks it. True once the copy
+/// here is not needed: the home holds the same bytes (or deleted them).
 #[allow(clippy::too_many_arguments)]
 async fn settle(
     members: &Members,
@@ -196,9 +225,9 @@ async fn settle(
     e: ListEntry,
     k: ShardKey,
     h: Held,
-) -> Pushed {
-    let mut out = Pushed::default();
-    let safe = match h {
+    out: &mut Pushed,
+) -> bool {
+    match h {
         // the home holds these very bytes, or deleted them: the copy is not needed
         Held::Live { blake3, .. } if blake3 == e.blake3 => true,
         Held::Dead { .. } => true,
@@ -211,19 +240,8 @@ async fn settle(
             ));
             false
         }
-        Held::Absent => copy_home(members, view, budgets, disk, home, &k, &mut out).await,
-    };
-    if !safe {
-        return out;
+        Held::Absent => copy_home(members, view, budgets, disk, home, &k, out).await,
     }
-    // the copy is dropped, not deleted: a tombstone here would say the chunk itself was
-    // deleted, and when this disk is the position's home again (its disk fails once more) the
-    // engine would never rebuild the shard on it
-    match members.forget_local(disk, &k, Some(e.blake3)).await {
-        Ok(_) => out.deleted = out.deleted.saturating_add(1),
-        Err(e) => out.errors.push(e),
-    }
-    out
 }
 
 /// Copies one shard from this server's `disk` to its `home`; true once the home holds it.
