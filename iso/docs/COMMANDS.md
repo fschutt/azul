@@ -74,6 +74,8 @@ Commands:
   cert         The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
   release      Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
   image        Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
+  pair         Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`, `pair forget <device id>`. Pairing gives no rights: `approvers add` does
+  approvers    The phones that approve release images: the list in the control database, and changes to it (signed by two of: this computer's release key, the offline next key, a current approver on its phone)
   rollout      Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status
   rollback     Every node (of one block) back to a published release at once (§7.7 rule 2)
   incident     What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7)
@@ -204,7 +206,7 @@ azctl block [OPTIONS] <COMMAND>
 Commands:
   create         
   list           
-  placement      Where a block's pieces live: the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
+  placement      Where a block's pieces live (every block's when none is named): the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
   secret-rotate  Seal the block secrets for the current and the next epoch (run monthly, or by cron)
   remote-set     The remote-s3 backend of an overflow block (§7.10): endpoint, bucket and keys (secret sealed)
   order          Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits
@@ -3845,7 +3847,7 @@ The cold archive of drives locked unpaid past their read-only time: the review l
 azctl archive [OPTIONS] <COMMAND>
 
 Commands:
-  list          The review list: every unpaid drive with its timeline (grace, read-only, the day it locks), every locked one with its archive, and what to do next; the tasks first in mind [aliases: review]
+  list          The review list: every unpaid drive with its timeline (grace, read-only, the day it locks), every locked one with its archive, and what to do next; the tasks first in mind
   export        Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3, a summary signed by the token master. Its live copy stays until `verify` and `release-live`
   verify        Read an export back: the summary's signature, the manifest, every object's BLAKE3, and while the live copy exists, that it holds nothing the archive lacks. Whole, the index records it (MAC'd): what `release-live` needs
   release-live  Drop the live copy of a locked drive after a verified export: its files stay only on the offline disk - a move, not a deletion. The block's leader purges it through Raft
@@ -3871,6 +3873,95 @@ its devices over a challenge of the token server) and pays three months for the 
 at once if its files never left the servers, else it is `restore_pending` and this list names the disk to import
 from. The list's contact column is honest: Azlin keeps no name, email or address with a drive and never links a
 payment to one; the app's notices are the only channel.
+
+#### `azctl archive list`
+
+The review list: every unpaid drive with its timeline (grace, read-only, the day it locks), every locked one with its archive, and what to do next; the tasks first in mind
+
+```
+azctl archive list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl archive export`
+
+Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3, a summary signed by the token master. Its live copy stays until `verify` and `release-live`
+
+```
+azctl archive export [OPTIONS] --to <TO> <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --to <TO>        The mounted disk's folder (`/Volumes/AZ-COLD-07`); the archive is a new folder in it
+      --label <LABEL>  The disk's name as written on it; read from the path when it says (`/Volumes/<name>`)
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run        Show the plan; change nothing
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help           Print help
+```
+
+#### `azctl archive verify`
+
+Read an export back: the summary's signature, the manifest, every object's BLAKE3, and while the live copy exists, that it holds nothing the archive lacks. Whole, the index records it (MAC'd): what `release-live` needs
+
+```
+azctl archive verify [OPTIONS] <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --from <FROM>  The archive's folder; by default the one the index names
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help         Print help
+```
+
+#### `azctl archive release-live`
+
+Drop the live copy of a locked drive after a verified export: its files stay only on the offline disk - a move, not a deletion. The block's leader purges it through Raft
+
+```
+azctl archive release-live [OPTIONS] <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl archive import`
+
+Bring a locked drive's files back from its disk once its owner proved it is theirs and paid (restore pending): every object written and read back, then the drive opens
+
+```
+azctl archive import [OPTIONS] --from <FROM> <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --from <FROM>  The archive's folder on the mounted disk
+      --dry-run      Show the plan; change nothing
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help         Print help
+```
 
 ### `azctl finance`
 
@@ -5987,10 +6078,11 @@ Arguments:
 Options:
       --approval <APPROVAL>  The phone's approval (azlin-activate-v1), collected by the GUI
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
-      --confirm <CONFIRM>    The version again: activation is never a slip [default: ""]
+      --ask-phone            Ask a paired approver's phone now and wait for it (two minutes), instead of a file
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run              
+      --confirm <CONFIRM>    The version again: activation is never a slip [default: ""]
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dry-run              
   -h, --help                 Print help
 ```
 
@@ -6010,8 +6102,9 @@ Options:
       --node <NODE>          
       --approval <APPROVAL>  
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run              
+      --ask-phone            Ask a paired approver's phone now and wait for it (two minutes), instead of a file
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dry-run              
   -h, --help                 Print help
 ```
 
@@ -6073,13 +6166,176 @@ Options:
 
 Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`, `pair forget <device id>`. Pairing gives no rights: `approvers add` does
 
-Its arguments: `pair [--name <name>]` (the name the phone shows for this computer; the six digits are compared by the person at the terminal: `--yes` never answers it and `--json` is refused), `pair list`, `pair forget <device_id>`.
+```
+azctl pair [OPTIONS] [COMMAND]
+
+Commands:
+  list    The phones paired with this computer, and whether each is in the approver list
+  forget  This computer no longer lets the phone in (it stays in the approver list until removed)
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --name <NAME>  The name the phone shows for this computer (kept for later pairings)
+  -h, --help         Print help
+```
+
+#### `azctl pair list`
+
+The phones paired with this computer, and whether each is in the approver list
+
+```
+azctl pair list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl pair forget`
+
+This computer no longer lets the phone in (it stays in the approver list until removed)
+
+```
+azctl pair forget [OPTIONS] <DEVICE_ID>
+
+Arguments:
+  <DEVICE_ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
 
 ### `azctl approvers`
 
 The phones that approve release images: the list in the control database, and changes to it (signed by two of: this computer's release key, the offline next key, a current approver on its phone)
 
-Its arguments: `approvers [list]`, `approvers add <device_id>`, `approvers remove <device_id>`, `approvers replace <lost_device_id> <new_device_id>`, each with `[--no-release] [--dev] [--passphrase-stdin] [--sig <file>]... [--ask-phone] [--doc <kept list>]`; `approvers sign-next <doc> --key <export> [--out <file>] [--passphrase-stdin]` (on the offline machine). A change signed by one group only stores nothing and keeps its list and signatures in `~/.config/azlin/approvers/<env>-<seq>.doc|.sigs`.
+```
+azctl approvers [OPTIONS] [COMMAND]
+
+Commands:
+  list       The current list (walked from the genesis), the paired phones, this computer
+  add        A paired phone becomes an approver
+  remove     An approver leaves the list (never the last one: `replace` a lost phone)
+  replace    A lost phone leaves and a paired one comes, in one list (this computer and the offline next key sign it)
+  sign-next  On the offline machine: the next key's signature line over a kept list
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl approvers list`
+
+The current list (walked from the genesis), the paired phones, this computer
+
+```
+azctl approvers list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl approvers add`
+
+A paired phone becomes an approver
+
+```
+azctl approvers add [OPTIONS] <DEVICE_ID>
+
+Arguments:
+  <DEVICE_ID>  
+
+Options:
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
+      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin  The dev key's passphrase from one line of stdin
+      --sig <SIGS>        Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the file an earlier run kept
+      --ask-phone         Ask a current approver to sign on its phone
+      --doc <DOC>         The list an earlier run kept for the offline machine: signed again exactly as it is
+  -h, --help              Print help
+```
+
+#### `azctl approvers remove`
+
+An approver leaves the list (never the last one: `replace` a lost phone)
+
+```
+azctl approvers remove [OPTIONS] <DEVICE_ID>
+
+Arguments:
+  <DEVICE_ID>  
+
+Options:
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
+      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin  The dev key's passphrase from one line of stdin
+      --sig <SIGS>        Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the file an earlier run kept
+      --ask-phone         Ask a current approver to sign on its phone
+      --doc <DOC>         The list an earlier run kept for the offline machine: signed again exactly as it is
+  -h, --help              Print help
+```
+
+#### `azctl approvers replace`
+
+A lost phone leaves and a paired one comes, in one list (this computer and the offline next key sign it)
+
+```
+azctl approvers replace [OPTIONS] <REMOVE> <ADD>
+
+Arguments:
+  <REMOVE>  
+  <ADD>     
+
+Options:
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
+      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin  The dev key's passphrase from one line of stdin
+      --sig <SIGS>        Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the file an earlier run kept
+      --ask-phone         Ask a current approver to sign on its phone
+      --doc <DOC>         The list an earlier run kept for the offline machine: signed again exactly as it is
+  -h, --help              Print help
+```
+
+#### `azctl approvers sign-next`
+
+On the offline machine: the next key's signature line over a kept list
+
+```
+azctl approvers sign-next [OPTIONS] --key <KEY> <DOC>
+
+Arguments:
+  <DOC>  
+
+Options:
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --key <KEY>         The next key's offline export
+      --out <OUT>         Where the line goes (default: stdout)
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin  
+  -h, --help              Print help
+```
 
 ### `azctl rollout`
 
