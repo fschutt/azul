@@ -168,6 +168,7 @@ pub fn boot_time() -> Option<i64> {
 }
 
 /// The `btime` line of /proc/stat: the boot, unix seconds.
+#[cfg(any(target_os = "linux", test))]
 pub fn btime_of(stat: &str) -> Option<i64> {
     stat.lines()
         .find_map(|l| l.strip_prefix("btime "))
