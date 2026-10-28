@@ -246,6 +246,64 @@ fn a_start_resumes_each_part_that_does_not_run_in_the_starts_order() {
     assert!(resume_parts(&s, &running).is_empty(), "a stack that runs");
 }
 
+/// FULLFLOW26's crashed stack (sqld, stage 0, 0 of 9 parts running) after a restart of the
+/// computer: each pid file is from before the boot and names a process that runs now (this
+/// test's), which must not count. Nothing of the stack runs, and a start resumes every part of
+/// its plan in order (it answered "runs already" before).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_crashed_stack_from_before_a_restart_resumes_every_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dev: DevJson =
+        serde_json::from_str(include_str!("../../../../fixtures/stack-crashed/dev.json")).unwrap();
+    let s: LocalStack = serde_json::from_str(include_str!(
+        "../../../../fixtures/stack-crashed/stack.json"
+    ))
+    .unwrap();
+    let node_dir = dir.path().join("nodes").join("n1");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    dev.nodes[0].dir = node_dir.display().to_string();
+    let boot = crate::ctl::procs::boot_time().expect("the boot reads");
+    let before =
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(boot - 3600).unwrap());
+    let mut files = vec![node_dir.join("s3d.pid")];
+    for what in [
+        "sqld",
+        "lb",
+        "acme",
+        "sandbox",
+        "token",
+        "apps-db",
+        "worker-watcher",
+        "worker-meet",
+        "mocks",
+    ] {
+        files.push(dir.path().join(format!("{what}.pid")));
+    }
+    for f in &files {
+        std::fs::write(f, std::process::id().to_string()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(f)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+    }
+    let look = InDir(dir.path().to_path_buf());
+    let parts = part_statuses(&s, dir.path(), &look, &node_procs(&dev), &|_| None);
+    let on: Vec<&PartStatus> = parts.iter().filter(|p| p.state != PartState::Off).collect();
+    assert_eq!(on.len(), 9, "{parts:?}");
+    assert!(
+        on.iter().all(|p| p.state == PartState::Stopped),
+        "a pid from before the boot runs nothing: {parts:?}"
+    );
+    assert_eq!(resume_parts(&s, &parts), s.running_order());
+    assert!(
+        look.ran("token") && look.ran("mocks"),
+        "a start resumes them"
+    );
+}
+
 /// After a restart of the computer the pid files are from before the boot: they name no
 /// process, but the parts they belong to were started, and a start resumes them.
 #[test]

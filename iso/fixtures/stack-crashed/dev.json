@@ -1,0 +1,45 @@
+{
+  "mode": "processes",
+  "target": null,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "n1",
+      "slot": 0,
+      "s3": 9001,
+      "cluster": 17001,
+      "admin": 9101,
+      "dir": "/state/nodes/n1",
+      "admin_token": "test-admin-token",
+      "admin_token_next": null,
+      "proxy_port": null
+    }
+  ],
+  "layout": "4+2",
+  "block": "b1",
+  "block_id": 1,
+  "endpoint": "http://127.0.0.1:9000",
+  "control_url": "libsql://127.0.0.1:8080?tls=0",
+  "token_url": "http://127.0.0.1:8081",
+  "test_bucket": "d-devtest",
+  "canary_bucket": "d-devcanary",
+  "created_at": 1793006669,
+  "fast_raft": false,
+  "extra_node_args": [],
+  "proxy_admin": null,
+  "canary_release": null,
+  "disks_per_node": 12,
+  "vm_memory_mb": 2560,
+  "vm_cpus": null,
+  "iroh_relay": null,
+  "pay_sandbox": "http://127.0.0.1:8784",
+  "preset": "stage0",
+  "store": "v1",
+  "hotplug": false,
+  "disk_bytes": 1073741824,
+  "load_balancer": true,
+  "db": {
+    "engine": "sqld",
+    "storage": null
+  }
+}
