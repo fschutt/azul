@@ -664,7 +664,7 @@ fn record_evidence(esp: &Path) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let held = esp_evidence(Some(esp))?;
     let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-    if let Some(f) = v["signed_floor"].as_str() {
+    if let Some(f) = v.get("signed_floor").and_then(serde_json::Value::as_str) {
         let higher = held
             .signed_floor
             .as_deref()
@@ -674,7 +674,7 @@ fn record_evidence(esp: &Path) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    if let Some(doc) = v["approvers"].as_str() {
+    if let Some(doc) = v.get("approvers").and_then(serde_json::Value::as_str) {
         let set = azlin_proto::approval::ApproverSet::parse(doc)?;
         if held.approvers.as_ref().is_none_or(|h| h.seq < set.seq) {
             safe_fs::write_atomic(&esp.join(APPROVERS_FILE_ESP), doc.as_bytes())
