@@ -1706,35 +1706,33 @@ impl EventQueue {
         });
     }
 
-    /// The next `budget` events, the errors first, and one that says how many were dropped
-    /// since the last send. Among the errors and among the warnings the kinds take turns (the
-    /// kind with the oldest event first), each kind oldest first: a flood of one kind does not
-    /// hold back the first event of another.
+    /// The next `budget` events, and one that says how many were dropped since the last send.
+    /// The kinds take turns, each round the next event of every kind, the errors' kinds first
+    /// (then the kind with the oldest event first), each kind oldest first: an error goes out in
+    /// the first round, and a flood of one kind, errors included, does not hold back the first
+    /// event of another.
     pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
-        let in_turns = |error: bool| {
-            let mut kinds: Vec<(&str, Vec<usize>)> = Vec::new();
-            for (i, q) in self.items.iter().enumerate() {
-                if (q.level == "error") != error {
-                    continue;
-                }
-                match kinds.iter_mut().find(|(k, _)| *k == q.kind) {
-                    Some((_, of)) => of.push(i),
-                    None => kinds.push((q.kind.as_str(), vec![i])),
-                }
+        // (an error, the kind) and its events' places, the errors' kinds first
+        let mut kinds: Vec<(bool, &str, Vec<usize>)> = Vec::new();
+        for (i, q) in self.items.iter().enumerate() {
+            let error = q.level == "error";
+            match kinds
+                .iter_mut()
+                .find(|(e, k, _)| *e == error && *k == q.kind)
+            {
+                Some((_, _, of)) => of.push(i),
+                None => kinds.push((error, q.kind.as_str(), vec![i])),
             }
-            let rounds = kinds.iter().map(|(_, of)| of.len()).max().unwrap_or(0);
-            (0..rounds)
-                .flat_map(|r| {
-                    kinds
-                        .iter()
-                        .filter_map(|(_, of)| of.get(r).copied())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<usize>>()
-        };
-        let picks: Vec<usize> = in_turns(true)
-            .into_iter()
-            .chain(in_turns(false))
+        }
+        kinds.sort_by_key(|(error, _, _)| !*error);
+        let rounds = kinds.iter().map(|(_, _, of)| of.len()).max().unwrap_or(0);
+        let picks: Vec<usize> = (0..rounds)
+            .flat_map(|r| {
+                kinds
+                    .iter()
+                    .filter_map(|(_, _, of)| of.get(r).copied())
+                    .collect::<Vec<_>>()
+            })
             .take(budget)
             .collect();
         self.last_picks = picks;
