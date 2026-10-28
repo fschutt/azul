@@ -96,8 +96,7 @@ fn the_page_reads_the_pinned_inputs_and_keeps_them_a_day() {
     assert_eq!(inputs.args, ["build", "check-inputs", "--all"]);
     assert_eq!(crate::pages::max_age(INPUTS_KEY), 86_400);
     assert_eq!(crate::pages::max_age(REPAIR_KEY), crate::pages::STALE_SECS);
-    let mut slot = crate::pages::Slot::default();
-    slot.fetched_at = Some(100);
+    let slot = crate::pages::Slot { fetched_at: Some(100), ..Default::default() };
     assert!(!slot.stale_after(100 + 3600, 86_400), "an hour old: kept");
     assert!(slot.stale_after(101 + 86_400, 86_400), "a day old: asked again");
 }

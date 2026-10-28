@@ -195,8 +195,7 @@ fn macos_boot_time() -> Option<i64> {
             0,
         )
     };
-    (rc == 0 && len == std::mem::size_of::<libc::timeval>() && tv.tv_sec > 0)
-        .then_some(i64::from(tv.tv_sec))
+    (rc == 0 && len == std::mem::size_of::<libc::timeval>() && tv.tv_sec > 0).then_some(tv.tv_sec)
 }
 
 /// This machine's memory, MB; none where it cannot be read.

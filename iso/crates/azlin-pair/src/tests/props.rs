@@ -206,7 +206,7 @@ fn random_qr(g: &mut Gen) -> QrPayload {
     for _ in 0..g.below(4) {
         let b = g.bytes32();
         let port = 1 + g.below(65_535) as u16;
-        addrs.push(if b[0] % 2 == 0 {
+        addrs.push(if b[0].is_multiple_of(2) {
             std::net::SocketAddr::from(([b[1], b[2], b[3], b[4]], port))
         } else {
             let mut o = [0u8; 16];
