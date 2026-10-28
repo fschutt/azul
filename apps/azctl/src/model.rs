@@ -2063,7 +2063,7 @@ pub fn of_answer(
             completed: f.completed.iter().map(|c| without_commands(c)).collect(),
             next: f.next,
             peer: f.peer,
-            address: f.address,
+            address: f.address.map(String::from),
         }),
     }
 }
@@ -2414,7 +2414,7 @@ enum Edge {
 /// The backtick pairs of `s`, as (open, close) byte offsets; an unpaired last backtick is text.
 fn quoted_spans(s: &str) -> Vec<(usize, usize)> {
     let ticks: Vec<usize> = s.match_indices('`').map(|(i, _)| i).collect();
-    ticks.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    ticks.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect()
 }
 
 /// The clause's left edge before byte `from` (quoted spans skipped): its kind, where its

@@ -52,6 +52,9 @@ pub enum StackAct {
     OpenAzdrive(TestProfile),
 }
 
+/// A plan made: of which request, under which settings, and what it came to.
+type Planned = (StackRequest, LocalConfig, Result<LocalStack, String>);
+
 /// What the card keeps between layouts.
 #[derive(Debug, Default)]
 pub struct StackCard {
@@ -63,7 +66,7 @@ pub struct StackCard {
     pub log: Option<Component>,
     /// The last plan: of which request, under which settings. A plan looks at this computer
     /// (what each part needs), so it is made once per change, not on every layout.
-    planned: RefCell<Option<(StackRequest, LocalConfig, Result<LocalStack, String>)>>,
+    planned: RefCell<Option<Planned>>,
 }
 
 impl StackCard {

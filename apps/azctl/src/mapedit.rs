@@ -415,7 +415,7 @@ fn size(bytes: u64) -> String {
 /// A disk's share (1000 is its full share) as a percentage.
 #[must_use]
 pub fn share_words(weight_milli: u32) -> String {
-    if weight_milli % 10 == 0 {
+    if weight_milli.is_multiple_of(10) {
         format!("{} %", weight_milli / 10)
     } else {
         decimal(&format!("{}.{} %", weight_milli / 10, weight_milli % 10))

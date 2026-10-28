@@ -224,12 +224,9 @@ fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &SetupAct) {
     if secret_act(app, s, info, ID, a, find) {
         return;
     }
-    match a.action {
-        "open" => {
-            let id = a.arg.clone();
-            open_screen(app, s, info, &id);
-        }
-        _ => {}
+    if a.action == "open" {
+        let id = a.arg.clone();
+        open_screen(app, s, info, &id);
     }
 }
 

@@ -153,7 +153,7 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
         }
         GAct::PaymentsSecret { id, what } => {
             let mode = setup(s, id).and_then(|p| p.mode.clone());
-            let f = GField::PaySecret(*id, *what);
+            let f = GField::PaySecret(id, what);
             match key_input(id, what, mode.as_deref(), s.golive.get(f)) {
                 Ok(()) => {
                     let key = format!("token-server.provider_{id}_{what}");
@@ -204,12 +204,12 @@ fn provider_card(s: &AzCtl, app: &RefAny, id: &'static str, what: &'static [&'st
         for w in what {
             let stored = p.and_then(|p| p.secrets.iter().find(|x| x.what == *w)).is_some_and(|x| x.stored);
             body.add_child(form_row(vec![
-                secret_field(secret_label(w), GField::PaySecret(id, *w), s, app, &format!("{stem}-{w}"), 280.0),
+                secret_field(secret_label(w), GField::PaySecret(id, w), s, app, &format!("{stem}-{w}"), 280.0),
                 golive::button(
                     "azctl-golive-save-secret",
                     &format!("{stem}-{w}-save"),
                     app,
-                    GAct::PaymentsSecret { id, what: *w },
+                    GAct::PaymentsSecret { id, what: w },
                 ),
                 if stored {
                     badge(t("azctl-golive-stored"), Tone::Ok)

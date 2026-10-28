@@ -166,7 +166,7 @@ fn types_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         body.add_child(crate::ui::error_banner(s, app, "azctl-setup-hw-slot", "azctl-setup-hw-slot", f));
     }
     match profiles(s) {
-        Some(v) if v.is_empty() => body.add_child(quiet(tr("azctl-setup-hw-none"))),
+        Some([]) => body.add_child(quiet(tr("azctl-setup-hw-none"))),
         Some(v) => {
             let rows = v
                 .iter()

@@ -68,9 +68,10 @@ pub struct Failure {
     pub completed: Vec<String>,
     /// What finishes it.
     pub next: Option<String>,
-    /// Who did not answer or refused, and where ([`super::out::classify`]).
+    /// Who did not answer or refused, and where ([`super::out::classify`]); boxed, so a
+    /// `Result` with a failure stays small.
     pub peer: Option<Peer>,
-    pub address: Option<String>,
+    pub address: Option<Box<str>>,
 }
 
 pub use super::out::Peer;
@@ -84,7 +85,7 @@ impl Failure {
             completed: body.completed,
             next: body.next,
             peer: body.peer,
-            address: body.address,
+            address: body.address.map(String::into_boxed_str),
         }
     }
 }
