@@ -824,7 +824,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "one-line build script: cfg(read_buf) only with the read_buf feature on nightly (rustversion); otherwise empty"
-reviewed = ["0.23.45:253b9987f6beaf9c80f7cc7f237ee5e0ce83cceec26350f9fb4dcae235e4cb39"]
+reviewed = ["0.23.46:253b9987f6beaf9c80f7cc7f237ee5e0ce83cceec26350f9fb4dcae235e4cb39"]
 
 [crate."rustversion"]  # build-script+proc-macro
 allow = true
