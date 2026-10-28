@@ -3,3 +3,6 @@
 # (azlin_contract::fixtures_digest). The test azlin-proto contract_rev_matches compares them.
 contract = 3
 fixtures = fnv1a64:56411a707cbe3b3d
+# An azul commit with this contract, pushed to github.com/fschutt/azul: CI has no sibling checkout
+# and fetches this one as ../azul (.github/actions/azul-sibling). Move it with the two lines above.
+commit = 1bbbe47dd78a01943c2d17d8e22562970457f2a3

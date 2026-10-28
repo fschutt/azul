@@ -1465,16 +1465,30 @@ mod tests {
                 "{trigger} triggers it"
             );
         }
-        assert!(!wf.contains("secrets."), "no secret in the job");
-        for line in wf.lines().filter(|l| {
-            l.trim_start().starts_with("- uses:") || l.trim_start().starts_with("uses:")
-        }) {
-            let at = line.split('@').nth(1).unwrap_or("");
-            let sha = at.split_whitespace().next().unwrap_or("");
-            assert!(
-                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
-                "not pinned by commit: {line}"
-            );
+        // an action of this repository (`uses: ./.github/actions/...`) is of the workflow's own
+        // commit; what it runs is held to the same rules
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut files = vec![("iso-image.yml".to_string(), wf.to_string())];
+        while let Some((name, text)) = files.pop() {
+            assert!(!text.contains("secrets."), "no secret in {name}");
+            for line in text.lines().filter(|l| {
+                l.trim_start().starts_with("- uses:") || l.trim_start().starts_with("uses:")
+            }) {
+                let action = line.split_once("uses:").map_or("", |(_, a)| a.trim());
+                if let Some(local) = action.strip_prefix("./") {
+                    let path = repo.join(local).join("action.yml");
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    files.push((local.to_string(), text));
+                    continue;
+                }
+                let at = line.split('@').nth(1).unwrap_or("");
+                let sha = at.split_whitespace().next().unwrap_or("");
+                assert!(
+                    sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "not pinned by commit in {name}: {line}"
+                );
+            }
         }
         assert!(wf.contains(DEBIAN_IMAGE), "the pinned Debian container");
         assert!(

@@ -1,16 +1,19 @@
 //! The services are built against one revision of the shared contract (azul's
 //! `examples/azlin-contract`, a sibling checkout): `iso/AZUL_CONTRACT` names its contract version
 //! and the digest of its golden fixtures, so a sibling checkout at another revision fails here
-//! instead of in a client's hands.
+//! instead of in a client's hands. It also names the azul commit (pushed to github.com/fschutt/azul)
+//! that CI checks out as the sibling, since a runner has no checkout of its own.
 
 use std::path::PathBuf;
 
-fn expected() -> (u32, String) {
+/// `iso/AZUL_CONTRACT`: the contract version, the fixtures digest and the azul commit.
+fn pin() -> (u32, String, Option<String>) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../AZUL_CONTRACT");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{} cannot be read: {e}", path.display()));
     let mut contract = None;
     let mut fixtures = None;
+    let mut commit = None;
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -21,18 +24,20 @@ fn expected() -> (u32, String) {
         match key.trim() {
             "contract" => contract = value.trim().parse::<u32>().ok(),
             "fixtures" => fixtures = Some(value.trim().to_string()),
+            "commit" => commit = Some(value.trim().to_string()),
             other => panic!("AZUL_CONTRACT: unknown key {other:?}"),
         }
     }
     (
         contract.expect("AZUL_CONTRACT names `contract = <n>`"),
         fixtures.expect("AZUL_CONTRACT names `fixtures = <digest>`"),
+        commit,
     )
 }
 
 #[test]
 fn contract_rev_matches() {
-    let (contract, fixtures) = expected();
+    let (contract, fixtures, _) = pin();
     assert_eq!(
         azlin_contract::CONTRACT_VERSION,
         contract,
@@ -75,4 +80,28 @@ fn the_payment_crates_are_azuls_public_ones() {
             "iso/Cargo.toml does not take {name} from azul: want `{dep}`"
         );
     }
+}
+
+#[test]
+fn ci_checks_out_the_azul_commit_azul_contract_names() {
+    // A runner has no sibling checkout: the workflows fetch this commit of github.com/fschutt/azul
+    // as ../azul (.github/actions/azul-sibling), so it has to be a full SHA they can fetch.
+    let (_, _, commit) = pin();
+    let commit = commit.expect("AZUL_CONTRACT names `commit = <the azul commit CI checks out>`");
+    assert!(
+        commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "AZUL_CONTRACT: commit {commit:?} is not a full lowercase SHA-1"
+    );
+    // the action reads the line with this pattern
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../AZUL_CONTRACT"),
+    )
+    .expect("AZUL_CONTRACT");
+    assert!(
+        text.lines().any(|l| l == format!("commit = {commit}")),
+        "AZUL_CONTRACT: write the line as `commit = <sha>`, the form the workflows read"
+    );
 }
