@@ -696,6 +696,69 @@ fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once(
         .any(|s| s.starts_with("update checkouts set status = 'reversed'")));
 }
 
+/// Stripe promises no order between events: a dispute may arrive before the completion of the
+/// checkout it disputes, when nothing links its PaymentIntent to the checkout yet. The dispute
+/// finds the checkout through the PaymentIntent's own record (its metadata names our reference)
+/// and reverses it while it is pending; the completion that comes after approves nothing and
+/// books no sale (CHAOS27: out-of-order webhooks).
+#[test]
+fn a_dispute_that_arrives_before_its_checkout_completed_keeps_the_checkout_from_approval() {
+    let pending = row("pending", "stripe", "card", false);
+    let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
+                         "payment_intent": "pi_w1", "reason": "fraudulent"});
+    let intent = json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999,
+                        "status": "succeeded", "metadata": {"provider_ref": REF}});
+    let (svc, sent, seen) = server(
+        vec![("where provider = ? and provider_ref", vec![pending])],
+        vec![("payment_intents/pi_w1", 200, intent)],
+    );
+    let r = ready(svc.handle(stripe_hook("charge.dispute.created", dispute), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(_, url, _)| url.contains("payment_intents/pi_w1")),
+        "the PaymentIntent's record is read"
+    );
+    let reversal = args_of(
+        &sent,
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
+    );
+    assert!(
+        reversal.contains(&"chargeback".to_string()),
+        "the dispute counts: {reversal:?}"
+    );
+    assert!(
+        sqls(&sent)
+            .iter()
+            .any(|s| s.starts_with("update checkouts set status = 'reversed'")),
+        "{:#?}",
+        sqls(&sent)
+    );
+    // the completion, later: the checkout reads reversed now
+    let reversed = row("reversed", "stripe", "card", false);
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![reversed.clone()]),
+            ("select * from checkouts where id", vec![reversed]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("checkout.session.completed", completed()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let all = sqls(&sent);
+    assert!(
+        !all.iter()
+            .any(|s| s.starts_with("update checkouts set status = 'approved'")),
+        "a disputed checkout is approved: {all:#?}"
+    );
+    assert!(
+        !all.iter().any(|s| s.contains("'paid'")),
+        "a disputed checkout books a sale: {all:#?}"
+    );
+}
+
 #[test]
 fn a_recurring_month_is_paid_once_per_invoice() {
     let approved = row("approved", "stripe", "card", true);
