@@ -543,6 +543,8 @@ where
             Err(_) => Some((Err(NodeError::BodyTimeout), None)),
         }
     })
+    // ended stays ended: a write that fails after the whole body was read drains it again
+    .fuse()
     .boxed()
 }
 
