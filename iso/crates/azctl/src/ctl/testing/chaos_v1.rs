@@ -33,6 +33,8 @@ use super::load::LoadGen;
 use super::store_view::{self as sv, feature as f, kind as k};
 use super::{send, Suite};
 
+mod ops;
+
 /// Which shape of cluster a scenario runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -1175,6 +1177,117 @@ pub const CATALOGUE: &[StoreScenario] = &[
         quick: false,
         body: Body::Reuse("multipart-leader-kill"),
     },
+    // ---- running a server: the SSD, the control plane, freezes, clients ----------------------
+    StoreScenario {
+        name: "meta-ssd-full",
+        injects: "the metadata SSD fills up under load (a small filesystem of its own: an HFS+ image on macOS, a tmpfs on Linux), a snapshot is asked for, then the space comes back",
+        expect: "reads go on; a write is acknowledged or refused with 503 within a minute, never a 500 or a hang; the node keeps running; a failed snapshot breaks nothing; once there is space, writes resume without a restart and a snapshot succeeds; nothing acknowledged is lost",
+        events: &["meta_corrupt|disk_full|meta_full"],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "meta-ssd-inodes",
+        injects: "the metadata SSD runs out of inodes under load (Linux: a tmpfs with nr_inodes), a snapshot is asked for, then the files go",
+        expect: "as meta-ssd-full: a new file that cannot be made fails one operation, never the node",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "control-db-locked",
+        injects: "another connection holds the control database's write lock for 45 s under load (\"database is locked\": an operator's sqlite3 left in a transaction, a stuck migration)",
+        expect: "the data path goes on; nothing that talks to Turso exits; the node's heartbeat and events reach Turso within a minute of the release, none of them twice",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "control-db-slow",
+        injects: "the node reaches the control database through a link that answers 2-3 s late, then later than the node waits (25 s against its 20 s), under load",
+        expect: "the data path goes on from the cache; heartbeats go through the slow link; after the link is fast again they resume within a minute; a write the node retried after its timeout is not in Turso twice",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "store-cold-start",
+        injects: "the control database is stopped, then the node is killed and started under load",
+        expect: "the node comes up from its control cache, serves reads and takes writes while the cache is fresh; once the control database is back its heartbeat follows",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "store-token-down",
+        injects: "the token server is down under load",
+        expect: "S3 goes on with the credentials the clients hold",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Reuse("token-down"),
+    },
+    StoreScenario {
+        name: "store-freeze",
+        injects: "the node is frozen (SIGSTOP) for 20 s under load, as a VM stall or a swap storm freezes it, then thawed",
+        expect: "it answers within 30 s of the thaw; reads and writes go on; nothing acknowledged is lost",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "oversized-put",
+        injects: "request heads past S3's limits, without a body: a PutObject of 5 GiB + 1 B and of 5 TB + 1 B, a part of 5 GiB + 1 B, part number 10,001",
+        expect: "each is refused with a 4xx within 10 s, before a body byte is sent or stored (S3 caps a PutObject and a part at 5 GiB); the node writes on",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "slow-readers",
+        injects: "16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s for 30 s while the load runs",
+        expect: "the node holds a few chunks per reader, not whole objects: its RSS grows by less than 320 MiB (whole objects would be 512 MiB); the load is not slowed; the objects read back",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "memory-pressure",
+        injects: "Linux: the node's cgroup gets memory.high 96 MiB above what it uses, so the kernel reclaims from it all the time, under load and 16 readers of a 16 MiB object",
+        expect: "the node keeps running (slower); nothing acknowledged is lost; it serves at full speed once the cap is gone",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
 ];
 
 /// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
@@ -1195,6 +1308,10 @@ const LOCAL_FILES: &[&str] = &[
     "drain-on-scrub-errors",
     "fill-then-add-bays",
     "no-passed-marker-no-writes",
+    "meta-ssd-full",
+    "meta-ssd-inodes",
+    "control-db-locked",
+    "control-db-slow",
 ];
 
 pub fn find(name: &str) -> Option<&'static StoreScenario> {
@@ -2395,6 +2512,15 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "upgrade-in-maintenance" => upgrade_in_maintenance(r, suite).await,
         "server-drain" => server_drain(r, suite).await,
         "conn-reset-mid-shard" => conn_reset_shards(r, suite).await,
+        "meta-ssd-full" => ops::ssd_full(r, suite, false).await,
+        "meta-ssd-inodes" => ops::ssd_full(r, suite, true).await,
+        "control-db-locked" => ops::control_locked(r, suite).await,
+        "control-db-slow" => ops::control_slow(r, suite).await,
+        "store-cold-start" => ops::cold_start(r, suite).await,
+        "store-freeze" => ops::freeze(r, suite).await,
+        "oversized-put" => ops::oversized(r, suite).await,
+        "slow-readers" => ops::slow_readers(r, suite).await,
+        "memory-pressure" => ops::memory_pressure(r, suite).await,
         other => {
             suite.add(
                 "a body for the scenario",

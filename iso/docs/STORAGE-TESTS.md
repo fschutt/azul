@@ -104,7 +104,7 @@ per catalogue side by side: `gh workflow run iso.yml --ref <branch> -f round=cha
 alone; `both` adds the regular jobs), optionally `-f chaos_only="power-cut disk-returns"`.
 
 
-93 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
+105 scenarios (`meta-ssd-inodes` and `memory-pressure` run on Linux only; macOS reports them skipped). **Last results** (process mode, a fresh environment per scenario): 41 passed at the
 integration of 2026-10-15; the fixes of 2026-10-17 made repair-priority, maintenance-compaction, the five
 drain scenarios, the off-site lag, target-down, target-full and restore drills, turso-restore-drill and the
 block catalogue's four TLS scenarios pass as well. The whole catalogue has not been rerun on the final
@@ -209,6 +209,16 @@ three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 | `store-mass-delete` | 500 deletes in a burst against the delete throttle | some deletes are answered SlowDown (503), none fails otherwise; the rest of the load is not slowed | - | - | ingest (P3) | 0 |  |
 | `store-big-object-kill` | a follower is killed while a big object is uploaded to the leader | the PUT completes or fails cleanly, never half an object; the object reads back whole when acknowledged | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `store-multipart-leader-kill` | the metadata leader is killed between two parts of a multipart upload | the upload continues on the new leader and completes; the object reads back whole | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `meta-ssd-full` | the metadata SSD fills up under load (a small filesystem of its own: an HFS+ image on macOS, a tmpfs on Linux), a snapshot is asked for, then the space comes back | reads go on; a write is acknowledged or refused with 503 within a minute, never a 500 or a hang; the node keeps running; a failed snapshot breaks nothing; once there is space, writes resume without a restart and a snapshot succeeds; nothing acknowledged is lost | meta_corrupt / disk_full / meta_full | - | ingest (P3) | 0 |  |
+| `meta-ssd-inodes` | Linux: the metadata SSD runs out of inodes under load (a tmpfs with nr_inodes), a snapshot is asked for, then the files go | as meta-ssd-full: a new file that cannot be made fails one operation, never the node | - | - | ingest (P3) | 0 |  |
+| `control-db-locked` | another connection holds the control database's write lock for 45 s under load ("database is locked": an operator's sqlite3 left in a transaction, a stuck migration) | the data path goes on; nothing that talks to Turso exits; the node's heartbeat and events reach Turso within a minute of the release, none of them twice | - | - | ingest (P3) | 0 |  |
+| `control-db-slow` | the node reaches the control database through a link that answers 2-3 s late, then later than the node waits (25 s against its 20 s), under load | the data path goes on from the cache; heartbeats go through the slow link; after the link is fast again they resume within a minute; a write the node retried after its timeout is not in Turso twice | - | - | ingest (P3) | 0 |  |
+| `store-cold-start` | the control database is stopped, then the node is killed and started under load | the node comes up from its control cache, serves reads and takes writes while the cache is fresh; once the control database is back its heartbeat follows | - | - | ingest (P3) | 0 | yes |
+| `store-token-down` | the token server is down under load | S3 goes on with the credentials the clients hold | - | - | ingest (P3) | 0 | yes |
+| `store-freeze` | the node is frozen (SIGSTOP) for 20 s under load, as a VM stall or a swap storm freezes it, then thawed | it answers within 30 s of the thaw; reads and writes go on; nothing acknowledged is lost | - | - | ingest (P3) | 0 | yes |
+| `oversized-put` | request heads past S3's limits, without a body: a PutObject of 5 GiB + 1 B and of 5 TB + 1 B, a part of 5 GiB + 1 B, part number 10,001 | each is refused with a 4xx within 10 s, before a body byte is sent or stored (S3 caps a PutObject and a part at 5 GiB); the node writes on | - | - | ingest (P3) | 0 | yes |
+| `slow-readers` | 16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s for 30 s while the load runs | the node holds a few chunks per reader, not whole objects: its RSS grows by less than 320 MiB (whole objects would be 512 MiB); the load is not slowed; the objects read back | - | - | ingest (P3) | 0 |  |
+| `memory-pressure` | Linux: the node's cgroup gets memory.high 96 MiB above what it uses, so the kernel reclaims from it all the time, under load and 16 readers of a 16 MiB object | the node keeps running (slower); nothing acknowledged is lost; it serves at full speed once the cap is gone | - | - | ingest (P3) | 0 |  |
 
 The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azlin-data3", "fault":
 {...}}`, or `{"disks": {"azlin-data3": {...}, ...}}`):
