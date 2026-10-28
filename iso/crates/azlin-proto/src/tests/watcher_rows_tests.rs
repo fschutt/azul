@@ -495,6 +495,70 @@ fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_he
     );
 }
 
+/// The control database as the watcher meets it in an outage (CHAOS27): `down` refuses every
+/// request at the transport, as Turso unreachable does; otherwise reads answer no rows and every
+/// write fails with SQLite's "database is locked", as while another writer holds the lock.
+#[derive(Clone)]
+struct Outage {
+    down: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl HttpPost for Outage {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        if self.down {
+            return Box::pin(async { Err("connection refused".to_string()) });
+        }
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let results: Vec<serde_json::Value> = v["requests"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                let sql = r["stmt"]["sql"].as_str().unwrap_or("").trim_start().to_lowercase();
+                let writes = ["insert", "update", "delete", "replace"]
+                    .iter()
+                    .any(|w| sql.starts_with(w));
+                if writes {
+                    json!({"type": "error", "error": {"message": "database is locked"}})
+                } else {
+                    json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}})
+                }
+            })
+            .collect();
+        let out = serde_json::to_vec(&json!({ "results": results })).unwrap_or_default();
+        Box::pin(async move { Ok((200, out)) })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn turso_down_or_locked_fails_the_run_so_the_dead_man_switch_hears_it() {
+    let down = Client::new(Outage { down: true }, "http://turso.invalid", None);
+    let r = crate::hrana::ready(run_once(&down, NOW, None));
+    assert!(r.is_err(), "a run that read nothing is a failed run: {r:?}");
+    let locked = Client::new(Outage { down: false }, "http://turso.invalid", None);
+    match crate::hrana::ready(run_once(&locked, NOW, None)) {
+        Err(e) => assert!(e.to_string().contains("locked"), "{e}"),
+        Ok(out) => assert!(
+            !out.healthy(0),
+            "the watcher's own row could not be written, so the run is not healthy: {:?}",
+            out.problems
+        ),
+    }
+    // nothing was sent, so nothing is marked sent twice later
+    let marked = crate::hrana::ready(mark_sent(&locked, &[], NOW));
+    assert!(marked.is_ok(), "nothing to mark is no write");
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn a_database_with_every_table_has_no_problem_and_a_run_that_sent_everything_is_healthy() {
