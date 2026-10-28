@@ -2291,8 +2291,7 @@ where
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    // as before: every attempt waits its full budget again
-    let _ = budget;
+    *budget = budget.saturating_sub(start.elapsed());
     found
 }
 
