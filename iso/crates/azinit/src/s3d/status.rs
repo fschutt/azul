@@ -1994,6 +1994,37 @@ mod tests {
         );
     }
 
+    /// A flood of one kind of error must not hold back every warning either. Three disks failed
+    /// under load: each refused request was logged at error level (its own request id, so none
+    /// folded), 245 of them, and the `offsite_repair` warnings that said the copy gave the lost
+    /// chunks back waited behind all of them at 60 events a minute (chaos three-disks-die, 10-28:
+    /// "silent failure: no node_events of kind offsite_repair" after 121 s). Each round sends
+    /// the next event of every kind, the errors' kinds first.
+    #[test]
+    fn a_flood_of_one_kind_of_error_does_not_hold_back_the_warnings() {
+        let mut q = EventQueue::default();
+        for i in 0..245 {
+            q.push(err(
+                "log",
+                &format!("r{i}: resp=Response {{ status: 503 }}"),
+            ));
+        }
+        q.push(err("piece_lost", "42 chunks have fewer than 4 shards"));
+        q.push(ev(
+            "offsite_repair",
+            "chunk a came back from the off-site copy",
+        ));
+        let b = q.batch(60);
+        let kinds: Vec<&str> = b.iter().take(3).map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["log", "piece_lost", "offsite_repair"],
+            "every kind's first event in the first round, errors first"
+        );
+        assert_eq!(b.len(), 60);
+        assert_eq!(b[0].message, "r0: resp=Response { status: 503 }");
+    }
+
     #[test]
     fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
         // The old copy must be purged through Raft. Deleting it through S3 would leave
