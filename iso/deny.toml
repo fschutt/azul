@@ -54,6 +54,23 @@ ignore = [
     # N-19 so it is re-read at every weekly run. Two things would change the verdict: the crate
     # moving off the Randomized variant, or `rsa` publishing a constant-time release.
     { id = "RUSTSEC-2023-0071", reason = "Marvin timing side channel in RSA private-key operations. Not in the node's graph. azctl's jsonwebtoken verifies only (public key). The token server's blind-rsa-signatures signs with the Randomized (blinded) variant, which is the standard mitigation for this attack; no fixed rsa release exists. Audit N-19: re-read weekly." },
+
+    # crypto-bigint 0.5.5 (RUSTSEC-2026-0387: secret-dependent branches in subtraction, division,
+    # Montgomery multiplication). Fixed only in 0.7.6; the tree's 0.7 line is 0.7.10. 0.5.5 comes in
+    # only through elliptic-curve 0.13 (p256 0.13, p384 0.13), and nothing here does P-256/P-384
+    # arithmetic on a secret in production:
+    #
+    #  - azlin-proto / azlin-pair (approvals): the phone's approval key is ECDSA P-256 in the Secure
+    #    Enclave or the Android Keystore, which signs; azctl and the node only VERIFY those
+    #    signatures (public data). SoftwareKey is the tests' and the dev stack's stand-in.
+    #  - jsonwebtoken 11.1.0: its ES256/ES384 are unused; azctl signs its control-plane JWT with
+    #    EdDSA (Ed25519).
+    #  - age 0.12.1 / hpke 0.12.0: the P-256 recipient types are unused; the secrets repo is X25519.
+    #
+    # The way out is p256 0.14 (crypto-bigint 0.7), released 2026-07-03, once age and jsonwebtoken
+    # move to it (0.12.1 and 11.1.0 are their newest, both on p256 0.13). Review on 2026-11-28 or
+    # when either releases.
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing branches. Only via elliptic-curve 0.13 (p256/p384 0.13): no secret P-256/P-384 arithmetic here - phone keys sign in the Secure Enclave/Keystore, azctl and the node verify; JWTs are EdDSA; age uses X25519. Fixed in 0.7.6 (the tree has 0.7.10); goes with p256 0.14 once age and jsonwebtoken move. Review 2026-11-28." },
 ]
 
 [licenses]
