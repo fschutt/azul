@@ -381,11 +381,13 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   (every live object of the copy written anew; `store_v1.offsite.restore.state` = `done`), `POST
   /admin/disks/burnin {"disk", "confirm": serial, "wipe": true}` and `GET /admin/disks/life`
   (the run's `result` and `reason`; the monitor's rows). Turso's own export: `azctl backup export --out <f>`, `backup drill --from <f>`, `backup
-  restore --from <f> --into-env dev --force`. `azctl dev add-server --dc <name>` adds a server (its
-  own one-node block, its disks burned in), and a stage 1' scenario run on its own grows its
-  environment to three servers in three datacenters first (`bootstrap_stage1`). The new servers
-  serve shards and vote in the metadata group; S3 stays with the first server, whose block owns the
-  buckets. Still contracts: `azctl test client --mode-a <scenario>`; `map apply` refuses a third
+  restore --from <f> --into-env dev --force`. `azctl dev add-server --dc <name>` adds a server (in the
+  cluster's block at its next free slot, in the balancer's pool, its disks burned in), and a stage
+  1' scenario run on its own grows its environment to three servers in three datacenters first
+  (`bootstrap_stage1`). The new servers serve shards, vote in the metadata group and answer S3 for
+  every bucket (the block is the cluster's S3 identity), so one server down leaves reads going;
+  writes wait while a server, its datacenter, is down (no ack at 4 of 6, substitutes after 5
+  minutes). Still contracts: `azctl test client --mode-a <scenario>`; `map apply` refuses a third
   unsettled epoch with an error naming "unsettled".
 - The ingest codes a wrong parity shard when `Faults::take_corrupt_parity` says so, and PutObject
   and UploadPart pass the crash points `before_commit` and `after_commit` (the shard store passes

@@ -3175,10 +3175,11 @@ pub enum DevCmd {
         keep_old: bool,
     },
     /// One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and
-    /// `server adopt` use): a node with the environment's disks per node, its own one-node block
-    /// (as `server add` registers a rented server), started and its disks burned in. It joins the
-    /// map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`,
-    /// `server confirm <id>`, `map apply`.
+    /// `server adopt` use): a node with the environment's disks per node in the cluster's block
+    /// at its next free slot (as `server add --block` registers a rented server), in the
+    /// balancer's pool, started and its disks burned in: it answers S3 for every bucket. It joins
+    /// the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc
+    /// <dc>`, `server confirm <id>`, `map apply`.
     AddServer {
         #[arg(long)]
         dc: String,
@@ -8938,7 +8939,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         })
         .await?;
     }
-    let d = dev::load_dev()?;
+    let mut d = dev::load_dev()?;
     let target = dev_target(&d, "d_chaos")?;
     let view = testing::dev_helpers::DevView::load()?;
     let res = std::sync::Arc::new(testing::invariants::Resources::default());
@@ -8951,6 +8952,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         res,
         quick: o.quick,
         proxy,
+        v1,
     };
     if v1 {
         // stage 0 as an operator brings it up: burned-in disks, the server confirmed, the map
@@ -8970,6 +8972,8 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
                 Err(e) => say!("== stage 1' not reached ({e}): the scenario stays pending"),
             }
             cx.dev = testing::dev_helpers::DevView::load()?;
+            // the targets of the scenarios know the three servers, not only the first
+            d = dev::load_dev()?;
         }
         let names: Vec<&'static str> = match &o.scenario {
             Some(name) => testing::chaos_v1::find(name)

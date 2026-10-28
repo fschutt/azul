@@ -63,6 +63,8 @@ pub struct Ledger {
     pub history: Mutex<HashMap<String, Vec<Event>>>,
     pub ops: AtomicU64,
     pub failed_ops: AtomicU64,
+    /// Of [`Ledger::failed_ops`], the writes (PUT, DELETE, compare-and-swap, multipart).
+    pub failed_writes: AtomicU64,
     pub wrong_bytes: AtomicU64,
     pub lost_reads: AtomicU64,
     pub retries: AtomicU64,
@@ -566,6 +568,10 @@ async fn worker(
         ledger.ops.fetch_add(1, Ordering::Relaxed);
         if !ok {
             ledger.failed_ops.fetch_add(1, Ordering::Relaxed);
+            // GET 40..60 and LIST 60..70 read; the rest write
+            if !(40..70).contains(&roll) {
+                ledger.failed_writes.fetch_add(1, Ordering::Relaxed);
+            }
         }
         ledger.latency(started.elapsed().as_millis() as u64);
     }

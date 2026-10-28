@@ -1043,6 +1043,28 @@ impl ShardStore {
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
     ) -> io::Result<bool> {
+        self.take_shard_out(disk, key, blake3, false).await
+    }
+
+    /// A stray copy of the shard under `key` on disk `disk` whose home holds the same bytes now
+    /// (`blake3`): taken out as [`ShardStore::forget`] does, but as the normal end of a move, not
+    /// as a bad shard (no event, nothing to rebuild).
+    pub async fn drop_moved(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: [u8; 32],
+    ) -> io::Result<bool> {
+        self.take_shard_out(disk, key, Some(blake3), true).await
+    }
+
+    async fn take_shard_out(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: Option<[u8; 32]>,
+        moved: bool,
+    ) -> io::Result<bool> {
         let d = self
             .disk(disk)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
@@ -1054,6 +1076,7 @@ impl ShardStore {
         d.send(Job::Forget {
             key: *key,
             blake3,
+            moved,
             permit,
             reply,
         })

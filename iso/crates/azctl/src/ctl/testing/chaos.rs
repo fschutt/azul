@@ -19,6 +19,9 @@ pub struct Ctx {
     pub res: Arc<Resources>,
     pub quick: bool,
     pub proxy: Option<Proxy>,
+    /// The v1 store (`--store`): a body reused from the block catalogue keeps the v1 design,
+    /// whose writes wait while one of three servers is down.
+    pub v1: bool,
 }
 
 impl Ctx {
@@ -1982,6 +1985,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 res: cx.res.clone(),
                 quick: cx.quick,
                 proxy: None,
+                v1: cx.v1,
             };
             // RC1: the newcomer held none of the slot's older pieces; its audit marked them, the
             // repair rebuilt them, and a second pass on every node finds nothing absent
@@ -2762,6 +2766,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let c = cx
                 .target
                 .for_node(&format!("http://127.0.0.1:{}", receiver.s3));
+            let revived = std::sync::atomic::AtomicBool::new(false);
             suite
                 .run(
                     "a 150 MiB PUT with a follower killed 1 s in, then read back whole",
@@ -2782,7 +2787,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             c.put_object(
                                 (cx.target.now)(),
                                 "chaos/big.bin",
-                                body,
+                                body.clone(),
                                 "application/octet-stream",
                                 vec![],
                             ),
@@ -2790,13 +2795,50 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .await
                         .map_err(|e| e.to_string())?;
                         let _ = killer.await;
-                        expect(r.0 == 200, format!("put {}", r.0))?;
-                        let g = send(
-                            &cx.target.http,
-                            c.get_object((cx.target.now)(), "chaos/big.bin", None, vec![]),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        let get = || async {
+                            send(
+                                &cx.target.http,
+                                c.get_object((cx.target.now)(), "chaos/big.bin", None, vec![]),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())
+                        };
+                        if cx.v1 && r.0 == 503 {
+                            // the v1 design: one of three servers (its datacenter) down, the
+                            // write waits (no ack at 4 of 6) and fails cleanly, no half object;
+                            // after the server's return the same PUT completes
+                            let g = get().await?;
+                            expect(g.0 == 404, format!("a refused PUT left get {}", g.0))?;
+                            dh::restart_node(dev, &victim).map_err(|e| format!("{e:#}"))?;
+                            revived.store(true, std::sync::atomic::Ordering::Relaxed);
+                            if !invariants::wait_healthy(dev, Duration::from_secs(120)).await {
+                                return Err(format!("{} not healthy after 120 s", victim.name));
+                            }
+                            let mut again = 0;
+                            for _ in 0..10 {
+                                let r = send(
+                                    &cx.target.http,
+                                    c.put_object(
+                                        (cx.target.now)(),
+                                        "chaos/big.bin",
+                                        body.clone(),
+                                        "application/octet-stream",
+                                        vec![],
+                                    ),
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?;
+                                again = r.0;
+                                if again == 200 {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                            }
+                            expect(again == 200, format!("put after the return {again}"))?;
+                        } else {
+                            expect(r.0 == 200, format!("put {}", r.0))?;
+                        }
+                        let g = get().await?;
                         expect(g.0 == 200, format!("get {}", g.0))?;
                         expect(blake3::hash(&g.2) == want, "bytes differ".into())?;
                         Ok(format!(
@@ -2807,7 +2849,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
-            let _ = dh::restart_node(dev, &victim);
+            if !revived.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = dh::restart_node(dev, &victim);
+            }
             tokio::time::sleep(cx.hold(8)).await;
             finish(
                 cx,
@@ -2818,6 +2862,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     m,
                     expect_serving: true,
                     expect_page: false,
+                    writes_wait: cx.v1,
                     ..Default::default()
                 },
             )
@@ -2827,6 +2872,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(2)).await;
             let c = cx.target.client.clone();
+            // the killed leader, restarted after the check whatever it found
+            let killed: std::sync::Mutex<Option<super::super::dev::DevNode>> =
+                std::sync::Mutex::new(None);
+            let revived = std::sync::atomic::AtomicBool::new(false);
             suite
                 .run(
                     "create, part 1, kill the leader, part 2, complete, read back",
@@ -2862,15 +2911,43 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         // the leader goes
                         let leader = leader_node(dev).await.ok_or("no leader")?;
                         dh::kill_node(&leader, true);
+                        *killed.lock().unwrap_or_else(|p| p.into_inner()) = Some(leader.clone());
                         tokio::time::sleep(Duration::from_secs(4)).await;
-                        let mut p2 = None;
-                        for _ in 0..10 {
-                            let r = send(
+                        let send_part2 = || async {
+                            send(
                                 &cx.target.http,
                                 c.upload_part((cx.target.now)(), key, &upload_id, 2, part.clone()),
                             )
-                            .await;
-                            if let Ok(r) = r {
+                            .await
+                        };
+                        if cx.v1 {
+                            // the v1 design at stage 1': the leader's server is a datacenter, and
+                            // a write waits while it is down (no ack at 4 of 6, substitutes only
+                            // after 5 minutes): part 2 is refused cleanly; a new leader is elected
+                            let mut new_leader = None;
+                            for _ in 0..30 {
+                                new_leader = dev.leader().await.filter(|l| *l != leader.name);
+                                if new_leader.is_some() {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
+                            let new_leader = new_leader.ok_or("no new leader within 30 s")?;
+                            let refused = send_part2().await.map_err(|e| e.to_string())?;
+                            expect(
+                                refused.0 == 503,
+                                format!("part 2 with {} down: {}", leader.name, refused.0),
+                            )?;
+                            dh::restart_node(dev, &leader).map_err(|e| format!("{e:#}"))?;
+                            revived.store(true, std::sync::atomic::Ordering::Relaxed);
+                            if !invariants::wait_healthy(dev, Duration::from_secs(120)).await {
+                                return Err(format!("{} not healthy after 120 s", leader.name));
+                            }
+                            let _ = new_leader;
+                        }
+                        let mut p2 = None;
+                        for _ in 0..10 {
+                            if let Ok(r) = send_part2().await {
                                 if r.0 == 200 {
                                     p2 = Some(r);
                                     break;
@@ -2920,11 +2997,17 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             g.2[..part.len()] == part[..] && g.2[part.len()..] == part[..],
                             "bytes differ".into(),
                         )?;
-                        let _ = dh::restart_node(dev, &leader);
                         Ok(format!("completed across the loss of {}", leader.name))
                     },
                 )
                 .await;
+            // the leader comes back whatever the check found, so the end sees a whole block
+            let gone = killed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(leader) = gone {
+                if !revived.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = dh::restart_node(dev, &leader);
+                }
+            }
             tokio::time::sleep(cx.hold(8)).await;
             finish(
                 cx,
@@ -2935,6 +3018,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     m,
                     expect_serving: true,
                     expect_page: false,
+                    writes_wait: cx.v1,
                     ..Default::default()
                 },
             )
@@ -3365,6 +3449,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
             allow_integrity: false,
             allowed_errors: vec![],
             heal_to: 6,
+            writes_wait: false,
         },
         &cx.res,
         suite,
@@ -3549,6 +3634,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         res: cx.res.clone(),
         quick: cx.quick,
         proxy: None,
+        v1: cx.v1,
     };
     finish(
         &cx2,
@@ -3806,6 +3892,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             allow_integrity: false,
             allowed_errors: vec!["put-503".into(), "SlowDown".into()],
             heal_to: 6,
+            writes_wait: false,
         },
         &cx.res,
         suite,
@@ -3928,6 +4015,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
             allow_integrity: false,
             allowed_errors: vec![],
             heal_to: 6,
+            writes_wait: false,
         },
         &cx.res,
         suite,

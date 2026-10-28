@@ -204,7 +204,7 @@ async fn push_window(
     // engine would never rebuild the shard on it. All at once: the writer commits them together.
     let forgets = safe
         .iter()
-        .map(|(k, b)| members.forget_local(disk, k, Some(*b)));
+        .map(|(k, b)| members.drop_moved_local(disk, k, *b));
     for r in futures::future::join_all(forgets).await {
         match r {
             Ok(_) => out.deleted = out.deleted.saturating_add(1),

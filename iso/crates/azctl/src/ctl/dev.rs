@@ -1561,25 +1561,16 @@ pub async fn add_block(
     backend: &str,
     remote: Option<(String, String, String, String)>,
 ) -> anyhow::Result<Vec<DevNode>> {
-    add_block_until(name, layout, backend, remote, Up::Healthy).await
+    add_block_healthy(name, layout, backend, remote).await
 }
 
-/// How far [`add_block`] waits for the nodes it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Up {
-    /// Until `/health` answers 200: a block's nodes form their group and serve.
-    Healthy,
-    /// Until the node answers at all: a v1 server serves only once a map takes it into the
-    /// metadata group, which the operator does after its burn-in.
-    Answering,
-}
-
-async fn add_block_until(
+/// [`add_block`]: its nodes registered, started, and waited for until `/health` answers 200
+/// (they form their group and serve).
+async fn add_block_healthy(
     name: &str,
     layout: &str,
     backend: &str,
     remote: Option<(String, String, String, String)>,
-    up: Up,
 ) -> anyhow::Result<Vec<DevNode>> {
     let dir = state_dir();
     dev_secret_env(&dir);
@@ -1629,43 +1620,78 @@ async fn add_block_until(
     let boot = Duration::from_secs(if vm { 600 } else { 120 });
     for nd in &added {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
-        match up {
-            Up::Healthy => anyhow::ensure!(
-                wait_http(&url, boot).await,
-                "{} did not become healthy",
-                nd.name
-            ),
-            Up::Answering => {
-                anyhow::ensure!(wait_answer(&url, boot).await, "{} did not start", nd.name)
-            }
-        }
+        anyhow::ensure!(
+            wait_http(&url, boot).await,
+            "{} did not become healthy",
+            nd.name
+        );
     }
     dev.nodes.extend(added.clone());
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     Ok(added)
 }
 
-/// `dev add-server`: one more server for the v1 store's growth, as a rented server joins: a node
-/// with the environment's disks per node in a one-node block of its own (what `server add` makes
-/// of a server), started, every disk burned in with its wipe confirmed by its tag. It stays out of
-/// the map, and out of the metadata group, until the operator takes it in (`server adopt <id>
-/// --dc <dc>`, `server confirm <id>`, `map apply`); the group's leader adds it once a map lists it.
+/// `dev add-server`: one more server for the v1 store's growth: a node with the environment's
+/// disks per node in the cluster's block, at its next free slot (`server add --block`), started,
+/// every disk burned in with its wipe confirmed by its tag. The block is the cluster's S3
+/// identity (its secrets, its buckets, the balancer's pool), so the new server answers S3 for
+/// every bucket as soon as it serves: one server down leaves reads going (monetization5.md §8.3,
+/// "any server can take an S3 request for any bucket"). It stays out of the map, and out of the
+/// metadata group, until the operator takes it in (`server adopt <id> --dc <dc>`, `server
+/// confirm <id>`, `map apply`); the group's leader adds it once a map lists it.
 pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
     add_server_disks(dc).await.map(|(nd, _)| nd)
 }
 
 /// [`add_server`] and the disks it burned in, as (label, tag): what a map epoch that takes the
 /// server in lists (`dev node add`).
-pub async fn add_server_disks(dc: &str) -> anyhow::Result<(DevNode, Vec<(String, String)>)> {
+/// The datacenter (`--dc`) is the map's business: `server adopt <id> --dc <dc>` puts it there.
+pub async fn add_server_disks(_dc: &str) -> anyhow::Result<(DevNode, Vec<(String, String)>)> {
+    let nd = join_cluster_block().await?;
     let dev = load_dev()?;
-    let name = format!("server-{dc}-{}", next_port_index(&dev) + 1);
-    let added = add_block_until(&name, "1+0", "local", None, Up::Answering).await?;
-    let nd = added
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("block {name}: no node was added"))?;
     let disks = burn_in_all(&nd, dev.disks_per_node.max(1) as usize).await?;
     Ok((nd, disks))
+}
+
+/// One more node in the environment's block at its next free slot, registered, started and
+/// answering, and in the balancer's pool. In a one-node block of its own (as before) the node
+/// could not take a request for the cluster's buckets: their credentials come from the block's
+/// secrets and their rows from the block's buckets, and the balancer kept only the first node.
+async fn join_cluster_block() -> anyhow::Result<DevNode> {
+    let dir = state_dir();
+    dev_secret_env(&dir);
+    let mut dev = load_dev()?;
+    let vm = dev.mode == "vms";
+    let ctl = dev_ctl(&dev);
+    let block = ctl.block_by_name(&dev.block).await?;
+    let box_key = ctl.block_key(&block.name)?;
+    let slot = (0..block.slots())
+        .find(|s| !dev.nodes.iter().any(|n| n.slot == *s))
+        .ok_or_else(|| anyhow::anyhow!("block {} has no free slot", block.name))?;
+    let idx = next_port_index(&dev);
+    let spec = NodeSpec {
+        slot,
+        name: format!("n{}", idx + 1),
+        idx,
+        proxy_port: None,
+        release_override: None,
+        disks: dev.disks_per_node,
+        vm,
+        iroh_relay: dev.iroh_relay.clone(),
+    };
+    let nd = register_node(&ctl, &block, &box_key, spec).await?;
+    if let (Some(bytes), false) = (dev.disk_bytes, vm) {
+        write_disk_total(&nd, bytes)?;
+    }
+    spawn_node(&dev, &nd)?;
+    let boot = Duration::from_secs(if vm { 600 } else { 120 });
+    let url = format!("http://127.0.0.1:{}/health", nd.admin);
+    anyhow::ensure!(wait_answer(&url, boot).await, "{} did not start", nd.name);
+    dev.nodes.push(nd.clone());
+    dev.nodes.sort_by_key(|n| n.slot);
+    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    lb_follow(&dev).await;
+    Ok(nd)
 }
 
 /// The next free port index of the environment (after every node it has and had).

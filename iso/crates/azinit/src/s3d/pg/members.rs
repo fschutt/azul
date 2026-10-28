@@ -234,4 +234,22 @@ impl Members {
             At::There(_) => Err(format!("disk {disk} is not this server's")),
         }
     }
+
+    /// Takes a stray copy on this server's `disk` out once its home holds the same bytes
+    /// (`blake3`): the end of a move, not a bad shard ([`ShardStore::drop_moved`]).
+    pub async fn drop_moved_local(
+        &self,
+        disk: DiskId,
+        key: &ShardKey,
+        blake3: [u8; 32],
+    ) -> Result<bool, String> {
+        match self.at(disk)? {
+            At::Here => self
+                .store
+                .drop_moved(disk, key, blake3)
+                .await
+                .map_err(|e| format!("disk {disk}: {e}")),
+            At::There(_) => Err(format!("disk {disk} is not this server's")),
+        }
+    }
 }

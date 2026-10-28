@@ -47,11 +47,13 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
-    /// The live shard under `key` (with this hash, or any) is bad: mark its needle void and drop
-    /// its row, so it reads as absent and gets rebuilt. Nothing is appended.
+    /// The live shard under `key` (with this hash, or any) is bad, or (`moved`) a stray copy its
+    /// home holds now: mark its needle void and drop its row, so it reads as absent (a bad one
+    /// gets rebuilt). Nothing is appended.
     Forget {
         key: ShardKey,
         blake3: Option<[u8; 32]>,
+        moved: bool,
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
@@ -304,10 +306,11 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             Job::Forget {
                 key,
                 blake3,
+                moved,
                 permit,
                 reply,
             } => {
-                let r = forget(st, &live, &killed, &key, blake3);
+                let r = forget(st, &live, &killed, &key, blake3, moved);
                 answers.push(Answer::Delete(reply, r, permit));
             }
             Job::Delete { key, permit, reply } => {
@@ -562,6 +565,7 @@ fn forget(
     killed: &HashSet<ShardKey>,
     key: &ShardKey,
     blake3: Option<[u8; 32]>,
+    moved: bool,
 ) -> io::Result<bool> {
     if live.contains_key(key) || killed.contains(key) {
         return Ok(false);
@@ -585,6 +589,17 @@ fn forget(
         offset: e.offset,
         len: e.len,
     }])?;
+    if moved {
+        // a copy moved home is the drain's or the map change's normal work, no event
+        log::debug!(
+            "{}: shard {} of chunk {} in group {} moved home: the copy here is void",
+            st.label,
+            key.pos,
+            azlin_proto::hex(&key.chunk),
+            key.pg
+        );
+        return Ok(true);
+    }
     crate::event!(
         log::Level::Warn,
         "shard_forgotten",

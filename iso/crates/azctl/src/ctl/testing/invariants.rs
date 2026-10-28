@@ -25,6 +25,12 @@ pub struct Expect {
     /// On a v1 store, I5 waits until no placement group is below this many shards: 6 when the
     /// store heals completely, 5 when a scenario leaves a disk out on purpose.
     pub heal_to: u8,
+    /// Writes may be refused while the fault holds: a v1 store with one of its three servers
+    /// (its datacenter) down acks no write at 4 of 6 and waits 5 minutes before it writes 3 + 3
+    /// into the other two (DECISIONS-2026-10-14, monetization5.md §4.4), so S3 clients see
+    /// `503 SlowDown` meanwhile. Reads go on; I6 then counts failed reads only, I7 takes the
+    /// writes' 503s.
+    pub writes_wait: bool,
 }
 
 impl Default for Expect {
@@ -37,6 +43,7 @@ impl Default for Expect {
             allow_integrity: false,
             allowed_errors: vec![],
             heal_to: 6,
+            writes_wait: false,
         }
     }
 }
@@ -344,14 +351,21 @@ pub async fn check_all(
     suite
         .run("I6 availability matches the design", || async {
             let failed = ledger.failed_ops.load(Ordering::Relaxed);
+            let failed_writes = ledger.failed_writes.load(Ordering::Relaxed);
             let ops = ledger.ops.load(Ordering::Relaxed);
             let max_ms = ledger.max_latency_ms.load(Ordering::Relaxed);
             expect(ops > 0, "no operations ran".into())?;
             if exp.expect_serving {
+                let counted = if exp.writes_wait {
+                    failed.saturating_sub(failed_writes)
+                } else {
+                    failed
+                };
                 expect(
-                    failed == 0,
+                    counted == 0,
                     format!(
-                        "{failed} of {ops} operations failed after retries ({})",
+                        "{counted} of {ops} operations failed after retries{} ({})",
+                        if exp.writes_wait { " (reads)" } else { "" },
                         ledger.summary()
                     ),
                 )?;
@@ -376,6 +390,10 @@ pub async fn check_all(
                 "put-412".into(),
             ];
             allowed.extend(exp.allowed_errors.iter().cloned());
+            if exp.writes_wait {
+                allowed.push("put-503".into());
+                allowed.push("delete-503".into());
+            }
             // a double fault (more nodes down than parity) may legitimately answer integrity, and
             // a GET of a chunk below 4 shards answers 503 until the off-site copy brings it back
             if exp.allow_integrity || exp.nodes_down > exp.m {

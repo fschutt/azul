@@ -3221,7 +3221,29 @@ async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
                 .map_err(|e| format!("{e:#}"))
         })
         .await;
-    finish(r, suite, load, expect_of(1, 6)).await;
+    // while its server was down the writes waited (no ack at 4 of 6): they are taken again
+    suite
+        .run("writes are taken again once the server is back", || async {
+            if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                return Err("not healthy after 120 s".into());
+            }
+            let key = format!("chaos-store/{}/after", r.sc.name);
+            let mut last = 0;
+            for _ in 0..10 {
+                last = r.put(&key, pattern(&key, 4096)).await?.0;
+                if last == 200 {
+                    return Ok("200".to_string());
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Err(format!("PUT {last}"))
+        })
+        .await;
+    let exp = Expect {
+        writes_wait: true,
+        ..expect_of(1, 6)
+    };
+    finish(r, suite, load, exp).await;
 }
 
 async fn ingest_crash(r: &Run<'_>, suite: &mut Suite) {
