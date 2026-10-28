@@ -50,13 +50,18 @@ pub(crate) fn map12() -> ClusterMap {
 }
 
 pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
+    store12_readers(dir, volume_bytes, 1)
+}
+
+/// [`store12`] with `threads` reader threads per disk (a node's default is 4).
+pub(crate) fn store12_readers(dir: &Path, volume_bytes: u64, threads: usize) -> Arc<ShardStore> {
     let cfg = ShardConfig {
         volume_bytes,
         preallocate: false,
         queue_bytes: 16 << 20,
         queue_wait: Duration::from_secs(2),
         read: ReadConfig {
-            threads: 1,
+            threads,
             queue: 64,
             direct: false,
             ..ReadConfig::default()
@@ -91,8 +96,17 @@ impl Stage0 {
 
     /// Volumes of `bytes` each: small ones seal after a few shards, for the scrubs.
     pub fn with_volume(bytes: u64) -> Stage0 {
+        Stage0::with(bytes, 1)
+    }
+
+    /// `threads` reader threads per disk, as a node has.
+    pub fn with_readers(threads: usize) -> Stage0 {
+        Stage0::with(4 << 20, threads)
+    }
+
+    fn with(bytes: u64, threads: usize) -> Stage0 {
         let dir = tempfile::tempdir().unwrap();
-        let store = store12(dir.path(), bytes);
+        let store = store12_readers(dir.path(), bytes, threads);
         Stage0 {
             _dir: dir,
             store,
@@ -414,6 +428,70 @@ async fn a_disk_the_monitor_advises_draining_is_emptied_by_the_engine() {
             );
         }
     }
+}
+
+/// A slow draining disk moves the strays of many groups at once. A draining disk holds one
+/// position per group, so a pass met about one stray per page, and pushed them one after another,
+/// each costing a slow read and a slow write of its own (the forget of the copy): chaos
+/// drain-on-latency (every I/O 300-800 ms) moved 0.87 shards a second, 757 of about 2,065 in
+/// 900 s, while three of the disk's four reader threads stayed idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_draining_disk_moves_strays_of_many_groups_at_once() {
+    use crate::s3d::store::faults::DiskFault;
+    let s = Stage0::with_readers(4);
+    let cs = chunks(40);
+    for c in &cs {
+        write(&s, c, &[]).await;
+    }
+    let disk = 3u32;
+    let held: u64 = cs
+        .iter()
+        .map(|c| {
+            s.placement(c.pg)
+                .disks
+                .iter()
+                .filter(|d| **d == disk)
+                .count() as u64
+        })
+        .sum();
+    assert!(
+        held >= 10,
+        "{held}: enough strays to tell serial from parallel"
+    );
+    let slow = 100u64;
+    s.store.faults().set(
+        "azlin-data3",
+        DiskFault {
+            slow_io_ms: Some(slow),
+            ..Default::default()
+        },
+    );
+    s.engine.set_drain_advised([disk].into_iter().collect());
+    let started = std::time::Instant::now();
+    let report = s.pass(NOW).await;
+    let took = started.elapsed();
+    let pushed = report
+        .pushed
+        .iter()
+        .find(|(d, _)| *d == disk)
+        .map(|(_, p)| p.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        (pushed.deleted, pushed.left),
+        (held, 0),
+        "every stray moved in one pass: {pushed:?}"
+    );
+    let ios = s.store.faults().status()["disks"]["azlin-data3"]["ios"]
+        .as_u64()
+        .unwrap_or(0);
+    assert!(
+        ios <= held + held / 2,
+        "{ios} slow I/Os for {held} strays: the dropped copies go in shared batches"
+    );
+    assert!(
+        took < Duration::from_millis(held * slow),
+        "{took:?} for {held} strays of {slow} ms reads: they overlap"
+    );
 }
 
 /// A disk whose writes failed is failed, and the disk monitor advises draining it as well (its
