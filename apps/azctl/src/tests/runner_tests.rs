@@ -64,7 +64,7 @@ fn job(args: &[&str], cancel: &Arc<AtomicBool>, stream: bool) -> Vec<JobEvent> {
 
 fn done_of(events: &[JobEvent]) -> &JobDone {
     match events.last() {
-        Some(JobEvent::Done(d)) => d,
+        Some(JobEvent::Done(d)) => d.as_ref(),
         other => panic!("the last event is not Done: {other:?}"),
     }
 }

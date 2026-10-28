@@ -566,7 +566,8 @@ pub enum JobEvent {
     Progress(Vec<String>),
     /// stdout lines of a streaming job.
     Lines(Vec<String>),
-    Done(JobDone),
+    /// Boxed: a typed call's answer makes it far larger than the others.
+    Done(Box<JobDone>),
 }
 
 /// Which stream a chunk came from.
@@ -808,7 +809,7 @@ pub fn drive(
                 millis: elapsed(started),
                 ..JobDone::default()
             };
-            let _ = deliver(vec![JobEvent::Done(done)]);
+            let _ = deliver(vec![JobEvent::Done(Box::new(done))]);
             return;
         }
     };
@@ -913,7 +914,7 @@ pub fn drive(
     if !lines.is_empty() {
         events.push(JobEvent::Lines(lines));
     }
-    events.push(JobEvent::Done(JobDone {
+    events.push(JobEvent::Done(Box::new(JobDone {
         exit: if cancelled || panicked { None } else { exit },
         stdout,
         stderr_tail: tail.lines(),
@@ -921,7 +922,7 @@ pub fn drive(
         cancelled,
         spawn_error: (panicked && !cancelled).then(|| "azctl panicked".to_string()),
         answer: if cancelled { None } else { answer },
-    }));
+    })));
     let _ = deliver(events);
 }
 

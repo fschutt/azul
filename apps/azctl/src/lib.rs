@@ -1953,7 +1953,7 @@ pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
                 }
             }
             JobEvent::Lines(lines) => take_follow_lines(s, lines),
-            JobEvent::Done(done) => finish_job(&handle, s, &mut info, m.id, done),
+            JobEvent::Done(done) => finish_job(&handle, s, &mut info, m.id, *done),
         }
     }
     note_light(s);
