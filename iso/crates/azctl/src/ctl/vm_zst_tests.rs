@@ -6,7 +6,9 @@ use super::*;
 #[test]
 fn a_blank_disk_unpacks_in_process_with_its_zeros_as_holes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut data = vec![0u8; 3 * 64 * 1024 + 100];
+    // APFS keeps a file below about 16 MiB whole however it was written: 32 MiB, so the zeros
+    // can be holes on macOS too (ext4 makes holes at any size)
+    let mut data = vec![0u8; 32 * 1024 * 1024 + 100];
     data[70_000..70_010].copy_from_slice(b"azlin-disk");
     let packed = zstd::encode_all(&data[..], 3).unwrap();
     let src = dir.path().join("data-blank.img.zst");
