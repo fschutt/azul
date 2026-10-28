@@ -372,14 +372,9 @@ impl Node {
 
     // ---- metadata through the leader -----------------------------------------------------------------
 
-    async fn leader_or_wait(&self) -> Option<u64> {
-        for _ in 0..30 {
-            if let Some(l) = self.raft.leader().await {
-                return Some(l);
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        None
+    /// The leader, waiting for one (an election) out of what is left of the request's `budget`.
+    async fn leader_or_wait(&self, budget: &mut Duration) -> Option<u64> {
+        wait_for_leader(|| self.raft.leader(), budget).await
     }
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
@@ -513,11 +508,12 @@ impl Node {
             return Err(NodeError::TooLarge);
         }
         let mut last = String::new();
-        for attempt in 0..4 {
+        let mut wait = LEADER_WAIT;
+        for attempt in 0..PROPOSE_ATTEMPTS {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
+                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
             }
-            let Some(leader) = self.leader_or_wait().await else {
+            let Some(leader) = self.leader_or_wait(&mut wait).await else {
                 last = "no leader".into();
                 continue;
             };
@@ -567,11 +563,12 @@ impl Node {
         Fut: Future<Output = Result<T, NodeError>>,
     {
         let mut last = String::new();
-        for attempt in 0..4 {
+        let mut wait = LEADER_WAIT;
+        for attempt in 0..PROPOSE_ATTEMPTS {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
+                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
             }
-            let Some(leader) = self.leader_or_wait().await else {
+            let Some(leader) = self.leader_or_wait(&mut wait).await else {
                 last = "no leader".into();
                 continue;
             };
@@ -2269,12 +2266,65 @@ pub fn stamp_quota(
     Ok(())
 }
 
+/// Attempts of a request at the leader (a forward, or a read-index check): one more after an
+/// election or a refused forward.
+const PROPOSE_ATTEMPTS: u32 = 4;
+
+/// How long one request waits for a leader, all its attempts together: an election's time. A
+/// node that found no leader in that time has no majority to elect one, and answers 503 then
+/// instead of waiting again on every retry.
+const LEADER_WAIT: Duration = Duration::from_secs(3);
+
+/// `leader()` once one is known, waiting for it out of `budget` and taking the time waited off it.
+async fn wait_for_leader<F, Fut>(mut leader: F, budget: &mut Duration) -> Option<u64>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<u64>>,
+{
+    let start = tokio::time::Instant::now();
+    let found = loop {
+        if let Some(l) = leader().await {
+            break Some(l);
+        }
+        if start.elapsed() >= *budget {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // as before: every attempt waits its full budget again
+    let _ = budget;
+    found
+}
+
 #[cfg(test)]
 mod quota_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node that lost its majority answers 503 within one election's wait, not after waiting
+    /// for a leader on every retry. Chaos two-down (2+1, two nodes killed): the third node knew
+    /// no leader and waited 3 s for one on each of its four attempts, so every request took 13 s
+    /// to fail; the load's retries then rode that for the whole outage and one operation counted
+    /// as hung (60.4 s; I6).
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_a_leader_once_not_on_every_attempt() {
+        // no majority: no leader ever; the four attempts wait 3 s together, not 3 s each
+        let start = tokio::time::Instant::now();
+        let mut budget = LEADER_WAIT;
+        for _ in 0..PROPOSE_ATTEMPTS {
+            assert_eq!(wait_for_leader(|| async { None }, &mut budget).await, None);
+        }
+        let waited = start.elapsed();
+        assert!(waited <= Duration::from_millis(3100), "{waited:?}");
+        // an election after the first attempt met a dead leader: the next attempt waits for it
+        let mut budget = LEADER_WAIT;
+        let elected = start + waited + Duration::from_millis(1500);
+        let leader = || async move { (tokio::time::Instant::now() >= elected).then_some(2) };
+        assert_eq!(wait_for_leader(leader, &mut budget).await, Some(2));
+        assert!(budget >= Duration::from_millis(1400), "{budget:?} left");
+    }
 
     /// A node whose control cache went stale (Turso unreachable for a day) refuses writes, each
     /// with 503 `unavailable`, and goes on serving reads from the cache: it stays in the load

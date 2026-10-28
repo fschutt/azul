@@ -80,5 +80,7 @@ time = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# paused time in the tests of timed waits (no new crate: a feature of the tokio above)
+tokio = { workspace = true, features = ["test-util"] }
 # Independent Reed-Solomon witness of the EC property test
 reed-solomon-erasure = { workspace = true }
