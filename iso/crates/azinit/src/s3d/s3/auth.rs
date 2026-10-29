@@ -519,6 +519,10 @@ impl S3Access for Auth {
                         ),
                     }
                 })?;
+            // A known revocation refuses reads as well as writes. One made while this node cannot
+            // reach Turso counts from its next good poll: the cache serves reads meanwhile (D54),
+            // so a credential minted before it reads at most until it ends (12 h); writes stop
+            // once the cache is a day old (ENTERPRISE27 n24).
             if creds::is_revoked(&principal, &st.snap.revocations) {
                 return Err(errors::azlin(
                     AzlinError::CredentialsRevoked,
