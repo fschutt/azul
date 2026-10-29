@@ -125,7 +125,7 @@ fn the_report_shows_the_milestones_of_the_plan() {
 fn the_default_model_is_stage_zero_with_every_estimate_named() {
     let m = Model::default();
     assert_eq!(m.min_servers, 1);
-    assert!(m.per_server.iter().any(|i| i.name.contains("Rack Rental")));
+    assert!(m.per_server.iter().any(|i| i.name.contains("Rented T640")));
     assert!(m.per_tb.iter().any(|i| i.name.contains("off-site")));
     let every = m
         .one_time

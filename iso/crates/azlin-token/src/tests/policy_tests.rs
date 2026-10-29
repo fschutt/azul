@@ -282,6 +282,13 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
             "drives.rs",
             "set status = 'read_only' where id = ? and status = 'active'",
         ),
+        // the tick that turns those drives read-only on the server, and their bucket with them,
+        // whether or not a device refreshes; guarded by the period, nothing deleted (M22,
+        // unpaid_tests)
+        (
+            "drives.rs",
+            "(d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)",
+        ),
         // unpaid past the read-only time: locked, guarded by its period, its bucket locked for
         // everyone but the operator who moves its files to offline storage; nothing deleted, its
         // owner who proves it and pays gets it back (expiry_tests, archive_tests)
