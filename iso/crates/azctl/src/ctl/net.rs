@@ -575,7 +575,16 @@ pub async fn report(ops: &Ops, o: &NetOpts) -> anyhow::Result<NetDoc> {
                 &format!("{}/health", n.public_url.trim_end_matches('/')),
             )
             .await,
-            admin: http_probe(&ops.http, &format!("{}/health", ops.admin_url(n))).await,
+            // over the admin port's TLS, the node's key from its row (no token is sent)
+            admin: match super::ops::AdminEndpoint::new(ops.admin_url(n), &n.sign_pubkey) {
+                Ok(ep) => http_probe(ep.client(), &format!("{}/health", ep.url)).await,
+                Err(e) => HttpProbe {
+                    ok: false,
+                    status: None,
+                    ms: None,
+                    error: Some(e),
+                },
+            },
             host,
             port,
             ping,

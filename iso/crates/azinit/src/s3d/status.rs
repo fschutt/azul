@@ -248,6 +248,12 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     extra.push(("store_io", json!({ "written": written, "read": read })));
     // init's node firewall and vSwitch VLAN
     extra.push(("net", super::netops::status_json()));
+    // the admin token's life (B01): azctl renews it after a third
+    let (token_set_at, token_expires_at) = node.admin.lifetime_of_current();
+    extra.push((
+        "admin_token",
+        json!({ "set_at": token_set_at, "expires_at": token_expires_at }),
+    ));
     // how s3d split the RAM at start
     extra.push(("memory", node.memory.json()));
     // the object cache's size and hits, to size it from real traffic
@@ -275,11 +281,6 @@ fn role_of(m: &super::raft::Metrics) -> &'static str {
         openraft::ServerState::Learner => "learner",
         openraft::ServerState::Shutdown => "shutdown",
     }
-}
-
-/// The bearer is the admin token (its hash is node.toml's, rotated through `/admin/admin-token`).
-fn authorized(node: &Node, req: &Request<Incoming>) -> bool {
-    node.admin.allows(bearer_of(req))
 }
 
 /// The request's `Authorization: Bearer` token.
@@ -603,7 +604,14 @@ fn disk_answer(r: Result<serde_json::Value, (u16, String)>) -> Response<Full<Byt
     }
 }
 
-async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+/// One admin request: `/health` to anyone, `/admin/*` with the admin token in its lifetime
+/// (ENTERPRISE27 B01). Every accepted answer says when the token started and ends, so azctl renews
+/// it in time; an expired or lost one is renewed only with the token master's signature.
+async fn handle(
+    node: Arc<Node>,
+    peer: std::net::SocketAddr,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     if path == "/health" {
@@ -621,13 +629,106 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
     if !path.starts_with("/admin/") {
         return reply(StatusCode::NOT_FOUND, "not found\n".into(), "text/plain");
     }
-    if !authorized(&node, &req) {
-        return reply(
-            StatusCode::UNAUTHORIZED,
-            "admin token required\n".into(),
-            "text/plain",
-        );
+    let bearer = bearer_of(&req).is_some();
+    let (set_at, expires_at) = match node.admin.check(bearer_of(&req), now()) {
+        admin::Check::Allowed { set_at, expires_at } => (set_at, expires_at),
+        refused if method == hyper::Method::POST && path == "/admin/admin-token" => {
+            // an expired or lost token: a renewal the token master signed, or nothing
+            return renewal(&node, peer, refused, bearer, req).await;
+        }
+        refused => return refuse(peer, refused, bearer),
+    };
+    let mut resp = route(node, method, &path, req).await;
+    use azlin_proto::admin_token::{HEADER_EXPIRES_AT, HEADER_SET_AT};
+    let headers = resp.headers_mut();
+    headers.insert(HEADER_SET_AT, hyper::header::HeaderValue::from(set_at));
+    headers.insert(
+        HEADER_EXPIRES_AT,
+        hyper::header::HeaderValue::from(expires_at),
+    );
+    resp
+}
+
+/// The 401 for a request whose token is missing, wrong or expired, logged as an `admin_login`
+/// event (n26: the first at once, then a count once a minute).
+fn refuse(peer: std::net::SocketAddr, check: admin::Check, bearer: bool) -> Response<Full<Bytes>> {
+    let (why, state, body) = match check {
+        admin::Check::Expired => (
+            "an expired token",
+            "expired",
+            "admin token expired: azctl renews it through the token master\n",
+        ),
+        admin::Check::NotConfigured => (
+            "a token, while the node has none configured",
+            "refused",
+            "admin token required\n",
+        ),
+        _ if bearer => ("a wrong token", "refused", "admin token required\n"),
+        _ => ("no token", "refused", "admin token required\n"),
+    };
+    if let Some(line) = LOGIN_REFUSALS.refused(now(), &peer.to_string(), why) {
+        log::warn!(target: "azlin::admin_login", "{line}");
     }
+    let mut resp = reply(StatusCode::UNAUTHORIZED, body.into(), "text/plain");
+    resp.headers_mut().insert(
+        azlin_proto::admin_token::HEADER_STATE,
+        hyper::header::HeaderValue::from_static(state),
+    );
+    resp
+}
+
+/// `POST /admin/admin-token` without a valid token: a renewal signed by the token master
+/// (`{"sha256": .., "renewal": {"at": .., "sig": ..}}`, [`admin::AdminToken::renew`]), or the
+/// refusal.
+async fn renewal(
+    node: &Node,
+    peer: std::net::SocketAddr,
+    check: admin::Check,
+    bearer: bool,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let limit = Duration::from_secs(ADMIN_BODY_SECS);
+    let body = match admin_body(req.into_body(), limit).await {
+        Ok(b) => b,
+        Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
+    };
+    let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Some(renewal) = asked
+        .get("renewal")
+        .and_then(|r| serde_json::from_value::<azlin_proto::admin_token::Renewal>(r.clone()).ok())
+    else {
+        return refuse(peer, check, bearer);
+    };
+    let sha = asked.get("sha256").and_then(|h| h.as_str()).unwrap_or("");
+    let st = node.control.get();
+    match node
+        .admin
+        .renew(sha, &renewal, node.node_id, &st.trust, st.overlap, now())
+        .await
+    {
+        Ok(()) => {
+            log::warn!(target: "azlin::admin_token", "the admin token was renewed with the token master's signature (from {peer})");
+            let body = json!({ "rotated": true, "renewed": true }).to_string();
+            reply(StatusCode::OK, body, "application/json")
+        }
+        Err(AdminError::BadRequest(why)) => {
+            if let Some(line) = LOGIN_REFUSALS.refused(now(), &peer.to_string(), "a renewal the node refused") {
+                log::warn!(target: "azlin::admin_login", "{line}");
+            }
+            let body = json!({ "error": why }).to_string();
+            reply(StatusCode::FORBIDDEN, body, "application/json")
+        }
+        Err(e) => admin_error(&e),
+    }
+}
+
+/// The admin endpoints, for a request whose token was accepted.
+async fn route(
+    node: Arc<Node>,
+    method: hyper::Method,
+    path: &str,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
     if method == hyper::Method::POST && path == "/admin/image" {
         // an image is pushed whole (`azctl image push`): its own, larger limits
         let limit = Duration::from_secs(IMAGE_PUSH_SECS);
@@ -661,7 +762,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         Ok(b) => b,
         Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
-    match (method.as_str(), path.as_str()) {
+    match (method.as_str(), path) {
         ("GET", "/admin/status") => {
             // each disk's live shards, counted from its index for `store_v1.disks[].shards`
             if let Some(p) = node.placed.get() {
@@ -1197,11 +1298,32 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
     }
 }
 
+/// The admin port's TLS handshake, within [`ADMIN_HEADER_SECS`]: the port speaks TLS only (B01),
+/// so a plain HTTP request (and the token in it) is never answered.
+async fn admin_tls(
+    acceptor: &tokio_rustls::TlsAcceptor,
+    stream: tokio::net::TcpStream,
+) -> Option<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
+    let limit = Duration::from_secs(ADMIN_HEADER_SECS);
+    match tokio::time::timeout(limit, acceptor.accept(stream)).await {
+        Ok(Ok(tls)) => Some(tls),
+        Ok(Err(e)) => {
+            log::debug!("admin tls handshake: {e}");
+            None
+        }
+        Err(_) => {
+            log::debug!("admin tls handshake: timed out");
+            None
+        }
+    }
+}
+
 /// The admin port before the control plane answered: every request gets 503 with the reason, and
 /// `/admin/status` lists the data directories, so a booted node is visible. The loop never ends;
 /// the caller aborts the task and binds the port again.
 pub async fn serve_waiting(
     listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
     disks: usize,
 ) -> tokio::net::TcpListener {
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
@@ -1214,8 +1336,12 @@ pub async fn serve_waiting(
             drop(stream);
             continue;
         };
-        tokio::spawn(async move {
+        let acceptor = acceptor.clone();
+        tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
+            let Some(tls) = admin_tls(&acceptor, stream).await else {
+                return;
+            };
             let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
                 let body = if req.uri().path() == "/admin/status" {
                     json!({"ready": false, "reason": "waiting for the control plane", "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
@@ -1228,19 +1354,33 @@ pub async fn serve_waiting(
                     "text/plain",
                 ))
             });
-            let io = hyper_util::rt::TokioIo::new(stream);
+            let io = hyper_util::rt::TokioIo::new(tls);
             let head = Duration::from_secs(ADMIN_HEADER_SECS);
             // a connection's error is the client's (a reset, a head that never came)
             if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
                 log::debug!("admin conn while waiting: {e}");
             }
-        });
+        }));
     }
 }
 
-/// Serves the admin port: at most [`MAX_ADMIN_CONNECTIONS`] at once, each request's head within
-/// [`ADMIN_HEADER_SECS`] and its body within [`ADMIN_BODY_SECS`].
-pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+/// The answer to an admin request that panicked (M05): the node goes on.
+fn panicked() -> Response<Full<Bytes>> {
+    reply(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the request failed inside the node (a panic, logged)\n".into(),
+        "text/plain",
+    )
+}
+
+/// Serves the admin port over TLS (`acceptor`: the node's own certificate,
+/// [`super::cluster::tls::admin_server_config`]): at most [`MAX_ADMIN_CONNECTIONS`] at once, each
+/// request's head within [`ADMIN_HEADER_SECS`] and its body within [`ADMIN_BODY_SECS`].
+pub async fn serve(
+    node: Arc<Node>,
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+) {
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
     let mut refused_at: Option<std::time::Instant> = None;
     loop {
@@ -1260,18 +1400,26 @@ pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
             continue;
         };
         let node = node.clone();
-        tokio::spawn(async move {
+        let acceptor = acceptor.clone();
+        tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
+            let Some(tls) = admin_tls(&acceptor, stream).await else {
+                return;
+            };
             let svc = hyper::service::service_fn(move |req| {
                 let node = node.clone();
-                async move { Ok::<_, std::convert::Infallible>(handle(node, req).await) }
+                async move { Ok::<_, std::convert::Infallible>(handle(node, peer, req).await) }
             });
-            let io = hyper_util::rt::TokioIo::new(stream);
+            let svc = crate::util::panics::CatchPanic {
+                inner: svc,
+                on_panic: panicked,
+            };
+            let io = hyper_util::rt::TokioIo::new(tls);
             let head = Duration::from_secs(ADMIN_HEADER_SECS);
             if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
                 log::debug!("admin conn {peer}: {e}");
             }
-        });
+        }));
     }
 }
 

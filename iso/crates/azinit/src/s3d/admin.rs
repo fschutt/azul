@@ -345,7 +345,6 @@ impl AdminToken {
     /// nothing passes: a node.toml without `admin_token_sha256` leaves the admin port shut, not
     /// open. The hard reset writes one.
     pub fn check(&self, bearer: Option<&str>, now: i64) -> Check {
-        let _ = now;
         let Some(want) = self.current() else {
             return Check::NotConfigured;
         };
@@ -357,6 +356,9 @@ impl AdminToken {
             return Check::Refused;
         }
         let (set_at, expires_at) = self.lifetime_of_current();
+        if now >= expires_at {
+            return Check::Expired;
+        }
         Check::Allowed { set_at, expires_at }
     }
 
@@ -376,7 +378,6 @@ impl AdminToken {
 
     /// [`AdminToken::rotate`], the new token's life starting at `now`.
     pub async fn rotate_at(&self, new_sha256: &str, now: i64) -> Result<(), AdminError> {
-        let _ = now;
         let _one_at_a_time = self.rotating.lock().await;
         let new = new_sha256.trim().to_ascii_lowercase();
         if !valid_sha256_hex(&new) {
@@ -386,7 +387,7 @@ impl AdminToken {
         let req = ConfigRequest {
             id: request_id(),
             admin_token_sha256: Some(new.clone()),
-            admin_token_set_at: None,
+            admin_token_set_at: Some(now),
             master_keys: None,
             control_token: None,
             vswitch: None,
@@ -394,6 +395,7 @@ impl AdminToken {
         };
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
+        *self.set_at.write().unwrap_or_else(|p| p.into_inner()) = (now, true);
         Ok(())
     }
 
@@ -410,14 +412,42 @@ impl AdminToken {
         overlap: i64,
         now: i64,
     ) -> Result<(), AdminError> {
-        let _ = (new_sha256, renewal, node_id, trust, overlap, now);
-        Err(AdminError::BadRequest("not yet".into()))
+        use azlin_proto::admin_token::{renewal_fresh, renewal_message};
+        let refused = |why: &str| Err(AdminError::BadRequest(format!("renewal refused: {why}")));
+        let new = new_sha256.trim().to_ascii_lowercase();
+        if !valid_sha256_hex(&new) {
+            return refused("sha256 is not the new token's SHA-256 (64 hex characters)");
+        }
+        // legacy trust takes every row unsigned: it must not take every renewal too
+        if trust.is_legacy() || trust.trusted.is_empty() {
+            return refused("this node trusts no token-master generation (POST /admin/master-keys)");
+        }
+        if !renewal_fresh(renewal.at, now) {
+            return refused("signed too long ago (or ahead of this node's clock)");
+        }
+        let msg = renewal_message(node_id, &new, renewal.at);
+        if let Err(why) = trust.check_row(&msg, Some(&renewal.sig), now, overlap) {
+            return refused(&why);
+        }
+        self.rotate_at(&new, now).await
     }
 
     /// Writes this run's start as the token's into node.toml when node.toml had none (a node.toml
     /// from before lifetimes), so a restart does not start the life again. Whether it wrote one.
     pub async fn stamp(&self) -> Result<bool, AdminError> {
-        Ok(false)
+        let _one_at_a_time = self.rotating.lock().await;
+        let (set_at, known) = *self.set_at.read().unwrap_or_else(|p| p.into_inner());
+        if known || !self.configured() {
+            return Ok(false);
+        }
+        let req = ConfigRequest {
+            id: request_id(),
+            admin_token_set_at: Some(set_at),
+            ..Default::default()
+        };
+        persist(&self.persist, &req).await?;
+        self.set_at.write().unwrap_or_else(|p| p.into_inner()).1 = true;
+        Ok(true)
     }
 }
 

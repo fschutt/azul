@@ -1140,13 +1140,12 @@ pub async fn push(
     let mut body = serde_json::to_vec(&head)?;
     body.push(b'\n');
     body.extend_from_slice(&std::fs::read(stage.join("kernel"))?);
-    let base = ops
-        .checked_admin_url(&n)
+    let ep = ops
+        .checked_admin(&n)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let mut r = ops
-        .http
-        .post(format!("{base}/admin/image"))
+    let mut r = ep
+        .post("/admin/image")
         .timeout(std::time::Duration::from_secs(600))
         .body(body);
     if let Some(t) = ops.admin_token(&n) {

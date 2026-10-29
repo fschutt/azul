@@ -40,6 +40,149 @@ pub struct Ops {
     pub down_secs: i64,
 }
 
+/// A node's admin port as azctl reaches it (ENTERPRISE27 B01): its `https://` URL and a TLS client
+/// that takes only a certificate with the key of the node's `nodes` row (`sign_pubkey`, the node's
+/// identity; no CA). Plain HTTP is never spoken to it.
+#[derive(Clone)]
+pub struct AdminEndpoint {
+    pub url: String,
+    pub key: [u8; 32],
+    client: reqwest::Client,
+}
+
+/// What a node's admin port answered.
+#[derive(Debug, Clone)]
+pub struct AdminAnswer {
+    pub status: u16,
+    pub body: String,
+    /// The token's start and end, from an accepted request's headers.
+    pub lifetime: Option<(i64, i64)>,
+    /// A 401 because the token expired (not because it is wrong).
+    pub expired: bool,
+}
+
+impl AdminEndpoint {
+    /// The endpoint at `url` for the node whose key is `sign_pubkey` (base64, as the row has it).
+    pub fn new(url: String, sign_pubkey: &str) -> Result<AdminEndpoint, String> {
+        let key = azlin_proto::keys::ed::verifying_key_from_b64(sign_pubkey)
+            .map_err(|e| format!("{url}: the node's key in its nodes row: {e}"))?
+            .to_bytes();
+        AdminEndpoint::for_key(url, key)
+    }
+
+    /// The endpoint at `url` whose certificate must carry `key`.
+    pub fn for_key(url: String, key: [u8; 32]) -> Result<AdminEndpoint, String> {
+        if !url.starts_with("https://") {
+            return Err(format!("{url}: the admin port speaks TLS only (https://)"));
+        }
+        let tls = azinit::s3d::cluster::tls::admin_client_config(key)?;
+        let client = super::http::builder(super::http::DEFAULT_TIMEOUT)
+            .use_preconfigured_tls(tls)
+            .build()
+            .map_err(|e| format!("the admin port's TLS client: {e}"))?;
+        Ok(AdminEndpoint { url, key, client })
+    }
+
+    /// The pinned client.
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    pub fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client.get(format!("{}{path}", self.url))
+    }
+
+    pub fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client.post(format!("{}{path}", self.url))
+    }
+
+    /// One request with `bearer`; the answer with the token's life when the node said it.
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        bearer: Option<&str>,
+        timeout: Duration,
+    ) -> Result<AdminAnswer, String> {
+        let mut r = self
+            .client
+            .request(method, format!("{}{path}", self.url))
+            .timeout(timeout);
+        if let Some(b) = body {
+            r = r.json(b);
+        }
+        if let Some(t) = bearer {
+            r = r.bearer_auth(t);
+        }
+        let resp = r.send().await.map_err(|e| admin_error(&self.url, &e))?;
+        let status = resp.status().as_u16();
+        let header = |h: &str| {
+            resp.headers()
+                .get(h)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+        };
+        use azlin_proto::admin_token as at;
+        let lifetime = at::lifetime_of(
+            header(at::HEADER_SET_AT).as_deref(),
+            header(at::HEADER_EXPIRES_AT).as_deref(),
+        );
+        let expired = status == 401 && header(at::HEADER_STATE).as_deref() == Some("expired");
+        let body = resp.text().await.unwrap_or_default();
+        Ok(AdminAnswer {
+            status,
+            body,
+            lifetime,
+            expired,
+        })
+    }
+}
+
+/// The admin endpoint of a node of the local stack (`dev up`): its port on 127.0.0.1 and the key
+/// of the seed in the node.toml the stack wrote beside it (`<dir>/node.toml`).
+pub fn dev_admin(nd: &super::dev::DevNode) -> Result<AdminEndpoint, String> {
+    let path = std::path::Path::new(&nd.dir).join("node.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let toml = azlin_proto::node_toml::NodeToml::parse(&text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let key = toml.seed.identity().verifying_key().to_bytes();
+    AdminEndpoint::for_key(format!("https://127.0.0.1:{}", nd.admin), key)
+}
+
+/// Waits up to `timeout` until a local node's admin port answers `/health`: with 200 (`healthy`),
+/// or at all (a node that runs but is not ready yet).
+pub async fn dev_admin_wait(nd: &super::dev::DevNode, timeout: Duration, healthy: bool) -> bool {
+    let Ok(ep) = dev_admin(nd) else {
+        return false;
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let probe = ep.get("/health").timeout(Duration::from_secs(2));
+        if let Ok(r) = probe.send().await {
+            if !healthy || r.status().is_success() {
+                return true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// A failed admin request with its cause (a TLS refusal says so: the certificate is not the
+/// node's key).
+fn admin_error(url: &str, e: &reqwest::Error) -> String {
+    let mut chain = e.to_string();
+    let mut src = std::error::Error::source(e);
+    while let Some(s) = src {
+        chain.push_str(&format!(": {s}"));
+        src = std::error::Error::source(s);
+    }
+    format!("{url}: {chain}")
+}
+
 fn col(r: &BTreeMap<String, String>, c: &str) -> String {
     r.get(c).cloned().unwrap_or_default()
 }
@@ -78,11 +221,12 @@ impl Ops {
     }
 
     /// The admin endpoint of a node: the dev environment knows its ports; elsewhere `<host>:9100`.
+    /// Always `https://`: the admin port speaks TLS only (ENTERPRISE27 B01).
     pub fn admin_url(&self, n: &Node) -> String {
         if dev::is_dev(&self.env) {
             if let Ok(d) = dev::load_dev() {
                 if let Some(dn) = d.nodes.iter().find(|x| x.name == n.name) {
-                    return format!("http://127.0.0.1:{}", dn.admin);
+                    return format!("https://127.0.0.1:{}", dn.admin);
                 }
             }
         }
@@ -100,17 +244,17 @@ impl Ops {
             .get(&self.env)
             .and_then(|e| e.admin_port)
             .unwrap_or(9100);
-        format!("http://{host}:{port}")
+        format!("https://{host}:{port}")
     }
 
-    /// [`Ops::admin_url`] for a request that carries the admin token (AZLINSEC17 F10): outside
-    /// dev the node's `nodes` row must carry the signature of the keychain's generation (or of the
-    /// one an unfinished rotation keeps in `-next`), so a Turso writer who changed its address does
-    /// not collect the token. The address is the row's as read and checked here. Any row while
-    /// Turso has no generation yet.
-    pub async fn checked_admin_url(&self, n: &Node) -> Result<String, String> {
+    /// The admin endpoint for a request that carries the admin token (AZLINSEC17 F10, B01):
+    /// outside dev the node's `nodes` row must carry the signature of the keychain's generation (or
+    /// of the one an unfinished rotation keeps in `-next`), so a Turso writer who changed its
+    /// address or key does not collect the token. The address and the key the TLS connection must
+    /// meet are the row's as read and checked here. Any row while Turso has no generation yet.
+    pub async fn checked_admin(&self, n: &Node) -> Result<AdminEndpoint, String> {
         if dev::is_dev(&self.env) {
-            return Ok(self.admin_url(n));
+            return AdminEndpoint::new(self.admin_url(n), &n.sign_pubkey);
         }
         let sql = "select * from nodes where id = ?";
         let found = self.ctl.client.query(sql, args![n.id]).await;
@@ -121,7 +265,7 @@ impl Ops {
         let (row, sig) = (rows::row_node(r), rows::row_sig(r));
         let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
         if gens.is_empty() {
-            return Ok(self.admin_url(&row));
+            return AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey);
         }
         // the public halves: reading a node's state unlocks no master
         let (newest, next) = self.ctl.master_pins();
@@ -133,7 +277,7 @@ impl Ops {
                 n.name
             ));
         }
-        Ok(self.admin_url(&row))
+        AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey)
     }
 
     pub fn admin_token(&self, n: &Node) -> Option<String> {
@@ -150,14 +294,10 @@ impl Ops {
     }
 
     pub async fn admin_get(&self, n: &Node, path: &str) -> Result<String, String> {
-        let token = self.admin_token(n);
-        let (st, text) = self.admin_get_with(n, path, token.as_deref()).await?;
-        // an interrupted `secrets rotate node-admin`: the node may take the pending token already
-        let pending = super::node_admin::pending_token(&self.env, &n.name);
-        let (st, text) = match pending {
-            Some(p) if st == 401 => self.admin_get_with(n, path, Some(&p)).await?,
-            _ => (st, text),
-        };
+        let get = reqwest::Method::GET;
+        let (st, text) = self
+            .admin_send(n, get, path, None, Duration::from_secs(5))
+            .await?;
         if (200..300).contains(&st) {
             Ok(text)
         } else {
@@ -165,23 +305,47 @@ impl Ops {
         }
     }
 
-    async fn admin_get_with(
+    /// One admin request to `n` with its token, `(status, body)`. Its token's life is looked after
+    /// on the way (B01): a token past a third of its life is rotated after the answer, an expired
+    /// one is renewed through the token master and the request sent once more, and the pending
+    /// token of an interrupted `secrets rotate node-admin` is tried when the current one is
+    /// refused.
+    pub async fn admin_send(
         &self,
         n: &Node,
+        method: reqwest::Method,
         path: &str,
-        token: Option<&str>,
+        body: Option<&Value>,
+        timeout: Duration,
     ) -> Result<(u16, String), String> {
-        let base = self.checked_admin_url(n).await?;
-        let mut r = self
-            .http
-            .get(format!("{base}{path}"))
-            .timeout(Duration::from_secs(5));
-        if let Some(t) = token {
-            r = r.bearer_auth(t);
+        let ep = self.checked_admin(n).await?;
+        let token = self.admin_token(n);
+        let send = |token: Option<String>| {
+            let (ep, method) = (&ep, method.clone());
+            async move { ep.send(method, path, body, token.as_deref(), timeout).await }
+        };
+        let mut answer = send(token).await?;
+        if answer.status == 401 && answer.expired {
+            super::node_admin::renew_expired(self, n)
+                .await
+                .map_err(|e| format!("{}: the admin token expired and was not renewed: {e:#}", n.name))?;
+            say!("{}: the expired admin token was renewed through the token master", n.name);
+            answer = send(self.admin_token(n)).await?;
+        } else if answer.status == 401 {
+            // an interrupted `secrets rotate node-admin`: the node may take the pending token already
+            if let Some(p) = super::node_admin::pending_token(&self.env, &n.name) {
+                answer = send(Some(p)).await?;
+            }
         }
-        let resp = r.send().await.map_err(|e| e.to_string())?;
-        let st = resp.status().as_u16();
-        Ok((st, resp.text().await.unwrap_or_default()))
+        let due = answer
+            .lifetime
+            .is_some_and(|(set, end)| azlin_proto::admin_token::renewal_due(set, end, now()));
+        if due {
+            if let Err(e) = super::node_admin::renew_due(self, n).await {
+                say!("{}: the admin token is due for its rotation, which did not go through now: {e:#}", n.name);
+            }
+        }
+        Ok((answer.status, answer.body))
     }
 
     pub async fn fleet(&self) -> anyhow::Result<(Vec<Block>, Vec<Node>, Vec<NodeStatus>)> {

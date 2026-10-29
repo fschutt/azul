@@ -788,7 +788,7 @@ pub fn keys_doc(
             .map(|n| KeyNode {
                 name: n.name.clone(),
                 s3_url: format!("http://127.0.0.1:{}", n.s3),
-                admin_url: format!("http://127.0.0.1:{}", n.admin),
+                admin_url: format!("https://127.0.0.1:{}", n.admin),
             })
             .collect(),
         drives: drives.iter().map(|x| x.shown(show)).collect(),

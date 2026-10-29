@@ -129,7 +129,9 @@ pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
     keychain::set(&current_name(env, node), token).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
     let _ = keychain::delete(&next_name(env, node));
     let hash = azinit::util::sha256_hex(token.as_bytes());
-    copy_set(node, "admin_token_sha256", toml::Value::String(hash))
+    copy_set(node, "admin_token_sha256", toml::Value::String(hash))?;
+    let set_at = toml::Value::Integer(azinit::util::now());
+    copy_set(node, "admin_token_set_at", set_at)
 }
 
 /// The operator's copy of a node's node.toml with `key` set (none there: nothing to do).
@@ -147,12 +149,13 @@ pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()>
 }
 
 /// Whether the node takes `token` (`/admin/status` answers 200 with it); none when it does not
-/// answer either way.
+/// answer either way. An expired token is not taken.
 async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
-    let url = format!("{}/admin/status", ops.checked_admin_url(n).await.ok()?);
     let r = ops
-        .http
-        .get(url)
+        .checked_admin(n)
+        .await
+        .ok()?
+        .get("/admin/status")
         .bearer_auth(token)
         .timeout(Duration::from_secs(5))
         .send()
@@ -163,6 +166,59 @@ async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
         401 | 403 => Some(false),
         _ => None,
     }
+}
+
+/// A token past a third of its life (B01): rotated as `secrets rotate node-admin` does, without
+/// asking, from any command that reached the node with it.
+pub async fn renew_due(ops: &Ops, n: &Node) -> anyhow::Result<()> {
+    rotate_one(ops, &ops.env, n).await.map(|_| ())
+}
+
+/// An expired admin token (B01): a new one, its hash sent with a renewal the keychain's token
+/// master signs for this node (the node takes no request with the old token any more). Kept
+/// pending until the node confirmed it, as a rotation.
+pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
+    use azlin_proto::admin_token::{renewal_message, Renewal};
+    let name = &n.name;
+    let master = ops.ctl.token_master()?;
+    let new = new_token();
+    set_pending(&ops.env, name, Some(&new))?;
+    let hash = azinit::util::sha256_hex(new.as_bytes());
+    let at = azinit::util::now();
+    let node_id = u64::try_from(n.id).map_err(|_| anyhow::anyhow!("{name}: node id {}", n.id))?;
+    let renewal = Renewal {
+        at,
+        sig: master.sign_row(&renewal_message(node_id, &hash, at)),
+    };
+    let ep = ops.checked_admin(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let body = json!({ "sha256": hash, "renewal": renewal });
+    let answer = ep
+        .post("/admin/admin-token")
+        .json(&body)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await;
+    let (status, text) = match answer {
+        Ok(r) => {
+            let st = r.status().as_u16();
+            (Some(st), r.text().await.unwrap_or_default())
+        }
+        Err(e) => (None, e.to_string()),
+    };
+    match after_post(status, &text) {
+        AfterPost::Promote => {}
+        AfterPost::DiscardNext(why) => {
+            set_pending(&ops.env, name, None)?;
+            anyhow::bail!("{why}; the old token stays");
+        }
+        AfterPost::KeepBoth(why) => {
+            anyhow::bail!("{why}; both tokens stay stored and the next run finishes it")
+        }
+    }
+    if takes(ops, n, &new).await != Some(true) {
+        anyhow::bail!("{name} confirmed the renewal but does not take the new token; both stay stored");
+    }
+    promote(&ops.env, name, &new)
 }
 
 /// The nodes a command names: one, or `--all`.
@@ -300,14 +356,12 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let new = new_token();
     set_pending(env, name, Some(&new))?;
     let hash = azinit::util::sha256_hex(new.as_bytes());
-    let base = ops
-        .checked_admin_url(n)
+    let ep = ops
+        .checked_admin(n)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let url = format!("{base}/admin/admin-token");
-    let answer = ops
-        .http
-        .post(url)
+    let answer = ep
+        .post("/admin/admin-token")
         .bearer_auth(&current)
         .json(&json!({ "sha256": hash }))
         .timeout(Duration::from_secs(60))
@@ -483,14 +537,12 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let base = ops
-        .checked_admin_url(n)
+    let ep = ops
+        .checked_admin(n)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let url = format!("{base}/admin/master-keys");
-    let r = ops
-        .http
-        .post(url)
+    let r = ep
+        .post("/admin/master-keys")
         .bearer_auth(token)
         .json(&json!({ "keys": [anchor] }))
         .timeout(Duration::from_secs(60))

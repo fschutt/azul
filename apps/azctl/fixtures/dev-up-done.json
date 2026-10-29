@@ -37,7 +37,7 @@
      "admin": null,
      "error": null,
      "url": "http://127.0.0.1:9001",
-     "admin_url": "http://127.0.0.1:9101",
+     "admin_url": "https://127.0.0.1:9101",
      "log": "/Users/me/azul-apps/iso/dev/state/nodes/n1/s3d.log"
     },
     {
@@ -47,7 +47,7 @@
      "admin": null,
      "error": null,
      "url": "http://127.0.0.1:9002",
-     "admin_url": "http://127.0.0.1:9102",
+     "admin_url": "https://127.0.0.1:9102",
      "log": "/Users/me/azul-apps/iso/dev/state/nodes/n2/s3d.log"
     },
     {
@@ -57,7 +57,7 @@
      "admin": null,
      "error": null,
      "url": "http://127.0.0.1:9003",
-     "admin_url": "http://127.0.0.1:9103",
+     "admin_url": "https://127.0.0.1:9103",
      "log": "/Users/me/azul-apps/iso/dev/state/nodes/n3/s3d.log"
     }
    ],

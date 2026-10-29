@@ -527,21 +527,12 @@ pub async fn admin_post_with(
     body: Value,
     timeout: std::time::Duration,
 ) -> anyhow::Result<String> {
-    let base = ops
-        .checked_admin_url(n)
+    let post = reqwest::Method::POST;
+    let (st, text) = ops
+        .admin_send(n, post, path, Some(&body), timeout)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let mut r = ops
-        .http
-        .post(format!("{base}{path}"))
-        .timeout(timeout)
-        .json(&body);
-    if let Some(t) = ops.admin_token(n) {
-        r = r.bearer_auth(t);
-    }
-    let resp = r.send().await?;
-    let st = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let st = reqwest::StatusCode::from_u16(st).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
     anyhow::ensure!(st.is_success(), "{} {path}: {st} {}", n.name, text.trim());
     Ok(text)
 }

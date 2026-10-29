@@ -169,7 +169,7 @@ No `vm.swappiness`: the kernel has no swap (`CONFIG_SWAP=n`). XFS stays mounted
 
 ### The numbers, and sizing from the hit ratio
 
-`/admin/status` (`curl -s -H "Authorization: Bearer $TOKEN" http://<node>:9100/admin/status`):
+`/admin/status` (`curl -sk -H "Authorization: Bearer $TOKEN" https://<node>:9100/admin/status`):
 
 - `memory`: the budget as computed (`reserve`, `free`, `index_cache_kib`, `object_cache`,
   `page_cache`, `available_floor`).

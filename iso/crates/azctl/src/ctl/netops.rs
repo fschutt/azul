@@ -685,13 +685,12 @@ async fn post_vswitch(
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let base = ops
-        .checked_admin_url(n)
+    let ep = ops
+        .checked_admin(n)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let r = ops
-        .http
-        .post(format!("{base}/admin/vswitch"))
+    let r = ep
+        .post("/admin/vswitch")
         .bearer_auth(token)
         .json(&json!({ "vswitch": v }))
         .timeout(std::time::Duration::from_secs(60))

@@ -77,9 +77,14 @@ pub async fn placed(n: &DevNode) -> bool {
         .unwrap_or(false)
 }
 
+/// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml); null when it does not
+/// answer.
 pub async fn admin_json(n: &DevNode, path: &str) -> Value {
-    match crate::ctl::http::shared()
-        .get(format!("http://127.0.0.1:{}{path}", n.admin))
+    let Ok(ep) = crate::ctl::ops::dev_admin(n) else {
+        return Value::Null;
+    };
+    match ep
+        .get(path)
         .timeout(Duration::from_secs(5))
         .bearer_auth(&n.admin_token)
         .send()
@@ -101,8 +106,8 @@ pub async fn admin_post_with(
     body: Value,
     timeout: Duration,
 ) -> Result<String, String> {
-    let r = crate::ctl::http::shared()
-        .post(format!("http://127.0.0.1:{}{path}", n.admin))
+    let r = crate::ctl::ops::dev_admin(n)?
+        .post(path)
         .timeout(timeout)
         .bearer_auth(&n.admin_token)
         .json(&body)

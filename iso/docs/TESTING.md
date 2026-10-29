@@ -163,7 +163,7 @@ summary and the error histogram.
 ## Reading a failure
 
 - `dev/state/nodes/<n>/s3d.log` is each node's log; `azctl dev logs --node n2 --lines 200`.
-- `GET http://127.0.0.1:910N/admin/status` (admin token from `dev/state/dev.json`) shows role, applied
+- `GET https://127.0.0.1:910N/admin/status` (TLS with the node's own key: `curl -k`) (admin token from `dev/state/dev.json`) shows role, applied
   index, disks, missing pieces, repair, and `store_v1` (map epoch, features); `/admin/logs` the 4 MiB ring;
   `/admin/events` the pending events; `/admin/pg/status` the placement groups' health; `/admin/disks/life`
   every disk's lifecycle.

@@ -1254,6 +1254,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         "no data directories (node.toml data_dirs or --data-dir)"
     );
     let dirs = usable_data_dirs(dirs)?;
+    // the first data disk keeps the control cache, the pins and the release floor
+    let first_dir = dirs
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no usable data directory"))?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1295,12 +1300,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
     // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
-    let pins = Some(dirs[0].join(control::PINS_FILE));
+    let pins = Some(first_dir.join(control::PINS_FILE));
     let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
     let control = Control::new(
         node_id as i64,
         client,
-        Some(dirs[0].join("control-cache.json")),
+        Some(first_dir.join("control-cache.json")),
         azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
         poll,
         max_age,
@@ -1311,15 +1316,31 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &cfg.map.cluster,
         map::anchors(&cfg.map.keys),
         dev_build(),
-        Some(dirs[0].clone()),
+        Some(first_dir.clone()),
     )));
     let control = Arc::new(control);
     control.start().await;
+    // the node's certificate from its identity key: the cluster port's mutual TLS and the admin
+    // port's TLS (B01), which azctl pins to the key in this node's signed nodes row
+    let identity = cfg.seed.identity();
+    let (cert, key) = cluster::tls::node_identity(&identity, &name)
+        .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
+    let admin_tls = cluster::tls::admin_server_config(
+        cert.clone(),
+        key.clone_key(),
+        cluster::tls::AdminClients::Anyone,
+    )
+    .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
+    let admin_tls = tokio_rustls::TlsAcceptor::from(admin_tls);
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
     let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
     let admin_listener =
         tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
-    let waiting = tokio::spawn(status::serve_waiting(admin_listener, dirs.len()));
+    let waiting = tokio::spawn(status::serve_waiting(
+        admin_listener,
+        admin_tls.clone(),
+        dirs.len(),
+    ));
     for i in 0..600 {
         if control.is_loaded() && control.get().my_node.is_some() {
             break;
@@ -1340,7 +1361,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     };
 
     // the release floor: what runs now raises it
-    let floor_path = dirs[0].join(release_floor::FILE);
+    let floor_path = first_dir.join(release_floor::FILE);
     let mut floor = release_floor::Floor::load(&floor_path);
     if let Some(why) = &floor.unreadable {
         crate::event!(
@@ -1365,9 +1386,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // cluster transport
     let pins = Arc::new(Pins::default());
     refresh_pins(&control, &pins);
-    let identity = cfg.seed.identity();
-    let (cert, key) = cluster::tls::node_identity(&identity, &name)
-        .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
     let server_tls = cluster::tls::server_config(cert.clone(), key.clone_key(), pins.clone())
         .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
     let client_tls = cluster::tls::client_config(cert, key, pins.clone())
@@ -1391,7 +1409,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving).
     // The log and meta.db live on the SSD when node.toml names one, the log mirrored on a data
     // disk; a broken meta.db comes back from the newest verified snapshot.
-    let meta_paths = placed::meta_paths(&cfg.meta, &dirs[0]);
+    let meta_paths = placed::meta_paths(&cfg.meta, &first_dir);
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     let fresh_log =
@@ -1431,7 +1449,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     if admin_hash.is_none() {
         log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
     }
-    let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
+    let admin = admin::AdminToken::with_lifetime(
+        admin_hash,
+        cfg.admin_token_set_at,
+        admin_token_lifetime(cfg.dev.admin_token_lifetime_secs),
+        now(),
+        persist_target(&a.node_toml),
+    );
     let pg_engine = Arc::new(pg::PgEngine::new(floor_path.parent()));
     health::set_virtual_disks(cfg.dev.virtual_disks);
     let health_files = health::HealthFiles::detect();
@@ -1523,7 +1547,18 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     #[cfg(feature = "iroh")]
     tokio::spawn(s3_serve_iroh(node.clone()));
-    tokio::spawn(status::serve(node.clone(), admin_listener));
+    tokio::spawn(status::serve(node.clone(), admin_listener, admin_tls));
+    // a node.toml from before token lifetimes: this start becomes the token's, written once
+    tokio::spawn({
+        let node = node.clone();
+        async move {
+            match node.admin.stamp().await {
+                Ok(true) => log::info!(target: "azlin::admin_token", "node.toml had no admin_token_set_at: the token's life counts from this start"),
+                Ok(false) => {}
+                Err(e) => log::warn!(target: "azlin::admin_token", "admin_token_set_at not written ({e}): the token's life counts from each start"),
+            }
+        }
+    });
     // the node's own certificate: its key, its request, the chain the token server orders
     tokio::spawn(tls_node::run(node.clone()));
 
@@ -1630,6 +1665,15 @@ fn generation_overlap(configured: Option<i64>) -> i64 {
         Some(secs) if cfg!(feature = "dev") => secs.max(0),
         Some(secs) => secs.max(default),
         None => default,
+    }
+}
+
+/// How long an admin token lives: [`azlin_proto::admin_token::LIFETIME_SECS`]; a dev build's
+/// node.toml `[dev] admin_token_lifetime_secs` shortens it (not below the minimum).
+fn admin_token_lifetime(dev: Option<i64>) -> i64 {
+    match dev.filter(|_| dev_build()) {
+        Some(secs) => secs.max(azlin_proto::admin_token::MIN_LIFETIME_SECS),
+        None => azlin_proto::admin_token::LIFETIME_SECS,
     }
 }
 

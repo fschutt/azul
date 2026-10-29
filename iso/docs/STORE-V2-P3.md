@@ -46,7 +46,7 @@ target unless `AZLIN_DEV_DAV` names another one.
 each in through `/admin/disks/burnin` (seconds), and publishes a one-server map (rule one-server, the 12
 disks `In`, n1 the metadata group's only voter) signed with the dev map key. Then:
 
-- `curl -s -H "authorization: Bearer $(jq -r .nodes[0].admin_token dev/state/dev.json)" http://127.0.0.1:9101/admin/status | jq .store_v1`:
+- `curl -sk -H "authorization: Bearer $(jq -r .nodes[0].admin_token dev/state/dev.json)" https://127.0.0.1:9101/admin/status | jq .store_v1`:
   `map_epoch` 1, `placed` true, 12 `disks`, `meta.copies` with one copy (no SSD in process mode: the log
   stays on the first data directory), `offsite.target` set.
 - `azctl map show`: epoch 1, one server, 12 disks In.

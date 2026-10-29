@@ -4771,9 +4771,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     nd.s3,
                     nd.admin
                 );
-                let url = format!("http://127.0.0.1:{}/health", nd.admin);
                 // ready only after its slot audit (RC1); a VM boots first
-                let ok = dev::wait_http(&url, std::time::Duration::from_secs(900)).await;
+                let boot = std::time::Duration::from_secs(900);
+                let ok = ops::dev_admin_wait(&nd, boot, true).await;
                 if keep_old {
                     dev::retire_node(&name).await?;
                     say!("{name}: stopped and forgotten (it had left the block)");

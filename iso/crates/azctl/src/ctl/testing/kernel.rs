@@ -218,7 +218,26 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
             return suite;
         }
     };
-    let http = super::http_client();
+    // the admin port speaks TLS with the node's key, the throwaway node.toml's seed
+    let admin = std::fs::read_to_string(&spec.node_toml)
+        .map_err(|e| e.to_string())
+        .and_then(|t| {
+            azlin_proto::node_toml::NodeToml::parse(&t).map_err(|e| e.to_string())
+        })
+        .map(|t| t.seed.identity().verifying_key().to_bytes())
+        .and_then(|key| {
+            crate::ctl::ops::AdminEndpoint::for_key(format!("https://127.0.0.1:{ADMIN_PORT}"), key)
+        });
+    let http = match admin {
+        Ok(ep) => ep,
+        Err(e) => {
+            let _ = child.kill();
+            suite
+                .run("the admin port's TLS client", || async { Err(e.clone()) })
+                .await;
+            return suite;
+        }
+    };
     let timeout = Duration::from_secs(if accel == "tcg" { 900 } else { 120 });
     let mut booted = None;
     while started.elapsed() < timeout {
@@ -234,7 +253,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
             return suite;
         }
         if http
-            .get(format!("http://127.0.0.1:{ADMIN_PORT}/health"))
+            .get("/health")
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -286,7 +305,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
                 "init mounted the data disk and configured DHCP (admin status)",
                 || async {
                     let r = http
-                        .get(format!("http://127.0.0.1:{ADMIN_PORT}/admin/status"))
+                        .get("/admin/status")
                         .bearer_auth(&admin_token)
                         .send()
                         .await

@@ -181,7 +181,7 @@ fn the_status_document_names_each_process_its_address_and_its_log() {
         pid: Some(4242),
         alive: true,
         url: "http://127.0.0.1:9001".into(),
-        admin_url: "http://127.0.0.1:9101".into(),
+        admin_url: "https://127.0.0.1:9101".into(),
         log: "/tmp/dev/nodes/n1/s3d.log".into(),
         ..Default::default()
     }];
@@ -323,7 +323,7 @@ fn the_keys_document_names_every_endpoint_and_masks_the_drives_secrets() {
     assert_eq!(v["region"], "us-east-1");
     assert_eq!(v["control_url"], "libsql://127.0.0.1:8080?tls=0");
     assert_eq!(v["nodes"][2]["s3_url"], "http://127.0.0.1:9003");
-    assert_eq!(v["nodes"][0]["admin_url"], "http://127.0.0.1:9101");
+    assert_eq!(v["nodes"][0]["admin_url"], "https://127.0.0.1:9101", "the admin port is TLS");
     assert_eq!(v["drives"][0]["access_key_id"], "AZKTEST");
     assert_eq!(v["drives"][0]["secret_access_key"], MASK);
     assert_eq!(v["secrets_shown"], false);

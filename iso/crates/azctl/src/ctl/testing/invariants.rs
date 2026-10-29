@@ -134,12 +134,8 @@ pub async fn wait_healthy(dev: &DevView, timeout: Duration) -> bool {
     loop {
         let mut all = true;
         for n in &dev.nodes {
-            if !super::super::dev::wait_http(
-                &format!("http://127.0.0.1:{}/health", n.admin),
-                Duration::from_millis(500),
-            )
-            .await
-            {
+            let half = Duration::from_millis(500);
+            if !crate::ctl::ops::dev_admin_wait(n, half, true).await {
                 all = false;
             }
         }

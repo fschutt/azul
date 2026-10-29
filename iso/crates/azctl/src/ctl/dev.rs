@@ -263,6 +263,15 @@ pub fn dev_generation_overlap() -> i64 {
         .unwrap_or(30)
 }
 
+/// How long the dev nodes' admin tokens live (node.toml `[dev] admin_token_lifetime_secs`):
+/// `AZLIN_DEV_ADMIN_TOKEN_LIFETIME_SECS` at `dev up` (the chaos scenario of an expired token,
+/// ENTERPRISE27 B01), else the release's 90 days.
+pub fn dev_admin_token_lifetime() -> Option<i64> {
+    crate::ctx::var("AZLIN_DEV_ADMIN_TOKEN_LIFETIME_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+}
+
 /// The stage-0 node's `[offsite] url` in dev: the WebDAV stand-in (on a thread of the mock host,
 /// which [`start_dav`] starts); unset, the node keeps no off-site copy.
 pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
@@ -518,27 +527,6 @@ fn dev_release_pubkeys() -> Vec<String> {
 /// None chosen and none found, or the chosen one gone (`not_configured`).
 pub fn azinit_exe() -> anyhow::Result<PathBuf> {
     super::localrun::path(crate::localcfg::Tool::Azinit)
-}
-
-/// Waits until `url` answers at all, whatever its status: the process is up, ready or not.
-async fn wait_answer(url: &str, timeout: Duration) -> bool {
-    let client = super::http::shared();
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if client
-            .get(url)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-            .is_ok()
-        {
-            return true;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
 }
 
 /// How a wait for an address ended.
@@ -1135,9 +1123,8 @@ async fn up_inner(
     // 6. wait for health
     let mut ok = true;
     for nd in &nodes {
-        let url = format!("http://127.0.0.1:{}/health", nd.admin);
         let boot = Duration::from_secs(if vm_target.is_some() { 600 } else { 90 });
-        if wait_http(&url, boot).await {
+        if super::ops::dev_admin_wait(nd, boot, true).await {
             say!("{}: healthy (s3 :{}, admin :{})", nd.name, nd.s3, nd.admin);
         } else {
             say!(
@@ -1265,8 +1252,8 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
 
 /// A GET of a dev node's admin endpoint.
 async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String> {
-    let r = super::http::shared()
-        .get(format!("http://127.0.0.1:{}{path}", nd.admin))
+    let r = super::ops::dev_admin(nd)?
+        .get(path)
         .timeout(Duration::from_secs(10))
         .bearer_auth(&nd.admin_token)
         .send()
@@ -1493,6 +1480,7 @@ pub async fn register_node(
                 upgrade_poll_secs: Some(2),
                 drain_secs: Some(1),
                 generation_overlap_secs: Some(dev_generation_overlap()),
+                admin_token_lifetime_secs: dev_admin_token_lifetime(),
                 ..Default::default()
             },
         )
@@ -1619,9 +1607,8 @@ async fn add_block_healthy(
     }
     let boot = Duration::from_secs(if vm { 600 } else { 120 });
     for nd in &added {
-        let url = format!("http://127.0.0.1:{}/health", nd.admin);
         anyhow::ensure!(
-            wait_http(&url, boot).await,
+            super::ops::dev_admin_wait(nd, boot, true).await,
             "{} did not become healthy",
             nd.name
         );
@@ -1685,8 +1672,11 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
     }
     spawn_node(&dev, &nd)?;
     let boot = Duration::from_secs(if vm { 600 } else { 120 });
-    let url = format!("http://127.0.0.1:{}/health", nd.admin);
-    anyhow::ensure!(wait_answer(&url, boot).await, "{} did not start", nd.name);
+    anyhow::ensure!(
+        super::ops::dev_admin_wait(&nd, boot, false).await,
+        "{} did not start",
+        nd.name
+    );
     dev.nodes.push(nd.clone());
     dev.nodes.sort_by_key(|n| n.slot);
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
@@ -2523,7 +2513,7 @@ pub fn processes(dev: &DevJson) -> (Vec<DevNodeStatus>, Vec<DevService>) {
                 admin: None,
                 error: None,
                 url: format!("http://127.0.0.1:{}", nd.s3),
-                admin_url: format!("http://127.0.0.1:{}", nd.admin),
+                admin_url: format!("https://127.0.0.1:{}", nd.admin),
                 log: Path::new(&nd.dir).join("s3d.log").display().to_string(),
             }
         })
@@ -2596,11 +2586,18 @@ pub fn status_doc(
 /// `dev status`: the environment's processes and what each node's admin endpoint says.
 pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
-    let client = super::http::client(Duration::from_secs(3))?;
     let (mut nodes, services) = processes(&dev);
     for (nd, n) in dev.nodes.iter().zip(nodes.iter_mut()) {
-        let status = client
-            .get(format!("http://127.0.0.1:{}/admin/status", nd.admin))
+        let ep = match super::ops::dev_admin(nd) {
+            Ok(ep) => ep,
+            Err(e) => {
+                n.error = Some(e);
+                continue;
+            }
+        };
+        let status = ep
+            .get("/admin/status")
+            .timeout(Duration::from_secs(3))
             .bearer_auth(&nd.admin_token)
             .send()
             .await;
