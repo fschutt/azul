@@ -141,7 +141,8 @@ pub struct KeySlot(#[allow(dead_code)] Vec<Arc<KeySlotInner>>);
 
 impl KeySlot {
     /// This slot and `other`, held and freed together: the request's key and its bucket.
-    pub fn and(self, _other: KeySlot) -> KeySlot {
+    pub fn and(mut self, other: KeySlot) -> KeySlot {
+        self.0.extend(other.0);
         self
     }
 }
@@ -237,13 +238,47 @@ impl Rates {
     /// The rates of the `node_config` values `bucket_requests_per_sec` and
     /// `bucket_bytes_per_sec`; one missing or unreadable keeps its default.
     pub fn parse(requests: Option<&str>, bytes: Option<&str>) -> Rates {
-        let _ = (requests, bytes);
+        let read = |v: Option<&str>, default: u64| {
+            v.and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+        };
         Rates {
-            requests: DEFAULT_REQUESTS_PER_SEC,
-            bytes: DEFAULT_BYTES_PER_SEC,
+            requests: read(requests, DEFAULT_REQUESTS_PER_SEC),
+            bytes: read(bytes, DEFAULT_BYTES_PER_SEC),
         }
     }
+
+    /// What a quiet bucket may ask at once at `rate`.
+    fn burst(rate: u64) -> f64 {
+        rate.saturating_mul(BURST_SECS) as f64
+    }
 }
+
+/// A budget refilled at `rate` a second for `elapsed` seconds, up to its burst; a limit that is
+/// off (`0`) holds nothing back, and turned on again starts from a full burst.
+fn refill(budget: f64, rate: u64, elapsed: f64) -> f64 {
+    if rate == 0 {
+        f64::INFINITY
+    } else {
+        (budget + elapsed * rate as f64).min(Rates::burst(rate))
+    }
+}
+
+/// The seconds until `missing` refills at `rate` a second, at least one.
+fn wait_secs(missing: f64, rate: u64) -> u64 {
+    let secs = (missing / rate.max(1) as f64).ceil();
+    if secs.is_finite() && secs >= 1.0 {
+        secs as u64
+    } else {
+        1
+    }
+}
+
+/// Buckets tracked before the quiet ones are forgotten (a forgotten one is back at its burst,
+/// which a quiet one has anyway).
+const MAX_TRACKED: usize = 4096;
+
+/// A bucket that asked nothing for this long has its burst back.
+const QUIET_SECS: f64 = 60.0;
 
 /// Each bucket's budget of requests and bytes, refilled at its [`Rates`] up to [`BURST_SECS`]
 /// worth. A request passes while its bucket has a request left; one that carries a body passes
@@ -273,13 +308,36 @@ impl BucketRates {
     /// `carries` a body only while the bucket's bytes are not in debt. `Err`: the seconds until
     /// it would pass.
     pub fn admit(&self, bucket: &str, rates: Rates, now: f64, carries: bool) -> Result<(), u64> {
-        let _ = (bucket, rates, now, carries, &self.by);
+        let mut by = self.by.lock().unwrap_or_else(|p| p.into_inner());
+        if by.len() >= MAX_TRACKED && !by.contains_key(bucket) {
+            by.retain(|_, b| b.bytes < 0.0 || now - b.at < QUIET_SECS);
+        }
+        // a new bucket starts with a full burst
+        let b = by.entry(bucket.to_string()).or_insert(Budget {
+            requests: f64::INFINITY,
+            bytes: f64::INFINITY,
+            at: now,
+        });
+        let elapsed = (now - b.at).max(0.0);
+        b.at = b.at.max(now);
+        b.requests = refill(b.requests, rates.requests, elapsed);
+        b.bytes = refill(b.bytes, rates.bytes, elapsed);
+        if b.requests < 1.0 {
+            return Err(wait_secs(1.0 - b.requests, rates.requests));
+        }
+        if carries && b.bytes < 0.0 {
+            return Err(wait_secs(-b.bytes, rates.bytes));
+        }
+        b.requests -= 1.0;
         Ok(())
     }
 
     /// Charges `n` body bytes to `bucket`, received or sent.
     pub fn charge(&self, bucket: &str, n: u64) {
-        let _ = (bucket, n);
+        let mut by = self.by.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(b) = by.get_mut(bucket) {
+            b.bytes -= n as f64;
+        }
     }
 }
 
@@ -382,7 +440,7 @@ pub fn parse_meminfo(meminfo: &str, field: &str) -> Option<u64> {
 /// How many of a node's `total` write slots one bucket holds at once: a quarter, at least 4 (and
 /// never more than there are), so one drive's uploads leave the rest of the node to the others.
 pub fn bucket_write_slots(total: usize) -> usize {
-    total
+    (total / 4).max(4).min(total)
 }
 
 /// The node's body-carrying requests: a node-wide count, and each bucket's share of it
@@ -417,11 +475,21 @@ impl WriteSlots {
     /// A slot for a body for `bucket`, waiting in order behind the bucket's own requests, then
     /// behind the node's. The caller bounds the wait.
     pub async fn acquire(&self, bucket: &str) -> Option<WriteSlot> {
-        let _ = (bucket, self.per_bucket, &self.by_bucket);
+        let share = {
+            let mut by = self.by_bucket.lock().unwrap_or_else(|p| p.into_inner());
+            if by.len() >= MAX_TRACKED && !by.contains_key(bucket) {
+                // a share nobody holds or waits for is a fresh one
+                by.retain(|_, s| Arc::strong_count(s) > 1);
+            }
+            by.entry(bucket.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.per_bucket)))
+                .clone()
+        };
+        let mine = share.acquire_owned().await.ok()?;
         let node = self.node.clone().acquire_owned().await.ok()?;
         Some(WriteSlot {
             _node: node,
-            _bucket: None,
+            _bucket: Some(mine),
         })
     }
 }
