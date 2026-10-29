@@ -1544,7 +1544,20 @@ pub async fn round_within<S: Source + ?Sized>(
     let purges = if cut {
         Vec::new()
     } else {
-        src.purges_after(st.purge_seq, BATCH)?
+        let mut p = src.purges_after(st.purge_seq, BATCH)?;
+        // R13: the purge log is numbered by SQLite's rowid, which starts again at 1 once the
+        // 30-day cleanup emptied the table (and a snapshot's VACUUM may renumber it). When nothing
+        // follows the cursor and its own row is gone, what the table holds came after such a
+        // restart: the log is read again from its start (a purged version deleted twice is
+        // harmless). META27's purge sequence keeps the numbering from restarting at all.
+        if p.is_empty() && st.purge_seq > 0 {
+            let own = src.purges_after(st.purge_seq - 1, 1)?;
+            if own.first().is_none_or(|r| r.seq != st.purge_seq) {
+                st.purge_seq = 0;
+                p = src.purges_after(0, BATCH)?;
+            }
+        }
+        p
     };
     for p in purges {
         let path = object_path(&p.bucket, &p.key, p.version);
