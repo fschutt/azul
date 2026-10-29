@@ -356,7 +356,8 @@ pub struct ChunkCheck {
     /// The chunk matches the object's chunk list (length and BLAKE3); none where the node has no
     /// metadata to compare with.
     pub catalog_ok: Option<bool>,
-    /// The receipts the metadata holds for the chunk name shards that are there.
+    /// Every shard read matches the receipt the metadata holds for it. A shard that is not there
+    /// (a dead disk's) counts as missing in [`ChunkCheck::present`], not here.
     pub receipts_ok: Option<bool>,
     /// Shards the check found wrong and replaced with ones rebuilt from the others (by
     /// position), so a finding is repaired as it is found.
@@ -744,8 +745,8 @@ pub fn assess(input: &CheckInput) -> Assessment {
         rows.push(row(
             "receipts",
             if bad > 0 { Level::Red } else { Level::Green },
-            format!("{bad} of {} sampled chunks have receipts for shards that are gone", receipts.len()),
-            "The metadata holds a receipt for every shard of an object; each must still be on a disk.",
+            format!("{bad} of {} sampled chunks have a shard that differs from its receipt", receipts.len()),
+            "The metadata holds a receipt (the BLAKE3 its write signed) for every shard of an object; a shard on a disk must still match it. Missing shards count in the groups' health.",
             "Run `azctl repair now --pg <pg>` for the groups named in the details.",
         ));
     }

@@ -307,10 +307,13 @@ pub async fn check_chunk(
         out.catalog_ok = cat
             .chunk(&chunk)
             .map(|(len, hash)| len == c.chunk_len && hash == c.chunk_blake3);
+        // every shard read matches its receipt; a shard not read (a dead disk's) is the
+        // repair's, counted as missing by `present`, not a receipt that fails
         out.receipts_ok = cat.receipts(&chunk).map(|rs| {
             rs.iter().all(|r| {
                 have.iter()
-                    .any(|(p, b)| *p == r.pos && blake3::hash(b).as_bytes() == &r.blake3)
+                    .filter(|(p, _)| *p == r.pos)
+                    .all(|(_, b)| blake3::hash(b).as_bytes() == &r.blake3)
             })
         });
     }
