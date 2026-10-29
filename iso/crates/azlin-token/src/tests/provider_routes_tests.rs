@@ -1120,9 +1120,70 @@ fn a_surface_switch_makes_a_new_session_for_the_same_checkout() {
         post("/v1/checkout/ck_routes/surface", r#"{"kind": "iban"}"#),
         T0,
     ));
+    // the contract's status for the refusal (400), not a conflict
     assert_eq!(
         (r.status, body_of(&r)["error"].as_str()),
-        (409, Some("surface_unavailable"))
+        (
+            CheckoutRefusal::SurfaceUnavailable.status(),
+            Some("surface_unavailable")
+        )
+    );
+}
+
+/// A checkout's surface, abandon and cancel refuse with the contract's status for each refusal:
+/// a v1 checkout has no other surface (`surface_unavailable`, 400), and a provider this server
+/// no longer offers is `provider_unavailable` (502), as the apps read them.
+#[test]
+fn the_surface_abandon_and_cancel_refusals_carry_the_contracts_statuses() {
+    let refused = |r: crate::Response, want: CheckoutRefusal, what: &str| {
+        let body = body_of(&r);
+        let got: CheckoutRefusal = serde_json::from_value(body.clone()).expect("a refusal");
+        assert_eq!(got, want, "{what}: {body}");
+        assert_eq!(r.status, want.status(), "{what}: {body}");
+    };
+    let mut v1 = row("pending", "stripe", "card", false);
+    for (k, v) in v1.iter_mut() {
+        if *k == "provider" {
+            *v = Value::Null;
+        }
+    }
+    let gone = row("pending", "komoju", "card", true);
+    let call = |found: Row, path: &str, body: &str| {
+        let (svc, _, _) = server(
+            vec![("select * from checkouts where id", vec![found])],
+            vec![],
+        );
+        ready(svc.handle(post(path, body), T0))
+    };
+    let surface = "/v1/checkout/ck_routes/surface";
+    let cancel = "/v1/checkout/ck_routes/cancel";
+    let abandon = "/v1/checkout/ck_routes/abandon";
+    let page = r#"{"kind": "page"}"#;
+    let key = r#"{"issue_key": "x"}"#;
+    refused(
+        call(v1.clone(), surface, page),
+        CheckoutRefusal::SurfaceUnavailable,
+        "v1 surface",
+    );
+    refused(
+        call(v1, cancel, key),
+        CheckoutRefusal::SurfaceUnavailable,
+        "v1 cancel",
+    );
+    refused(
+        call(gone.clone(), surface, page),
+        CheckoutRefusal::ProviderUnavailable,
+        "surface",
+    );
+    refused(
+        call(gone.clone(), cancel, key),
+        CheckoutRefusal::ProviderUnavailable,
+        "cancel",
+    );
+    refused(
+        call(gone, abandon, "{}"),
+        CheckoutRefusal::ProviderUnavailable,
+        "abandon",
     );
 }
 

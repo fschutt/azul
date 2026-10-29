@@ -460,9 +460,8 @@ fn session_request<'a>(
 /// The host's transport to the providers; none on a server built without one.
 fn http_of<H: HttpPost>(svc: &Service<H>) -> Result<&dyn super::Http, Response> {
     svc.provider_http.as_deref().ok_or_else(|| {
-        Response::error(
-            503,
-            "provider_unavailable",
+        Response::refused(
+            CheckoutRefusal::ProviderUnavailable,
             "this server cannot reach a payment provider",
         )
     })
@@ -472,7 +471,7 @@ fn http_of<H: HttpPost>(svc: &Service<H>) -> Result<&dyn super::Http, Response> 
 fn unavailable(p: &Provider, what: &str, e: &AdapterError) -> Response {
     log_err(&format!("{}: {what}: {e}", p.keys.id));
     let why = "the payment provider did not answer; try again or pick another way to pay";
-    Response::error(502, "provider_unavailable", why)
+    Response::refused(CheckoutRefusal::ProviderUnavailable, why)
 }
 
 /// Links provider objects to a checkout (the payment side's own table: it never names a drive).
@@ -619,6 +618,15 @@ pub(crate) async fn open_session<H: HttpPost>(
     }))
 }
 
+/// A checkout whose provider this server no longer offers: `provider_unavailable`, the
+/// contract's status.
+fn provider_gone() -> Response {
+    Response::refused(
+        CheckoutRefusal::ProviderUnavailable,
+        "this server no longer offers that provider",
+    )
+}
+
 /// The provider and the stored provider checkout `id`, while it is open.
 async fn open_checkout<'a, H: HttpPost>(
     svc: &'a Service<H>,
@@ -626,19 +634,12 @@ async fn open_checkout<'a, H: HttpPost>(
 ) -> Result<(&'a Provider, Stored), Response> {
     let c = stored(svc, id).await?;
     let Some(provider) = c.provider.clone() else {
-        return Err(Response::error(
-            409,
-            "surface_unavailable",
+        return Err(Response::refused(
+            CheckoutRefusal::SurfaceUnavailable,
             "a v1 checkout has its pay_url only",
         ));
     };
-    let p = svc.providers.get(&provider).ok_or_else(|| {
-        Response::error(
-            409,
-            "provider_unavailable",
-            "this server no longer offers that provider",
-        )
-    })?;
+    let p = svc.providers.get(&provider).ok_or_else(provider_gone)?;
     Ok((p, c))
 }
 
@@ -676,9 +677,8 @@ pub async fn surface<H: HttpPost>(
         ..OfferCtx::default()
     };
     let unavailable_here = || {
-        Response::error(
-            409,
-            "surface_unavailable",
+        Response::refused(
+            CheckoutRefusal::SurfaceUnavailable,
             format!("no {name} for this checkout"),
         )
     };
@@ -776,13 +776,7 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
         _ => return Ok(answered(AbandonAnswer::StillPending)),
     }
     if let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) {
-        let p = svc.providers.get(provider).ok_or_else(|| {
-            Response::error(
-                409,
-                "provider_unavailable",
-                "this server no longer offers that provider",
-            )
-        })?;
+        let p = svc.providers.get(provider).ok_or_else(provider_gone)?;
         let http = http_of(svc)?;
         match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
