@@ -1031,10 +1031,9 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
-    let live = sv::disk_life(&r.node, &label)
-        .await
-        .and_then(|d| d.live)
-        .unwrap_or(0);
+    // the shard store counts the disk's shards on each status request (the disk monitor's row
+    // only at its looks)
+    let live = r.status().await.disk(&label).map_or(0, |d| d.shards);
     let since = azinit::util::now();
     let started = Instant::now();
     suite
@@ -1065,7 +1064,7 @@ async fn r12(r: &Run<'_>, suite: &mut Suite) {
             || async {
                 let deadline = started + limit;
                 loop {
-                    let left = sv::disk_life(&r.node, &label).await.and_then(|d| d.live);
+                    let left = r.status().await.disk(&label).map(|d| d.shards);
                     if left == Some(0) {
                         return Ok(format!("drained in {} s", started.elapsed().as_secs()));
                     }
