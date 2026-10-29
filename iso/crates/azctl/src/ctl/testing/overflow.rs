@@ -1,7 +1,8 @@
 //! `azctl test overflow --processes` (§7.10, D32, M6d): an overflow block whose nodes keep Raft and
-//! `meta.db` but store every chunk in an external S3 (`s3s-fs` standing in for B2), the AzDrive and
-//! multipart profiles against it, `bucket move` to the local block and back, and the remote
-//! reconciliation. Recorded in `rollout_log` as the overflow drill of the trial checklist (§7.13).
+//! `meta.db` but store every chunk in an external S3 (`s3s-fs` standing in for the provider's
+//! object storage), the AzDrive and multipart profiles against it, `bucket move` to the local
+//! block and back, and the remote reconciliation. Recorded in `rollout_log` as the overflow drill
+//! of the trial checklist (§7.13).
 
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
                 .await;
         }
         setup
-            .run("s3s-fs as the B2 stand-in", || async {
+            .run("s3s-fs as the object storage's stand-in", || async {
                 Err("not available (azctl build fetch --only s3s-fs)".to_string())
             })
             .await;

@@ -66,11 +66,11 @@ Commands:
   watch        The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
   alerts       The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the rule table. `azctl alert ...` is the same command
   secrets      The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
-  hetzner      Hetzner's view next to ours
+  providers    The environment's providers: each a name you pick, a provider type (`providers types`) and that type's fields; secret fields go to the secrets repo. `providers status` lists their servers next to ours
   lb           The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
   dns          DNS helpers (`dns rdns` sets reverse DNS for every node IP)
   vswitch      The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through each node's admin port, then the signed rows that move the cluster port onto it), `vswitch status`
-  firewall     Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
+  firewall     The providers' firewalls in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
   cert         The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
   release      Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
   image        Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
@@ -158,14 +158,15 @@ Options:
   -h, --help       Print help
 ```
 
-Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_api` (`legacy` |
-`cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
-otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
+Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `ci.repo`, `ci.workflow`,
+`envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `failover_dns` (the provider that
+keeps the failover domain's zone; unset: the environment's only provider that keeps DNS records),
 `cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
 `node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then
 `admin_from` is required), `backup_keep_days` (days the older Turso exports stay off site and in `backup export
 --dir`, 1 or more; 30 by default), `backup_at` (`HH:MM`: when `backup schedule`'s daily export runs; 03:30 by
-default)).
+default)). Providers are not set here: `azctl providers add|set|remove` (their secret fields go to
+the secrets repo).
 
 ### `azctl schema`
 
@@ -209,7 +210,7 @@ Commands:
   placement      Where a block's pieces live (every block's when none is named): the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
   secret-rotate  Seal the block secrets for the current and the next epoch (run monthly, or by cron)
   remote-set     The remote-s3 backend of an overflow block (§7.10): endpoint, bucket and keys (secret sealed)
-  order          Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits
+  order          Order servers at a provider that sells them through its API (§7.9): lists matching products, asks, orders
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -299,14 +300,15 @@ Options:
 
 #### `azctl block order`
 
-Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits
+Order servers at a provider that sells them through its API (§7.9): lists matching products, asks, orders
 
 ```
 azctl block order [OPTIONS] --type <SERVER_TYPE>
 
 Options:
+      --provider <PROVIDER>    The provider (default: the environment's only one that orders servers)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --type <SERVER_TYPE>     The provider's server type (Robot product, e.g. what `block order --dry-run` lists)
+      --type <SERVER_TYPE>     The provider's server type (its product, e.g. what `block order --dry-run` lists)
       --locations <LOCATIONS>  
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --count <COUNT>          [default: 3]
@@ -327,11 +329,11 @@ azctl node [OPTIONS] <COMMAND>
 Commands:
   logs              What a node reported to Turso without ssh (REVIEW-INIT I6): its log lines (the kernel's, init's, s3d's), the newest boot's; with --boot its boots (phase, release, slot, upgrade, last error)
   token             The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 10 days of its end (the token server's upkeep does it hourly)
-  provision         Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health
+  provision         Provision a provider's server into a block slot: node add, rescue, reset, the script, /health
   move              Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
-  set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (Hetzner's `dc`, e.g. FSN1-DC14; the failure domain of `block placement`)
-  sync-datacenters  Every node's datacenter from Hetzner's server lists (Robot `dc`, Cloud datacenter), by IPv4
-  reset             Robot reset by node name (software, `--hard` for hardware)
+  set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
+  sync-datacenters  Every node's datacenter from the server providers' lists, by IPv4
+  reset             A reset at the node's provider, by node name (software, `--hard` for hardware)
   rescue            Boot a node into the rescue system for manual work
   replace           Provision a new server into a dead node's slot and change the membership
   add               
@@ -400,19 +402,20 @@ Options:
 
 #### `azctl node provision`
 
-Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health
+Provision a provider's server into a block slot: node add, rescue, reset, the script, /health
 
 ```
 azctl node provision [OPTIONS] --block <BLOCK> --slot <SLOT> <SERVER>
 
 Arguments:
-  <SERVER>  Robot server number; with --cloud, the name of the Cloud server to create
+  <SERVER>  The provider's id of the server; with --create, the name of the virtual server to create
 
 Options:
-      --cloud <CLOUD>          Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server
+      --provider <PROVIDER>    The server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --location <LOCATION>    Cloud location for --cloud [default: fsn1]
+      --create <CREATE>        Create a virtual server of this type at the provider instead of using a server it has
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --location <LOCATION>    Where --create puts it (default: the provider's `location`)
       --block <BLOCK>          
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --slot <SLOT>            
@@ -423,8 +426,8 @@ Options:
       --ssh-key <SSH_KEY>      
       --site <SITE>            The site the server stands at (its profile is the default)
       --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
-      --boot-disk <BOOT_DISK>  The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
-      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
+      --boot-disk <BOOT_DISK>  The disk the image goes to (required for a dedicated server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
+      --no-boot-disk-data      The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0)
       --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
       --no-offsite             Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
       --dry-run                
@@ -445,12 +448,13 @@ azctl node move [OPTIONS] <NODE> <NEW_SERVER>
 
 Arguments:
   <NODE>        
-  <NEW_SERVER>  Robot server number; with --cloud, the name of the Cloud server to create
+  <NEW_SERVER>  The provider's id of the new server; with --create, the name of the virtual server to create
 
 Options:
-      --cloud <CLOUD>          
+      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --location <LOCATION>    [default: fsn1]
+      --create <CREATE>        Create a virtual server of this type at the provider
+      --location <LOCATION>    Where --create puts it (default: the provider's `location`)
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>            
@@ -458,8 +462,8 @@ Options:
       --ip <IP>                
       --ipv6 <IPV6>            
       --data-disk <DATA_DISK>  
-      --boot-disk <BOOT_DISK>  The new server's boot disk (required for a Robot server, as for `node provision`)
-      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
+      --boot-disk <BOOT_DISK>  The new server's boot disk (required for a dedicated server, as for `node provision`)
+      --no-boot-disk-data      The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0)
       --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
       --ssh-key <SSH_KEY>      
       --cancel-old             
@@ -469,7 +473,7 @@ Options:
 
 #### `azctl node set-site`
 
-Record which site a node stands at, which image it boots and which datacenter (building) it stands in (Hetzner's `dc`, e.g. FSN1-DC14; the failure domain of `block placement`)
+Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
 
 ```
 azctl node set-site [OPTIONS] <NODE>
@@ -489,7 +493,7 @@ Options:
 
 #### `azctl node sync-datacenters`
 
-Every node's datacenter from Hetzner's server lists (Robot `dc`, Cloud datacenter), by IPv4
+Every node's datacenter from the server providers' lists, by IPv4
 
 ```
 azctl node sync-datacenters [OPTIONS]
@@ -504,7 +508,7 @@ Options:
 
 #### `azctl node reset`
 
-Robot reset by node name (software, `--hard` for hardware)
+A reset at the node's provider, by node name (software, `--hard` for hardware)
 
 ```
 azctl node reset [OPTIONS] <NODE>
@@ -552,8 +556,10 @@ Arguments:
   <NEW_SERVER>  
 
 Options:
-      --boot-disk <BOOT_DISK>  The new server's boot disk (`node provision --boot-disk`)
+      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --boot-disk <BOOT_DISK>  The new server's boot disk (`node provision --boot-disk`)
+      --data-disk <DATA_DISK>  The new server's data disks, once per disk (`node provision --data-disk`; a dedicated server has no default)
       --cancel-old             
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --dry-run                
@@ -1375,8 +1381,8 @@ Commands:
   differential  The same random operations against our cluster, s3s-fs and MinIO (§16.5)
   s3tests       The Ceph s3-tests subset (tests/s3tests-subset.txt) with pytest against the dev cluster
   warp          MinIO's warp benchmark against the running environment
-  overflow      The overflow block (remote-s3 against s3s-fs as the B2 stand-in) and bucket move
-  providers     The Hetzner / Cloudflare commands against the recorded fixtures (no live API)
+  overflow      The overflow block (remote-s3 against s3s-fs as the object storage's stand-in) and bucket move
+  providers     The commands that call a provider's API, against the recorded fixtures (no live API)
   cli           Every operator command against the dev environment: exit codes and a line of output each
   client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
   kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
@@ -1587,7 +1593,7 @@ Options:
 
 #### `azctl test overflow`
 
-The overflow block (remote-s3 against s3s-fs as the B2 stand-in) and bucket move
+The overflow block (remote-s3 against s3s-fs as the object storage's stand-in) and bucket move
 
 ```
 azctl test overflow [OPTIONS]
@@ -1603,7 +1609,7 @@ Options:
 
 #### `azctl test providers`
 
-The Hetzner / Cloudflare commands against the recorded fixtures (no live API)
+The commands that call a provider's API, against the recorded fixtures (no live API)
 
 ```
 azctl test providers [OPTIONS]
@@ -1889,7 +1895,7 @@ Sites (§7.14): where servers stand, which image they boot, placement preference
 azctl site [OPTIONS] <COMMAND>
 
 Commands:
-  create   Register a site: a Hetzner location or our own rack, with the image its servers boot
+  create   Register a site: a provider's location or our own rack, with the image its servers boot
   list     
   status   Sites, their nodes, blocks, buckets and fill, pending moves, and where new buckets go
   set      
@@ -1906,15 +1912,15 @@ Options:
 
 #### `azctl site create`
 
-Register a site: a Hetzner location or our own rack, with the image its servers boot
+Register a site: a provider's location or our own rack, with the image its servers boot
 
 ```
-azctl site create [OPTIONS] --name <NAME> --profile <PROFILE>
+azctl site create [OPTIONS] --name <NAME> --provider <PROVIDER> --profile <PROFILE>
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --name <NAME>          
-      --provider <PROVIDER>  hetzner-robot | hetzner-cloud | own [default: hetzner-robot]
+      --provider <PROVIDER>  The provider of the site's servers (`azctl providers list`), or own for our own rack
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>  
@@ -2544,7 +2550,7 @@ Options:
       --metro <METRO>
           [default: ""]
       --provider <PROVIDER>
-          rackrental, leaseweb, hetzner, colo, other [default: rackrental]
+          The server's provider (its name in `azctl providers list`); empty: not recorded [default: ""]
       --provider-ref <PROVIDER_REF>
           [default: ""]
       --site <SITE>
@@ -3979,7 +3985,7 @@ Commands:
   evidence       Sales whose country evidence needs a look, conflicts, sales in blocked countries
   rates          The rates table, the changes to come, the sales straddling one
   deadlines      The filing calendar with the amounts to pay
-  costs          The monthly costs: the Hetzner servers, finance.toml's items, the month's actual costs from the books per stored TB and per customer; with --model the cost model's break-even and runway
+  costs          The monthly costs: the providers' servers, finance.toml's items, the month's actual costs from the books per stored TB and per customer; with --model the cost model's break-even and runway
   assets         The asset register (Anlagenverzeichnis) of a year: cost, write-off, book values, disposals
   invoice        Purchase invoices in the books journal (append-only)
   book           A manual booking (capital paid in, a payout reaching the bank, a tax prepayment)
@@ -4176,7 +4182,7 @@ Options:
 
 #### `azctl finance costs`
 
-The monthly costs: the Hetzner servers, finance.toml's items, the month's actual costs from the books per stored TB and per customer; with --model the cost model's break-even and runway
+The monthly costs: the providers' servers, finance.toml's items, the month's actual costs from the books per stored TB and per customer; with --model the cost model's break-even and runway
 
 ```
 azctl finance costs [OPTIONS]
@@ -5207,15 +5213,20 @@ Options:
   -h, --help         Print help
 ```
 
-### `azctl hetzner`
+### `azctl providers`
 
-Hetzner's view next to ours
+The environment's providers: each a name you pick, a provider type (`providers types`) and that type's fields; secret fields go to the secrets repo. `providers status` lists their servers next to ours
 
 ```
-azctl hetzner [OPTIONS] <COMMAND>
+azctl providers [OPTIONS] <COMMAND>
 
 Commands:
-  status  
+  types   Every provider type with what azctl does through it and its fields
+  list    The environment's providers: their types and fields (secret fields by name only)
+  add     Add a provider: a name you pick, its type, the type's fields (`--set field=value`, once per field; `--set field=-` reads a secret from stdin)
+  set     Change fields of a provider (`--set field=value`; an empty value clears a field that is no secret, `--set field=-` reads a secret from stdin)
+  remove  Remove a provider from this computer's configuration (its secrets stay in the secrets repo)
+  status  Every server provider's servers next to ours (the providers with an API)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5224,10 +5235,124 @@ Options:
   -h, --help       Print help
 ```
 
-#### `azctl hetzner status`
+A provider is a name you pick (1 to 32 of a-z, 0-9 and `-`), a provider type and that type's fields.
+The fields that are no secrets live in ctl.toml (`[envs.<env>.providers.<name>]`, the type as
+`type`); the secret ones in the secrets repo (`<env>/provider-<name>.<field>`), so listing the
+providers never needs the keychain. A command that needs a provider takes `--provider <name>`, or
+the environment's only provider that can do what it needs; with several it asks for `--provider`.
+The types, their fields and what azctl does through each: iso/docs/PROVIDERS.md.
+
+#### `azctl providers types`
+
+Every provider type with what azctl does through it and its fields
 
 ```
-azctl hetzner status [OPTIONS]
+azctl providers types [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Per type: its id (`--type <id>`, `type = "<id>"` in ctl.toml), its label, a sentence on what it is,
+its capabilities (`servers`, `order`, `create`, `firewall`, `reverse-dns`, `costs`, `dns`,
+`object-storage`) and its fields (text, secret, number or choice; required or not; default; help).
+Needs no environment and no keychain.
+
+#### `azctl providers list`
+
+The environment's providers: their types and fields (secret fields by name only)
+
+```
+azctl providers list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Per provider: its name, type and label, its capabilities, the fields that are no secrets (each
+with its value or its default), the names of its secret fields, the values of its choice fields,
+and the required fields it lacks (secrets are not looked at: that needs the keychain). A type this
+azctl does not know is shown as such.
+
+#### `azctl providers add`
+
+Add a provider: a name you pick, its type, the type's fields (`--set field=value`, once per field; `--set field=-` reads a secret from stdin)
+
+```
+azctl providers add [OPTIONS] --type <KIND> <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --type <KIND>        The provider type (`azctl providers types`)
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --set <FIELD=VALUE>  
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run            
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
+```
+
+The values are checked against the type's schema first: a field the type does not have, a value a
+field does not take and a missing required field are refused. The secrets go to the secrets repo
+first, then the rest to ctl.toml (a provider without its secrets would fail every call). Refused
+when the environment has a provider of that name already. For example:
+`azctl providers add bucket1 --type s3-compatible --set endpoint=https://s3.example.com --set
+bucket=azlin-overflow --set access_key=<id> --set secret_key=-`.
+
+#### `azctl providers set`
+
+Change fields of a provider (`--set field=value`; an empty value clears a field that is no secret, `--set field=-` reads a secret from stdin)
+
+```
+azctl providers set [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --set <FIELD=VALUE>  
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run            
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
+```
+
+#### `azctl providers remove`
+
+Remove a provider from this computer's configuration (its secrets stay in the secrets repo)
+
+```
+azctl providers remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --dry-run    
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Its secrets stay in the secrets repo (`<env>/provider-<name>.yaml`; another computer may still use
+them, `azctl secrets edit` removes them).
+
+#### `azctl providers status`
+
+Every server provider's servers next to ours (the providers with an API)
+
+```
+azctl providers status [OPTIONS]
 
 Options:
       --dry-run    
@@ -5236,6 +5361,10 @@ Options:
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
+
+Per provider with an API that lists servers: each server's id, IPv4, product, datacenter (or
+location), status, whether it is cancelled, and our node at that IPv4 (`-`: none). A provider whose
+list could not be read shows why; the others still show. Ends with the number of API calls.
 
 ### `azctl lb`
 
@@ -5277,7 +5406,7 @@ azctl dns [OPTIONS] <COMMAND>
 Commands:
   rdns      
   failover  The failover domain (D36, §7.12): `enable`, `disable`, `status`
-  check     Which Hetzner DNS API answers the configured token (`GET /zones` at the DNS Console's API and at the Cloud API's zones, read-only) and whether `hetzner.dns_api` should change
+  check     Which of the failover domain's DNS provider's APIs answers its token (read-only), and whether the provider's choice of API should change
   stale     The names each node serves from a stale answer (its resolver's `dns.stale_names`, through the admin port), with the NXDOMAINs among them
   forget    "This name really does not exist any more - forget it": the signed node_config row `dns_forget:<name>`; the nodes drop its stale answer at their next poll
 
@@ -5309,7 +5438,7 @@ The failover domain (D36, §7.12): `enable`, `disable`, `status`
 azctl dns failover [OPTIONS] <COMMAND>
 
 Commands:
-  enable   The node records at Hetzner DNS, the failover certificate, then the signed node_config row: every credential refresh names n<ID>.<failover domain> too
+  enable   The node records at the failover domain's DNS provider, the failover certificate, then the signed node_config row: every credential refresh names n<ID>.<failover domain> too
   disable  The node_config row emptied: refreshes stop naming the failover domain (records and certificates stay)
   status   The zone, the token, the row, the records and every block's failover certificate
 
@@ -5322,7 +5451,7 @@ Options:
 
 ##### `azctl dns failover enable`
 
-The node records at Hetzner DNS, the failover certificate, then the signed node_config row: every credential refresh names n<ID>.<failover domain> too
+The node records at the failover domain's DNS provider, the failover certificate, then the signed node_config row: every credential refresh names n<ID>.<failover domain> too
 
 ```
 azctl dns failover enable [OPTIONS]
@@ -5335,12 +5464,14 @@ Options:
   -h, --help       Print help
 ```
 
-The node records `n<ID>.<failover domain>` at Hetzner DNS (`lb sync`'s failover part), the failover
-certificate when a block has none or it is due (`cert issue --failover`), then the signed
-`node_config` row `failover_domain`: from the next refresh on, every node in the answer has its
-`failover_url` and the `failover` list ends with those URLs. The plan (`--dry-run`) names what is
-missing: `<env>/hetzner.failover_zone_id`, `<env>/hetzner.dns_token`, `envs.<env>.failover_domain`
-(default `azlin-dns-failover.com`).
+The node records `n<ID>.<failover domain>` at the failover domain's DNS provider (`lb sync`'s
+failover part), the failover certificate when a block has none or it is due (`cert issue
+--failover`), then the signed `node_config` row `failover_domain`: from the next refresh on, every
+node in the answer has its `failover_url` and the `failover` list ends with those URLs. The DNS
+provider is the one `envs.<env>.failover_dns` names, else the environment's only provider that
+keeps DNS records. The plan (`--dry-run`) names what is missing: such a provider, its `zone_id`
+(`azctl providers set <provider> --set zone_id=<zone id>`), its `token` (`--set token=-`), and
+`envs.<env>.failover_domain` (default `azlin-dns-failover.com`).
 
 ##### `azctl dns failover disable`
 
@@ -5374,13 +5505,13 @@ Options:
   -h, --help       Print help
 ```
 
-The domain, whether the zone and the token are set, whether it is on, the node records wanted and
-present at Hetzner DNS, and every block's failover certificate. Exits 1 when it is on and a
+The domain, its DNS provider, whether the zone and the token are set, whether it is on, the node
+records wanted and present at the DNS provider, and every block's failover certificate. Exits 1 when it is on and a
 certificate is due or missing.
 
 #### `azctl dns check`
 
-Which Hetzner DNS API answers the configured token (`GET /zones` at the DNS Console's API and at the Cloud API's zones, read-only) and whether `hetzner.dns_api` should change
+Which of the failover domain's DNS provider's APIs answers its token (read-only), and whether the provider's choice of API should change
 
 ```
 azctl dns check [OPTIONS]
@@ -5392,19 +5523,14 @@ Options:
   -h, --help       Print help
 ```
 
-Which of Hetzner's two DNS APIs answers the configured token: `GET /zones` at the DNS Console's API
-(`dns.hetzner.com/api/v1`, `Auth-API-Token: <env>/hetzner.dns_token`) and at the Cloud API's zones
-(`api.hetzner.cloud/v1/zones`, `Bearer <env>/hetzner.dns_token`, else `hetzner.cloud_token`).
-Read-only; needs no Turso. Per API: answers (how many zones, whether the failover zone
-`hetzner.failover_zone_id` or a zone named like the failover domain is among them), refuses the
-token (401/403), gone (404/410), another status, or no answer. Then the advice: keep
-`hetzner.dns_api`, or `azctl config set hetzner.dns_api cloud|legacy`. Exits 1 when the configured
-API is not the one that holds the zone. Run it on day one of a semi-live server.
-
-`hetzner.dns_api` (ctl.toml `[hetzner] dns_api`, `legacy` by default until verified) picks the API
-for `lb sync`'s failover records and `cert issue|renew --failover`'s DNS-01 TXT records
-(`azctl/src/ctl/hetzner_dns.rs`; the Cloud API's shapes are UNVERIFIED, see
-`iso/fixtures/hetzner-cloud-dns/README.md`).
+For a DNS provider whose type offers more than one API (a choice field picks one): each API is
+asked for its zones with the provider's token. Read-only; needs no Turso. Per API: answers (how
+many zones, whether the failover zone, the provider's `zone_id` or a zone named like the failover
+domain, is among them), refuses the token (401/403), gone (404/410), another status, or no answer.
+Then the advice: keep the choice, or `azctl providers set <provider> --set <field>=<api>`. Exits 1
+when the chosen API is not the one that holds the zone. Run it on day one of a semi-live server. A
+type with one API has nothing to check (refused). The choice field picks the API for `lb sync`'s
+failover records and `cert issue|renew --failover`'s DNS-01 TXT records.
 
 #### `azctl dns stale`
 
@@ -5462,7 +5588,7 @@ The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitc
 azctl vswitch [OPTIONS] <COMMAND>
 
 Commands:
-  set     Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order the vSwitch in Robot and attach the servers first (the plan says how)
+  set     Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order the private network at the provider and attach the servers first (the plan says how)
   status  Per node: the signed row, what its VLAN reports, whether the peers dial it there
 
 Options:
@@ -5472,8 +5598,8 @@ Options:
   -h, --help       Print help
 ```
 
-The opt-in vSwitch (PLAN §8.1 "vSwitch"). Order the vSwitch in Robot and attach the block's servers
-first (the plan lists the steps as warnings). `set` plans, asks, then: per node `POST /admin/vswitch`
+The opt-in vSwitch (PLAN §8.1 "vSwitch"). Order the private network at the provider and attach the
+block's servers first (the plan lists the steps as warnings). `set` plans, asks, then: per node `POST /admin/vswitch`
 with its admin token (node.toml `[vswitch]`; init brings up `vlan<id>`), waits until every VLAN is
 up (60 s each), then writes the signed rows `vswitch_addr:<id>`; a node dials a peer there only when
 both have one and it answers. `--off` empties the rows first, then removes the sections. `status`
@@ -5481,14 +5607,14 @@ exits 1 when a node has a row but its VLAN is not up with that address.
 
 #### `azctl vswitch set`
 
-Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order the vSwitch in Robot and attach the servers first (the plan says how)
+Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order the private network at the provider and attach the servers first (the plan says how)
 
 ```
 azctl vswitch set [OPTIONS]
 
 Options:
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
-      --vlan <VLAN>        The VLAN id Robot shows for the vSwitch (4000-4091)
+      --vlan <VLAN>        The VLAN id the provider shows for the private network
       --subnet <SUBNET>    A private subnet: each node gets the subnet plus its id (10.42.0.0/24: n3 is 10.42.0.3)
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -5518,14 +5644,14 @@ Options:
 
 ### `azctl firewall`
 
-Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
+The providers' firewalls in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
 
 ```
 azctl firewall [OPTIONS] <COMMAND>
 
 Commands:
-  sync    Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
-  status  Per node: Robot's (or the Cloud) firewall, the node firewall (node.toml `[firewall]`), and what stands in front of it; a warning for a block with a node that has neither. Read-only
+  sync    The server providers' firewalls in front of the nodes, as each provider's type lays them out (rules per server, or one firewall per block)
+  status  Per node: its provider's firewall, the node firewall (node.toml `[firewall]`), and what stands in front of it; a warning for a block with a node that has neither. Read-only
   set     The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the other: each node's admin port takes the change, init applies it within seconds, and the next node waits until the node says it is on (or off)
 
 Options:
@@ -5537,7 +5663,7 @@ Options:
 
 #### `azctl firewall sync`
 
-Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
+The server providers' firewalls in front of the nodes, as each provider's type lays them out (rules per server, or one firewall per block)
 
 ```
 azctl firewall sync [OPTIONS]
@@ -5552,14 +5678,16 @@ Options:
   -h, --help                     Print help
 ```
 
-Robot's firewall is stateless with at most 10 input rules and is not available with the 10G uplink:
-443, 9000 while the block has no certificate, 7000 from each peer, 9100 and 22 from each admin
-address, replies to the node's TCP, DNS and NTP, ICMP when a rule is left. IPv6 is not filtered (the
-nodes listen on IPv4 only).
+What a node's firewall lets in is the same at every provider: 443 (S3 over TLS) and 7001/udp (S3
+over iroh) open to everyone, 9000 while the block has no certificate, 7000 from each peer (as
+ranges once the provider's rule limit is reached), 9100 and 22 from each admin address. How a
+provider takes it (rules per server, one firewall per block, its limits, replies and ICMP) is its
+type's: iso/docs/PROVIDERS.md. Nodes of a provider whose type has no firewall are skipped. IPv6 is
+not filtered (the nodes listen on IPv4 only).
 
 #### `azctl firewall status`
 
-Per node: Robot's (or the Cloud) firewall, the node firewall (node.toml `[firewall]`), and what stands in front of it; a warning for a block with a node that has neither. Read-only
+Per node: its provider's firewall, the node firewall (node.toml `[firewall]`), and what stands in front of it; a warning for a block with a node that has neither. Read-only
 
 ```
 azctl firewall status [OPTIONS]
@@ -5572,11 +5700,12 @@ Options:
   -h, --help           Print help
 ```
 
-Read-only. Per node: Robot's firewall (`GET /firewall/{server number}`: active, disabled, in process,
-unavailable with Robot's code for a server without one such as the 10G uplink) or the block's Cloud
-Firewall (applied or not), the node firewall (node.toml `[firewall]` in azctl's copy and the node's
-`/admin/status` `net.firewall.state`: on, off, failed with the reason), and what stands in front of
-it: both, Hetzner's, the node's, NEITHER (mutual TLS and the admin token only) or unknown. Per block a
+Read-only. Per node: the provider whose server it is (matched by IPv4; `none` when no provider
+with an API lists it) and its firewall as the provider's type reads it (`active`, `disabled`,
+`applied`, `not applied`, `unavailable (...)`, `none`), the node firewall (node.toml `[firewall]` in
+azctl's copy and the node's `/admin/status` `net.firewall.state`: on, off, failed with the reason),
+and what stands in front of it: both, the provider's, the node's, NEITHER (mutual TLS and the admin
+token only) or unknown. Per block a
 warning naming the nodes with neither. Exits 1 unless every node has one. `node provision` turns the
 node firewall on unless `envs.<env>.node_firewall false` says otherwise.
 
@@ -5606,7 +5735,7 @@ is on (or off); then the next node. The run stops at the first node that does no
 `--admin-from` takes IPv4 ranges, comma separated (at most 16; `""` opens the admin port to anyone,
 the token still guards it). The plan warns where each admin port answers from once the firewall is
 on: run azctl from there, or only the rescue system (node.toml on the ESP) undoes it. Off is
-destructive: unless Hetzner's firewall stands in front, mutual TLS and the admin token are all that
+destructive: unless the provider's firewall stands in front, mutual TLS and the admin token are all that
 is left. azctl's copy of the node's node.toml follows. The node writes node.toml through init (the
 same channel as `POST /admin/vswitch`), and init applies the ruleset or removes it within seconds.
 AzCtl: Network > Firewalls, Enable / Disable on each node's row (the confirm shows the plan, the card
@@ -5647,7 +5776,7 @@ Options:
       --staging                Let's Encrypt's staging CA (nodes need its root in node.toml `[tls] extra_roots`)
       --directory <DIRECTORY>  Another ACME directory URL
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
-      --failover               The failover domain's certificate (D36): DNS-01 at Hetzner DNS, into tls_domain_certs
+      --failover               The failover domain's certificate (D36): DNS-01 at its DNS provider, into tls_domain_certs
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --dry-run                
   -h, --help                   Print help
@@ -5656,8 +5785,8 @@ Options:
 Needs `<env>/cloudflare.token` (DNS edit) and `cloudflare.zone_id`; the ACME account key is made on
 the first run and kept in the keychain as `<env>/acme-account`. Let's Encrypt issues at most five
 certificates for the same names per week. `--failover` issues `*.<failover domain>` and the
-domain instead (DNS-01 at Hetzner DNS: `<env>/hetzner.dns_token`, `hetzner.failover_zone_id`) into
-`tls_domain_certs`; the nodes serve it to handshakes for `n<ID>.<failover domain>` (SNI).
+domain instead (DNS-01 at the failover domain's DNS provider: its `token` and `zone_id`, see `dns
+failover enable`) into `tls_domain_certs`; the nodes serve it to handshakes for `n<ID>.<failover domain>` (SNI).
 
 #### `azctl cert renew`
 
@@ -6595,13 +6724,15 @@ Options:
       --name <NAME>                [default: b-overflow]
       --layout <LAYOUT>            [default: 2+1]
       --yes                        Answer yes to confirmations (scripted tests against a test account only)
-      --endpoint <ENDPOINT>        The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com); default: the secrets repo's <env>/backblaze.endpoint
+      --endpoint <ENDPOINT>        The external S3 endpoint; default: the object-storage provider's `endpoint`
       --json                       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --bucket <BUCKET>            Default: <env>/backblaze.bucket
-      --access-key <ACCESS_KEY>    Default: <env>/backblaze.key_id
-      --secret-key <SECRET_KEY>    Default: <env>/backblaze.application_key (keeps the secret off the command line); `-` reads it from stdin
-      --server-type <SERVER_TYPE>  [default: cx32]
-      --location <LOCATION>        [default: fsn1]
+      --bucket <BUCKET>            Default: the object-storage provider's `bucket`
+      --access-key <ACCESS_KEY>    Default: the object-storage provider's `access_key`
+      --secret-key <SECRET_KEY>    Default: the object-storage provider's `secret_key` from the secrets repo (keeps the secret off the command line); `-` reads it from stdin
+      --storage <STORAGE>          The provider of type s3-compatible the flags fall back to (default: the environment's only object-storage provider)
+      --provider <PROVIDER>        The provider that creates the block's virtual servers (default: the only one that can)
+      --server-type <SERVER_TYPE>  The servers' type (default: the provider's `server_type`)
+      --location <LOCATION>        Where they go (default: the provider's `location`)
       --dry-run                    
   -h, --help                       Print help
 ```

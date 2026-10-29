@@ -128,11 +128,11 @@ pub async fn report(ctl: &Ctl) -> anyhow::Result<TrialDoc> {
         ),
     );
 
-    // 3. a full overflow drill on B2
+    // 3. a full overflow drill on the object-storage provider
     let drills = ctl.rows("select at, detail from rollout_log where action = 'overflow-drill' order by at desc limit 5", vec![]).await?;
     item(
         !drills.is_empty(),
-        "a full overflow drill on B2 (write, read, delete through the overflow block)",
+        "a full overflow drill on the object storage (write, read, delete through the overflow block)",
         drills
             .first()
             .map(|d| {

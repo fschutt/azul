@@ -50,7 +50,7 @@ pub struct Assumptions {
 /// What the business costs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Costs {
-    /// Servers, Cloudflare, Turso, B2, the domain, ... a month.
+    /// Servers, Cloudflare, Turso, object storage, the domain, ... a month.
     pub fixed_monthly_cents: Cents,
     /// What a stored TB costs us a month.
     pub per_tb_month_cents: Cents,

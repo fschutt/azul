@@ -52,13 +52,6 @@ const KEPT: [&str; 5] = [
     "iso/crates/azctl/src/ctl/provider_names_tests.rs",
 ];
 
-/// The files that still name providers, until PROVIDERS27 has made each of them provider-neutral:
-/// the list only shrinks, and goes when it is empty.
-const PENDING: [&str; 2] = [
-    "iso/docs/AZCTL-JSON.md",
-    "iso/docs/COMMANDS.md",
-];
-
 /// The document with a section per provider type.
 const TYPES_DOC: &str = "iso/docs/PROVIDERS.md";
 
@@ -166,10 +159,7 @@ fn no_provider_is_named_outside_its_type_s_module() {
     assert!(files.len() > 500, "the repository's files: {}", files.len());
     let mut found = Vec::new();
     for path in &files {
-        if KEPT.iter().any(|k| path.starts_with(k))
-            || type_fixture(path)
-            || PENDING.contains(&path.as_str())
-        {
+        if KEPT.iter().any(|k| path.starts_with(k)) || type_fixture(path) {
             continue;
         }
         // a binary file (an image, a font) is no text

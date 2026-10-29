@@ -328,7 +328,7 @@ version is missing.
    "shards":[{"pos":0,"disk":3,"disk_tag":"azlin-data3","server":1,"server_name":"ams1-s1","dc":1,"dc_name":"ams1","state":"ok","at":3,"len":1048576}],
    "spread":{"disks":6,"servers":1,"datacenters":1,"max_per_disk":1,"max_per_server":6,"max_per_dc":6,"rule_kept":true},
    "relax":0,"whole":true,"readable":true,"asked":"ams1-s1","errors":[]}],
- "offsite":{"node":"ams1-s1","target":"https://u1.your-storagebox.de/azlin/","version":7,"present":true,"detail":""},
+ "offsite":{"node":"ams1-s1","target":"https://dav.example.com/azlin/","version":7,"present":true,"detail":""},
  "summary":{"chunks":3,"whole":3,"readable":3,"rule_kept":3,"disks":12,"servers":1,"datacenters":1},
  "errors":[]}
 ```
@@ -727,7 +727,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
  "issuer_keys":[{"tier":"100GB","year":2026}],
  "issuer_year":2026,"issuer_year_complete":true,
  "access_keys":{"active":1,"expiring_14d":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}]},
- "repo_files":[{"path":"trial/hetzner.yaml.age","env":"trial","changed_at":1759000000}]}
+ "repo_files":[{"path":"trial/provider-dc1.yaml.age","env":"trial","changed_at":1759000000}]}
 ```
 
 - `rotated_at`: the last `secrets rotate token-master` in `rollout_log`, null when never.
@@ -763,7 +763,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 
 ```json
 {"contract":1,"command":"secrets list","env":"trial","at":1759900000,"repo":"/Users/me/.config/azlin/secrets",
- "files":[{"path":"trial/hetzner.yaml.age","env":"trial","changed_at":1759000000}]}
+ "files":[{"path":"trial/provider-dc1.yaml.age","env":"trial","changed_at":1759000000}]}
 ```
 
 Fails with `not_configured` when there is no secrets repo. `changed_at`: when the newest commit
@@ -771,14 +771,59 @@ that changed the file was made, null for a file no commit holds yet. `history_er
 happened): why the store's history could not be read (a folder that is no git repository, a
 broken one); the files are listed, every `changed_at` null.
 
-### `hetzner status [--dry-run]`
+### `providers types`
 
 ```json
-{"contract":1,"command":"hetzner status","env":"dev","at":1759900000,
- "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"EX-HDD","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
- "cloud":[{"id":42,"ip":"203.0.113.20","type":"cx32","location":"fsn1","status":"running","ours":null}],
- "robot_error":null,"cloud_error":null,"calls":2}
+{"contract":1,"command":"providers types","env":"dev","at":1759900000,
+ "types":[{"id":"s3-compatible","label":"S3-compatible object storage",
+   "help":"A bucket at any service that speaks S3: the overflow block keeps its chunks there (`overflow up`).",
+   "capabilities":["object-storage"],
+   "fields":[{"name":"endpoint","label":"Endpoint","kind":"text","required":true,"default":null,"choices":[],"help":"..."},
+             {"name":"secret_key","label":"Secret access key","kind":"secret","required":true,"default":null,"choices":[],"help":"..."}]}]}
 ```
+
+Every provider type this azctl knows (iso/docs/PROVIDERS.md), in the order a type list shows them.
+`capabilities`: what azctl does through a provider of the type: `servers` (list, rescue, reset),
+`order`, `create` (virtual servers), `firewall`, `reverse-dns`, `costs`, `dns` (keeps DNS records),
+`object-storage`; empty for a type without an API. `fields[].kind`: `text` | `secret` (kept in the
+secrets repo, never shown back) | `number` | `choice` (one of `choices`). `default` is never set
+for a secret. Needs no Turso and no keychain.
+
+### `providers list`
+
+```json
+{"contract":1,"command":"providers list","env":"trial","at":1759900000,
+ "providers":[{"name":"bucket1","type":"s3-compatible","label":"S3-compatible object storage",
+   "capabilities":["object-storage"],
+   "fields":{"endpoint":"https://s3.example.com","bucket":"azlin-overflow","access_key":"AKEXAMPLE"},
+   "secrets":["secret_key"],"choices":{},"missing":[],"unknown_type":false}]}
+```
+
+The environment's providers (ctl.toml `[envs.<env>.providers.<name>]`). `fields`: the fields that
+are no secrets, each with its value or its type's default; `secrets`: the names of the secret
+fields (their values stay in the secrets repo, `<env>/provider-<name>.<field>`); `choices`: the
+values each choice field takes; `missing`: the required fields that are no secrets and have no
+value (secrets are not looked at: that needs the keychain); `unknown_type`: the type is not one
+this azctl knows (then `label`, `capabilities` and `choices` are empty).
+
+### `providers status [--dry-run]`
+
+```json
+{"contract":1,"command":"providers status","env":"dev","at":1759900000,
+ "providers":[{"name":"dc1","type":"<type id>","label":"<type label>",
+   "servers":[{"id":"2345001","kind":"dedicated","name":"","ip":"203.0.113.10","product":"big-12",
+     "location":"dc-a","datacenter":"DC-A-14","status":"ready","cancelled":false,"ours":"n1"},
+    {"id":"42","kind":"virtual","name":"ov1","ip":"203.0.113.20","product":"small-2",
+     "location":"dc-a","datacenter":null,"status":"running","cancelled":false,"ours":null}],
+   "error":null}],
+ "calls":2}
+```
+
+One entry per provider whose type lists servers (capability `servers`). `id`: the provider's id
+for the server (what its calls take); `kind`: `dedicated` | `virtual`; `datacenter`: the building
+(the failure domain of `block placement`) when the provider names one; `ours`: the node with the
+server's IPv4, null when none. `error`: why the provider's list could not be read (then `servers`
+is empty; the other providers still show). `calls`: the API calls it took.
 
 ### `verify --bucket <b> [--records f] [--limit n]`
 
@@ -965,16 +1010,23 @@ answered ones too (newest first after the open ones).
 {"contract":1,"command":"config show","env":"trial","at":1759900000,
  "default_env":"trial","config_path":"/Users/me/.config/azlin/ctl.toml","keychain":"macOS Keychain",
  "envs":{"trial":{"turso_url":"libsql://azlin-trial-me.turso.io","domain":null,"failover_domain":null,
-   "hetzner_project":null,"cloudflare_zone":null,"token_server":null,"healthchecks_ping":null,
-   "admin_port":null,"dns":[],"ntp":[]}},
+   "failover_dns":null,"cloudflare_zone":null,"token_server":null,"healthchecks_ping":null,
+   "admin_port":null,"dns":[],"ntp":[],
+   "providers":{"bucket1":{"type":"s3-compatible","endpoint":"https://s3.example.com",
+     "bucket":"azlin-overflow","access_key":"AKEXAMPLE"}}}},
  "secrets":{"repo":null,"clone_dir":null},
  "effective":{"env":"trial","turso_url":"libsql://azlin-trial-me.turso.io","domain":"s3-trial.azlin.io"},
+ "providers":[<as in providers list>],
  "dev":{"running":true,"control_url":"libsql://127.0.0.1:8080?tls=0","endpoint":"http://127.0.0.1:9000",
    "token_url":"http://127.0.0.1:8081","state_dir":"/.../iso/dev/state"}}
 ```
 
 `effective.turso_url` is what this run would connect to (`AZLIN_TURSO_URL` wins); for `--env dev` it
 is the dev environment's local sqld. `dev` is null when no dev environment is running.
+`envs.<env>.providers`: the providers by name, each its `type` and its fields that are no secrets
+(absent when there are none); `failover_dns`: the provider that keeps the failover domain's zone
+(null: the environment's only provider that keeps DNS records). `providers`: the effective
+environment's providers as `providers list` shows them (no keychain needed).
 
 ### `dev status [--quick]`
 
@@ -1341,8 +1393,8 @@ euros its provider settled, and the returns convert `charged` at the law's rates
 `finance deadlines`: `{"today","deadlines":[<deadline>],"notes":[..]}`.
 
 `finance costs [--month YYYY-MM] [--model [--customers N] [--cash EUR] [--one-time-paid EUR]]`:
-`{"items":[{"name","source":"hetzner-robot"|"hetzner-cloud"|"finance.toml","monthly_cents","note"}],
-"monthly_cents","per_tb_month_cents","compliance_yearly_cents","hetzner_error":null|"...",
+`{"items":[{"name","source":<a provider's name>|"finance.toml","monthly_cents","note"}],
+"monthly_cents","per_tb_month_cents","compliance_yearly_cents","provider_error":null|"...",
 "config_path","month":<month costs>,"purchase_vat":{"kz46_euros","kz47_cents","kz84_euros",
 "kz85_cents","kz89_euros","kz89_tax_cents","kz61_cents","kz66_cents","kz67_cents",
 "not_deductible_cents","invoices"},"model":null|<model>,"findings":[..]}`.
@@ -1598,11 +1650,14 @@ Each answers with the action document; `details` and `result` per command:
 
 | command | details | result |
 |---|---|---|
-| `block order --type <server type> --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
-| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--profile ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","profile","target","image":{"image_slug","version","sha256"} or null,"image_url":null,"image_sha256","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go; `target` is the profile again and `image_url` is always null, both kept for contract 1: the disk image of the newest active image covering the profile goes over SSH, never as a URL) | `{"node_id","node_toml":path,"healthy":bool}` |
-| `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--profile ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","profile","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
-| `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |
-| `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
+| `block order --type <server type> --count 3 [--provider <name>] [--locations dc-a] [--uplink-10g]` | `{"provider","server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
+| `node provision <server> --block b --slot s [--provider <name>] [--create <type> --location <location>] [--ip ..] [--site ..] [--profile ..]` | `{"block","slot","name","hostname","server":{"provider":<its name>,"provider_type":<its type id>,"kind":"dedicated"/"virtual","id" (dedicated) / "name" (virtual),"type","location","ip"},"site","profile","target","image":{"image_slug","version","sha256"} or null,"image_url":null,"image_sha256","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go; `target` is the profile again and `image_url` is always null, both kept for contract 1: the disk image of the newest active image covering the profile goes over SSH, never as a URL) | `{"node_id","node_toml":path,"healthy":bool}` |
+| `node move <node> <new-server> --boot-disk .. [--provider <name>] [--create <type> --location <location>] [--ip ..] [--profile ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","provider","create","location","profile","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
+| `node replace <old> <new-server> --boot-disk .. [--provider <name>] [--data-disk ..] [--cancel-old]` | `{"old","block","slot","new_server","provider","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |
+| `overflow up [--storage <name>] [--endpoint ..] [--bucket ..] [--access-key ..] [--name b-overflow] [--layout 2+1] [--provider <name>] [--server-type <type>] [--location <location>]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` (`servers.provider`: the provider's name; `dev` in dev, where `type` is `process` and `location` `local`) | `{"block_id","nodes":[name]}` |
+| `providers add <name> --type <type> [--set field=value ...]` | `{"name","type","fields":{field:value},"secrets":[field names]}` (steps: ctl.toml, then each secret into the secrets repo, by name only) | `{"name","type"}` |
+| `providers set <name> --set field=value ...` | as for `providers add` (an empty value clears a field that is no secret) | `{"name"}` |
+| `providers remove <name>` | `{"name"}` (destructive; its secrets stay in the secrets repo) | `{"name"}` |
 | `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` (refused, `not_found`, unless an active image at the version covers every node of the order) | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
 | `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |
 | `rollout resume` | `{}` | `{"halted":false}` |

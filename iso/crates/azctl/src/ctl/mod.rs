@@ -3482,7 +3482,7 @@ pub enum TestCmd {
         #[arg(long, default_value = "mixed")]
         mode: String,
     },
-    /// The overflow block (remote-s3 against s3s-fs as the B2 stand-in) and bucket move.
+    /// The overflow block (remote-s3 against s3s-fs as the object storage's stand-in) and bucket move.
     Overflow {
         #[arg(long)]
         processes: bool,
