@@ -395,11 +395,13 @@ What the app must know besides the format:
   not spent. A token of another tier without `change_tier` buys its month's worth in the drive's
   tier.
 - **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
-  days after that (AzDrive copies every file to `~/Azlin rescue/<drive>` meanwhile), and is then
-  locked (`archived`): nothing is read or written, a refresh is refused `403 drive_archived` with
+  days after that (day 104), AzDrive copying every file to `~/Azlin rescue/<drive>` meanwhile, and
+  is then locked (`archived`): nothing is read or written, a refresh is refused `403 drive_archived` with
   the drive's `ArchiveWire` (the device keeps its token, its family does not run out idle), the
-  status names `archive`. The promise, in these words: "Unpaid for 3 months: the drive is locked and
-  its files are moved to one offline copy. Paying restores them." No time of keeping is promised. In
+  status names `archive`. The promise, in these words (`azlin_token::policy::unpaid_promise`, from
+  the contract's constants): "14 days after the paid period ends, the drive becomes read-only. 90
+  days after that (day 104), it is locked and its files are moved to one offline copy. Paying
+  restores them." No time of keeping is promised. In
   practice the operator moves the files by hand, in extreme cases only (the cluster needs the space),
   to one offline disk (`azctl archive`); nothing deletes an archive on its own. The account policy
   deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a

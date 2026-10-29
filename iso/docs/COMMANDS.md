@@ -3924,9 +3924,9 @@ Options:
 Written by hand (not regenerated yet). The flags: `export <DRIVE> --to <DIR> [--label <LABEL>] [--dry-run]`,
 `verify <DRIVE> [--from <DIR>]`, `release-live <DRIVE> [--dry-run]`, `import <DRIVE> --from <DIR> [--dry-run]`.
 
-The life of an unpaid drive: writable 14 days after its period, read-only for 90 days (the app warns its owner
-30, 7 and 1 days before each step and copies its files to the owner's computer), then locked by the token server:
-nothing is read or written, the drive is listed in `drive_archives` and on this list as a task. The operator
+The life of an unpaid drive: writable 14 days after its period, read-only for 90 days, locked on day 104 by the
+token server (the app warns its owner 30, 7 and 1 days before each step and copies its files to the owner's
+computer meanwhile). Locked, nothing is read or written, the drive is listed in `drive_archives` and on this list as a task. The operator
 exports it to an offline disk, verifies the export, then releases the live copy (the cluster's space comes back;
 the disk, the folder and the day are in the index and the drive's log). An archive is the one offline copy, on one
 disk, with no promised time of keeping: nothing deletes it on its own, an operator does by hand. When the owner proves the drive is theirs (a signature of its recovery key or of one of

@@ -882,7 +882,8 @@ The operator's actions (`rollout_log`), newest first:
 ```
 
 `stage`: `grace` (writable, unpaid), `read_only`, `locked`, `restore_pending`. The timeline is the contract's:
-read-only 14 days after `period_until`, locked 90 days after that (`locks_at`; a locked drive's is its archive's).
+read-only 14 days after `period_until`, locked 90 days after that (day 104, `locks_at`; a locked drive's is its
+archive's).
 `archive` is null before the lock. `task`: the operator acts (export, verify, release-live, import). An archive has
 no date (schema version 4 dropped `keep_until` from the document): nothing deletes one on its own. `contact` is the
 same for every drive: there is none.

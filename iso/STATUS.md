@@ -29,7 +29,7 @@ real hardware. Everything below is proven on this Mac (process stack, or QEMU) a
 | Placement-group engine: repair (4 of 6 first), backfill, scrub, compaction, a liveness probe per disk | built, proven | `s3d/pg/`, `azctl repair`, `scrub`, `check` |
 | Disk lifecycle: admission (SMR refused), burn-in, SMART, drain advice, read timeouts reach the monitor | built, proven in a VM | `s3d/burnin.rs`, `s3d/disklife.rs` |
 | Control database backup (`backup export`, `schedule`, `drill`, `restore`; AzCtl Setup / Backups) | built, proven with a throwaway secrets repo. The daily export runs only on the operator's computer (lane BACKUPDR27 moves it to the servers) | `ctl/backup.rs` |
-| Unpaid drives: writable 14 days, read-only 90 days, then locked; the manual archive to one offline disk and back (`azctl archive`) | built; the archive cycle has not run end to end (lane BACKUPDR27). No AzCtl page yet | `azlin-token`, `ctl/archive.rs` |
+| Unpaid drives: writable 14 days, read-only 90 days, then locked (day 104); the manual archive to one offline disk and back (`azctl archive`) | built; the archive cycle has not run end to end (lane BACKUPDR27). No AzCtl page yet | `azlin-token`, `ctl/archive.rs` |
 | Garbage collection (P6), client-side coding (P7), growth past one server (P8) | designed only | monetization5 §8.6, §3.2, §9 |
 
 **How it was proven:**

@@ -548,12 +548,14 @@ AzCtl: Runbooks / A cloud service update is wrong.
 
 ## Archiving a locked drive (manual, rare)
 
-A drive unpaid for about three months (14 days writable after its period, then 90 days read-only) is locked
-by the token server: nothing is read or written, and its files stay on the servers. Moving them off the
+A drive unpaid past its read-only time (14 days writable after its period, then 90 days read-only, locked
+on day 104) is locked by the token server: nothing is read or written, and its files stay on the servers. Moving them off the
 cluster is a manual step, for extreme cases only (the cluster needs the space). It keeps **one** copy, on
 one offline disk; nothing here deletes a customer's data, and the drive comes back when its owner proves it
-is theirs and pays. What the customer is promised, in these words: "Unpaid for 3 months: the drive is
-locked and its files are moved to one offline copy. Paying restores them." No time of keeping is promised:
+is theirs and pays. What the customer is promised, in these words (`azlin_token::policy::unpaid_promise`,
+from the contract's constants): "14 days after the paid period ends, the drive becomes read-only. 90 days after
+that (day 104), it is locked and its files are moved to one offline copy. Paying restores them." No time of
+keeping is promised:
 nothing deletes an archive on its own; the operator decides, and wipes a disk by hand.
 
 ```sh
