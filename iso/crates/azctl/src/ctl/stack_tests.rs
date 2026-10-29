@@ -137,7 +137,7 @@ fn the_stacks_test_secrets_sit_on_its_port_base_under_names_the_setup_page_knows
         );
         assert!(!value.is_empty(), "{name}");
     }
-    for provider in ["cloudflare.", "hetzner.", "token-server.turso_"] {
+    for provider in ["cloudflare.", "provider-", "token-server.turso_"] {
         assert!(
             !v.iter().any(|(n, _)| n.starts_with(provider)),
             "{provider}: the local environment uses none"

@@ -189,7 +189,7 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
 /// value), where the Setup page finds them: the off-site copy at the mock host's WebDAV stand-in
 /// (it takes any login), the watcher's channels at its test webhook (the addresses the stack's
 /// watcher pages, ctl/devworkers.rs), the Workers' access to the control plane's database with
-/// `control_token` (left out when there is none). No Cloudflare, Hetzner or Turso Platform
+/// `control_token` (left out when there is none). No Cloudflare, provider or Turso Platform
 /// values: the local environment uses none of them.
 pub fn dev_secret_values(s: &LocalStack, control_token: &str) -> Vec<(String, String)> {
     let hook_url = s.hook_url();
