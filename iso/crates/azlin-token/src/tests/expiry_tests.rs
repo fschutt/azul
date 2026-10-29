@@ -75,12 +75,10 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         json!(locked_at.to_string()),
         "{row}"
     );
+    // kept for the period the terms state after the lock (the contract's constant, not a number
+    // of years written here)
     let keep = locked_at + azlin_contract::ARCHIVE_KEEP_SECS;
     assert_eq!(row["args"][4]["value"], json!(keep.to_string()), "{row}");
-    assert!(
-        keep >= locked_at + 10 * 365 * DAY,
-        "kept ten years at the least"
-    );
     // nothing is marked deleted, closed or cut off
     for s in &sent {
         let q = sql_of(s);

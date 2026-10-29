@@ -3867,8 +3867,8 @@ The life of an unpaid drive: writable 14 days after its period, read-only for 90
 30, 7 and 1 days before each step and copies its files to the owner's computer), then locked by the token server:
 nothing is read or written, the drive is listed in `drive_archives` and on this list as a task. The operator
 exports it to an offline disk, verifies the export, then releases the live copy (the cluster's space comes back;
-the disk, the folder and the day are in the index and the drive's log). An archive is kept ten years at the least
-and never deleted by age. When the owner proves the drive is theirs (a signature of its recovery key or of one of
+the disk, the folder and the day are in the index and the drive's log). An archive is one copy on one offline disk,
+kept until the `keep_until` of its index row (the period the terms state after the lock). When the owner proves the drive is theirs (a signature of its recovery key or of one of
 its devices over a challenge of the token server) and pays three months for the time it was kept, the token server opens it
 at once if its files never left the servers, else it is `restore_pending` and this list names the disk to import
 from. The list's contact column is honest: Azlin keeps no name, email or address with a drive and never links a

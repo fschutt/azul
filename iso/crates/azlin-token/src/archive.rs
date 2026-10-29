@@ -152,7 +152,8 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 /// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days after
 /// the period, then read-only for 90): locked, once. The drive row first, guarded by its period
 /// so a drive paid meanwhile stays open, in one transaction with its row in the archive's index
-/// (kept at least ten years) and a line in its log; then its bucket row, signed, which makes the
+/// (kept until `keep_until`, [`ARCHIVE_KEEP_SECS`] after the lock: the period the terms state)
+/// and a line in its log; then its bucket row, signed, which makes the
 /// nodes serve it to nobody but the operator. A drive whose bucket did not take the lock (a
 /// failure in between) is found again and its bucket locked. Nothing is deleted. Run by the
 /// tick, a hundred at a time.

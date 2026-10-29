@@ -20,8 +20,9 @@
 //!    read back against its BLAKE3, then the drive opens.
 //!
 //! `list` is the operator's review list: every unpaid drive with its timeline (grace, read-only,
-//! the day it locks), its archive and what to do next. An archive is kept ten years at the least
-//! and nothing here deletes one.
+//! the day it locks), its archive and what to do next. An archive is one copy on one disk, kept
+//! until its index's `keep_until` (the period the terms state after the lock,
+//! `azlin_contract::ARCHIVE_KEEP_SECS`); nothing here deletes one.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
