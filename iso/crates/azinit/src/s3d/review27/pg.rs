@@ -318,12 +318,13 @@ async fn r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost() {
     for d in m1.disks.iter_mut().filter(|d| d.id > 6) {
         d.state = DiskState::New;
     }
-    // epoch 2: disks 7-12 are in and disks 1-3 retired, so positions moved; the shards are still
-    // where epoch 1 put them until the engine pushes them
+    // epoch 2: disks 7-12 are in and disks 1-3 draining (weight 0, still read), so positions
+    // moved; the shards are still where epoch 1 put them until the engine pushes them. (Not
+    // `Out`: an out disk is gone, and 3 of a chunk's 6 shards on gone disks are lost indeed.)
     let mut m2 = super::tests::map12();
     m2.epoch = m1.epoch + 1;
     for d in m2.disks.iter_mut().filter(|d| d.id <= 3) {
-        d.state = DiskState::Out;
+        d.state = DiskState::Draining;
     }
     let cs = super::tests::chunks(20);
     let p1 = Placer::new(&m1);

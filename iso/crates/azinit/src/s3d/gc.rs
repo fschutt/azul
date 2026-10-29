@@ -355,6 +355,7 @@ mod tests {
         assert_eq!(r, azlin_proto::raft::RaftResponse::Ok);
         let q = queued(&db).unwrap();
         assert_eq!(q.oldest, Some(60), "the rows before 60 went");
-        assert_eq!(q.chunks.len(), ORPHAN_IDS_MAX as usize);
+        // the deletes row of 100 and the session of 60 stay
+        assert_eq!(q.chunks.len(), 1 + ORPHAN_IDS_MAX as usize);
     }
 }

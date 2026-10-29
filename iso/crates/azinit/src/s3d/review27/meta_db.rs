@@ -75,7 +75,11 @@ fn put_part(db: &mut MetaDb, index: u64, number: u32, size: u64, seeds: &[u8]) {
             quota: ROOMY,
         },
     );
-    assert_eq!(r, RaftResponse::Ok, "part {number}");
+    // a part's put answers as a PUT does (its version, ETag, time and size)
+    assert!(
+        matches!(r, RaftResponse::Written { .. }),
+        "part {number}: {r:?}"
+    );
 }
 
 fn session_open(session: u8, nonce: u8, at: i64) -> RaftRequest {
