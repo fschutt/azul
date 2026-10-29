@@ -438,9 +438,8 @@ pub async fn token_give(
     }
     let master = ctl.token_master()?;
     let token = if local {
-        let seed = super::control::jwt_seed(env).ok_or_else(|| {
-            out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}"))
-        })?;
+        let seed = super::control::jwt_seed(env)
+            .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}")))?;
         let ends = azinit::util::now() + i64::from(upkeep::NODE_TOKEN_DAYS) * 86_400;
         super::control::mint_jwt(&seed, "rw", ends, Some(n.name.as_str()))?
     } else {
@@ -459,10 +458,13 @@ pub async fn token_give(
     let row = upkeep::node_token_row(n.id, &n.box_pubkey, &token, azinit::util::now())
         .map_err(|e| anyhow::anyhow!(e))?;
     match ctl.client.execute_many(&[row]).await {
-        Ok(_) => p.did(format!("sealed a fresh token to {} into node_tokens", n.name)),
-        Err(e) => a
-            .warnings
-            .push(format!("node_tokens did not take it ({e}); the node gets it directly")),
+        Ok(_) => p.did(format!(
+            "sealed a fresh token to {} into node_tokens",
+            n.name
+        )),
+        Err(e) => a.warnings.push(format!(
+            "node_tokens did not take it ({e}); the node gets it directly"
+        )),
     }
     let msg = azlin_proto::master::control_token_message(n.id, &token);
     let body = json!({ "token": token, "gen": master.gen, "sig": master.sign_row(&msg) });
@@ -606,10 +608,12 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// machine's verified copy, `image media`, and checked there against `image_sha256` before a
 /// byte is written) onto `boot`, node.toml into the ESP, the profile's `boot_args` into the ESP's
 /// limine.conf, XFS on the boot disk's data partition and the data disks (kept when `keep_data`
-/// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH trusts its
-/// host key on first sight and holds the run to it (a known_hosts file per run). OpenSSH's `scp`
-/// and `ssh` do the copying and the running (ctl/tools.rs finds them, and names them when they
-/// are missing before anything waits for the server).
+/// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH takes only
+/// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
+/// named none, the first key the rescue system shows holds for the rest of the run and its
+/// fingerprint is said, before node.toml goes over, to compare with the provider's console
+/// ([`rescue_ssh_opts`]). OpenSSH's `scp` and `ssh` do the copying and the running (ctl/tools.rs
+/// finds them, and names them when they are missing before anything waits for the server).
 #[allow(clippy::too_many_arguments)]
 pub fn flash(
     ip: &str,
@@ -621,6 +625,7 @@ pub fn flash(
     disks: &[String],
     keep_data: bool,
     password: &str,
+    host_keys: &[String],
     dry_run: bool,
 ) -> anyhow::Result<()> {
     use super::tools::{self, Program};
@@ -635,8 +640,9 @@ pub fn flash(
     );
     if dry_run {
         say!(
-            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/azlin-image.img.zst\n  scp {} root@{ip}:/tmp/node.toml\n  ssh root@{ip} \"{remote}\" < (the provisioning script built into azctl)",
+            "[dry-run] wait for the rescue system (password {}, {}), then:\n  scp {} root@{ip}:/tmp/azlin-image.img.zst\n  scp {} root@{ip}:/tmp/node.toml\n  ssh root@{ip} \"{remote}\" < (the provisioning script built into azctl)",
             if password.is_empty() { "<one-time>" } else { "<set>" },
+            host_key_words(host_keys),
             image.display(),
             toml_path.display(),
         );
@@ -653,12 +659,20 @@ pub fn flash(
         std::process::id()
     ));
     let _ = std::fs::remove_file(&known);
-    let opts = [
-        "-o".to_string(),
-        "StrictHostKeyChecking=accept-new".to_string(),
-        "-o".to_string(),
-        format!("UserKnownHostsFile={}", known.display()),
-    ];
+    let pinned = !host_keys.is_empty();
+    if pinned {
+        std::fs::write(&known, known_hosts_text(ip, host_keys))?;
+    }
+    let opts = rescue_ssh_opts(&known, pinned);
+    // what a refused or failed copy says: a key other than the named ones is one reason
+    let why = if pinned {
+        format!(
+            " (it takes only the rescue system's host keys the provider named: {}; a different key is refused)",
+            fingerprints(host_keys).join(", ")
+        )
+    } else {
+        String::new()
+    };
     say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, 600)?;
     copy_image
@@ -667,15 +681,27 @@ pub fn flash(
         .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"));
     anyhow::ensure!(
         tools::status(&mut copy_image, Program::Scp, copy)?.success(),
-        "scp of the disk image failed"
+        "scp of the disk image failed{why}"
     );
+    if !pinned {
+        // the key the first copy took, said before node.toml (its secrets) goes over
+        let seen: Vec<String> = std::fs::read_to_string(&known)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(_, key)| key.to_string()))
+            .collect();
+        say!(
+            "the rescue system on {ip} showed SSH host key {} (the provider named none: held for this run; compare it with the rescue system's fingerprint in the provider's console)",
+            fingerprints(&seen).join(", ")
+        );
+    }
     copy_toml
         .args(&opts)
         .arg(toml_path)
         .arg(format!("root@{ip}:/tmp/node.toml"));
     anyhow::ensure!(
         tools::status(&mut copy_toml, Program::Scp, copy)?.success(),
-        "scp node.toml failed"
+        "scp node.toml failed{why}"
     );
     provision
         .args(&opts)
@@ -691,8 +717,53 @@ pub fn flash(
     let st = child.wait()?;
     let _ = std::fs::remove_file(&known);
     fed.map_err(|e| anyhow::anyhow!("the provisioning script did not reach ssh: {e}"))?;
-    anyhow::ensure!(st.success(), "provisioning script failed");
+    anyhow::ensure!(st.success(), "provisioning script failed{why}");
     Ok(())
+}
+
+/// The SSH options of a rescue session, its known_hosts file at `known`: `pinned` (the file holds
+/// the host keys the provider named), any other key is refused; else the first key the rescue
+/// system shows is taken and holds for the run.
+pub fn rescue_ssh_opts(known: &Path, pinned: bool) -> Vec<String> {
+    let check = if pinned { "yes" } else { "accept-new" };
+    vec![
+        "-o".to_string(),
+        format!("StrictHostKeyChecking={check}"),
+        "-o".to_string(),
+        format!("UserKnownHostsFile={}", known.display()),
+    ]
+}
+
+/// A known_hosts file that lets `ip` in with `host_keys` alone.
+pub fn known_hosts_text(ip: &str, host_keys: &[String]) -> String {
+    host_keys.iter().map(|k| format!("{ip} {k}\n")).collect()
+}
+
+/// OpenSSH's fingerprints (`SHA256:` and the unpadded base64 of the key blob's SHA-256) of key
+/// lines (`<type> <base64>`), as `ssh-keygen -l` and a provider's console show them.
+pub fn fingerprints(host_keys: &[String]) -> Vec<String> {
+    use base64::Engine;
+    use sha2::Digest;
+    host_keys
+        .iter()
+        .filter_map(|k| {
+            let blob = azlin_proto::b64_decode(k.split_whitespace().nth(1)?)?;
+            let d: [u8; 32] = sha2::Sha256::digest(&blob).into();
+            Some(format!(
+                "SHA256:{}",
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode(d)
+            ))
+        })
+        .collect()
+}
+
+/// The host keys of a rescue session in words: the named ones' fingerprints, or none named.
+fn host_key_words(host_keys: &[String]) -> String {
+    if host_keys.is_empty() {
+        "no host key named: the first one holds for the run".to_string()
+    } else {
+        format!("host keys {}", fingerprints(host_keys).join(", "))
+    }
 }
 
 /// Waits until `url` answers 200, with `pin` resolving the node's name to its IP before DNS has it
@@ -827,14 +898,14 @@ async fn find_server(api: &Api, ip: &str) -> anyhow::Result<(Configured, Server)
         })
 }
 
-/// Boots a server into its provider's rescue system (a reset included); the one-time password,
-/// if any.
+/// Boots a server into its provider's rescue system (a reset included): the one-time password, if
+/// any, and the host keys the provider names for it.
 pub async fn boot_rescue(
     api: &Api,
     p: &Configured,
     server: &Server,
     ssh_key: Option<&str>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<providers::adapter::Rescue> {
     providers::adapter_of(p)?
         .rescue(api, p, &server.rented(), ssh_key)
         .await
@@ -1420,7 +1491,7 @@ async fn provision_steps(
         node.id,
         toml_path.display()
     );
-    let password = boot_rescue(api, &provider, &server, o.ssh_key.as_deref()).await?;
+    let rescue = boot_rescue(api, &provider, &server, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {server} rescue + reset");
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
@@ -1436,7 +1507,8 @@ async fn provision_steps(
         &boot,
         &disks,
         false,
-        &password,
+        &rescue.password,
+        &rescue.host_keys,
         false,
     )?;
     p.did(format!(
@@ -1533,14 +1605,23 @@ pub async fn rescue(
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
     let (provider, server) = find_server(api, &ip).await?;
     anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
-    let pw = boot_rescue(api, &provider, &server, ssh_key).await?;
+    let rescue = boot_rescue(api, &provider, &server, ssh_key).await?;
     ctl.log_done("ctl", "node-rescue", Some(node)).await;
-    let how = if pw.is_empty() {
+    let how = if rescue.password.is_empty() {
         " (your SSH key)".to_string()
     } else {
-        format!(" (password {pw})")
+        format!(" (password {})", rescue.password)
     };
-    say!("rescue system on {ip}{how}");
+    // the host keys to check a manual login against, when the provider names them
+    let keys = if rescue.host_keys.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; its SSH host keys: {}",
+            fingerprints(&rescue.host_keys).join(", ")
+        )
+    };
+    say!("rescue system on {ip}{how}{keys}");
     Ok(())
 }
 
@@ -2615,6 +2696,51 @@ pub fn provision_firewall(
 mod move_tests {
     use super::*;
 
+    /// A host key the provider named for the rescue system is the only one its SSH session takes:
+    /// StrictHostKeyChecking=yes against a known_hosts file that holds the named keys alone (n10).
+    /// None named: the first key the rescue system shows holds for the run, its fingerprint said.
+    #[test]
+    fn a_rescue_session_takes_only_the_host_keys_the_provider_named() {
+        use crate::ctl::providers::adapter::named_host_keys;
+        // a throwaway key; `ssh-keygen -l` says SHA256:oVPQYkr593fzpWPQTDMTs6Ho6Si4IbAsuEuPrYxGGec
+        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAICQpTCjnDdTV8Uqmw8KJuaCN5rqldnMSnIKs8OMga1Ld";
+        let key = format!("ssh-ed25519 {blob}");
+        let named = named_host_keys(&json!([
+            key,
+            {"data": key},
+            {"key": {"data": format!("{key} root@rescue")}},
+            "56:29:99:a4:5d:ed:ac:95:c1:f5:88:82:90:5d:dd:10",
+            format!("ssh-rsa {blob}"),
+        ]));
+        assert_eq!(
+            named,
+            vec![key.clone(); 3],
+            "a key in each of the three shapes; a bare fingerprint and a key of another type than it says are none"
+        );
+        assert!(named_host_keys(&Value::Null).is_empty(), "none named");
+        assert_eq!(
+            fingerprints(&[key.clone()]),
+            vec!["SHA256:oVPQYkr593fzpWPQTDMTs6Ho6Si4IbAsuEuPrYxGGec".to_string()]
+        );
+        assert_eq!(
+            known_hosts_text("203.0.113.10", &[key.clone()]),
+            format!("203.0.113.10 {key}\n")
+        );
+        let known = Path::new("/tmp/rescue.known_hosts");
+        let pinned = rescue_ssh_opts(known, true);
+        assert!(
+            pinned.contains(&"StrictHostKeyChecking=yes".to_string()),
+            "{pinned:?}"
+        );
+        assert!(
+            pinned.contains(&"UserKnownHostsFile=/tmp/rescue.known_hosts".to_string()),
+            "{pinned:?}"
+        );
+        assert!(
+            rescue_ssh_opts(known, false).contains(&"StrictHostKeyChecking=accept-new".to_string())
+        );
+    }
+
     #[test]
     fn the_provisioning_script_travels_inside_azctl() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -2644,6 +2770,7 @@ mod move_tests {
             &["/dev/sdb".to_string()],
             false,
             "",
+            &[],
             true,
         )
         .expect("a dry run");

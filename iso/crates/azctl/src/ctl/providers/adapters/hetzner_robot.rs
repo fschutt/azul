@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::ctl::firewall::{cidr, cover, Inputs};
 use crate::ctl::providers::adapter::{
-    Adapter, FirewallChange, FirewallNode, OrderRequest, Ordered, Product, RentedServer,
-    ServerCost, ServerKind,
+    named_host_keys, Adapter, FirewallChange, FirewallNode, OrderRequest, Ordered, Product,
+    RentedServer, Rescue, ServerCost, ServerKind,
 };
 use crate::ctl::providers::configured::{secrets_file, Configured};
 use crate::ctl::providers::schema::{Capability, FieldSpec, ProviderType};
@@ -422,7 +422,7 @@ impl Adapter for Robot {
         p: &Configured,
         s: &RentedServer,
         ssh_key: Option<&str>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Rescue> {
         let mut body = json!({"os": "linux"});
         if let Some(k) = ssh_key {
             body["authorized_key"] = json!([k]);
@@ -437,7 +437,11 @@ impl Adapter for Robot {
             .await?;
         // the rescue system boots at the next start: a hardware reset
         self.reset(api, p, s, true).await?;
-        Ok(r["rescue"]["password"].as_str().unwrap_or("").to_string())
+        Ok(Rescue {
+            password: r["rescue"]["password"].as_str().unwrap_or("").to_string(),
+            // Robot names the rescue system's host keys when it has them (n10)
+            host_keys: named_host_keys(&r["rescue"]["host_key"]),
+        })
     }
 
     async fn reset(

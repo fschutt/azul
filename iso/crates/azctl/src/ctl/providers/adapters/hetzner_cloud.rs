@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 
 use crate::ctl::firewall::{cidr, Inputs};
 use crate::ctl::providers::adapter::{
-    unsupported, Adapter, FirewallChange, FirewallNode, RentedServer, ServerCost, ServerKind,
+    unsupported, Adapter, FirewallChange, FirewallNode, RentedServer, Rescue, ServerCost,
+    ServerKind,
 };
 use crate::ctl::providers::configured::{secrets_file, Configured};
 use crate::ctl::providers::schema::{Capability, FieldSpec, ProviderType};
@@ -262,7 +263,7 @@ impl Adapter for Cloud {
         p: &Configured,
         s: &RentedServer,
         ssh_key: Option<&str>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Rescue> {
         let ep = endpoint(p);
         let keys: Vec<String> = ssh_key.map(String::from).into_iter().collect();
         let r = api
@@ -280,7 +281,11 @@ impl Adapter for Cloud {
             Some(json!({})),
         )
         .await?;
-        Ok(r["root_password"].as_str().unwrap_or("").to_string())
+        // the API names no host keys: the first one the rescue system shows holds for the run
+        Ok(Rescue {
+            password: r["root_password"].as_str().unwrap_or("").to_string(),
+            host_keys: Vec::new(),
+        })
     }
 
     async fn reset(

@@ -72,6 +72,43 @@ pub struct OrderRequest<'a> {
     pub uplink_10g: bool,
 }
 
+/// A server booted into its provider's rescue system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rescue {
+    /// The rescue system's one-time root password; empty when the key alone lets in.
+    pub password: String,
+    /// The rescue system's SSH host keys (`<type> <base64>`) as the provider's API names them, over
+    /// its authenticated connection: the only keys the provisioning's SSH session takes
+    /// (`fleet::flash`, ENTERPRISE27 n10). Empty when the provider names none.
+    pub host_keys: Vec<String>,
+}
+
+/// `s` as a known_hosts key (`<type> <base64>`) when it is one: its blob decodes and begins with
+/// the type it is said to be (the SSH wire format's length-prefixed name).
+pub fn host_key_line(s: &str) -> Option<String> {
+    let mut words = s.split_whitespace();
+    let (kind, b64) = (words.next()?, words.next()?);
+    let blob = azlin_proto::b64_decode(b64)?;
+    let len: [u8; 4] = blob.get(..4)?.try_into().ok()?;
+    let name = blob.get(4..4 + u32::from_be_bytes(len) as usize)?;
+    (name == kind.as_bytes()).then(|| format!("{kind} {b64}"))
+}
+
+/// The SSH host keys a provider's answer names (`host_key`: key lines, or objects holding one as
+/// `data`, also under `key`); an entry that is no key (a bare fingerprint) is left out.
+pub fn named_host_keys(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            e.as_str()
+                .or_else(|| e["data"].as_str())
+                .or_else(|| e["key"]["data"].as_str())
+                .and_then(host_key_line)
+        })
+        .collect()
+}
+
 /// An order the provider took: its id and its status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ordered {
@@ -327,15 +364,15 @@ pub trait Adapter: Send + Sync {
         ))
     }
 
-    /// The server booted into the provider's rescue system (a reset included); the rescue
-    /// system's one-time password, empty when the key alone lets in.
+    /// The server booted into the provider's rescue system (a reset included): its one-time
+    /// password and the host keys the provider names for it.
     async fn rescue(
         &self,
         _api: &Api,
         p: &Configured,
         _s: &RentedServer,
         _ssh_key: Option<&str>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Rescue> {
         Err(unsupported(p, "boot a server into a rescue system"))
     }
 

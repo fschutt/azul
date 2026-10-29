@@ -1222,7 +1222,7 @@ async fn move_to_server(
             o.new_server
         ));
     }
-    let password = fleet::boot_rescue(api, provider, &server, o.ssh_key.as_deref()).await?;
+    let rescue = fleet::boot_rescue(api, provider, &server, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     // 3. the node's own node.toml with the new addresses
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(toml_path)?)
@@ -1273,7 +1273,8 @@ async fn move_to_server(
         boot,
         &disks,
         o.keep_data,
-        &password,
+        &rescue.password,
+        &rescue.host_keys,
         false,
     )?;
     p.did(format!(
