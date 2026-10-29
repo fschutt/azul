@@ -760,8 +760,7 @@ pub async fn abandon<H: HttpPost>(
     let c = stored(svc, id).await?;
     let checkout_id = CheckoutId::parse(id)
         .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
-    let scope = IdempotentScope::Abandon.as_str();
-    let once = Once::if_named(req, scope, &format!("checkout:{id}"))?;
+    let once = Once::if_named(req, IdempotentScope::Abandon, &format!("checkout:{id}"))?;
     if let Some(once) = &once {
         if let Some(kept) = once.kept(svc, now).await? {
             return Ok(kept.answer_to(""));

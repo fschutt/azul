@@ -451,7 +451,7 @@ async fn claim_lock<H: HttpPost>(
 /// retry makes the one that is answered.
 pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     // nothing the caller proved: the key itself names the order, the body's hash checks it
-    let once = Once::if_named(req, crate::idempotent::CHECKOUT_SCOPE, "checkout")?;
+    let once = Once::if_named(req, IdempotentScope::Checkout, "checkout")?;
     let request = crate::idempotent::request_hash(&req.body);
     if let Some(once) = &once {
         if let Some(kept) = once.kept(svc, now).await? {

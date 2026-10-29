@@ -13,7 +13,8 @@
 //! own that nothing repeats.
 
 use azlin_contract::{
-    IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER, IDEMPOTENCY_REQUIRED,
+    IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER,
+    IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUIRED,
 };
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt, Value};
 use azlin_proto::{args, rowsig};
@@ -24,10 +25,6 @@ use crate::{db_err, Request, Response, Service};
 
 /// How many days a kept answer may be asked for again; the retention drops it after.
 pub const ANSWERS_KEPT_DAYS: i64 = 30;
-
-/// The scope of a checkout's creation (`POST /v1/checkout`), which the contract's
-/// [`IdempotentScope`] does not name: the token server's own, in the same table.
-pub(crate) const CHECKOUT_SCOPE: &str = "checkout";
 
 /// What a kept answer says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,10 +51,6 @@ pub(crate) enum Kept {
     },
 }
 
-/// The code of a key sent again with another request than the one it named (422): a key names
-/// one request, so nothing is made for the second.
-pub(crate) const KEY_REUSED: &str = "idempotency_key_reused";
-
 /// What a [`Kept::Request`] knows its request by: SHA-256 of the body as it was sent.
 pub(crate) fn request_hash(body: &[u8]) -> String {
     hash_hex(body)
@@ -65,7 +58,8 @@ pub(crate) fn request_hash(body: &[u8]) -> String {
 
 impl Kept {
     /// This kept answer sent again to the request whose body hashes to `request`: a
-    /// [`Kept::Request`] of another body is refused ([`KEY_REUSED`]).
+    /// [`Kept::Request`] of another body is refused ([`IDEMPOTENCY_KEY_REUSED`], 422: a key names
+    /// one request, so nothing is made for the second).
     pub(crate) fn answer_to(self, request: &str) -> Response {
         match self {
             Kept::Request {
@@ -77,7 +71,7 @@ impl Kept {
                     Response::json(status, body)
                 } else {
                     let why = "this x-azlin-idempotency key named another request";
-                    Response::error(422, KEY_REUSED, why)
+                    Response::error(422, IDEMPOTENCY_KEY_REUSED, why)
                 }
             }
             Kept::Answer { status, body } => Response::json(status, body),
@@ -111,7 +105,7 @@ pub(crate) enum Committed {
 
 /// One request's idempotency: its scope, the hash of its key and the hash of its caller.
 pub(crate) struct Once {
-    /// [`IdempotentScope::as_str`], or the token server's own ([`CHECKOUT_SCOPE`]).
+    /// [`IdempotentScope::as_str`].
     scope: &'static str,
     key_hash: String,
     caller_hash: String,
@@ -180,7 +174,7 @@ impl Once {
     /// key is refused.
     pub(crate) fn if_named(
         req: &Request,
-        scope: &'static str,
+        scope: IdempotentScope,
         caller: &str,
     ) -> Result<Option<Once>, Response> {
         let Some(text) = req.header(IDEMPOTENCY_HEADER) else {
@@ -191,7 +185,7 @@ impl Once {
             Response::error(400, "bad_request", why)
         })?;
         Ok(Some(Once {
-            scope,
+            scope: scope.as_str(),
             key_hash: hash_hex(key.as_bytes()),
             caller_hash: hash_hex(caller.as_bytes()),
             named: true,

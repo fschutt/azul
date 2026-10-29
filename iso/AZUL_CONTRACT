@@ -2,9 +2,9 @@
 # are built for: its CONTRACT_VERSION and the digest of its golden fixtures
 # (azlin_contract::fixtures_digest). The test azlin-proto contract_rev_matches compares them.
 contract = 3
-fixtures = fnv1a64:28fe3edec0c30733
+fixtures = fnv1a64:c551369a08613ed5
 # An azul commit with this contract, pushed to github.com/fschutt/azul: CI has no sibling checkout
 # and fetches this one as ../azul (.github/actions/azul-sibling). Move it with the two lines above.
-# LOCAL ONLY (2026-10-29, INTEGRATE27): 276deea1d is the DRIVE27 cherry-pick in the local azul checkout, not
+# LOCAL ONLY (2026-10-29, INTEGRATE27): 757df4916 is the local azul checkout (DRIVE27 + NET27 phase 2), not
 # pushed yet; the pushed commit replaces it (the coordinator names it).
-commit = 276deea1dd8705dba0e6e85c1576c758e1c678c9
+commit = 757df4916ca614e53ba0a33105a61cade0d7056a
