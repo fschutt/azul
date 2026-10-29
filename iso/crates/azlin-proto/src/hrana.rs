@@ -446,8 +446,10 @@ impl<H: HttpPost> Client<H> {
                 vec!["batch".into()],
             )
             .await?;
-        let result = responses[0]
-            .get("result")
+        // one request, one answer (pipeline checks it); never an index that could panic (ST-16)
+        let result = responses
+            .first()
+            .and_then(|r| r.get("result"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         let step_results = result
