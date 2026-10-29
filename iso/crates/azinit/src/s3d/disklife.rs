@@ -578,8 +578,11 @@ struct Watch {
     stat: Option<BlockStat>,
     /// What the last look said, for the events.
     seen: Option<Seen>,
-    /// The row written last and when.
+    /// The row of the last look.
     row: Option<DiskRow>,
+    /// The row Turso holds (the last one written) and when it was written: a change is judged
+    /// against it, so a write that failed is tried again at the next look, not an hour later.
+    written: Option<DiskRow>,
     row_written_at: i64,
     /// Needles the deep scrub found bad (`note_scrub_bad`), a running total.
     scrub_bad: u64,
@@ -1314,7 +1317,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 live_bytes: Some(live),
                 updated_at: t,
             };
-            let changed = e.row.as_ref().is_none_or(|old| {
+            let changed = e.written.as_ref().is_none_or(|old| {
                 old.lifecycle != row.lifecycle
                     || old.assessment.as_ref().map(|x| x.level)
                         != row.assessment.as_ref().map(|x| x.level)
@@ -1381,6 +1384,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 .unwrap_or_else(|p| p.into_inner());
             for l in labels {
                 if let Some(e) = w.get_mut(&l) {
+                    e.written = e.row.clone();
                     e.row_written_at = t;
                 }
             }
