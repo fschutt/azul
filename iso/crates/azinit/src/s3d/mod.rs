@@ -968,7 +968,8 @@ impl Node {
             ("POST", "/raft/vote") => {
                 let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
-                let r = self.raft.handle().vote(req).await.map_err(internal)?;
+                // through the node: a node that lost its vote waits before it grants one (R37)
+                let r = self.raft.vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/snapshot") => {

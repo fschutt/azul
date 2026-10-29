@@ -69,6 +69,10 @@ pub struct RaftNode {
     /// The Raft protocol each member of the group said it speaks (its ping), and when
     /// ([`RaftNode::gate`]).
     spoke: std::sync::Mutex<BTreeMap<u64, (u32, tokio::time::Instant)>>,
+    /// Until when this node grants no vote ([`RaftNode::vote`]): it started without a vote in
+    /// its log (a new node, or one that lost both log copies), so it may have voted in a term
+    /// already (R37).
+    no_votes_until: Option<tokio::time::Instant>,
 }
 
 /// How long a member's word on its Raft protocol counts before it is asked again.
@@ -232,6 +236,11 @@ impl RaftNode {
         } else {
             RESTART_FIRST
         };
+        // a node whose log holds no vote waits two election timeouts before it votes: a
+        // leader of a term it voted in before it lost its log reaches it by then (R37)
+        let no_votes_until = matches!(log.get_kv("vote"), Ok(None)).then(|| {
+            tokio::time::Instant::now() + Duration::from_millis(2 * config.election_timeout_max)
+        });
         let raft = Raft::new(id, config.clone(), net.clone(), log.clone(), sm.clone())
             .await
             .map_err(|e| e.to_string())?;
@@ -245,6 +254,7 @@ impl RaftNode {
             stopping: AtomicBool::new(false),
             full_told: AtomicBool::new(false),
             spoke: Default::default(),
+            no_votes_until,
         });
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
         Ok(node)
@@ -428,6 +438,28 @@ impl RaftNode {
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// A candidate's vote request (`/raft/vote`). A node that started without a vote in its log
+    /// (a new one, or one that lost both log copies) grants none for two election timeouts unless
+    /// it has heard from a leader: before the loss it may have voted for another candidate in
+    /// the same term, and two votes of one voter in one term can make two leaders (R37). Then
+    /// openraft decides.
+    pub async fn vote(
+        &self,
+        req: openraft::raft::VoteRequest<u64>,
+    ) -> Result<openraft::raft::VoteResponse<u64>, RaftError<u64>> {
+        if let Some(until) = self.no_votes_until {
+            let m = self.metrics();
+            if tokio::time::Instant::now() < until && m.current_leader.is_none() {
+                return Ok(openraft::raft::VoteResponse {
+                    vote: m.vote,
+                    vote_granted: false,
+                    last_log_id: None,
+                });
+            }
+        }
+        self.handle().vote(req).await
     }
 
     /// Forces a snapshot now (`/admin/snapshot`; the chaos "snapshot + log truncation" scenarios).
