@@ -32,11 +32,12 @@ job ever spawns and only under the E2E - and checks that
        opens the Local environment page; the access keys show with the test drive's secret
        masked, "Reveal secrets" fetches `dev keys --show-secrets` and shows it, a copy button
        copies it (the notice names it, never the value), "Hide secrets" masks it again; "Create
-       test drive" runs `dev drive create` and the new drive is listed; "Use this environment in
-       my apps" plans `dev use-local` and runs it after Confirm (AzCtl itself on dev); Teardown
-       with "Wipe data" plans `dev down --wipe` and runs it after Confirm, the light goes to
-       stopped; Create runs the Single preset (`dev up --processes --preset single`) with its
-       progress shown and the light comes back to running; the storage view shows each node's
+       test drive" runs `dev drive create` and the new drive is listed; "Connect AzDrive to
+       this test setup" (the Local page's alone) plans `dev use-local` and runs it after Confirm
+       (AzCtl itself on dev); Wipe runs `dev stack wipe --yes` once its word is typed and the
+       light goes to stopped; the sidebar's Start (its one place) runs the whole stack with the
+       Single preset (`dev stack up --processes --preset single`), its progress shown, and the
+       light comes back to running; the storage view shows each node's
        disks and the moves, "Add disk" on n1 runs `dev disk add --node n1`, "Evacuate" on its
        azlin-data0 plans `dev disk evacuate` and runs it after Confirm; no shell command shows
        anywhere;
@@ -174,16 +175,32 @@ def commands(log_path, *words):
     return out
 
 
+# The pages the sidebar lists as a part of another one: the host's row, the guest's row under
+# it, what AzCtl prints when it shows, and the page its markers name. The Disks page's list of
+# disks is Servers & disks' own Disks.
+GUESTS = {
+    "disks": ("servers", "nav-servers-disks", ("AZCTL_SECTION", "servers disks"), "servers"),
+    "connections": ("network", "nav-network-connections", ("AZCTL_PAGE", "connections"), "connections"),
+    "selftest": ("health", "nav-health-selftest", ("AZCTL_PAGE", "selftest"), "selftest"),
+}
+
+
 def page(app, name, *markers):
-    """Clicks page `name` in the sidebar and waits until its markers (`LOADED <slot>`,
-    `FINDINGS <slot>`, `ERROR <kind>`) were printed (a page shown again within half a minute
-    keeps its documents and fetches nothing new)."""
-    shown = len(app.printed("AZCTL_PAGE", re_escape(name)))
-    app.click(selector=P + "nav-" + name)
-    app.until("AZCTL_PAGE %s" % name,
-              lambda: len(app.printed("AZCTL_PAGE", re_escape(name))) > shown)
+    """Clicks page `name` in the sidebar (a part of another page: its host's row, then its own
+    under it) and waits until its markers (`LOADED <slot>`, `FINDINGS <slot>`, `ERROR <kind>`)
+    were printed (a page shown again within half a minute keeps its documents and fetches
+    nothing new)."""
+    if name in GUESTS:
+        host, row, (key, said), marked = GUESTS[name]
+        app.click(selector=P + "nav-" + host)
+        app.frame(2)
+    else:
+        row, key, said, marked = "nav-" + name, "AZCTL_PAGE", name, name
+    shown = len(app.printed(key, re_escape(said)))
+    app.click(selector=P + row)
+    app.until("%s %s" % (key, said), lambda: len(app.printed(key, re_escape(said))) > shown)
     for m in markers:
-        app.until("%s on %s" % (m, name), lambda m=m: count(app, m, name) > 0)
+        app.until("%s on %s" % (m, name), lambda m=m: count(app, m, marked) > 0)
     app.frame(2)
 
 
@@ -370,10 +387,12 @@ def no_shell_command(app):
 
 def local_environment(app, fake_log, out):
     """The status light, the Local environment page, keys masked and revealed, a test drive,
-    use local everywhere, teardown with its data, create."""
+    AzDrive connected to the test setup, Wipe, the sidebar's Start."""
     app.until("the light running", lambda: light_says(app, "running"))
-    # the sidebar's few words, the status bar's whole sentence
-    must_show(app, "Running, 3 of 3 nodes", "Use local everywhere")
+    # the sidebar's few words; Start and Stop are its own, connecting AzDrive the Local page's
+    must_show(app, "Running, 3 of 3 nodes")
+    if app.has_id("__azctl_local-everywhere"):
+        raise Failure("the sidebar repeats the Local page's Connect AzDrive")
     shown = len(app.printed("AZCTL_PAGE", re_escape("local")))
     app.click(selector=P + "local-light")
     app.until("the light opens the Local environment page",
@@ -381,10 +400,11 @@ def local_environment(app, fake_log, out):
     for m in ("LOADED dev-keys", "LOADED dev-logs"):
         app.until("%s on local" % m, lambda m=m: count(app, m, "local") > 0)
     app.frame(2)
-    # the page says the whole sentence the sidebar's light shortens
-    must_show(app, "Local environment: running (3 of 3 nodes)", "http://127.0.0.1:8081",
-              "http://127.0.0.1:9000", "n1 directly", "AZKQ4F2RZ7TQ", MASK, "leader for term 3",
-              "the token server")
+    must_show(app, "http://127.0.0.1:8081", "http://127.0.0.1:9000", "n1 directly",
+              "AZKQ4F2RZ7TQ", MASK, "Connect AzDrive to this test setup")
+    for twice in ("local-create", "local-teardown", "stack-start", "stack-stop"):
+        if app.has_id("__azctl_" + twice):
+            raise Failure("the Local page repeats the sidebar's Start or Stop: %s" % twice)
     if app.shows(SECRET):
         raise Failure("the test drive's secret shows before Reveal")
     no_shell_command(app)
@@ -421,34 +441,36 @@ def local_environment(app, fake_log, out):
     if not called(fake_log, "dev", "use-local", "--yes"):
         raise Failure("Confirm did not run `dev use-local --yes`")
     app.until("AzCtl itself on dev", lambda: app.last("AZCTL_EVERYWHERE") == "on")
-    app.until("the light offers the way back", lambda: app.shows("Back to default"))
+    app.until("the page offers the way back", lambda: app.shows("Back to the real servers"))
     app.log("local: the apps use the local environment, AzCtl too")
 
-    app.click(selector=P + "local-wipe")
-    window = next_plan_window(app, "dev down", lambda: app.click(selector=P + "local-teardown"))
-    confirm_numbers_the_steps(app, window, plan_steps("dev-down-wipe"))
-    app.screenshot(os.path.join(out, "15e-plan-teardown.png"))
-    done_after(app, "dev down", lambda: app.click_exact("Confirm", window=window))
-    if not called(fake_log, "dev", "down", "--wipe", "--yes"):
-        raise Failure("Confirm did not run `dev down --wipe --yes`")
+    # Wipe: the word typed first, then everything the stack kept goes
+    app.click(selector=P + "stack-wipe")
+    app.until("the word asked for", lambda: app.has_id("__azctl_stack-wipe-word"))
+    app.text_input(P + "stack-wipe-word", "wipe")
+    app.screenshot(os.path.join(out, "15e-wipe-asks.png"))
+    done_after(app, "dev stack wipe", lambda: app.click(selector=P + "stack-wipe-confirm"))
+    if not called(fake_log, "dev", "stack", "wipe", "--yes"):
+        raise Failure("Wipe did not run `dev stack wipe --yes`")
     app.until("the light stopped", lambda: light_says(app, "stopped"))
-    must_show(app, "Local environment: stopped", "Start the local environment to see")
+    must_show(app, "Stopped")
     no_shell_command(app)
     app.screenshot(os.path.join(out, "15f-local-stopped.png"))
 
-    app.click(selector=P + "local-create")
-    app.until("the start", lambda: run_id(app, " dev up ") is not None)
+    # the sidebar's Start: the whole stack, as the Local page chooses (the Single preset)
+    app.click(selector=P + "local-start")
+    app.until("the start", lambda: run_id(app, " dev stack up ") is not None)
     app.until("the light starting", lambda: light_says(app, "starting"))
     app.until("its progress", lambda: app.has_id("__azctl_progress"))
     app.frame(2)
     app.screenshot(os.path.join(out, "15g-local-starting.png"))
-    app.until("started", lambda: app.last("AZCTL_ACTION") == "dev up done")
-    up = called(fake_log, "dev", "up", "--processes")
+    app.until("started", lambda: app.last("AZCTL_ACTION") == "dev stack up done")
+    up = called(fake_log, "dev", "stack", "up", "--processes")
     if not up or not all(x in up[-1] for x in ("--preset", "single")):
-        raise Failure("Create did not start the Single preset (`dev up --processes --preset single`): %s" % up)
+        raise Failure("Start did not start the Single preset (`dev stack up --processes --preset single`): %s" % up)
     app.until("the light running again", lambda: light_says(app, "running"))
     app.screenshot(os.path.join(out, "15h-local-running.png"))
-    app.log("local: torn down with its data, created again")
+    app.log("local: wiped, started again with the whole stack")
 
     # the storage view: each node's disks and the moves; a disk added, a disk evacuated
     app.until("the storage view", lambda: app.has_id(P + "local-storage"))
@@ -470,12 +492,14 @@ def local_environment(app, fake_log, out):
 def coverage(app, fake_log, out):
     """Step 7b, the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage"): every table an
     operator needs has its view, and the new actions plan first."""
-    # Overview: the placement per datacenter, and the warning for b1 (two of its three pieces in
-    # FSN1-DC8, a 2+1 block can lose one)
+    # Overview: the placement per datacenter; on the local environment (this run's dev) every
+    # server stands on this computer, so b1's two pieces in FSN1-DC8 are no warning there (the
+    # warning itself: model_tests' placement_warnings)
     page(app, "overview", "LOADED status")
     app.until("the placement", lambda: count(app, "LOADED placement", "overview") > 0)
-    must_show(app, "Placement", "NBG1-DC3")
-    must_show(app, "b1 cannot survive the loss of FSN1-DC8: 2 of its 3 pieces are there, it can lose 1")
+    must_show(app, "Placement", "NBG1-DC3", "all on this computer")
+    if app.shows("would lose data if FSN1-DC8"):
+        raise Failure("the local environment's placement warns")
     app.screenshot(os.path.join(out, "16a-placement.png"))
     # Logs: the operator's actions, then n1's own log and its boots; Follow fetches it again
     page(app, "logs", "LOADED logs")
@@ -768,7 +792,12 @@ def fake_body(args, logs, out):
         must_show(app, "azlin-data1", "failed")
         app.screenshot(os.path.join(out, "05-disks.png"))
         # Locate: where the object's chunks lie, the spread, the copy
-        sub(app, "disks", "locate", "Locate")
+        # Locate: a row under Servers & disks, the Disks page's second sub-page
+        shown = app.count("AZCTL_SECTION", re_escape("disks locate"))
+        app.click(selector=P + "nav-disks-locate")
+        app.until("the sub-page Locate",
+                  lambda: app.count("AZCTL_SECTION", re_escape("disks locate")) > shown)
+        app.frame(2)
         app.text_input(P + "locate-bucket", "d-devtest")
         app.text_input(P + "locate-key", "photos/2026/a.jpg")
         app.click(selector=P + "locate-run")
