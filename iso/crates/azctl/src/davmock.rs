@@ -611,6 +611,16 @@ pub async fn serve(dav: Arc<Dav>, listen: &str, admin: &str) -> anyhow::Result<(
     accept(dav_listener, dav, Port::Dav).await
 }
 
+/// Serves `dav` (without its admin port) on a listener bound already: a test's stand-in on a
+/// free port.
+///
+/// # Errors
+/// The listener fails.
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn serve_listener(dav: Arc<Dav>, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
+    accept(listener, dav, Port::Dav).await
+}
+
 async fn accept(
     listener: tokio::net::TcpListener,
     dav: Arc<Dav>,

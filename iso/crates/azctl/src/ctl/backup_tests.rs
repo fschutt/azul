@@ -256,3 +256,236 @@ fn the_daily_export_planned_from_azctl_runs_azctl_as_its_cli() {
         f.systemd_service.1
     );
 }
+
+// ---- the server's daily export (B10): made on the node, opened and restored by the operator ----
+
+/// The client's transport straight into the Turso stand-in's handler.
+#[derive(Clone)]
+struct Direct(std::sync::Arc<crate::localdb::Standin>);
+
+impl azlin_proto::hrana::HttpPost for Direct {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let path = url.trim_start_matches("http://local");
+            let r = self.0.handle("POST", path, None, &body);
+            Ok((r.status, r.body))
+        })
+    }
+}
+
+/// A Turso stand-in kept in `dir`, and its client.
+fn turso_in(dir: &std::path::Path) -> Client<Direct> {
+    let db = crate::localdb::Standin::open(Some(dir), None).unwrap();
+    Client::new(Direct(std::sync::Arc::new(db)), "http://local", None)
+}
+
+/// The control plane's schema (control.sql and tax.sql, triggers and all) with rows of every
+/// kind of value, a child table whose foreign key names its parent, and a table with a trigger
+/// that refuses updates.
+async fn fill(db: &Client<Direct>) {
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    db.apply_schema(super::super::control::TAX_SQL).await.unwrap();
+    for sql in [
+        "create table kinds(id integer primary key, txt text, data blob, ratio real, n integer)",
+        "create table kind_refs(id integer primary key autoincrement, kind integer not null references kinds(id), note text)",
+        "create index kind_refs_kind on kind_refs(kind)",
+        "create trigger kinds_frozen before update on kinds begin select raise(abort, 'frozen'); end",
+        "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
+        "insert into canary_runs(at, bucket, ok, written, verified, lost, wrong, unreadable, detail) values(1790000100, 'canary', 1, 4, 4, 0, 0, 0, null)",
+    ] {
+        db.execute(sql, vec![]).await.unwrap();
+    }
+    for i in 0..1200i64 {
+        let stmt = Stmt::new(
+            "insert into kinds(id, txt, data, ratio, n) values(?,?,?,?,?)",
+            vec![
+                Value::Integer(i * 3 + 1),
+                if i % 7 == 0 {
+                    Value::Null
+                } else {
+                    Value::Text(format!("d_{i} \"quoted\" ünïcode"))
+                },
+                Value::Blob((0..(i % 50) as u8).collect()),
+                Value::Float(i as f64 / 8.0 - 3.25),
+                Value::Integer(i64::MAX - i),
+            ],
+        );
+        db.transaction(&[stmt]).await.unwrap();
+    }
+    for i in 0..30i64 {
+        db.execute(
+            "insert into kind_refs(kind, note) values(?, ?)",
+            vec![Value::Integer(i * 3 + 1), Value::Text(format!("n{i}"))],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// B10: the server's daily export goes off site encrypted to the secrets repo's recipients; the
+/// operator's identity opens it, its drill passes, and restored into the wiped database it gives
+/// back every table, row and schema entry it was made from.
+#[tokio::test]
+async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_was_made_from()
+{
+    azinit::util::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let turso = dir.path().join("turso");
+    let db = turso_in(&turso);
+    fill(&db).await;
+    // the off-site target
+    let dav = std::sync::Arc::new(
+        crate::davmock::Dav::new(&dir.path().join("dav"), Some("u1:pw")).unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/azlin/", listener.local_addr().unwrap());
+    tokio::spawn(crate::davmock::serve_listener(dav, listener));
+    // the operator's identity; the server's node.toml names its recipient only
+    let identity = age::x25519::Identity::generate();
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url),
+        user: Some("u1".into()),
+        password: Some("pw".into()),
+        env: Some("trial".into()),
+        recipients: vec![identity.to_public().to_string()],
+        ..Default::default()
+    };
+    let plan = azinit::s3d::turso_export::plan_of(&cfg, 30).unwrap();
+    let copy = azinit::s3d::offsite::DavClient::new(&cfg, reqwest::Client::new()).unwrap();
+    let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
+    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
+        .await
+        .unwrap();
+    assert_eq!(done.name, "turso-trial-2026-10-29.azlb");
+    assert!(done.tables > 20 && done.rows >= 1232, "{done:?}");
+    let before = azlin_proto::backup::read_export(&db, "trial", made_at)
+        .await
+        .unwrap();
+    // the operator fetches it from the copy and opens it with the identity
+    let file = copy
+        .get(&format!("backups/{}", done.name), None, 1 << 30)
+        .await
+        .unwrap()
+        .expect("the export is in the copy");
+    assert_eq!(file.len(), done.bytes);
+    assert!(
+        super::super::secrets::decrypt_with(&age::x25519::Identity::generate(), &file).is_err(),
+        "another identity cannot open it"
+    );
+    let ex = decode(&super::super::secrets::decrypt_with(&identity, &file).unwrap()).unwrap();
+    assert_eq!(ex, before, "the file holds what the database held");
+    let d = drill(&ex).unwrap();
+    assert!(d.ok, "{d:?}");
+    // the database is wiped: its files go, a new empty one stands in its place
+    drop(db);
+    std::fs::remove_dir_all(&turso).unwrap();
+    let db = turso_in(&turso);
+    let empty = azlin_proto::backup::read_export(&db, "trial", made_at)
+        .await
+        .unwrap();
+    assert!(empty.tables.is_empty(), "wiped");
+    let written = restore_into(&db, &ex, false).await.unwrap();
+    assert_eq!(written as usize, done.rows);
+    let after = azlin_proto::backup::read_export(&db, "trial", made_at)
+        .await
+        .unwrap();
+    assert_eq!(after.schema, before.schema, "every table, index and trigger");
+    for (a, b) in after.tables.iter().zip(&before.tables) {
+        assert_eq!(a, b, "table {}", b.name);
+    }
+    assert_eq!(after, before, "identical");
+    // the restored database works as the old one did: its trigger, its foreign keys
+    assert!(db
+        .execute("update kinds set txt = 'x' where id = 1", vec![])
+        .await
+        .is_err());
+    // a second restore into the now full database needs --force
+    assert!(restore_into(&db, &ex, false).await.is_err());
+}
+
+/// B10: the age file the server makes opens with the `age` crate at every size around its
+/// 64 KiB chunks, for each of several recipients.
+#[test]
+fn the_servers_age_encryption_opens_with_the_age_crate() {
+    let ids: Vec<age::x25519::Identity> = (0..3).map(|_| age::x25519::Identity::generate()).collect();
+    let recipients: Vec<[u8; 32]> = ids
+        .iter()
+        .map(|i| azlin_proto::age::parse_recipient(&i.to_public().to_string()).unwrap())
+        .collect();
+    for n in [0usize, 1, 65_535, 65_536, 65_537, 200_000] {
+        let plain: Vec<u8> = (0..n).map(|i| (i % 253) as u8).collect();
+        let sealed = azlin_proto::age::encrypt(&recipients, &plain).unwrap();
+        for id in &ids {
+            assert_eq!(
+                super::super::secrets::decrypt_with(id, &sealed).unwrap(),
+                plain,
+                "{n} bytes"
+            );
+        }
+    }
+}
+
+/// B10: what node.toml's `[offsite]` must name for the export: a URL, a plain environment and
+/// recipients that parse; each missing one says what to do.
+#[test]
+fn the_servers_export_needs_its_target_environment_and_recipients() {
+    let id = age::x25519::Identity::generate();
+    let full = azlin_proto::node_toml::OffsiteToml {
+        url: Some("https://dav.example.net/azlin/".into()),
+        env: Some("trial".into()),
+        recipients: vec![id.to_public().to_string()],
+        ..Default::default()
+    };
+    let plan = azinit::s3d::turso_export::plan_of(&full, 0).unwrap();
+    assert_eq!(plan.env, "trial");
+    assert_eq!(plan.keep_days, 1, "at least a day");
+    for (broken, says) in [
+        (
+            azlin_proto::node_toml::OffsiteToml {
+                url: None,
+                ..full.clone()
+            },
+            "url",
+        ),
+        (
+            azlin_proto::node_toml::OffsiteToml {
+                env: None,
+                ..full.clone()
+            },
+            "env",
+        ),
+        (
+            azlin_proto::node_toml::OffsiteToml {
+                env: Some("../x".into()),
+                ..full.clone()
+            },
+            "env",
+        ),
+        (
+            azlin_proto::node_toml::OffsiteToml {
+                recipients: Vec::new(),
+                ..full.clone()
+            },
+            "recipients",
+        ),
+        (
+            azlin_proto::node_toml::OffsiteToml {
+                recipients: vec!["age1notarecipient".into()],
+                ..full.clone()
+            },
+            "age1",
+        ),
+    ] {
+        let e = azinit::s3d::turso_export::plan_of(&broken, 30).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+}

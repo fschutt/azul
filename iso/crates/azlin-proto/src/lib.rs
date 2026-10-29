@@ -25,10 +25,12 @@
 
 pub mod acme;
 pub mod admin_token;
+pub mod age;
 pub mod alerts;
 pub mod announce;
 #[cfg(feature = "approvals")]
 pub mod approval;
+pub mod backup;
 pub mod claim;
 pub mod control;
 pub mod creds;

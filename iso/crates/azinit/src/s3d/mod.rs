@@ -34,6 +34,7 @@ pub mod status;
 pub mod store;
 pub mod tls;
 pub mod tls_node;
+pub mod turso_export;
 pub mod upgrade;
 
 use std::collections::{BTreeMap, HashSet};
@@ -1555,6 +1556,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(placed::liveness_loop(node.clone()));
     // the off-site copy of the one-server stage, when node.toml names a target
     tokio::spawn(offsite::copier_loop(node.clone()));
+    // the control database's daily export into that copy (B10), by the same leader
+    tokio::spawn(turso_export::export_loop(node.clone()));
     if node.control.client().is_some() {
         tokio::spawn(node_token::token_loop(node.clone()));
     }

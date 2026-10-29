@@ -127,9 +127,23 @@ pub struct OffsiteToml {
     /// that group and every newer one. None: every group of the copy, oldest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<String>,
+    /// The key that seals the copy's metadata (the objects' sidecars, the cursor, the metadata
+    /// snapshots) before they leave for the provider: standard base64 of 32 bytes, the secrets
+    /// repo's `<env>/offsite.key`. None: they go as they are (a node.toml from before the key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The environment this server's daily export of the control database is named for
+    /// (`backups/turso-<env>-<date>.azlb` in the copy). None: the server makes no export, and
+    /// `backup-stale` says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// The age recipients (`age1...`, the secrets repo's) the daily export is encrypted to: the
+    /// operator's identity opens it, the server that made it cannot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<String>,
 }
 
-/// Shown without the password, so a logged node.toml never carries it.
+/// Shown without the password and the key, so a logged node.toml never carries them.
 impl std::fmt::Debug for OffsiteToml {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OffsiteToml")
@@ -137,6 +151,9 @@ impl std::fmt::Debug for OffsiteToml {
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "(set)"))
             .field("roots", &self.roots.len())
+            .field("key", &self.key.as_ref().map(|_| "(set)"))
+            .field("env", &self.env)
+            .field("recipients", &self.recipients.len())
             .finish()
     }
 }

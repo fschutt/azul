@@ -1204,7 +1204,7 @@ async fn provision_steps(
     toml.firewall = provision_firewall(env, env_cfg.node_firewall_on(), &env_cfg.admin_from, peers)
         .map_err(|e| anyhow::anyhow!(e))?;
     toml.ntp = env_cfg.ntp;
-    toml.offsite = offsite;
+    toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
     let robot = providers::robot_servers(api).await.unwrap_or_default();

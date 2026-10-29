@@ -33,7 +33,7 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
         user,
         password,
         roots,
-        restore_from: None,
+        ..Default::default()
     })
 }
 
@@ -52,8 +52,38 @@ pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
         user: from_repo("user"),
         password: from_repo("password"),
         roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
-        restore_from: None,
+        key: from_repo("key"),
+        ..Default::default()
     })
+}
+
+/// The `[offsite]` a new node's node.toml gets, `t` completed: the key that seals the copy's
+/// metadata (the repo's `<env>/offsite.key`, made and kept there the first time a node needs
+/// it), and the environment and the repo's recipients its daily export of the control database
+/// is named for and encrypted to. A section without a URL (`--no-offsite`) stays empty.
+pub fn complete_for_node(
+    cfg: &CtlConfig,
+    env: &str,
+    mut t: OffsiteToml,
+) -> anyhow::Result<OffsiteToml> {
+    if t.url.is_none() {
+        return Ok(t);
+    }
+    if t.key.is_none() {
+        let path = format!("{env}/offsite.key");
+        let key = match secrets::get(cfg, &path).ok().filter(|k| !k.trim().is_empty()) {
+            Some(k) => k,
+            None => {
+                let k = azlin_proto::b64(&azlin_proto::random_vec(32));
+                secrets::set(cfg, &path, &k)?;
+                k
+            }
+        };
+        t.key = Some(key);
+    }
+    t.env = Some(env.to_string());
+    t.recipients = secrets::recipient_lines(&secrets::repo(cfg, false)?)?;
+    Ok(t)
 }
 
 /// The `[offsite]` a new node gets (`node provision`, `server add`): `found` (the repo's target),
@@ -435,7 +465,7 @@ mod tests {
             user: Some("u123".into()),
             password: Some("pw".into()),
             roots: Vec::new(),
-            restore_from: None,
+            ..Default::default()
         }
     }
 

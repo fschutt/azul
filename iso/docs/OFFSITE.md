@@ -2,10 +2,10 @@
 
 At stage 0 every shard sits in one server, so a fire, a theft or a cancelled contract would lose
 everything. The node therefore copies every committed object (the ciphertext it holds) and its
-metadata snapshots to another provider's storage, minutes behind, and the operator's daily
-`azctl backup export --offsite` puts the control plane's export (Turso, encrypted to the secrets
-repo's recipients) there too. The storage is any server that speaks WebDAV: no provider is
-built in.
+metadata snapshots to another provider's storage, minutes behind, and once a day it puts the
+control plane's export there too (Turso: accounts, payments, the tax journal, the cluster maps;
+encrypted to the secrets repo's recipients, see "The control database's daily export" below). The
+storage is any server that speaks WebDAV: no provider is built in.
 
 ## What the target needs
 
@@ -55,9 +55,50 @@ stack's stand-in (the mock host's WebDAV stand-in, `iso/crates/azctl/src/davmock
    The copier probes the target the same way before its first round;
    `azctl offsite status --node <node>` shows the lag and the last error, and `azctl check` turns red
    when the copy falls behind.
-5. The daily export: `azctl --env trial backup schedule` writes a launchd agent (macOS) or a systemd
-   user timer that runs `backup export --offsite --dir <config>/backups/trial` every day and prints
-   the one command that loads it.
+5. The daily export of the control database runs on the server (below). A second copy on the
+   operator's computer is optional: `azctl --env trial backup schedule` writes a launchd agent
+   (macOS) or a systemd user timer that runs `backup export --offsite --dir <config>/backups/trial`
+   every day and prints the one command that loads it.
+
+## The control database's daily export
+
+The server that leads its metadata group exports the control database once a day
+(`azinit::s3d::turso_export`), as its copier copies the objects:
+
+- **What:** every table of Turso, typed, in the format `azctl backup` reads
+  (`azlin_proto::backup`), brotli-compressed and encrypted to the secrets repo's age recipients. The
+  server cannot open what it made; the operator's age identity can (`azctl backup drill`, `backup
+  restore`, or `age -d`).
+- **Where:** `backups/turso-<env>-<YYYY-MM-DD>.azlb` in the copy, beside the operator's own exports
+  (an export of the same day replaces the other: both are whole). Uploaded to a `.part` first and
+  moved into place once whole.
+- **What it needs:** node.toml's `[offsite]` names `env` and `recipients`; `azctl node provision` and
+  `server add` write them from the secrets repo (`.age-recipients`). A node.toml from before them
+  makes no export, and the page below says so.
+- **When:** the leader looks every 10 minutes and exports once the last success is a day old; after a
+  failure it tries again every 30 minutes. With several metadata groups each leader reads the same
+  row first, so one export a day is made.
+- **Kept:** node_config `backup_keep_days` days (30 by default; the newest always stays), the same rule
+  as `envs.<env>.backup_keep_days` for AzCtl's exports. Set both to the same number.
+- **Watched:** a success writes `service_status('turso-export')` with its time; a server whose export
+  never succeeded writes 0. The watcher pages `backup-stale` (warning) when that time is more than
+  26 hours old, and each new reason an export fails for is a `backup_export` warning in the node's
+  events (`azctl logs --level warn`).
+- **Restore** (a lost or damaged Turso database):
+  1. Fetch the newest export from the copy (`backups/`; AzCtl's Backups page lists it) and check it:
+     `azctl backup drill --from turso-<env>-<date>.azlb` (loads it into memory and compares every
+     table with the digest it was made with).
+  2. Make a new, empty Turso database under the same name (so its URL stays the one every node.toml
+     and Worker names), then `azctl backup restore --from turso-<env>-<date>.azlb --into <its URL>` (a
+     database that holds rows needs `--force`).
+  3. The old database's tokens do not open the new one: make the token server's and the watcher's
+     anew (`azctl jwt --rw --expires 90d`, into the secrets repo, `azctl secrets push token-server` and
+     `watcher`), then each node's (`azctl node token renew`). The loss is at most the day since the
+     export (RPO 24 h plus the retries).
+
+  `azctl`'s `backup_tests` prove it: the server's export of the real schema with rows of every kind,
+  opened with the identity, restored into the wiped database, reads back identical, table by table
+  and schema entry by schema entry.
 
 ## How long the copy keeps what
 

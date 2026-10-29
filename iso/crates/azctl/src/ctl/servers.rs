@@ -446,7 +446,7 @@ pub async fn add(
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
-    toml.offsite = offsite;
+    toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
     write_private(&toml_path, toml.to_toml().as_bytes())?;

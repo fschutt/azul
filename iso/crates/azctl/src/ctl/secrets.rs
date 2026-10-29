@@ -57,6 +57,12 @@ fn recipients(repo: &Path) -> anyhow::Result<Vec<age::x25519::Recipient>> {
         .collect()
 }
 
+/// The repo's recipients as written (`age1...`, each checked): what a server encrypts its daily
+/// export of the control database to (node.toml's `[offsite] recipients`).
+pub fn recipient_lines(repo: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(recipients(repo)?.iter().map(ToString::to_string).collect())
+}
+
 pub fn encrypt(repo: &Path, plain: &[u8]) -> anyhow::Result<Vec<u8>> {
     let rs = recipients(repo)?;
     anyhow::ensure!(!rs.is_empty(), "no recipients");

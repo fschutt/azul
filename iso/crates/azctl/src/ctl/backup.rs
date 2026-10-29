@@ -14,81 +14,16 @@
 
 use std::io::{Read, Write};
 
-use azlin_proto::hrana::{Rows, Stmt, Value};
+use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
 
-/// The export's format; a file of another format is refused.
-pub const FORMAT: &str = "azlin-turso-export-v1";
-/// The largest export this code builds or reads, uncompressed. The control plane holds a few MB
-/// at 100 users; an export near this means something else is wrong.
-pub const MAX_EXPORT_BYTES: u64 = 1 << 30;
-/// Rows read per query, and written per transaction on a restore.
-const PAGE: usize = 500;
-
-/// One `sqlite_master` row: a table's or an index's `create` statement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SchemaRow {
-    /// `table`, `index`, `view` or `trigger`.
-    pub kind: String,
-    pub name: String,
-    pub sql: String,
-}
-
-/// One table's rows, in rowid order, each value as hrana's typed JSON (`Value::to_json`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TableDump {
-    pub name: String,
-    pub cols: Vec<String>,
-    pub rows: Vec<Vec<serde_json::Value>>,
-    /// Hex BLAKE3 of the columns and rows as made: the drill compares a reload with it.
-    pub blake3: String,
-}
-
-impl TableDump {
-    pub fn new(name: &str, cols: Vec<String>, rows: &[Vec<Value>]) -> TableDump {
-        let rows: Vec<Vec<serde_json::Value>> = rows
-            .iter()
-            .map(|r| r.iter().map(Value::to_json).collect())
-            .collect();
-        let blake3 = digest(&cols, &rows);
-        TableDump {
-            name: name.to_string(),
-            cols,
-            rows,
-            blake3,
-        }
-    }
-}
-
-fn digest(cols: &[String], rows: &[Vec<serde_json::Value>]) -> String {
-    let bytes = serde_json::to_vec(&(cols, rows)).unwrap_or_default();
-    azlin_proto::hex(blake3::hash(&bytes).as_bytes())
-}
-
-/// The whole control plane at one moment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Export {
-    pub format: String,
-    /// The environment it was made from.
-    pub env: String,
-    /// Unix seconds.
-    pub made_at: i64,
-    pub schema: Vec<SchemaRow>,
-    pub tables: Vec<TableDump>,
-}
-
-/// A table name inside double quotes, any quote in it doubled: a name read from the database
-/// never becomes SQL.
-pub fn quote_ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// Whether a table belongs in the export: SQLite's and Turso's own tables do not.
-pub fn exported(name: &str) -> bool {
-    !(name.starts_with("sqlite_") || name.starts_with("_litestream") || name.starts_with("libsql_"))
-}
+// the format and the reading of the tables are shared with the server's own daily export
+pub use azlin_proto::backup::{
+    digest, expired, export_day, exported, file_name, quote_ident, Export, SchemaRow, TableDump,
+    FORMAT, MAX_EXPORT_BYTES, PAGE,
+};
 
 /// A restore goes into an empty database, or with `force` into one that holds rows.
 pub fn may_restore(existing_rows: u64, force: bool) -> Result<(), String> {
@@ -138,72 +73,10 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Export> {
 
 /// Reads every exported table of the control plane.
 pub async fn export(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<Export> {
-    let master = ctl
-        .client
-        .query(
-            "select type, name, sql from sqlite_master where sql is not null order by case type when 'table' then 0 else 1 end, name",
-            vec![],
-        )
-        .await?;
-    let mut schema = Vec::new();
-    for r in master.iter() {
-        let name = r.str("name");
-        let table_of = r.str("type") != "table";
-        if !exported(&name) || (table_of && name.starts_with("sqlite_")) {
-            continue;
-        }
-        schema.push(SchemaRow {
-            kind: r.str("type"),
-            name,
-            sql: r.str("sql"),
-        });
-    }
-    let mut tables = Vec::new();
-    let mut total = 0u64;
-    for s in schema.iter().filter(|s| s.kind == "table") {
-        let (cols, rows) = read_table(ctl, &s.name).await?;
-        total = total.saturating_add(rows.len() as u64);
-        tables.push(TableDump::new(&s.name, cols, &rows));
-    }
-    log::info!("backup: {} tables, {total} rows", tables.len());
-    Ok(Export {
-        format: FORMAT.into(),
-        env: env.to_string(),
-        made_at: now,
-        schema,
-        tables,
-    })
-}
-
-/// One table's columns and rows in rowid order, a page at a time.
-async fn read_table(ctl: &Ctl, name: &str) -> anyhow::Result<(Vec<String>, Vec<Vec<Value>>)> {
-    let q = quote_ident(name);
-    let mut cols: Vec<String> = Vec::new();
-    let mut rows: Vec<Vec<Value>> = Vec::new();
-    let mut after = i64::MIN;
-    loop {
-        let page: Rows = ctl
-            .client
-            .query(
-                &format!("select rowid as \"_azlin_rowid\", * from {q} where rowid > ? order by rowid limit {PAGE}"),
-                vec![Value::Integer(after)],
-            )
-            .await?;
-        if cols.is_empty() {
-            cols = page.cols.iter().skip(1).cloned().collect();
-        }
-        let n = page.rows.len();
-        for r in page.rows {
-            let mut it = r.into_iter();
-            if let Some(Value::Integer(id)) = it.next() {
-                after = id;
-            }
-            rows.push(it.collect());
-        }
-        if n < PAGE {
-            return Ok((cols, rows));
-        }
-    }
+    let e = azlin_proto::backup::read_export(&ctl.client, env, now).await?;
+    let rows: usize = e.tables.iter().map(|t| t.rows.len()).sum();
+    log::info!("backup: {} tables, {rows} rows", e.tables.len());
+    Ok(e)
 }
 
 /// A typed value as SQLite takes it.
@@ -360,10 +233,18 @@ pub fn drill(e: &Export) -> anyhow::Result<DrillReport> {
 /// Loads an export into the Turso database `ctl` is connected to: the schema, then the rows a
 /// page per transaction.
 pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> {
+    restore_into(&ctl.client, e, force).await
+}
+
+/// [`restore`] into the database `db`.
+pub async fn restore_into<H: HttpPost>(
+    db: &Client<H>,
+    e: &Export,
+    force: bool,
+) -> anyhow::Result<u64> {
     let mut existing = 0u64;
     for t in &e.tables {
-        let r = ctl
-            .client
+        let r = db
             .query(
                 &format!("select count(*) as n from {}", quote_ident(&t.name)),
                 vec![],
@@ -379,7 +260,7 @@ pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> 
             .sql
             .replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1);
         let sql = sql.replacen("create table ", "create table if not exists ", 1);
-        ctl.client.execute(&sql, vec![]).await?;
+        db.execute(&sql, vec![]).await?;
     }
     let mut written = 0u64;
     for t in load_order(e)? {
@@ -395,7 +276,7 @@ pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> 
                 .iter()
                 .map(|r| Stmt::new(sql.clone(), r.iter().map(Value::from_json).collect()))
                 .collect();
-            ctl.client.transaction(&stmts).await?;
+            db.transaction(&stmts).await?;
             written = written.saturating_add(page.len() as u64);
         }
     }
@@ -414,55 +295,11 @@ pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> 
             "create unique index if not exists ",
             1,
         );
-        if let Err(err) = ctl.client.execute(&sql, vec![]).await {
+        if let Err(err) = db.execute(&sql, vec![]).await {
             log::warn!("backup restore: {}: {err}", s.name);
         }
     }
     Ok(written)
-}
-
-/// The file name of an export made at `now`.
-pub fn file_name(env: &str, now: i64) -> String {
-    format!("turso-{env}-{}.azlb", azlin_proto::time::ymd(now))
-}
-
-/// The day (its first second, UTC) an export of `env` named `name` was made; none for any
-/// other file.
-pub fn export_day(env: &str, name: &str) -> Option<i64> {
-    let date = name
-        .strip_prefix("turso-")?
-        .strip_prefix(env)?
-        .strip_prefix('-')?
-        .strip_suffix(".azlb")?;
-    let mut parts = date.splitn(3, '-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: u32 = parts.next()?.parse().ok()?;
-    let d: u32 = parts.next()?.parse().ok()?;
-    // within the calendar's range before the arithmetic, which assumes it
-    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let day = azlin_proto::time::days_from_civil(y, m, d).checked_mul(86_400)?;
-    // a date that does not exist (month 13) does not come back as itself
-    (azlin_proto::time::ymd(day) == date).then_some(day)
-}
-
-/// The exports of `env` among `names` older than `keep_days` at `now`: what `backup export`
-/// deletes after it put a new one there. The newest export stays whatever its age, so a copy is
-/// never left without one; another environment's exports and any other file are not touched.
-pub fn expired(env: &str, names: &[String], now: i64, keep_days: u32) -> Vec<String> {
-    let today = azlin_proto::time::day_start(now);
-    let oldest_kept = today.saturating_sub(i64::from(keep_days).saturating_mul(86_400));
-    let dated: Vec<(i64, &String)> = names
-        .iter()
-        .filter_map(|n| export_day(env, n).map(|d| (d, n)))
-        .collect();
-    let newest = dated.iter().map(|(d, _)| *d).max();
-    dated
-        .into_iter()
-        .filter(|(d, _)| *d < oldest_kept && Some(*d) != newest)
-        .map(|(_, n)| n.clone())
-        .collect()
 }
 
 /// The launchd label of `env`'s daily export (its plist is `<label>.plist`).
