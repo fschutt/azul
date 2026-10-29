@@ -454,11 +454,14 @@ every device's newest sign-in.
    `live/token-server.control_token` and `live/watcher.control_token`, then `azctl secrets push
    token-server --env live` and `azctl secrets push watcher --env live` (AzCtl: Setup / Cloud services, Send
    the secrets).
-6. **The servers:** each should report again within minutes (`azctl status`, AzCtl Health). One that does
-   not holds a token the new database refuses: write a fresh one (`turso db tokens create <db> -e 30d`) as
-   `control_token` into its saved `<config>/live/servers/<name>/node.toml`, save its config disk (Setup /
-   Boot media), attach it in place of the old one and restart the server. The token server renews it from
-   then on.
+6. **The servers:** their Turso tokens were made for the old database, so the new one refuses them. Give
+   each node a fresh one, once per node: `azctl --env live node token give <node>` (AzCtl: Keys, "New
+   database token"). It mints the token, records it in `node_tokens` and hands it to the node over its
+   admin port, signed with the token master; the token server renews it from then on. Each should then
+   report within minutes (`azctl status`, AzCtl Health). A node whose admin port does not answer: write a
+   fresh token (`turso db tokens create <db> -e 30d`) as `control_token` into its saved
+   `<config>/live/servers/<name>/node.toml`, save its config disk (Setup / Boot media), attach it in place
+   of the old one and restart the server.
 7. **Trust and the map:** `azctl secrets status`; a server that logs "row refused" gets `azctl secrets anchor
    --all` (the keychain still holds the generations that signed the export's rows). If a `map apply` ran
    after the export, the servers hold a newer epoch than the database: the next `azctl map apply` says so and

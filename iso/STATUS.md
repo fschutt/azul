@@ -59,7 +59,7 @@ on the map (LEDGER ST-09).
 |---|---|
 | `azinit` as PID 1 (mounts, network, SNTP, disks, watchdog, supervises `s3d`, logs to Turso) | built, proven in QEMU |
 | The node firewall | on by default; provisioning requires `admin_from` (`7f281898`) |
-| The admin API | plain HTTP with a bearer token, guarded only by the firewall's `admin_from` (ENTERPRISE27 B01, lane NODEFRONT27) |
+| The admin API | TLS only, with the node's own Ed25519 identity as its certificate; azctl takes only the key of the node's signed `nodes` row (no CA). The bearer token lives 90 days and azctl renews it by itself; behind the firewall's `admin_from` (ENTERPRISE27 B01, `b5376546`). Written, not yet run |
 | Hardware profiles (`qemu-arm64-v80-virtio`, `qemu-x86-v1-virtio`, drafts `kvm-x86-v3-virtio` and `t640-x86-v4-xfs12disk`), one image per arch | written; the T640 profile is a draft from Dell's specification until a capture on the rented server |
 | Signed upgrades: A/B slots, the release floor enforced by init and s3d, crash-loop rollback | built, proven in process mode (the node re-executes itself); the real kexec has not run |
 | Release images stored in Turso, pulled by the nodes, signed on the operator's computer only | built; a production image cannot be signed yet (the Developer ID, ENTERPRISE27 M01) and none activates without a paired phone's approval, which needs the phone app (M02) |

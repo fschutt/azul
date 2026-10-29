@@ -181,6 +181,17 @@ out/                 build artifacts (ignored)
 - **Reporting:** heartbeats (`node_status`), folded and rate-limited events (`node_events`), the hardware
   report (`node_inventory`), disk states and burn-in records, SMART; the kernel log, init's and s3d's go to
   Turso. `/admin/status`, `/admin/logs`, `/admin/pg/status`, `/admin/disks/life` on the admin port.
+- **The admin port** (9100, open only to `admin_from`) speaks TLS only. Its certificate carries the node's
+  own Ed25519 identity, and azctl (and AzCtl, which links it) takes no other: it reads the key from the
+  node's `nodes` row, checks that row's signature against the token-master generations the keychain pins,
+  and refuses a certificate with any other key. There is no CA, no name check and no plain HTTP. The bearer
+  token (`Authorization: Bearer`, kept in the operator's keychain) lives 90 days from node.toml's
+  `admin_token_set_at`; every accepted answer names its start and end (`azlin-admin-token-set-at`,
+  `azlin-admin-token-expires-at`). Once a third of its life has passed, the next azctl command that reaches
+  the node rotates it (`POST /admin/admin-token`, as `azctl secrets rotate node-admin` does); one that
+  expired anyway is answered 401 `azlin-admin-token: expired`, and azctl renews it with a renewal the token
+  master signs (the keychain may ask). A leaked old token renews nothing. RUNBOOKS.md, "Rotating keys" and
+  "The control plane's certificate is refused", has the operator's side.
 
 ## Tests
 

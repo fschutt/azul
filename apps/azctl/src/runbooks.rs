@@ -131,7 +131,7 @@ pub const ALL: &[Runbook] = &[
         step("azctl-rb-turso-lost-4", None),
         step("azctl-rb-turso-lost-5", Some((Page::Setup, 2))),
         step("azctl-rb-turso-lost-6", Some((Page::Setup, 12))),
-        step("azctl-rb-turso-lost-7", Some((Page::Health, 0))),
+        step("azctl-rb-turso-lost-7", Some((Page::Keys, 3))),
         step("azctl-rb-turso-lost-8", Some((Page::Keys, 0))),
         step("azctl-rb-turso-lost-9", Some((Page::Customers, 3))),
     ]),

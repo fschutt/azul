@@ -9,7 +9,10 @@ Not regenerated since the build of 2026-10-17: the sections and flags added sinc
 release key commands and `--profile`; `test purchase`, `payments unsettled` / `settle`, `prices rates`,
 `--currencies`; `backup export --dir`, `backup schedule`, `server add --offsite`) were written by hand from the
 code, and some commands are missing (`dev add-server`, `dev restart`, `test money`, `test contract`,
-`payments refund`, `payments import-settlement`). The next regeneration fixes them; then delete this paragraph.
+`payments refund`, `payments import-settlement`). Since then, also by hand: `block rekey`, `node token give`,
+`--meta-disk` on `node provision`, `node move` and `node replace`, `--data-disk` on `node replace`. The final
+compile of the 2026-10-29 round regenerates the help blocks from the built azctl (`python3
+scripts/gen_commands_md.py target/debug/azctl`); the notes under them are kept. Then delete this paragraph.
 
 Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
@@ -209,6 +212,7 @@ Commands:
   list           
   placement      Where a block's pieces live (every block's when none is named): the datacenter of each slot, the pieces per datacenter, and whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each)
   secret-rotate  Seal the block secrets for the current and the next epoch (run monthly, or by cron)
+  rekey          A new box key for the block (M11; every fence does it): sealed to each of its nodes, and everything sealed to the old key sealed again to it, so a fenced node's copy of the old key opens nothing new
   remote-set     The remote-s3 backend of an overflow block (§7.10): endpoint, bucket and keys (secret sealed)
   order          Order servers at a provider that sells them through its API (§7.9): lists matching products, asks, orders
 
@@ -278,6 +282,30 @@ Options:
       --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help           Print help
 ```
+
+#### `azctl block rekey`
+
+A new box key for the block (M11; every fence does it): sealed to each of its nodes, and everything sealed to the old key sealed again to it, so a fenced node's copy of the old key opens nothing new
+
+```
+azctl block rekey [OPTIONS] <BLOCK>
+
+Arguments:
+  <BLOCK>  
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+`node replace` and `server add --replace` run it after the old node is fenced; run it by hand after a
+node left the block any other way. One Turso transaction seals the new key to the block's nodes and seals
+again what the old key opened (the epochs' secrets, access keys, the TLS keys, the sealed config); the
+keychain keeps the new key as `<env>/box-secret-next` until the transaction is in. A node polling between
+the rows may skip one poll's secrets (seconds).
 
 #### `azctl block remote-set`
 
@@ -377,6 +405,7 @@ azctl node token [OPTIONS] <COMMAND>
 
 Commands:
   renew  A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within 10 days or that has none on record; the nodes take it within 10 minutes
+  give   A fresh token for one node, handed to it over its admin API and signed with the token master: for a node whose own token is refused (a database made again, tokens rotated)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -399,6 +428,29 @@ Options:
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
+
+##### `azctl node token give`
+
+A fresh token for one node, handed to it over its admin API and signed with the token master: for a node whose own token is refused (a database made again, tokens rotated)
+
+```
+azctl node token give [OPTIONS] <NODE>
+
+Arguments:
+  <NODE>  
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+The token is minted as `node token renew` mints it (Turso's Platform API; a local sqld: the JWT seed),
+recorded in `node_tokens`, and sent to the node's `POST /admin/control-token` with the token master's
+signature, so a node whose own token the database refuses still takes it. After the control database is
+made again (RUNBOOKS.md, "The control database is lost"), run it once per node.
 
 #### `azctl node provision`
 
@@ -428,6 +480,7 @@ Options:
       --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --boot-disk <BOOT_DISK>  The disk the image goes to (required for a dedicated server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
       --no-boot-disk-data      The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0)
+      --meta-disk <META_DISK>  The server's SSD for the metadata group (formatted azlin-meta, node.toml [meta]; the Raft log mirrored on azlin-data0). Without it the metadata stays on the data disks, mirrored
       --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
       --no-offsite             Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
       --dry-run                
@@ -464,6 +517,7 @@ Options:
       --data-disk <DATA_DISK>  
       --boot-disk <BOOT_DISK>  The new server's boot disk (required for a dedicated server, as for `node provision`)
       --no-boot-disk-data      The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0)
+      --meta-disk <META_DISK>  The new server's metadata SSD (required when the node's node.toml names [meta] dir)
       --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
       --ssh-key <SSH_KEY>      
       --cancel-old             
@@ -560,6 +614,7 @@ Options:
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
       --boot-disk <BOOT_DISK>  The new server's boot disk (`node provision --boot-disk`)
       --data-disk <DATA_DISK>  The new server's data disks, once per disk (`node provision --data-disk`; a dedicated server has no default)
+      --meta-disk <META_DISK>  The new server's metadata SSD (`node provision --meta-disk`). Without it the metadata stays on the data disks, mirrored
       --cancel-old             
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --dry-run                
