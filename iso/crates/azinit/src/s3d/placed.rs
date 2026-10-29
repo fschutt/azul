@@ -690,15 +690,15 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         },
         ..ShardConfig::default()
     };
-    let store = Arc::new(
-        ShardStore::open(
-            specs,
-            node.cfg.seed.identity(),
-            node.store.faults.clone(),
-            cfg,
-        )
-        .map_err(|e| e.to_string())?,
-    );
+    // every disk opens on a thread of its own; a slow one (an index rebuilt from its volumes)
+    // joins the store when it is done instead of keeping the others closed
+    let store = ShardStore::open_shared(
+        specs,
+        node.cfg.seed.identity(),
+        node.store.faults.clone(),
+        cfg,
+    )
+    .map_err(|e| e.to_string())?;
     let svc = Arc::new(ShardService {
         store: store.clone(),
         map: node.maps.clone(),
@@ -872,7 +872,13 @@ fn forget_stale_index(dir: &Path, index: &Path) {
 pub async fn placed_loop(node: Arc<Node>) {
     let mut said = String::new();
     loop {
-        match try_open(&node) {
+        // the open reads every disk's index (and may wait a minute for slow ones): off the async
+        // threads, which also serve Raft and /health
+        let n = node.clone();
+        let opened = tokio::task::spawn_blocking(move || try_open(&n))
+            .await
+            .unwrap_or_else(|e| Err(format!("the open's thread: {e}")));
+        match opened {
             Ok(true) => break,
             Ok(false) => {}
             Err(e) => {

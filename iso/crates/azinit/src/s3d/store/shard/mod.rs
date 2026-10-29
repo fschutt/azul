@@ -19,14 +19,14 @@ pub mod recover;
 pub mod volume;
 mod writer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use azlin_proto::needle::{
     block_hashes, shard_needle_size, shard_payload_at, ShardHeader, ALIGN, MAX_SHARD_LEN,
@@ -104,6 +104,10 @@ enum Miss {
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
 /// bounds the count of tiny ones, and past it a put is answered busy.
 const JOB_QUEUE: usize = 1024;
+/// How long the node's open of its shard disks ([`ShardStore::open_shared`]) waits for all of
+/// them before it starts with the ones that are open: a disk whose index is rebuilt from its
+/// volumes takes about a day when full, and joins when it is done.
+const OPEN_READY: Duration = Duration::from_secs(60);
 /// How long a lookup in a disk's index may take, the wait for the disk's lookup connection
 /// included: an index on a disk that hangs must not hold every read that asks it.
 const LOOKUP_WAIT: Duration = Duration::from_secs(5);
@@ -748,6 +752,9 @@ pub struct ShardStore {
     /// Failed disks a rejoin took out of service and could not open again, with their spec, so
     /// the next rejoin can try; the overlay counts them failed.
     lost: Mutex<BTreeMap<u32, DiskSpec>>,
+    /// Disks whose open still runs on a thread of its own ([`ShardStore::open_shared`]): known,
+    /// so no second open of them starts, and served once their open ends.
+    opening: Mutex<BTreeSet<u32>>,
     /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
     /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
     /// the next pass.
@@ -801,8 +808,121 @@ impl ShardStore {
             detached: Mutex::new(BTreeMap::new()),
             attaching: Mutex::new(()),
             lost: Mutex::new(BTreeMap::new()),
+            opening: Mutex::new(BTreeSet::new()),
             damaged: tokio::sync::Notify::new(),
         })
+    }
+
+    /// [`ShardStore::open`] for the node: every disk opens on a thread of its own, side by side.
+    /// The store starts with the disks that are open within [`OPEN_READY`]; each slower one (an
+    /// index rebuilt from its volumes) joins it when its open ends, and until then it is
+    /// [`ShardStore::known`], so nothing opens it a second time. One slow disk no longer keeps
+    /// every disk of the server closed, and the caller's thread is the only one that waits.
+    pub fn open_shared(
+        specs: Vec<DiskSpec>,
+        key: SigningKey,
+        faults: Arc<Faults>,
+        cfg: ShardConfig,
+    ) -> io::Result<Arc<ShardStore>> {
+        let (tx, rx) = std::sync::mpsc::channel::<(DiskSpec, io::Result<ShardDisk>)>();
+        for spec in &specs {
+            let (tx, spec, faults) = (tx.clone(), spec.clone(), faults.clone());
+            std::thread::Builder::new()
+                .name(format!("open-disk{}", spec.id))
+                .spawn(move || {
+                    let opened = ShardDisk::open(&spec, &cfg, faults);
+                    // the receiver is gone only when the node is: nothing waits for the disk
+                    let _ = tx.send((spec, opened));
+                })?;
+        }
+        drop(tx);
+        let mut waiting: BTreeSet<u32> = specs.iter().map(|s| s.id).collect();
+        let mut ended = Vec::new();
+        let until = Instant::now() + OPEN_READY;
+        while !waiting.is_empty() {
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((spec, opened)) => {
+                    waiting.remove(&spec.id);
+                    ended.push((spec, opened));
+                }
+                Err(_) => break,
+            }
+        }
+        let store = Arc::new(ShardStore::open(Vec::new(), key, faults, cfg)?);
+        let mut errors = Vec::new();
+        for (spec, opened) in ended {
+            if let Err(e) = store.take_opened(&spec, opened) {
+                errors.push(e);
+            }
+        }
+        if waiting.is_empty() {
+            if store.disk_ids().is_empty() && !specs.is_empty() {
+                return Err(io::Error::other(format!(
+                    "no shard disk could be opened: {}",
+                    errors.join("; ")
+                )));
+            }
+            return Ok(store);
+        }
+        crate::event!(
+            log::Level::Warn,
+            "shard_disk",
+            "map disks {waiting:?} are still opening after {} s (an index rebuilt from its \
+             volumes); the store starts with the {} open ones, and each joins when it is ready",
+            OPEN_READY.as_secs(),
+            store.disk_ids().len()
+        );
+        *store.opening.lock().unwrap_or_else(|p| p.into_inner()) = waiting;
+        let late = store.clone();
+        std::thread::Builder::new()
+            .name("open-disks-late".into())
+            .spawn(move || {
+                // ends once the last open's thread has sent its disk
+                for (spec, opened) in rx {
+                    if late.take_opened(&spec, opened).is_ok() {
+                        crate::event!(
+                            log::Level::Warn,
+                            "shard_disk",
+                            "map disk {} ({}) is open after all and serves",
+                            spec.id,
+                            spec.dir.display()
+                        );
+                    }
+                    late.opening
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&spec.id);
+                }
+            })?;
+        Ok(store)
+    }
+
+    /// Serves a disk whose open ended, judged by its burn-in marker, or leaves it out with a
+    /// `shard_disk` event; the error names the disk that did not open.
+    fn take_opened(&self, spec: &DiskSpec, opened: io::Result<ShardDisk>) -> Result<(), String> {
+        match opened {
+            Ok(d) => {
+                let sign_pubkey = azlin_proto::b64(self.key.verifying_key().as_bytes());
+                if let Some(why) = d.check_burnin(self.cfg.burnin, &sign_pubkey) {
+                    log::warn!(target: "azlin::shard_disk", "map disk {} ({}) takes no shards: {why}", spec.id, d.label);
+                }
+                self.disks
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(spec.id, Arc::new(d));
+                Ok(())
+            }
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "shard_disk",
+                    "map disk {} at {}: {e}; left out",
+                    spec.id,
+                    spec.dir.display()
+                );
+                Err(format!("disk {}: {e}", spec.id))
+            }
+        }
     }
 
     pub fn faults(&self) -> &Arc<Faults> {
@@ -852,6 +972,11 @@ impl ShardStore {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains_key(&id)
+            || self
+                .opening
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&id)
     }
 
     /// Whether map disk `id` is one of the open disks.
@@ -1527,6 +1652,17 @@ impl ShardStore {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("map disk {} is open already", spec.id),
+            ));
+        }
+        if self
+            .opening
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&spec.id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("map disk {} is still opening", spec.id),
             ));
         }
         let d = ShardDisk::open(spec, &self.cfg, self.faults.clone())?;
