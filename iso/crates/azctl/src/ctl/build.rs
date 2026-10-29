@@ -681,8 +681,9 @@ pub fn image_c_env(target: &str) -> Vec<(String, String)> {
 /// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
 /// gets) and the target's own flags, in one explicit set, because RUSTFLAGS replaces the cargo
 /// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
-/// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
-/// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
+/// gives PID 1 and the network-facing s3d address-space randomisation. Its relative relocations
+/// stay plain RELA (about 2 MB raw, notes/audits/iso-size-2026-10.md): the linker, the pinned zig's
+/// `zig cc`, refuses `-z pack-relative-relocs`. The CPU is the architecture's baseline: a higher
 /// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. No
 /// unwind tables: with `panic = "abort"` nothing unwinds, and init's panic hook prints no
 /// backtrace (1.0-1.4 MB of `.eh_frame` otherwise).
@@ -694,7 +695,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     };
     format!(
         "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
-         -C link-arg=-Wl,-z,pack-relative-relocs -C force-unwind-tables=no"
+         -C force-unwind-tables=no"
     )
 }
 

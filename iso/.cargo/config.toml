@@ -3,7 +3,7 @@
 # path goes through the same code (D59).
 # No `target.<triple>.rustflags`: `ctl build` sets RUSTFLAGS, which replaces them. The image binaries'
 # flags are one explicit set per target in `ctl/build.rs` `image_rustflags`: static PIE (crt-static,
-# relocation-model=pie, packed relative relocations) for ASLR, the architecture's baseline CPU; the
+# relocation-model=pie) for ASLR, the architecture's baseline CPU; the
 # build checks the result is a static PIE (`static_pie_check`).
 
 [net]
