@@ -847,12 +847,12 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
                     "the node id is no map id".into(),
                 );
             };
+            let (pg, store, disk) = (node.pg.clone(), svc.store.clone(), b.disk);
             if b.action == "check" {
                 // the plan: would the node start it now, and if not, why not
-                return match node
-                    .pg
-                    .may_compact(&svc.store, &current.map, me, b.disk, now())
-                {
+                let may =
+                    off_runtime(move || pg.may_compact(&store, &current.map, me, disk, now()));
+                return match may.await {
                     Ok(()) => (
                         StatusCode::OK,
                         json!({ "disk": b.disk, "may_start": true }).to_string(),
@@ -860,10 +860,9 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
                     Err(why) => refuse(StatusCode::CONFLICT, why),
                 };
             }
-            match node
-                .pg
-                .start_compaction(svc.store.clone(), &current.map, me, b.disk, now())
-            {
+            let started =
+                off_runtime(move || pg.start_compaction(store, &current.map, me, disk, now()));
+            match started.await {
                 Ok(p) => (
                     StatusCode::OK,
                     json!({ "disk": b.disk, "started": true, "progress": p }).to_string(),
@@ -875,6 +874,17 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
             StatusCode::BAD_REQUEST,
             format!("unknown action {other:?}: start, check or abort"),
         ),
+    }
+}
+
+/// Runs `f` on the blocking pool: [`PgEngine::may_compact`] places every group of the map
+/// (`Placer::all`), CPU work of up to seconds that on a runtime worker would hold up `/health`,
+/// S3 requests and the cluster RPCs it serves (n33, the class of e730c06a). A panic stays the
+/// caller's.
+async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
 
@@ -942,10 +952,8 @@ pub async fn schedule_loop(node: Arc<Node>) {
             }
         }
         if let Some((_, disk)) = best {
-            match node
-                .pg
-                .start_compaction(svc.store.clone(), &current.map, me, disk, t)
-            {
+            let (pg, store) = (node.pg.clone(), svc.store.clone());
+            match off_runtime(move || pg.start_compaction(store, &current.map, me, disk, t)).await {
                 Ok(_) => {}
                 Err(why) => {
                     log::info!(target: "azlin::compaction", "disk {disk}: no compaction tonight: {why}")
