@@ -14,11 +14,6 @@
 //! acknowledged shards, for the check) and `liveness` (the overlay the servers and the leader
 //! report: what is up, down or in maintenance).
 
-// The node's library denies panic paths (ENTERPRISE27 n12); this file's indexes (a slot within
-// its chunk's piece list, a window's two halves) and its postcard encode are kept as they are
-// until META27 turns them into get / ?.
-#![cfg_attr(not(test), allow(clippy::indexing_slicing, clippy::expect_used))]
-
 use std::path::Path;
 
 use azlin_proto::ingest::chunk_id;
@@ -580,7 +575,7 @@ impl MetaDb {
                     );
                 };
                 // Parts must be ascending and each must exist with the given ETag.
-                if parts.windows(2).any(|w| w[1].0 <= w[0].0) {
+                if parts.windows(2).any(|w| matches!(w, [a, b] if b.0 <= a.0)) {
                     return Ok(RaftResponse::InvalidPart);
                 }
                 let mut last = 0u32;
@@ -681,16 +676,15 @@ impl MetaDb {
                     return Ok(RaftResponse::NotFound);
                 };
                 let mut pieces: Vec<Option<Locator>> = dec(&row)?;
-                let s = *slot as usize;
-                if s >= pieces.len() {
+                let Some(piece) = pieces.get_mut(*slot as usize) else {
                     return Ok(RaftResponse::Error("bad slot".into()));
-                }
-                if let Some(old) = pieces[s].take() {
+                };
+                if let Some(old) = piece.take() {
                     if locator.as_ref() != Some(&old) {
                         add_garbage(tx, *slot, &old)?;
                     }
                 }
-                pieces[s] = locator.clone();
+                *piece = locator.clone();
                 tx.execute(
                     "update chunks set pieces=?1 where id=?2",
                     params![enc(&pieces)?, &chunk_id[..]],
@@ -966,9 +960,8 @@ impl MetaDb {
                         .optional()?;
                     let Some(row) = row else { continue };
                     let mut pieces: Vec<Option<Locator>> = dec(&row)?;
-                    let s = *slot as usize;
-                    if s < pieces.len() {
-                        if let Some(old) = pieces[s].replace(loc.clone()) {
+                    if let Some(piece) = pieces.get_mut(*slot as usize) {
+                        if let Some(old) = piece.replace(loc.clone()) {
                             add_garbage(tx, *slot, &old)?;
                         }
                         tx.execute(
@@ -2748,6 +2741,61 @@ mod tests {
         let r = MetaDb::apply(&tx, index, &req).unwrap();
         tx.commit().unwrap();
         r
+    }
+
+    /// A relocated piece and a cold move change only their own slot's locator; a slot past the
+    /// chunk's pieces is refused (PieceRelocated) or passed over (ColdMoved), never a panic
+    /// (n12: the slot is looked up, not indexed).
+    #[test]
+    fn a_piece_moves_within_its_slot_and_a_slot_past_the_pieces_changes_nothing() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(
+            &mut db,
+            1,
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: meta("e", 7),
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            },
+        );
+        let id = [7u8; 16];
+        let moved = Locator {
+            disk: "d9".into(),
+            volume: 2,
+            offset: 0,
+            len: 64,
+            blake3: [7; 32],
+        };
+        let relocate = |slot: u32| RaftRequest::PieceRelocated {
+            chunk_id: id,
+            slot,
+            locator: Some(moved.clone()),
+        };
+        assert_eq!(
+            apply(&mut db, 2, relocate(3)),
+            RaftResponse::Error("bad slot".into())
+        );
+        assert_eq!(apply(&mut db, 3, relocate(2)), RaftResponse::Ok);
+        let pieces = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[2], Some(moved.clone()));
+        assert_eq!(pieces[0].as_ref().map(|l| l.disk.as_str()), Some("d0"));
+        let cold = |slot: u32| RaftRequest::ColdMoved {
+            slot,
+            moves: vec![(id, moved.clone())],
+        };
+        assert_eq!(apply(&mut db, 4, cold(9)), RaftResponse::Ok);
+        assert_eq!(
+            db.chunk(&id).unwrap().expect("the chunk row").pieces,
+            pieces
+        );
+        apply(&mut db, 5, cold(0));
+        let after = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        assert_eq!(after[0], Some(moved));
+        assert_eq!(after[1], pieces[1], "the other slots stay");
     }
 
     #[test]
