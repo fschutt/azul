@@ -882,6 +882,24 @@ async fn route(
             node.draining.store(false, Ordering::Relaxed);
             reply(StatusCode::OK, "serving\n".into(), "text/plain")
         }
+        ("POST", "/admin/gc-now") => {
+            // where this node leads, the retention tick first (sessions past their time end and
+            // their chunk ids queue, uploads past theirs are aborted); then a GC pass here at once
+            let retention = if node.raft.is_leader().await {
+                match super::repair::retention_tick(&node).await {
+                    Ok(r) => format!("{r:?}"),
+                    Err(e) => format!("the retention tick: {e}"),
+                }
+            } else {
+                "not the leader: its own tick ends the sessions".to_string()
+            };
+            node.gc.wake.notify_one();
+            reply(
+                StatusCode::OK,
+                serde_json::json!({ "retention": retention, "gc": "a pass now" }).to_string(),
+                "application/json",
+            )
+        }
         ("POST", "/admin/retention") => match super::repair::retention_tick(&node).await {
             Ok(r) => reply(StatusCode::OK, format!("{r:?}\n"), "text/plain"),
             Err(e) => reply(

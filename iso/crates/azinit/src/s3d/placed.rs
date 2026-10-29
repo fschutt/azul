@@ -1401,6 +1401,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
             "snapshots": node.sm.snapshots_json(),
         },
         "offsite": super::offsite::status_json(node),
+        // the delete queues' last pass here (M31)
+        "gc": node.gc.status_json(),
         // what this node counts up, down or in maintenance (disks, servers, datacenters): the
         // group's table with this server's own disks as it sees them now
         "liveness": node

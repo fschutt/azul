@@ -55,6 +55,39 @@ const ORPHANS_MAX: usize = 10_000;
 /// already; past it the memory starts over (looking again finds nothing to drop).
 const DONE_MAX: usize = 1 << 20;
 
+/// The garbage collection's last pass on this server, and the wake for a pass now
+/// (`/admin/gc-now`); `/admin/status` shows it (`store_v1.gc`).
+#[derive(Default)]
+pub struct GcState {
+    /// A pass now instead of at the next [`GC_EVERY`].
+    pub wake: tokio::sync::Notify,
+    last: std::sync::Mutex<Option<Pass>>,
+}
+
+/// One pass over the queues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Pass {
+    pub at: i64,
+    /// Chunk ids the queues named.
+    pub queued: u64,
+    /// Shards dropped from this server's disks.
+    pub dropped: u64,
+    /// What went wrong on the way (each tried again next pass).
+    pub errors: u64,
+}
+
+impl GcState {
+    fn record(&self, pass: Pass) {
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(pass);
+    }
+
+    /// The last pass, for `/admin/status`.
+    pub fn status_json(&self) -> serde_json::Value {
+        let last = *self.last.lock().unwrap_or_else(|p| p.into_inner());
+        serde_json::json!({ "every_secs": GC_EVERY.as_secs(), "last": last })
+    }
+}
+
 /// What the queues hold, as this server's meta.db has them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Queues {
@@ -143,13 +176,17 @@ pub async fn drop_chunks(store: &ShardStore, chunks: &[[u8; 16]]) -> (u64, Vec<S
     (dropped, errors)
 }
 
-/// The garbage collection on this server: every [`GC_EVERY`], the queued chunks' shards leave
-/// its disks; on the leader, the rows older than [`GC_GRACE_SECS`] end, at most once an hour.
+/// The garbage collection on this server: every [`GC_EVERY`] (or at once when woken,
+/// [`GcState::wake`]), the queued chunks' shards leave its disks; on the leader, the rows older
+/// than [`GC_GRACE_SECS`] end, at most once an hour.
 pub async fn gc_loop(node: Arc<Node>) {
     let mut done: HashSet<[u8; 16]> = HashSet::new();
     let mut ended_at = 0i64;
     loop {
-        tokio::time::sleep(GC_EVERY).await;
+        tokio::select! {
+            () = tokio::time::sleep(GC_EVERY) => {}
+            () = node.gc.wake.notified() => {}
+        }
         if node.draining.load(Ordering::Relaxed) {
             continue;
         }
@@ -180,8 +217,15 @@ pub async fn gc_loop(node: Arc<Node>) {
             .copied()
             .filter(|c| !done.contains(c))
             .collect();
+        let mut pass = Pass {
+            at: crate::util::now(),
+            queued: q.chunks.len() as u64,
+            ..Pass::default()
+        };
         if !todo.is_empty() {
             let (dropped, errors) = drop_chunks(&svc.store, &todo).await;
+            pass.dropped = dropped;
+            pass.errors = errors.len() as u64;
             if dropped > 0 {
                 log::info!(
                     target: "azlin::gc",
@@ -201,6 +245,7 @@ pub async fn gc_loop(node: Arc<Node>) {
                 );
             }
         }
+        node.gc.record(pass);
         // the leader ends what every running server had a day to drop
         let t = crate::util::now();
         let due = q.oldest.is_some_and(|o| o < t - GC_GRACE_SECS);

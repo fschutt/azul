@@ -203,6 +203,8 @@ pub struct Node {
     /// Wakes the hardware report (`inventory::report_loop`) when disks appear, so a new disk
     /// reaches `server confirm` in seconds rather than at the next 10-minute look.
     pub inventory_due: tokio::sync::Notify,
+    /// The garbage collection's last pass and its wake (`gc::gc_loop`, `/admin/gc-now`).
+    pub gc: gc::GcState,
     /// The newest verified cluster map, prepared for placing and for checking receipts (the
     /// leader checks placed commits with it even without disks of its own).
     pub maps: Arc<placed::MapCache>,
@@ -1590,6 +1592,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         burnins,
         disklife: disklife::DiskLife::default(),
         inventory_due: tokio::sync::Notify::new(),
+        gc: gc::GcState::default(),
         maps: Arc::new(placed::MapCache::new(
             control.map().cloned().unwrap_or_else(|| {
                 Arc::new(map::MapState::load(

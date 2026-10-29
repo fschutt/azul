@@ -382,6 +382,10 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
     if st.offsite.as_ref().is_some_and(|o| o.target.is_some()) {
         add_feature(&mut st, feature::OFFSITE);
     }
+    // the delete queues' pass reports itself (M31): GC runs, `/admin/gc-now` asks for a pass
+    if v.get("gc").is_some_and(Value::is_object) {
+        add_feature(&mut st, feature::GC);
+    }
     st
 }
 
@@ -796,6 +800,10 @@ mod tests {
         }
         assert_eq!(st.offsite.as_ref().and_then(|o| o.lag_secs), None);
         assert!(!st.has(feature::LIFECYCLE));
+        // the delete queues' pass is GC (M31), reported before its first pass too
+        assert!(!st.has(feature::GC));
+        let gc = from_store_v1(&json!({"gc": {"every_secs": 300, "last": null}}));
+        assert!(gc.has(feature::GC));
         let rows: Vec<DiskRow> = serde_json::from_value(json!([
             {"node_id": 1, "tag": "t1", "label": "azlin-data1", "dev": "/x", "lifecycle": "serving",
              "map_disk": 1, "map_state": "in", "live": 40, "updated_at": 5},
