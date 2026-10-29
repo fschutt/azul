@@ -367,14 +367,37 @@ fn to_n0(s: &Server) -> n0_dns_resolver::Nameserver {
 }
 
 /// The TLS of DoT and DoH: the roots `trust` names, with the node's crypto provider (aws-lc-rs).
+/// Pinned roots (the default servers') report a certificate under none of them as a `tls_pin`
+/// event (ENTERPRISE27 n08): the encrypted tier is then off, and the event says why.
 pub(crate) fn tls_client_config(trust: &TrustPolicy) -> Option<rustls::ClientConfig> {
-    let roots = super::trust::roots_for(trust);
-    match rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
+    let roots = Arc::new(super::trust::roots_for(trust));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = match rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
     {
-        Ok(b) => Some(b.with_root_certificates(roots).with_no_client_auth()),
+        Ok(b) => b,
+        Err(e) => {
+            log::warn!(target: "azlin::dns", "no TLS for DNS-over-TLS/HTTPS: {e}");
+            return None;
+        }
+    };
+    if !matches!(trust, TrustPolicy::Pinned(_)) {
+        return Some(builder.with_root_certificates(roots).with_no_client_auth());
+    }
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider).build();
+    match webpki {
+        Ok(inner) => {
+            let verifier = Arc::new(super::trust::PinReporting {
+                end: super::trust::Pinned::PublicDns,
+                inner,
+            });
+            Some(
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_no_client_auth(),
+            )
+        }
         Err(e) => {
             log::warn!(target: "azlin::dns", "no TLS for DNS-over-TLS/HTTPS: {e}");
             None

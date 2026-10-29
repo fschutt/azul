@@ -38,8 +38,7 @@ impl Pinned {
 /// Whether an error (its whole chain, as text) is a certificate that chains to none of the
 /// trusted roots: rustls's `UnknownIssuer`.
 pub fn refused_by_pin(chain: &str) -> bool {
-    let _ = chain;
-    false
+    chain.contains("UnknownIssuer")
 }
 
 /// The `tls_pin` events: at most one an hour per far end, so a node that retries every few
@@ -61,8 +60,13 @@ impl PinReports {
 
     /// The line to log for a refusal by `end` at `now`, when one is due.
     pub fn report(&self, end: Pinned, now: i64) -> Option<String> {
-        let _ = (end, now);
-        None
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        match last.iter_mut().find(|(e, _)| *e == end) {
+            Some((_, at)) if now.saturating_sub(*at) < PIN_REPORT_SECS => return None,
+            Some((_, at)) => *at = now,
+            None => last.push((end, now)),
+        }
+        Some(end.why().to_string())
     }
 
     /// When `end`'s last refusal was logged.
@@ -85,6 +89,54 @@ pub static PIN_REPORTS: PinReports = PinReports::new();
 pub fn pin_refused(end: Pinned) {
     if let Some(line) = PIN_REPORTS.report(end, crate::util::now()) {
         log::error!(target: "azlin::tls_pin", "{line}");
+    }
+}
+
+/// A rustls verifier for a pinned far end that reports a certificate under none of its roots
+/// ([`pin_refused`]) and otherwise checks as webpki does.
+#[derive(Debug)]
+pub struct PinReporting {
+    pub end: Pinned,
+    pub inner: std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinReporting {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let checked =
+            self.inner
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp, now);
+        if let Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) =
+            &checked
+        {
+            pin_refused(self.end);
+        }
+        checked
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
     }
 }
 

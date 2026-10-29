@@ -17,6 +17,9 @@ use super::dns::NodeResolver;
 pub struct Reqwest {
     /// Built with the timeout and resolver given to [`Reqwest::with_resolver`].
     client: reqwest::Client,
+    /// The far end whose roots are pinned (the control plane): a certificate under none of them
+    /// is a `tls_pin` event, and the error says so (ENTERPRISE27 n08).
+    pinned: Option<super::trust::Pinned>,
 }
 
 impl Reqwest {
@@ -28,6 +31,7 @@ impl Reqwest {
     pub fn with_resolver(timeout: Duration, dns: Option<&NodeResolver>) -> Self {
         Reqwest {
             client: build_client_with(timeout, dns),
+            pinned: None,
         }
     }
 
@@ -43,13 +47,41 @@ impl Reqwest {
             log::error!(target: "azlin::http", "the HTTP client does not build: {e}; using one that trusts no root");
             finish(builder(timeout, dns).tls_built_in_root_certs(false))
         });
-        Reqwest { client }
+        Reqwest {
+            client,
+            pinned: None,
+        }
+    }
+
+    /// This transport's refusals of a certificate under none of the pinned roots are `end`'s.
+    pub fn pinned_as(mut self, end: super::trust::Pinned) -> Self {
+        self.pinned = Some(end);
+        self
+    }
+
+    /// A send that failed: reqwest's text, and for a pinned far end whose certificate chains to
+    /// none of its roots, why ([`super::trust::Pinned::why`]), raised as a `tls_pin` event.
+    fn send_error(&self, e: &reqwest::Error) -> String {
+        let mut chain = String::new();
+        let mut src = std::error::Error::source(e);
+        while let Some(s) = src {
+            chain.push_str(&format!(": {s}"));
+            src = std::error::Error::source(s);
+        }
+        match self.pinned {
+            Some(end) if super::trust::refused_by_pin(&chain) => {
+                super::trust::pin_refused(end);
+                format!("{e}{chain}; {}", end.why())
+            }
+            _ => e.to_string(),
+        }
     }
 
     /// The transport for Turso's Platform API (api.turso.tech), which mints node tokens: it is
     /// served under the same Amazon roots as the databases, so it trusts only those.
     pub fn turso_platform(timeout: Duration) -> Self {
         Reqwest::trusting(timeout, None, &turso_platform_policy())
+            .pinned_as(super::trust::Pinned::ControlPlane)
     }
 }
 
@@ -163,7 +195,7 @@ impl HttpPost for Reqwest {
             if let Some(t) = bearer {
                 req = req.bearer_auth(t);
             }
-            let resp = req.send().await.map_err(|e| e.to_string())?;
+            let resp = req.send().await.map_err(|e| self.send_error(&e))?;
             let status = resp.status().as_u16();
             let bytes = read_capped(resp, HRANA_BODY_MAX).await?;
             Ok((status, bytes.to_vec()))
@@ -221,11 +253,9 @@ pub fn control_client_trusting(
     control_roots: &[String],
 ) -> ControlClient {
     let policy = super::trust::control_plane_or_none(control_roots);
-    Client::new(
-        Reqwest::trusting(Duration::from_secs(20), dns, &policy),
-        url,
-        token,
-    )
+    let transport = Reqwest::trusting(Duration::from_secs(20), dns, &policy)
+        .pinned_as(super::trust::Pinned::ControlPlane);
+    Client::new(transport, url, token)
 }
 
 /// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`; the
