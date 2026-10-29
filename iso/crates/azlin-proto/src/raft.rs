@@ -619,6 +619,10 @@ pub const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
 pub const MAX_PARTS: u32 = 10_000;
 /// 5 TB, the S3 maximum object size (§13.9 `object_too_large`).
 pub const MAX_OBJECT_SIZE: u64 = 5 * 1024 * 1024 * 1024 * 1024;
+/// 5 GiB, S3's largest PutObject and largest part: anything bigger goes up as a multipart upload.
+/// A single PUT past it would be refused only after all its pieces were written (one Raft entry
+/// holds at most 8 GiB of chunks), so the head of the request is refused instead.
+pub const MAX_PUT_SIZE: u64 = 5 * 1024 * 1024 * 1024;
 /// Unfinished multipart uploads expire after 7 days (§6).
 pub const UPLOAD_EXPIRY_SECS: i64 = 7 * 86_400;
 /// Delete cool-off: flagged for 72 h, then cold (D48).

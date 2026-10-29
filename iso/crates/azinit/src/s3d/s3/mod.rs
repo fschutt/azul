@@ -29,6 +29,7 @@ use std::time::Instant;
 use azlin_proto::errors::AzlinError;
 use azlin_proto::raft::{
     ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, MAX_OBJECT_SIZE, MAX_PARTS,
+    MAX_PUT_SIZE,
 };
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
@@ -648,6 +649,12 @@ pub fn complete_list_ok(n: usize) -> bool {
     n > 0 && n <= MAX_PARTS as usize
 }
 
+/// Whether a PutObject or an UploadPart that declares `declared` bytes is over [`MAX_PUT_SIZE`]
+/// (5 GiB, as on S3): refused at its head, before a byte of its body is stored.
+pub fn too_large_for_one_put(declared: u64) -> bool {
+    declared > MAX_PUT_SIZE
+}
+
 /// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
 /// them).
@@ -807,11 +814,11 @@ impl S3 for AzlinS3 {
         let r = async {
             let input = req.input;
             let declared = input.content_length.unwrap_or(0).max(0) as u64;
-            if declared > MAX_OBJECT_SIZE {
+            if too_large_for_one_put(declared) {
                 return Err(self.azlin(
                     &cx,
                     AzlinError::ObjectTooLarge,
-                    "object too large (max 5 TB)",
+                    "object too large for one PUT (max 5 GiB; a bigger object goes up as a multipart upload)",
                 ));
             }
             if meta_too_large(&input.metadata) {
@@ -841,7 +848,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_OBJECT_SIZE,
+                MAX_PUT_SIZE,
                 cx.caller.share(),
             )
             .await
@@ -1488,6 +1495,13 @@ impl S3 for AzlinS3 {
                 ));
             }
             let declared = input.content_length.unwrap_or(0).max(0) as u64;
+            if too_large_for_one_put(declared) {
+                return Err(self.azlin(
+                    &cx,
+                    AzlinError::ObjectTooLarge,
+                    "part too large (max 5 GiB)",
+                ));
+            }
             let early = match self
                 .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
                 .await
@@ -1518,7 +1532,7 @@ impl S3 for AzlinS3 {
                 declared,
                 quota,
                 &mut body,
-                MAX_OBJECT_SIZE,
+                MAX_PUT_SIZE,
                 cx.caller.share(),
             )
             .await

@@ -826,3 +826,16 @@ fn a_share_s_parts_are_charged_to_it() {
     ));
     assert_eq!(charged(None, part.clone()), part);
 }
+
+/// S3 caps a PutObject and a part at 5 GiB; a bigger head is refused before a byte of its body is
+/// stored (ST-19: a bigger single PUT failed only after all its pieces were written, past the 8 GiB
+/// of chunks one Raft entry holds). CHAOS27's oversized-put sends such heads to a node.
+#[test]
+fn a_put_or_a_part_over_5_gib_is_refused_at_its_head() {
+    let gib5 = 5 * 1024 * 1024 * 1024;
+    assert_eq!(MAX_PUT_SIZE, gib5);
+    assert!(!too_large_for_one_put(0));
+    assert!(!too_large_for_one_put(gib5));
+    assert!(too_large_for_one_put(gib5 + 1));
+    assert!(too_large_for_one_put(MAX_OBJECT_SIZE));
+}
