@@ -207,3 +207,57 @@ async fn a_shard_whose_header_names_another_epoch_is_stale_and_replaced() {
     assert_eq!(again[0].shards[2].state, ShardState::Ok);
     assert_eq!(again[0].level(), Level::Green);
 }
+
+/// The metadata's receipts for every position of a chunk; none of its chunk list.
+struct Receipted(Vec<azlin_proto::receipt::Receipt>);
+
+impl Catalog for Receipted {
+    fn chunk(&self, _chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
+        None
+    }
+    fn receipts(&self, _chunk: &[u8; 16]) -> Option<Vec<azlin_proto::receipt::Receipt>> {
+        Some(self.0.clone())
+    }
+}
+
+/// Receipts of `c`'s six shards as their writes signed them; `wrong_at`'s hash is not its shard's.
+fn receipts_of(c: &Chunk, wrong_at: Option<u8>) -> Receipted {
+    let receipts = (0..6u8)
+        .map(|pos| {
+            let shard = &c.shards[pos as usize];
+            let mut hash = *blake3::hash(shard).as_bytes();
+            if wrong_at == Some(pos) {
+                hash[0] ^= 1;
+            }
+            azlin_proto::receipt::Receipt {
+                epoch: 1,
+                bucket: 0,
+                chunk: c.id,
+                pos,
+                disk: 0,
+                len: shard.len() as u32,
+                blake3: hash,
+                sig: [0; 64],
+            }
+        })
+        .collect();
+    Receipted(receipts)
+}
+
+/// A shard on a disk that died has its receipt but no bytes to compare with it: the chunk is
+/// amber (a shard missing, the repair's work), not red. The hourly audit right after two disks
+/// died called three chunks in four red, "failing their codeword" (chaos pg-at-4-pages). A shard
+/// that is read and differs from its receipt is still red.
+#[tokio::test]
+async fn a_missing_shard_with_a_receipt_is_amber_and_a_read_one_that_differs_from_it_red() {
+    let s = Stage0::new();
+    let c = chunk(5);
+    write(&s, &c, &[2]).await;
+    let checks = run(&s, only(c.pg), Some(&receipts_of(&c, None))).await;
+    assert_eq!(checks[0].receipts_ok, Some(true), "{:?}", checks[0]);
+    assert_eq!(checks[0].present(), 5);
+    assert_eq!(checks[0].level(), Level::Amber);
+    let checks = run(&s, only(c.pg), Some(&receipts_of(&c, Some(4)))).await;
+    assert_eq!(checks[0].receipts_ok, Some(false));
+    assert_eq!(checks[0].level(), Level::Red);
+}
