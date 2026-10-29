@@ -452,7 +452,7 @@ async fn holdings(t: &Target, d: &Drive) -> Result<(Vec<String>, String), String
         return Err(format!("listing {}: {}", d.bucket, r.0));
     }
     let listed = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&r.2));
-    let keys = listed.objects.into_iter().map(|o| o.key).collect();
+    let keys = listed.contents.into_iter().map(|o| o.key).collect();
     let q = vec![
         ("uploads".to_string(), String::new()),
         ("prefix".to_string(), "iso/".to_string()),
