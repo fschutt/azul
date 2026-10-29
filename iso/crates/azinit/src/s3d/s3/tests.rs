@@ -705,7 +705,7 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
 #[test]
 fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_nothing_else() {
     use auth::WriteGate;
-    use azlin_proto::control::ReadOnlyWhy;
+    use azlin_proto::control::{CredentialKind, DriveAccess, ReadOnlyWhy};
     use azlin_proto::creds::Perms;
     const MIB: u64 = 1 << 20;
     let now = 1_791_255_600;
@@ -725,6 +725,14 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
     // a device's credential minted while the drive is unpaid is read-only: it commits all the same
     let owner = caller(None, Some("owner"), Perms::Ro);
     let member = caller(None, Some("m_laptop"), Perms::Rw);
+    assert_eq!(
+        auth::credential_kind(&owner),
+        CredentialKind::MemberReadOnly
+    );
+    assert_eq!(
+        auth::credential_kind(&member),
+        CredentialKind::MemberReadWrite
+    );
     let unpaid = Some(ReadOnlyWhy::Unpaid);
     let manifest = ".azlin/meta/manifest";
     let pack = ".azlin/meta/wal/5f0c1e.pack";
@@ -771,6 +779,18 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
         auth::write_gate("PutObject", unpaid, None, now),
         WriteGate::ReadOnly(ReadOnlyWhy::Unpaid)
     );
+    // the contract's budget for the owner's commits on the unpaid drive
+    let fits = |stored: u64, frozen: Option<u64>, replaced: u64, new: u64| {
+        auth::index_put_fits(
+            DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid),
+            CredentialKind::MemberReadOnly,
+            pack,
+            stored,
+            frozen,
+            replaced,
+            new,
+        )
+    };
     // a delete's sequence on a drive that stored 900 MiB when it turned read-only: the pack and
     // its idx, the log entry, a manifest larger than the one it replaces, then the data's deletes
     let frozen = 900 * MIB;
@@ -782,7 +802,7 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
         (12 << 10, 13 << 10),
     ] {
         assert!(
-            auth::index_put_fits(stored, Some(frozen), replaced, new),
+            fits(stored, Some(frozen), replaced, new),
             "{replaced} -> {new} at {stored}"
         );
         stored = stored + new - replaced;
@@ -793,36 +813,40 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
     }
     // filling past what it stored plus the allowance is refused; up to the line is taken
     let line = frozen + auth::INDEX_ALLOWANCE;
-    assert!(auth::index_put_fits(line - MIB, Some(frozen), 0, MIB));
-    assert!(!auth::index_put_fits(line - MIB, Some(frozen), 0, MIB + 1));
-    assert!(auth::index_put_fits(line, Some(frozen), 2 * MIB, 2 * MIB));
-    assert!(!auth::index_put_fits(
-        line,
-        Some(frozen),
-        2 * MIB,
-        2 * MIB + 1
-    ));
+    assert!(fits(line - MIB, Some(frozen), 0, MIB));
+    assert!(!fits(line - MIB, Some(frozen), 0, MIB + 1));
+    assert!(fits(line, Some(frozen), 2 * MIB, 2 * MIB));
+    assert!(!fits(line, Some(frozen), 2 * MIB, 2 * MIB + 1));
     // no object over INDEX_OBJECT_MAX, however much room is left
-    assert!(auth::index_put_fits(
-        0,
-        Some(frozen),
-        0,
-        auth::INDEX_OBJECT_MAX
-    ));
-    assert!(!auth::index_put_fits(
-        0,
-        Some(frozen),
-        0,
-        auth::INDEX_OBJECT_MAX + 1
-    ));
+    assert!(fits(0, Some(frozen), 0, auth::INDEX_OBJECT_MAX));
+    assert!(!fits(0, Some(frozen), 0, auth::INDEX_OBJECT_MAX + 1));
     assert_eq!(auth::INDEX_ALLOWANCE, 64 * MIB);
     assert_eq!(auth::INDEX_OBJECT_MAX, 64 * MIB);
     // nothing recorded yet when it turned read-only: nothing fits until the leader records it
-    assert!(!auth::index_put_fits(0, None, 0, 1));
+    assert!(!fits(0, None, 0, 1));
+    // the contract takes no share's commit, and none on a moving drive
+    for (access, credential) in [
+        (
+            DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid),
+            CredentialKind::Share,
+        ),
+        (
+            DriveAccess::ReadOnly(ReadOnlyWhy::Moving),
+            CredentialKind::MemberReadWrite,
+        ),
+    ] {
+        assert!(
+            !auth::index_put_fits(access, credential, pack, frozen, Some(frozen), 0, 1),
+            "{access:?} {credential:?}"
+        );
+    }
     // a share's credential (read-write or not), a link, the operator, a long-lived key: none
     let share = caller(None, Some("share:s_1"), Perms::Rw);
     let link = caller(Some("shared/"), Some("owner"), Perms::Ro);
     let operator = caller(None, Some("ctl:ops"), Perms::Rw);
+    assert_eq!(auth::credential_kind(&share), CredentialKind::Share);
+    assert_eq!(auth::credential_kind(&link), CredentialKind::Share);
+    assert_eq!(auth::credential_kind(&operator), CredentialKind::Unknown);
     let long_lived = auth::Caller {
         principal: None,
         bucket: "d-x".into(),
@@ -897,15 +921,25 @@ fn only_the_operator_writes_the_mover_s_mark() {
     let meta = vec![
         pair("azlin-moved", "1:1700000000:2"),
         pair("Azlin-Moved", "x"),
+        // every name of the service's own (x-amz-meta-azlin-...), not only the mark
+        pair("azlin-anything", "y"),
         pair("azl1-size", "42"),
+        pair("azlinx", "z"),
     ];
-    assert_eq!(own_meta(meta.clone(), false), vec![pair("azl1-size", "42")]);
+    assert_eq!(
+        own_meta(meta.clone(), false),
+        vec![pair("azl1-size", "42"), pair("azlinx", "z")]
+    );
     assert_eq!(
         own_meta(meta.clone(), true),
         meta,
         "the operator's move keeps it"
     );
-    assert_eq!(azlin_proto::raft::MOVED_META, "azlin-moved");
+    // the store keeps the contract's header without its x-amz-meta-
+    assert_eq!(
+        format!("x-amz-meta-{}", azlin_proto::raft::MOVED_META),
+        azlin_proto::raft::MOVED_HEADER
+    );
 }
 
 /// A PUT or CompleteMultipartUpload with `x-azlin-if-moved` is a bucket move's late write: from
@@ -937,8 +971,9 @@ fn a_move_s_late_write_is_a_put_if_moved_and_the_operator_s_alone() {
 }
 
 /// A bucket move's write freeze (its own knob, never the row's read-only reason) answers a write
-/// 503 `maintenance` with a Retry-After, so apps wait without a word (ST-21); the owner's
-/// deletes go on (RODEL25), reads go on, and the mover's operator credential is never held.
+/// 403 `read_only_moving`, the contract's reason for it (a move can take long; apps say so and
+/// hold an encrypted drive's index commits); the owner's deletes go on (RODEL25), reads go on,
+/// and the mover's operator credential is never held.
 #[test]
 fn a_move_s_freeze_holds_writes_but_not_deletes_reads_or_the_mover() {
     for op in [
@@ -969,20 +1004,81 @@ fn a_move_s_freeze_holds_writes_but_not_deletes_reads_or_the_mover() {
     ] {
         assert!(!auth::move_freeze_refuses(op, false, true), "{op}");
     }
-    let e = errors::azlin_after(
-        AzlinError::Maintenance,
-        auth::MOVE_FROZEN,
-        auth::MOVE_FREEZE_RETRY_SECS,
-        &[],
-        "n1-1",
-    );
+    let (code, why) = auth::read_only_refusal(azlin_proto::control::ReadOnlyWhy::Moving);
+    assert_eq!((code, why), (AzlinError::ReadOnlyMoving, auth::MOVE_FROZEN));
+    let e = errors::azlin(code, why, &[], "n1-1");
     let h = e.headers().cloned().unwrap_or_default();
-    assert_eq!(h.get("x-azlin-error").unwrap(), "maintenance");
-    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(503));
-    assert_eq!(
-        h.get("retry-after").unwrap(),
-        auth::MOVE_FREEZE_RETRY_SECS.to_string().as_str()
-    );
+    assert_eq!(h.get("x-azlin-error").unwrap(), "read_only_moving");
+    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
+    assert!(h.get("retry-after").is_none(), "{h:?}");
+}
+
+/// The S3 front decides by the contract's one table of drive states ([`DriveAccess::permits`]),
+/// so the apps, which offer and send by the same table, never disagree with it: every read-only
+/// reason's writes and deletes, a ban's and a closed drive's requests and links, a move's freeze.
+#[test]
+fn the_front_decides_by_the_contract_s_table_of_drive_states() {
+    use auth::WriteGate;
+    use azlin_proto::control::{BucketOp, DriveAccess, ReadOnlyWhy};
+    let now = 1_791_255_600;
+    let ops = [
+        "GetObject",
+        "HeadObject",
+        "ListObjectsV2",
+        "PutObject",
+        "PostObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "UploadPartCopy",
+        "CompleteMultipartUpload",
+        "PutObjectTagging",
+        "DeleteObjectTagging",
+        "DeleteObject",
+        "DeleteObjects",
+        "AbortMultipartUpload",
+    ];
+    assert_eq!(auth::bucket_op("DeleteObject"), BucketOp::Delete);
+    assert_eq!(auth::bucket_op("AbortMultipartUpload"), BucketOp::Delete);
+    assert_eq!(auth::bucket_op("PutObject"), BucketOp::Write);
+    assert_eq!(auth::bucket_op("DeleteObjectTagging"), BucketOp::Write);
+    assert_eq!(auth::bucket_op("GetObject"), BucketOp::Read);
+    let reasons = ReadOnlyWhy::ALL.into_iter().chain([ReadOnlyWhy::Unknown]);
+    for why in reasons {
+        let access = DriveAccess::ReadOnly(why);
+        for op in ops.iter().filter(|op| auth::is_write(op)) {
+            let open = auth::write_gate(op, Some(why), None, now) == WriteGate::Open;
+            assert_eq!(open, access.permits(auth::bucket_op(op)), "{why:?} {op}");
+        }
+        assert_eq!(
+            auth::archived_refusal(Some(why), false).is_none(),
+            access.permits(BucketOp::Read),
+            "{why:?} reads"
+        );
+    }
+    let until = Some(now + 3_600);
+    for op in ops {
+        let banned = auth::ban_refusal(until, op, false, false, now).is_none();
+        assert_eq!(
+            banned,
+            DriveAccess::Banned.permits(auth::bucket_op(op)),
+            "{op}"
+        );
+        let closed = auth::ban_refusal(Some(now), op, false, false, now).is_none();
+        assert_eq!(
+            closed,
+            DriveAccess::Closed.permits(auth::bucket_op(op)),
+            "{op}"
+        );
+        let linked = auth::ban_refusal(until, op, true, false, now).is_none();
+        assert!(!linked, "{op}: a banned drive's links are dead");
+        let moving = DriveAccess::ReadOnly(ReadOnlyWhy::Moving);
+        assert_eq!(
+            !auth::move_freeze_refuses(op, false, true),
+            moving.permits(auth::bucket_op(op)),
+            "{op} in a move's freeze"
+        );
+    }
 }
 
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
