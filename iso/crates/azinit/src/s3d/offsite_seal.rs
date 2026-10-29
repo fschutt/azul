@@ -205,23 +205,36 @@ mod tests {
     #[test]
     fn a_sealed_file_opens_at_its_place_with_its_key_only() {
         let plain = br#"{"bucket":"d-x","key":"photos/secret name.jpg"}"#;
-        let path = "objects/0000000000000001/0000000000000000/00000000000000000001-0011223344556677.json";
+        let path =
+            "objects/0000000000000001/0000000000000000/00000000000000000001-0011223344556677.json";
         let sealed = seal(&KEY, path, plain);
         assert!(is_sealed(&sealed));
         assert_eq!(sealed.len() as u64, sealed_len(plain.len() as u64));
         let text = String::from_utf8_lossy(&sealed);
-        assert!(!text.contains("secret name"), "the key does not leave in the clear");
+        assert!(
+            !text.contains("secret name"),
+            "the key does not leave in the clear"
+        );
         assert!(!text.contains("d-x"));
         assert_eq!(open(Some(&KEY), path, &sealed).unwrap(), plain);
         assert!(
-            matches!(open(Some(&[1u8; 32]), path, &sealed), Err(SealError::OtherKey(_))),
+            matches!(
+                open(Some(&[1u8; 32]), path, &sealed),
+                Err(SealError::OtherKey(_))
+            ),
             "another key: the operator's configuration"
         );
         assert!(
-            matches!(open(Some(&KEY), "cursor.json", &sealed), Err(SealError::Damaged(_))),
+            matches!(
+                open(Some(&KEY), "cursor.json", &sealed),
+                Err(SealError::Damaged(_))
+            ),
             "another place"
         );
-        assert!(matches!(open(None, path, &sealed), Err(SealError::NoKey(_))));
+        assert!(matches!(
+            open(None, path, &sealed),
+            Err(SealError::NoKey(_))
+        ));
         for n in [sealed.len() - 1, sealed.len() / 2, 20] {
             let mut cut = sealed.clone();
             cut.truncate(n);

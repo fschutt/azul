@@ -1662,9 +1662,7 @@ pub async fn round_within<S: Source + ?Sized>(
         || before.last_error.is_some();
     if changed {
         let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
-        dav.put_meta_whole(CURSOR, &cursor)
-            .await
-            .map_err(dav_err)?;
+        dav.put_meta_whole(CURSOR, &cursor).await.map_err(dav_err)?;
     }
     *st = ok;
     Ok(done)
@@ -1721,11 +1719,14 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
         .map_err(dav_err)?;
     let listed = dav.list("meta/").await.map_err(dav_err)?;
     // the parts an upload that broke off left (another index's): they never become snapshots
-    for stale in listed
-        .iter()
-        .filter(|n| n.starts_with("snap-") && n.ends_with(".db.part") && **n != format!("snap-{index:020}.db.part"))
-    {
-        dav.delete(&format!("meta/{stale}")).await.map_err(dav_err)?;
+    for stale in listed.iter().filter(|n| {
+        n.starts_with("snap-")
+            && n.ends_with(".db.part")
+            && **n != format!("snap-{index:020}.db.part")
+    }) {
+        dav.delete(&format!("meta/{stale}"))
+            .await
+            .map_err(dav_err)?;
     }
     let mut snaps: Vec<String> = listed
         .into_iter()
@@ -2155,8 +2156,6 @@ pub async fn repair_object(
     Ok(json!({ "version": meta.version, "chunks_fine": fine, "chunks_repaired": repaired }))
 }
 
-/// Brings one chunk back from the copy: its range of the version that holds it, checked against
-/// the chunk's BLAKE3, written as six new shards (a home that still holds its shard keeps it).
 /// Why the copy did not give a chunk back.
 enum Miss {
     /// The copy does not hold the version.
@@ -2165,6 +2164,16 @@ enum Miss {
     Other(String),
 }
 
+impl From<Miss> for String {
+    fn from(m: Miss) -> String {
+        match m {
+            Miss::NotInCopy(e) | Miss::Other(e) => e,
+        }
+    }
+}
+
+/// Brings one chunk back from the copy: its range of the version that holds it, checked against
+/// the chunk's BLAKE3, written as six new shards (a home that still holds its shard keeps it).
 async fn repair_chunk(
     dav: &DavClient,
     ctx: &super::placed::PlacedCtx,
@@ -2487,7 +2496,9 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
     .await
     .map_err(|e| e.to_string())??;
     if hashed != want {
-        return Err(format!("its bytes give BLAKE3 {hashed}, its .json says {want}"));
+        return Err(format!(
+            "its bytes give BLAKE3 {hashed}, its .json says {want}"
+        ));
     }
     Ok(true)
 }
@@ -2565,7 +2576,11 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<Vec<Sidecar>, Strin
                 Ok(None) => continue,
                 // one damaged sidecar costs its object, not the restore (it is in the log)
                 Err(DavError::Damaged(e)) => {
-                    crate::event!(log::Level::Error, "offsite_error", "the restore passes over {dir}{name}: {e}");
+                    crate::event!(
+                        log::Level::Error,
+                        "offsite_error",
+                        "the restore passes over {dir}{name}: {e}"
+                    );
                     continue;
                 }
                 Err(e) => return Err(dav_err(e)),
@@ -2651,14 +2666,15 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         let live = newest_live_across(all);
         total += live.len();
         let (node_ref, gs_ref) = (&node, &gs);
-        let mut writes = futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
-            let r = match gs_ref.iter().find(|g| g.generation == generation) {
-                Some(g) => restore_one(node_ref, &g.dav, &s).await,
-                None => Err("its group of the copy is not in the restore".to_string()),
-            };
-            (s, r)
-        }))
-        .buffer_unordered(RESTORE_PARALLEL);
+        let mut writes =
+            futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
+                let r = match gs_ref.iter().find(|g| g.generation == generation) {
+                    Some(g) => restore_one(node_ref, &g.dav, &s).await,
+                    None => Err("its group of the copy is not in the restore".to_string()),
+                };
+                (s, r)
+            }))
+            .buffer_unordered(RESTORE_PARALLEL);
         while let Some((s, r)) = writes.next().await {
             match r {
                 Ok(Restored::Written) => {
@@ -2742,7 +2758,11 @@ pub enum Restored {
 /// start one.
 pub fn start_restore(node: &Arc<Node>) -> bool {
     {
-        let mut st = node.offsite.restore.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = node
+            .offsite
+            .restore
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let running = st
             .as_ref()
             .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));

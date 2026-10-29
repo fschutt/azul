@@ -631,7 +631,10 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
             quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
         }),
     });
-    let RaftResponse::Written { version: shared, .. } = r else {
+    let RaftResponse::Written {
+        version: shared, ..
+    } = r
+    else {
         panic!("{r:?}")
     };
     src.bytes.lock().unwrap().insert(shared, b"s1!".to_vec());
@@ -683,7 +686,11 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     )
     .unwrap();
     assert_eq!(shared_side.writer.as_deref(), Some("s1"), "n34");
-    let snap = c.get(&snapshot_path(7), None, 1 << 20).await.unwrap().unwrap();
+    let snap = c
+        .get(&snapshot_path(7), None, 1 << 20)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         seal::open(Some(&SEAL_KEY), &snapshot_path(7), &snap).unwrap(),
         b"sqlite bytes naming photos/secret name.jpg"
@@ -706,7 +713,10 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     }
     let s = audit_pass(&src, &c, &mut st, 7000, &audit_all()).await;
     assert_eq!(s.found, 1, "{s:?}");
-    assert!(matches!(s.gaps[0].kind, audit::GapKind::Damaged(_)), "{s:?}");
+    assert!(
+        matches!(s.gaps[0].kind, audit::GapKind::Damaged(_)),
+        "{s:?}"
+    );
 }
 
 /// R42: the copy cannot check a multipart object by its ETag; its sidecar keeps every chunk's
@@ -926,7 +936,9 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
     // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
     assert_eq!(st.unreadable.len(), 1, "not due yet: {:?}", st.unreadable);
-    step(&src, &c, &mut st, 50, 200 + REPAIR_AGAIN_SECS).await.unwrap();
+    step(&src, &c, &mut st, 50, 200 + REPAIR_AGAIN_SECS)
+        .await
+        .unwrap();
     assert!(st.unreadable.is_empty(), "{:?}", st.unreadable);
     assert_eq!(
         c.get(&object_path("b", "b", bad), None, 1 << 20)
@@ -1032,14 +1044,20 @@ fn a_lost_chunk_is_asked_again_as_its_outcome_says() {
         outcome: Outcome::Failed,
     };
     assert!(!ask_again(failed, 1010, 99));
-    assert!(ask_again(failed, 1000 + REPAIR_AGAIN_SECS, 0), "long enough");
+    assert!(
+        ask_again(failed, 1000 + REPAIR_AGAIN_SECS, 0),
+        "long enough"
+    );
     let waits = Asked {
         at: 1000,
         outcome: Outcome::NotYet { version: 50 },
     };
     assert!(!ask_again(waits, 1010, 49), "the copier stands before it");
     assert!(ask_again(waits, 1010, 50), "the copier passed it");
-    assert!(ask_again(waits, 1000 + REPAIR_AGAIN_SECS, 0), "at the latest");
+    assert!(
+        ask_again(waits, 1000 + REPAIR_AGAIN_SECS, 0),
+        "at the latest"
+    );
     let gone = Asked {
         at: 1000,
         outcome: Outcome::Gone,
