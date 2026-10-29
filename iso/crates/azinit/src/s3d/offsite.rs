@@ -74,6 +74,8 @@ const SMALL_SECS: u64 = 30;
 const MIN_RATE: u64 = 5_000_000;
 /// The largest sidecar, listing or cursor read back.
 const SMALL_MAX: usize = 4 << 20;
+/// The largest PROPFIND answer read: one directory level of the copy.
+const LISTING_MAX: usize = SMALL_MAX * 16;
 /// Lost chunks one call of [`repair_lost`] brings back at most; the PG engine names the rest
 /// again at its next pass.
 const REPAIR_PER_CALL: usize = 16;
@@ -650,12 +652,18 @@ impl DavClient {
         if status != 207 && status != 200 {
             return Err(status_err("PROPFIND", dir, status));
         }
-        let body = resp
-            .bytes()
+        // read under the cap as it streams in: a target that sends gigabytes never fills memory
+        let mut resp = resp;
+        let mut body = BytesMut::new();
+        while let Some(piece) = resp
+            .chunk()
             .await
-            .map_err(|e| DavError::Http(e.to_string()))?;
-        if body.len() > SMALL_MAX * 16 {
-            return Err(DavError::TooLarge(dir.to_string(), SMALL_MAX * 16));
+            .map_err(|e| DavError::Http(e.to_string()))?
+        {
+            if body.len().saturating_add(piece.len()) > LISTING_MAX {
+                return Err(DavError::TooLarge(dir.to_string(), LISTING_MAX));
+            }
+            body.extend_from_slice(&piece);
         }
         let text = String::from_utf8_lossy(&body);
         let own = dir.trim_end_matches('/');
