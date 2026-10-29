@@ -495,6 +495,38 @@ fn a_locked_bucket_serves_nothing_but_the_operator_who_moves_its_files() {
     assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
 }
 
+/// The old copy of a moved bucket serves reads and lists to everyone, and takes the clean-up
+/// deletes from the operator's credential only (a move's `ctl:move`). A client that has not
+/// refreshed and deletes there deleted from the old copy alone: the delete never reached the new
+/// block and the file came back (ST-20, ENTERPRISE27 n28). It is told the bucket moved instead
+/// and deletes on the new block.
+#[test]
+fn the_old_copy_of_a_moved_bucket_takes_deletes_from_the_operator_only() {
+    for op in ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"] {
+        assert!(auth::moved_copy_refuses(op, false), "{op} from a client");
+        assert!(
+            !auth::moved_copy_refuses(op, true),
+            "{op} from the operator"
+        );
+    }
+    for op in [
+        "PutObject",
+        "PostObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "CompleteMultipartUpload",
+        "PutObjectTagging",
+        "DeleteObjectTagging",
+    ] {
+        assert!(auth::moved_copy_refuses(op, false), "{op} from a client");
+        assert!(auth::moved_copy_refuses(op, true), "{op} from the operator");
+    }
+    for op in ["GetObject", "HeadObject", "ListObjectsV2", "ListParts"] {
+        assert!(!auth::moved_copy_refuses(op, false), "{op} reads");
+    }
+}
+
 /// An unpaid drive takes no new data, but its owner still deletes (rule V7): DeleteObject (a
 /// version too, the same operation), DeleteObjects and a multipart abort pass, every other write
 /// keeps its reason's code. The owner's credential, minted read-only while the drive is unpaid,

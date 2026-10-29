@@ -370,6 +370,12 @@ pub fn read_only_owner_deletes(
     is_delete(op) && read_only == Some(ReadOnlyWhy::Unpaid) && drive_member(caller)
 }
 
+/// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads, lists and
+/// the clean-up deletes, nothing new.
+pub fn moved_copy_refuses(op: &str, _operator: bool) -> bool {
+    is_write(op) && !op.starts_with("Delete") && !op.starts_with("Abort")
+}
+
 /// What a request that names a key or prefix outside its credential's prefix is told.
 pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
@@ -601,11 +607,7 @@ impl S3Access for Auth {
                 return Err(errors::azlin(AzlinError::DriveArchived, why, &alt, &rid));
             }
             // the old copy of a moved bucket: reads, lists and the clean-up deletes, nothing new
-            if is_write(&op)
-                && st.snap.moved_away(b)
-                && !op.starts_with("Delete")
-                && !op.starts_with("Abort")
-            {
+            if st.snap.moved_away(b) && moved_copy_refuses(&op, operator) {
                 return Err(errors::azlin(
                     AzlinError::WrongBlock,
                     "bucket moved to another block; the old copy serves reads only",
