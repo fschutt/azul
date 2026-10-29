@@ -404,6 +404,12 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         let r = std::fs::create_dir_all(&slot_dir)
             .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
             .and_then(|_| {
+                safe_fs::write_atomic(
+                    &slot_dir.join(SLOT_VERSION),
+                    format!("{version}\n").as_bytes(),
+                )
+            })
+            .and_then(|_| {
                 safe_fs::write_atomic(&esp.join(PENDING_EVIDENCE), pending_evidence.as_bytes())
             })
             .and_then(|_| {
@@ -451,31 +457,101 @@ pub enum Rollback {
 /// A rollback is not repeated within this long (no ping-pong between two bad slots).
 pub const ROLLBACK_QUIET_SECS: u64 = 86_400;
 
-/// The rollback for a crash-looping s3d on slot `cur`: `pending` is the slot the ESP's `pending`
-/// file names (a kexec'd release before its promotion), `other_bootable` whether the other slot
-/// holds a kernel, `last_rollback_age` the seconds since the last rollback (none: never).
-pub fn rollback_decision(
-    pending: Option<&str>,
-    cur: &str,
-    other_bootable: bool,
-    last_rollback_age: Option<u64>,
-) -> Rollback {
-    if let Some(age) = last_rollback_age.filter(|a| *a < ROLLBACK_QUIET_SECS) {
+/// A promoted release is switched away from automatically only this long after its promotion. A
+/// release that ran well that long and then crash-loops (a crash, hang or OOM someone may be
+/// provoking) stays: rolling back by itself would hand them an older, maybe vulnerable release
+/// (M04). The node stays down and pages; an operator decides.
+pub const ROLLBACK_WINDOW_SECS: u64 = 86_400;
+
+/// What init knows about the slots when s3d crash-loops ([`rollback_decision`]).
+#[derive(Debug, Clone, Default)]
+pub struct SlotFacts<'a> {
+    /// The slot the ESP's `pending` file names: a kexec'd release before its promotion.
+    pub pending: Option<&'a str>,
+    /// The slot this boot runs.
+    pub cur: &'a str,
+    /// Whether the other slot holds a kernel.
+    pub other_bootable: bool,
+    /// Seconds since the last rollback; none: never.
+    pub last_rollback_age: Option<u64>,
+    /// Seconds since `cur` was promoted; none: no record of it.
+    pub promoted_age: Option<u64>,
+    /// The release the other slot holds; none: not recorded.
+    pub other_version: Option<&'a str>,
+    /// The highest floor a signed manifest set (`image-floor`): no release below it runs.
+    pub signed_floor: Option<&'a str>,
+}
+
+/// The rollback for a crash-looping s3d. Before its promotion a release falls back by a reboot
+/// (the cold-boot default is still the old slot). After it, the other slot becomes the default
+/// again only within [`ROLLBACK_WINDOW_SECS`] of the promotion and only when its release is
+/// known and not below the signed floor; otherwise the node stays.
+pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
+    let cur = f.cur;
+    if let Some(age) = f.last_rollback_age.filter(|a| *a < ROLLBACK_QUIET_SECS) {
         return Rollback::Stay(format!(
             "rolled back {age} s ago already: staying on slot {cur} (no ping-pong between two bad \
              slots)"
         ));
     }
-    if pending == Some(cur) {
+    if f.pending == Some(cur) {
         return Rollback::Reboot;
     }
     let other = other_slot(cur);
-    if !other_bootable {
+    if !f.other_bootable {
         return Rollback::Stay(format!(
             "slot {other} holds no kernel: nothing to roll back to"
         ));
     }
+    match f.promoted_age {
+        None => {
+            return Rollback::Stay(format!(
+                "no record of when slot {cur} was promoted: no automatic switch to slot {other}"
+            ))
+        }
+        Some(age) if age > ROLLBACK_WINDOW_SECS => {
+            return Rollback::Stay(format!(
+                "slot {cur} was promoted {age} s ago, past the {ROLLBACK_WINDOW_SECS} s window: \
+                 no automatic switch to an older release"
+            ))
+        }
+        Some(_) => {}
+    }
+    let Some(version) = f.other_version else {
+        return Rollback::Stay(format!(
+            "the release in slot {other} is not recorded: no automatic switch to it"
+        ));
+    };
+    if let Some(floor) = f
+        .signed_floor
+        .filter(|fl| azlin_proto::release::is_downgrade(version, fl))
+    {
+        return Rollback::Stay(format!(
+            "slot {other} holds {version}, below the signed floor {floor}: it never runs again"
+        ));
+    }
     Rollback::SwitchTo(other.to_string())
+}
+
+/// The release a slot holds: `slot-<x>/version`, written when the kernel is staged there.
+const SLOT_VERSION: &str = "version";
+/// The ESP's record of the last promotion: `<unix secs> <slot> <version>`.
+const PROMOTED_FILE: &str = "promoted";
+
+/// Records that `slot` was promoted with `version` now ([`PROMOTED_FILE`]).
+fn record_promotion(esp: &Path, slot: &str, version: &str) -> Result<(), String> {
+    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let line = format!("{} {slot} {version}\n", crate::util::now());
+    safe_fs::write_atomic(&esp.join(PROMOTED_FILE), line.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Seconds since `slot` was promoted, from [`PROMOTED_FILE`]; none when it names another slot or
+/// does not read.
+fn promoted_age(esp: &Path, slot: &str, now: i64) -> Option<u64> {
+    let t = safe_fs::read_regular_string(&esp.join(PROMOTED_FILE), SMALL_CAP).ok()?;
+    let mut f = t.split_whitespace();
+    let at: i64 = f.next()?.parse().ok()?;
+    (f.next()? == slot).then(|| now.saturating_sub(at).max(0) as u64)
 }
 
 /// The ESP's record of the last rollback: `<unix secs> <from> <to>`.
@@ -502,7 +578,23 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
                 .and_then(|n| n.parse::<i64>().ok())
         })
         .map(|at| now.saturating_sub(at).max(0) as u64);
-    let decision = rollback_decision(pending.as_deref(), &cur, other_bootable, last_rollback_age);
+    let other_version = safe_fs::read_regular_string(
+        &esp.join(format!("slot-{other}")).join(SLOT_VERSION),
+        SMALL_CAP,
+    )
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty());
+    let signed_floor = esp_evidence(Some(&esp)).ok().and_then(|e| e.signed_floor);
+    let decision = rollback_decision(&SlotFacts {
+        pending: pending.as_deref(),
+        cur: &cur,
+        other_bootable,
+        last_rollback_age,
+        promoted_age: promoted_age(&esp, &cur, now),
+        other_version: other_version.as_deref(),
+        signed_floor: signed_floor.as_deref(),
+    });
     let record = |to: &str| -> Result<(), String> {
         let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         safe_fs::write_atomic(
@@ -626,6 +718,9 @@ pub fn after_boot() {
                 match promote(&esp, &cur) {
                     Ok(()) => {
                         initlog!("upgrade: slot {cur} ({version}) promoted to the default");
+                        if let Err(e) = record_promotion(&esp, &cur, &version) {
+                            initwarn!("upgrade: recording the promotion of slot {cur}: {e}");
+                        }
                         if let Err(e) = record_floor(&esp, &version) {
                             initwarn!("upgrade: recording {version} as the release floor: {e}");
                         }
@@ -726,36 +821,106 @@ mod tests {
 
     static ESP_TEST: EspRw = EspRw::new(fake_remount);
 
+    /// A crash-looping s3d on slot b, promoted an hour ago, with release 1.2.0 in slot a.
+    fn facts() -> SlotFacts<'static> {
+        SlotFacts {
+            pending: None,
+            cur: "b",
+            other_bootable: true,
+            last_rollback_age: None,
+            promoted_age: Some(3600),
+            other_version: Some("1.2.0"),
+            signed_floor: Some("1.1.0"),
+        }
+    }
+
     #[test]
     fn a_crash_looping_release_before_its_promotion_reboots_into_the_old_default() {
-        assert_eq!(
-            rollback_decision(Some("b"), "b", true, None),
-            Rollback::Reboot
-        );
+        let f = SlotFacts {
+            pending: Some("b"),
+            promoted_age: None,
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&f), Rollback::Reboot);
     }
 
     #[test]
     fn a_crash_looping_promoted_release_makes_the_other_slot_the_default_again() {
-        assert_eq!(
-            rollback_decision(None, "b", true, None),
-            Rollback::SwitchTo("a".into())
-        );
-        assert_eq!(
-            rollback_decision(None, "a", true, Some(ROLLBACK_QUIET_SECS + 1)),
-            Rollback::SwitchTo("b".into())
-        );
+        assert_eq!(rollback_decision(&facts()), Rollback::SwitchTo("a".into()));
+        let f = SlotFacts {
+            cur: "a",
+            last_rollback_age: Some(ROLLBACK_QUIET_SECS + 1),
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&f), Rollback::SwitchTo("b".into()));
     }
 
     #[test]
     fn no_rollback_without_a_kernel_in_the_other_slot_or_right_after_one() {
-        assert!(matches!(
-            rollback_decision(None, "b", false, None),
-            Rollback::Stay(_)
-        ));
-        let Rollback::Stay(why) = rollback_decision(Some("b"), "b", true, Some(3600)) else {
+        let f = SlotFacts {
+            other_bootable: false,
+            ..facts()
+        };
+        assert!(matches!(rollback_decision(&f), Rollback::Stay(_)));
+        let f = SlotFacts {
+            pending: Some("b"),
+            last_rollback_age: Some(3600),
+            ..facts()
+        };
+        let Rollback::Stay(why) = rollback_decision(&f) else {
             panic!("a second rollback within a day");
         };
         assert!(why.contains("rolled back"), "{why}");
+    }
+
+    /// M04: a crash, hang or OOM loop someone can provoke made the other slot the default at any
+    /// time after a promotion, whatever it held. A node now switches back only within a day of
+    /// the promotion, and never to a release that is unknown or below the signed floor: it stays
+    /// (down, paging) and an operator decides.
+    #[test]
+    fn a_crash_loop_never_rolls_back_past_the_window_or_below_the_floor() {
+        let late = SlotFacts {
+            promoted_age: Some(ROLLBACK_WINDOW_SECS + 1),
+            ..facts()
+        };
+        let Rollback::Stay(why) = rollback_decision(&late) else {
+            panic!("a rollback weeks after the promotion");
+        };
+        assert!(why.contains("window"), "{why}");
+        let unrecorded = SlotFacts {
+            promoted_age: None,
+            ..facts()
+        };
+        assert!(matches!(rollback_decision(&unrecorded), Rollback::Stay(_)));
+        let below = SlotFacts {
+            signed_floor: Some("1.3.0"),
+            ..facts()
+        };
+        let Rollback::Stay(why) = rollback_decision(&below) else {
+            panic!("a rollback below the signed floor");
+        };
+        assert!(why.contains("below the signed floor"), "{why}");
+        let unknown = SlotFacts {
+            other_version: None,
+            ..facts()
+        };
+        assert!(matches!(rollback_decision(&unknown), Rollback::Stay(_)));
+        // no signed floor yet: the window alone decides
+        let open = SlotFacts {
+            signed_floor: None,
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&open), Rollback::SwitchTo("a".into()));
+    }
+
+    #[test]
+    fn the_promotion_record_names_its_slot_and_age() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROMOTED_FILE), "1000 b 1.3.0\n").unwrap();
+        assert_eq!(promoted_age(dir.path(), "b", 4600), Some(3600));
+        assert_eq!(promoted_age(dir.path(), "a", 4600), None, "another slot's");
+        std::fs::write(dir.path().join(PROMOTED_FILE), "garbage").unwrap();
+        assert_eq!(promoted_age(dir.path(), "b", 4600), None);
     }
 
     #[test]
