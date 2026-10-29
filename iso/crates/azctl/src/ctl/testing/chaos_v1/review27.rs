@@ -1809,8 +1809,18 @@ mod tests {
         if crate::ctx::var(RUN_OPEN_ENV).is_ok() {
             return;
         }
-        let why = open("r01-meta-disk-unmounted").expect("R01 is open");
-        assert!(why.starts_with("the R01 fix (R01 open: "), "{why}");
+        // a fixed finding's scenario, and one of the store catalogue, are never pending
+        assert_eq!(open("r07-disk-fails-elsewhere"), None);
         assert_eq!(open("three-disks-die"), None);
+        // an open one is, with its R-id and reason
+        let Some((name, _)) = OPEN.first() else {
+            return;
+        };
+        let id = name.split('-').next().unwrap_or("").to_ascii_uppercase();
+        let why = open(name).expect("an open scenario is pending");
+        assert!(
+            why.starts_with(&format!("the {id} fix ({id} open: ")),
+            "{why}"
+        );
     }
 }
