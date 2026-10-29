@@ -695,71 +695,183 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
     ));
 }
 
-/// On an encrypted drive a delete is a commit of the drive's index, which the node cannot read. A
-/// drive that keeps its owner's deletes but takes no writes (unpaid, the operator's hold, a
-/// bucket move's freeze) lets its owner rewrite an index object at its own key - the encrypted
-/// index's manifest, a synced folder's index - only as large as the object it replaces or
-/// smaller: entries go, nothing is stored. A data object, a grown index, a new index object, a
-/// part, and anyone but the owner's devices are refused as before.
+/// On an encrypted drive a delete is a commit of the drive's index (azul-storage `meta`): a new
+/// pack and its idx, a new log entry and a larger manifest under `.azlin/meta/`, then the deletes
+/// of the file's `data/` objects. A drive that keeps its owner's deletes but takes no writes
+/// (unpaid, the operator's hold) takes these commits from the owner's devices while the drive's
+/// stored bytes stay within INDEX_ALLOWANCE (64 MiB) of what it stored when it turned read-only,
+/// each object at most INDEX_OBJECT_MAX (64 MiB). A `data/` object, the drive's keys, a share's
+/// or a link's credential, a bucket move's freeze, a lockdown and a locked drive take none.
 #[test]
-fn an_unpaid_drive_s_owner_rewrites_its_index_no_larger_and_writes_nothing_else() {
+fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_nothing_else() {
     use auth::WriteGate;
     use azlin_proto::control::ReadOnlyWhy;
+    use azlin_proto::creds::Perms;
+    const MIB: u64 = 1 << 20;
     let now = 1_791_255_600;
-    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+    let caller = |prefix: Option<&str>, member: Option<&str>, perms: Perms| auth::Caller {
         principal: Some(azlin_proto::creds::new_principal(
             1,
             now,
             "d_x",
             "d-x",
-            azlin_proto::creds::Perms::Ro,
+            perms,
             prefix.map(String::from),
             member.map(String::from),
         )),
         bucket: "d-x".into(),
-        perms: azlin_proto::creds::Perms::Ro,
+        perms,
     };
-    let owner = caller(None, Some("owner"));
+    // a device's credential minted while the drive is unpaid is read-only: it commits all the same
+    let owner = caller(None, Some("owner"), Perms::Ro);
+    let member = caller(None, Some("m_laptop"), Perms::Rw);
     let unpaid = Some(ReadOnlyWhy::Unpaid);
     let manifest = ".azlin/meta/manifest";
-    let indexes = [
+    let pack = ".azlin/meta/wal/5f0c1e.pack";
+    let idx = ".azlin/meta/wal/5f0c1e.idx";
+    let log = ".azlin/meta/log/0000000000000007-a1b2c3";
+    // the index: everything under .azlin/meta/
+    for key in [
         manifest,
-        ".azlin/index.json",
-        "azlin/data/.azlin/index.json",
-    ];
-    // the owner's rewrite of an index passes the gate, to be taken only no larger
-    for key in indexes {
+        pack,
+        idx,
+        log,
+        ".azlin/meta/checkpoints/0000000000000007",
+        ".azlin/meta/leases/maintenance",
+    ] {
+        assert!(auth::is_index_key(key), "{key}");
         for op in ["PutObject", "CompleteMultipartUpload"] {
-            assert!(
-                auth::shrink_only(op, Some(key), unpaid, false, &owner),
-                "{op} {key}"
-            );
+            for who in [&owner, &member] {
+                assert!(
+                    auth::index_commit(op, Some(key), unpaid, false, who),
+                    "{op} {key}"
+                );
+            }
         }
     }
-    // shrinks -> taken; grows -> refused; nothing there to shrink -> refused
-    assert!(auth::shrinks(Some(4_096), 3_000), "smaller");
-    assert!(auth::shrinks(Some(4_096), 4_096), "the same size");
-    assert!(!auth::shrinks(Some(4_096), 4_097), "larger");
-    assert!(!auth::shrinks(None, 1), "a new object");
-    // a data object, a new object of the index (a log entry, a pack), a look-alike name: no pass,
-    // the write gate refuses them with the drive's reason
+    // not the index: the drive's keys, drops, shares, period state, probe, file bytes
     for key in [
+        ".azlin/meta/",
+        ".azlin/keys/recovery.key",
+        ".azlin/drop/0001",
+        ".azlin/shares/s_1",
+        ".azlin/period/v1",
+        ".azlin/probe",
+        ".azlin/metadata",
         "data/ab/0123456789abcdef0123456789abcdef",
-        ".azlin/meta/log/0000000000000007-a1b2",
-        ".azlin/meta/wal/k1.pack",
-        "photos.azlin/index.json",
-        ".azlin/index.json.bak",
     ] {
+        assert!(!auth::is_index_key(key), "{key}");
         assert!(
-            !auth::shrink_only("PutObject", Some(key), unpaid, false, &owner),
+            !auth::index_commit("PutObject", Some(key), unpaid, false, &owner),
             "{key}"
         );
     }
+    // a data object is refused with the drive's reason
     assert_eq!(
         auth::write_gate("PutObject", unpaid, None, now),
         WriteGate::ReadOnly(ReadOnlyWhy::Unpaid)
     );
-    // every other write to the index stays refused: a part stores bytes, a copy names other ones
+    // a delete's sequence on a drive that stored 900 MiB when it turned read-only: the pack and
+    // its idx, the log entry, a manifest larger than the one it replaces, then the data's deletes
+    let frozen = 900 * MIB;
+    let mut stored = frozen;
+    for (replaced, new) in [
+        (0, 300 << 10),
+        (0, 4 << 10),
+        (0, 1 << 10),
+        (12 << 10, 13 << 10),
+    ] {
+        assert!(
+            auth::index_put_fits(stored, Some(frozen), replaced, new),
+            "{replaced} -> {new} at {stored}"
+        );
+        stored = stored + new - replaced;
+    }
+    for op in ["DeleteObject", "DeleteObjects"] {
+        assert_eq!(auth::write_gate(op, unpaid, None, now), WriteGate::Open);
+        assert!(auth::read_only_owner_deletes(op, unpaid, &owner), "{op}");
+    }
+    // filling past what it stored plus the allowance is refused; up to the line is taken
+    let line = frozen + auth::INDEX_ALLOWANCE;
+    assert!(auth::index_put_fits(line - MIB, Some(frozen), 0, MIB));
+    assert!(!auth::index_put_fits(line - MIB, Some(frozen), 0, MIB + 1));
+    assert!(auth::index_put_fits(line, Some(frozen), 2 * MIB, 2 * MIB));
+    assert!(!auth::index_put_fits(
+        line,
+        Some(frozen),
+        2 * MIB,
+        2 * MIB + 1
+    ));
+    // no object over INDEX_OBJECT_MAX, however much room is left
+    assert!(auth::index_put_fits(
+        0,
+        Some(frozen),
+        0,
+        auth::INDEX_OBJECT_MAX
+    ));
+    assert!(!auth::index_put_fits(
+        0,
+        Some(frozen),
+        0,
+        auth::INDEX_OBJECT_MAX + 1
+    ));
+    assert_eq!(auth::INDEX_ALLOWANCE, 64 * MIB);
+    assert_eq!(auth::INDEX_OBJECT_MAX, 64 * MIB);
+    // nothing recorded yet when it turned read-only: nothing fits until the leader records it
+    assert!(!auth::index_put_fits(0, None, 0, 1));
+    // a share's credential (read-write or not), a link, the operator, a long-lived key: none
+    let share = caller(None, Some("share:s_1"), Perms::Rw);
+    let link = caller(Some("shared/"), Some("owner"), Perms::Ro);
+    let operator = caller(None, Some("ctl:ops"), Perms::Rw);
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: Perms::Rw,
+    };
+    for (who, c) in [
+        ("share", &share),
+        ("link", &link),
+        ("operator", &operator),
+        ("key", &long_lived),
+    ] {
+        assert!(
+            !auth::index_commit("PutObject", Some(manifest), unpaid, false, c),
+            "{who}"
+        );
+    }
+    // the operator's hold takes them; a bucket move's freeze, a lockdown, a locked drive and a
+    // reason this build does not know do not, and a writable drive needs no pass
+    assert!(auth::index_commit(
+        "PutObject",
+        Some(manifest),
+        Some(ReadOnlyWhy::Operator),
+        false,
+        &owner
+    ));
+    for read_only in [unpaid, Some(ReadOnlyWhy::Operator), None] {
+        assert!(
+            !auth::index_commit("PutObject", Some(manifest), read_only, true, &owner),
+            "{read_only:?} in a move's freeze"
+        );
+    }
+    for why in [
+        ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Archived,
+        ReadOnlyWhy::Unknown,
+    ] {
+        assert!(
+            !auth::index_commit("PutObject", Some(manifest), Some(why), false, &owner),
+            "{why:?}"
+        );
+    }
+    assert!(!auth::index_commit(
+        "PutObject",
+        Some(manifest),
+        None,
+        false,
+        &owner
+    ));
+    // every other write to the index stays refused: a part or a copy stores bytes no commit names
     for op in [
         "CreateMultipartUpload",
         "UploadPart",
@@ -769,64 +881,8 @@ fn an_unpaid_drive_s_owner_rewrites_its_index_no_larger_and_writes_nothing_else(
         "PutObjectTagging",
     ] {
         assert!(
-            !auth::shrink_only(op, Some(manifest), unpaid, false, &owner),
+            !auth::index_commit(op, Some(pack), unpaid, false, &owner),
             "{op}"
-        );
-    }
-    // the operator's hold and a bucket move's freeze keep it too; a lockdown, a locked drive or
-    // a reason this build does not know do not
-    assert!(auth::shrink_only(
-        "PutObject",
-        Some(manifest),
-        Some(ReadOnlyWhy::Operator),
-        false,
-        &owner
-    ));
-    assert!(auth::shrink_only(
-        "PutObject",
-        Some(manifest),
-        None,
-        true,
-        &owner
-    ));
-    for why in [
-        ReadOnlyWhy::LockdownPending,
-        ReadOnlyWhy::Archived,
-        ReadOnlyWhy::Unknown,
-    ] {
-        for frozen in [false, true] {
-            assert!(
-                !auth::shrink_only("PutObject", Some(manifest), Some(why), frozen, &owner),
-                "{why:?} frozen={frozen}"
-            );
-        }
-    }
-    // a writable drive needs no pass: its writes are open
-    assert!(!auth::shrink_only(
-        "PutObject",
-        Some(manifest),
-        None,
-        false,
-        &owner
-    ));
-    // only the owner's devices: no access link, share, operator or long-lived key
-    let link = caller(Some("shared/"), Some("owner"));
-    let share = caller(None, Some("share:s_1"));
-    let operator = caller(None, Some("ctl:ops"));
-    let long_lived = auth::Caller {
-        principal: None,
-        bucket: "d-x".into(),
-        perms: azlin_proto::creds::Perms::Ro,
-    };
-    for (who, c) in [
-        ("link", &link),
-        ("share", &share),
-        ("operator", &operator),
-        ("key", &long_lived),
-    ] {
-        assert!(
-            !auth::shrink_only("PutObject", Some(manifest), unpaid, false, c),
-            "{who}"
         );
     }
 }

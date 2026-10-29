@@ -2700,4 +2700,47 @@ mod tests {
         s.in_flight.fetch_sub(1, Ordering::Relaxed);
         assert!(s.settle(Duration::from_millis(60)).await);
     }
+
+    /// The leader records what each read-only bucket stored when it turned read-only, once, and
+    /// drops the record when the bucket takes writes again: an owner's index commits on the drive
+    /// may go INDEX_ALLOWANCE past that (s3 auth `index_commit`). A bucket of another cluster, a
+    /// deleted one or one whose usage it cannot read is left alone.
+    #[test]
+    fn the_leader_records_a_read_only_bucket_s_bytes_once_and_drops_them_when_it_writes_again() {
+        use azlin_proto::control::{Bucket, ReadOnlyWhy};
+        let bucket = |name: &str, block_id: i64, read_only: bool| Bucket {
+            name: name.into(),
+            block_id,
+            quota_bytes: 1 << 40,
+            read_only,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
+        };
+        let mut gone = bucket("d-gone", 1, true);
+        gone.deleted_at = Some(5);
+        let buckets = vec![
+            bucket("d-new", 1, true),
+            bucket("d-kept", 1, true),
+            bucket("d-paid", 1, false),
+            bucket("d-open", 1, false),
+            bucket("d-elsewhere", 9, true),
+            bucket("d-unread", 1, true),
+            gone,
+        ];
+        let recorded: std::collections::BTreeSet<String> =
+            ["d-kept".to_string(), "d-paid".to_string()].into();
+        let held = |name: &str| match name {
+            "d-unread" => None,
+            "d-new" => Some(900 << 20),
+            _ => Some(1),
+        };
+        let (record, drop) = frozen_changes(&buckets, &recorded, |b| b.block_id == 1, held);
+        assert_eq!(record, vec![("d-new".to_string(), 900 << 20)]);
+        assert_eq!(drop, vec!["d-paid".to_string()]);
+    }
 }
