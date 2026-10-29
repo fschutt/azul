@@ -668,8 +668,9 @@ pub fn image_binary(iso: &Path, target: &str) -> PathBuf {
 }
 
 /// The C flags of the image binary's C dependencies (aws-lc, SQLite, mimalloc, blake3): no unwind
-/// tables, as for the Rust code ([`image_rustflags`]). The cc crate reads `CFLAGS_<target>` in
-/// both spellings, and the hyphenated one first, so both are set to the same value.
+/// tables, since no Rust panic unwinds through C ([`image_rustflags`] keeps the Rust code's). The
+/// cc crate reads `CFLAGS_<target>` in both spellings, and the hyphenated one first, so both are
+/// set to the same value.
 pub fn image_c_env(target: &str) -> Vec<(String, String)> {
     let flags = "-fno-asynchronous-unwind-tables -fno-unwind-tables".to_string();
     vec![
@@ -684,9 +685,10 @@ pub fn image_c_env(target: &str) -> Vec<(String, String)> {
 /// gives PID 1 and the network-facing s3d address-space randomisation. Its relative relocations
 /// stay plain RELA (about 2 MB raw, notes/audits/iso-size-2026-10.md): the linker, the pinned zig's
 /// `zig cc`, refuses `-z pack-relative-relocs`. The CPU is the architecture's baseline: a higher
-/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. No
-/// unwind tables: with `panic = "abort"` nothing unwinds, and init's panic hook prints no
-/// backtrace (1.0-1.4 MB of `.eh_frame` otherwise).
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. The Rust
+/// code keeps its unwind tables (1.0-1.4 MB of `.eh_frame`): the binary unwinds, so a panic in
+/// one s3d request ends that request only (ENTERPRISE27 M05); the C dependencies never unwind a
+/// Rust panic and go without ([`image_c_env`]).
 pub fn image_rustflags(triple: &str, remap: &str) -> String {
     let cpu = if triple.starts_with("aarch64") {
         "generic"
@@ -694,8 +696,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
         "x86-64"
     };
     format!(
-        "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
-         -C force-unwind-tables=no"
+        "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie"
     )
 }
 
@@ -1589,13 +1590,17 @@ mod tests {
         }
     }
 
-    /// With `panic = "abort"` nothing unwinds and init's panic hook prints no backtrace, so the
-    /// image carries no unwind tables: none for the Rust code, none for the C dependencies.
+    /// The Rust code unwinds (a panic in one s3d request ends that request, M05), so it keeps
+    /// its unwind tables: rustc refuses `force-unwind-tables=no` with `panic = "unwind"`. The C
+    /// dependencies never unwind a Rust panic, and init's panic hook prints no backtrace, so they
+    /// carry none.
     #[test]
-    fn the_image_binaries_carry_no_unwind_tables() {
+    fn the_image_s_c_dependencies_carry_no_unwind_tables_and_its_rust_code_unwinds() {
+        let profile: toml::Value = toml::from_str(&iso_file("Cargo.toml")).unwrap();
+        assert_eq!(profile["profile"]["release"]["panic"].as_str(), Some("unwind"));
         for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
             let f = image_rustflags(t, "");
-            assert!(f.contains("-C force-unwind-tables=no"), "{f}");
+            assert!(!f.contains("force-unwind-tables=no"), "{f}");
             let env = image_c_env(t);
             for name in [
                 format!("CFLAGS_{t}"),

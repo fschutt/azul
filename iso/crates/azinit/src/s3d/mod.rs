@@ -2061,8 +2061,11 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                 let Ok((send, recv)) = conn.accept_bi().await else {
                     break;
                 };
-                let service = service.clone();
-                tokio::spawn(async move {
+                let service = crate::util::panics::CatchPanic {
+                    inner: service.clone(),
+                    on_panic: s3_panicked,
+                };
+                tokio::spawn(crate::util::panics::guard(async move {
                     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
@@ -2072,7 +2075,7 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                     {
                         log::debug!("iroh stream: {e}");
                     }
-                });
+                }));
             }
         });
     }
@@ -2122,8 +2125,10 @@ const H2_MAX_STREAMS: u32 = 64;
 /// applies its timeouts only with a timer: without one the head could take forever.
 pub(crate) fn serve_builder(
     head: Duration,
-) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
-    let mut b = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+) -> hyper_util::server::conn::auto::Builder<crate::util::panics::GuardedExecutor> {
+    // the tasks a connection spawns (HTTP/2 streams) run guarded: a panic there ends the stream,
+    // not the process (M05)
+    let mut b = hyper_util::server::conn::auto::Builder::new(crate::util::panics::GuardedExecutor);
     b.http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(head);
@@ -2161,9 +2166,13 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             S3Port::Tls(a) => Some(a.clone()),
             S3Port::Plain | S3Port::Fallback => None,
         };
-        let service = service.clone();
+        // a request that panics answers 500 and the connection, the node, go on (M05)
+        let service = crate::util::panics::CatchPanic {
+            inner: service.clone(),
+            on_panic: s3_panicked,
+        };
         let open = OpenConnection::new(&node);
-        tokio::spawn(async move {
+        tokio::spawn(crate::util::panics::guard(async move {
             let _open = open;
             let _slot = slot;
             let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
@@ -2193,8 +2202,20 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             if let Err(e) = served {
                 log::debug!("s3 conn: {e}");
             }
-        });
+        }));
     }
+}
+
+/// The S3 answer to a request that panicked inside the node (M05): a 500 the client retries.
+fn s3_panicked() -> s3s::HttpResponse {
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>InternalError</Code><Message>the request failed inside the node; send it again</Message></Error>";
+    let mut resp = http::Response::new(s3s::Body::from(body.to_string()));
+    *resp.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+    resp.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    resp
 }
 
 /// On every control poll: the block's `tls_certs` row into the listener's resolver, served from

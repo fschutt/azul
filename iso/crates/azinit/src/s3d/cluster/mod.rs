@@ -134,12 +134,14 @@ pub async fn serve(
         };
         let handler = handler.clone();
         let acceptor = acceptor.clone();
-        tokio::spawn(async move {
+        // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
+        tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
             // `who` is what the connection proved about the client: the handler checks every node
             // a request names against it
-            let service = move |who: Peer| {
-                hyper::service::service_fn(move |req: Request<Incoming>| {
+            let service = move |who: Peer| crate::util::panics::CatchPanic {
+                on_panic: rpc_panicked,
+                inner: hyper::service::service_fn(move |req: Request<Incoming>| {
                     let handler = handler.clone();
                     async move {
                         let method = req.method().to_string();
@@ -157,7 +159,7 @@ pub async fn serve(
                         let (status, body) = handler.handle(who, method, path, headers, body).await;
                         Ok(reply(status, body))
                     }
-                })
+                }),
             };
             let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
@@ -195,8 +197,16 @@ pub async fn serve(
             if let Err(e) = result {
                 log::debug!("cluster conn {peer}: {e}");
             }
-        });
+        }));
     }
+}
+
+/// The answer to an RPC that panicked inside this node (M05).
+fn rpc_panicked() -> Response<Full<Bytes>> {
+    reply(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Bytes::from_static(b"the request failed inside the node (a panic, logged)"),
+    )
 }
 
 /// The client side: one reqwest client with the node's certificate and the pinned verifier.

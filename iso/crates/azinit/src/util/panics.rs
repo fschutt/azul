@@ -50,13 +50,37 @@ impl<F: Future> Future for Guarded<F> {
         let Some(fut) = this.fut.as_mut() else {
             return Poll::Ready(Err(Panicked("polled after its panic".into())));
         };
-        match fut.as_mut().poll(cx) {
-            Poll::Ready(v) => {
+        GUARDED.with(|g| g.set(g.get().saturating_add(1)));
+        // the future is dropped right after a panic and never polled again, so what it held in
+        // the middle of its work is not seen in a broken state
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx)));
+        GUARDED.with(|g| g.set(g.get().saturating_sub(1)));
+        match polled {
+            Ok(Poll::Ready(v)) => {
                 this.fut = None;
                 Poll::Ready(Ok(v))
             }
-            Poll::Pending => Poll::Pending,
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => {
+                this.fut = None;
+                let why = LAST
+                    .with(|l| l.borrow_mut().take())
+                    .unwrap_or_else(|| payload_text(payload.as_ref()));
+                log::error!(target: "azlin::panic", "a request panicked and was answered with an error, the node goes on: {why}");
+                Poll::Ready(Err(Panicked(why)))
+            }
         }
+    }
+}
+
+/// A panic's message from its payload (`panic!` gives a `&str` or a `String`).
+fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a panic without a message".to_string()
     }
 }
 
@@ -75,10 +99,18 @@ pub fn install() {
 }
 
 /// A hyper service whose call is [`guard`]ed: a panic answers what `on_panic` makes (a 500).
-#[derive(Clone)]
 pub struct CatchPanic<S, R> {
     pub inner: S,
     pub on_panic: fn() -> R,
+}
+
+impl<S: Clone, R> Clone for CatchPanic<S, R> {
+    fn clone(&self) -> Self {
+        CatchPanic {
+            inner: self.inner.clone(),
+            on_panic: self.on_panic,
+        }
+    }
 }
 
 impl<S, Req, R> hyper::service::Service<Req> for CatchPanic<S, R>

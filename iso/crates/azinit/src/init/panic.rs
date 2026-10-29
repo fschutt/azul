@@ -1,5 +1,6 @@
-//! PID 1's panic hook. The binary aborts on a panic (`panic = "abort"`), and when PID 1 dies the
-//! kernel panics. So the hook tries to keep the node up instead:
+//! PID 1's panic hook. PID 1 never unwinds (the binary does, for s3d's requests only:
+//! `util::panics`), and when PID 1 dies the kernel panics. So the hook tries to keep the node up
+//! instead:
 //!
 //! 1. It records the panic where the next run and Turso find it: in `/dev/kmsg` at level 2, and in
 //!    `panic-<run>.txt` next to the log ring, synced to disk.
@@ -89,4 +90,6 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
         }
         _ => kmsg("init panicked three times this boot: the kernel will reboot the node"),
     }
+    // the re-exec did not happen: PID 1 ends here, it never unwinds
+    std::process::abort();
 }

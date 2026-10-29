@@ -204,7 +204,11 @@ fn dispatch(args: Vec<String>) -> i32 {
         // a process-mode node of the local environment: azinit's S3 server, linked here, so no
         // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
         #[cfg(feature = "dev")]
-        Some("s3d") => ctx::block_on(azinit::s3d::main(tail(&args))),
+        Some("s3d") => {
+            // as the image's s3d: a guarded request may unwind, any other panic aborts (M05)
+            azinit::util::panics::install();
+            ctx::block_on(azinit::s3d::main(tail(&args)))
+        }
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0

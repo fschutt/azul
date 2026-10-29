@@ -107,11 +107,14 @@ gix = { version = "=0.89.0", default-features = false, features = ["sha1", "inde
 # `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
 zip = { version = "=9.0.3", default-features = false, features = ["deflate-flate2"] }
 
-# The image binary: fat LTO, abort on panic (init must never unwind), stripped.
+# The image binary: fat LTO, stripped. It unwinds, so a panic in one s3d request answers 500 and
+# leaves the others running (ENTERPRISE27 M05); init and every other role still abort on a panic,
+# through the hook `azinit::util::panics::install` puts first (init's own hook re-executes PID 1,
+# then aborts). One binary has one panic strategy, so the roles cannot differ in the profile.
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true
 opt-level = 3
 
@@ -160,8 +163,9 @@ opt-level = 3
 [profile.image.package.tokio]
 opt-level = 3
 
+# as release (M05): unwinding, the hook aborting outside a guarded s3d request
 [profile.dev]
-panic = "abort"
+panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 1

@@ -26,6 +26,9 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    // the binary unwinds (M05), but only a guarded s3d request may: any other panic aborts as
+    // before. init puts its own hook on top (re-exec, then abort).
+    azinit::util::panics::install();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
     if std::process::id() == 1 || args.get(1).map(String::as_str) == Some("init") {
