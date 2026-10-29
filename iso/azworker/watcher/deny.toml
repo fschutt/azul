@@ -62,7 +62,8 @@ ignore = [
     #
     #  - azlin-proto / azlin-pair (approvals): the phone's approval key is ECDSA P-256 in the Secure
     #    Enclave or the Android Keystore, which signs; azctl and the node only VERIFY those
-    #    signatures (public data). SoftwareKey is the tests' and the dev stack's stand-in.
+    #    signatures (public data). SoftwareKey, the tests' phone, is compiled into tests only
+    #    (azlin-pair's `software-key` feature, turned on by dev-dependencies alone).
     #  - jsonwebtoken 11.1.0: its ES256/ES384 are unused; azctl signs its control-plane JWT with
     #    EdDSA (Ed25519).
     #  - age 0.12.1 / hpke 0.12.0: the P-256 recipient types are unused; the secrets repo is X25519.

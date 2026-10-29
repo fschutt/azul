@@ -3,7 +3,7 @@
 //!
 //! The approval key is the phone's: ECDSA P-256, in the Secure Enclave or the Android Keystore,
 //! released only by a biometric. [`DeviceKey`] is all this crate needs of it, so the phone app's
-//! hardware key and the tests' [`SoftwareKey`] fit the same place.
+//! hardware key and the tests' `SoftwareKey` fit the same place.
 
 use serde::{Deserialize, Serialize};
 
@@ -246,7 +246,15 @@ impl DeviceRecord {
 }
 
 /// The key a device approves with. The phone app implements it over its hardware key; the
-/// tests use [`SoftwareKey`].
+/// tests use `SoftwareKey`.
+///
+/// A build for people has no key in memory to sign with (the RUSTSEC-2026-0387 ignore in
+/// deny.toml rests on it): `SoftwareKey` exists only in the tests (`cfg(test)`, or the
+/// `software-key` feature a crate's dev-dependencies turn on).
+#[cfg_attr(
+    not(feature = "software-key"),
+    doc = "```compile_fail\nlet _ = azlin_pair::device::SoftwareKey::generate(\n    azlin_pair::device::Method::Face,\n    azlin_pair::device::Tier::Strong,\n);\n```"
+)]
 #[async_trait::async_trait]
 pub trait DeviceKey: Send + Sync {
     /// The public half: SEC1, uncompressed P-256 (65 bytes).
@@ -259,15 +267,17 @@ pub trait DeviceKey: Send + Sync {
     async fn sign(&self, message: &[u8], reason: &str) -> Result<Vec<u8>, PairError>;
 }
 
-/// A P-256 key in memory: the tests' phone, and a stand-in where no hardware key exists. It
-/// reports whatever gate it was made with, so a test can also play a phone that only has a
-/// passcode.
+/// A P-256 key in memory: the tests' phone. It reports whatever gate it was made with, so a test
+/// can also play a phone that only has a passcode. Only in the tests (M21): a build for people
+/// signs approvals with the phone's hardware key alone.
+#[cfg(any(test, feature = "software-key"))]
 pub struct SoftwareKey {
     key: p256::ecdsa::SigningKey,
     method: Method,
     tier: Tier,
 }
 
+#[cfg(any(test, feature = "software-key"))]
 impl SoftwareKey {
     /// The key of these 32 bytes (refused when they are not a valid P-256 scalar).
     pub fn from_seed(seed: [u8; 32], method: Method, tier: Tier) -> Result<SoftwareKey, PairError> {
@@ -287,6 +297,7 @@ impl SoftwareKey {
     }
 }
 
+#[cfg(any(test, feature = "software-key"))]
 #[async_trait::async_trait]
 impl DeviceKey for SoftwareKey {
     fn public_key(&self) -> Vec<u8> {

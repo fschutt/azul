@@ -41,3 +41,6 @@ ed25519-dalek = { workspace = true }
 default = ["qr"]
 qr = ["dep:qrcode"]
 iroh = ["dep:iroh", "dep:rustls"]
+# `SoftwareKey`, a P-256 approval key in memory: the tests' phone. Only dev-dependencies turn it
+# on; a build for people never has it (the RUSTSEC-2026-0387 ignore rests on that).
+software-key = []

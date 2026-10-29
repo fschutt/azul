@@ -108,3 +108,5 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Syst
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# the tests' phone (azlin-pair's SoftwareKey, M21): compiled into tests only
+azlin-pair = { path = "../azlin-pair", features = ["iroh", "software-key"] }

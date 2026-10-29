@@ -44,7 +44,9 @@ mod wire;
 #[cfg(feature = "iroh")]
 pub mod iroh_transport;
 
-pub use device::{DeviceInfo, DeviceKey, DeviceRecord, Method, Platform, SoftwareKey, Tier};
+pub use device::{DeviceInfo, DeviceKey, DeviceRecord, Method, Platform, Tier};
+#[cfg(any(test, feature = "software-key"))]
+pub use device::SoftwareKey;
 pub use qr::QrPayload;
 pub use transport::{Channel, Dialer, EndpointId, Listener, PeerAddr};
 
