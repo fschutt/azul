@@ -910,6 +910,10 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = ban::lock_bans(self, now).await {
             fail(format!("bans: {}", error_code(&e)));
         }
+        // unpaid drives past their grace: read-only on the server whatever their devices do (M22)
+        if let Err(e) = drives::read_only_lapsed(self, now).await {
+            fail(format!("read-only: {}", error_code(&e)));
+        }
         // unpaid drives past their read-only time: locked, their files moved to offline storage
         // by the operator (the documented expiry under the account policy, which deletes
         // nothing)

@@ -33,7 +33,7 @@ fn generations() -> (&'static str, Vec<Row>) {
 }
 
 /// A `blocks` row with `key` as its box key, signed by `by` (none: unsigned).
-fn block_row(id: i64, key: &str, by: Option<&MasterKey>) -> Row {
+pub(crate) fn block_row(id: i64, key: &str, by: Option<&MasterKey>) -> Row {
     let b = azlin_proto::control::Block {
         id,
         name: format!("b{id}"),

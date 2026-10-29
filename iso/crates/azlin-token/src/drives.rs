@@ -1790,6 +1790,48 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     granted(svc, id, &once, written, planned.token, 201, body, now).await
 }
 
+/// The most long-lived keys a drive holds at once, unrevoked and unexpired (M22).
+pub const KEYS_MAX: i64 = 20;
+
+/// The unpaid drives whose grace is over (M22): read-only on the server, whether or not one of
+/// their devices refreshes, so a long-lived key or credentials issued before stop writing too.
+/// The drive row first, guarded by its period so a drive paid meanwhile stays writable, in one
+/// transaction with its log line; then its bucket row, signed, which the nodes hold every key of
+/// the bucket to. A bucket that is read-only already keeps its reason (an operator's freeze); one
+/// that missed the step (a failure in between, a freeze lifted since) takes it on a later tick. A
+/// drive whose recovery lockdown is pending is left to the lockdown's end. Nothing is deleted or
+/// revoked. Run by the tick, a hundred at a time.
+pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
+    let cutoff = now - READ_ONLY_GRACE_SECS;
+    let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) limit 100";
+    let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    for r in due.iter() {
+        let (id, bucket, status) = (r.str("id"), r.str("bucket"), r.str("status"));
+        if status == "active" {
+            let period_until = r.i64("period_until");
+            if !crate::policy::read_only_due(&status, Some(period_until), now) {
+                continue;
+            }
+            let detail = crate::policy::read_only_detail(period_until);
+            let stmts = [
+                Stmt::new(
+                    "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
+                    args![id.clone(), period_until],
+                ),
+                crate::archive::logged_if_changed(&id, now, "read_only", &detail),
+            ];
+            let rows = svc.db.transaction(&stmts).await.map_err(db_err)?;
+            if rows.first().map_or(0, |r| r.affected_rows) != 1 || r.bool("bucket_read_only") {
+                continue;
+            }
+        } else if status != "read_only" {
+            continue;
+        }
+        change_bucket(svc, &bucket, |b| b.set_read_only(Some(ReadOnlyWhy::Unpaid))).await?;
+    }
+    Ok(())
+}
+
 pub async fn create_key<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1808,6 +1850,26 @@ pub async fn create_key<H: HttpPost>(
         "ro" | "r" => "ro",
         _ => return Err(Response::error(400, "bad_request", "perms: rw or ro")),
     };
+    // an unpaid drive past its grace reads only (M22), whether or not a refresh or the tick
+    // marked it yet: no key that writes
+    let read_only = drive.status == "read_only"
+        || crate::policy::read_only_due(&drive.status, drive.period_until, now);
+    if read_only && perms == "rw" {
+        let why = "this drive is read-only until it is paid: only a key that reads (perms ro)";
+        return Err(Response::error(403, "drive_read_only", why));
+    }
+    let held = svc
+        .db
+        .query(
+            "select count(*) as n from access_keys where bucket = ? and revoked_at is null and expires_at > ?",
+            args![drive.bucket.clone(), now],
+        )
+        .await
+        .map_err(db_err)?;
+    if held.first().map_or(0, |r| r.i64("n")) >= KEYS_MAX {
+        let why = format!("a drive holds at most {KEYS_MAX} long-lived keys: revoke one first");
+        return Err(Response::error(409, "too_many_keys", why));
+    }
     let days = body
         .get("expires_days")
         .and_then(|d| d.as_i64())
@@ -2891,3 +2953,7 @@ mod refresh_tests;
 #[cfg(test)]
 #[path = "tests/announce_tests.rs"]
 mod announce_tests;
+
+#[cfg(test)]
+#[path = "tests/unpaid_tests.rs"]
+mod unpaid_tests;

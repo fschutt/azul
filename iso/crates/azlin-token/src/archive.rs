@@ -209,7 +209,7 @@ async fn lock_rows<H: HttpPost>(
 
 /// A line in the drive's log by the policy, written only when the statement before it in the
 /// same transaction changed a row: a step taken twice at once is logged once.
-fn logged_if_changed(drive: &str, now: i64, action: &str, detail: &str) -> Stmt {
+pub(crate) fn logged_if_changed(drive: &str, now: i64, action: &str, detail: &str) -> Stmt {
     Stmt::new(
         "insert into lockdown_log(drive, at, action, authorized_by, detail) select ?, ?, ?, ?, ? where changes() = 1",
         args![drive, now, action, "policy", detail],
