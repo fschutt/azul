@@ -39,7 +39,7 @@ azctl secrets set live/watcher.discord_webhook ...   # the first channel
 azctl secrets set live/watcher.alert_webhook ...     # the second: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)
 azctl secrets set live/watcher.alert_second always   # every notice on both (default fallback: the second only when Discord did not take it)
 azctl secrets set live/watcher.healthchecks_ping ... # the dead-man switch
-azctl secrets set live/watcher.control_token ...     # azctl jwt --env live --rw --expires 90d
+azctl secrets set live/watcher.control_token ...     # a Turso database token: turso db tokens create <db> -e 90d
 azctl secrets push watcher --env live                # installs them as Worker secrets (never [vars])
 azctl alerts test                                    # the Worker sends a test notice on its next run
 azctl alerts mute node-down --for 2h --node 7        # maintenance: the page opens, nobody is told
@@ -92,7 +92,8 @@ azctl secrets push watcher --env trial         # the watcher Worker's (watcher.y
   renew`), `secrets-ending:b<id>` (the next epoch has no sealed secret: `azctl block
   secret-rotate <block>`), `node-token-ending:n<id>` (5 days left: `azctl node token renew`),
   `token-server-errors` (`wrangler tail`), `watcher-token-ending` and
-  `token-server-token-ending` (14 days left: a new `azctl jwt`, then `secrets push`).
+  `token-server-token-ending` (14 days left: a new Turso database token, `turso db tokens create
+  <db> -e 90d`, into `<env>/watcher.control_token` or `<env>/token-server.control_token`, then `secrets push`).
 
 ## Signed rows: the order of an upgrade
 
@@ -333,6 +334,27 @@ elsewhere while it was out is deleted as strays. The rescan says "took back disk
 back: ..."). Only while the map still has the disk in (or draining): once `disk replace --dead` took it
 out, it is a new disk (burn-in, a new id). A disk that fails again after its return: `disk replace`.
 
+A disk that still works (worn, or a bigger one in its place): the same `azctl disk replace <serial>`, without
+`--dead`. Its data is copied off while it keeps serving; pull it once `disk life` says "safe to remove", then
+go on as above with the new disk. AzCtl: Runbooks / Replacing a disk that still works.
+
+## Draining a disk or a server
+
+Taking a working disk or server out on purpose (old, slow, moving). Its data moves while it serves; nothing
+is less protected meanwhile.
+
+```sh
+azctl disk state <disk> draining     # one disk; or `azctl server drain s1` for every disk of the server
+azctl map plan                       # what moves, how long, and whether the other disks have room
+azctl map apply                      # the servers move the data in the background
+azctl disk life s1                   # the drain's progress, until the disk is drained
+azctl disk state <disk> out          # then map plan, map apply; pull it once disk life says "safe to remove"
+azctl server remove s1               # a whole server, once its drain was published and has finished
+```
+
+At stage 0 the disk drains into the other eleven: `map plan` says when they lack the room. AzCtl: Runbooks /
+Emptying a disk or a server.
+
 ## Filling the free bays
 
 When the 12 disks reach 70 % (monetization5 §9.2): insert the disks, `azctl disk rescan s1`, then per new
@@ -365,7 +387,63 @@ azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks
 ```
 
 Each export older than `envs.<env>.backup_keep_days` (30 by default) leaves the copy and the
-schedule's folder when the next one is made; the newest always stays.
+schedule's folder when the next one is made; the newest always stays. AzCtl: Setup / Backups makes one now,
+sets the daily one and test-restores the newest.
+
+What is backed up, and how each part comes back:
+
+| What | Copy | Behind by | Comes back by |
+|---|---|---|---|
+| Objects (ciphertext) and the metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server" (everything); `azctl offsite repair` (one object) |
+| The control database (Turso) | `backup export --offsite`: every table, encrypted to the secrets repo's recipients, here and off site | up to a day, and only while this computer runs at `backup_at` | "The control database is lost" below |
+| Locked drives moved off the cluster | one offline disk per archive, by hand | - | "Archiving a locked drive" below |
+
+> **STUB, waiting for BACKUPDR27 (lane L5).** Planned there: the servers export the control database every
+> day to the off-site target's `backups/` (encrypted to the operator's keys only), `backup-stale` pages when
+> the newest export is over 26 hours old, the off-site copy's metadata is encrypted, and the archive cycle
+> gets an end-to-end test. This table and "The control database is lost" are rewritten when it lands.
+> Until then a switched-off computer means no export: look at Setup / Backups every day.
+
+## The control database is lost (Turso lost)
+
+When Turso cannot give the database back: deleted, emptied, corrupted, or the account is gone. A plain
+outage is "Turso down" under Outages: wait. Lost for good is everything written after the newest export
+(under a day): drives sold and their payments, checkouts, period tokens issued, the servers' reports, and
+every device's newest sign-in.
+
+1. **Change nothing.** The servers serve from `control-cache.json` for 24 hours, then writes stop
+   (`turso-stale`). No rollout, no `map apply`, no key rotation until step 7.
+2. **The export:** the newest of `<config>/backups/live/` and the off-site `backups/`; `azctl backup drill
+   --from <file>` must say "restores".
+3. **A new database under the same name and organisation**, in the same group. A release image has the
+   control URL compiled in (`AZLIN_CONTROL_URL`), and `libsql://<db>-<org>.turso.io` stays the same only
+   that way. Delete a damaged one first (`turso db destroy <db>`). Then AzCtl Setup / Control database, "Make
+   a new database at Turso", or `turso db create <db> --group <group>` and `azctl init --env live`. (A new
+   name needs a release image built with the new URL and every server started from it, as at its first boot;
+   the data disks keep their data.)
+4. **Load it:** `azctl backup restore --from <file> --into-env live` (it asks; it refuses a database that
+   holds rows unless `--force`), then `azctl --env live schema apply`.
+5. **The Workers:** a database token for each (`turso db tokens create <db> -e 90d`) into
+   `live/token-server.control_token` and `live/watcher.control_token`, then `azctl secrets push
+   token-server --env live` and `azctl secrets push watcher --env live` (AzCtl: Setup / Cloud services, Send
+   the secrets).
+6. **The servers:** each should report again within minutes (`azctl status`, AzCtl Health). One that does
+   not holds a token the new database refuses: write a fresh one (`turso db tokens create <db> -e 30d`) as
+   `control_token` into its saved `<config>/live/servers/<name>/node.toml`, save its config disk (Setup /
+   Boot media), attach it in place of the old one and restart the server. The token server renews it from
+   then on.
+7. **Trust and the map:** `azctl secrets status`; a server that logs "row refused" gets `azctl secrets anchor
+   --all` (the keychain still holds the generations that signed the export's rows). If `azctl check` reports
+   that the servers run a newer map epoch than the database holds (a map published after the export),
+   publish nothing: that case has no procedure yet.
+8. **The customers:** a device that refreshed after the export holds a token the restored database never
+   saw and gets 401 "unknown token"; its owner adds it again from another device of the drive or with the
+   recovery kit. Payments taken after the export are missing (`azctl payments list` shows what is there):
+   compare with each provider's dashboard and settle them by hand.
+9. **Then:** `azctl backup export --offsite` at once, and the restore drill (step 12 of "The first server")
+   when things are calm.
+
+AzCtl: Runbooks / The control database is lost or damaged.
 
 ## Losing the server
 
@@ -418,6 +496,45 @@ map apply`; `azctl server drain` and `server remove` take a server out.
 
 See [RELEASES.md](RELEASES.md): build, prepare, sign, publish, `rollout start|halt|resume|status`,
 `rollback`.
+
+## A Worker release is wrong (token server, watcher)
+
+The Workers are deployed from AzCtl (Setup / Cloud services: Deploy, this computer's build or a chosen build
+folder) or with `wrangler deploy` in `iso/azworker/<worker>`. Every upload is a new version at Cloudflare.
+
+1. **Back to the version before:** Cloudflare's dashboard, Workers & Pages, the Worker, Deployments,
+   Rollback (or `npx wrangler rollback --env live` in the Worker's folder). Or in AzCtl: Choose a build… with
+   the folder of the build that ran before, then Deploy; keep the folder of every build you deploy.
+2. **The database stays as it is.** `schema apply` only adds tables and columns, so the older Worker runs
+   on the newer tables. Never undo a table change.
+3. **Check:** `azctl check`, the `token-server-errors` alert clears, a test checkout on trial.
+4. **Fix forward:** a new build, on trial first, then live.
+
+AzCtl: Runbooks / A cloud service update is wrong.
+
+## Archiving a locked drive (manual, rare)
+
+A drive unpaid for about three months (14 days writable after its period, then 90 days read-only) is locked
+by the token server: nothing is read or written, and its files stay on the servers. Moving them off the
+cluster is a manual step, for extreme cases only (the cluster needs the space). It keeps **one** copy, on
+one offline disk; nothing here deletes a customer's data, and the drive comes back when its owner proves it
+is theirs and pays.
+
+```sh
+azctl archive list                                         # every unpaid drive's timeline; locked ones and their archives
+azctl archive export <drive> --to /Volumes/<disk> --dry-run    # then without --dry-run: one file per object, a manifest, a signed summary
+azctl archive verify <drive>                               # reads it back: the signature, the manifest, every object's hash
+azctl archive release-live <drive> --dry-run               # then without: the live copy goes; the disk is now the only copy
+```
+
+Write the disk's name on it and store it safely: it is the only copy. To bring a drive back once its owner
+has proved it and paid (`archive list` shows `restore_pending` and names the disk):
+
+```sh
+azctl archive import <drive> --from /Volumes/<disk>/<archive folder> --dry-run   # then without: every object written and read back, then the drive opens
+```
+
+AzCtl has no archive page yet.
 
 ## Content reports and public links (DSA)
 
@@ -482,8 +599,10 @@ azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
 | What | What happens | What you do |
 |---|---|---|
 | Turso down | nodes serve from `control-cache.json`; writes stop after 24 h without a refresh (`turso-stale`) | nothing for the first day; `azctl check` reads the servers directly |
+| Turso lost or damaged for good | the same, until a new database holds the newest export | "The control database is lost" above |
 | Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; `azctl token` natively on a VM if it lasts longer |
 | The server's provider suspends the account or the server is lost | nothing serves until a new server runs; the off-site copy at another provider holds the ciphertext and metadata snapshots | "Losing the server" above |
 | A release is wrong | `azctl rollout halt`; `azctl rollback v1` | then fix forward with a higher version |
+| A Worker release is wrong | the token server or the watcher misbehaves | "A Worker release is wrong" above |
 | An alert in Discord or the second channel | the notice names the node or server and the problem | AzCtl's Alerts page or `azctl alerts list`: what to do is next to each; then `azctl check` and `azctl repair status` |
 | No alert for a while, healthchecks.io says the watcher is down | the cron, the Worker, its Turso token or Turso is gone, or no channel takes notices | `npx wrangler tail --env live` in `iso/azworker/watcher`; `azctl watch --dry-run` shows what it would send |
