@@ -203,39 +203,34 @@ impl AzlinS3 {
         errors::azlin(code, msg, &self.node.alt_endpoints(), &cx.rid)
     }
 
-    /// What a write the gate let through only as the owner's index rewrite ([`auth::ShrinkOnly`])
-    /// is told when its object would grow or is new: the drive state's own refusal.
-    fn held(&self, cx: &Ctx, held: &auth::ShrinkOnly) -> S3Error {
-        let alt = self.node.alt_endpoints();
-        match held.retry_after {
-            Some(secs) => errors::azlin_after(held.code, held.why, secs, &alt, &cx.rid),
-            None => errors::azlin(held.code, held.why, &alt, &cx.rid),
-        }
+    /// What a write the gate let through only as the owner's index commit ([`auth::IndexCommit`])
+    /// is told when it does not fit: the drive state's own refusal.
+    fn held(&self, cx: &Ctx, held: &auth::IndexCommit) -> S3Error {
+        errors::azlin(held.code, held.why, &self.node.alt_endpoints(), &cx.rid)
     }
 
-    /// The object at `key` an owner's index rewrite replaces, when the gate let it through only as
-    /// one ([`auth::ShrinkOnly`]): refused as the gate would have when the new one, of `size`
-    /// bytes, is larger or there is none ([`auth::shrinks`]). `Ok(None)` for any other write.
-    async fn shrink_from(
+    /// The quota an owner's index commit of `new_len` bytes at `key` carries, when the gate let
+    /// it through only as one ([`auth::IndexCommit`]): refused as the gate would have unless it
+    /// fits the drive's line ([`auth::index_put_fits`]), which its Raft entry holds it to again.
+    /// `Ok(None)` for any other write.
+    fn index_quota(
         &self,
         cx: &Ctx,
-        held: Option<&auth::ShrinkOnly>,
+        held: Option<&auth::IndexCommit>,
         bucket: &str,
         key: &str,
-        size: u64,
-    ) -> S3Result<Option<ObjectMeta>> {
+        new_len: u64,
+    ) -> S3Result<Option<QuotaCheck>> {
         let Some(held) = held else {
             return Ok(None);
         };
-        let current = self
-            .node
-            .meta_get(bucket, key, false)
-            .await
-            .map_err(|e| self.node_err(cx, e))?;
-        if !auth::shrinks(current.as_ref().map(|m| m.size), size) {
+        // as the state machine counts the owner's bytes for the quota; unread: nothing fits
+        let stored_now = self.node.sm.lock().held(bucket).unwrap_or(u64::MAX);
+        let replaced = self.node.charged_size(bucket, key, None);
+        if !auth::index_put_fits(stored_now, Some(held.frozen_at), replaced, new_len) {
             return Err(self.held(cx, held));
         }
-        Ok(current)
+        Ok(Some(held.quota(self.quota_of(bucket))))
     }
 
     async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
@@ -904,7 +899,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let cx = self.ctx(&req, "PutObject")?;
         let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
-        let held = req.extensions.get::<auth::ShrinkOnly>().copied();
+        let held = req.extensions.get::<auth::IndexCommit>().copied();
         let r = async {
             let input = req.input;
             if moved_only && !cx.caller.operator() {
@@ -927,18 +922,16 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(meta_error(&cx.rid));
             }
-            // an owner's index rewrite on a drive that takes no writes: no larger than the object
-            // it replaces (checked again once the body's size is known), and that very object
-            let from = match self
-                .shrink_from(&cx, held.as_ref(), &input.bucket, &input.key, declared)
-                .await
-            {
-                Ok(from) => from,
-                Err(e) => {
-                    Self::drain(input.body, 16 << 20).await;
-                    return Err(e);
-                }
-            };
+            // an owner's index commit on a drive that takes no writes: within the drive's line
+            // (its object's size checked again once the body is in)
+            let index_quota =
+                match self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, declared) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        Self::drain(input.body, 16 << 20).await;
+                        return Err(e);
+                    }
+                };
             if let Err(e) = self.quota_precheck(&cx, &input.bucket, Some(&input.key), declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
@@ -954,7 +947,7 @@ impl S3 for AzlinS3 {
             };
             // charged to the bucket's bytes as it comes in
             let mut body = limits::metered(Self::body_stream(input.body), cx.meter(&input.bucket));
-            let quota = self.quota_of(&input.bucket);
+            let quota = index_quota.unwrap_or_else(|| self.quota_of(&input.bucket));
             let written = match placed::write_body(
                 &self.node,
                 &input.bucket,
@@ -975,8 +968,8 @@ impl S3 for AzlinS3 {
             };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
-            if let (Some(held), Some(from)) = (&held, &from) {
-                if !auth::shrinks(Some(from.size), written.size) {
+            if let Some(held) = &held {
+                if written.size > auth::INDEX_OBJECT_MAX {
                     written.abort(&self.node).await;
                     return Err(self.held(&cx, held));
                 }
@@ -998,7 +991,7 @@ impl S3 for AzlinS3 {
                 input.bucket.clone(),
                 input.key.clone(),
                 meta,
-                if_match_value(input.if_match.as_ref()).or(from.map(|m| m.etag)),
+                if_match_value(input.if_match.as_ref()),
                 none_match_any(input.if_none_match.as_ref()),
             );
             // a bucket move's late write replaces only the mover's copy (OD21)
@@ -1751,7 +1744,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
         let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
-        let held = req.extensions.get::<auth::ShrinkOnly>().copied();
+        let held = req.extensions.get::<auth::IndexCommit>().copied();
         let r = async {
             let input = req.input;
             let up = self
@@ -1790,20 +1783,18 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
-            // an owner's index rewrite on a drive that takes no writes: no larger than the object
-            // it replaces, and that very object
+            // an owner's index commit on a drive that takes no writes: within the drive's line
             let size = complete_size(&up, &parts);
-            let from = self
-                .shrink_from(&cx, held.as_ref(), &input.bucket, &input.key, size)
-                .await?;
-            let quota = self.quota_of(&input.bucket);
+            let index_quota =
+                self.index_quota(&cx, held.as_ref(), &input.bucket, &input.key, size)?;
+            let quota = index_quota.unwrap_or_else(|| self.quota_of(&input.bucket));
             let complete = RaftRequest::MultipartComplete {
                 bucket: input.bucket.clone(),
                 key: input.key.clone(),
                 upload_id: input.upload_id,
                 parts,
                 at: now(),
-                if_match: if_match_value(input.if_match.as_ref()).or(from.map(|m| m.etag)),
+                if_match: if_match_value(input.if_match.as_ref()),
                 if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                 quota,
             };

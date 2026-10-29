@@ -1,8 +1,9 @@
 //! A node's signed statement of what a bucket holds: HeadBucket sends it in
 //! [`USAGE_PROOF_HEADER`] and an app hands it to the token server when it moves its drive to a
 //! smaller tier, so the token server decides whether the data fits on the node's count and not
-//! on the app's word. The control database keeps no bucket's usage (`quota_usage` names no
-//! bucket); the token server sees one bucket's figure only when its owner asks for the move.
+//! on the app's word. The control database keeps no bucket's usage in the clear (`quota_usage`
+//! names no bucket; `bucket_frozen` holds a read-only bucket's bytes sealed to its block); the
+//! token server sees one bucket's figure only when its owner asks for the move.
 
 use crate::keys::{ed, Seed};
 use crate::rowsig::Msg;

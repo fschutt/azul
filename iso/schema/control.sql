@@ -469,6 +469,10 @@ create table if not exists quota_usage (       -- the leader node of each block,
   block_id integer not null, at integer not null,          -- at: the hour's start
   quota_bytes integer not null, buckets integer not null, stored_bytes integer not null,
   primary key (block_id, at, quota_bytes));
+create table if not exists bucket_frozen (     -- CONTRACT27: a read-only bucket's stored bytes when it turned read-only, written once by its block's leader, dropped when it takes writes again
+  bucket text primary key,
+  sealed text not null,                                    -- the bytes (decimal), sealed to the bucket's block key: no bucket's usage in the clear
+  at integer not null);                                    -- when the leader recorded it
 create table if not exists capacity_refusals ( -- checkouts refused because a tier did not fit: demand while it is closed
   day integer not null, tier text not null, n integer not null default 0,
   primary key (day, tier));

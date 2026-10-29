@@ -612,6 +612,20 @@ pub struct ControlSnapshot {
     /// in a cache from before.
     #[serde(default)]
     pub cluster_blocks: Vec<ClusterBlock>,
+    /// The held buckets' stored bytes when they turned read-only, as their blocks' leader
+    /// recorded them (`bucket_frozen`, sealed); none in a cache from before.
+    #[serde(default)]
+    pub frozen: Vec<FrozenBytes>,
+}
+
+/// A read-only bucket's stored bytes when it turned read-only, as its block's leader recorded
+/// them once (`bucket_frozen`): the decimal bytes sealed to the bucket's block key, so the
+/// control database keeps no bucket's usage in the clear ([`crate::usage`]). An owner's index
+/// commits on the drive may go a fixed allowance past them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FrozenBytes {
+    pub bucket: String,
+    pub sealed: String,
 }
 
 /// Another block of a node's cluster ([`ControlSnapshot::cluster_blocks`]).
@@ -843,6 +857,11 @@ impl ControlSnapshot {
 
     pub fn moved_away(&self, name: &str) -> bool {
         self.moved_away.iter().any(|b| b == name)
+    }
+
+    /// Whether the leader recorded `name`'s bytes at its freeze ([`FrozenBytes`]).
+    pub fn frozen_recorded(&self, name: &str) -> bool {
+        self.frozen.iter().any(|f| f.bucket == name)
     }
 
     pub fn moving_in(&self, name: &str) -> bool {

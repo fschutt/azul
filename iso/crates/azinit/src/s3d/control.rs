@@ -49,6 +49,9 @@ pub struct Unsealed {
     /// Long-lived access keys: id -> (secret, row, the generation that signed the row; none while
     /// no generation is known).
     pub access_keys: HashMap<String, (String, AccessKey, Option<u32>)>,
+    /// The read-only buckets' stored bytes at their freeze (`bucket_frozen`), unsealed with their
+    /// block's key: bucket -> bytes.
+    pub frozen_bytes: HashMap<String, u64>,
     /// Which slot this node holds, from its `nodes` row.
     pub my_slot: Option<u32>,
     /// This node's own `nodes` row. None before the first poll that found it; s3d waits for it at
@@ -70,6 +73,11 @@ impl Unsealed {
     /// Share grant `id` (S14), as verified.
     pub fn share_grant(&self, id: &str) -> Option<&azlin_proto::control::ShareGrant> {
         self.snap.share_grant(id)
+    }
+    /// What read-only bucket `name` stored when it turned read-only, as its block's leader
+    /// recorded it; none until it did.
+    pub fn frozen_bytes(&self, name: &str) -> Option<u64> {
+        self.frozen_bytes.get(name).copied()
     }
     /// Whether credentials of generation `gen` count at `at`: trusted and not retired (every
     /// generation while none is known).
@@ -352,6 +360,7 @@ impl Control {
             epoch_secrets: Vec::new(),
             cluster_secrets: BTreeMap::new(),
             access_keys: HashMap::new(),
+            frozen_bytes: HashMap::new(),
             my_slot: None,
             my_node: None,
             trust: master::evaluate(&[], &[], &[]),
@@ -824,6 +833,28 @@ impl Control {
             let secret = String::from_utf8_lossy(&b).to_string();
             access_keys.insert(k.id.clone(), (secret, k.clone(), signer));
         }
+        // the bytes at each read-only bucket's freeze, sealed to its block's key
+        let mut frozen_bytes = HashMap::new();
+        for f in &snap.frozen {
+            let block = snap.bucket(&f.bucket).map(|b| b.block_id);
+            let Some(bk) = block.map_or(block_key.as_ref(), key_of) else {
+                continue;
+            };
+            let bytes = bk
+                .unseal_b64(&f.sealed)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|t| t.trim().parse::<u64>().ok());
+            match bytes {
+                Some(bytes) => {
+                    frozen_bytes.insert(f.bucket.clone(), bytes);
+                }
+                None => self.log_once(format!(
+                    "bucket_frozen of {} does not unseal with its block's key: its owner's index commits wait",
+                    f.bucket
+                )),
+            }
+        }
         let unsealed = Unsealed {
             my_slot: my_node.as_ref().map(|n| n.slot),
             my_node,
@@ -832,6 +863,7 @@ impl Control {
             epoch_secrets,
             cluster_secrets,
             access_keys,
+            frozen_bytes,
             trust,
             overlap: cfg.overlap,
         };
@@ -1114,6 +1146,28 @@ impl Control {
                 last.snap.share_grants.clone()
             }
         };
+        // The bytes of the held read-only buckets at their freeze (sealed; the nodes' own rows),
+        // asked for on their own: a database before the table keeps the poll whole and what the
+        // last poll saw.
+        let frozen = match c
+            .query(
+                &format!("select bucket_frozen.bucket as bucket, bucket_frozen.sealed as sealed from bucket_frozen join buckets on buckets.name = bucket_frozen.bucket where buckets.block_id in ({held})"),
+                vec![],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .iter()
+                .map(|r| azlin_proto::control::FrozenBytes {
+                    bucket: r.str("bucket"),
+                    sealed: r.str("sealed"),
+                })
+                .collect(),
+            Err(e) => {
+                log::debug!("control: bucket_frozen: {e}");
+                self.get().snap.frozen.clone()
+            }
+        };
         // the generations once more, read after the rows: a row re-signed by a new generation right
         // after its activation is never judged by a list from before that activation
         let again = c
@@ -1227,6 +1281,7 @@ impl Control {
         snap.sigs.extend(sigs_tls);
         snap.share_grants = share_grants;
         snap.sigs.extend(sigs_shares);
+        snap.frozen = frozen;
         snap.node_config = res(9)
             .iter()
             .map(|r| (r.str("key"), r.str("value")))

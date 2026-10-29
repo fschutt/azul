@@ -86,6 +86,8 @@ pub const NODE_WRITES: &[&str] = &[
     "event_rollups",
     "event_archives",
     "quota_usage",
+    // CONTRACT27: a read-only bucket's bytes at its freeze, sealed to its block, by its leader
+    "bucket_frozen",
     "node_logs",
     "node_boot",
     "disk_states",

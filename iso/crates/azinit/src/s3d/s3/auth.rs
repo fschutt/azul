@@ -9,6 +9,7 @@ use std::sync::Arc;
 use azlin_proto::control::LinkBlock;
 use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
 use azlin_proto::errors::AzlinError;
+use azlin_proto::raft::{QuotaCheck, StoredBytes};
 use s3s::access::{S3Access, S3AccessContext};
 use s3s::auth::{S3Auth, SecretKey};
 use s3s::path::S3Path;
@@ -385,39 +386,38 @@ pub fn read_only_owner_deletes(
         && drive_member(caller)
 }
 
-/// A synced folder's index under its prefix (azcloud-kit `sync::remote::index_key`): the commit
-/// point of a sync, whose deletes rewrite it.
-pub const SYNC_INDEX: &str = ".azlin/index.json";
+/// Everything of an encrypted drive's index (azul-storage `meta::keys::ROOT`): its manifest (a
+/// compare-and-swap), its log entries, packs and their idx, checkpoints and leases. Not the
+/// drive's keys, drops, shares or period state, and not a file's bytes (`data/`).
+pub const INDEX_PREFIX: &str = ".azlin/meta/";
 
-/// The manifest of an encrypted drive's index (azul-storage `meta::keys::MANIFEST`): the object of
-/// that index replaced at its own key (a compare-and-swap). Its log entries and packs are new
-/// objects at new keys.
-pub const META_MANIFEST: &str = ".azlin/meta/manifest";
+/// How far an owner's index commits may take a read-only drive's stored bytes past what it stored
+/// when it turned read-only: deletes go on, files do not come in.
+pub const INDEX_ALLOWANCE: u64 = 64 << 20;
 
-/// Whether `key` is an index object a drive rewrites at its own key ([`SYNC_INDEX`] at the root
-/// or under a prefix, [`META_MANIFEST`]).
+/// The largest object an owner's index commit on a read-only drive may write.
+pub const INDEX_OBJECT_MAX: u64 = 64 << 20;
+
+/// Whether `key` is an object of the drive's index ([`INDEX_PREFIX`]).
 pub fn is_index_key(key: &str) -> bool {
-    key == META_MANIFEST
-        || key == SYNC_INDEX
-        || key
-            .strip_suffix(SYNC_INDEX)
-            .is_some_and(|prefix| prefix.ends_with('/'))
+    key.len() > INDEX_PREFIX.len() && key.starts_with(INDEX_PREFIX)
 }
 
-/// Whether a credential is the drive owner's: one of its devices, not an access link, a share's
-/// grantee, a long-lived key or the operator.
+/// Whether a credential is one of the drive owner's devices: not an access link, a share's
+/// grantee, a long-lived key or the operator. Read-only or not: a device's credential is minted
+/// read-only while its drive is unpaid.
 fn drive_owner(caller: &Caller) -> bool {
     drive_member(caller) && caller.share().is_none()
 }
 
-/// Whether a write a drive's state refuses passes as its owner's delete on a drive whose deletes
-/// are commits of its index (an encrypted drive, a synced folder): a PutObject or a multipart
-/// upload's completion of an index object ([`is_index_key`]) from the owner's devices, on a drive
-/// that keeps its owner's deletes (`read_only` unpaid or the operator's hold, or no reason but a
-/// bucket move's freeze, `frozen`). The operation takes it only when the new object is no larger
-/// than the one it replaces ([`shrinks`], [`ShrinkOnly`]): entries go, nothing is stored. A part
-/// or a new object stores bytes and is refused.
-pub fn shrink_only(
+/// Whether a write the drive's state refuses passes as its owner's index commit - on an
+/// encrypted drive a delete is one (a pack and its idx, a log entry, a larger manifest), then
+/// the deletes of the file's `data/` objects: a PutObject or a multipart upload's completion
+/// under [`INDEX_PREFIX`] from the owner's devices, on an unpaid drive or one the operator holds.
+/// Not in a bucket move's freeze (`frozen`), a lockdown or a locked drive. The operation takes it
+/// only within the drive's allowance ([`index_put_fits`], [`IndexCommit`]); a part or a copy
+/// stores bytes no commit names and is refused.
+pub fn index_commit(
     op: &str,
     key: Option<&str>,
     read_only: Option<azlin_proto::control::ReadOnlyWhy>,
@@ -425,31 +425,53 @@ pub fn shrink_only(
     caller: &Caller,
 ) -> bool {
     use azlin_proto::control::ReadOnlyWhy;
-    let rewrite =
-        matches!(op, "PutObject" | "CompleteMultipartUpload") && key.is_some_and(is_index_key);
-    if !rewrite || !drive_owner(caller) {
+    matches!(op, "PutObject" | "CompleteMultipartUpload")
+        && key.is_some_and(is_index_key)
+        && !frozen
+        && matches!(read_only, Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator))
+        && drive_owner(caller)
+}
+
+/// Whether an index object of `new_len` bytes, replacing one of `replaced_len` (0: none), fits a
+/// read-only drive that stores `stored_now` bytes and stored `frozen_at` when it turned
+/// read-only (`None`: not recorded yet, so nothing fits): the drive stays within
+/// [`INDEX_ALLOWANCE`] of that, and the object is at most [`INDEX_OBJECT_MAX`].
+pub fn index_put_fits(
+    stored_now: u64,
+    frozen_at: Option<u64>,
+    replaced_len: u64,
+    new_len: u64,
+) -> bool {
+    let Some(frozen_at) = frozen_at else {
         return false;
-    }
-    match read_only {
-        Some(why) => matches!(why, ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator),
-        None => frozen,
-    }
+    };
+    new_len <= INDEX_OBJECT_MAX
+        && stored_now
+            .saturating_sub(replaced_len)
+            .saturating_add(new_len)
+            <= frozen_at.saturating_add(INDEX_ALLOWANCE)
 }
 
-/// Whether an index object of `new` bytes may replace the one of `current` bytes (`None`: there
-/// is none) on a drive that takes no writes: never a larger one, never a new one.
-pub fn shrinks(current: Option<u64>, new: u64) -> bool {
-    current.is_some_and(|current| new <= current)
-}
-
-/// A write the gate let through only as the owner's index rewrite ([`shrink_only`]): the
-/// operation refuses it with the drive state's own code when the object would grow or is new.
+/// A write the gate let through only as the owner's index commit ([`index_commit`]): the
+/// operation refuses it with the drive state's own code unless it fits ([`index_put_fits`]),
+/// and its write carries the drive's line as its quota.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShrinkOnly {
+pub struct IndexCommit {
     pub code: AzlinError,
     pub why: &'static str,
-    /// The `Retry-After` of a bucket move's freeze.
-    pub retry_after: Option<u64>,
+    /// What the drive stored when it turned read-only, as its block's leader recorded it.
+    pub frozen_at: u64,
+}
+
+impl IndexCommit {
+    /// The quota the commit's write carries: the drive's own, and never past its line.
+    pub fn quota(&self, quota: QuotaCheck) -> QuotaCheck {
+        let line = self.frozen_at.saturating_add(INDEX_ALLOWANCE);
+        match quota {
+            QuotaCheck::Enforce(StoredBytes(q)) => QuotaCheck::Enforce(StoredBytes(q.min(line))),
+            exempt => exempt,
+        }
+    }
 }
 
 /// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads and lists,
@@ -722,21 +744,22 @@ impl S3Access for Auth {
                 // write_gate.
                 let read_only = gate_reason(read_only, operator);
                 let frozen = st.snap.move_frozen(b, row.block_id);
-                // the owner's delete on a drive whose deletes rewrite its index: taken by the
-                // operation only when the index object does not grow (shrink_only)
-                let shrink = shrink_only(&op, key.as_deref(), read_only, frozen, &caller);
+                // the owner's index commit on a read-only drive (an encrypted drive's delete):
+                // taken by the operation only within the drive's allowance (index_commit)
+                let commit = index_commit(&op, key.as_deref(), read_only, frozen, &caller);
                 let mut held = None;
                 match write_gate(&op, read_only, row.lockdown_until, now()) {
                     WriteGate::Open => {}
                     WriteGate::ReadOnly(reason) => {
                         let (code, why) = read_only_refusal(reason);
-                        if !shrink {
+                        // nothing fits before the leader recorded the bytes at the freeze
+                        let Some(frozen_at) = st.frozen_bytes(b).filter(|_| commit) else {
                             return Err(errors::azlin(code, why, &alt, &rid));
-                        }
-                        held = Some(ShrinkOnly {
+                        };
+                        held = Some(IndexCommit {
                             code,
                             why,
-                            retry_after: None,
+                            frozen_at,
                         });
                     }
                     WriteGate::DeletePaused(left) => {
@@ -765,20 +788,13 @@ impl S3Access for Auth {
                 }
                 // a bucket move's write freeze, its own knob (OD21): the client waits a moment
                 if move_freeze_refuses(&op, operator, frozen) {
-                    if !shrink {
-                        return Err(errors::azlin_after(
-                            AzlinError::Maintenance,
-                            MOVE_FROZEN,
-                            MOVE_FREEZE_RETRY_SECS,
-                            &alt,
-                            &rid,
-                        ));
-                    }
-                    held.get_or_insert(ShrinkOnly {
-                        code: AzlinError::Maintenance,
-                        why: MOVE_FROZEN,
-                        retry_after: Some(MOVE_FREEZE_RETRY_SECS),
-                    });
+                    return Err(errors::azlin_after(
+                        AzlinError::Maintenance,
+                        MOVE_FROZEN,
+                        MOVE_FREEZE_RETRY_SECS,
+                        &alt,
+                        &rid,
+                    ));
                 }
                 if let Some(held) = held {
                     cx.extensions_mut().insert(held);

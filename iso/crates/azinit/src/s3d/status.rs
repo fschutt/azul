@@ -1484,6 +1484,89 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .collect()
 }
 
+/// What the leader writes to `bucket_frozen` ([`frozen_stmts`]): `(bucket, its stored bytes now)`
+/// for each read-only bucket of `ours` it has not `recorded` yet, and the recorded ones that take
+/// writes again. A deleted bucket, one of another cluster and one whose bytes do not read are left
+/// alone. An owner's index commits on a read-only drive may go a fixed allowance past these bytes
+/// (s3 auth `index_commit`).
+pub(crate) fn frozen_changes(
+    buckets: &[azlin_proto::control::Bucket],
+    recorded: &std::collections::BTreeSet<String>,
+    ours: impl Fn(&azlin_proto::control::Bucket) -> bool,
+    held: impl Fn(&str) -> Option<u64>,
+) -> (Vec<(String, u64)>, Vec<String>) {
+    let mut record = Vec::new();
+    let mut thawed = Vec::new();
+    for b in buckets.iter().filter(|b| b.deleted_at.is_none() && ours(b)) {
+        let known = recorded.contains(&b.name);
+        if b.read_only && !known {
+            if let Some(bytes) = held(&b.name) {
+                record.push((b.name.clone(), bytes));
+            }
+        } else if !b.read_only && known {
+            thawed.push(b.name.clone());
+        }
+    }
+    (record, thawed)
+}
+
+/// The leader's `bucket_frozen` statements ([`frozen_changes`]): each read-only bucket of its
+/// cluster that has no record gets its stored bytes now (as the state machine counts them for the
+/// quota), sealed to the bucket's block key so the control database holds no bucket's usage in
+/// the clear; written once ("insert or ignore") and dropped once the bucket takes writes again.
+fn frozen_stmts(node: &Node, t: i64) -> Vec<Stmt> {
+    let control = node.control.get();
+    let Some(own) = control.block().cloned() else {
+        return Vec::new();
+    };
+    let key_of = |block: i64| -> Option<String> {
+        if block == own.id {
+            return Some(own.box_pubkey.clone());
+        }
+        control
+            .snap
+            .cluster_blocks
+            .iter()
+            .find(|c| c.block.id == block)
+            .map(|c| c.block.box_pubkey.clone())
+    };
+    let recorded: std::collections::BTreeSet<String> = control
+        .snap
+        .frozen
+        .iter()
+        .map(|f| f.bucket.clone())
+        .collect();
+    let (record, thawed) = {
+        let db = node.sm.lock();
+        frozen_changes(
+            &control.snap.buckets,
+            &recorded,
+            |b| key_of(b.block_id).is_some(),
+            |name| db.held(name).ok(),
+        )
+    };
+    let mut stmts = Vec::new();
+    for (bucket, bytes) in record {
+        let key = control.bucket(&bucket).and_then(|b| key_of(b.block_id));
+        let Some(Ok(sealed)) =
+            key.map(|k| azlin_proto::keys::seal_to_b64(&k, bytes.to_string().as_bytes()))
+        else {
+            continue;
+        };
+        stmts.push(Stmt::new(
+            "insert or ignore into bucket_frozen(bucket, sealed, at) values(?1, ?2, ?3)",
+            args![bucket, sealed, t],
+        ));
+    }
+    for bucket in thawed {
+        stmts.push(Stmt::new(
+            "delete from bucket_frozen where bucket = ?1",
+            args![bucket],
+        ));
+    }
+    stmts
+}
+
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
 /// hourly, block stats every 5 minutes and the quota report hourly from the leader.
 /// What a heartbeat tells that `azctl status` and `map progress` show at once: whether the node
@@ -1527,6 +1610,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut map_column_warned = false;
     let mut protocol_column_warned = false;
     let mut pg_column_warned = false;
+    let mut frozen_table_warned = false;
     let mut last_role = "";
     // the first report goes out as soon as the control plane answers, not an interval after the
     // start: until a node's first heartbeat, `azctl status` shows it down ("heartbeat never")
@@ -1726,6 +1810,19 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     if !map_column_warned {
                         log::warn!(target: "azlin::heartbeat", "node_status.map_epoch not written: {e} (`azctl schema apply`)");
                         map_column_warned = true;
+                    }
+                }
+            }
+            // the leader's record of each read-only bucket's bytes at its freeze (CONTRACT27):
+            // a database before the table refuses these alone
+            if m.state == openraft::ServerState::Leader {
+                let frozen = frozen_stmts(&node, t);
+                if !frozen.is_empty() {
+                    if let Err(e) = client.execute_many(&frozen).await {
+                        if !frozen_table_warned {
+                            log::warn!(target: "azlin::heartbeat", "bucket_frozen not written: {e} (`azctl schema apply`)");
+                            frozen_table_warned = true;
+                        }
                     }
                 }
             }
