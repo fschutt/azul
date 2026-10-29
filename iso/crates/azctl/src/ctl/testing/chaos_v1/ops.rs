@@ -357,13 +357,28 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         )
         .await;
     tokio::time::sleep(r.cx.hold(15)).await;
+    // Two designs are right: the node keeps serving reads and refuses writes with 503, or it
+    // exits so that init starts it again once it can work (REVIEW27 R04). Wrong is a node that
+    // runs on and answers 500 or nothing: Raft stopped behind a /health that says 200.
+    let alive_while_full = node_alive(r).is_ok();
     suite
-        .run("reads go on while the SSD is full", || r.reads_back(&before))
+        .run(
+            "reads go on while the SSD is full (or the node exited for init to restart)",
+            || async {
+                if node_alive(r).is_err() {
+                    return Ok("the node exited".into());
+                }
+                r.reads_back(&before).await
+            },
+        )
         .await;
     suite
         .run(
             "a write is answered within a minute: acknowledged, or refused with 503",
             || async {
+                if node_alive(r).is_err() {
+                    return Ok("the node exited".into());
+                }
                 let st = put_answer(r, &format!("chaos-store/{}/while-full", r.sc.name)).await?;
                 if st == 200 || st == 503 {
                     Ok(format!("{st}"))
@@ -375,20 +390,34 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
         .await;
     suite
         .run(
-            "a snapshot asked for while the SSD is full fails without breaking the node",
+            "a snapshot asked for while the SSD is full breaks nothing",
             || async {
+                if node_alive(r).is_err() {
+                    return Ok("the node exited".into());
+                }
                 let asked = dh::admin_post(&r.node, "/admin/snapshot", json!({})).await;
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                node_alive(r)?;
                 Ok(format!("the snapshot: {}", asked.unwrap_or_else(|e| e)))
             },
         )
         .await;
-    suite.run("the node still runs", || async { node_alive(r) }).await;
     suite.run("the space comes back", || async { unfill(&ssd) }).await;
+    suite
+        .run("a node that exited is started again, as init would", || async {
+            if node_alive(r).is_ok() {
+                return Ok(if alive_while_full {
+                    "it never stopped".to_string()
+                } else {
+                    "it runs".to_string()
+                });
+            }
+            r.start()?;
+            r.routed(Duration::from_secs(90)).await
+        })
+        .await;
     let after = format!("chaos-store/{}/after/", r.sc.name);
     suite
-        .run("writes resume within 60 s, without a restart", || {
+        .run("writes resume within 60 s, without an operator", || {
             writes_resume(r, &after, Duration::from_secs(60))
         })
         .await;

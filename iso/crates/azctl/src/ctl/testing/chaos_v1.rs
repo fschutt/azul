@@ -1181,7 +1181,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     StoreScenario {
         name: "meta-ssd-full",
         injects: "the metadata SSD fills up under load (a small filesystem of its own: an HFS+ image on macOS, a tmpfs on Linux), a snapshot is asked for, then the space comes back",
-        expect: "reads go on; a write is acknowledged or refused with 503 within a minute, never a 500 or a hang; the node keeps running; a failed snapshot breaks nothing; once there is space, writes resume without a restart and a snapshot succeeds; nothing acknowledged is lost",
+        expect: "reads go on and a write is acknowledged or refused with 503 within a minute, never a 500 or a hang; or the node exits so that init starts it again (REVIEW27 R04), never runs on with its Raft stopped; once there is space, writes resume without an operator and a snapshot succeeds; nothing acknowledged is lost",
         events: &["meta_corrupt|disk_full|meta_full"],
         alert: None,
         needs: INGEST,
