@@ -56,7 +56,7 @@ end runs them.
 | R26 | chaos | `r26-restart-mid-backfill`; engine companion `pg::review27::r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost` | fixed by 56e32614 |
 | R27 | integration | `store::shard::review27::r27_one_disk_slow_to_open_does_not_keep_the_others_closed` | fixed by 42493f5d |
 | R28 | integration | `meta::logstore::review27::r28_a_copy_that_failed_one_write_catches_up_without_a_restart` | fixed by ae9ac489 |
-| R29 | unit (source) | `review27::r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer` | open |
+| R29 | unit (source) | `review27::r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer` | fixed: the propose arm refuses them from a peer (NODEFRONT27) |
 | R30 | unit | `store::shard::writer::review27::r30_a_batch_of_tiny_shards_never_writes_more_than_the_tail_clear_between_two_syncs` | fixed by 8e67d528 |
 | R31 | integration | `store::shard::review27::r31_an_index_that_cannot_be_opened_for_a_passing_reason_is_not_moved_aside` | fixed by 19dee1fa |
 | R32 | integration | `store::shard::review27::r32_a_failed_disk_that_hangs_does_not_hold_up_reads_the_other_disks_answer` | fixed by 29b5f80b |

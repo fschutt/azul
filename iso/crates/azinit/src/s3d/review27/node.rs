@@ -100,7 +100,6 @@ fn call_args<'a>(code: &'a str, call: &str) -> Vec<&'a str> {
 /// propose Retention, BucketPurge and FoundGroup: the propose arm (or a function it calls) must
 /// refuse them from a peer.
 #[test]
-#[ignore = "R29 open: /rpc/propose applies Retention, BucketPurge and FoundGroup sent by any pinned peer"]
 fn r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer() {
     let sources = [
         code(include_str!("../mod.rs")),

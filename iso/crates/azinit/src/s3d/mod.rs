@@ -1040,6 +1040,21 @@ impl Node {
             }
             ("POST", "/rpc/propose") => {
                 let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
+                // REVIEW27 R29: only the leader's own ticks propose these. From a peer (any pinned
+                // key, another block's or a non-voter's, a deposed leader whose clock runs ahead)
+                // a Retention { purge: [(b, i64::MAX)] } would purge every deleted version now and
+                // a BucketPurge wipe a live bucket: refused, never applied as sent
+                if matches!(
+                    p.request,
+                    RaftRequest::Retention { .. }
+                        | RaftRequest::BucketPurge { .. }
+                        | RaftRequest::FoundGroup { .. }
+                ) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "Retention, BucketPurge and FoundGroup come from the leader's own ticks, never from a peer".into(),
+                    ));
+                }
                 if let Some(slot) = cluster::caller::slot_claim(&p.request) {
                     self.speaks_for_itself(peer, "propose", self.node_for_slot(slot))?;
                 }
