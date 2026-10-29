@@ -161,9 +161,9 @@ fn the_limit_across_isolates_refuses_and_a_limiter_that_fails_lets_the_request_t
     assert_ne!(r.status, 429, "a failed limiter lets it through");
     let r = ready(svc.handle(from("192.0.2.9", "/v1/drives/d_x/credentials"), T));
     assert_ne!(r.status, 429);
-    let asked = asked.lock().unwrap().clone();
+    let seen = asked.lock().unwrap().clone();
     assert_eq!(
-        asked,
+        seen,
         vec![
             (Class::Strict, "checkout:2001:db8:1:2::/64".to_string()),
             (Class::Strict, "checkout:192.0.2.8".to_string()),
@@ -179,6 +179,7 @@ fn the_limit_across_isolates_refuses_and_a_limiter_that_fails_lets_the_request_t
         T,
     ));
     assert_ne!(r.status, 429);
+    assert_eq!(asked.lock().unwrap().len(), 3, "a read asks no limiter");
 }
 
 #[test]
