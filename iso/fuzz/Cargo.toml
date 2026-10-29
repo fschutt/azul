@@ -14,6 +14,9 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
 azlin-proto = { path = "../crates/azlin-proto" }
+# the token server's router and the payment providers' webhook parsers
+azlin-token = { path = "../crates/azlin-token" }
+azlin-contract = { path = "../../../azul/examples/azlin-contract" }
 # the S3 front (s3_config, the stub store) and the store's pure parts
 azinit = { path = "../crates/azinit", features = ["fuzzing"] }
 s3s = "=0.17.0"
@@ -174,5 +177,17 @@ doc = false
 [[bin]]
 name = "disk_health"
 path = "fuzz_targets/disk_health.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "token_router"
+path = "fuzz_targets/token_router.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "token_webhooks"
+path = "fuzz_targets/token_webhooks.rs"
 test = false
 doc = false

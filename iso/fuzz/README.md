@@ -37,3 +37,10 @@ AzDrive's client-side compression (azul's `examples/azlin-compress` and `example
 | `compress_records` | the record stream of both transforms (literal, Lepton, deflate, PNG IDAT, nested) decoded directly |
 | `preflate_recreate` | the deflate rebuild from a real stream's plain text with damaged corrections: an error or at most the stated length |
 | `preflate_analyze` | the deflate analysis of untrusted data: an error, or corrections that rebuild exactly the bytes it consumed |
+
+The token server (`crates/azlin-token`):
+
+| target | what |
+|---|---|
+| `token_router` | any request through `Service::handle` (routes' own words and ids mixed with the fuzzer's text, JSON bodies with the fields the routes read, the dev provider's webhook signed or not, the client's hello, any client address) over a control database without rows: an answer with an HTTP status, never a panic |
+| `token_webhooks` | each payment provider's webhook check (Stripe, GoCardless, KOMOJU, dLocal, EBANX's notification), its body signed as the provider would sign it or not, so the parsers behind the signature see every input |
