@@ -91,8 +91,8 @@ create table if not exists deletes(pg integer not null, chunk blob not null, buc
   at integer not null, primary key(pg, chunk));
 create table if not exists degraded(pg integer not null, chunk blob not null, missing integer not null,
   at integer not null, primary key(pg, chunk));
-create table if not exists purges(bucket text not null, key text not null, version integer not null,
-  at integer not null);
+create table if not exists purges(seq integer primary key autoincrement, bucket text not null,
+  key text not null, version integer not null, at integer not null);
 create index if not exists purges_at on purges(at);
 create table if not exists liveness(kind integer not null, id integer not null, state blob not null,
   reporter integer not null, at integer not null, primary key(kind, id));
@@ -207,6 +207,22 @@ fn migrate(conn: &Connection) -> Result<()> {
         if !columns(table)?.iter().any(|c| c == "writer") {
             conn.execute_batch(&format!("alter table {table} add column writer text"))?;
         }
+    }
+    // the purge log's numbers (the off-site copier's cursor) never start again: an
+    // autoincrement key outlives the 30-day cleanup that empties the table, and VACUUM keeps it
+    // (R13); a log from before it keeps its numbers
+    if !columns("purges")?.iter().any(|c| c == "seq") {
+        conn.execute_batch(
+            "begin;
+             create table purges_seq(seq integer primary key autoincrement, bucket text not null,
+               key text not null, version integer not null, at integer not null);
+             insert into purges_seq(seq, bucket, key, version, at)
+               select rowid, bucket, key, version, at from purges order by rowid;
+             drop table purges;
+             alter table purges_seq rename to purges;
+             create index if not exists purges_at on purges(at);
+             commit;",
+        )?;
     }
     Ok(())
 }
@@ -1370,7 +1386,7 @@ impl MetaDb {
     /// Purged versions after the purge log position `after`, oldest first.
     pub fn purges_after(&self, after: i64, limit: usize) -> Result<Vec<PurgeRow>> {
         let mut st = self.conn.prepare(
-            "select rowid, bucket, key, version, at from purges where rowid > ?1 order by rowid limit ?2",
+            "select seq, bucket, key, version, at from purges where seq > ?1 order by seq limit ?2",
         )?;
         let rows = st.query_map(params![after, limit as i64], |r| {
             Ok(PurgeRow {
@@ -2603,6 +2619,48 @@ mod tests {
 
     /// A quota no test write comes near.
     const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+    /// R13: the purge log is the off-site copier's cursor. It was numbered by SQLite's rowid,
+    /// which starts again at 1 once the 30-day cleanup empties the table (and a VACUUM may
+    /// renumber it), so a copier that had read up to 3 skipped the next three purges for good.
+    /// Its numbers never start again now.
+    #[test]
+    fn the_purge_log_numbers_never_start_again() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let put = |seed: u8| RaftRequest::Put {
+            bucket: "b".into(),
+            key: "k".into(),
+            meta: meta("e", seed),
+            if_match: None,
+            if_none_match_any: false,
+            quota: ROOMY,
+        };
+        let purge = |at: i64, before: i64| RaftRequest::Retention {
+            at,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: vec![("b".into(), before)],
+        };
+        apply(&mut db, 1, put(1));
+        apply(&mut db, 2, put(2));
+        apply(&mut db, 3, purge(1_000, 1_000));
+        let first = db.purges_after(0, 10).unwrap();
+        assert_eq!(first.len(), 1, "the overwritten version purged");
+        let last = first[0].seq;
+        // a quiet month: the cleanup empties the log
+        apply(&mut db, 4, purge(1_000 + 31 * 86_400, 0));
+        assert!(db.purges_after(0, 10).unwrap().is_empty());
+        apply(&mut db, 5, put(3));
+        apply(&mut db, 6, purge(1_000 + 32 * 86_400, 1_000 + 32 * 86_400));
+        let next = db.purges_after(0, 10).unwrap();
+        assert_eq!(next.len(), 1);
+        assert!(next[0].seq > last, "{} after {last}", next[0].seq);
+        assert_eq!(
+            db.purges_after(last, 10).unwrap(),
+            next,
+            "a copier at {last} sees it"
+        );
+    }
 
     /// meta.db lies on the first data disk of a server without an SSD: like a disk's index it
     /// keeps its WAL index in the process's memory, not in a `-shm` file mapped from that disk,
