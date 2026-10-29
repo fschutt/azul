@@ -209,6 +209,8 @@ pub struct PgEngine {
     settled_epoch: Mutex<Option<u64>>,
     /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
     unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
+    /// Lost chunks the off-site repair cannot bring back now ([`PgEngine::set_unrecoverable`]).
+    unrecoverable: Mutex<HashSet<[u8; 16]>>,
     /// The metadata's chunk lists ([`PgEngine::set_catalog`]): a short chunk none of them holds
     /// is an orphan of a failed write, not a loss.
     catalog: Mutex<Option<Arc<dyn check::Catalog>>>,
@@ -270,6 +272,7 @@ impl PgEngine {
             left_out: Mutex::new(BTreeSet::new()),
             settled_epoch: Mutex::new(None),
             unreadable: Mutex::new(HashSet::new()),
+            unrecoverable: Mutex::new(HashSet::new()),
             committed: Mutex::new(Vec::new()),
             catalog: Mutex::new(None),
         }
@@ -332,6 +335,22 @@ impl PgEngine {
             log::warn!(target: "azlin::pg_repair", "disks advised to drain: {disks:?} (were {:?}): their shards move away", *d);
             *d = disks;
         }
+    }
+
+    /// The lost chunks the off-site repair found it cannot bring back now: no object holds them
+    /// any more (purged garbage, a failed write's leftovers), or the copy lacks them until its
+    /// cursor moves past their version. The passes still count them lost but name only the
+    /// others for the off-site repair ([`LOST_PER_PASS`]), so 16 chunks that can never come back
+    /// do not hold back the ones the copy has. Replaces the last set.
+    pub fn set_unrecoverable(&self, chunks: HashSet<[u8; 16]>) {
+        *self.unrecoverable.lock().unwrap_or_else(|p| p.into_inner()) = chunks;
+    }
+
+    fn unrecoverable(&self) -> HashSet<[u8; 16]> {
+        self.unrecoverable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn unreadable(&self) -> HashSet<(DiskId, ShardKey)> {
@@ -590,6 +609,7 @@ impl PgEngine {
         groups: &mut [GroupState],
     ) -> Counted {
         let unreadable = self.unreadable();
+        let unrecoverable = self.unrecoverable();
         let catalog = self.catalog();
         let cx = Ctx {
             members,
@@ -599,6 +619,7 @@ impl PgEngine {
             stop: &self.stop,
             repair: false,
             unreadable: &unreadable,
+            unrecoverable: &unrecoverable,
             catalog: catalog.as_deref(),
         };
         let cx = &cx;
@@ -712,6 +733,7 @@ impl PgEngine {
         let disks_at_start = disks_now();
         if !paused {
             let unreadable = self.unreadable();
+            let unrecoverable = self.unrecoverable();
             let catalog = self.catalog();
             let cx = Ctx {
                 members,
@@ -721,6 +743,7 @@ impl PgEngine {
                 stop: &self.stop,
                 repair: true,
                 unreadable: &unreadable,
+                unrecoverable: &unrecoverable,
                 catalog: catalog.as_deref(),
             };
             let cx = &cx;

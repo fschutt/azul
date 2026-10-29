@@ -123,6 +123,10 @@ pub struct Ctx<'a> {
     /// their positions are rebuilt at home from the other shards instead of waiting for a push
     /// that cannot happen.
     pub unreadable: &'a HashSet<(DiskId, ShardKey)>,
+    /// Lost chunks the off-site repair found it cannot bring back
+    /// ([`super::PgEngine::set_unrecoverable`]): still counted lost, but not named for it again,
+    /// so the ones it can bring back are asked.
+    pub unrecoverable: &'a HashSet<[u8; 16]>,
     /// The metadata's chunk lists: a chunk short of 4 shards that none of them holds is an
     /// orphan, not a loss. None (tests of the engine alone): every such chunk counts lost.
     pub catalog: Option<&'a dyn Catalog>,
@@ -376,7 +380,7 @@ async fn run_batch(
         out.worst = out.worst.min(n.have);
         if n.short {
             out.lost = out.lost.saturating_add(1);
-            if out.lost_chunks.len() < LOST_NAMED {
+            if out.lost_chunks.len() < LOST_NAMED && !cx.unrecoverable.contains(&n.chunk) {
                 out.lost_chunks.push(n.chunk);
             }
             continue;
