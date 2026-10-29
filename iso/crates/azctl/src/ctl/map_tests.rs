@@ -597,3 +597,21 @@ fn the_epochs_above_the_lowest_settled_one_are_unsettled() {
         "no node: nothing waits"
     );
 }
+
+/// DOCS27 #6: a control database restored from an export older than the last `map apply` holds
+/// an older epoch than the servers. The epochs this computer kept are published again only when
+/// it kept every one between the two; the ones it lacks are named.
+#[test]
+fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
+    assert_eq!(map::missing_epochs(4, 7, &[5, 6, 7]), Vec::<u64>::new());
+    assert_eq!(map::missing_epochs(4, 7, &[5, 7]), vec![6]);
+    assert_eq!(map::missing_epochs(4, 7, &[]), vec![5, 6, 7]);
+    assert_eq!(
+        map::missing_epochs(7, 7, &[]),
+        Vec::<u64>::new(),
+        "not behind"
+    );
+    assert_eq!(map::missing_epochs(0, 1, &[1]), Vec::<u64>::new());
+    // a record lives under the environment, one file per cluster and epoch
+    assert!(map::records_dir("trial").ends_with("trial/maps"));
+}

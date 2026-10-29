@@ -96,6 +96,17 @@ The server that leads its metadata group exports the control database once a day
      into the secrets repo and install them (`azctl secrets push token-server`, `azctl secrets push
      watcher`), then each node's (`azctl node token renew`). The loss is at most the day since the
      export (RPO 24 h plus the retries).
+  4. Devices go on: a drive token carries a tag of the token master, so a device whose token is newer
+     than its restored row is known as ours and its family moves on to it (a `token_reanchored` line in
+     the drive's log). A device added after the export is not in the restored database and signs in
+     again (its recovery code or another device).
+  5. The cluster map: the servers keep serving with the newest epoch they hold. If a `map apply` ran
+     after the export was made, the restored database holds an older epoch, and the next `map apply`
+     says so instead of forking from the servers' map (they would refuse it). Run it on the computer
+     that applied the lost epochs: it keeps every epoch it published (`<config>/<env>/maps/`) and
+     publishes them again, verified with the map key; then make the change again
+     (`azctl map draft --discard`). Without those records, restore an export made after that
+     `map apply`.
 
   `azctl`'s `backup_tests` prove it: the server's export of the real schema with rows of every kind,
   opened with the identity, restored into the wiped database, reads back identical, table by table

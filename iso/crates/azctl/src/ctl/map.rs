@@ -1106,6 +1106,113 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
     Ok(unsettled_epochs(&epochs, &settled))
 }
 
+/// Where `map apply` keeps a copy of every epoch it published from this computer: a control
+/// database restored from an export older than an epoch gets it back from here (DOCS27 #6).
+pub fn records_dir(env: &str) -> PathBuf {
+    config_dir().join(env).join("maps")
+}
+
+fn record_path(env: &str, cluster: &str, epoch: u64) -> PathBuf {
+    records_dir(env).join(format!("{cluster}-{epoch:010}.json"))
+}
+
+/// Keeps the published `row` on this computer.
+pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
+    std::fs::create_dir_all(records_dir(env))?;
+    super::config::write_private(
+        &record_path(env, &row.cluster, row.epoch),
+        &serde_json::to_vec(row)?,
+    )
+}
+
+/// The epoch of `cluster` this computer kept, if it has it.
+pub fn kept_record(env: &str, cluster: &str, epoch: u64) -> Option<MapRow> {
+    let bytes = std::fs::read(record_path(env, cluster, epoch)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The epochs after `have` up to `theirs` that `kept` lacks, oldest first.
+pub fn missing_epochs(have: u64, theirs: u64, kept: &[u64]) -> Vec<u64> {
+    (have.saturating_add(1)..=theirs)
+        .filter(|e| !kept.contains(e))
+        .collect()
+}
+
+/// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
+/// [`SETTLED_FRESH_SECS`]): among `servers` when given, else every node's. None when none does.
+pub async fn servers_epoch(ctl: &Ctl, servers: Option<&[i64]>) -> anyhow::Result<Option<u64>> {
+    let t = now();
+    let rows = ctl
+        .rows(
+            "select node_id, map_epoch, reported_at from node_status",
+            vec![],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .filter(|r| {
+            servers.is_none_or(|ids| {
+                r.get("node_id")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .is_some_and(|id| ids.contains(&id))
+            })
+        })
+        .filter(|r| {
+            r.get("reported_at")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|at| t.saturating_sub(at) <= SETTLED_FRESH_SECS)
+        })
+        .filter_map(|r| r.get("map_epoch").and_then(|v| v.parse::<u64>().ok()))
+        .max())
+}
+
+/// The servers hold epochs of `cluster` up to `theirs` that the database lacks (it holds `have`):
+/// it was restored from an export made before they were applied. A new epoch on `have` would fork
+/// from what the servers hold, and they refuse a fork. The epochs this computer kept are published
+/// again, oldest first, each verified with the map key's trust, when it kept every one; else
+/// nothing is written. Always an error to `map apply`: its draft was made on `have`.
+async fn servers_ahead(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    have: u64,
+    theirs: u64,
+) -> anyhow::Error {
+    let keys = match key_rows(ctl).await {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
+    let trust = own_trust(env, &keys);
+    let kept: Vec<MapRow> = (have.saturating_add(1)..=theirs)
+        .filter_map(|e| kept_record(env, cluster, e))
+        .filter(|r| r.cluster == cluster && sign::verify_row(&trust, r, now()).is_ok())
+        .collect();
+    let epochs: Vec<u64> = kept.iter().map(|r| r.epoch).collect();
+    let missing = missing_epochs(have, theirs, &epochs);
+    if !missing.is_empty() {
+        return out::err(
+            out::REFUSED,
+            format!(
+                "the servers hold map epoch {theirs}, the control database only {have}: it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): restore an export made after epoch {theirs} was applied, or run `azctl map apply` on the computer that applied it (it keeps them there); the servers serve on with epoch {theirs} meanwhile",
+                have + 1,
+                records_dir(env).display()
+            ),
+        );
+    }
+    for row in &kept {
+        if let Err(e) = publish(ctl, row).await {
+            return e;
+        }
+    }
+    out::err(
+        out::REFUSED,
+        format!(
+            "the control database lacked epochs {}..={theirs} the servers hold (restored from an older export): they are published again from this computer's records. The draft was made on epoch {have}: `azctl map draft --discard` and make the change again",
+            have + 1
+        ),
+    )
+}
+
 /// `map apply`: the plan, then (with --yes) the signature and the insert.
 pub async fn apply(
     ctl: &Ctl,
@@ -1117,6 +1224,17 @@ pub async fn apply(
     dev_skip_burnin: bool,
 ) -> anyhow::Result<Action> {
     let (mut d, published) = draft(ctl, env, cluster).await?;
+    // a control database restored from an older export: the servers hold a newer epoch
+    let have = published.as_ref().map(|m| m.epoch).unwrap_or(0);
+    let servers: Option<Vec<i64>> = published
+        .as_ref()
+        .map(|m| m.servers.iter().map(|s| i64::from(s.id)).collect());
+    if let Some(theirs) = servers_epoch(ctl, servers.as_deref())
+        .await?
+        .filter(|t| *t > have)
+    {
+        return Err(servers_ahead(ctl, env, cluster, have, theirs).await);
+    }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
         return Err(out::err(
             out::REFUSED,
@@ -1214,6 +1332,14 @@ pub async fn apply(
         .sign(&d.map)
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     publish(ctl, &row).await?;
+    // kept on this computer too: a database restored from an older export gets it back
+    if let Err(e) = keep_record(env, &row) {
+        a.warnings.push(format!(
+            "epoch {} was not kept in {}: {e:#}",
+            row.epoch,
+            records_dir(env).display()
+        ));
+    }
     discard_draft(env)?;
     a.finish(serde_json::json!({ "epoch": row.epoch, "hash": row.hash, "key_gen": row.key_gen }));
     Ok(a)
