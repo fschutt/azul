@@ -264,6 +264,10 @@ fn settle(w: &Work, ix: &mut Index, f: &mut JobFile) -> io::Result<()> {
                 w.disk
             );
         }
+        // the copy taken before the old files went still names them: once they are gone, it
+        // names only what the disk holds (R02; a crash in between leaves a copy whose missing
+        // volumes the index forgets when it opens)
+        refresh_index_copy(ix, &w.shard_dir)?;
     } else {
         let rows: HashMap<u32, VolumeRow> = ix.volumes()?.into_iter().map(|v| (v.id, v)).collect();
         for n in win.fresh {
