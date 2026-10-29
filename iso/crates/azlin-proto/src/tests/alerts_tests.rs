@@ -1101,10 +1101,10 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
     assert_eq!(Class::CanaryStalled.rule().severity, Severity::Warning);
 }
 
-/// The control database's off-site export (B10) runs on the server every day and writes
-/// `service_status('turso-export')` when it succeeded: an export more than 26 hours old warns, an
-/// exporter that never succeeded (its row says 0) warns at once, and a control plane without the
-/// exporter (no row) makes no claim.
+/// The control database's off-site export (B10) runs every day on the node(s) node_config names,
+/// each success an info `backup_export` event: an export more than 26 hours old warns, none on
+/// record while a node is named (0) warns at once, and a control plane that names no export node
+/// (none) makes no claim.
 #[test]
 fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old() {
     let mut f = healthy(2, 1);
@@ -1128,6 +1128,12 @@ fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old(
     assert!(!r.event && !r.cleared.is_empty(), "it resolves with a notice");
     assert_eq!(BACKUP_STALE_SECS, 26 * HOUR);
     assert!(r.todo.contains("azctl backup export --offsite"), "{}", r.todo);
+    // the watcher's reading of the evidence
+    use crate::watcher::turso_export_at;
+    assert_eq!(turso_export_at(None, Some(NOW)), None, "no node named");
+    assert_eq!(turso_export_at(Some(""), Some(NOW)), None);
+    assert_eq!(turso_export_at(Some("3"), Some(NOW - HOUR)), Some(NOW - HOUR));
+    assert_eq!(turso_export_at(Some("1, 3"), None), Some(0), "named, none on record");
 }
 
 #[test]

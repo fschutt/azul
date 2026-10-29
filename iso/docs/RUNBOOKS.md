@@ -395,14 +395,18 @@ What is backed up, and how each part comes back:
 | What | Copy | Behind by | Comes back by |
 |---|---|---|---|
 | Objects (ciphertext) and the metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server" (everything); `azctl offsite repair` (one object) |
-| The control database (Turso) | `backup export --offsite`: every table, encrypted to the secrets repo's recipients, here and off site | up to a day, and only while this computer runs at `backup_at` | "The control database is lost" below |
+| The control database (Turso) | every day by the export node(s) node_config `turso_export_nodes` names, into the off-site `backups/`, encrypted to the secrets repo's recipients; `backup export --offsite` makes one by hand | up to a day; `backup-stale` pages past 26 hours | "The control database is lost" below |
 | Locked drives moved off the cluster | one offline disk per archive, by hand | - | "Archiving a locked drive" below |
 
-> **STUB, waiting for BACKUPDR27 (lane L5).** Planned there: the servers export the control database every
-> day to the off-site target's `backups/` (encrypted to the operator's keys only), `backup-stale` pages when
-> the newest export is over 26 hours old, the off-site copy's metadata is encrypted, and the archive cycle
-> gets an end-to-end test. This table and "The control database is lost" are rewritten when it lands.
-> Until then a switched-off computer means no export: look at Setup / Backups every day.
+The daily export of the control database runs on the server(s) you name (OFFSITE.md, "The control
+database's daily export"): `azctl node-config turso_export_nodes <node id>` (the stage-0 server; two ids,
+comma-separated, for two). Within the hour the token server's upkeep seals that node a read-only token of the
+whole database (its own token reaches only the nodes' tables), renewed every 30 days; the node exports once a
+day to the off-site `backups/`, encrypted to the operator's keys, and `backup-stale` pages when the newest
+export is over 26 hours old. The off-site copy's sidecars, cursor and snapshots are sealed with
+`<env>/offsite.key` (in every new node.toml).
+Remaining risk: a compromised export node can read the whole control database with its export token (read
+only, until the token ends, at most 30 days).
 
 ## The control database is lost (Turso lost)
 
@@ -433,13 +437,17 @@ every device's newest sign-in.
    Boot media), attach it in place of the old one and restart the server. The token server renews it from
    then on.
 7. **Trust and the map:** `azctl secrets status`; a server that logs "row refused" gets `azctl secrets anchor
-   --all` (the keychain still holds the generations that signed the export's rows). If `azctl check` reports
-   that the servers run a newer map epoch than the database holds (a map published after the export),
-   publish nothing: that case has no procedure yet.
-8. **The customers:** a device that refreshed after the export holds a token the restored database never
-   saw and gets 401 "unknown token"; its owner adds it again from another device of the drive or with the
-   recovery kit. Payments taken after the export are missing (`azctl payments list` shows what is there):
-   compare with each provider's dashboard and settle them by hand.
+   --all` (the keychain still holds the generations that signed the export's rows). If a `map apply` ran
+   after the export, the servers hold a newer epoch than the database: the next `azctl map apply` says so and
+   publishes nothing over it. Run it on the computer that applied those epochs (it keeps every epoch it
+   published in `<config>/live/maps/` and publishes them again, checked with the map key), then `azctl map
+   draft --discard` and make the change again; without them, restore an export made after that `map apply`.
+8. **The customers:** a device that refreshed after the export holds a newer token than the restored row;
+   its token carries the token master's tag, so the token server takes it and moves the device's token
+   family on to it (a `token_reanchored` line in the drive's log). A device added after the export is not
+   in the restored database: its owner adds it again from another device or with the recovery kit. Payments
+   taken after the export are missing (`azctl payments list` shows what is there): compare with each
+   provider's dashboard and settle them by hand.
 9. **Then:** `azctl backup export --offsite` at once, and the restore drill (step 12 of "The first server")
    when things are calm.
 

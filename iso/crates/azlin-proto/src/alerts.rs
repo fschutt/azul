@@ -856,8 +856,8 @@ pub static RULES: [Rule; 46] = [
         subject: SubjectKind::None,
         title: "the control database has had no off-site export for over a day",
         cleared: "the control database was exported off site again",
-        todo: "Accounts, payments, the tax journal and the cluster maps have no fresh copy outside Turso. The server that leads its metadata group exports them every day; its warnings say why it failed (`azctl logs --level warn`, kind backup_export): no `env` or `recipients` in node.toml's [offsite], the WebDAV target, or Turso. Make one by hand now (`azctl backup export --offsite`), then fix the server's export.",
-        when: "the server's last successful export of the control database to the off-site target (service_status turso-export) is more than 26 hours old, or its export never succeeded",
+        todo: "Accounts, payments, the tax journal and the cluster maps have no fresh copy outside Turso. The node(s) node_config turso_export_nodes names export them every day; their warnings say why it failed (`azctl logs --level warn`, kind backup_export): no export token yet (the token server's upkeep seals one within the hour), no `env` or `recipients` in node.toml's [offsite], the WebDAV target, or Turso. Make one by hand now (`azctl backup export --offsite`), then fix the server's export.",
+        when: "node_config turso_export_nodes names an export node, and the newest export of the control database that went off site (an info backup_export event) is more than 26 hours old, or there is none of the last 3 days",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: false,
@@ -1177,8 +1177,9 @@ pub struct ServiceFacts {
     /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
     /// (`payment_events` without an action).
     pub open_reversals: i64,
-    /// When the server last exported the control database off site (its `service_status` row
-    /// `turso-export`); 0 when its export never succeeded, none before any server tried.
+    /// When the control database last went off site (the newest info `backup_export` event of an
+    /// export node, [`crate::watcher::turso_export_at`]); 0 when none is on record, none while no
+    /// node is named to export it.
     pub turso_export_at: Option<i64>,
 }
 

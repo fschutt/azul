@@ -798,6 +798,29 @@ impl<H: HttpPost> Service<H> {
                 }
                 Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
+            // B10: the read-only token of the daily export, for the nodes node_config names
+            let renewed =
+                upkeep::renew_export_tokens(&self.db, self.db.http(), p, signers.as_deref(), now);
+            match renewed.await {
+                Ok(done) => {
+                    if !done.renewed.is_empty() {
+                        log_err(&format!(
+                            "upkeep: export tokens renewed for {:?}",
+                            done.renewed
+                        ));
+                    }
+                    if !done.refused.is_empty() {
+                        fail(format!(
+                            "upkeep: no export token for node(s) {:?}: no master signed their rows",
+                            done.refused
+                        ));
+                    }
+                    for (id, e) in &done.failed {
+                        fail(format!("upkeep: export token of node {id}: {e}"));
+                    }
+                }
+                Err(e) => fail(format!("upkeep: export tokens: {e}")),
+            }
         }
         problems
     }

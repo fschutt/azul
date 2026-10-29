@@ -4,19 +4,24 @@
 //! made it (`azctl backup export --offsite` on a timer there), so a computer that was off, asleep
 //! or gone left the control plane without a fresh copy and nothing said so.
 //!
-//! The server that leads its metadata group makes it, as its copier does the off-site copy: once
-//! a day it reads every table (`azlin_proto::backup`, the format `azctl backup` reads), compresses
-//! it, encrypts it to the secrets repo's age recipients (node.toml `[offsite] recipients`), and
-//! puts it into the off-site copy as `backups/turso-<env>-<date>.azlb`, beside the operator's own
-//! exports; exports older than node_config's [`KEEP_DAYS_KEY`] go, the newest always stays. The
-//! server cannot open what it made: the operator's identity does (`azctl backup drill --from`,
-//! `backup restore --from`).
+//! The server(s) node_config's `turso_export_nodes` names make it: once a day each reads every
+//! table (`azlin_proto::backup`, the format `azctl backup` reads), compresses it, encrypts it to
+//! the secrets repo's age recipients (node.toml `[offsite] recipients`), and puts it into the
+//! off-site copy as `backups/turso-<env>-<date>.azlb`, beside the operator's own exports; exports
+//! older than node_config's [`KEEP_DAYS_KEY`] go, the newest always stays. The server cannot open
+//! what it made, nor any export before it: the operator's identity does (`azctl backup drill
+//! --from`, `backup restore --from`).
 //!
-//! When it succeeded it writes `service_status('turso-export')` with the export's time; the
-//! watcher pages `backup-stale` when that is more than 26 hours old. A server whose export fails
-//! and never succeeded writes the row with 0, so the page opens at once; each new reason is a
-//! `backup_export` warning. Several metadata groups lead on several servers: each reads the row
-//! first, and only an export older than a day is made again.
+//! Its own Turso token reaches only the nodes' tables (M10), so it reads with an export token: a
+//! read-only token of the whole database, which the token server's upkeep mints for the named
+//! nodes only, seals to each one's box key in `export_tokens` and renews like the node tokens (30
+//! days). The remaining risk: a compromised export node reads the control database with it until
+//! it ends (RUNBOOKS).
+//!
+//! A success is an info event `backup_export` (the node's own tables are all it may write); the
+//! watcher pages `backup-stale` when the newest is more than 26 hours old, or there is none while
+//! a node is named. Each new reason an export fails for is a `backup_export` warning. Several named
+//! nodes read the newest success first, and only an export older than a day is made again.
 #![cfg_attr(
     not(test),
     deny(
@@ -35,7 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::backup::{self, Export, OFFSITE_DIR};
-use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
+use azlin_proto::hrana::{Client, HttpPost, Value};
 use azlin_proto::node_toml::OffsiteToml;
 use bytes::Bytes;
 
@@ -50,9 +55,11 @@ pub const EVERY_SECS: i64 = 86_400;
 pub const KEEP_DAYS_KEY: &str = "backup_keep_days";
 /// The days older exports stay in the copy by default (the operator's default too).
 pub const KEEP_DAYS: u32 = 30;
-/// The `service_status` row of the export.
-pub const SERVICE: &str = azlin_proto::watcher::SERVICE_TURSO_EXPORT;
-/// How long after the start the first look waits: the boot settles, the leader is known.
+/// node_config's key naming the export nodes (the token server mints their export tokens).
+pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
+/// The event kind of an export: info when it went off site, warn when it failed.
+pub const EVENT_KIND: &str = "backup_export";
+/// How long after the start the first look waits: the boot settles, the control copy is read.
 const FIRST: Duration = Duration::from_secs(120);
 /// The pause between two looks when nothing was due.
 const CHECK: Duration = Duration::from_secs(600);
@@ -187,31 +194,50 @@ pub async fn export_to<H: HttpPost>(
     })
 }
 
-/// When the last export succeeded (`service_status`); none when no server ever tried, 0 while
-/// every try failed.
+/// When the last export went off site (the newest info event [`EVENT_KIND`] of any node); none
+/// when none is on record (events are kept 3 days).
 pub async fn last_export<H: HttpPost>(db: &Client<H>) -> Result<Option<i64>, String> {
     let r = db
         .query(
-            "select reported_at from service_status where service = ?",
-            vec![Value::Text(SERVICE.into())],
+            "select max(at) as at from node_events where kind = ? and level = 'info'",
+            vec![Value::Text(EVENT_KIND.into())],
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(r.first().and_then(|r| r.opt_i64("reported_at")))
+    Ok(r.first().and_then(|r| r.opt_i64("at")))
 }
 
-/// The row of an export made at `at`.
-pub fn succeeded(at: i64) -> Stmt {
-    azlin_proto::watcher::service_stmt(SERVICE, at, None)
+/// Whether node_config's `value` of [`EXPORT_NODES_KEY`] names `node_id`.
+pub fn named(value: Option<&str>, node_id: i64) -> bool {
+    value.is_some_and(|v| {
+        v.split(',')
+            .filter_map(|x| x.trim().parse::<i64>().ok())
+            .any(|id| id == node_id)
+    })
 }
 
-/// The row of an exporter that never succeeded: 0, written only where no row is, so a success
-/// before stays as it is (and ages into `backup-stale` on its own).
-pub fn never_succeeded() -> Stmt {
-    Stmt::new(
-        "insert or ignore into service_status(service, reported_at, token_until) values(?, 0, null)",
-        vec![Value::Text(SERVICE.into())],
-    )
+/// The client the export reads with: the control plane's address and this node's export token,
+/// the newest `export_tokens` row sealed to it, opened with its box key.
+async fn export_client(node: &Node) -> Result<crate::util::http::ControlClient, String> {
+    let control = node.control.client().ok_or("no control plane")?;
+    let rows = control
+        .query(
+            "select sealed from export_tokens where node_id = ? order by not_after desc limit 1",
+            vec![Value::Integer(node.node_id as i64)],
+        )
+        .await
+        .map_err(|e| format!("the export token: {e}"))?;
+    let sealed = rows
+        .first()
+        .map(|r| r.str("sealed"))
+        .ok_or("no export token for this node yet: the token server's upkeep seals one within the hour after node_config turso_export_nodes names it")?;
+    let box_secret = azlin_proto::keys::BoxKey(node.cfg.seed.box_secret());
+    let token = super::node_token::unseal(&sealed, &box_secret)?;
+    Ok(Client::new(
+        control.http().clone(),
+        control.base_url(),
+        Some(token),
+    ))
 }
 
 /// The days node_config keeps the exports, else [`KEEP_DAYS`].
@@ -224,17 +250,19 @@ fn keep_days(node: &Node) -> u32 {
         .unwrap_or(KEEP_DAYS)
 }
 
-/// One export of the control database by this server, its client from node.toml.
-async fn export_once<H: HttpPost>(node: &Node, db: &Client<H>, at: i64) -> Result<Done, String> {
+/// One export of the control database by this server: read with its export token, into the copy
+/// node.toml names.
+async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let plan = plan_of(&node.cfg.offsite, keep_days(node))?;
+    let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
-    export_to(db, &dav, &plan, at).await
+    export_to(&db, &dav, &plan, at).await
 }
 
-/// The leader's daily export: it looks every ten minutes whether one is due, and after a failure
-/// tries again in half an hour. Each new reason it fails for is one `backup_export` warning; a
-/// success after failures says so.
+/// The daily export of a node node_config names: it looks every ten minutes whether one is due,
+/// and after a failure tries again in half an hour. Each new reason it fails for is one
+/// `backup_export` warning; a success is a `backup_export` info event, the watcher's evidence.
 pub async fn export_loop(node: Arc<Node>) {
     let mut said = String::new();
     let mut pause = FIRST;
@@ -242,15 +270,18 @@ pub async fn export_loop(node: Arc<Node>) {
         tokio::time::sleep(pause).await;
         pause = CHECK;
         let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
-        if !offsite::copier_may_run(draining, node.raft.is_leader().await, node.control.removed())
-        {
+        let chosen = named(
+            node.control.get().config(EXPORT_NODES_KEY),
+            node.node_id as i64,
+        );
+        if !chosen || draining || node.control.removed() {
             continue;
         }
-        let Some(db) = node.control.client() else {
+        let Some(control) = node.control.client() else {
             return;
         };
         let at = now();
-        let last = match last_export(db).await {
+        let last = match last_export(control).await {
             Ok(last) => last,
             // Turso does not answer: nothing can be exported now either
             Err(e) => {
@@ -262,14 +293,11 @@ pub async fn export_loop(node: Arc<Node>) {
         if !due(last, at) {
             continue;
         }
-        match export_once(&node, db, at).await {
+        match export_once(&node, at).await {
             Ok(done) => {
-                if let Err(e) = db.execute_many(&[succeeded(at)]).await {
-                    log::warn!(target: "azlin::backup_export", "service_status not written: {e}");
-                }
                 let again = if said.is_empty() { "" } else { " again" };
                 super::status::status_event(
-                    "backup_export",
+                    EVENT_KIND,
                     format!(
                         "the control database went off site{again}: {} ({} tables, {} rows, {} bytes encrypted){}",
                         done.name,
@@ -293,9 +321,6 @@ pub async fn export_loop(node: Arc<Node>) {
                         "the daily export of the control database failed: {e}"
                     );
                     said = e;
-                }
-                if let Err(e) = db.execute_many(&[never_succeeded()]).await {
-                    log::warn!(target: "azlin::backup_export", "service_status not written: {e}");
                 }
                 pause = AFTER_ERROR;
             }

@@ -151,6 +151,11 @@ pub struct Tables {
     pub ct: Rows,
     /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
     pub reversals: Rows,
+    /// `at`: the newest daily export of the control database that went off site (an info
+    /// `backup_export` event of an export node).
+    pub exported: Rows,
+    /// `value` of node_config's [`EXPORT_NODES_KEY`]: the nodes that make the export.
+    pub export_nodes: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -223,7 +228,23 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
     let since = now - alerts::REVERSALS_WINDOW_SECS;
     t.reversals = rows_or_none(db, sql, args![since], m).await?;
+    // the control database's daily export (B10): its newest success, and whether a node makes it
+    let sql = "select max(at) as at from node_events where kind = 'backup_export' and level = 'info'";
+    t.exported = rows_or_none(db, sql, vec![], m).await?;
+    let sql = "select value from node_config where key = ?";
+    t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
     Ok(t)
+}
+
+/// When the control database last went off site, as `backup-stale` reads it: none while no node
+/// is named to export it (`export_nodes`: node_config's value), else its newest success, 0 when
+/// none is on record (the events of the last 3 days are kept).
+pub fn turso_export_at(export_nodes: Option<&str>, newest: Option<i64>) -> Option<i64> {
+    let named = export_nodes.is_some_and(|v| {
+        v.split(',')
+            .any(|x| x.trim().parse::<i64>().is_ok_and(|id| id > 0))
+    });
+    named.then(|| newest.unwrap_or(0))
 }
 
 /// The facts of `t` at `now`; `watcher_token_until` is when the watcher's own Turso token ends.
@@ -382,10 +403,6 @@ pub fn facts_from(
         .service
         .iter()
         .find(|r| r.str("service") == SERVICE_TOKEN_SERVER);
-    let turso_export = t
-        .service
-        .iter()
-        .find(|r| r.str("service") == SERVICE_TURSO_EXPORT);
     alerts::Facts {
         now,
         down_secs,
@@ -406,7 +423,10 @@ pub fn facts_from(
             }),
             ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
             open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
-            turso_export_at: turso_export.and_then(|r| r.opt_i64("reported_at")),
+            turso_export_at: turso_export_at(
+                t.export_nodes.first().map(|r| r.str("value")).as_deref(),
+                t.exported.first().and_then(|r| r.opt_i64("at")),
+            ),
         },
     }
 }
@@ -415,9 +435,9 @@ pub fn facts_from(
 pub const SERVICE_TOKEN_SERVER: &str = "token-server";
 /// The watcher's own `service_status` row (AzCtl shows when it last ran).
 pub const SERVICE_WATCHER: &str = "watcher";
-/// The server's daily off-site export of the control database: when it last succeeded, 0 while
-/// it never did (`backup-stale`).
-pub const SERVICE_TURSO_EXPORT: &str = "turso-export";
+/// node_config's key naming the nodes that export the control database every day (B10); the
+/// token server mints their export tokens, the watcher pages `backup-stale` while it names one.
+pub const EXPORT_NODES_KEY: &str = "turso_export_nodes";
 
 /// The `service_status` row of `service` at `now`, with when its Turso token ends.
 pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {

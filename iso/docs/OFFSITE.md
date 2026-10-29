@@ -62,28 +62,34 @@ stack's stand-in (the mock host's WebDAV stand-in, `iso/crates/azctl/src/davmock
 
 ## The control database's daily export
 
-The server that leads its metadata group exports the control database once a day
-(`azinit::s3d::turso_export`), as its copier copies the objects:
+The server(s) node_config `turso_export_nodes` names export the control database once a day
+(`azinit::s3d::turso_export`): `azctl node-config turso_export_nodes <node id>`.
 
 - **What:** every table of Turso, typed, in the format `azctl backup` reads
   (`azlin_proto::backup`), brotli-compressed and encrypted to the secrets repo's age recipients. The
-  server cannot open what it made; the operator's age identity can (`azctl backup drill`, `backup
-  restore`, or `age -d`).
+  server cannot open what it made, nor any export before it; the operator's age identity can (`azctl
+  backup drill`, `backup restore`, or `age -d`).
+- **Read with:** a node's own token reaches only the nodes' tables (M10), so the export node reads
+  with an export token: a read-only token of the whole database that the token server's upkeep mints
+  for the named nodes only, seals to each one's box key in `export_tokens` and renews like the node
+  tokens (30 days). Why not the token server itself, which holds a full token already: a Cloudflare
+  Worker sends no MKCOL, MOVE or PROPFIND (the copy's folders, its whole-or-nothing uploads, its
+  listing), and it cannot pin the target's roots for the WebDAV password. The remaining risk: a
+  compromised export node reads the control database with its token until it ends.
 - **Where:** `backups/turso-<env>-<YYYY-MM-DD>.azlb` in the copy, beside the operator's own exports
   (an export of the same day replaces the other: both are whole). Uploaded to a `.part` first and
   moved into place once whole.
 - **What it needs:** node.toml's `[offsite]` names `env` and `recipients`; `azctl node provision` and
-  `server add` write them from the secrets repo (`.age-recipients`). A node.toml from before them
-  makes no export, and the page below says so.
-- **When:** the leader looks every 10 minutes and exports once the last success is a day old; after a
-  failure it tries again every 30 minutes. With several metadata groups each leader reads the same
-  row first, so one export a day is made.
+  `server add` write them from the secrets repo (`.age-recipients`).
+- **When:** a named node looks every 10 minutes and exports once the newest success is a day old;
+  after a failure it tries again every 30 minutes. Two named nodes read the same evidence first, so
+  one export a day is made.
 - **Kept:** node_config `backup_keep_days` days (30 by default; the newest always stays), the same rule
   as `envs.<env>.backup_keep_days` for AzCtl's exports. Set both to the same number.
-- **Watched:** a success writes `service_status('turso-export')` with its time; a server whose export
-  never succeeded writes 0. The watcher pages `backup-stale` (warning) when that time is more than
-  26 hours old, and each new reason an export fails for is a `backup_export` warning in the node's
-  events (`azctl logs --level warn`).
+- **Watched:** a success is an info `backup_export` event of the node (the nodes' own tables are all it
+  may write). While node_config names an export node, the watcher pages `backup-stale` (warning) when
+  the newest such event is more than 26 hours old, or none of the last 3 days is on record; each new
+  reason an export fails for is a `backup_export` warning (`azctl logs --level warn`).
 - **Restore** (a lost or damaged Turso database):
   1. Fetch the newest export from the copy (`backups/`; AzCtl's Backups page lists it) and check it:
      `azctl backup drill --from turso-<env>-<date>.azlb` (loads it into memory and compares every

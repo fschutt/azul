@@ -117,6 +117,10 @@ create table if not exists node_tokens (       -- §4.9: a node's next Turso tok
   node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
   sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the
   primary key (node_id, not_after));                      -- newest that lasts longer than its own
+create table if not exists export_tokens (     -- B10: the read-only token of the control database's daily export, sealed to
+  node_id integer not null, not_after integer not null,   -- the box key of a node node_config's turso_export_nodes names;
+  sealed text not null, created_at integer not null,      -- written and renewed by the token server's upkeep (30 days),
+  primary key (node_id, not_after));                      -- the node reads its newest (M10 keeps its own token scoped)
 create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,
@@ -284,7 +288,7 @@ create table if not exists alert_marks (         -- the watcher's memory between
   tag text not null default '',                  -- the boot a dropped-lines count belongs to
   value integer not null, at integer not null);  -- the count, and when it last moved as the rule cares
 create table if not exists service_status (      -- the control plane's own heartbeat: the token server's upkeep, the watcher's run
-  service text primary key,                      -- token-server | watcher | turso-export (the server's daily export; 0: never succeeded)
+  service text primary key,                      -- token-server | watcher
   reported_at integer not null,
   token_until integer);                          -- when its Turso token ends
 create table if not exists canary_runs (         -- azctl canary: one row per round; kept 30 days

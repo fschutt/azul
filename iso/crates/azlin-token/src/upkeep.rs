@@ -70,6 +70,8 @@ pub const NODE_READS: &[&str] = &[
     "map_keys",
     "cluster_maps",
     "node_tokens",
+    // B10: the sealed read-only token of the daily export (only the node it is sealed to opens it)
+    "export_tokens",
 ];
 
 /// The control tables a node writes (and reads): its heartbeat and reports, its logs, and what a
@@ -145,6 +147,71 @@ pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result
 
 const INSERT_TOKEN: &str =
     "insert or replace into node_tokens(node_id, not_after, sealed, created_at) values(?,?,?,?)";
+
+// ---- the export token (B10) ----------------------------------------------------------------------
+
+/// node_config's key naming the nodes that export the control database every day
+/// (`azinit::s3d::turso_export`): node ids, comma-separated. Each gets an export token.
+pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
+
+/// The node ids `value` (node_config's [`EXPORT_NODES_KEY`]) names; what does not read as one is
+/// left out.
+pub fn export_nodes(value: &str) -> Vec<i64> {
+    value
+        .split(',')
+        .filter_map(|v| v.trim().parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .collect()
+}
+
+/// `POST .../databases/{db}/auth/tokens?expiration=<days>d&authorization=read-only`: a token that
+/// reads every table and writes none, for the daily export.
+pub fn export_mint_url(p: &TursoPlatform, days: u32) -> String {
+    format!("{}&authorization=read-only", mint_url(p, days))
+}
+
+/// A fresh read-only token of the whole database, `days` long: the export node reads every table
+/// with it (its own node token reaches only the nodes' tables, M10).
+pub async fn mint_export<P: HttpPost>(
+    http: &P,
+    p: &TursoPlatform,
+    days: u32,
+) -> Result<String, String> {
+    let url = export_mint_url(p, days);
+    let (status, body) = http
+        .post_json(&url, Some(p.api_token.as_str()), b"{}".to_vec())
+        .await
+        .map_err(|e| format!("Turso Platform API: {e}"))?;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    if status != 200 {
+        let why = v["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(200).collect());
+        return Err(format!("Turso Platform API {status}: {why}"));
+    }
+    v["jwt"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| "Turso Platform API: no jwt in the answer".to_string())
+}
+
+/// The `export_tokens` row of `jwt` for a node: sealed to its box key, ending when the token ends.
+pub fn export_token_row(
+    node_id: i64,
+    box_pubkey: &str,
+    jwt: &str,
+    now: i64,
+) -> Result<Stmt, String> {
+    let not_after =
+        azlin_proto::hrana::jwt_exp(jwt).unwrap_or(now + NODE_TOKEN_DAYS as i64 * 86_400);
+    let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
+        .map_err(|e| format!("node {node_id}: {e}"))?;
+    Ok(Stmt::new(
+        "insert or replace into export_tokens(node_id, not_after, sealed, created_at) values(?,?,?,?)",
+        azlin_proto::args![node_id, not_after, sealed, now],
+    ))
+}
 
 /// The `node_tokens` row of `jwt` for a node: sealed to its box key, ending when the token ends
 /// (its `exp`; without one `now` + [`NODE_TOKEN_DAYS`]).
@@ -356,6 +423,104 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     if let Err(e) = db.execute(old, azlin_proto::args![now - 86_400]).await {
         out.failed
             .push((0, format!("forgetting ended tokens: {e}")));
+    }
+    Ok(out)
+}
+
+/// The export tokens (B10): every node node_config's [`EXPORT_NODES_KEY`] names (and whose row a
+/// master signed) whose newest export token ends within [`RENEW_BEFORE_SECS`], or that has none,
+/// gets a read-only token of the whole database, sealed to it in `export_tokens`. A node no longer
+/// named loses its rows (its token itself runs to its end: Turso revokes no single token).
+pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
+    db: &Client<H>,
+    http: &P,
+    p: &TursoPlatform,
+    signers: Option<&[MasterKey]>,
+    now: i64,
+) -> Result<Renewal, String> {
+    use azlin_proto::control::rows::{row_node, row_sig};
+    let named: Vec<i64> = db
+        .query(
+            "select value from node_config where key = ?",
+            azlin_proto::args![EXPORT_NODES_KEY],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .first()
+        .map(|r| export_nodes(&r.str("value")))
+        .unwrap_or_default();
+    db.execute_many(&[
+        Stmt::new(crate::schema_table("export_tokens"), vec![]),
+        Stmt::new(
+            format!(
+                "delete from export_tokens where node_id not in ({})",
+                if named.is_empty() {
+                    "0".to_string()
+                } else {
+                    named
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            ),
+            vec![],
+        ),
+    ])
+    .await
+    .map_err(|e| e.to_string())?;
+    if named.is_empty() {
+        return Ok(Renewal::default());
+    }
+    let (blocks, _) = sealable_blocks(&blocks_signed(db).await?, signers);
+    let block_ids: Vec<i64> = blocks.iter().map(|(id, _)| *id).collect();
+    let rows: Vec<(Node, RowSig)> = db
+        .query("select * from nodes order by id", vec![])
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (row_node(r), row_sig(r)))
+        .collect();
+    let (nodes, refused) = sealable_nodes(&rows, &block_ids, signers);
+    let nodes: Vec<(i64, String)> = nodes.into_iter().filter(|(id, _)| named.contains(id)).collect();
+    let newest: Vec<(i64, i64)> = db
+        .query(
+            "select node_id, max(not_after) as not_after from export_tokens group by node_id",
+            vec![],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.i64("node_id"), r.i64("not_after")))
+        .collect();
+    let mut out = Renewal {
+        refused: refused.into_iter().filter(|id| named.contains(id)).collect(),
+        ..Renewal::default()
+    };
+    for id in due_nodes(&nodes, &newest, now) {
+        let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
+            continue;
+        };
+        let done = match mint_export(http, p, NODE_TOKEN_DAYS).await {
+            Ok(jwt) => match export_token_row(id, key, &jwt, now) {
+                Ok(row) => db
+                    .execute_many(&[row])
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match done {
+            Ok(()) => out.renewed.push(id),
+            Err(e) => out.failed.push((id, e)),
+        }
+    }
+    let old = "delete from export_tokens where not_after < ?";
+    if let Err(e) = db.execute(old, azlin_proto::args![now - 86_400]).await {
+        out.failed
+            .push((0, format!("forgetting ended export tokens: {e}")));
     }
     Ok(out)
 }
