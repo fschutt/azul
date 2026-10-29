@@ -6,9 +6,10 @@
 //!   and the owner's deletes still work, writes wait for a payment. Each step is a numbered notice
 //!   in every refresh and in the drive's info, and the step to read-only is in the drive's log.
 //!   When the read-only time of the contract is over, the drive is locked
-//!   (`archive::lock_lapsed`): nothing is read or written, and the operator moves its files to
-//!   offline storage, a move that keeps every file (`azctl archive`). Its owner who proves it is
-//!   theirs and pays gets it back; nothing deletes it by age.
+//!   (`archive::lock_lapsed`): nothing is read or written, and the operator may move its files to
+//!   one offline copy by hand, a move that keeps every file (`azctl archive`). Its owner who
+//!   proves it is theirs and pays gets it back. No time of keeping is promised, and nothing
+//!   deletes an archive on its own (the owner, 2026-10-29).
 //! - **Over quota, or a smaller plan:** the nodes refuse the writes that do not fit; reads and
 //!   deletes go on. No tier change lowers a drive's quota here, and no usage counter changes a
 //!   drive's status, so a counter that lags can never push an active drive anywhere. Only a
@@ -105,7 +106,7 @@ pub fn notices(
     }
     if now > read_only_at || status == "read_only" {
         // read-only waits for a payment; past the read-only time the drive is locked and its
-        // files moved to offline storage, never deleted
+        // files moved to one offline copy
         out.push(Notice {
             n: 3,
             kind: "read_only",

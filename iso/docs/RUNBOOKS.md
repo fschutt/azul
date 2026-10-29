@@ -552,7 +552,9 @@ A drive unpaid for about three months (14 days writable after its period, then 9
 by the token server: nothing is read or written, and its files stay on the servers. Moving them off the
 cluster is a manual step, for extreme cases only (the cluster needs the space). It keeps **one** copy, on
 one offline disk; nothing here deletes a customer's data, and the drive comes back when its owner proves it
-is theirs and pays.
+is theirs and pays. What the customer is promised, in these words: "Unpaid for 3 months: the drive is
+locked and its files are moved to one offline copy. Paying restores them." No time of keeping is promised:
+nothing deletes an archive on its own; the operator decides, and wipes a disk by hand.
 
 ```sh
 azctl archive list                                         # every unpaid drive's timeline; locked ones and their archives

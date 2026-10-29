@@ -484,12 +484,12 @@ create table if not exists client_error_rollups (  -- opt-in diagnostics (§13.9
 create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
   id integer primary key, drive text not null, at integer not null, action text not null,
   authorized_by text not null, detail text);
-create table if not exists drive_archives (    -- the cold archive's index: a drive locked unpaid past its read-only time, where its files went; nothing deletes a row or an archive by age; times are day starts (D37)
+create table if not exists drive_archives (    -- the cold archive's index: a drive locked unpaid past its read-only time, where its files went (one offline copy, by hand); no date is promised and nothing deletes a row or an archive on its own; times are day starts (D37)
   drive text not null references drives(id), bucket text not null,
   locked_at integer not null,                    -- when it was locked (its period end + grace + read-only time); a drive locked again later gets a row of its own
   period_until integer,                          -- its period when it was locked
   state text not null default 'locked',          -- locked | restore_pending | restored
-  keep_until integer not null,                   -- locked_at + 10 years at the least; then an operator reviews it, never a deletion by age
+  keep_until integer,                            -- unused since schema version 4 (no date is promised, the owner 2026-10-29): NULL; an older token server still writes one during a rollout
   disk_label text, disk_path text,               -- the offline disk and the folder on it (azctl archive export)
   exported_at integer, exported_by text,
   objects integer, bytes integer,                -- what the archive holds

@@ -398,9 +398,11 @@ What the app must know besides the format:
   days after that (AzDrive copies every file to `~/Azlin rescue/<drive>` meanwhile), and is then
   locked (`archived`): nothing is read or written, a refresh is refused `403 drive_archived` with
   the drive's `ArchiveWire` (the device keeps its token, its family does not run out idle), the
-  status names `archive`. In extreme cases only (the cluster needs the space) the operator moves its
-  files by hand to one offline disk (`azctl archive`): one copy, kept until the drive is restored,
-  never deleted by age. The account policy deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
+  status names `archive`. The promise, in these words: "Unpaid for 3 months: the drive is locked and
+  its files are moved to one offline copy. Paying restores them." No time of keeping is promised. In
+  practice the operator moves the files by hand, in extreme cases only (the cluster needs the space),
+  to one offline disk (`azctl archive`); nothing deletes an archive on its own. The account policy
+  deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
   month is kept for the drive, and shows a bar with the exact days while it is unpaid.
 - **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`
   answers a nonce and an expiry, and `POST /v1/drives/{id}/archive/proof` carries the

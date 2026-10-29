@@ -20,9 +20,9 @@
 //!    read back against its BLAKE3, then the drive opens.
 //!
 //! `list` is the operator's review list: every unpaid drive with its timeline (grace, read-only,
-//! the day it locks), its archive and what to do next. An archive is one copy on one disk, kept
-//! until its index's `keep_until` (the period the terms state after the lock,
-//! `azlin_contract::ARCHIVE_KEEP_SECS`); nothing here deletes one.
+//! the day it locks), its archive and what to do next. An archive is the one offline copy, on one
+//! disk, with no promised time of keeping (the owner, 2026-10-29); nothing here deletes one, and
+//! nothing does on its own: an operator does, by hand.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -246,12 +246,11 @@ pub fn control_doc(f: &Facts, a: &ArchiveRow) -> serde_json::Value {
         "retention_days": f.retention_days,
         "period_until": f.period_until.map(azlin_proto::time::rfc3339),
         "locked_at": azlin_proto::time::rfc3339(a.locked_at),
-        "keep_until": azlin_proto::time::rfc3339(a.keep_until),
     })
 }
 
 /// The README an archive carries: what it is, for whoever finds the disk.
-pub fn readme(m: &Manifest, keep_until: i64) -> String {
+pub fn readme(m: &Manifest) -> String {
     format!(
         "Azlin cold archive ({FORMAT})\n\n\
          Drive {} (bucket {}), locked on {} because it stayed unpaid past its read-only time.\n\
@@ -259,7 +258,8 @@ pub fn readme(m: &Manifest, keep_until: i64) -> String {
          The objects are the bytes the drive's app encrypted and compressed; Azlin has no key to\n\
          open them. manifest.json names each object's key, size, headers and BLAKE3;\n\
          summary.json is signed by a token-master generation of Azlin's control plane.\n\n\
-         Keep this until {} at the least. Nothing deletes it by age.\n\
+         This is the one offline copy of the drive's files: keep it safe. Nothing deletes it on\n\
+         its own; only an operator deletes it, by hand.\n\
          Check it:  azctl archive verify {} --from <this folder>\n\
          Bring it back (after its owner proved it and paid):  azctl archive import {} --from <this folder>\n",
         m.drive,
@@ -268,7 +268,6 @@ pub fn readme(m: &Manifest, keep_until: i64) -> String {
         azlin_proto::time::rfc3339(m.exported_at),
         m.exported_by,
         m.objects.len(),
-        azlin_proto::time::rfc3339(keep_until),
         m.drive,
         m.drive,
     )
@@ -280,7 +279,6 @@ pub fn finish_archive(
     root: &Path,
     manifest: &Manifest,
     control: &serde_json::Value,
-    keep_until: i64,
     master: &MasterKey,
 ) -> anyhow::Result<Summary> {
     let manifest_bytes = serde_json::to_vec_pretty(manifest)?;
@@ -301,7 +299,7 @@ pub fn finish_archive(
     s.signature = master.sign_row(&summary_msg(&s));
     write_new(&root.join(SUMMARY), &serde_json::to_vec_pretty(&s)?)?;
     write_new(&root.join(CONTROL), &serde_json::to_vec_pretty(control)?)?;
-    write_new(&root.join(README), readme(manifest, keep_until).as_bytes())?;
+    write_new(&root.join(README), readme(manifest).as_bytes())?;
     Ok(s)
 }
 
@@ -425,7 +423,6 @@ pub struct ArchiveRow {
     pub locked_at: i64,
     /// `locked`, `restore_pending` or `restored`.
     pub state: String,
-    pub keep_until: i64,
     pub disk_label: Option<String>,
     pub disk_path: Option<String>,
     pub exported_at: Option<i64>,
@@ -449,7 +446,6 @@ fn archive_of(r: &Row<'_>, prefix: &str) -> ArchiveRow {
     ArchiveRow {
         locked_at: r.i64(&c("locked_at")),
         state: r.str(&c("state")),
-        keep_until: r.i64(&c("keep_until")),
         disk_label: r.opt_str(&c("disk_label")),
         disk_path: r.opt_str(&c("disk_path")),
         exported_at: r.opt_i64(&c("exported_at")),
@@ -626,7 +622,7 @@ fn locked_archive<'a>(f: &'a Facts, what: &str) -> anyhow::Result<&'a ArchiveRow
 // ---- the review list -------------------------------------------------------------------------
 
 /// Every unpaid drive (its period over) and every locked one, with its newest archive.
-pub const REVIEW_SQL: &str = "select d.id, d.status, d.period_until, a.locked_at as a_locked_at, a.state as a_state, a.keep_until as a_keep_until, a.disk_label as a_disk_label, a.disk_path as a_disk_path, a.exported_at as a_exported_at, a.exported_by as a_exported_by, a.objects as a_objects, a.bytes as a_bytes, a.manifest_blake3 as a_manifest_blake3, a.verified_at as a_verified_at, a.released_at as a_released_at, a.mac as a_mac, a.proof_at as a_proof_at, a.proof_key as a_proof_key, a.restore_requested_at as a_restore_requested_at, a.restored_at as a_restored_at from drives d left join drive_archives a on a.drive = d.id and a.locked_at = (select max(x.locked_at) from drive_archives x where x.drive = d.id) where d.deleted_at is null and d.period_until is not null and (d.status in ('archived', 'restore_pending') or (d.status in ('active', 'read_only') and d.period_until < ?)) order by d.period_until";
+pub const REVIEW_SQL: &str = "select d.id, d.status, d.period_until, a.locked_at as a_locked_at, a.state as a_state, a.disk_label as a_disk_label, a.disk_path as a_disk_path, a.exported_at as a_exported_at, a.exported_by as a_exported_by, a.objects as a_objects, a.bytes as a_bytes, a.manifest_blake3 as a_manifest_blake3, a.verified_at as a_verified_at, a.released_at as a_released_at, a.mac as a_mac, a.proof_at as a_proof_at, a.proof_key as a_proof_key, a.restore_requested_at as a_restore_requested_at, a.restored_at as a_restored_at from drives d left join drive_archives a on a.drive = d.id and a.locked_at = (select max(x.locked_at) from drive_archives x where x.drive = d.id) where d.deleted_at is null and d.period_until is not null and (d.status in ('archived', 'restore_pending') or (d.status in ('active', 'read_only') and d.period_until < ?)) order by d.period_until";
 
 /// The review list: every unpaid drive with its timeline, its archive and the next step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,7 +646,7 @@ pub struct ReviewRow {
     pub archive: Option<ArchiveRow>,
     /// What the operator does next, with its command when there is one.
     pub next: String,
-    /// Something waits for the operator (an export, a check, a release, a restore, a review).
+    /// Something waits for the operator (an export, a check, a release, a restore).
     pub task: bool,
 }
 
@@ -691,15 +687,6 @@ pub fn review_row(
             "the token server's next tick lists it in the archive's index".to_string(),
             false,
         ),
-        ("archived", Some(a)) if a.keep_until <= now => (
-            "locked",
-            format!(
-                "kept past {} on disk {}: review it (nothing deletes an archive by age)",
-                day(a.keep_until),
-                a.disk_label.as_deref().unwrap_or("?")
-            ),
-            true,
-        ),
         ("archived", Some(a)) if a.exported_at.is_none() => (
             "locked",
             format!("TASK: copy its files to an offline disk: azctl archive export {drive} --to <the disk's folder>"),
@@ -724,9 +711,8 @@ pub fn review_row(
         ("archived", Some(a)) => (
             "locked",
             format!(
-                "on disk {} until {} at the least; nothing to do until its owner proves it and pays",
+                "on disk {}, the one offline copy; nothing to do: its owner who proves it and pays gets it back",
                 a.disk_label.as_deref().unwrap_or("?"),
-                day(a.keep_until)
             ),
             false,
         ),
@@ -1132,9 +1118,8 @@ pub async fn export(
     );
     action.steps.push("manifest.json (each object's key, size, headers, BLAKE3), summary.json signed by the token master, control.json, README.txt".into());
     action.steps.push(format!(
-        "the archive's index: disk {label}, {}, today; kept until {} at the least",
+        "the archive's index: disk {label}, {}, today; the one offline copy, with no date: nothing deletes it on its own",
         root.display(),
-        azlin_proto::time::rfc3339(a.keep_until)
     ));
     action
         .steps
@@ -1194,13 +1179,7 @@ pub async fn export(
         objects,
     };
     let master = ctl.token_master()?;
-    let summary = finish_archive(
-        &root,
-        &manifest,
-        &control_doc(&f, &a),
-        a.keep_until,
-        &master,
-    )?;
+    let summary = finish_archive(&root, &manifest, &control_doc(&f, &a), &master)?;
     let day = azlin_proto::time::day_start(t);
     let path = root.display().to_string();
     let detail = format!(

@@ -30,16 +30,17 @@ use super::control::{Ctl, SCHEMA_SQL};
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
 /// beyond control.sql's additive apply; a comment alone when nothing) and pin [`SCHEMA_SHA256`].
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
-pub const SCHEMA_SHA256: &str = "1c346f3e54af38cbeb7a736977a33af1b1ff608b64ae6f8e3d64e87085b10cd2";
+pub const SCHEMA_SHA256: &str = "2255d1abb02c3d1cb0d9a4d5cf9f5ba573a5b2ef0e535ffcc95e2793b03288e5";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
     (1, include_str!("../../../../schema/migrations/001.sql")),
     (2, include_str!("../../../../schema/migrations/002.sql")),
     (3, include_str!("../../../../schema/migrations/003.sql")),
+    (4, include_str!("../../../../schema/migrations/004.sql")),
 ];
 
 /// What a database says about its schema.

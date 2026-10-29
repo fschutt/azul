@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
 /// An unpaid drive's times (the contract's): writable for the grace after its period, read-only
-/// for the read-only time, then locked; its archive kept at the least for the keep time; paid
-/// through `pay_through` (three months after its old period end) before it comes back.
+/// for the read-only time, then locked (its files moved to one offline copy, kept with no
+/// promised time); paid through `pay_through` (three months after its old period end) before it
+/// comes back.
 pub use azlin_contract::{
-    pay_through, ARCHIVE_KEEP_SECS, LOCK_AFTER_SECS, READ_ONLY_SECS, RESTORE_OWED_SECS,
-    WRITABLE_GRACE_SECS,
+    pay_through, LOCK_AFTER_SECS, READ_ONLY_SECS, RESTORE_OWED_SECS, WRITABLE_GRACE_SECS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

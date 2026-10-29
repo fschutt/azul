@@ -25,7 +25,7 @@ use azlin_contract::{
     archive_statement, device_key_statement, months_owed, paid_through, pay_through,
     period_after_restore, ArchiveChallenge, ArchiveProof, ArchiveRefusal, ArchiveState,
     ArchiveWire, DeviceKeyAnswer, DeviceKeyRegistration, RedeemRefusal, RefreshRefusal, Rfc3339,
-    ARCHIVE_CHALLENGE_SECS, ARCHIVE_KEEP_SECS, INSTALMENT_SECS, LOCK_AFTER_SECS,
+    ARCHIVE_CHALLENGE_SECS, INSTALMENT_SECS, LOCK_AFTER_SECS,
 };
 use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
 use azlin_proto::master::MasterKey;
@@ -152,8 +152,9 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 /// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days after
 /// the period, then read-only for 90): locked, once. The drive row first, guarded by its period
 /// so a drive paid meanwhile stays open, in one transaction with its row in the archive's index
-/// (kept until `keep_until`, [`ARCHIVE_KEEP_SECS`] after the lock: the period the terms state)
-/// and a line in its log; then its bucket row, signed, which makes the
+/// (no date: the archive is one offline copy, and no time of keeping is promised; nothing
+/// deletes it on its own, the owner 2026-10-29) and a line in its log; then its bucket row,
+/// signed, which makes the
 /// nodes serve it to nobody but the operator. A drive whose bucket did not take the lock (a
 /// failure in between) is found again and its bucket locked. Nothing is deleted. Run by the
 /// tick, a hundred at a time.
@@ -188,10 +189,9 @@ async fn lock_rows<H: HttpPost>(
 ) -> Result<bool, HranaError> {
     let locked_at = period_until + LOCK_AFTER_SECS;
     let detail = format!(
-        "unpaid since {}: locked on {}, its files go to offline storage and are kept until {} at the least; nothing is deleted, its owner who proves it and pays gets it back",
+        "unpaid since {}: locked on {} and its files are moved to one offline copy; paying restores them (its owner proves the drive is theirs first)",
         azlin_proto::time::rfc3339(period_until),
         azlin_proto::time::rfc3339(locked_at),
-        azlin_proto::time::rfc3339(locked_at + ARCHIVE_KEEP_SECS),
     );
     let stmts = [
         Stmt::new(
@@ -199,8 +199,8 @@ async fn lock_rows<H: HttpPost>(
             args![drive, period_until],
         ),
         Stmt::new(
-            "insert or ignore into drive_archives(drive, bucket, locked_at, period_until, state, keep_until) select ?, ?, ?, ?, 'locked', ? where changes() = 1",
-            args![drive, bucket, locked_at, period_until, locked_at + ARCHIVE_KEEP_SECS],
+            "insert or ignore into drive_archives(drive, bucket, locked_at, period_until, state) select ?, ?, ?, ?, 'locked' where changes() = 1",
+            args![drive, bucket, locked_at, period_until],
         ),
         logged_if_changed(drive, now, "archived", &detail),
     ];
