@@ -279,11 +279,8 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 let alive = dh::node_pid(&victim).map(dev::pid_alive).unwrap_or(false);
                 let st = dh::admin_json(&victim, "/admin/status").await;
                 let ready = st.get("ready").and_then(|r| r.as_bool()) == Some(true);
-                let theirs_ok = dev::wait_http(
-                    &format!("http://127.0.0.1:{}/health", other.admin),
-                    Duration::from_secs(5),
-                )
-                .await;
+                let theirs_ok =
+                    crate::ctl::ops::dev_admin_wait(&other, Duration::from_secs(5), true).await;
                 expect(theirs_ok, format!("{} is not healthy any more", other.name))?;
                 expect(
                     !(alive && ready),
@@ -307,11 +304,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
                 dh::restart_node(dev, &victim).map_err(|e| format!("{e:#}"))?;
                 expect(
-                    dev::wait_http(
-                        &format!("http://127.0.0.1:{}/health", victim.admin),
-                        Duration::from_secs(90),
-                    )
-                    .await,
+                    crate::ctl::ops::dev_admin_wait(&victim, Duration::from_secs(90), true).await,
                     "not healthy within 90 s".into(),
                 )?;
                 Ok("healthy".into())

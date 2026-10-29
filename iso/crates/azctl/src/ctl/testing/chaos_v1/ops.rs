@@ -957,8 +957,7 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("it answers again within 30 s of the thaw", || async {
             let started = Instant::now();
-            let health = format!("http://127.0.0.1:{}/health", r.node.admin);
-            if !dev::wait_http(&health, Duration::from_secs(30)).await {
+            if !crate::ctl::ops::dev_admin_wait(&r.node, Duration::from_secs(30), true).await {
                 return Err("no /health 200 within 30 s".into());
             }
             Ok(format!(
