@@ -29,6 +29,15 @@ pub enum ReadFail {
     Unreadable(String),
 }
 
+/// Why a put did not store its shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutFail {
+    pub why: String,
+    /// The disk takes no shard now, whichever it is (full, not a candidate, not open, a newer
+    /// map on its server): asking it again within the same pass would fail the same way.
+    pub refuses: bool,
+}
+
 /// Reaches the disks of the map.
 pub struct Members {
     /// This server's shard disks.
@@ -193,24 +202,39 @@ impl Members {
 
     /// Writes a shard to the disk `req.disk` names and returns its receipt.
     pub async fn put(&self, req: PutShard, payload: Bytes) -> Result<Receipt, String> {
+        self.put_to(req, payload).await.map_err(|f| f.why)
+    }
+
+    /// [`Members::put`], saying with a failure whether the disk refuses any shard now
+    /// ([`PutFail::refuses`]).
+    pub async fn put_to(&self, req: PutShard, payload: Bytes) -> Result<Receipt, PutFail> {
         let disk = req.disk;
-        match self.at(disk)? {
+        let fail = |why: String, refuses: bool| PutFail { why, refuses };
+        let at = self.at(disk).map_err(|e| fail(e, true))?;
+        match at {
             At::Here => self.store.put(&req, payload).await.map_err(|e| match e {
-                PutError::Conflict(_) => format!("disk {disk} holds other bytes for the shard"),
-                other => format!("disk {disk}: {other}"),
+                PutError::Conflict(_) => fail(
+                    format!("disk {disk} holds other bytes for the shard"),
+                    false,
+                ),
+                PutError::Full | PutError::UnknownDisk | PutError::NotBurnedIn(_) => {
+                    fail(format!("disk {disk}: {e}"), true)
+                }
+                other => fail(format!("disk {disk}: {other}"), false),
             }),
             At::There(node) => {
-                let r = self.client()?.put_shard(node, req, &payload).await;
-                match r {
+                let client = self.client().map_err(|e| fail(e, true))?;
+                match client.put_shard(node, req, &payload).await {
                     Ok(PutReply::Stored(receipt)) => Ok(receipt),
-                    Ok(PutReply::StaleMap { epoch, .. }) => Err(format!(
-                        "node {node} holds map epoch {epoch}, newer than this pass's"
+                    Ok(PutReply::StaleMap { epoch, .. }) => Err(fail(
+                        format!("node {node} holds map epoch {epoch}, newer than this pass's"),
+                        true,
                     )),
-                    Ok(other) => Err(format!(
-                        "disk {disk} on node {node} answered {}",
-                        other.status()
+                    Ok(other) => Err(fail(
+                        format!("disk {disk} on node {node} answered {}", other.status()),
+                        matches!(other, PutReply::Full | PutReply::NotCandidate),
                     )),
-                    Err(e) => Err(format!("disk {disk} on node {node}: {e}")),
+                    Err(e) => Err(fail(format!("disk {disk} on node {node}: {e}"), false)),
                 }
             }
         }

@@ -77,10 +77,22 @@ pub struct Healed {
     pub orphans: u64,
     /// Of `waiting`, the shards whose writer is still sending them.
     pub young: u64,
+    /// The first [`super::ERRORS_SHOWN`] problems met; the rest are counted in `errors_more`, so
+    /// a group of millions of chunks against a home that refuses keeps no string per chunk.
     pub errors: Vec<String>,
+    pub errors_more: u64,
 }
 
 impl Healed {
+    /// Notes a problem: kept while fewer than [`super::ERRORS_SHOWN`] are, else counted.
+    fn error(&mut self, e: String) {
+        if self.errors.len() < super::ERRORS_SHOWN {
+            self.errors.push(e);
+        } else {
+            self.errors_more = self.errors_more.saturating_add(1);
+        }
+    }
+
     /// Nothing of the group waits for the engine: every chunk whole at its homes, being written
     /// by its writer, or being deleted. A group the survey found uneven for a write in flight
     /// (its digests are asked disk by disk) is in place.
@@ -176,7 +188,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     let mut batch: Vec<Need> = Vec::new();
     loop {
         if cx.stop.load(Ordering::Relaxed) {
-            out.errors.push("stopped: the view changed".into());
+            out.error("stopped: the view changed".into());
             stopped = true;
             break;
         }
@@ -189,13 +201,13 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                     failed_home = Some(e);
                     break;
                 }
-                out.errors.push(e);
+                out.error(e);
                 c.done = true;
                 c.buf.clear();
             }
         }
         if let Some(e) = failed_home {
-            out.errors.push(e);
+            out.error(e);
             return out;
         }
         let Some(next) = cursors
@@ -216,7 +228,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                 // a chunk's entries may run on into the holder's next page
                 if c.buf.is_empty() && !c.done {
                     if let Err(e) = c.fill(cx.members, pg).await {
-                        out.errors.push(e);
+                        out.error(e);
                         c.done = true;
                     }
                     continue;
@@ -324,7 +336,11 @@ async fn run_batch(
             asks.push((*d, key(pg, n.chunk, *p)));
         }
     }
-    let held = peek_all(cx.members, asks, &mut out.errors).await;
+    let mut peek_errors = Vec::new();
+    let held = peek_all(cx.members, asks, &mut peek_errors).await;
+    for e in peek_errors {
+        out.error(e);
+    }
     for mut n in batch {
         if cx.stop.load(Ordering::Relaxed) {
             return;
@@ -378,11 +394,11 @@ async fn run_batch(
                 out.rebuilt = out.rebuilt.saturating_add(r.written);
                 out.bytes = out.bytes.saturating_add(r.bytes);
                 out.wrong = out.wrong.saturating_add(r.wrong);
-                out.errors.extend(r.errors);
+                for e in r.errors {
+                    out.error(e);
+                }
             }
-            Err(e) => out
-                .errors
-                .push(format!("chunk {}: {e}", azlin_proto::hex(&n.chunk))),
+            Err(e) => out.error(format!("chunk {}: {e}", azlin_proto::hex(&n.chunk))),
         }
     }
 }

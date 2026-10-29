@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use azlin_proto::placement::{DiskId, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
@@ -36,7 +37,10 @@ pub struct Pushed {
     pub left: u64,
     /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home.
     pub unreadable: Vec<ShardKey>,
+    /// The first [`super::ERRORS_SHOWN`] problems met; the rest are counted in `errors_more`, so
+    /// a pass of days against a home that refuses keeps no string per stray.
     pub errors: Vec<String>,
+    pub errors_more: u64,
 }
 
 impl Pushed {
@@ -46,9 +50,25 @@ impl Pushed {
         self.deleted = self.deleted.saturating_add(o.deleted);
         self.left = self.left.saturating_add(o.left);
         self.unreadable.extend(o.unreadable);
-        self.errors.extend(o.errors);
+        for e in o.errors {
+            self.error(e);
+        }
+        self.errors_more = self.errors_more.saturating_add(o.errors_more);
+    }
+
+    /// Notes a problem: kept while fewer than [`super::ERRORS_SHOWN`] are, else counted.
+    fn error(&mut self, e: String) {
+        if self.errors.len() < super::ERRORS_SHOWN {
+            self.errors.push(e);
+        } else {
+            self.errors_more = self.errors_more.saturating_add(1);
+        }
     }
 }
+
+/// The homes that refused a shard of this pass for good (full, not a candidate): the strays
+/// for them stay where they are, unread, until the next pass.
+type Refusing = Mutex<BTreeSet<DiskId>>;
 
 /// The groups `disk` holds shards of where it is not a home of the group at all: every shard
 /// it holds of them is a stray. A disk that is a home of a group can also hold another
@@ -91,10 +111,11 @@ pub async fn push_strays(
     stop: &AtomicBool,
 ) -> Pushed {
     let mut out = Pushed::default();
+    let refusing = Refusing::default();
     let groups = match stray_groups(members, view, disk, full, unsettled).await {
         Ok(g) => g,
         Err(e) => {
-            out.errors.push(e);
+            out.error(e);
             return out;
         }
     };
@@ -108,7 +129,7 @@ pub async fn push_strays(
             let page = match members.list(disk, pg, after, MAX_LIST).await {
                 Ok(p) => p,
                 Err(e) => {
-                    out.errors.push(e);
+                    out.error(e);
                     break;
                 }
             };
@@ -121,7 +142,7 @@ pub async fn push_strays(
                 }
                 if window.len() >= PUSH_WINDOW {
                     let w = std::mem::take(&mut window);
-                    push_window(members, view, budgets, disk, w, &mut out).await;
+                    push_window(members, view, budgets, disk, w, &refusing, &mut out).await;
                 }
             }
             if !page.more || page.entries.is_empty() || stop.load(Ordering::Relaxed) {
@@ -130,7 +151,7 @@ pub async fn push_strays(
         }
     }
     if !window.is_empty() && !stop.load(Ordering::Relaxed) {
-        push_window(members, view, budgets, disk, window, &mut out).await;
+        push_window(members, view, budgets, disk, window, &refusing, &mut out).await;
     }
     out
 }
@@ -143,6 +164,7 @@ async fn push_window(
     budgets: &Budgets,
     disk: DiskId,
     strays: Vec<(u32, ListEntry)>,
+    refusing: &Refusing,
     out: &mut Pushed,
 ) {
     // the homes, grouped, so each is asked once per window
@@ -180,7 +202,7 @@ async fn push_window(
                 ),
                 Err(e) => {
                     out.left = out.left.saturating_add(part.len() as u64);
-                    out.errors.push(e);
+                    out.error(e);
                 }
             }
         }
@@ -191,7 +213,10 @@ async fn push_window(
         .map(|(home, e, k, h)| async move {
             let mut o = Pushed::default();
             let blake3 = e.blake3;
-            let ok = settle(members, view, budgets, disk, home, e, k, h, &mut o).await;
+            let ok = settle(
+                members, view, budgets, disk, home, e, k, h, refusing, &mut o,
+            )
+            .await;
             (ok.then_some((k, blake3)), o)
         })
         .buffer_unordered(PUSH_PARALLEL);
@@ -208,7 +233,7 @@ async fn push_window(
     for r in futures::future::join_all(forgets).await {
         match r {
             Ok(_) => out.deleted = out.deleted.saturating_add(1),
-            Err(e) => out.errors.push(e),
+            Err(e) => out.error(e),
         }
     }
 }
@@ -225,6 +250,7 @@ async fn settle(
     e: ListEntry,
     k: ShardKey,
     h: Held,
+    refusing: &Refusing,
     out: &mut Pushed,
 ) -> bool {
     match h {
@@ -233,18 +259,20 @@ async fn settle(
         Held::Dead { .. } => true,
         Held::Live { .. } => {
             out.left = out.left.saturating_add(1);
-            out.errors.push(format!(
+            out.error(format!(
                 "disk {home} holds other bytes for shard {} of chunk {}; the copy on disk {disk} stays",
                 e.pos,
                 azlin_proto::hex(&e.chunk)
             ));
             false
         }
-        Held::Absent => copy_home(members, view, budgets, disk, home, &k, out).await,
+        Held::Absent => copy_home(members, view, budgets, disk, home, &k, refusing, out).await,
     }
 }
 
-/// Copies one shard from this server's `disk` to its `home`; true once the home holds it.
+/// Copies one shard from this server's `disk` to its `home`; true once the home holds it. A
+/// home that refused a shard of this pass for good is not asked again, and the stray not read.
+#[allow(clippy::too_many_arguments)]
 async fn copy_home(
     members: &Members,
     view: &View,
@@ -252,8 +280,17 @@ async fn copy_home(
     disk: DiskId,
     home: DiskId,
     k: &ShardKey,
+    refusing: &Refusing,
     out: &mut Pushed,
 ) -> bool {
+    if refusing
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&home)
+    {
+        out.left = out.left.saturating_add(1);
+        return false;
+    }
     let (info, bytes) = match members.get(disk, k).await {
         Ok(r) => r,
         Err(ReadFail::Missing) => return false,
@@ -261,14 +298,14 @@ async fn copy_home(
             // a broken copy is worth nothing: it is taken out, and the group's repair rebuilds
             // the shard at home from the others
             if let Err(e) = members.forget_local(disk, k, None).await {
-                out.errors.push(e);
+                out.error(e);
             }
             out.left = out.left.saturating_add(1);
             return false;
         }
         Err(ReadFail::Unavailable(e)) => {
             out.left = out.left.saturating_add(1);
-            out.errors.push(e);
+            out.error(e);
             return false;
         }
         Err(ReadFail::Unreadable(_)) => {
@@ -281,8 +318,7 @@ async fn copy_home(
     };
     let (Some(chunk_len), Some(chunk_blake3)) = (info.chunk_len, info.chunk_blake3) else {
         out.left = out.left.saturating_add(1);
-        out.errors
-            .push(format!("disk {disk}: a shard came without its header"));
+        out.error(format!("disk {disk}: a shard came without its header"));
         return false;
     };
     let len = bytes.len() as u64;
@@ -304,15 +340,21 @@ async fn copy_home(
         chunk_len,
         chunk_blake3,
     };
-    match members.put(req, bytes).await {
+    match members.put_to(req, bytes).await {
         Ok(_) => {
             out.copied = out.copied.saturating_add(1);
             out.bytes = out.bytes.saturating_add(len);
             true
         }
-        Err(e) => {
+        Err(f) => {
+            if f.refuses {
+                refusing
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(home);
+            }
             out.left = out.left.saturating_add(1);
-            out.errors.push(e);
+            out.error(f.why);
             false
         }
     }

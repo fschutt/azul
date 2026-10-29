@@ -686,7 +686,17 @@ impl PgEngine {
         let paused = self.paused(now);
         let mut lost = 0u64;
         let surveyed_all = survey_errors.is_empty();
+        // the problems the pass met, counted; the first ERRORS_SHOWN of them kept for its event
+        let mut problems = survey_errors.len() as u64;
         let mut errors: Vec<String> = survey_errors;
+        errors.truncate(ERRORS_SHOWN);
+        let mut note = |errors: &mut Vec<String>, kept: &[String], more: u64| {
+            problems = problems
+                .saturating_add(kept.len() as u64)
+                .saturating_add(more);
+            let room = ERRORS_SHOWN.saturating_sub(errors.len());
+            errors.extend(kept.iter().take(room).cloned());
+        };
         // a disk failing or leaving mid-pass changes the view: the pass stops and plans again,
         // so the groups that fall to 4 of 6 by it come first
         let disks_now = || -> (Vec<DiskId>, Vec<DiskId>) {
@@ -733,7 +743,7 @@ impl PgEngine {
                     self.count_bytes(now, h.bytes);
                     lost = lost.saturating_add(h.lost);
                     lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
-                    errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
+                    note(&mut errors, &h.errors, h.errors_more);
                     report.healed.push((pg, h));
                 }
             }
@@ -767,7 +777,7 @@ impl PgEngine {
                 }
                 self.repaired.fetch_add(p.copied, Ordering::Relaxed);
                 self.count_bytes(now, p.bytes);
-                errors.extend(p.errors.iter().take(ERRORS_SHOWN).cloned());
+                note(&mut errors, &p.errors, p.errors_more);
                 report.pushed.push((disk, p));
             }
             // what could not be read goes to the next pass's repair, rebuilt at home
@@ -795,14 +805,8 @@ impl PgEngine {
             crate::event!(
                 log::Level::Warn,
                 "pg_repair",
-                "a repair pass met {} problems, among them: {}",
-                errors.len(),
-                errors
-                    .iter()
-                    .take(ERRORS_SHOWN)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("; ")
+                "a repair pass met {problems} problems, among them: {}",
+                errors.join("; ")
             );
         }
         let rebuilt_now: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
