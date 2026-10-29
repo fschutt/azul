@@ -5,8 +5,9 @@
 //! out, writes go to substitutes).
 //!
 //! Other servers' liveness is not decided here: a server that cannot reach its peers must not
-//! declare them out on its own. That belongs to the metadata group's Raft-committed overlay;
-//! until it exists, other servers count as up and an unreachable one only fails single reads.
+//! declare them out on its own. That belongs to the metadata group's Raft-committed overlay,
+//! which the engine's views take for everything but this server's own disks
+//! ([`super::PgEngine::set_committed_liveness`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
