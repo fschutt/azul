@@ -343,7 +343,9 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
 /// A kept answer of a recovery-key change, as sent the first time.
 fn kept_response(kept: Kept) -> Response {
     match kept {
-        Kept::Answer { status, body } => Response::json(status, body),
+        Kept::Answer { status, body } | Kept::Request { status, body, .. } => {
+            Response::json(status, body)
+        }
         Kept::Family { .. } => {
             let why = "a recovery key's kept answer names a token family";
             Response::error(500, "internal", why)

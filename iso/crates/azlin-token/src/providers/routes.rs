@@ -18,8 +18,9 @@ use super::{
     offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind,
     Payer, PayerError, Provider, SessionRequest, SurfaceKind, WebhookError,
 };
-use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal};
+use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal, IdempotentScope};
 
+use crate::idempotent::{Committed, Guard, Kept, Once};
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
@@ -747,11 +748,25 @@ pub async fn surface<H: HttpPost>(
 /// ended before) lets the app drop the checkout's claim key; a cash checkout waits for its
 /// letter (`pending`). A checkout that was paid - approved, or a session completed meanwhile
 /// whose webhook is still on its way - is refused as 409 `checkout_paid`: its drive comes with
-/// the payment, and an app that read a 200 as "abandoned" would throw its key away.
-pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
+/// the payment, and an app that read a 200 as "abandoned" would throw its key away. One named by
+/// an `x-azlin-idempotency` key ([`IdempotentScope::Abandon`]) keeps its answer with the
+/// checkout's expiry, and the same abandon asked again gets it.
+pub async fn abandon<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
     let c = stored(svc, id).await?;
     let checkout_id = CheckoutId::parse(id)
         .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
+    let scope = IdempotentScope::Abandon.as_str();
+    let once = Once::if_named(req, scope, &format!("checkout:{id}"))?;
+    if let Some(once) = &once {
+        if let Some(kept) = once.kept(svc, now).await? {
+            return Ok(kept.answer_to(""));
+        }
+    }
     let answered = |answer: AbandonAnswer| {
         Response::answer(
             200,
@@ -789,8 +804,28 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
         }
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
-    svc.db.execute(sql, args![id]).await.map_err(db_err)?;
-    Ok(answered(AbandonAnswer::Expired))
+    let Some(once) = once else {
+        svc.db.execute(sql, args![id]).await.map_err(db_err)?;
+        return Ok(answered(AbandonAnswer::Expired));
+    };
+    let wire = AbandonWire {
+        checkout_id: checkout_id.clone(),
+        answer: AbandonAnswer::Expired,
+    };
+    let body =
+        serde_json::to_value(&wire).map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    let kept = Kept::Answer {
+        status: 200,
+        body: body.clone(),
+    };
+    let expire = vec![Stmt::new(sql, args![id])];
+    match once
+        .commit(svc, expire, Guard::Always, vec![], &kept, now)
+        .await?
+    {
+        Committed::Repeat(first) => Ok(first.answer_to("")),
+        _ => Ok(Response::json(200, body)),
+    }
 }
 
 /// `POST /v1/checkout/{id}/cancel {"issue_key"}`: ends a recurring plan (§ 312k BGB's cancel

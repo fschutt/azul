@@ -25,6 +25,10 @@ use crate::{db_err, Request, Response, Service};
 /// How many days a kept answer may be asked for again; the retention drops it after.
 pub const ANSWERS_KEPT_DAYS: i64 = 30;
 
+/// The scope of a checkout's creation (`POST /v1/checkout`), which the contract's
+/// [`IdempotentScope`] does not name: the token server's own, in the same table.
+pub(crate) const CHECKOUT_SCOPE: &str = "checkout";
+
 /// What a kept answer says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -40,6 +44,48 @@ pub(crate) enum Kept {
         status: u16,
         body: J,
     },
+    /// An answer without a secret to the request whose body hashes to `request`
+    /// ([`request_hash`]; a checkout's order): the same body gets it again, another body under
+    /// the same key is refused ([`Kept::answer_to`]).
+    Request {
+        request: String,
+        status: u16,
+        body: J,
+    },
+}
+
+/// The code of a key sent again with another request than the one it named (422): a key names
+/// one request, so nothing is made for the second.
+pub(crate) const KEY_REUSED: &str = "idempotency_key_reused";
+
+/// What a [`Kept::Request`] knows its request by: SHA-256 of the body as it was sent.
+pub(crate) fn request_hash(body: &[u8]) -> String {
+    hash_hex(body)
+}
+
+impl Kept {
+    /// This kept answer sent again to the request whose body hashes to `request`: a
+    /// [`Kept::Request`] of another body is refused ([`KEY_REUSED`]).
+    pub(crate) fn answer_to(self, request: &str) -> Response {
+        match self {
+            Kept::Request {
+                request: first,
+                status,
+                body,
+            } => {
+                if first == request {
+                    Response::json(status, body)
+                } else {
+                    let why = "this x-azlin-idempotency key named another request";
+                    Response::error(422, KEY_REUSED, why)
+                }
+            }
+            Kept::Answer { status, body } => Response::json(status, body),
+            Kept::Family { .. } => {
+                Response::error(500, "internal", "this kept answer names a token family")
+            }
+        }
+    }
 }
 
 /// When the kept answer of a write may be written: the transaction is refused otherwise, and
@@ -65,7 +111,8 @@ pub(crate) enum Committed {
 
 /// One request's idempotency: its scope, the hash of its key and the hash of its caller.
 pub(crate) struct Once {
-    scope: IdempotentScope,
+    /// [`IdempotentScope::as_str`], or the token server's own ([`CHECKOUT_SCOPE`]).
+    scope: &'static str,
     key_hash: String,
     caller_hash: String,
     /// Whether the client named the request (a key of the server's own repeats nothing).
@@ -121,11 +168,34 @@ impl Once {
             }
         };
         Ok(Once {
-            scope,
+            scope: scope.as_str(),
             key_hash: hash_hex(&key),
             caller_hash: hash_hex(caller.as_bytes()),
             named,
         })
+    }
+
+    /// The request `req` of `scope` by `caller`, when the client named it: `None` without the
+    /// header (an app that names none is served as before, nothing is kept). A header that is no
+    /// key is refused.
+    pub(crate) fn if_named(
+        req: &Request,
+        scope: &'static str,
+        caller: &str,
+    ) -> Result<Option<Once>, Response> {
+        let Some(text) = req.header(IDEMPOTENCY_HEADER) else {
+            return Ok(None);
+        };
+        let key = IdempotencyKey::parse(text).map_err(|_| {
+            let why = "x-azlin-idempotency: 22 characters of base64url";
+            Response::error(400, "bad_request", why)
+        })?;
+        Ok(Some(Once {
+            scope,
+            key_hash: hash_hex(key.as_bytes()),
+            caller_hash: hash_hex(caller.as_bytes()),
+            named: true,
+        }))
     }
 
     /// The kept answer of this request, if it came before within [`ANSWERS_KEPT_DAYS`]. One
@@ -141,7 +211,7 @@ impl Once {
         let sql = "select answer, mac from idempotent_answers where scope = ? and key_hash = ? and caller_hash = ? and day >= ?";
         let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS;
         let which = args![
-            self.scope.as_str(),
+            self.scope,
             self.key_hash.as_str(),
             self.caller_hash.as_str(),
             since
@@ -156,12 +226,7 @@ impl Once {
         };
         let answer = row.str("answer");
         let mac = row.opt_str("mac");
-        let msg = answer_msg(
-            self.scope.as_str(),
-            &self.key_hash,
-            &self.caller_hash,
-            &answer,
-        );
+        let msg = answer_msg(self.scope, &self.key_hash, &self.caller_hash, &answer);
         if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
             crate::log_err("idempotent answer: a row no master MAC'd");
             return Err(Response::error(401, "unauthorized", "unknown request"));
@@ -182,7 +247,7 @@ impl Once {
         let master = svc.current_master().await?;
         let answer = serde_json::to_string(kept)
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
-        let scope = self.scope.as_str();
+        let scope = self.scope;
         let msg = answer_msg(scope, &self.key_hash, &self.caller_hash, &answer);
         let mac = rowsig::row_mac(&master, &msg);
         Ok(Stmt::new(
@@ -211,7 +276,7 @@ impl Once {
         let master = svc.current_master().await?;
         let answer = serde_json::to_string(kept)
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
-        let scope = self.scope.as_str();
+        let scope = self.scope;
         let msg = answer_msg(scope, &self.key_hash, &self.caller_hash, &answer);
         let mac = rowsig::row_mac(&master, &msg);
         let day = now.div_euclid(86_400);

@@ -1127,7 +1127,7 @@ impl<H: HttpPost> Service<H> {
                 providers::routes::surface(self, id, &req, now).await
             }
             ("POST", ["v1", "checkout", id, "abandon"]) => {
-                providers::routes::abandon(self, id, now).await
+                providers::routes::abandon(self, id, &req, now).await
             }
             ("POST", ["v1", "checkout", id, "cancel"]) => {
                 providers::routes::cancel(self, id, &req, now).await

@@ -746,7 +746,9 @@ pub(crate) async fn answer_again<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     match kept {
-        Kept::Answer { status, body } => Ok(Response::json(status, body)),
+        Kept::Answer { status, body } | Kept::Request { status, body, .. } => {
+            Ok(Response::json(status, body))
+        }
         Kept::Family {
             family,
             generation,

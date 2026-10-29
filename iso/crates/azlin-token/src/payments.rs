@@ -443,7 +443,21 @@ async fn claim_lock<H: HttpPost>(
 /// `POST /v1/checkout {"tier", "method", "months", "claim_key", "vat_country"?, "renews"?}`: a new
 /// customer buys from the active signed ladder while the tier fits the capacity; a renewal names
 /// its earlier checkout (`renews`: `checkout_id`, `issue_key`) and keeps that checkout's price.
+///
+/// A checkout named by an `x-azlin-idempotency` key keeps its answer: the same order sent again
+/// under that key (its answer was lost) gets the first checkout back, another order under it is
+/// refused ([`Kept::answer_to`]). The answer is kept once the checkout is whole (its provider
+/// session open); a try cut off before that leaves a pending checkout nobody pays, and its
+/// retry makes the one that is answered.
 pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    // nothing the caller proved: the key itself names the order, the body's hash checks it
+    let once = Once::if_named(req, crate::idempotent::CHECKOUT_SCOPE, "checkout")?;
+    let request = crate::idempotent::request_hash(&req.body);
+    if let Some(once) = &once {
+        if let Some(kept) = once.kept(svc, now).await? {
+            return Ok(kept.answer_to(&request));
+        }
+    }
     let body = req.json();
     // CLAIM CONTRACT v1: the app's X25519 key for this checkout; the signup is sealed to it
     let claim_key = body
@@ -655,7 +669,30 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             }
         }
     }
-    Ok(Response::json(201, out))
+    let Some(once) = once else {
+        return Ok(Response::json(201, out));
+    };
+    let kept = Kept::Request {
+        request: request.clone(),
+        status: 201,
+        body: out.clone(),
+    };
+    match once
+        .commit(svc, vec![], Guard::Always, vec![], &kept, now)
+        .await
+    {
+        // the same order made at the same time came first: its checkout is the answer
+        Ok(Committed::Repeat(first)) => Ok(first.answer_to(&request)),
+        Ok(_) => Ok(Response::json(201, out)),
+        // the checkout is whole: its answer goes out even when it could not be kept
+        Err(e) => {
+            log_err(&format!(
+                "a checkout's answer was not kept: {}",
+                crate::error_code(&e)
+            ));
+            Ok(Response::json(201, out))
+        }
+    }
 }
 
 /// The hosted payment page of the fake provider (a form posting to `/pay`), dev only: a real
