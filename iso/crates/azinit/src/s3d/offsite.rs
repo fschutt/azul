@@ -39,7 +39,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -70,8 +70,19 @@ pub const STATE_FILE: &str = "offsite.json";
 const SEALING_FILE: &str = "offsite-sealing.tmp";
 /// Time limit of a small request (a sidecar, a listing, a delete).
 const SMALL_SECS: u64 = 30;
-/// The slowest upload rate an object's time limit allows for, bytes per second.
+/// The slowest download rate a GET's time limit allows for, bytes per second.
 const MIN_RATE: u64 = 5_000_000;
+/// The slowest upload rate a PUT's outer time limit still allows for (a link this slow takes a
+/// day for 5 GB): an upload is given up long before, once no byte moved for [`UPLOAD_IDLE`].
+const SLOWEST_RATE: u64 = 64 * 1024;
+/// How long an upload may move no byte before it is given up (R17): a slow link copies on, a
+/// dead one does not hold the copier.
+const UPLOAD_IDLE: Duration = Duration::from_secs(120);
+/// Rounds in a row the target may refuse one version while it answers other requests (a file size
+/// limit, a path rule) before the version is set aside and the copy goes on past it (R17).
+const TARGET_TRIES: u32 = 3;
+/// The longest a set-aside version waits between two tries (R18).
+const RETRY_MAX_SECS: i64 = 6 * 3600;
 /// The largest sidecar, listing or cursor read back.
 const SMALL_MAX: usize = 4 << 20;
 /// The largest PROPFIND answer read: one directory level of the copy.
@@ -532,13 +543,53 @@ impl DavClient {
         size: u64,
     ) -> Result<(), DavError> {
         self.ensure_dirs(path).await?;
-        let secs = (size / MIN_RATE).saturating_add(60);
+        // the bytes the connection took so far: an upload that moves none for UPLOAD_IDLE is
+        // given up, a slow one goes on (R17); the outer limit only bounds a crawling link
+        let moved = Arc::new(AtomicU64::new(0));
+        let counter = moved.clone();
+        let counted: BodyStream = Box::pin(body.map(move |item| {
+            if let Ok(b) = &item {
+                counter.fetch_add(b.len() as u64, Ordering::Relaxed);
+            }
+            item
+        }));
+        let secs = (size / SLOWEST_RATE).saturating_add(600);
         let r = self
             .req("PUT", path)?
             .header(http::header::CONTENT_LENGTH, size)
-            .body(reqwest::Body::wrap_stream(body));
-        let r = self.send(r, secs).await?;
+            .body(reqwest::Body::wrap_stream(counted));
+        let send = self.send(r, secs);
+        tokio::pin!(send);
+        let tick = Duration::from_secs(5);
+        let (mut seen, mut quiet) = (0u64, Duration::ZERO);
+        let r = loop {
+            tokio::select! {
+                r = &mut send => break r?,
+                _ = tokio::time::sleep(tick) => {
+                    let now_moved = moved.load(Ordering::Relaxed);
+                    // once every byte is out, the target's answer may take its time
+                    if now_moved != seen || now_moved >= size {
+                        seen = now_moved;
+                        quiet = Duration::ZERO;
+                    } else {
+                        quiet += tick;
+                        if quiet >= UPLOAD_IDLE {
+                            return Err(DavError::Http(format!(
+                                "PUT {path}: no byte moved for {} s ({seen} of {size} sent)",
+                                quiet.as_secs()
+                            )));
+                        }
+                    }
+                }
+            }
+        };
         self.put_status(path, r.status().as_u16())
+    }
+
+    /// Whether the target answers a listing of the base: a request it refuses then is refused
+    /// for itself (a file size limit, a path rule), not because the target is away.
+    pub async fn answers(&self) -> bool {
+        self.list("").await.is_ok()
     }
 
     /// A PUT's status: 409 means a collection it went into is gone, made again next time.
@@ -1025,6 +1076,35 @@ pub struct CopyState {
     /// Where the audit of the copy stands ([`audit`]).
     #[serde(default)]
     pub audit: audit::AuditState,
+    /// The version the target refused in the rounds before, and in how many in a row (R17): at
+    /// [`TARGET_TRIES`] it is set aside, so the versions after it are copied.
+    #[serde(default)]
+    pub refused: Option<Refused>,
+}
+
+/// A version the target refused, round after round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    /// Rounds in a row.
+    pub tries: u32,
+}
+
+impl Refused {
+    fn is(&self, row: &VersionRow) -> bool {
+        self.version == row.version && self.bucket == row.bucket && self.key == row.key
+    }
+}
+
+/// How long a set-aside version waits after its `tries`-th failed try: [`REPAIR_AGAIN_SECS`],
+/// doubling, at most [`RETRY_MAX_SECS`] (R18).
+pub fn retry_after(tries: u32) -> i64 {
+    let doublings = tries.saturating_sub(1).min(16);
+    REPAIR_AGAIN_SECS
+        .saturating_mul(1i64 << doublings)
+        .min(RETRY_MAX_SECS)
 }
 
 /// A version the copier could not read, waiting for another try.
@@ -1039,6 +1119,15 @@ pub struct SetAside {
     pub error: String,
     /// When it was first set aside.
     pub since: i64,
+    /// The tries that failed; the next waits [`retry_after`] of them (R18).
+    #[serde(default)]
+    pub tries: u32,
+    /// When it is tried again; 0: at the next round.
+    #[serde(default)]
+    pub next_at: i64,
+    /// The target refused it (R17), rather than the read here failing.
+    #[serde(default)]
+    pub refused: bool,
 }
 
 impl SetAside {
@@ -1111,20 +1200,38 @@ async fn copy_version<S: Source + ?Sized>(
         .map_err(|e| CopyFailure::Target(dav_err(e)))
 }
 
-/// Tries the set-aside versions again: one that reads now is copied and leaves the list, one
-/// that still does not stays, and a target failure ends the round.
+/// Tries the set-aside versions that are due again (R18: each waits [`retry_after`] its failed
+/// tries, and the round's time limit holds here too): one that copies leaves the list, one that
+/// still does not waits longer. A version the target refuses waits its turn again while the
+/// target answers; a target that does not answer ends the round, the list kept whole.
 async fn retry_set_aside<S: Source + ?Sized>(
     src: &S,
     dav: &DavClient,
     st: &mut CopyState,
     done: &mut RoundDone,
+    now: i64,
+    started: std::time::Instant,
+    limit: Duration,
 ) -> Result<(), String> {
-    let mut left = Vec::with_capacity(st.unreadable.len());
-    for mut a in std::mem::take(&mut st.unreadable) {
-        let row = a.row();
-        // purged meanwhile: nothing to copy any more
-        let Some(meta) = src.version(&row)? else {
+    let pending = std::mem::take(&mut st.unreadable);
+    let mut left = Vec::with_capacity(pending.len());
+    let mut rest = pending.into_iter();
+    while let Some(mut a) = rest.next() {
+        if a.next_at > now || started.elapsed() >= limit {
+            left.push(a);
             continue;
+        }
+        let row = a.row();
+        let meta = match src.version(&row) {
+            Ok(Some(m)) => m,
+            // purged meanwhile: nothing to copy any more
+            Ok(None) => continue,
+            Err(e) => {
+                left.push(a);
+                left.extend(rest);
+                st.unreadable = left;
+                return Err(e);
+            }
         };
         match copy_version(src, dav, &row, &meta).await {
             Ok(()) => {
@@ -1135,11 +1242,22 @@ async fn retry_set_aside<S: Source + ?Sized>(
             }
             Err(CopyFailure::Source(e)) => {
                 a.error = e;
+                a.refused = false;
+                a.tries = a.tries.saturating_add(1);
+                a.next_at = now.saturating_add(retry_after(a.tries));
                 left.push(a);
             }
             Err(CopyFailure::Target(e)) => {
+                if a.refused && dav.answers().await {
+                    a.error = e;
+                    a.tries = a.tries.saturating_add(1);
+                    a.next_at = now.saturating_add(retry_after(a.tries));
+                    left.push(a);
+                    continue;
+                }
                 left.push(a);
-                st.unreadable.extend(left);
+                left.extend(rest);
+                st.unreadable = left;
                 return Err(e);
             }
         }
@@ -1324,7 +1442,7 @@ pub async fn round_within<S: Source + ?Sized>(
     // the target is a WebDAV server the copy can use, its base made (once, and after a conflict)
     dav.ready().await.map_err(dav_err)?;
     if !st.unreadable.is_empty() {
-        retry_set_aside(src, dav, st, &mut done).await?;
+        retry_set_aside(src, dav, st, &mut done, now, started, limit).await?;
     }
     let rows = src.versions_after(&st.cursor, BATCH)?;
     done.more = rows.len() >= BATCH;
@@ -1343,6 +1461,9 @@ pub async fn round_within<S: Source + ?Sized>(
                     done.bytes = done.bytes.saturating_add(meta.size);
                     st.copied_objects = st.copied_objects.saturating_add(1);
                     st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+                    if st.refused.as_ref().is_some_and(|r| r.is(&row)) {
+                        st.refused = None;
+                    }
                 }
                 Err(CopyFailure::Source(e)) => {
                     if st.unreadable.len() >= MAX_SET_ASIDE {
@@ -1368,9 +1489,54 @@ pub async fn round_within<S: Source + ?Sized>(
                         created_at: row.created_at,
                         error: e,
                         since: now,
+                        tries: 1,
+                        next_at: now.saturating_add(retry_after(1)),
+                        refused: false,
                     });
                 }
-                Err(CopyFailure::Target(e)) => return Err(e),
+                Err(CopyFailure::Target(e)) => {
+                    // a target that does not answer: the round ends, nothing is counted
+                    if !dav.answers().await {
+                        return Err(e);
+                    }
+                    // it answers and refuses this one version: after TARGET_TRIES rounds in a row
+                    // it is set aside, so the versions after it are copied (R17)
+                    let tries = match &st.refused {
+                        Some(r) if r.is(&row) => r.tries.saturating_add(1),
+                        _ => 1,
+                    };
+                    if tries < TARGET_TRIES || st.unreadable.len() >= MAX_SET_ASIDE {
+                        st.refused = Some(Refused {
+                            bucket: row.bucket.clone(),
+                            key: row.key.clone(),
+                            version: row.version,
+                            tries,
+                        });
+                        return Err(e);
+                    }
+                    crate::event!(
+                        log::Level::Error,
+                        "offsite_error",
+                        "version {} of {}/{}: the target refused it {tries} rounds in a row ({e}): \
+                         set aside, the copy goes on and tries it again later",
+                        row.version,
+                        row.bucket,
+                        row.key
+                    );
+                    st.refused = None;
+                    st.unreadable.push(SetAside {
+                        bucket: row.bucket.clone(),
+                        key: row.key.clone(),
+                        version: row.version,
+                        size: row.size,
+                        created_at: row.created_at,
+                        error: e,
+                        since: now,
+                        tries: 1,
+                        next_at: now.saturating_add(retry_after(1)),
+                        refused: true,
+                    });
+                }
             }
         }
         st.cursor = row.cursor();

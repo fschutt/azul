@@ -875,7 +875,10 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
         .is_some());
     assert_eq!(live_lag(&src, &st, 300), 0, "nothing waits behind it");
     src.broken.lock().unwrap().clear();
+    // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
+    assert_eq!(st.unreadable.len(), 1, "not due yet: {:?}", st.unreadable);
+    step(&src, &c, &mut st, 50, 200 + REPAIR_AGAIN_SECS).await.unwrap();
     assert!(st.unreadable.is_empty(), "{:?}", st.unreadable);
     assert_eq!(
         c.get(&object_path("b", "b", bad), None, 1 << 20)
@@ -956,6 +959,17 @@ async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
     step(&src, &c, &mut st, 50, 210).await.unwrap();
     assert_eq!(dav.lock().unwrap().files, before);
     assert_eq!(st.last_error, None, "nothing was asked of the target");
+}
+
+/// R18: a set-aside version waits 10 minutes, then twice as long after every failed try, at most
+/// 6 hours; R17: the waits of a version the target refused are the same.
+#[test]
+fn a_set_aside_version_waits_longer_after_every_failed_try() {
+    assert_eq!(retry_after(0), REPAIR_AGAIN_SECS);
+    assert_eq!(retry_after(1), REPAIR_AGAIN_SECS);
+    assert_eq!(retry_after(2), 2 * REPAIR_AGAIN_SECS);
+    assert_eq!(retry_after(4), 8 * REPAIR_AGAIN_SECS);
+    assert_eq!(retry_after(40), 6 * 3600);
 }
 
 /// A lost chunk the copy could not give back is asked for again as soon as the copier finished a
