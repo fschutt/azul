@@ -6404,8 +6404,11 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
             ms.get(ms.len() * 99 / 100).copied().unwrap_or(0)
         }
     };
-    let before = p99(&objs).await;
+    // the same load before and during: measured without it first, the load alone took p99 from
+    // 11 ms to 271 ms on a laptop and the check blamed the repair
     let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let before = p99(&objs).await;
     kill_disks(r, suite, 1).await;
     tokio::time::sleep(r.cx.hold(5)).await;
     let during = p99(&objs).await;
