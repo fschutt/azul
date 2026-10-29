@@ -16,6 +16,7 @@ pub mod fake_dns;
 pub mod gui;
 pub mod image_store;
 pub mod invariants;
+pub mod isolation;
 pub mod kernel;
 pub mod linearizability;
 pub mod load;
