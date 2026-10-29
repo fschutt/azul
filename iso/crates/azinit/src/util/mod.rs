@@ -6,6 +6,7 @@ pub mod dns;
 pub mod http;
 pub mod logging;
 pub mod logrec;
+pub mod panics;
 pub mod safe_fs;
 pub mod scrub;
 pub mod sqlite;
