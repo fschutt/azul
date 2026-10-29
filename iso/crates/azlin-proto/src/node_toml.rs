@@ -499,7 +499,11 @@ impl std::fmt::Display for ParseError {
         if self.line == 0 {
             write!(f, "line unknown: {}", self.message)
         } else {
-            write!(f, "line {}, column {}: {}", self.line, self.column, self.message)
+            write!(
+                f,
+                "line {}, column {}: {}",
+                self.line, self.column, self.message
+            )
         }
     }
 }
@@ -655,7 +659,10 @@ mod tests {
         ] {
             let e = NodeToml::parse(&text).expect_err("does not parse");
             let shown = format!("{e} {e:?}");
-            assert!(!shown.contains(secret), "the error quotes node.toml: {shown}");
+            assert!(
+                !shown.contains(secret),
+                "the error quotes node.toml: {shown}"
+            );
             assert!(shown.contains("line "), "the error says where: {shown}");
         }
     }

@@ -73,7 +73,14 @@ impl SmallFs {
             let img = image.display().to_string();
             if let Err(e) = run_cmd(
                 "hdiutil",
-                &["attach", "-nobrowse", "-noautoopen", "-mountpoint", &dir, &img],
+                &[
+                    "attach",
+                    "-nobrowse",
+                    "-noautoopen",
+                    "-mountpoint",
+                    &dir,
+                    &img,
+                ],
             ) {
                 let _ = std::fs::remove_file(&image);
                 return Err(e);
@@ -315,16 +322,19 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     }
     let mut small = None;
     suite
-        .run("the SSD directory on a small filesystem of its own", || async {
-            let fs = if inodes {
-                ssd_on_small_fs(r, 512, Some(24)).await?
-            } else {
-                ssd_on_small_fs(r, 48, None).await?
-            };
-            let what = format!("{}", fs.at.display());
-            small = Some(fs);
-            Ok(what)
-        })
+        .run(
+            "the SSD directory on a small filesystem of its own",
+            || async {
+                let fs = if inodes {
+                    ssd_on_small_fs(r, 512, Some(24)).await?
+                } else {
+                    ssd_on_small_fs(r, 48, None).await?
+                };
+                let what = format!("{}", fs.at.display());
+                small = Some(fs);
+                Ok(what)
+            },
+        )
         .await;
     let Some(fs) = small else {
         return;
@@ -335,7 +345,9 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before the SSD fills", || async {
-            before = r.seed(&format!("chaos-store/{}/before/", r.sc.name), 20, 64 * 1024).await?;
+            before = r
+                .seed(&format!("chaos-store/{}/before/", r.sc.name), 20, 64 * 1024)
+                .await?;
             Ok(format!("{} objects", before.len()))
         })
         .await;
@@ -383,7 +395,9 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
                 if st == 200 || st == 503 {
                     Ok(format!("{st}"))
                 } else {
-                    Err(format!("{st}: a full SSD is no reason for anything but 503"))
+                    Err(format!(
+                        "{st}: a full SSD is no reason for anything but 503"
+                    ))
                 }
             },
         )
@@ -401,19 +415,24 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
             },
         )
         .await;
-    suite.run("the space comes back", || async { unfill(&ssd) }).await;
     suite
-        .run("a node that exited is started again, as init would", || async {
-            if node_alive(r).is_ok() {
-                return Ok(if alive_while_full {
-                    "it never stopped".to_string()
-                } else {
-                    "it runs".to_string()
-                });
-            }
-            r.start()?;
-            r.routed(Duration::from_secs(90)).await
-        })
+        .run("the space comes back", || async { unfill(&ssd) })
+        .await;
+    suite
+        .run(
+            "a node that exited is started again, as init would",
+            || async {
+                if node_alive(r).is_ok() {
+                    return Ok(if alive_while_full {
+                        "it never stopped".to_string()
+                    } else {
+                        "it runs".to_string()
+                    });
+                }
+                r.start()?;
+                r.routed(Duration::from_secs(90)).await
+            },
+        )
         .await;
     let after = format!("chaos-store/{}/after/", r.sc.name);
     suite
@@ -440,9 +459,10 @@ pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     };
     finish(r, suite, load, exp).await;
     suite
-        .run("the SSD back on its own directory, the node restarted", || {
-            ssd_back(r, &fs)
-        })
+        .run(
+            "the SSD back on its own directory, the node restarted",
+            || ssd_back(r, &fs),
+        )
         .await;
 }
 
@@ -506,7 +526,9 @@ fn control_side_alive() -> Result<String, String> {
     let dir = dev::state_dir();
     let mut down = Vec::new();
     for what in ["sqld", "token"] {
-        let alive = dev::read_pid(&dir, what).map(dev::pid_alive).unwrap_or(false);
+        let alive = dev::read_pid(&dir, what)
+            .map(dev::pid_alive)
+            .unwrap_or(false);
         if !alive {
             down.push(what);
         }
@@ -582,7 +604,10 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
     let mut taken_at = 0;
     suite
         .run(
-            &format!("another connection takes the write lock of {} for {hold} s", db.display()),
+            &format!(
+                "another connection takes the write lock of {} for {hold} s",
+                db.display()
+            ),
             || async {
                 taken_rx
                     .await
@@ -615,24 +640,25 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         .await;
     tokio::time::sleep(r.cx.hold(10)).await;
     suite
-        .run("the node and the control side still run while it is locked", || async {
-            node_alive(r)?;
-            control_side_alive()
-        })
+        .run(
+            "the node and the control side still run while it is locked",
+            || async {
+                node_alive(r)?;
+                control_side_alive()
+            },
+        )
         .await;
     suite
         .run("the lock is let go", || async {
-            holder
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
+            holder.await.map_err(|e| e.to_string()).and_then(|r| r)
         })
         .await;
     let released = azinit::util::now();
     suite
-        .run("the node's heartbeat reaches Turso again within 60 s", || {
-            heartbeat_after(r, released, Duration::from_secs(60))
-        })
+        .run(
+            "the node's heartbeat reaches Turso again within 60 s",
+            || heartbeat_after(r, released, Duration::from_secs(60)),
+        )
         .await;
     suite
         .run("a control write goes through again", || async {
@@ -654,7 +680,9 @@ pub(super) async fn control_locked(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("no event is written twice", || doubled_events(r, taken_at.max(r.since)))
+        .run("no event is written twice", || {
+            doubled_events(r, taken_at.max(r.since))
+        })
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }
@@ -735,7 +763,10 @@ impl LinkProxy {
     /// live: a connection it shapes follows a changed rule from its next bytes on.
     async fn rule(&self, rule: serde_json::Value) -> Result<(), String> {
         let r = crate::ctl::http::shared()
-            .post(format!("http://127.0.0.1:{}/rule/{}", self.admin, self.listen))
+            .post(format!(
+                "http://127.0.0.1:{}/rule/{}",
+                self.admin, self.listen
+            ))
             .timeout(Duration::from_secs(5))
             .json(&rule)
             .send()
@@ -819,9 +850,10 @@ pub(super) async fn control_slow(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let fast_from = azinit::util::now();
     suite
-        .run("the node's heartbeat reaches Turso again within 60 s", || {
-            heartbeat_after(r, fast_from, Duration::from_secs(60))
-        })
+        .run(
+            "the node's heartbeat reaches Turso again within 60 s",
+            || heartbeat_after(r, fast_from, Duration::from_secs(60)),
+        )
         .await;
     suite
         .run("no event is written twice by a retried write", || {
@@ -848,24 +880,32 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before", || async {
-            before = r.seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024).await?;
+            before = r
+                .seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024)
+                .await?;
             Ok(format!("{} objects", before.len()))
         })
         .await;
     suite
-        .run("the control database stops, the node is killed and started", || async {
-            dh::stop_sqld();
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            dh::kill_node(&r.node, true);
-            super::wait_dead(&r.node, Duration::from_secs(30)).await?;
-            r.start()
-        })
+        .run(
+            "the control database stops, the node is killed and started",
+            || async {
+                dh::stop_sqld();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                dh::kill_node(&r.node, true);
+                super::wait_dead(&r.node, Duration::from_secs(30)).await?;
+                r.start()
+            },
+        )
         .await;
     suite
-        .run("it comes up from its control cache and serves reads", || async {
-            r.routed(Duration::from_secs(90)).await?;
-            r.reads_back(&before).await
-        })
+        .run(
+            "it comes up from its control cache and serves reads",
+            || async {
+                r.routed(Duration::from_secs(90)).await?;
+                r.reads_back(&before).await
+            },
+        )
         .await;
     let cold = format!("chaos-store/{}/cold/", r.sc.name);
     suite
@@ -895,19 +935,24 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
     let mut before = Vec::new();
     suite
         .run("objects acknowledged before", || async {
-            before = r.seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024).await?;
+            before = r
+                .seed(&format!("chaos-store/{}/before/", r.sc.name), 10, 32 * 1024)
+                .await?;
             Ok(format!("{} objects", before.len()))
         })
         .await;
     let frozen = r.cx.hold(20);
     suite
-        .run(&format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()), || async {
-            dh::signal_node(&r.node, "STOP");
-            tokio::time::sleep(frozen).await;
-            control_side_alive()?;
-            dh::signal_node(&r.node, "CONT");
-            Ok("thawed".into())
-        })
+        .run(
+            &format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()),
+            || async {
+                dh::signal_node(&r.node, "STOP");
+                tokio::time::sleep(frozen).await;
+                control_side_alive()?;
+                dh::signal_node(&r.node, "CONT");
+                Ok("thawed".into())
+            },
+        )
         .await;
     suite
         .run("it answers again within 30 s of the thaw", || async {
@@ -916,13 +961,21 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
             if !dev::wait_http(&health, Duration::from_secs(30)).await {
                 return Err("no /health 200 within 30 s".into());
             }
-            Ok(format!("healthy after {} ms", started.elapsed().as_millis()))
+            Ok(format!(
+                "healthy after {} ms",
+                started.elapsed().as_millis()
+            ))
         })
         .await;
     suite
         .run("reads and writes go on", || async {
             r.reads_back(&before).await?;
-            writes_resume(r, &format!("chaos-store/{}/thawed/", r.sc.name), Duration::from_secs(60)).await
+            writes_resume(
+                r,
+                &format!("chaos-store/{}/thawed/", r.sc.name),
+                Duration::from_secs(60),
+            )
+            .await
         })
         .await;
     let exp = Expect {
@@ -934,7 +987,13 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
 
 /// Sends a request head without its body straight to the node's S3 port and waits up to 10 s for
 /// the status line: a size past a limit must be refused before any body byte is sent.
-async fn refused_at_head(r: &Run<'_>, method: &str, path: String, query: Vec<(String, String)>, length: u64) -> Result<String, String> {
+async fn refused_at_head(
+    r: &Run<'_>,
+    method: &str,
+    path: String,
+    query: Vec<(String, String)>,
+    length: u64,
+) -> Result<String, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let t = &r.cx.target;
     let client = t.for_node(&format!("http://127.0.0.1:{}", r.node.s3));
@@ -952,7 +1011,10 @@ async fn refused_at_head(r: &Run<'_>, method: &str, path: String, query: Vec<(St
         .split_once("://")
         .and_then(|(_, rest)| rest.find('/').map(|i| rest[i..].to_string()))
         .unwrap_or_else(|| "/".into());
-    let mut head = format!("{method} {target} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n", r.node.s3);
+    let mut head = format!(
+        "{method} {target} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n",
+        r.node.s3
+    );
     for (k, v) in &req.headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -960,7 +1022,9 @@ async fn refused_at_head(r: &Run<'_>, method: &str, path: String, query: Vec<(St
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", r.node.s3))
         .await
         .map_err(|e| e.to_string())?;
-    s.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
+    s.write_all(head.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 4096];
     let mut got = Vec::new();
     let read = tokio::time::timeout(Duration::from_secs(10), async {
@@ -1054,7 +1118,12 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("the node is unharmed: it runs and writes", || async {
             node_alive(r)?;
-            writes_resume(r, &format!("chaos-store/{}/after/", r.sc.name), Duration::from_secs(30)).await
+            writes_resume(
+                r,
+                &format!("chaos-store/{}/after/", r.sc.name),
+                Duration::from_secs(30),
+            )
+            .await
         })
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
@@ -1222,17 +1291,20 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
     };
     let mut moved: Option<(PathBuf, PathBuf)> = None;
     suite
-        .run("the node in a cgroup of its own, memory.high just above its use", || async {
-            let home = cgroup_of(pid)?;
-            let group = Path::new("/sys/fs/cgroup").join(format!("azchaos-{pid}"));
-            run_cmd("sudo", &["-n", "mkdir", "-p", &group.display().to_string()])?;
-            let high = rss_of(pid) + 96 * MIB;
-            cg_write(&group.join("memory.high"), &high.to_string())?;
-            cg_write(&group.join("memory.max"), &(high + 1024 * MIB).to_string())?;
-            cg_write(&group.join("cgroup.procs"), &pid.to_string())?;
-            moved = Some((home, group));
-            Ok(format!("memory.high {} MiB", high / MIB))
-        })
+        .run(
+            "the node in a cgroup of its own, memory.high just above its use",
+            || async {
+                let home = cgroup_of(pid)?;
+                let group = Path::new("/sys/fs/cgroup").join(format!("azchaos-{pid}"));
+                run_cmd("sudo", &["-n", "mkdir", "-p", &group.display().to_string()])?;
+                let high = rss_of(pid) + 96 * MIB;
+                cg_write(&group.join("memory.high"), &high.to_string())?;
+                cg_write(&group.join("memory.max"), &(high + 1024 * MIB).to_string())?;
+                cg_write(&group.join("cgroup.procs"), &pid.to_string())?;
+                moved = Some((home, group));
+                Ok(format!("memory.high {} MiB", high / MIB))
+            },
+        )
         .await;
     let Some((home, group)) = moved else {
         return;
@@ -1255,7 +1327,9 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
         let _ = task.await;
     }
     suite
-        .run("the node still runs under the squeeze", || async { node_alive(r) })
+        .run("the node still runs under the squeeze", || async {
+            node_alive(r)
+        })
         .await;
     let written = [(key.clone(), hash)];
     suite
@@ -1281,7 +1355,8 @@ mod tests {
 
     #[test]
     fn the_control_address_is_read_and_moved_in_node_toml() {
-        let toml = "node_id = 1\ncontrol_url = \"libsql://127.0.0.1:28080?tls=0\"\nbind = \"127.0.0.1\"\n";
+        let toml =
+            "node_id = 1\ncontrol_url = \"libsql://127.0.0.1:28080?tls=0\"\nbind = \"127.0.0.1\"\n";
         assert_eq!(control_addr(toml).as_deref(), Ok("127.0.0.1:28080"));
         let moved = with_control_addr(toml, "127.0.0.1:40000");
         assert_eq!(control_addr(&moved).as_deref(), Ok("127.0.0.1:40000"));

@@ -177,7 +177,10 @@ fn log_len(n: &dev::DevNode) -> u64 {
 
 /// `node.toml` with the lines of `keys` taken from `theirs`.
 fn with_lines_of(mine: &str, theirs: &str, keys: &[&str]) -> String {
-    let pick = |l: &str| keys.iter().any(|k| l.trim_start().starts_with(&format!("{k} =")));
+    let pick = |l: &str| {
+        keys.iter()
+            .any(|k| l.trim_start().starts_with(&format!("{k} =")))
+    };
     let take: Vec<&str> = theirs.lines().filter(|l| pick(l)).collect();
     let mut out = Vec::new();
     for l in mine.lines() {
@@ -210,7 +213,11 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         followers.first().and_then(|f| dev.node(f)).cloned(),
         dev.node(followers.get(1).unwrap_or(&leader)).cloned(),
     ) else {
-        suite.add("two nodes besides the leader", Instant::now(), Err("too few nodes".into()));
+        suite.add(
+            "two nodes besides the leader",
+            Instant::now(),
+            Err("too few nodes".into()),
+        );
         return;
     };
     let toml_path = Path::new(&victim.dir).join("node.toml");
@@ -218,15 +225,25 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         std::fs::read_to_string(&toml_path),
         std::fs::read_to_string(Path::new(&other.dir).join("node.toml")),
     ) else {
-        suite.add("the nodes' node.toml", Instant::now(), Err("unreadable".into()));
+        suite.add(
+            "the nodes' node.toml",
+            Instant::now(),
+            Err("unreadable".into()),
+        );
         return;
     };
     suite
         .run(
-            &format!("{}'s node.toml cut in half: it does not start and its log names the file", victim.name),
+            &format!(
+                "{}'s node.toml cut in half: it does not start and its log names the file",
+                victim.name
+            ),
             || async {
                 dh::kill_node(&victim, false);
-                expect(gone(&victim, Duration::from_secs(60)).await, "it did not stop".into())?;
+                expect(
+                    gone(&victim, Duration::from_secs(60)).await,
+                    "it did not stop".into(),
+                )?;
                 let half = original.get(..original.len() / 2).unwrap_or_default();
                 std::fs::write(&toml_path, format!("{half}\n[[[\n")).map_err(|e| e.to_string())?;
                 let from = log_len(&victim);
@@ -238,7 +255,10 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 let log = log_since(&victim, from);
                 expect(
                     log.contains("node.toml"),
-                    format!("its log does not name node.toml: {}", super::truncate(&log, 300)),
+                    format!(
+                        "its log does not name node.toml: {}",
+                        super::truncate(&log, 300)
+                    ),
                 )?;
                 Ok("refused to start".into())
             },
@@ -318,7 +338,8 @@ mod tests {
     #[test]
     fn another_nodes_identity_replaces_only_the_named_lines() {
         let mine = "node_id = 2\nseed = \"base64:bW\"\ncontrol_url = \"x\"\n\n[ports]\ns3 = 9002\n";
-        let theirs = "node_id = 1\nseed = \"base64:dGg\"\ncontrol_url = \"y\"\n\n[ports]\ns3 = 9001\n";
+        let theirs =
+            "node_id = 1\nseed = \"base64:dGg\"\ncontrol_url = \"y\"\n\n[ports]\ns3 = 9001\n";
         let mixed = with_lines_of(mine, theirs, &["node_id", "seed"]);
         assert!(mixed.contains("node_id = 1\n"), "{mixed}");
         assert!(mixed.contains("seed = \"base64:dGg\"\n"), "{mixed}");

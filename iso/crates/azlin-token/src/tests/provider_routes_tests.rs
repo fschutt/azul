@@ -740,7 +740,10 @@ fn a_dispute_that_arrives_before_its_checkout_completed_keeps_the_checkout_from_
     let reversed = row("reversed", "stripe", "card", false);
     let (svc, sent, _) = server(
         vec![
-            ("where provider = ? and provider_ref", vec![reversed.clone()]),
+            (
+                "where provider = ? and provider_ref",
+                vec![reversed.clone()],
+            ),
             ("select * from checkouts where id", vec![reversed]),
         ],
         vec![],
