@@ -64,6 +64,8 @@ pub struct RaftNode {
     sm: StateMachine,
     /// Set by [`RaftNode::shutdown`]: a core that stops then stays stopped.
     stopping: AtomicBool,
+    /// Whether the full metadata disk was said already (once per spell, as an event).
+    full_told: AtomicBool,
     /// The Raft protocol each member of the group said it speaks (its ping), and when
     /// ([`RaftNode::gate`]).
     spoke: std::sync::Mutex<BTreeMap<u64, (u32, tokio::time::Instant)>>,
@@ -73,11 +75,32 @@ pub struct RaftNode {
 const SPOKE_FOR: Duration = Duration::from_secs(60);
 
 /// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
-/// the core keeps stopping.
+/// the core keeps stopping, so writes come back within half a minute of the cause going away.
 const RESTART_FIRST: Duration = Duration::from_secs(2);
-const RESTART_MAX: Duration = Duration::from_secs(300);
+const RESTART_MAX: Duration = Duration::from_secs(30);
 /// A core that ran this long without stopping starts the pauses from the first again.
 const RESTART_CALM: Duration = Duration::from_secs(600);
+/// A core that keeps stopping says so at most this often (the first stop always).
+const RESTART_TELL: Duration = Duration::from_secs(600);
+
+/// Below this much free space on meta.db's filesystem the node logs nothing new: an entry it
+/// could not apply there would stop its core (B02). Such a write is refused for now (503) and
+/// the node goes on serving reads (M57).
+const META_FREE_MIN: u64 = 8 << 20;
+
+/// The free bytes of the filesystem `dir` is on; none where that cannot be told.
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let st = rustix::fs::statvfs(dir).ok()?;
+        Some(st.f_bavail.saturating_mul(st.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
 
 /// The most chunk refs one entry may carry: 8 GiB of object at 4 MiB a chunk, about 1 MB encoded.
 /// With [`RaftNode::config`]'s 64 entries per append, an append stays within the cluster's body
@@ -220,6 +243,7 @@ impl RaftNode {
             log,
             sm,
             stopping: AtomicBool::new(false),
+            full_told: AtomicBool::new(false),
             spoke: Default::default(),
         });
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
@@ -295,6 +319,25 @@ impl RaftNode {
     /// Proposes at this node (must be the leader) and waits for the apply result. An entry that
     /// needs a newer Raft protocol than every member speaks is refused for now ([`Self::gate`]).
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        if let Some(free) = self
+            .sm
+            .db_path
+            .parent()
+            .and_then(free_bytes)
+            .filter(|f| *f < META_FREE_MIN)
+        {
+            let why = format!(
+                "the metadata disk is full ({free} bytes free at {}): nothing new is logged until there is room",
+                self.sm.db_path.display()
+            );
+            if self.full_told.swap(true, Ordering::Relaxed) {
+                log::warn!(target: "azlin::raft", "{why}");
+            } else {
+                crate::event!(log::Level::Error, "disk_full", "{why}");
+            }
+            return Err(ProposeError::Throttled(why));
+        }
+        self.full_told.store(false, Ordering::Relaxed);
         self.gate(&req).await.map_err(ProposeError::Throttled)?;
         match self.handle().client_write(req).await {
             Ok(r) => Ok(r.data),
@@ -302,7 +345,9 @@ impl RaftNode {
                 Err(ProposeError::NotLeader(f.leader_id))
             }
             Err(RaftError::APIError(e)) => Err(ProposeError::Fatal(e.to_string())),
-            Err(RaftError::Fatal(e)) => Err(ProposeError::Fatal(e.to_string())),
+            // the core stopped on a storage failure and starts again by itself (keep_running):
+            // until then this node knows no leader, and the write is answered 503, not 500
+            Err(RaftError::Fatal(_)) => Err(ProposeError::NotLeader(None)),
         }
     }
 
@@ -362,7 +407,8 @@ impl RaftNode {
             Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_))) => {
                 Err(ProposeError::NotLeader(None))
             }
-            Err(RaftError::Fatal(e)) => Err(ProposeError::Fatal(e.to_string())),
+            // a stopped core (it starts again by itself): no leader here for now
+            Err(RaftError::Fatal(_)) => Err(ProposeError::NotLeader(None)),
         }
     }
 
@@ -402,13 +448,14 @@ impl RaftNode {
 
 /// Watches the core: one that a storage failure stopped (an entry that did not apply, a log
 /// write no disk took, a snapshot that could not be built) starts again after a pause, 2 s
-/// doubling to 5 min while it keeps stopping. Nothing is lost or skipped: the new core goes on
+/// doubling to 30 s while it keeps stopping. Nothing is lost or skipped: the new core goes on
 /// from the log and from `applied`. A cause that passes (space freed on a full disk) so ends
 /// without a restart of the node, and the node never crash-loops over it (which would roll its
 /// release back); one that stays (the same entry fails on every replica) keeps the core
 /// stopped, with an event at every try. Ends when the node shuts the core down (M57, R04).
 async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
     let mut pause = first;
+    let mut told: Option<tokio::time::Instant> = None;
     loop {
         let Some(n) = node.upgrade() else {
             return;
@@ -437,13 +484,18 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
         }
         if started.elapsed() >= RESTART_CALM {
             pause = first;
+            told = None;
         }
-        crate::event!(
-            log::Level::Error,
-            "meta_corrupt",
+        let what = format!(
             "this node's Raft stopped: {stopped}; it starts again in {:.1} s from where its log and meta.db stand",
             pause.as_secs_f32()
         );
+        if told.is_none_or(|t| t.elapsed() >= RESTART_TELL) {
+            crate::event!(log::Level::Error, "meta_corrupt", "{what}");
+            told = Some(tokio::time::Instant::now());
+        } else {
+            log::warn!(target: "azlin::raft", "{what}");
+        }
         drop(n);
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(RESTART_MAX);
@@ -454,9 +506,8 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
             return;
         }
         match n.restart().await {
-            Ok(()) => crate::event!(
-                log::Level::Warn,
-                "meta_restored",
+            Ok(()) => log::warn!(
+                target: "azlin::raft",
                 "this node's Raft started again after it stopped ({stopped})"
             ),
             Err(e) => crate::event!(

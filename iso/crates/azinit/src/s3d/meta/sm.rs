@@ -593,60 +593,103 @@ impl StateMachine {
     }
 }
 
+/// A meta.db error as an I/O error; a full disk keeps its kind (`StorageFull`), so a snapshot
+/// build waits for room instead of stopping the core.
+fn meta_io(e: MetaError) -> std::io::Error {
+    match &e {
+        MetaError::Sql(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == rusqlite::ErrorCode::DiskFull =>
+        {
+            std::io::Error::new(std::io::ErrorKind::StorageFull, e.to_string())
+        }
+        _ => io_err(e),
+    }
+}
+
+/// One snapshot of meta.db as a file in `snap_dir`, recorded as the current one.
+fn build_snapshot_file(me: &StateMachine) -> std::io::Result<SnapInfo> {
+    let building = me.snap_dir.join("building.db");
+    {
+        let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
+        if let Err(e) = reader.vacuum_into(&building) {
+            // a cut-off copy gives its space back at once: the disk may be full
+            let _ = std::fs::remove_file(&building);
+            return Err(meta_io(e));
+        }
+    }
+    let (last_log_id, last_membership) = {
+        let copy = MetaDb::open_reader(&building).map_err(io_err)?;
+        StateMachine::read_applied(&copy)?
+    };
+    let snapshot_id = match &last_log_id {
+        Some(l) => format!("{}-{}", l.leader_id, l.index),
+        None => "empty".into(),
+    };
+    let meta = SnapshotMeta {
+        last_log_id,
+        last_membership,
+        snapshot_id,
+    };
+    let file = snapshot_file(&meta);
+    std::fs::File::open(&building)?.sync_all()?;
+    let problems = quick_check_file(&building);
+    if !problems.is_empty() {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "a new snapshot fails its quick check ({}); meta.db itself may be damaged",
+            problems.join("; ")
+        );
+        return Err(io_err("the snapshot fails its quick check"));
+    }
+    let target = me.snap_dir.join(&file);
+    std::fs::rename(&building, &target)?;
+    let info = SnapInfo {
+        meta,
+        file,
+        blake3: Some(file_blake3(&target)?),
+    };
+    rotate_snapshots(&me.snap_dir, &info)?;
+    mirror_snapshot(me.snap_mirror.as_deref(), &target, &info);
+    Ok(info)
+}
+
+/// How long a snapshot that met a full disk waits before it is tried again.
+const SNAPSHOT_FULL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     /// `VACUUM INTO` through a second connection: a consistent read of the WAL database, while the
     /// apply loop goes on. The snapshot's log id and membership are read back from the copy itself.
+    /// A full disk is waited out (tried again every 10 s, said once): openraft stops the core on
+    /// a failed build, and the node would stop serving reads for a snapshot (M57).
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
-        let me = self.clone();
-        let info = tokio::task::spawn_blocking(move || -> std::io::Result<SnapInfo> {
-            let building = me.snap_dir.join("building.db");
-            {
-                let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
-                if let Err(e) = reader.vacuum_into(&building) {
-                    // a cut-off copy gives its space back at once: the disk may be full
-                    let _ = std::fs::remove_file(&building);
-                    return Err(io_err(e));
+        let mut said = false;
+        let info = loop {
+            if let Some(e) = self.fenced_off() {
+                return Err(StorageIOError::write_snapshot(None, &e).into());
+            }
+            let me = self.clone();
+            let built = tokio::task::spawn_blocking(move || build_snapshot_file(&me))
+                .await
+                .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?;
+            match built {
+                Ok(info) => break info,
+                Err(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+                    if !said {
+                        said = true;
+                        crate::event!(
+                            log::Level::Error,
+                            "disk_full",
+                            "a snapshot of meta.db waits for room on {}: {e}; tried again every {} s, the node goes on meanwhile",
+                            self.snap_dir.display(),
+                            SNAPSHOT_FULL_WAIT.as_secs()
+                        );
+                    }
+                    tokio::time::sleep(SNAPSHOT_FULL_WAIT).await;
                 }
+                Err(e) => return Err(StorageIOError::write_snapshot(None, &e).into()),
             }
-            let (last_log_id, last_membership) = {
-                let copy = MetaDb::open_reader(&building).map_err(io_err)?;
-                StateMachine::read_applied(&copy)?
-            };
-            let snapshot_id = match &last_log_id {
-                Some(l) => format!("{}-{}", l.leader_id, l.index),
-                None => "empty".into(),
-            };
-            let meta = SnapshotMeta {
-                last_log_id,
-                last_membership,
-                snapshot_id,
-            };
-            let file = snapshot_file(&meta);
-            std::fs::File::open(&building)?.sync_all()?;
-            let problems = quick_check_file(&building);
-            if !problems.is_empty() {
-                crate::event!(
-                    log::Level::Error,
-                    "meta_corrupt",
-                    "a new snapshot fails its quick check ({}); meta.db itself may be damaged",
-                    problems.join("; ")
-                );
-                return Err(io_err("the snapshot fails its quick check"));
-            }
-            let target = me.snap_dir.join(&file);
-            std::fs::rename(&building, &target)?;
-            let info = SnapInfo {
-                meta,
-                file,
-                blake3: Some(file_blake3(&target)?),
-            };
-            rotate_snapshots(&me.snap_dir, &info)?;
-            mirror_snapshot(me.snap_mirror.as_deref(), &target, &info);
-            Ok(info)
-        })
-        .await
-        .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?
-        .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+        };
         let file = tokio::fs::File::open(self.snap_dir.join(&info.file))
             .await
             .map_err(|e| StorageIOError::read_snapshot(None, &e))?;
