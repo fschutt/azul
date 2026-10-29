@@ -45,7 +45,7 @@ fn write(root: &Path, objects: &[(&str, &[u8])]) -> Summary {
         objects: listed,
     };
     let control = json!({"drive": "d_x"});
-    finish_archive(root, &manifest, &control, LOCKED + 3650 * DAY, &master()).unwrap()
+    finish_archive(root, &manifest, &control, &master()).unwrap()
 }
 
 fn trusted() -> Vec<String> {
@@ -76,7 +76,12 @@ fn an_archive_holds_every_object_as_stored_and_reads_back_whole() {
         assert!(dir.path().join(name).is_file(), "{name}");
     }
     let readme = std::fs::read_to_string(dir.path().join(README)).unwrap();
-    assert!(readme.contains("Nothing deletes it by age"), "{readme}");
+    // the one offline copy, with no date: nothing deletes it on its own (the owner, 2026-10-29)
+    assert!(readme.contains("the one offline copy"), "{readme}");
+    assert!(
+        !readme.contains("until") && !readme.contains("at the least"),
+        "no time is promised: {readme}"
+    );
 }
 
 #[test]
@@ -161,7 +166,7 @@ fn an_archive_is_never_written_over() {
         objects: vec![],
     };
     assert!(
-        finish_archive(dir.path(), &m, &json!({}), LOCKED, &master()).is_err(),
+        finish_archive(dir.path(), &m, &json!({}), &master()).is_err(),
         "a manifest"
     );
     assert_eq!(archive_dir_name("d_x", LOCKED), "d_x-20261021");
@@ -220,7 +225,6 @@ fn exported(verified: Option<i64>, mac_by: Option<&MasterKey>) -> ArchiveRow {
     ArchiveRow {
         locked_at: LOCKED,
         state: "locked".into(),
-        keep_until: LOCKED + 3650 * DAY,
         disk_label: Some("AZ-COLD-07".into()),
         disk_path: Some("/Volumes/AZ-COLD-07/d_x-20261021".into()),
         exported_at: Some(LOCKED + DAY),
@@ -359,10 +363,16 @@ fn the_review_list_shows_each_drive_s_timeline_and_the_operator_s_next_step() {
         "{}",
         task.next
     );
-    // kept past its time: a person reviews it, nothing deletes it
+    // years later: no date ends an archive, so nothing becomes the operator's task, and
+    // nothing deletes it
     let old = review_row("d_x", "archived", period, Some(gone), LOCKED + 3651 * DAY);
-    assert!(old.task && old.next.contains("review"), "{}", old.next);
-    assert!(!old.next.contains("delete "), "{}", old.next);
+    assert!(!old.task, "{}", old.next);
+    assert!(old.next.contains("AZ-COLD-07"), "{}", old.next);
+    assert!(
+        !old.next.contains("until") && !old.next.contains("delete "),
+        "{}",
+        old.next
+    );
 }
 
 #[test]

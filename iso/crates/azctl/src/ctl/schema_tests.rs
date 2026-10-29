@@ -173,6 +173,51 @@ fn an_older_trial_database_is_migrated_and_keeps_its_rows_and_old_columns() {
     });
 }
 
+/// `drive_archives` as schema version 3 made it: `keep_until` NOT NULL (ten years after the lock).
+const V3_DRIVE_ARCHIVES: &str = "create table drive_archives (drive text not null references drives(id), bucket text not null, locked_at integer not null, period_until integer, state text not null default 'locked', keep_until integer not null, disk_label text, disk_path text, exported_at integer, exported_by text, objects integer, bytes integer, manifest_blake3 text, verified_at integer, released_at integer, mac text, proof_at integer, proof_key text, restore_requested_at integer, restored_at integer, restored_by text, primary key (drive, locked_at))";
+
+/// Schema version 4: the cold archive promises no date (the owner, 2026-10-29), so the token
+/// server writes an index row without `keep_until`. A version 3 database, whose column is NOT
+/// NULL, is brought up with its archive rows kept and takes such a row afterwards.
+#[test]
+fn a_version_3_database_keeps_its_archive_rows_and_takes_one_without_a_date() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "drop table drive_archives",
+            V3_DRIVE_ARCHIVES,
+            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, objects) values('d1', 'd-1', 100, 10, 'locked', 999, 'AZ-COLD-07', 3)",
+            "update schema_meta set version = 3",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 3 });
+        assert_eq!(version(&ctl).await, VERSION);
+        let rows = ctl
+            .client
+            .query(
+                "select state, keep_until, disk_label, objects from drive_archives where drive = 'd1'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let row = rows.iter().next().expect("the archive row stays");
+        assert_eq!(row.str("state"), "locked");
+        assert_eq!(row.str("disk_label"), "AZ-COLD-07");
+        assert_eq!(row.opt_i64("objects"), Some(3));
+        assert_eq!(row.opt_i64("keep_until"), None, "no date any more");
+        ctl.client
+            .execute(
+                "insert into drive_archives(drive, bucket, locked_at, period_until, state) values('d1', 'd-1', 200, 20, 'locked')",
+                vec![],
+            )
+            .await
+            .expect("an index row without a date");
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
+    });
+}
+
 #[test]
 fn a_newer_database_is_refused_before_anything_is_read_or_written() {
     let dir = tempfile::tempdir().unwrap();

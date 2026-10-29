@@ -60,7 +60,7 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         json!(PERIOD.to_string()),
         "{lock}"
     );
-    // its row in the archive's index: locked at the end of its read-only time, kept for years
+    // its row in the archive's index: locked at the end of its read-only time
     let row = sent
         .iter()
         .find(|s| sql_of(s).contains("into drive_archives"))
@@ -75,10 +75,20 @@ fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted(
         json!(locked_at.to_string()),
         "{row}"
     );
-    // kept for the period the terms state after the lock (the contract's constant, not a number
-    // of years written here)
-    let keep = locked_at + azlin_contract::ARCHIVE_KEEP_SECS;
-    assert_eq!(row["args"][4]["value"], json!(keep.to_string()), "{row}");
+    // no date: the archive is one offline copy with no promised time, and nothing deletes one on
+    // its own (the owner, 2026-10-29); the row names no keep_until
+    assert!(!sql_of(row).contains("keep_until"), "{row}");
+    assert_eq!(row["args"].as_array().map(Vec::len), Some(4), "{row}");
+    let log = sent
+        .iter()
+        .find(|s| sql_of(s).contains("into lockdown_log"))
+        .expect("the drive's log says it");
+    let detail = log["args"][4]["value"].as_str().unwrap_or("");
+    assert!(detail.contains("one offline copy"), "{detail}");
+    assert!(
+        !detail.contains("kept until") && !detail.contains("at the least"),
+        "no time is promised: {detail}"
+    );
     // nothing is marked deleted, closed or cut off
     for s in &sent {
         let q = sql_of(s);
