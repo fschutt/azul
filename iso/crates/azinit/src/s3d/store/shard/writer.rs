@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use azlin_proto::needle::{ShardHeader, FLAG_TOMBSTONE};
+use azlin_proto::needle::{shard_needle_size, ShardHeader, FLAG_TOMBSTONE};
 use azlin_proto::shard::ShardKey;
 use bytes::Bytes;
 use tokio::sync::{oneshot, OwnedSemaphorePermit};
@@ -67,10 +67,17 @@ pub(super) enum Job {
 }
 
 impl Job {
+    /// What the job puts on the disk, for the batch's size: a put's whole needle (header, block
+    /// table, padding to 4 KiB), a delete's tombstone needle, a forget's rewritten header page. A
+    /// batch then never writes more than [`COMMIT_BYTES`] plus one needle past a volume's end,
+    /// which is what the tail clear at the next open covers after a crash (16384 tiny shards
+    /// counted by their payloads alone made 64 MiB on the disk).
     fn bytes(&self) -> usize {
+        let needle = |len: u32| usize::try_from(shard_needle_size(len)).unwrap_or(usize::MAX);
         match self {
-            Job::Put { payload, .. } => payload.len(),
-            Job::Delete { .. } | Job::Forget { .. } | Job::ForgetVolume { .. } => 0,
+            Job::Put { header, .. } => needle(header.len),
+            Job::Delete { .. } | Job::Forget { .. } => needle(0),
+            Job::ForgetVolume { .. } => 0,
         }
     }
 }
