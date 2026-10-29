@@ -76,6 +76,9 @@ const EIO: i32 = 5;
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
 /// bounds the count of tiny ones, and past it a put is answered busy.
 const JOB_QUEUE: usize = 1024;
+/// How long a lookup in a disk's index may take, the wait for the disk's lookup connection
+/// included: an index on a disk that hangs must not hold every read that asks it.
+const LOOKUP_WAIT: Duration = Duration::from_secs(5);
 
 /// One data disk as the map knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,13 +492,30 @@ impl ShardDisk {
         }
     }
 
-    /// The live shard under `key`, from the index.
+    /// The live shard under `key`, from the index, within [`LOOKUP_WAIT`]. A lookup that hangs
+    /// on its disk keeps its blocking thread and the lookup connection; the ones after it time
+    /// out waiting for the connection.
     async fn lookup(&self, key: &ShardKey) -> io::Result<Option<Entry>> {
-        let ix = self.lookup.clone().lock_owned().await;
+        let conn = self.lookup.clone();
         let key = *key;
-        tokio::task::spawn_blocking(move || ix.live(&key))
-            .await
-            .map_err(io::Error::other)?
+        let run = async move {
+            let ix = conn.lock_owned().await;
+            tokio::task::spawn_blocking(move || ix.live(&key))
+                .await
+                .map_err(io::Error::other)?
+        };
+        match tokio::time::timeout(LOOKUP_WAIT, run).await {
+            Ok(r) => r,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "{} (map disk {}): the index did not answer within {} ms",
+                    self.label,
+                    self.id,
+                    LOOKUP_WAIT.as_millis()
+                ),
+            )),
+        }
     }
 
     /// Runs `f` on the disk's index, off the async runtime. A failed disk's index is not read:
@@ -798,6 +818,17 @@ impl ShardStore {
         }
     }
 
+    /// The disks a read of `id` asks: that disk even when it failed (what it holds is read as
+    /// long as it can be), or, when none is named, every disk that has not failed: a failed
+    /// disk may hang, and the shard is read from the other positions instead.
+    fn readable_for(&self, id: Option<u32>) -> Vec<Arc<ShardDisk>> {
+        let mut disks = self.disks_for(id);
+        if id.is_none() {
+            disks.retain(|d| !d.status.failed.load(Ordering::Relaxed));
+        }
+        disks
+    }
+
     /// Stores one shard on the disk the request names and returns its receipt, signed after the
     /// shard is synced. A repeat of a stored shard with the same bytes gets the receipt again.
     pub async fn put(&self, req: &PutShard, payload: Bytes) -> Result<Receipt, PutError> {
@@ -893,7 +924,7 @@ impl ShardStore {
         let mut busy = None;
         let mut unreadable = None;
         let mut corrupt = false;
-        for d in self.disks_for(disk) {
+        for d in self.readable_for(disk) {
             let entry = match d.lookup(key).await {
                 Ok(Some(e)) => e,
                 Ok(None) => continue,
@@ -975,14 +1006,22 @@ impl ShardStore {
         }
     }
 
-    /// A fresh receipt for the shard under `key` if disk `disk` (or any disk) holds it.
+    /// A fresh receipt for the shard under `key` if disk `disk` (or any disk that has not
+    /// failed) holds it. An index that cannot answer does not stop the others from being asked;
+    /// its error comes back only when no disk had the shard.
     pub async fn has(&self, disk: Option<u32>, key: &ShardKey) -> io::Result<Option<Receipt>> {
-        for d in self.disks_for(disk) {
-            if let Some(e) = d.lookup(key).await? {
-                return Ok(Some(self.receipt(d.id, &e)));
+        let mut failed = None;
+        for d in self.readable_for(disk) {
+            match d.lookup(key).await {
+                Ok(Some(e)) => return Ok(Some(self.receipt(d.id, &e))),
+                Ok(None) => {}
+                Err(e) => failed = Some(e),
             }
         }
-        Ok(None)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
     }
 
     /// A page of the live shards of `pg` on disk `disk`, in (chunk, position) order.
@@ -1120,7 +1159,11 @@ impl ShardStore {
     /// Asks the kernel to read the shard under `key` into the page cache now: an object read
     /// that streams calls it for the chunks after the one it reads.
     pub async fn prefetch(&self, disk: u32, key: &ShardKey) {
-        let Some(d) = self.disk(disk) else {
+        // only a hint: never worth a failed disk's time
+        let Some(d) = self
+            .disk(disk)
+            .filter(|d| !d.status.failed.load(Ordering::Relaxed))
+        else {
             return;
         };
         match d.lookup(key).await {
