@@ -2315,6 +2315,7 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
         wanted
     };
     if wanted.is_empty() {
+        hand_unrecoverable(node);
         return 0;
     }
     let mut uses: Vec<ChunkUse> = Vec::new();
@@ -2398,7 +2399,16 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
             );
         }
     }
+    hand_unrecoverable(node);
     back
+}
+
+/// Hands the PG engine the lost chunks the copy can never give back ([`Offsite::unrecoverable`]),
+/// so it names the others for the repair first (R14; the engine's half is
+/// `PgEngine::set_unrecoverable`).
+fn hand_unrecoverable(node: &Node) {
+    node.pg
+        .set_unrecoverable(node.offsite.unrecoverable().into_iter().collect());
 }
 
 /// The newest snapshot in the copy that checks, downloaded to `local` (opened when sealed): its
