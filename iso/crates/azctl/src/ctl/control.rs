@@ -120,10 +120,19 @@ pub struct Ctl {
 impl Ctl {
     /// Connects with the environment's Turso URL and the ctl token from the keychain (or the env vars).
     pub fn connect(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
+        // live takes no AZLIN_TURSO_* variable, and says so (n10)
+        if let Some(m) = super::config::live_turso_vars_refusal(env) {
+            return Err(super::out::err(super::out::USAGE, m));
+        }
         let url = cfg.turso_url(env).ok_or_else(|| {
+            let or_var = if env == "live" {
+                ""
+            } else {
+                " or set AZLIN_TURSO_URL"
+            };
             super::out::err(
                 super::out::NOT_CONFIGURED,
-                format!("no Turso URL for env {env}: run `azctl init` or set AZLIN_TURSO_URL"),
+                format!("no Turso URL for env {env}: run `azctl init`{or_var}"),
             )
         })?;
         let token = match cfg.turso_token(env) {
@@ -501,7 +510,11 @@ impl Ctl {
         let mut done = Rekeyed::default();
         let mut stmts = vec![Stmt::new(
             "update blocks set box_pubkey = ?, sig = ? where id = ?",
-            args![pubkey.clone(), master.sign_row(&rowsig::block_msg(&row)), block.id],
+            args![
+                pubkey.clone(),
+                master.sign_row(&rowsig::block_msg(&row)),
+                block.id
+            ],
         )];
         for n in self.nodes(Some(block.id)).await? {
             let sealed = keys::seal_to_b64(&n.box_pubkey, &new.0.to_bytes())?;
@@ -541,7 +554,10 @@ impl Ctl {
         }
         let certs = self
             .client
-            .query("select * from tls_certs where block_id = ?", args![block.id])
+            .query(
+                "select * from tls_certs where block_id = ?",
+                args![block.id],
+            )
             .await?;
         for r in certs.iter() {
             let sealed = reseal(&r.str("key_sealed"), "the TLS key")?;
@@ -596,8 +612,9 @@ impl Ctl {
             done.config += 1;
         }
         self.client.transaction(&stmts).await?;
-        keychain::set(&secret("box-secret"), &new.to_b64())
-            .map_err(|e| anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}"))?;
+        keychain::set(&secret("box-secret"), &new.to_b64()).map_err(|e| {
+            anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}")
+        })?;
         let _ = keychain::delete(&secret("box-secret-next"));
         Ok(done)
     }

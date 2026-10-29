@@ -1021,8 +1021,8 @@ answered ones too (newest first after the open ones).
    "token_url":"http://127.0.0.1:8081","state_dir":"/.../iso/dev/state"}}
 ```
 
-`effective.turso_url` is what this run would connect to (`AZLIN_TURSO_URL` wins); for `--env dev` it
-is the dev environment's local sqld. `dev` is null when no dev environment is running.
+`effective.turso_url` is what this run would connect to (`AZLIN_TURSO_URL` wins, except in live, which
+takes only its configured URL); for `--env dev` it is the dev environment's local sqld. `dev` is null when no dev environment is running.
 `envs.<env>.providers`: the providers by name, each its `type` and its fields that are no secrets
 (absent when there are none); `failover_dns`: the provider that keeps the failover domain's zone
 (null: the environment's only provider that keeps DNS records). `providers`: the effective

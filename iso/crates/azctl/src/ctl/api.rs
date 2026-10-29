@@ -373,6 +373,9 @@ pub fn setup_turso_create(
 ) -> Result<Action, Failure> {
     let (org, database, group) = (org.to_string(), database.to_string(), group.to_string());
     call(io, env, move |mut cfg, env| async move {
+        if let Some(m) = super::config::live_turso_vars_refusal(&env) {
+            return Err(super::out::err(super::out::USAGE, m));
+        }
         let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         if api_token.trim().is_empty() && !dry_run {
             return Err(super::out::err(
@@ -385,7 +388,7 @@ pub fn setup_turso_create(
             org: org.trim().to_string(),
             database: database.trim().to_string(),
             // a stand-in for Turso's Platform API (the tests', a local one)
-            base: crate::ctx::var("AZLIN_TURSO_PLATFORM_API").ok(),
+            base: super::config::turso_var(&env, "AZLIN_TURSO_PLATFORM_API"),
         };
         super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
     })

@@ -273,16 +273,13 @@ impl CtlConfig {
         self.envs.get(env).cloned().unwrap_or_default()
     }
 
-    /// `AZLIN_TURSO_URL` wins (CI), then the environment's config.
+    /// `AZLIN_TURSO_URL` wins (CI) outside live ([`turso_var`]), then the environment's config.
     pub fn turso_url(&self, env: &str) -> Option<String> {
-        crate::ctx::var("AZLIN_TURSO_URL")
-            .ok()
-            .or_else(|| self.env_config(env).turso_url)
+        turso_var(env, "AZLIN_TURSO_URL").or_else(|| self.env_config(env).turso_url)
     }
 
     pub fn turso_token(&self, env: &str) -> Option<String> {
-        crate::ctx::var("AZLIN_TURSO_TOKEN")
-            .ok()
+        turso_var(env, "AZLIN_TURSO_TOKEN")
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
 
@@ -480,6 +477,45 @@ pub fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
     }
     let a = prompt(&format!("{question} [y/N]"), Some("n"))?;
     Ok(matches!(a.as_str(), "y" | "Y" | "yes"))
+}
+
+/// The variables that point a run at another control database or another Turso Platform API.
+pub const TURSO_VARS: [&str; 3] = [
+    "AZLIN_TURSO_URL",
+    "AZLIN_TURSO_TOKEN",
+    "AZLIN_TURSO_PLATFORM_API",
+];
+
+/// `name` (one of [`TURSO_VARS`]) for a run of `env`: every environment but live takes it (CI,
+/// the tests, a local sqld). Live connects only to what its configuration and keychain hold, so a
+/// variable left in a shell cannot point it elsewhere unnoticed (ENTERPRISE27 n10); a live run
+/// that finds one set refuses ([`live_turso_vars_refusal`]). `azctl init live --non-interactive`
+/// still reads them: it stores them where `config show` names them.
+pub fn turso_var(env: &str, name: &str) -> Option<String> {
+    if env == "live" {
+        return None;
+    }
+    crate::ctx::var(name).ok()
+}
+
+/// Why a live run refuses: one of [`TURSO_VARS`] is set. Said, not passed over in silence: whoever
+/// set it meant something else to happen.
+pub fn live_turso_vars_refusal(env: &str) -> Option<String> {
+    if env != "live" {
+        return None;
+    }
+    let set: Vec<&str> = TURSO_VARS
+        .into_iter()
+        .filter(|v| crate::ctx::var(v).is_ok())
+        .collect();
+    if set.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} set: live connects only to the control database its configuration names, with the \
+         keychain's token. Unset it for live; `azctl init live` changes what live uses",
+        set.join(", ")
+    ))
 }
 
 /// `azctl init`: the interactive first-time setup. Asks for everything the Turso setup needs and stores

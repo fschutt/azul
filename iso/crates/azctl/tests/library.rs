@@ -247,6 +247,34 @@ fn a_typed_call_answers_the_error_documents_fields_and_prints_nothing() {
     );
 }
 
+/// A Turso variable left in a shell points trial at another control database, never live: a live
+/// run refuses and names it instead of connecting where it points (ENTERPRISE27 n10).
+#[test]
+fn a_live_run_refuses_the_turso_variables_a_trial_run_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    for var in [
+        "AZLIN_TURSO_URL",
+        "AZLIN_TURSO_TOKEN",
+        "AZLIN_TURSO_PLATFORM_API",
+    ] {
+        let mut vars = isolated(dir.path());
+        vars.push((var.to_string(), "http://127.0.0.1:9".to_string()));
+        let io = || {
+            let mut io = azctl::Io::new(Sink::default(), Sink::default());
+            for (k, v) in &vars {
+                io = io.with_var(k, v);
+            }
+            io
+        };
+        let f = azctl::api::status(io(), Some("live"), None).expect_err("refused");
+        assert_eq!(f.kind, "usage", "{var}: {f:?}");
+        assert!(f.message.contains(var), "{var}: {}", f.message);
+        let f = azctl::api::status(io(), Some("trial"), None)
+            .expect_err("not configured or unreachable");
+        assert_ne!(f.kind, "usage", "trial takes {var}: {f:?}");
+    }
+}
+
 #[test]
 fn a_cancelled_typed_call_says_so() {
     let (out, err) = (Sink::default(), Sink::default());
