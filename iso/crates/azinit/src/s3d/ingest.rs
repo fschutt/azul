@@ -29,6 +29,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -74,6 +75,30 @@ const RANGE_FAST: Duration = Duration::from_secs(1);
 /// The most a read of this server's own disk may take, as a shard read from another server may
 /// (the cluster client's bound on a shard GET): a hung disk fails the position instead.
 const LOCAL_GET: Duration = Duration::from_secs(30);
+/// How long a write whose chunk met a peer with a newer map waits for this server's map cache to
+/// fetch that map before the chunk counts as failed.
+const NEWER_MAP_WAIT: Duration = Duration::from_secs(10);
+
+/// Where a write takes its map from, chunk by chunk: the node's map cache, so a body that spans a
+/// new epoch writes its later chunks under it, and a chunk that met a peer with a newer map is
+/// written again under that one. A fixed view (tests, a single repair) never changes.
+pub trait Views: Send + Sync + 'static {
+    /// The newest prepared map; none before the first.
+    fn view(&self) -> Option<Arc<Placed>>;
+    /// A peer holds map epoch `epoch`, newer than the view's: fetch it now. False where nothing
+    /// fetches (a fixed view): the write then does not wait for it.
+    fn saw_newer(&self, epoch: u64) -> bool;
+}
+
+impl Views for Arc<Placed> {
+    fn view(&self) -> Option<Arc<Placed>> {
+        Some(self.clone())
+    }
+
+    fn saw_newer(&self, _epoch: u64) -> bool {
+        false
+    }
+}
 
 /// Where shards go and come from. The node's [`StoreShards`] puts on its own disks directly and
 /// on other servers over the shard RPCs; tests wrap it to inject failures.
@@ -293,9 +318,11 @@ pub fn chunk_limit(declared: u64) -> u32 {
 }
 
 /// Writes a body under a session: chunk i gets `chunk_id(nonce, 0, i)`, at most `limit` of them.
-pub async fn write_body<T, S>(
+/// Each chunk takes the newest map `views` has; a chunk refused by a peer for an older map is
+/// written once more under the newer one, once this server has it.
+pub async fn write_body<T, S, V>(
     t: Arc<T>,
-    view: Arc<Placed>,
+    views: V,
     bucket: &str,
     nonce: [u8; 32],
     limit: u32,
@@ -305,10 +332,11 @@ pub async fn write_body<T, S>(
 where
     T: Shards,
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    V: Views + Clone,
 {
     let bucket = bucket_id(bucket);
     let spawn = |i: usize, data: Bytes| {
-        let (t, view) = (t.clone(), view.clone());
+        let (t, views) = (t.clone(), views.clone());
         tokio::spawn(async move {
             let index = u32::try_from(i)
                 .ok()
@@ -316,7 +344,20 @@ where
                 .ok_or_else(|| {
                     NodeError::Body("the body is longer than its declared length".into())
                 })?;
-            write_chunk(&t, &view, bucket, chunk_id(&nonce, 0, index), data).await
+            let id = chunk_id(&nonce, 0, index);
+            let view = views.view().ok_or_else(|| {
+                NodeError::Unavailable("this server has no cluster map yet".into())
+            })?;
+            match write_chunk_once(&t, &view, bucket, id, data.clone()).await {
+                Ok(done) => Ok(done),
+                Err((e, None)) => Err(e),
+                Err((e, Some(epoch))) => match newer_view(&views, epoch).await {
+                    // the same chunk id and bytes: shards already on a disk of the new
+                    // placement answer with their receipt again
+                    Some(fresh) => write_chunk(&t, &fresh, bucket, id, data).await,
+                    None => Err(e),
+                },
+            }
         })
     };
     // the shards of a body that broke off are found again from the session's nonce: the
@@ -339,6 +380,24 @@ where
     })
 }
 
+/// The newest map of `views` once it reaches `epoch` (asked for now), within
+/// [`NEWER_MAP_WAIT`]; none when it does not, or when nothing fetches maps.
+async fn newer_view<V: Views>(views: &V, epoch: u64) -> Option<Arc<Placed>> {
+    if !views.saw_newer(epoch) {
+        return None;
+    }
+    let until = tokio::time::Instant::now() + NEWER_MAP_WAIT;
+    loop {
+        if let Some(v) = views.view().filter(|v| v.epoch() >= epoch) {
+            return Some(v);
+        }
+        if tokio::time::Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// One position's outcome: its receipt, or why no disk took it.
 type PosResult = (u8, Result<Receipt, String>);
 
@@ -351,10 +410,29 @@ pub async fn write_chunk<T: Shards>(
     id: [u8; 16],
     data: Bytes,
 ) -> Result<(ChunkRef, Vec<Receipt>), NodeError> {
+    write_chunk_once(t, view, bucket, id, data)
+        .await
+        .map_err(|(e, _)| e)
+}
+
+/// [`write_chunk`]; a chunk that was not saved says, besides why, the newest map epoch a peer
+/// named when it refused a shard for this view's older one (none when no peer did).
+async fn write_chunk_once<T: Shards>(
+    t: &Arc<T>,
+    view: &Arc<Placed>,
+    bucket: u64,
+    id: [u8; 16],
+    data: Bytes,
+) -> Result<(ChunkRef, Vec<Receipt>), (NodeError, Option<u64>)> {
     let len = u32::try_from(data.len())
         .ok()
         .filter(|l| *l as usize <= CHUNK_SIZE)
-        .ok_or_else(|| NodeError::Internal("a chunk longer than 4 MiB".into()))?;
+        .ok_or_else(|| {
+            (
+                NodeError::Internal("a chunk longer than 4 MiB".into()),
+                None,
+            )
+        })?;
     // a test's buggy writer: one parity shard comes out wrong and is hashed as it is, so only
     // the chunk's hash after a decode through it shows the error
     let corrupt = t.faults().is_some_and(|f| f.take_corrupt_parity());
@@ -371,10 +449,13 @@ pub async fn write_chunk<T: Shards>(
         Ok::<_, NodeError>((shards, hashes, *blake3::hash(&data).as_bytes()))
     })
     .await
-    .map_err(|e| NodeError::Internal(e.to_string()))??;
+    .map_err(|e| (NodeError::Internal(e.to_string()), None))?
+    .map_err(|e| (e, None))?;
     let chunk = ChunkRef::placed(id, len, chunk_hash, view.epoch());
-    let (pg, placement) = view.placement(&id)?;
+    let (pg, placement) = view.placement(&id).map_err(|e| (e, None))?;
     let dead = Arc::new(Mutex::new(view.skip.clone()));
+    // the newest map epoch a peer named when it refused a shard for this view's older one
+    let newer = Arc::new(AtomicU64::new(0));
     let mut tasks = FuturesUnordered::new();
     for (pos, (shard, hash)) in shards.into_iter().zip(hashes).enumerate() {
         let pos = u8::try_from(pos).unwrap_or(u8::MAX);
@@ -397,6 +478,7 @@ pub async fn write_chunk<T: Shards>(
             req,
             Bytes::from(shard),
             dead.clone(),
+            newer.clone(),
         );
         tasks.push(tokio::spawn(async move {
             match tokio::time::timeout(STRAGGLER, job).await {
@@ -418,7 +500,7 @@ pub async fn write_chunk<T: Shards>(
             match view.check.chunk(bucket, &chunk, &receipts) {
                 Ok(_) => saved = true,
                 Err(e) if receipts.len() >= SHARDS => {
-                    return Err(NodeError::Unavailable(e.to_string()));
+                    return Err((NodeError::Unavailable(e.to_string()), None));
                 }
                 Err(_) => {}
             }
@@ -427,11 +509,15 @@ pub async fn write_chunk<T: Shards>(
     if !saved {
         if let Err(e) = view.check.chunk(bucket, &chunk, &receipts) {
             log::warn!(target: "azlin::ingest", "chunk {} not saved: {e} ({})", azlin_proto::hex(&id), errors.join("; "));
-            return Err(NodeError::Unavailable(format!(
-                "only {} of {SHARDS} shards saved: {}",
-                receipts.len(),
-                errors.join("; ")
-            )));
+            let newer = newer.load(Ordering::Relaxed);
+            return Err((
+                NodeError::Unavailable(format!(
+                    "only {} of {SHARDS} shards saved: {}",
+                    receipts.len(),
+                    errors.join("; ")
+                )),
+                (newer > view.epoch()).then_some(newer),
+            ));
         }
     }
     // whatever is still in flight goes on by itself (bounded by STRAGGLER) and is not waited for
@@ -453,6 +539,9 @@ async fn next_position(
 }
 
 /// Puts one position: on its home disk, then on the placement's substitutes while disks fail.
+/// A disk whose server holds a newer map answers StaleMap: its epoch goes to `newer`, and the
+/// disk is gone around for this chunk like a dead one (the chunk is written again under the new
+/// map when it is not saved).
 async fn put_position<T: Shards>(
     t: Arc<T>,
     view: Arc<Placed>,
@@ -460,6 +549,7 @@ async fn put_position<T: Shards>(
     mut req: PutShard,
     payload: Bytes,
     dead: Arc<Mutex<OutSet>>,
+    newer: Arc<AtomicU64>,
 ) -> PosResult {
     let pos = req.key.pos;
     let mut why = Vec::new();
@@ -503,6 +593,13 @@ async fn put_position<T: Shards>(
                     break;
                 }
                 Ok(PutReply::Busy(b)) => last = format!("disk {disk} busy: {b}"),
+                Ok(PutReply::StaleMap { epoch, .. }) => {
+                    newer.fetch_max(epoch, Ordering::Relaxed);
+                    last = format!(
+                        "disk {disk}'s server holds map epoch {epoch}, newer than this write's"
+                    );
+                    break;
+                }
                 Err(e) => last = format!("disk {disk}: {e}"),
                 Ok(other) => {
                     last = format!("disk {disk} answered {other:?}");

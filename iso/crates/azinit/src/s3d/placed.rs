@@ -336,6 +336,17 @@ impl MapCache {
     }
 }
 
+impl ingest::Views for Arc<MapCache> {
+    fn view(&self) -> Option<Arc<Placed>> {
+        MapCache::view(self)
+    }
+
+    fn saw_newer(&self, epoch: u64) -> bool {
+        MapView::saw_newer(&**self, epoch);
+        true
+    }
+}
+
 impl MapView for MapCache {
     fn current(&self) -> Option<(u64, [u8; 32])> {
         let cur = self.state.current()?;
@@ -513,10 +524,11 @@ where
             quota,
         });
     };
-    let view = node
-        .maps
-        .view()
-        .ok_or_else(|| NodeError::Unavailable("this server has no cluster map yet".into()))?;
+    if node.maps.view().is_none() {
+        return Err(NodeError::Unavailable(
+            "this server has no cluster map yet".into(),
+        ));
+    }
     let mut session = [0u8; 16];
     azlin_proto::random_bytes(&mut session);
     let mut nonce = [0u8; 32];
@@ -543,9 +555,11 @@ where
             )))
         }
     }
+    // each chunk takes the newest map the node has: a body that spans a new epoch writes its
+    // later chunks under it
     match ingest::write_body(
         ctx.shards.clone(),
-        view,
+        node.maps.clone(),
         bucket,
         nonce,
         limit,
