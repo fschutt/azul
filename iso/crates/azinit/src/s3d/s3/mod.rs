@@ -60,6 +60,14 @@ struct Ctx {
     _in_flight: crate::s3d::status::InFlight,
 }
 
+impl Ctx {
+    /// What a body of `bucket` is charged by as it passes ([`limits::metered`]); nothing for the
+    /// operator's credential, whose moves and archive runs are not held to a drive's share.
+    fn meter(&self, bucket: &str) -> Option<limits::Meter> {
+        (!self.caller.operator()).then(|| limits::Meter::new(bucket))
+    }
+}
+
 /// What HeadBucket tells a client about its drive's quota: the bytes the quota holds (each
 /// object's size as it arrived, after the client's compression and encryption, and the parts of
 /// unfinished uploads) and the quota, `x-azlin-used-bytes` / `x-azlin-quota-bytes`, with the
@@ -316,12 +324,12 @@ impl AzlinS3 {
         }
     }
 
-    /// One of the node's body-carrying slots ([`limits::writes`]), waiting up to
-    /// [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
-    async fn write_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
+    /// One of the node's body-carrying slots for `bucket` ([`limits::writes`]: the bucket's
+    /// share, then the node's), waiting up to [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
+    async fn write_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
         let wait = std::time::Duration::from_secs(WRITE_WAIT_SECS);
-        match tokio::time::timeout(wait, limits::writes().clone().acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(permit),
+        match tokio::time::timeout(wait, limits::writes().acquire(bucket)).await {
+            Ok(Some(slot)) => Ok(slot),
             _ => Err(self.azlin(
                 cx,
                 AzlinError::Unavailable,
@@ -816,14 +824,15 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(e);
             }
-            let _write = match self.write_slot(&cx).await {
+            let _write = match self.write_slot(&cx, &input.bucket).await {
                 Ok(w) => w,
                 Err(e) => {
                     Self::drain(input.body, 16 << 20).await;
                     return Err(e);
                 }
             };
-            let mut body = Self::body_stream(input.body);
+            // charged to the bucket's bytes as it comes in
+            let mut body = limits::metered(Self::body_stream(input.body), cx.meter(&input.bucket));
             let quota = self.quota_of(&input.bucket);
             let written = match placed::write_body(
                 &self.node,
@@ -943,11 +952,15 @@ impl S3 for AzlinS3 {
                     Some(Err(e)) => return Err(self.node_err(&cx, e)),
                     None => None,
                 };
-                StreamingBlob::wrap(RecvStream {
-                    first,
-                    rx,
-                    _slot: slot,
-                })
+                // charged to the bucket's bytes as it goes out
+                StreamingBlob::wrap(limits::metered(
+                    RecvStream {
+                        first,
+                        rx,
+                        _slot: slot,
+                    },
+                    cx.meter(&input.bucket),
+                ))
             };
             let mut out = GetObjectOutput {
                 body: Some(body),
@@ -1483,7 +1496,7 @@ impl S3 for AzlinS3 {
                 Err(e) => Err(e),
             };
             let early = match early {
-                Ok(()) => self.write_slot(&cx).await.map(Some),
+                Ok(()) => self.write_slot(&cx, &input.bucket).await.map(Some),
                 Err(e) => Err(e),
             };
             let _write = match early {
@@ -1495,7 +1508,8 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
-            let mut body = Self::body_stream(input.body);
+            // charged to the bucket's bytes as it comes in
+            let mut body = limits::metered(Self::body_stream(input.body), cx.meter(&input.bucket));
             let quota = self.quota_of(&input.bucket);
             let written = match placed::write_body(
                 &self.node,

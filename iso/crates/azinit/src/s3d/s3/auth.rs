@@ -48,6 +48,14 @@ impl Caller {
             .as_ref()
             .and_then(|p| azlin_proto::control::share_of_member(p.member.as_deref()))
     }
+
+    /// Whether this is an operator's credential ([`OPERATOR_PREFIX`]).
+    pub fn operator(&self) -> bool {
+        self.principal
+            .as_ref()
+            .and_then(|p| p.member.as_deref())
+            .is_some_and(|m| m.starts_with(OPERATOR_PREFIX))
+    }
 }
 
 /// Why a share's credential is refused (S14), if it is: its grant (only signed ones reach the
@@ -553,7 +561,6 @@ impl S3Access for Auth {
                 &rid,
             ));
         };
-        cx.extensions_mut().insert(slot);
         let op = cx.s3_op().name().to_string();
         let (bucket, key) = match cx.s3_path() {
             S3Path::Root => (None, None),
@@ -594,11 +601,7 @@ impl S3Access for Auth {
             }
             // A banned drive: no writes and no presigned links from the ban on, nothing after its
             // grace. An operator's credential may still delete reported objects.
-            let operator = caller
-                .principal
-                .as_ref()
-                .and_then(|p| p.member.as_deref())
-                .is_some_and(|m| m.starts_with(OPERATOR_PREFIX));
+            let operator = caller.operator();
             let presigned = is_presigned(cx.uri().query());
             if let Some(why) = ban_refusal(row.ban_until, &op, presigned, operator, now()) {
                 return Err(errors::azlin(AzlinError::DriveBanned, why, &alt, &rid));
@@ -685,10 +688,51 @@ impl S3Access for Auth {
                 ));
             }
         }
+        // The bucket's share of this node: requests in flight, requests and bytes per second
+        // (ENTERPRISE27 M23). Counted only once the request may touch the bucket, so nobody
+        // else's requests spend it. The operator's moves and archive runs are not held to it.
+        let slot = if caller.operator() {
+            slot
+        } else {
+            let target = bucket.as_deref().unwrap_or(caller.bucket.as_str());
+            let Some(held) = limits::BUCKET_REQUESTS.try_enter(target) else {
+                return Err(errors::azlin_after(
+                    AzlinError::Unavailable,
+                    "too many requests in flight on this drive",
+                    1,
+                    &[],
+                    &rid,
+                ));
+            };
+            let cfg = node.control.get();
+            let rates = limits::Rates::parse(
+                cfg.config("bucket_requests_per_sec"),
+                cfg.config("bucket_bytes_per_sec"),
+            );
+            let carries = carries_body(&op);
+            if let Err(secs) = limits::rates().admit(target, rates, limits::mono_now(), carries) {
+                // no other endpoint is offered: every node of the block holds the drive to it
+                return Err(errors::azlin_after(
+                    AzlinError::Unavailable,
+                    "this drive asks more of this node than its share; slow down",
+                    secs,
+                    &[],
+                    &rid,
+                ));
+            }
+            slot.and(held)
+        };
+        cx.extensions_mut().insert(slot);
         cx.extensions_mut().insert(caller);
         cx.extensions_mut().insert(RequestId(rid));
         Ok(())
     }
+}
+
+/// Whether `op` carries a body its bucket's bytes pay for: a PUT's, a part's, a read's. The
+/// bytes are charged as they pass ([`limits::metered`]).
+pub fn carries_body(op: &str) -> bool {
+    matches!(op, "PutObject" | "UploadPart" | "GetObject")
 }
 
 /// The request's id, handed to the operations next to the [`Caller`], for errors and logs.

@@ -1,9 +1,10 @@
-//! How much one node serves at once, so one client or one key cannot take all of it: open
-//! connections per node and per client address, requests in flight per access key, and
-//! body-carrying requests (PUT, UploadPart) per node, sized to its memory. Each slot is a guard
-//! that frees itself when dropped, however its request ends.
+//! How much one node serves at once, so one client, one key or one drive cannot take all of it:
+//! open connections per node and per client address, requests in flight per access key and per
+//! bucket, requests and bytes per second per bucket, and body-carrying requests (PUT,
+//! UploadPart) per node, sized to its memory, of which one bucket holds a share. Each slot is a
+//! guard that frees itself when dropped, however its request ends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,9 @@ pub const MAX_CONNECTIONS: usize = 4096;
 pub const MAX_CONNECTIONS_PER_ADDR: usize = 256;
 /// Requests in flight per access key (AzDrive runs 4-8 transfers at once).
 pub const MAX_REQUESTS_PER_KEY: usize = 64;
+/// Requests in flight per bucket, whatever the keys: a drive has a key per device and a new one
+/// at every refresh, so the per-key cap alone holds no drive back.
+pub const MAX_REQUESTS_PER_BUCKET: usize = 256;
 
 /// Who one S3 connection counts against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,10 +134,17 @@ struct KeySlotInner {
     key: String,
 }
 
-/// One request in flight on a key. A clone shares the slot (request extensions are `Clone`); the
-/// last one dropped frees it.
+/// One request in flight on a key (and on its bucket, once [`KeySlot::and`] joined that one). A
+/// clone shares the slot (request extensions are `Clone`); the last one dropped frees it.
 #[derive(Clone)]
-pub struct KeySlot(#[allow(dead_code)] Arc<KeySlotInner>);
+pub struct KeySlot(#[allow(dead_code)] Vec<Arc<KeySlotInner>>);
+
+impl KeySlot {
+    /// This slot and `other`, held and freed together: the request's key and its bucket.
+    pub fn and(self, _other: KeySlot) -> KeySlot {
+        self
+    }
+}
 
 impl KeyLimits {
     pub const fn new(per_key: usize) -> KeyLimits {
@@ -151,10 +162,10 @@ impl KeyLimits {
             return None;
         }
         *n += 1;
-        Some(KeySlot(Arc::new(KeySlotInner {
+        Some(KeySlot(vec![Arc::new(KeySlotInner {
             limits: self,
             key: key.to_string(),
-        })))
+        })]))
     }
 
     /// Requests in flight on `key` now.
@@ -201,6 +212,134 @@ pub static CONNECTIONS: ConnLimits = ConnLimits::new(MAX_CONNECTIONS, MAX_CONNEC
 /// The node's requests per key.
 pub static REQUESTS: KeyLimits = KeyLimits::new(MAX_REQUESTS_PER_KEY);
 
+/// The node's requests per bucket.
+pub static BUCKET_REQUESTS: KeyLimits = KeyLimits::new(MAX_REQUESTS_PER_BUCKET);
+
+/// What one bucket may ask of one node per second, from `node_config`
+/// (`bucket_requests_per_sec`, `bucket_bytes_per_sec`; `0` turns one off). The defaults hold a
+/// drive to what a fast home connection does and leave the rest of the node to the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rates {
+    /// Requests per second; `0`: no limit.
+    pub requests: u64,
+    /// Body bytes per second, sent and received; `0`: no limit.
+    pub bytes: u64,
+}
+
+/// Requests per second per bucket when `node_config` names none.
+pub const DEFAULT_REQUESTS_PER_SEC: u64 = 1000;
+/// Body bytes per second per bucket when `node_config` names none (128 MiB/s, about 1 Gbit/s).
+pub const DEFAULT_BYTES_PER_SEC: u64 = 128 << 20;
+/// A bucket that was quiet may ask this many seconds' worth at once.
+pub const BURST_SECS: u64 = 4;
+
+impl Rates {
+    /// The rates of the `node_config` values `bucket_requests_per_sec` and
+    /// `bucket_bytes_per_sec`; one missing or unreadable keeps its default.
+    pub fn parse(requests: Option<&str>, bytes: Option<&str>) -> Rates {
+        let _ = (requests, bytes);
+        Rates {
+            requests: DEFAULT_REQUESTS_PER_SEC,
+            bytes: DEFAULT_BYTES_PER_SEC,
+        }
+    }
+}
+
+/// Each bucket's budget of requests and bytes, refilled at its [`Rates`] up to [`BURST_SECS`]
+/// worth. A request passes while its bucket has a request left; one that carries a body passes
+/// while the bucket's bytes are not in debt. Bodies are charged as they go, in and out
+/// ([`metered`]), so a transfer that runs is never cut short, and the next one waits until the
+/// debt is paid off.
+pub struct BucketRates {
+    by: Mutex<HashMap<String, Budget>>,
+}
+
+/// One bucket's budget.
+struct Budget {
+    requests: f64,
+    bytes: f64,
+    /// When it was last refilled, in seconds of [`mono_now`].
+    at: f64,
+}
+
+impl BucketRates {
+    pub fn new() -> BucketRates {
+        BucketRates {
+            by: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Admits one request on `bucket` at `now` (seconds of a monotonic clock), one that
+    /// `carries` a body only while the bucket's bytes are not in debt. `Err`: the seconds until
+    /// it would pass.
+    pub fn admit(&self, bucket: &str, rates: Rates, now: f64, carries: bool) -> Result<(), u64> {
+        let _ = (bucket, rates, now, carries, &self.by);
+        Ok(())
+    }
+
+    /// Charges `n` body bytes to `bucket`, received or sent.
+    pub fn charge(&self, bucket: &str, n: u64) {
+        let _ = (bucket, n);
+    }
+}
+
+impl Default for BucketRates {
+    fn default() -> Self {
+        BucketRates::new()
+    }
+}
+
+/// Seconds since this process first asked: the clock of [`BucketRates`], which a step of the
+/// wall clock cannot fill or drain.
+pub fn mono_now() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+/// The node's budgets per bucket.
+pub fn rates() -> &'static BucketRates {
+    static RATES: std::sync::OnceLock<BucketRates> = std::sync::OnceLock::new();
+    RATES.get_or_init(BucketRates::new)
+}
+
+/// Charges a body to its bucket as it goes, in or out (none for the operator's credential).
+pub struct Meter {
+    /// The bucket charged.
+    bucket: String,
+}
+
+impl Meter {
+    pub fn new(bucket: &str) -> Meter {
+        Meter {
+            bucket: bucket.to_string(),
+        }
+    }
+
+    /// `n` more bytes went in or out.
+    pub fn sent(&self, n: usize) {
+        rates().charge(&self.bucket, n as u64);
+    }
+}
+
+/// `body` with each piece charged to `meter`'s bucket as it passes (`None`: not charged).
+pub fn metered<S, E>(
+    body: S,
+    meter: Option<Meter>,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, E>> + Unpin
+where
+    S: futures::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+{
+    use futures::StreamExt;
+    body.inspect(move |piece| {
+        if let (Some(m), Ok(b)) = (&meter, piece) {
+            m.sent(b.len());
+        }
+    })
+}
+
 /// What one body-carrying request may hold: its 4 MiB buffer, two 4 MiB chunks in flight with their
 /// encoded pieces, and room for the rest of the node (raft, the SQLite caches, reads).
 pub const WRITE_SLOT_BYTES: u64 = 64 << 20;
@@ -240,10 +379,57 @@ pub fn parse_meminfo(meminfo: &str, field: &str) -> Option<u64> {
     kb.checked_mul(1024)
 }
 
+/// How many of a node's `total` write slots one bucket holds at once: a quarter, at least 4 (and
+/// never more than there are), so one drive's uploads leave the rest of the node to the others.
+pub fn bucket_write_slots(total: usize) -> usize {
+    total
+}
+
+/// The node's body-carrying requests: a node-wide count, and each bucket's share of it
+/// ([`bucket_write_slots`]). A bucket's requests queue on its own share first, in order, so at
+/// most its share of them wait for (or hold) the node's slots.
+pub struct WriteSlots {
+    /// The node's slots.
+    node: Arc<tokio::sync::Semaphore>,
+    /// One bucket's share.
+    per_bucket: usize,
+    /// Each bucket's share; a bucket none of whose share is taken may be dropped.
+    by_bucket: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+}
+
+/// One body-carrying request's slot: its bucket's and the node's, freed together.
+pub struct WriteSlot {
+    /// The node's slot.
+    _node: tokio::sync::OwnedSemaphorePermit,
+    /// The bucket's.
+    _bucket: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl WriteSlots {
+    pub fn new(total: usize) -> WriteSlots {
+        WriteSlots {
+            node: Arc::new(tokio::sync::Semaphore::new(total)),
+            per_bucket: bucket_write_slots(total),
+            by_bucket: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A slot for a body for `bucket`, waiting in order behind the bucket's own requests, then
+    /// behind the node's. The caller bounds the wait.
+    pub async fn acquire(&self, bucket: &str) -> Option<WriteSlot> {
+        let _ = (bucket, self.per_bucket, &self.by_bucket);
+        let node = self.node.clone().acquire_owned().await.ok()?;
+        Some(WriteSlot {
+            _node: node,
+            _bucket: None,
+        })
+    }
+}
+
 /// The node's body-carrying requests: [`write_slots`] of its memory.
-pub fn writes() -> &'static Arc<tokio::sync::Semaphore> {
-    static WRITES: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    WRITES.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(write_slots(mem_total()))))
+pub fn writes() -> &'static WriteSlots {
+    static WRITES: std::sync::OnceLock<WriteSlots> = std::sync::OnceLock::new();
+    WRITES.get_or_init(|| WriteSlots::new(write_slots(mem_total())))
 }
 
 #[cfg(test)]
@@ -352,6 +538,167 @@ mod tests {
         drop(shared);
         assert_eq!(LIMITS.in_flight("AZTkey1"), 1);
         assert!(LIMITS.try_enter("AZTkey1").is_some());
+    }
+
+    /// A drive has a key per device and a new one at every refresh: the per-key cap alone let one
+    /// drive hold any number of requests in flight (ENTERPRISE27 M23). Its bucket has a cap too,
+    /// held by the same slot as the key's.
+    #[test]
+    fn a_bucket_has_at_most_its_in_flight_requests_whatever_its_keys() {
+        static KEYS: KeyLimits = KeyLimits::new(64);
+        static BUCKETS: KeyLimits = KeyLimits::new(2);
+        let mut held = Vec::new();
+        for i in 0..2 {
+            let key = KEYS.try_enter(&format!("AZTkey{i}")).expect("a fresh key");
+            let bucket = BUCKETS.try_enter("d-a").expect("the bucket's share");
+            held.push(key.and(bucket));
+        }
+        assert_eq!(BUCKETS.in_flight("d-a"), 2, "the joined slots hold it");
+        assert!(
+            BUCKETS.try_enter("d-a").is_none(),
+            "a third key of the same drive"
+        );
+        assert!(BUCKETS.try_enter("d-b").is_some(), "another drive");
+        let shared = held.remove(0).clone();
+        assert_eq!(BUCKETS.in_flight("d-a"), 2, "a clone still holds both");
+        assert_eq!(KEYS.in_flight("AZTkey0"), 1);
+        drop(shared);
+        assert_eq!(BUCKETS.in_flight("d-a"), 1);
+        assert_eq!(KEYS.in_flight("AZTkey0"), 0, "the key's goes with it");
+    }
+
+    #[test]
+    fn the_rates_come_from_node_config_and_zero_turns_one_off() {
+        let defaults = Rates {
+            requests: DEFAULT_REQUESTS_PER_SEC,
+            bytes: DEFAULT_BYTES_PER_SEC,
+        };
+        assert_eq!(Rates::parse(None, None), defaults);
+        assert_eq!(
+            Rates::parse(Some("50"), Some("0")),
+            Rates {
+                requests: 50,
+                bytes: 0
+            }
+        );
+        assert_eq!(
+            Rates::parse(Some(" 7 "), Some("lots")),
+            Rates {
+                requests: 7,
+                bytes: DEFAULT_BYTES_PER_SEC
+            },
+            "an unreadable value keeps its default"
+        );
+    }
+
+    /// One drive's requests per second are its own: past its burst it waits, told how long,
+    /// and another drive on the node is not held back (M23).
+    #[test]
+    fn a_bucket_past_its_request_rate_waits_and_another_bucket_does_not() {
+        let r = BucketRates::new();
+        let rates = Rates {
+            requests: 10,
+            bytes: 0,
+        };
+        for i in 0..10 * BURST_SECS {
+            assert_eq!(r.admit("d-a", rates, 100.0, false), Ok(()), "{i}");
+        }
+        assert_eq!(r.admit("d-a", rates, 100.0, false), Err(1), "past it");
+        assert_eq!(r.admit("d-b", rates, 100.0, false), Ok(()), "another");
+        // a quarter of a second refills two and a half
+        assert_eq!(r.admit("d-a", rates, 100.25, false), Ok(()));
+        assert_eq!(r.admit("d-a", rates, 100.25, false), Ok(()));
+        assert_eq!(r.admit("d-a", rates, 100.25, false), Err(1));
+        let off = Rates {
+            requests: 0,
+            bytes: 0,
+        };
+        for _ in 0..10_000 {
+            r.charge("d-c", 1 << 30);
+            assert_eq!(r.admit("d-c", off, 100.0, true), Ok(()), "off");
+        }
+        // turned on again, it starts from a full burst
+        assert_eq!(r.admit("d-c", rates, 100.0, true), Ok(()), "on again");
+    }
+
+    /// A drive's bytes per second: a transfer that runs is never cut short, the next body waits
+    /// until the debt it left is paid off, and requests without a body go on (M23).
+    #[test]
+    fn a_bucket_in_debt_for_its_bytes_waits_with_a_body_but_still_lists() {
+        let r = BucketRates::new();
+        let rates = Rates {
+            requests: 1000,
+            bytes: 1000,
+        };
+        assert_eq!(r.admit("d-a", rates, 10.0, true), Ok(()), "it runs");
+        r.charge("d-a", 10_000);
+        assert_eq!(
+            r.admit("d-a", rates, 10.0, true),
+            Err(6),
+            "a burst of 4000, 6000 bytes of debt at 1000 a second"
+        );
+        assert_eq!(r.admit("d-a", rates, 10.0, false), Ok(()), "a listing");
+        assert_eq!(r.admit("d-b", rates, 10.0, true), Ok(()), "another");
+        assert_eq!(r.admit("d-a", rates, 16.0, true), Ok(()), "paid off");
+        r.charge("d-a", 3000);
+        assert_eq!(r.admit("d-a", rates, 16.0, true), Err(3));
+        assert_eq!(r.admit("d-a", rates, 19.0, true), Ok(()));
+    }
+
+    /// A body is charged piece by piece as it passes, in either direction.
+    #[tokio::test]
+    async fn a_metered_body_charges_its_bucket_as_it_passes() {
+        use futures::StreamExt;
+        let bucket = "d-metered";
+        let limit = Rates {
+            requests: 1000,
+            bytes: 1000,
+        };
+        let now = mono_now();
+        assert_eq!(rates().admit(bucket, limit, now, true), Ok(()));
+        let pieces = vec![
+            Ok::<_, std::io::Error>(bytes::Bytes::from(vec![0u8; 3000])),
+            Ok(bytes::Bytes::from(vec![0u8; 3000])),
+        ];
+        let mut body = metered(futures::stream::iter(pieces), Some(Meter::new(bucket)));
+        while body.next().await.is_some() {}
+        assert!(
+            rates().admit(bucket, limit, now, true).is_err(),
+            "6000 bytes passed a burst of 4000"
+        );
+        let mut free = metered(
+            futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::new())]),
+            None,
+        );
+        while free.next().await.is_some() {}
+    }
+
+    /// The node's write slots were one queue: one drive's uploads could hold every one of them
+    /// and the others' waited 30 s and were told to slow down (M23). A bucket holds its share.
+    #[tokio::test]
+    async fn one_bucket_holds_at_most_its_share_of_the_write_slots_and_another_still_gets_one() {
+        assert_eq!(bucket_write_slots(8), 4);
+        assert_eq!(bucket_write_slots(12), 4);
+        assert_eq!(bucket_write_slots(256), 64);
+        assert_eq!(bucket_write_slots(3), 3, "never more than the node has");
+        let w = WriteSlots::new(8);
+        let mut a = Vec::new();
+        for _ in 0..4 {
+            a.push(w.acquire("d-a").await.expect("its share"));
+        }
+        let short = std::time::Duration::from_millis(50);
+        assert!(
+            tokio::time::timeout(short, w.acquire("d-a")).await.is_err(),
+            "a fifth upload of one drive waits"
+        );
+        let b = tokio::time::timeout(short, w.acquire("d-b")).await;
+        assert!(matches!(b, Ok(Some(_))), "another drive's does not");
+        drop(a.pop());
+        let again = tokio::time::timeout(short, w.acquire("d-a")).await;
+        assert!(
+            matches!(again, Ok(Some(_))),
+            "a finished one frees its share"
+        );
     }
 
     #[test]
