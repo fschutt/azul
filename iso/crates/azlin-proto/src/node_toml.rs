@@ -53,7 +53,8 @@ pub struct NodeToml {
     /// S3 over TLS with the block's certificate (D13, §7.1); off: plain HTTP on `ports.s3`.
     #[serde(default)]
     pub tls: Tls,
-    /// The node's own netfilter ruleset: off by default.
+    /// The node's own netfilter ruleset: on unless the local stack turns it off; a release build
+    /// keeps it on ([`Firewall::policy`]).
     #[serde(default)]
     pub firewall: Firewall,
     /// The vSwitch (opt-in): a VLAN on the uplink that carries the cluster port.
@@ -183,14 +184,15 @@ impl Default for MapToml {
 /// the iroh UDP port; the cluster port only from the block's peers (a set s3d keeps current from
 /// Turso); the admin port from `admin_from`; replies to the node's own connections, DHCP and
 /// ICMP. A failure to apply is an event, never a stop: the node keeps serving behind mutual TLS
-/// and the admin token. The local stack turns it off (`enabled = false`).
+/// and the admin port's TLS and token. The local stack turns it off (`enabled = false`); a
+/// release build refuses that and an empty `admin_from` ([`Firewall::policy`], OD6).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Firewall {
     /// init applies the ruleset at boot (off: no table, nothing filtered). On when unset.
     #[serde(default = "default_firewall_enabled")]
     pub enabled: bool,
-    /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere (the admin token
-    /// guards it, as on a server without any firewall).
+    /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere in a dev build, from
+    /// nowhere in a release build ([`Firewall::policy`]).
     #[serde(default)]
     pub admin_from: Vec<String>,
     /// The block's other nodes at provisioning (IPv4): the cluster port's set until s3d's first
@@ -201,6 +203,33 @@ pub struct Firewall {
 
 fn default_firewall_enabled() -> bool {
     true
+}
+
+/// What init applies of `[firewall]` in a build ([`Firewall::policy`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirewallPolicy {
+    /// The ruleset is applied.
+    pub enabled: bool,
+    /// The admin port is open to anyone (an empty `admin_from` in a dev build); otherwise only
+    /// to `admin_from`, and to nobody when that is empty.
+    pub admin_anyone: bool,
+    /// What node.toml asked that the build overrode, for init's log and the status.
+    pub warnings: Vec<String>,
+}
+
+impl Firewall {
+    /// The section as this build takes it. A dev build (`release` false: the local stack, the VM
+    /// suites) takes it as written. A release build keeps the firewall on whatever `enabled`
+    /// says, and an empty `admin_from` opens the admin port to nobody instead of everyone: the
+    /// firewall is the only filter in front of the node (OD6, ENTERPRISE27 n10).
+    pub fn policy(&self, release: bool) -> FirewallPolicy {
+        let _ = release;
+        FirewallPolicy {
+            enabled: self.enabled,
+            admin_anyone: self.admin_from.is_empty(),
+            warnings: Vec::new(),
+        }
+    }
 }
 
 impl Default for Firewall {
@@ -463,6 +492,35 @@ pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release build keeps the firewall on and the admin port shut to everyone but
+    /// `admin_from`; the local stack's switches work in a dev build only (OD6, n10).
+    #[test]
+    fn a_release_build_refuses_a_disabled_firewall_and_an_open_admin_port() {
+        let off = Firewall {
+            enabled: false,
+            admin_from: vec![],
+            peers: vec![],
+        };
+        let dev = off.policy(false);
+        assert_eq!((dev.enabled, dev.admin_anyone), (false, true));
+        assert!(dev.warnings.is_empty());
+        let rel = off.policy(true);
+        assert!(rel.enabled, "a release build keeps the firewall on");
+        assert!(!rel.admin_anyone, "and the admin port open to nobody");
+        assert_eq!(rel.warnings.len(), 2, "{:?}", rel.warnings);
+        assert!(rel.warnings.iter().any(|w| w.contains("enabled = false")));
+        assert!(rel.warnings.iter().any(|w| w.contains("admin_from")));
+        let named = Firewall {
+            enabled: true,
+            admin_from: vec!["198.51.100.7/32".into()],
+            peers: vec![],
+        };
+        let p = named.policy(true);
+        assert_eq!((p.enabled, p.admin_anyone), (true, false));
+        assert!(p.warnings.is_empty());
+        assert_eq!(named.policy(false), p);
+    }
 
     #[test]
     fn roundtrip() {

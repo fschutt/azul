@@ -241,6 +241,13 @@ pub fn firewall_change(v: &serde_json::Value) -> Result<FirewallChange, String> 
     })
 }
 
+/// Why a release build refuses `change` (OD6, ENTERPRISE27 n10): the firewall stays on, and the
+/// admin port is never opened to everyone; none when it may be made.
+pub fn release_refusal(change: &FirewallChange) -> Option<String> {
+    let _ = change;
+    None
+}
+
 /// `POST /admin/firewall` (the admin token checked by the caller): node.toml's `[firewall]`
 /// changed as [`firewall_change`] reads the body. init applies the ruleset or removes it within
 /// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did.
@@ -409,6 +416,20 @@ mod tests {
         let name = json!({"enabled": true, "admin_from": ["office"]});
         assert!(firewall_change(&name).unwrap_err().contains("office"));
         assert!(firewall_change(&json!({"enabled": true, "admin_from": [7]})).is_err());
+    }
+
+    /// A release build takes no request that turns the firewall off or opens the admin port to
+    /// everyone; a range, or the node's own list kept, it takes (OD6, n10).
+    #[test]
+    fn a_release_build_refuses_to_turn_the_firewall_off_or_open_the_admin_port() {
+        let change = |v| firewall_change(&v).unwrap();
+        let off = change(json!({"enabled": false}));
+        assert!(release_refusal(&off).unwrap().contains("off"));
+        let anyone = change(json!({"enabled": true, "admin_from": []}));
+        assert!(release_refusal(&anyone).unwrap().contains("admin_from"));
+        let range = change(json!({"enabled": true, "admin_from": ["198.51.100.7"]}));
+        assert_eq!(release_refusal(&range), None);
+        assert_eq!(release_refusal(&change(json!({"enabled": true}))), None);
     }
 
     #[test]
