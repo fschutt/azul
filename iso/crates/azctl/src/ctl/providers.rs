@@ -54,10 +54,7 @@ pub enum Auth {
     /// `Authorization: Bearer <token>`.
     Bearer(Credential),
     /// The token in a header of its own.
-    Header {
-        name: String,
-        token: Credential,
-    },
+    Header { name: String, token: Credential },
 }
 
 /// Where an API's calls go.

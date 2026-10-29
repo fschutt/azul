@@ -294,7 +294,9 @@ async fn fill(db: &Client<Direct>) {
     db.apply_schema(super::super::control::SCHEMA_SQL)
         .await
         .unwrap();
-    db.apply_schema(super::super::control::TAX_SQL).await.unwrap();
+    db.apply_schema(super::super::control::TAX_SQL)
+        .await
+        .unwrap();
     for sql in [
         "create table kinds(id integer primary key, txt text, data blob, ratio real, n integer)",
         "create table kind_refs(id integer primary key autoincrement, kind integer not null references kinds(id), note text)",
@@ -336,8 +338,7 @@ async fn fill(db: &Client<Direct>) {
 /// operator's identity opens it, its drill passes, and restored into the wiped database it gives
 /// back every table, row and schema entry it was made from.
 #[tokio::test]
-async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_was_made_from()
-{
+async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_was_made_from() {
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let turso = dir.path().join("turso");
@@ -399,7 +400,10 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
     let after = azlin_proto::backup::read_export(&db, "trial", made_at)
         .await
         .unwrap();
-    assert_eq!(after.schema, before.schema, "every table, index and trigger");
+    assert_eq!(
+        after.schema, before.schema,
+        "every table, index and trigger"
+    );
     for (a, b) in after.tables.iter().zip(&before.tables) {
         assert_eq!(a, b, "table {}", b.name);
     }
@@ -417,7 +421,8 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
 /// 64 KiB chunks, for each of several recipients.
 #[test]
 fn the_servers_age_encryption_opens_with_the_age_crate() {
-    let ids: Vec<age::x25519::Identity> = (0..3).map(|_| age::x25519::Identity::generate()).collect();
+    let ids: Vec<age::x25519::Identity> =
+        (0..3).map(|_| age::x25519::Identity::generate()).collect();
     let recipients: Vec<[u8; 32]> = ids
         .iter()
         .map(|i| azlin_proto::age::parse_recipient(&i.to_public().to_string()).unwrap())

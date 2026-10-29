@@ -695,9 +695,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     } else {
         "x86-64"
     };
-    format!(
-        "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie"
-    )
+    format!("{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie")
 }
 
 /// Whether `elf` (a built azinit) is a static position-independent executable: a 64-bit ELF of
@@ -1597,7 +1595,10 @@ mod tests {
     #[test]
     fn the_image_s_c_dependencies_carry_no_unwind_tables_and_its_rust_code_unwinds() {
         let profile: toml::Value = toml::from_str(&iso_file("Cargo.toml")).unwrap();
-        assert_eq!(profile["profile"]["release"]["panic"].as_str(), Some("unwind"));
+        assert_eq!(
+            profile["profile"]["release"]["panic"].as_str(),
+            Some("unwind")
+        );
         for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
             let f = image_rustflags(t, "");
             assert!(!f.contains("force-unwind-tables=no"), "{f}");

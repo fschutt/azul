@@ -583,7 +583,11 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
     let (other, third) = run(a, &order(6), T0 + 60);
     let refused = body_of(&other);
     assert_eq!(other.status, 422, "{refused}");
-    assert_eq!(refused["error"], azlin_contract::IDEMPOTENCY_KEY_REUSED, "{refused}");
+    assert_eq!(
+        refused["error"],
+        azlin_contract::IDEMPOTENCY_KEY_REUSED,
+        "{refused}"
+    );
     assert!(
         !wrote(&third, "insert into checkouts"),
         "{:#?}",

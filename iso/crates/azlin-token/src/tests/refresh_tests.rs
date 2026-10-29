@@ -473,7 +473,11 @@ fn a_drive_token_carries_a_tag_of_its_family_and_generation() {
         crate::drives::tagged_generation(&[master()], &t),
         Some(("f_r".to_string(), 7))
     );
-    assert_ne!(t, crate::drives::new_token(&master(), "f_r", 7), "a fresh nonce each time");
+    assert_ne!(
+        t,
+        crate::drives::new_token(&master(), "f_r", 7),
+        "a fresh nonce each time"
+    );
     // the generation or the family changed in the token: the tag no longer checks
     let moved = t.replacen("dt_f_r.7.", "dt_f_r.8.", 1);
     assert_eq!(crate::drives::tagged_generation(&[master()], &moved), None);

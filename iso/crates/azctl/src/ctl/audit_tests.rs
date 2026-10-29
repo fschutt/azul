@@ -47,14 +47,24 @@ fn a_chain_as_azctl_writes_it_checks_and_names_its_operator_and_key() {
     let k = key(1);
     let rows = chain(&k, &["node-add", "bucket-set", "creds"]);
     assert_eq!(check_chain(&rows, &keys(&k)), Ok(()));
-    assert_eq!(rows[0].prev_hash.as_deref(), Some(""), "the first follows nothing");
+    assert_eq!(
+        rows[0].prev_hash.as_deref(),
+        Some(""),
+        "the first follows nothing"
+    );
     assert_eq!(rows[1].prev_hash, rows[0].hash);
     assert_eq!(rows[2].actor, "ctl:felix");
     assert_eq!(rows[2].key_id.as_deref(), Some(k.id.as_str()));
     assert_eq!(k.id.len(), 16, "8 bytes, hex");
     assert_ne!(key(2).id, k.id, "each operator's key its own id");
     let stmts = append_stmts(&k, "felix", "", 1, "ctl:felix", "x", None);
-    assert!(stmts[0].sql.starts_with("insert or ignore into operator_keys"), "{}", stmts[0].sql);
+    assert!(
+        stmts[0]
+            .sql
+            .starts_with("insert or ignore into operator_keys"),
+        "{}",
+        stmts[0].sql
+    );
 }
 
 #[test]
@@ -63,9 +73,13 @@ fn a_changed_a_removed_and_a_slipped_in_row_break_the_chain() {
     let rows = chain(&k, &["a", "b", "c"]);
     let mut changed = rows.clone();
     changed[1].detail = Some("not what was done".into());
-    assert!(check_chain(&changed, &keys(&k)).unwrap_err().contains("row 2 was changed"));
+    assert!(check_chain(&changed, &keys(&k))
+        .unwrap_err()
+        .contains("row 2 was changed"));
     let removed = vec![rows[0].clone(), rows[2].clone()];
-    assert!(check_chain(&removed, &keys(&k)).unwrap_err().contains("row 3 does not follow"));
+    assert!(check_chain(&removed, &keys(&k))
+        .unwrap_err()
+        .contains("row 3 does not follow"));
     let mut slipped = rows.clone();
     slipped.push(ChainRow {
         id: 4,
@@ -78,7 +92,9 @@ fn a_changed_a_removed_and_a_slipped_in_row_break_the_chain() {
         hash: None,
         sig: None,
     });
-    assert!(check_chain(&slipped, &keys(&k)).unwrap_err().contains("row 4 is not signed"));
+    assert!(check_chain(&slipped, &keys(&k))
+        .unwrap_err()
+        .contains("row 4 is not signed"));
     let other = key(9);
     let mut forged = rows.clone();
     forged[2].key_id = Some(other.id.clone());
@@ -90,12 +106,19 @@ fn a_changed_a_removed_and_a_slipped_in_row_break_the_chain() {
         None,
         &other.id,
     ));
-    let both = BTreeMap::from([(k.id.clone(), k.pubkey.clone()), (other.id.clone(), other.pubkey.clone())]);
+    let both = BTreeMap::from([
+        (k.id.clone(), k.pubkey.clone()),
+        (other.id.clone(), other.pubkey.clone()),
+    ]);
     assert!(
-        check_chain(&forged, &both).unwrap_err().contains("does not verify"),
+        check_chain(&forged, &both)
+            .unwrap_err()
+            .contains("does not verify"),
         "the hash redone, the signature not"
     );
-    assert!(check_chain(&rows, &BTreeMap::new()).unwrap_err().contains("not in operator_keys"));
+    assert!(check_chain(&rows, &BTreeMap::new())
+        .unwrap_err()
+        .contains("not in operator_keys"));
 }
 
 #[test]
@@ -126,13 +149,18 @@ fn ctl_writes_a_chained_signed_trail_the_database_will_not_change() {
     super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
         ctl.apply_schema().await.unwrap();
         ctl.rollout_log("ctl", "node-add", None).await.unwrap();
-        ctl.rollout_log("ctl", "creds", Some("b1 d1 rw")).await.unwrap();
+        ctl.rollout_log("ctl", "creds", Some("b1 d1 rw"))
+            .await
+            .unwrap();
         let d = audit(&ctl, 1, None).await.unwrap();
         assert_eq!(d.chain, "ok", "{d:?}");
         assert_eq!(d.entries.len(), 2);
         assert!(d.entries[0].actor.starts_with("ctl:"), "{:?}", d.entries[0]);
         assert!(d.entries.iter().all(|e| e.key_id.is_some()));
-        for sql in ["update rollout_log set detail = 'other'", "delete from rollout_log"] {
+        for sql in [
+            "update rollout_log set detail = 'other'",
+            "delete from rollout_log",
+        ] {
             let e = ctl.client.execute(sql, vec![]).await.unwrap_err();
             assert!(e.to_string().contains("append-only"), "{sql}: {e}");
         }

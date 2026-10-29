@@ -175,7 +175,9 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
                 .await
                 .map_err(|e| e.to_string())?;
             expect(r.status().is_success(), format!("tick {}", r.status()))?;
-            let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+            let f = archive::facts(&ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
             expect(
                 f.status == "archived" && f.bucket_locked && f.archive.is_some(),
                 format!(
@@ -210,7 +212,9 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
         archive::verify(&ctl, &id, None)
             .await
             .map_err(|e| format!("{e:#}"))?;
-        let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+        let f = archive::facts(&ctl, &id)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
         let verified = f.archive.as_ref().and_then(|a| a.verified_at);
         expect(verified.is_some(), "no verified_at after verify".into())?;
         Ok("verified".into())

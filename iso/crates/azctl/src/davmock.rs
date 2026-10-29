@@ -617,7 +617,10 @@ pub async fn serve(dav: Arc<Dav>, listen: &str, admin: &str) -> anyhow::Result<(
 /// # Errors
 /// The listener fails.
 #[cfg_attr(not(test), allow(dead_code))]
-pub async fn serve_listener(dav: Arc<Dav>, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
+pub async fn serve_listener(
+    dav: Arc<Dav>,
+    listener: tokio::net::TcpListener,
+) -> anyhow::Result<()> {
     accept(listener, dav, Port::Dav).await
 }
 

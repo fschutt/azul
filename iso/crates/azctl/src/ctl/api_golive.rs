@@ -333,10 +333,8 @@ pub fn golive_backup_restore(io: Io, env: Option<&str>, dry_run: bool) -> Result
             drill.tables.iter().filter(|t| !t.matches).count()
         );
         if ex.env != env {
-            a.warnings.push(format!(
-                "the export was made in {}, not {env}",
-                ex.env
-            ));
+            a.warnings
+                .push(format!("the export was made in {}, not {env}", ex.env));
         }
         let ctl = super::ctl_for(&cfg, &env).await?;
         let mut existing = 0u64;
@@ -346,7 +344,8 @@ pub fn golive_backup_restore(io: Io, env: Option<&str>, dry_run: bool) -> Result
                 super::backup::quote_ident(&t.name)
             );
             if let Ok(r) = ctl.client.query(&q, vec![]).await {
-                existing = existing.saturating_add(r.first().map_or(0, |r| r.i64("n").max(0) as u64));
+                existing =
+                    existing.saturating_add(r.first().map_or(0, |r| r.i64("n").max(0) as u64));
             }
         }
         if existing > 0 {

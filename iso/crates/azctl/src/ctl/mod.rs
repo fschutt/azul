@@ -5721,8 +5721,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     let values = providers::configured::read_values(&kind, &set)?;
                     let mut c = cfg;
-                    let a =
-                        providers::configured::add(&mut c, &e, &name, &kind, &values, dry_run)?;
+                    let a = providers::configured::add(&mut c, &e, &name, &kind, &values, dry_run)?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 ProvidersCmd::Set { name, set, dry_run } => {

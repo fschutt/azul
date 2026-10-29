@@ -484,7 +484,10 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
         .map(|r| (row_node(r), row_sig(r)))
         .collect();
     let (nodes, refused) = sealable_nodes(&rows, &block_ids, signers);
-    let nodes: Vec<(i64, String)> = nodes.into_iter().filter(|(id, _)| named.contains(id)).collect();
+    let nodes: Vec<(i64, String)> = nodes
+        .into_iter()
+        .filter(|(id, _)| named.contains(id))
+        .collect();
     let newest: Vec<(i64, i64)> = db
         .query(
             "select node_id, max(not_after) as not_after from export_tokens group by node_id",
@@ -496,7 +499,10 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
         .map(|r| (r.i64("node_id"), r.i64("not_after")))
         .collect();
     let mut out = Renewal {
-        refused: refused.into_iter().filter(|id| named.contains(id)).collect(),
+        refused: refused
+            .into_iter()
+            .filter(|id| named.contains(id))
+            .collect(),
         ..Renewal::default()
     };
     for id in due_nodes(&nodes, &newest, now) {
@@ -632,8 +638,14 @@ mod tests {
         let rules = body["fine_grained_permissions"].as_array().unwrap();
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0]["a"], serde_json::json!(["data_read"]));
-        assert!(rules[0]["t"].as_array().unwrap().contains(&"block_secrets".into()));
-        assert!(rules[1]["t"].as_array().unwrap().contains(&"node_status".into()));
+        assert!(rules[0]["t"]
+            .as_array()
+            .unwrap()
+            .contains(&"block_secrets".into()));
+        assert!(rules[1]["t"]
+            .as_array()
+            .unwrap()
+            .contains(&"node_status".into()));
         // sealed for the node, ending when the token does
         let node_key = BoxKey::generate();
         let row = node_token_row(7, &node_key.public_b64(), &jwt, 1_791_590_400).unwrap();

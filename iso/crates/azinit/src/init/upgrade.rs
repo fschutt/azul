@@ -332,7 +332,8 @@ pub fn verify_handover(
                 .iter()
                 .map(|v| {
                     // get, not a Value index (the node's library denies indexing, n12)
-                    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let text =
+                        |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                     azlin_proto::approval::ListRow {
                         seq: v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0),
                         doc: text("doc"),

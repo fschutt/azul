@@ -189,7 +189,11 @@ pub fn stream_seal(key: &[u8; 32], r: &mut impl Read, w: &mut impl Write) -> Res
     let (mut counter, mut written) = (0u64, 0u64);
     loop {
         // a full chunk is the last only when nothing follows it
-        let more = if have == CHUNK { fill(r, &mut next)? } else { 0 };
+        let more = if have == CHUNK {
+            fill(r, &mut next)?
+        } else {
+            0
+        };
         let last = more == 0;
         let ct = aead
             .encrypt(Nonce::from_slice(&chunk_nonce(counter, last)), &cur[..have])
@@ -299,7 +303,8 @@ fn encrypt_with(
     mac.update(header.as_bytes());
     let tag = mac.finalize().into_bytes();
     header.push_str(&format!(" {}\n", b64(&tag)));
-    let mut out = Vec::with_capacity(header.len() + NONCE + stream_len(plain.len() as u64) as usize);
+    let mut out =
+        Vec::with_capacity(header.len() + NONCE + stream_len(plain.len() as u64) as usize);
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(&nonce);
     let key = payload_key(&file_key, &nonce, b"payload");
@@ -351,7 +356,10 @@ mod tests {
             if n > CHUNK {
                 // the stream cut after its first chunk: that chunk is not flagged last
                 let cut = &sealed[..CHUNK + TAG];
-                assert!(stream_open(&key, &mut &cut[..], &mut Vec::new()).is_err(), "{n}");
+                assert!(
+                    stream_open(&key, &mut &cut[..], &mut Vec::new()).is_err(),
+                    "{n}"
+                );
             }
         }
     }
@@ -380,6 +388,9 @@ mod tests {
     #[test]
     fn two_encryptions_of_one_text_differ() {
         let r = parse_recipient(RECIPIENT).unwrap();
-        assert_ne!(encrypt(&[r], b"same").unwrap(), encrypt(&[r], b"same").unwrap());
+        assert_ne!(
+            encrypt(&[r], b"same").unwrap(),
+            encrypt(&[r], b"same").unwrap()
+        );
     }
 }

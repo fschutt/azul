@@ -13,8 +13,8 @@
 //! own that nothing repeats.
 
 use azlin_contract::{
-    IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER,
-    IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUIRED,
+    IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER, IDEMPOTENCY_KEY_REUSED,
+    IDEMPOTENCY_REQUIRED,
 };
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt, Value};
 use azlin_proto::{args, rowsig};

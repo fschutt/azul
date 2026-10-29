@@ -188,7 +188,9 @@ fn the_old_node_leaves_in_one_transaction_its_key_rows_first() {
         .starts_with("delete from block_keys where node_id = ?"));
     assert!(stmts[1].sql.starts_with("delete from nodes where id = ?"));
     assert!(
-        stmts[2].sql.starts_with("delete from node_tokens where node_id = ?"),
+        stmts[2]
+            .sql
+            .starts_with("delete from node_tokens where node_id = ?"),
         "M10: no renewal is left for it"
     );
 }

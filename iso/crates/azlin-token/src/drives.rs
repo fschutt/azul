@@ -456,8 +456,8 @@ async fn authenticate_as<H: HttpPost>(
     // re-anchored on it and the row's token counted as rotated away, so the device goes on and a
     // later use of anything older is a reuse as before. A token without a tag (made before the
     // tags) or with a forged one stays unknown.
-    if let Some((_, generation)) = tagged_generation(&masters, token)
-        .filter(|(fam, g)| *fam == f.family && *g > f.generation)
+    if let Some((_, generation)) =
+        tagged_generation(&masters, token).filter(|(fam, g)| *fam == f.family && *g > f.generation)
     {
         return reanchor(svc, drive, &seen, &h, generation, now).await;
     }
@@ -515,8 +515,10 @@ async fn reanchor<H: HttpPost>(
     }
     let mac = rowsig::row_mac(&master, &rowsig::family_msg(&new));
     let member = new.member.clone();
-    let seen = VerifiedFamily::check(std::slice::from_ref(&master), new, Some(&mac))
-        .ok_or_else(|| Response::error(500, "internal", "the re-anchored family does not verify"))?;
+    let seen =
+        VerifiedFamily::check(std::slice::from_ref(&master), new, Some(&mac)).ok_or_else(|| {
+            Response::error(500, "internal", "the re-anchored family does not verify")
+        })?;
     Ok(Caller {
         family: seen.row().family.clone(),
         member,

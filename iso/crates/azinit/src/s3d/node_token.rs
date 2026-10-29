@@ -134,7 +134,9 @@ pub fn given_ok(
     overlap: i64,
 ) -> Result<(), String> {
     if trust.is_legacy() {
-        return Err("this node trusts no token-master generation: a given token cannot be checked".into());
+        return Err(
+            "this node trusts no token-master generation: a given token cannot be checked".into(),
+        );
     }
     if !trust.accepts(gen, now, overlap) {
         return Err(format!("generation {gen} is not trusted here (or retired)"));
@@ -169,10 +171,14 @@ pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin:
         .and_then(|g| g.as_u64())
         .and_then(|g| u32::try_from(g).ok());
     let (Some(gen), false, false) = (gen, token.is_empty(), sig.is_empty()) else {
-        return Err(AdminError::BadRequest("token, gen and sig are needed".into()));
+        return Err(AdminError::BadRequest(
+            "token, gen and sig are needed".into(),
+        ));
     };
     let Some(client) = node.control.client() else {
-        return Err(AdminError::BadRequest("this node has no control plane".into()));
+        return Err(AdminError::BadRequest(
+            "this node has no control plane".into(),
+        ));
     };
     let u = node.control.get();
     given_ok(
@@ -186,7 +192,11 @@ pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin:
     )
     .map_err(AdminError::BadRequest)?;
     let probe = |t: &str| {
-        azlin_proto::hrana::Client::new(client.http().clone(), client.base_url(), Some(t.to_string()))
+        azlin_proto::hrana::Client::new(
+            client.http().clone(),
+            client.base_url(),
+            Some(t.to_string()),
+        )
     };
     probe(&token)
         .query("select 1", vec![])
@@ -292,13 +302,25 @@ mod tests {
         let token = jwt(Some(2_000));
         let sig = master.sign_row(&control_token_message(7, &token));
         assert_eq!(given_ok(&trust, 7, &token, 1, &sig, 100, 3_600), Ok(()));
-        assert!(given_ok(&trust, 8, &token, 1, &sig, 100, 3_600).is_err(), "another node's");
+        assert!(
+            given_ok(&trust, 8, &token, 1, &sig, 100, 3_600).is_err(),
+            "another node's"
+        );
         let other = jwt(Some(3_000));
-        assert!(given_ok(&trust, 7, &other, 1, &sig, 100, 3_600).is_err(), "another token");
-        assert!(given_ok(&trust, 7, &token, 2, &sig, 100, 3_600).is_err(), "an unknown generation");
+        assert!(
+            given_ok(&trust, 7, &other, 1, &sig, 100, 3_600).is_err(),
+            "another token"
+        );
+        assert!(
+            given_ok(&trust, 7, &token, 2, &sig, 100, 3_600).is_err(),
+            "an unknown generation"
+        );
         let stranger = MasterKey::new(1, [6; 32]);
         let forged = stranger.sign_row(&control_token_message(7, &token));
-        assert!(given_ok(&trust, 7, &token, 1, &forged, 100, 3_600).is_err(), "another key");
+        assert!(
+            given_ok(&trust, 7, &token, 1, &forged, 100, 3_600).is_err(),
+            "another key"
+        );
         let legacy = Trust {
             mode: TrustMode::Legacy,
             trusted: Vec::new(),

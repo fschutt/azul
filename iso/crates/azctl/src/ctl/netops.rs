@@ -680,10 +680,7 @@ async fn post_vswitch(
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let ep = ops
-        .checked_admin(n)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let ep = ops.checked_admin(n).await.map_err(|e| anyhow::anyhow!(e))?;
     let r = ep
         .post("/admin/vswitch")
         .bearer_auth(token)

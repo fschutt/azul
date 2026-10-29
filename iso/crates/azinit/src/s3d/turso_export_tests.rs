@@ -36,9 +36,7 @@ fn the_days_kept_are_at_least_one() {
     let cfg = OffsiteToml {
         url: Some("https://dav.example.net/azlin/".into()),
         env: Some("trial".into()),
-        recipients: vec![
-            "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into(),
-        ],
+        recipients: vec!["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into()],
         ..Default::default()
     };
     assert_eq!(plan_of(&cfg, 0).unwrap().keep_days, 1);

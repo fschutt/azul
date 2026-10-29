@@ -130,13 +130,19 @@ pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result
             (&r.key_id, &r.prev_hash, &r.hash, &r.sig)
         else {
             if before.is_some() {
-                return Err(format!("row {} is not signed, after signed rows: added outside azctl", r.id));
+                return Err(format!(
+                    "row {} is not signed, after signed rows: added outside azctl",
+                    r.id
+                ));
             }
             continue;
         };
         if let Some(b) = before {
             if prev != b {
-                return Err(format!("row {} does not follow the row before it: a row was removed or slipped in", r.id));
+                return Err(format!(
+                    "row {} does not follow the row before it: a row was removed or slipped in",
+                    r.id
+                ));
             }
         }
         let want = entry_hash(prev, r.at, &r.actor, &r.action, r.detail.as_deref(), key_id);
@@ -147,7 +153,10 @@ pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result
             .get(key_id)
             .ok_or_else(|| format!("row {}: its key {key_id} is not in operator_keys", r.id))?;
         if ed::verify_b64(pubkey, hash.as_bytes(), sig).is_err() {
-            return Err(format!("row {}: the signature of key {key_id} does not verify", r.id));
+            return Err(format!(
+                "row {}: the signature of key {key_id} does not verify",
+                r.id
+            ));
         }
         before = Some(hash.as_str());
     }
