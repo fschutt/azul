@@ -78,6 +78,9 @@ fn the_checkouts_of_one_address_are_limited_and_another_address_is_not() {
     }
     let r = ready(svc.handle(from("203.0.113.9", "/v1/checkout"), T));
     assert_eq!(r.status, 429);
+    let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(body["error"], "rate_limited", "{body}");
+    assert_eq!(body["spent"], false, "refused before the route ran: {body}");
     assert!(
         r.headers
             .iter()
