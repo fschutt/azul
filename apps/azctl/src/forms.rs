@@ -15,6 +15,10 @@ pub enum Field {
     ProvCloud,
     ProvLocation,
     ProvIp,
+    /// The disk the image goes to (a Robot server: `lsblk` in its rescue system).
+    ProvBootDisk,
+    /// The data disks, comma-separated (a Robot server needs at least one).
+    ProvDataDisks,
     OvfEndpoint,
     OvfBucket,
     OvfName,

@@ -60,11 +60,29 @@ fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
         block: "b1",
         slot: "2",
         location: "fsn1",
+        boot_disk: "/dev/disk/by-id/nvme-a",
+        data_disks: "/dev/sdb, /dev/sdc",
         ..ProvisionForm::default()
     })
     .expect("valid");
-    assert_eq!(robot.args, v(&["node", "provision", "2345003", "--block", "b1", "--slot", "2"]));
+    assert_eq!(
+        robot.args,
+        v(&[
+            "node", "provision", "2345003", "--block", "b1", "--slot", "2", "--boot-disk",
+            "/dev/disk/by-id/nvme-a", "--data-disk", "/dev/sdb", "--data-disk", "/dev/sdc"
+        ])
+    );
     assert!(robot.long_running());
+    // azctl refuses a dedicated server without its disks: the form says so before
+    let no_data = ProvisionForm {
+        server: "2345003",
+        block: "b1",
+        slot: "2",
+        boot_disk: "/dev/sda",
+        ..ProvisionForm::default()
+    };
+    assert!(node_provision(&no_data).is_err(), "no data disk");
+    assert!(node_provision(&ProvisionForm { boot_disk: "", data_disks: "/dev/sdb", ..no_data }).is_err(), "no boot disk");
     let cloud = node_provision(&ProvisionForm {
         server: "test-1",
         block: "b2",
@@ -72,6 +90,7 @@ fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
         cloud: "cx32",
         location: "nbg1",
         ip: "203.0.113.9",
+        ..ProvisionForm::default()
     })
     .expect("valid");
     assert_eq!(

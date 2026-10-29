@@ -1411,6 +1411,12 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         field("azctl-capacity-cloud-type", Field::ProvCloud, s, app, ids::PROV_CLOUD, "azctl-capacity-cloud-type-hint", 150.0),
                         field("azctl-capacity-location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "", 80.0),
                         field("azctl-capacity-ipv4", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
+                    ]),
+                    // a dedicated server's disks: the image's and the data's (a Cloud server's
+                    // are its own)
+                    form_row(vec![
+                        field("azctl-capacity-boot-disk", Field::ProvBootDisk, s, app, ids::PROV_BOOT_DISK, "/dev/disk/by-id/…", 220.0),
+                        field("azctl-capacity-data-disks", Field::ProvDataDisks, s, app, ids::PROV_DATA_DISKS, "/dev/sdb, /dev/sdc", 320.0),
                         primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
                     ]),
                     quiet(tr("azctl-capacity-provision-note")),

@@ -378,12 +378,18 @@ pub struct ProvisionForm<'a> {
     pub location: &'a str,
     /// The server's IPv4 when the provider does not tell (optional).
     pub ip: &'a str,
+    /// The disk the image goes to (a dedicated server's; a Cloud server's is its first disk).
+    pub boot_disk: &'a str,
+    /// The data disks, comma- or space-separated (a dedicated server needs at least one).
+    pub data_disks: &'a str,
 }
 
-/// `node provision <server> --block B --slot S [--cloud T --location L] [--ip IP]`.
+/// `node provision <server> --block B --slot S [--cloud T --location L] [--ip IP]
+/// [--boot-disk D] [--data-disk D]...`.
 ///
 /// # Errors
-/// A missing server or block, a slot that is not a number.
+/// A missing server or block, a slot that is not a number, a dedicated server (no Cloud type)
+/// without its boot disk or a data disk (azctl refuses one without).
 pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String> {
     let server = required(form.server, "azctl-what-server")?;
     let block = required(form.block, "azctl-what-block")?;
@@ -399,6 +405,22 @@ pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String>
         optional(&mut args, "--location", form.location);
     }
     optional(&mut args, "--ip", form.ip);
+    let data: Vec<&str> = form
+        .data_disks
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|d| !d.is_empty())
+        .collect();
+    if form.cloud.trim().is_empty() {
+        required(form.boot_disk, "azctl-what-boot-disk")?;
+        if data.is_empty() {
+            return Err(t_args("azctl-form-missing", &[("what", Arg::from(t("azctl-what-data-disks")))]));
+        }
+    }
+    optional(&mut args, "--boot-disk", form.boot_disk);
+    for d in data {
+        args.push("--data-disk".to_string());
+        args.push(d.to_string());
+    }
     Ok(ActionRequest::new(ActionKind::NodeProvision, args))
 }
 
