@@ -548,6 +548,15 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
                 let _ = p.reply.send(answer);
             }
         }
+        // the server short of file descriptors or memory: not the disk's error, and not
+        // counted toward its health (the disk monitor's drain advice); the read is busy
+        Err(e) if super::short_of_resources(&e) => {
+            log::warn!(target: "azlin::disk", "{}: reads wait for the server: {e}", shared.label);
+            for p in run {
+                // as below
+                let _ = p.reply.send(Err(ReadError::Busy));
+            }
+        }
         Err(e) => {
             shared.counters.io_errors.fetch_add(1, Ordering::Relaxed);
             // the warning names the disk and the error, so the reads of a dead disk fold into
@@ -557,7 +566,7 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
             log::debug!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
             for p in run {
                 let copy = io::Error::new(e.kind(), e.to_string());
-                // as above
+                // the caller may have given up already; then nobody waits for the answer
                 let _ = p.reply.send(Err(ReadError::Io(copy)));
             }
         }

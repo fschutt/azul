@@ -98,17 +98,14 @@ impl Volume {
             &path,
             OpenOptions::new().read(true).write(true).create_new(true),
         )?;
-        if preallocate {
-            if let Err(e) = preallocate_file(&file, capacity) {
-                // a volume without its space is of no use; the next attempt starts clean
-                if let Err(rm) = std::fs::remove_file(&path) {
-                    log::warn!(target: "azlin::disk", "{}: {rm}", path.display());
-                }
-                return Err(e);
+        if let Err(e) = make_room(dir, &file, capacity, preallocate) {
+            // a volume without its space, or not known to be on the disk, is of no use; it holds
+            // nothing yet, and the next attempt starts clean instead of meeting it (EEXIST)
+            if let Err(rm) = std::fs::remove_file(&path) {
+                log::warn!(target: "azlin::disk", "{}: {rm}", path.display());
             }
+            return Err(e);
         }
-        file.sync_all()?;
-        sync_dir(dir)?;
         Ok(Volume {
             number,
             file,
@@ -589,6 +586,15 @@ fn preallocate_file(f: &File, capacity: u64) -> io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn preallocate_file(f: &File, capacity: u64) -> io::Result<()> {
     f.set_len(capacity)
+}
+
+/// A new volume's file gets its space (when `preallocate`) and is synced with its directory.
+fn make_room(dir: &Path, file: &File, capacity: u64, preallocate: bool) -> io::Result<()> {
+    if preallocate {
+        preallocate_file(file, capacity)?;
+    }
+    file.sync_all()?;
+    sync_dir(dir)
 }
 
 /// Syncs a directory, so a file created in it survives a power cut.

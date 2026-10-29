@@ -320,6 +320,9 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                     Err(Appended::Full) => {
                         answers.push(Answer::Put(reply, Err(PutError::Full), permit));
                     }
+                    Err(Appended::Busy(why)) => {
+                        answers.push(Answer::Put(reply, Err(PutError::Busy(why)), permit));
+                    }
                     Err(Appended::Failed(why)) => {
                         answers.push(Answer::Put(reply, Err(PutError::Busy(why.clone())), permit));
                         failure = Some(why);
@@ -389,6 +392,9 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                     Err(Appended::Full) => {
                         let full = io::Error::new(io::ErrorKind::StorageFull, "the disk is full");
                         answers.push(Answer::Delete(reply, Err(full), permit));
+                    }
+                    Err(Appended::Busy(why)) => {
+                        answers.push(Answer::Delete(reply, Err(io::Error::other(why)), permit));
                     }
                     Err(Appended::Failed(why)) => {
                         answers.push(Answer::Delete(
@@ -466,6 +472,8 @@ fn held(
 enum Appended {
     /// No volume had room and no new one could be made: the disk is full.
     Full,
+    /// A new volume could not be made for a shortage of the server's: try again later.
+    Busy(String),
     /// A write failed: the disk failed.
     Failed(String),
 }
@@ -495,6 +503,11 @@ fn append(
             Err(e) if e.kind() == io::ErrorKind::StorageFull => {
                 mark_full(st, &format!("no room for volume v{number:08x}: {e}"));
                 return Err(Appended::Full);
+            }
+            // the server is short of file descriptors or memory: the disk is fine, the next
+            // put tries again
+            Err(e) if super::short_of_resources(&e) => {
+                return Err(Appended::Busy(format!("new volume v{number:08x}: {e}")))
             }
             Err(e) => return Err(Appended::Failed(format!("new volume v{number:08x}: {e}"))),
         };

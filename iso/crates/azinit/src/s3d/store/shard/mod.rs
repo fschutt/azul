@@ -73,6 +73,34 @@ const PROBE_PAUSE: Duration = Duration::from_millis(500);
 pub const PROBE_STREAK: u32 = 3;
 /// A read error, the same number on Linux and macOS.
 const EIO: i32 = 5;
+/// The process (EMFILE) or the system (ENFILE) has no file descriptor left: the same numbers on
+/// Linux and macOS.
+const EMFILE: i32 = 24;
+const ENFILE: i32 = 23;
+
+/// Whether `e` says the server ran short (file descriptors, memory) or asks to try again, not
+/// that the disk is bad: a probe, a read or a new volume that meets it is tried again later, and
+/// the disk is neither failed nor counted against. A brief fd shortage under many connections
+/// once failed every disk of the server.
+pub(crate) fn short_of_resources(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(EMFILE | ENFILE))
+        || matches!(
+            e.kind(),
+            io::ErrorKind::OutOfMemory | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        )
+}
+
+/// How a liveness probe's reads failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    /// Every failed read was a read error (EIO): counted toward [`PROBE_STREAK`].
+    ReadErrors,
+    /// Every failed read met a shortage of the server's ([`short_of_resources`]): not the disk's
+    /// fault, nothing is counted.
+    Short,
+    /// Anything else (the disk is gone, its id file vanished, it did not answer): fails it.
+    Dead,
+}
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
 /// bounds the count of tiny ones, and past it a put is answered busy.
 const JOB_QUEUE: usize = 1024;
@@ -399,7 +427,8 @@ impl ShardDisk {
     /// One liveness check: the disk's id file read from the device, [`PROBE_TRIES`] times at
     /// most, within `wait` for all of them. The chaos faults act on it as on every other read.
     /// Read errors (EIO) fail it only on the [`PROBE_STREAK`]th probe in a row that met nothing
-    /// else; anything else that kept the reads from working fails it at once.
+    /// else; a shortage of the server's (no file descriptor, no memory) fails nothing; anything
+    /// else that kept the reads from working fails it at once.
     async fn probe(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), String> {
         let res = self.probe_reads(faults, wait).await;
         match res {
@@ -407,7 +436,7 @@ impl ShardDisk {
                 self.probe_misses.store(0, Ordering::Relaxed);
                 Ok(())
             }
-            Err((why, true)) => {
+            Err((why, Miss::ReadErrors)) => {
                 let misses = self.probe_misses.fetch_add(1, Ordering::Relaxed) + 1;
                 if misses >= PROBE_STREAK {
                     Err(format!("{why} ({misses} probes in a row)"))
@@ -415,14 +444,21 @@ impl ShardDisk {
                     Ok(())
                 }
             }
-            Err((why, false)) => Err(why),
+            Err((why, Miss::Short)) => {
+                log::warn!(target: "azlin::disk", "{}: the liveness probe could not read: {why}; the server is short of file descriptors or memory, the disk is not failed for it", self.label);
+                Ok(())
+            }
+            Err((why, Miss::Dead)) => Err(why),
         }
     }
 
-    /// The probe's reads; the error says whether every failed read was a read error (EIO).
-    async fn probe_reads(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), (String, bool)> {
+    /// The probe's reads, and how they failed.
+    async fn probe_reads(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), (String, Miss)> {
         if self.probing.swap(true, Ordering::Relaxed) {
-            return Err(("an earlier probe still waits for the disk".into(), false));
+            return Err((
+                "an earlier probe still waits for the disk".into(),
+                Miss::Dead,
+            ));
         }
         let probing = self.probing.clone();
         let path = self.shard_dir.join(DISK_ID_FILE);
@@ -430,6 +466,7 @@ impl ShardDisk {
         let task = tokio::task::spawn_blocking(move || {
             let mut last = String::new();
             let mut read_errors = true;
+            let mut short = true;
             for i in 0..PROBE_TRIES {
                 if i > 0 {
                     std::thread::sleep(PROBE_PAUSE);
@@ -441,20 +478,28 @@ impl ShardDisk {
                     }
                     Err(e) => {
                         read_errors &= e.raw_os_error() == Some(EIO);
+                        short &= short_of_resources(&e);
                         last = format!("{}: {e}", path.display());
                     }
                 }
             }
             probing.store(false, Ordering::Relaxed);
-            (last, read_errors)
+            let miss = if short {
+                Miss::Short
+            } else if read_errors {
+                Miss::ReadErrors
+            } else {
+                Miss::Dead
+            };
+            (last, miss)
         });
         match tokio::time::timeout(wait, task).await {
             Ok(Ok((last, _))) if last.is_empty() => Ok(()),
             Ok(Ok(failed)) => Err(failed),
-            Ok(Err(e)) => Err((format!("the probe's thread: {e}"), false)),
+            Ok(Err(e)) => Err((format!("the probe's thread: {e}"), Miss::Dead)),
             Err(_) => Err((
                 format!("no answer to a one-page read in {} ms", wait.as_millis()),
-                false,
+                Miss::Dead,
             )),
         }
     }
