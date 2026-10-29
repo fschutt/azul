@@ -69,6 +69,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             capacity: None,
             ct_unknown: 0,
             open_reversals: 0,
+            turso_export_at: Some(NOW - 3 * HOUR),
         },
     }
 }
@@ -94,8 +95,9 @@ fn later(f: &Facts, secs: i64) -> Facts {
     s.token_server_tick_at = shift(s.token_server_tick_at);
     s.token_server_token_until = shift(s.token_server_token_until);
     s.watcher_token_until = shift(s.watcher_token_until);
-    // a healthy canary keeps finishing rounds while the clock moves
+    // a healthy canary keeps finishing rounds while the clock moves, and so does the export
     s.canary_at = shift(s.canary_at);
+    s.turso_export_at = shift(s.turso_export_at);
     g
 }
 
@@ -260,6 +262,7 @@ fn everything_wrong() -> Facts {
         capacity: None,
         ct_unknown: 0,
         open_reversals: 0,
+        turso_export_at: Some(NOW - 2 * DAY),
     };
     f
 }
@@ -290,6 +293,7 @@ fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
             "cert-expired:b2",
             "dc-loss:b2",
             "secrets-ending:b2",
+            "backup-stale",
             "canary-failed",
             "canary-stalled",
             "token-server-errors",
@@ -1095,6 +1099,35 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
     f.service.canary_at = Some(NOW - 4 * HOUR);
     assert_eq!(keys(&f), strings(&["canary-stalled"]));
     assert_eq!(Class::CanaryStalled.rule().severity, Severity::Warning);
+}
+
+/// The control database's off-site export (B10) runs on the server every day and writes
+/// `service_status('turso-export')` when it succeeded: an export more than 26 hours old warns, an
+/// exporter that never succeeded (its row says 0) warns at once, and a control plane without the
+/// exporter (no row) makes no claim.
+#[test]
+fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old() {
+    let mut f = healthy(2, 1);
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    f.service.turso_export_at = None;
+    assert!(keys(&f).is_empty(), "no exporter has reported: no claim");
+    f.service.turso_export_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "a day and an hour is within the retries");
+    f.service.turso_export_at = Some(NOW - BACKUP_STALE_SECS);
+    assert_eq!(keys(&f), strings(&["backup-stale"]));
+    f.service.turso_export_at = Some(0);
+    assert_eq!(
+        keys(&f),
+        strings(&["backup-stale"]),
+        "an exporter that never succeeded"
+    );
+    let r = Class::BackupStale.rule();
+    assert_eq!(r.id, "backup-stale");
+    assert_eq!(r.severity, Severity::Warning);
+    assert_eq!(r.subject, SubjectKind::None);
+    assert!(!r.event && !r.cleared.is_empty(), "it resolves with a notice");
+    assert_eq!(BACKUP_STALE_SECS, 26 * HOUR);
+    assert!(r.todo.contains("azctl backup export --offsite"), "{}", r.todo);
 }
 
 #[test]
