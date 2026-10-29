@@ -782,6 +782,9 @@ pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
     vec![
         Stmt::new("delete from block_keys where node_id = ?", args![node_id]),
         Stmt::new("delete from nodes where id = ?", args![node_id]),
+        // M10: no renewal waits for it (Turso revokes no single token: the one it holds ends
+        // at its not_after, and reaches only the nodes' tables)
+        Stmt::new("delete from node_tokens where node_id = ?", args![node_id]),
     ]
 }
 

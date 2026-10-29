@@ -405,7 +405,8 @@ fn a_replacement_takes_the_lost_node_s_block_and_slot_and_fences_it_first() {
         sql,
         vec![
             "delete from block_keys where node_id = ?".to_string(),
-            "delete from nodes where id = ?".to_string()
+            "delete from nodes where id = ?".to_string(),
+            "delete from node_tokens where node_id = ?".to_string()
         ]
     );
     // the lost server leaves the map draft for good: its disks go out, its shards come back

@@ -181,11 +181,15 @@ fn a_provision_plan_lists_what_would_make_the_run_refuse() {
 #[test]
 fn the_old_node_leaves_in_one_transaction_its_key_rows_first() {
     let stmts = super::fleet::remove_node_stmts(7);
-    assert_eq!(stmts.len(), 2);
+    assert_eq!(stmts.len(), 3);
     assert!(stmts[0]
         .sql
         .starts_with("delete from block_keys where node_id = ?"));
     assert!(stmts[1].sql.starts_with("delete from nodes where id = ?"));
+    assert!(
+        stmts[2].sql.starts_with("delete from node_tokens where node_id = ?"),
+        "M10: no renewal is left for it"
+    );
 }
 
 #[test]

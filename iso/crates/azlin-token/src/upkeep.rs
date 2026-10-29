@@ -11,6 +11,10 @@
 //! The token server holds the token master already (it mints credentials from it), so sealing the
 //! epochs ahead adds no secret to it. The Platform API token is one more: scope it to the
 //! environment's group and `db:mint-token` alone.
+//!
+//! A node token reaches only the tables a node uses (M10, Turso's fine-grained permissions): it
+//! reads [`NODE_READS`], writes [`NODE_WRITES`], and never sees the payment side, the tax books,
+//! the drives' tokens or the schema.
 
 use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Client, HttpPost, Stmt};
@@ -39,7 +43,72 @@ pub struct TursoPlatform {
     pub base: Option<String>,
 }
 
-/// `POST .../databases/{db}/auth/tokens?expiration=<days>d&authorization=full-access`.
+/// The control tables a node reads (M10): its poll (blocks, nodes, keys, secrets, buckets, the
+/// signed rows it trusts), the release images it upgrades to, the cluster map, its TLS rows and its
+/// own renewed tokens. A statement of the node on another table is refused by Turso: add it here.
+pub const NODE_READS: &[&str] = &[
+    "master_generations",
+    "nodes",
+    "blocks",
+    "block_keys",
+    "block_secrets",
+    "buckets",
+    "revocations",
+    "access_keys",
+    "link_blocks",
+    "tls_certs",
+    "tls_domain_certs",
+    "tls_node_certs",
+    "node_config",
+    "share_grants",
+    "images",
+    "image_profiles",
+    "image_sigs",
+    "image_approvals",
+    "approver_sets",
+    "release_blobs",
+    "map_keys",
+    "cluster_maps",
+    "node_tokens",
+];
+
+/// The control tables a node writes (and reads): its heartbeat and reports, its logs, and what a
+/// block's leader keeps (rollups, compaction, quota, restore and cold-export queues).
+pub const NODE_WRITES: &[&str] = &[
+    "node_status",
+    "node_events",
+    "disk_health",
+    "disk_health_daily",
+    "block_stats",
+    "stats_rollups",
+    "event_rollups",
+    "event_archives",
+    "quota_usage",
+    "node_logs",
+    "node_boot",
+    "disk_states",
+    "burnin_records",
+    "node_inventory",
+    "tls_requests",
+    "restore_requests",
+    "cold_bundles",
+    "cold_bundle_bodies",
+];
+
+/// The body of a node token's mint: Turso's fine-grained permissions (`turso db tokens create
+/// -p <tables>:<actions>`, the Platform API's `fine_grained_permissions`), reads on
+/// [`NODE_READS`], reads and writes on [`NODE_WRITES`], nothing else and no schema action.
+pub fn node_permissions() -> serde_json::Value {
+    serde_json::json!({
+        "fine_grained_permissions": [
+            {"t": NODE_READS, "a": ["data_read"]},
+            {"t": NODE_WRITES, "a": ["data_read", "data_add", "data_update", "data_delete"]},
+        ]
+    })
+}
+
+/// `POST .../databases/{db}/auth/tokens?expiration=<days>d`, the permissions in the body
+/// ([`node_permissions`]).
 pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
     let base = p
         .base
@@ -47,16 +116,17 @@ pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
         .unwrap_or(PLATFORM_API)
         .trim_end_matches('/');
     format!(
-        "{base}/v1/organizations/{}/databases/{}/auth/tokens?expiration={days}d&authorization=full-access",
+        "{base}/v1/organizations/{}/databases/{}/auth/tokens?expiration={days}d",
         p.org, p.database
     )
 }
 
-/// A fresh database token for the nodes, `days` long.
+/// A fresh database token for a node, `days` long, scoped to the node's tables.
 pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result<String, String> {
     let url = mint_url(p, days);
+    let body = node_permissions().to_string().into_bytes();
     let (status, body) = http
-        .post_json(&url, Some(p.api_token.as_str()), b"{}".to_vec())
+        .post_json(&url, Some(p.api_token.as_str()), body)
         .await
         .map_err(|e| format!("Turso Platform API: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -317,6 +387,7 @@ mod tests {
         answer: &'static str,
         status: u16,
         asked: Mutex<Vec<(String, Option<String>)>>,
+        bodies: Mutex<Vec<Vec<u8>>>,
     }
 
     impl Platform {
@@ -325,6 +396,7 @@ mod tests {
                 answer: fixture,
                 status,
                 asked: Mutex::new(Vec::new()),
+                bodies: Mutex::new(Vec::new()),
             }
         }
     }
@@ -342,10 +414,11 @@ mod tests {
             &'a self,
             url: &'a str,
             bearer: Option<&'a str>,
-            _body: Vec<u8>,
+            body: Vec<u8>,
         ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
             let asked = (url.to_string(), bearer.map(String::from));
             self.asked.lock().unwrap().push(asked);
+            self.bodies.lock().unwrap().push(body);
             let (status, body) = (self.status, fixture(self.answer));
             Box::pin(async move { Ok((status, body)) })
         }
@@ -375,10 +448,10 @@ mod tests {
     }
 
     #[test]
-    fn turso_is_asked_for_a_thirty_day_full_access_token_with_the_platform_token() {
+    fn turso_is_asked_for_a_thirty_day_token_of_the_nodes_tables_with_the_platform_token() {
         assert_eq!(
             mint_url(&platform(), 30),
-            "https://api.turso.tech/v1/organizations/azlin/databases/azlin-trial/auth/tokens?expiration=30d&authorization=full-access"
+            "https://api.turso.tech/v1/organizations/azlin/databases/azlin-trial/auth/tokens?expiration=30d"
         );
         let api = Platform::new(MINTED, 200);
         let jwt = ready(mint(&api, &platform(), 30)).unwrap();
@@ -386,6 +459,14 @@ mod tests {
         let asked = api.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].1.as_deref(), Some("platform-token"));
+        // M10: the node's tables only, as `turso db tokens create -p` sends them
+        let body: serde_json::Value =
+            serde_json::from_slice(&api.bodies.lock().unwrap()[0]).unwrap();
+        let rules = body["fine_grained_permissions"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["a"], serde_json::json!(["data_read"]));
+        assert!(rules[0]["t"].as_array().unwrap().contains(&"block_secrets".into()));
+        assert!(rules[1]["t"].as_array().unwrap().contains(&"node_status".into()));
         // sealed for the node, ending when the token does
         let node_key = BoxKey::generate();
         let row = node_token_row(7, &node_key.public_b64(), &jwt, 1_791_590_400).unwrap();
@@ -394,6 +475,39 @@ mod tests {
         assert_eq!(int(&row.args[1]), 1_794_182_400, "the token's exp");
         let sealed = text(&row.args[2]);
         assert_eq!(node_key.unseal_b64(&sealed).unwrap(), jwt.as_bytes());
+    }
+
+    #[test]
+    fn a_node_token_names_only_tables_of_the_schema_and_none_of_the_payment_side() {
+        let tables: std::collections::BTreeSet<String> =
+            azlin_proto::hrana::schema_columns(crate::SCHEMA_SQL)
+                .into_iter()
+                .map(|(t, _, _)| t)
+                .collect();
+        for t in NODE_READS.iter().chain(NODE_WRITES) {
+            assert!(tables.contains(*t), "{t} is no table of control.sql");
+        }
+        assert!(
+            !NODE_READS.iter().any(|t| NODE_WRITES.contains(t)),
+            "each table once"
+        );
+        for kept_away in [
+            "checkouts",
+            "payment_events",
+            "drives",
+            "drive_tokens",
+            "recovery_keys",
+            "rollout_log",
+            "operator_keys",
+            "schema_meta",
+            "operator_inventory",
+            "reports",
+        ] {
+            assert!(
+                !NODE_READS.contains(&kept_away) && !NODE_WRITES.contains(&kept_away),
+                "{kept_away}"
+            );
+        }
     }
 
     #[test]
