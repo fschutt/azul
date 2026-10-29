@@ -107,8 +107,9 @@ pub struct AddSpec {
     pub ipmi_password: Option<String>,
     /// What goes sealed into assets.
     pub asset: Asset,
-    /// The block the node joins until the metadata group replaces blocks; none: a one-node
-    /// staging block `stage-<name>` (layout 1+0) so the node can boot and report.
+    /// The block the node joins until the metadata group replaces blocks; none: the block of
+    /// the cluster's servers (the cluster's S3 identity), or for its first server a new one,
+    /// `stage-<name>` (layout 4+2: a slot per server up to 3 x 2).
     pub block: Option<String>,
     /// The slot in `block` (default: the first free one).
     pub slot: Option<u32>,
@@ -239,8 +240,8 @@ pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
     match &spec.block {
         Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
         None => s.push(format!(
-            "create the staging block stage-{} (1+0) and register node {} in it",
-            spec.name, spec.name
+            "register node {} in the block of cluster {}'s servers (the first server: create it, stage-{}, {CLUSTER_LAYOUT})",
+            spec.name, spec.cluster, spec.name
         )),
     }
     s.push(format!(
@@ -402,7 +403,7 @@ pub async fn add(
             let key = ctl.block_key(&block.name)?;
             (block, key, p.slot)
         }
-        None => progress.check(block_for(ctl, &spec).await)?,
+        None => progress.check(block_for(ctl, env, &spec).await)?,
     };
     let public = spec
         .info
@@ -575,12 +576,27 @@ fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The block and slot the node joins, and the block's box key.
-async fn block_for(ctl: &Ctl, spec: &AddSpec) -> anyhow::Result<(Block, BoxKey, u32)> {
-    match &spec.block {
+/// The layout of a cluster's block: six slots, one per server up to three datacenters of two
+/// (stage 1', 3 x 2). The block-store layout itself means nothing to a v1 node, which places by
+/// the map.
+const CLUSTER_LAYOUT: &str = "4+2";
+
+/// The block and slot the node joins, and the block's box key. Without `--block` a cluster's
+/// later servers join the block of its servers: the block is the cluster's S3 identity (its
+/// secrets, its buckets, the servers of its endpoint) until the metadata group replaces blocks
+/// (monetization5.md §8.1). In a staging block of its own a later server could neither answer S3
+/// for the cluster's buckets nor lead the metadata group for them: as leader it refused their
+/// writes (REVIEW27 R03, chaos leader-loss-mid-commit). The cluster's first server creates the
+/// block, `stage-<name>`, with room for the cluster's growth.
+async fn block_for(ctl: &Ctl, env: &str, spec: &AddSpec) -> anyhow::Result<(Block, BoxKey, u32)> {
+    let joined = match &spec.block {
+        Some(name) => Some(name.clone()),
+        None => cluster_block(ctl, env, &spec.cluster).await?,
+    };
+    match joined {
         Some(name) => {
-            let block = ctl.block_by_name(name).await?;
-            let key = ctl.block_key(name)?;
+            let block = ctl.block_by_name(&name).await?;
+            let key = ctl.block_key(&name)?;
             let taken: Vec<u32> = ctl
                 .nodes(Some(block.id))
                 .await?
@@ -605,18 +621,46 @@ async fn block_for(ctl: &Ctl, spec: &AddSpec) -> anyhow::Result<(Block, BoxKey, 
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "127.0.0.1".into());
+            let (k, m) = super::control::parse_layout(CLUSTER_LAYOUT)?;
             let (block, key) = ctl
                 .block_create(
                     &name,
                     &format!("http://{public}:{}", Ports::default().s3),
-                    1,
-                    0,
+                    k,
+                    m,
                     "local",
                 )
                 .await?;
             Ok((block, key, 0))
         }
     }
+}
+
+/// The block of `cluster`'s servers (its map's, published or draft; the one of its lowest
+/// server id): none for a cluster without a registered server yet.
+async fn cluster_block(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Option<String>> {
+    let (d, published) = map::draft(ctl, env, cluster).await?;
+    let mut ids: Vec<i64> = published
+        .iter()
+        .flat_map(|m| m.servers.iter())
+        .chain(d.map.servers.iter())
+        .map(|s| i64::from(s.id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let nodes = ctl.nodes(None).await?;
+    let Some(block_id) = ids
+        .iter()
+        .find_map(|id| nodes.iter().find(|n| n.id == *id).map(|n| n.block_id))
+    else {
+        return Ok(None);
+    };
+    Ok(ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .find(|b| b.id == block_id)
+        .map(|b| b.name))
 }
 
 /// A server's newest hardware report, verified with its node key, and its serials unsealed.
