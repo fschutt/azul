@@ -42,7 +42,7 @@ use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
     open_read, read_at, scan, volume_numbers, volume_path, Volume,
 };
-use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
 use crate::util::now;
 
@@ -52,8 +52,6 @@ pub const COMPACT_FILE: &str = "compact.json";
 const WINDOW_BYTES: u64 = 64 << 30;
 /// The most shards one window moves (each costs a few hundred bytes of memory).
 const WINDOW_SHARDS: usize = 200_000;
-/// Free space the job always leaves on the disk, in volumes.
-const RESERVE_VOLUMES: u64 = 2;
 /// How long the job waits for requests that still hold the disk when it is taken out.
 const CLOSE_WAIT: Duration = Duration::from_secs(600);
 /// How often a running job renews the disk's maintenance flag and looks for failed disks.
@@ -209,6 +207,22 @@ struct Item {
 fn free_bytes(dir: &Path) -> u64 {
     let (used, total) = crate::s3d::store::fs_usage(dir);
     total.saturating_sub(used)
+}
+
+/// Replaces the disk's index copy (`index.copy.db`, what a broken index is restored from) with
+/// `ix` as it is now: synced, then renamed into place, then the directory synced.
+fn refresh_index_copy(ix: &Index, shard_dir: &Path) -> io::Result<()> {
+    let to = shard_dir.join(INDEX_COPY);
+    let tmp = shard_dir.join(format!("{INDEX_COPY}.new"));
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    ix.copy_to(&tmp)?;
+    File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, &to)?;
+    File::open(shard_dir)?.sync_all()
 }
 
 /// Deletes volume files and syncs their directory; a file already gone is fine.
@@ -373,15 +387,32 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         let Some(first) = old.first() else {
             return Ok(Status::Done);
         };
-        // the oldest volumes whose live shards fit, at least one
-        let room = free_bytes(&w.shard_dir)
-            .saturating_sub(RESERVE_VOLUMES.saturating_mul(w.cfg.volume_bytes))
-            .min(WINDOW_BYTES);
+        // the oldest volumes whose live shards fit, at least one; no reserve is kept: the disk
+        // is out of service while the job runs, nothing else writes to it (R11)
+        let room = free_bytes(&w.shard_dir).min(WINDOW_BYTES);
         if first.live > room {
-            return Err(format!(
-                "no room: volume {} holds {} live bytes, {room} are free",
-                first.id, first.live
-            ));
+            // a full disk: the sealed volumes no live shard is left in go first, which takes no
+            // room, and then the oldest fits (R11). Their tombstones go with them; after a
+            // rebuild of the index from the needles, what they killed in older volumes would
+            // read as garbage again (strays and orphans the engine and the GC drop), never as
+            // a live shard's bytes.
+            let empty: Vec<u32> = old.iter().filter(|v| v.live == 0).map(|v| v.id).collect();
+            if empty.is_empty() {
+                return Err(format!(
+                    "no room: volume {} holds {} live bytes, {room} are free",
+                    first.id, first.live
+                ));
+            }
+            // the files first: an index that still names a missing volume forgets it when the
+            // disk opens (R02), one that lost the rows of files still there would index them anew
+            remove_volumes(&w.shard_dir, empty.iter().copied()).map_err(|e| e.to_string())?;
+            for id in &empty {
+                ix.forget_volumes(*id, *id)
+                    .map_err(|e| format!("forgetting the empty volume {id}: {e}"))?;
+            }
+            refresh_index_copy(&ix, &w.shard_dir)
+                .map_err(|e| format!("the index copy after the empty volumes went: {e}"))?;
+            continue;
         }
         let mut items: Vec<Item> = Vec::new();
         let mut bad: Vec<(ShardKey, [u8; 32])> = Vec::new();
@@ -413,6 +444,7 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         let mut done: Vec<Volume> = Vec::new();
         let mut moved: Vec<Moved> = Vec::new();
         let mut live_in: HashMap<u32, u64> = HashMap::new();
+        let mut moved_bytes = 0u64;
         for it in &items {
             if w.job.abort.load(Ordering::Relaxed) {
                 drop(cur);
@@ -442,7 +474,12 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                     x.fresh.push(n);
                 }
                 save(&w.shard_dir, f).map_err(|e| e.to_string())?;
-                let v = Volume::create(&w.shard_dir, n, w.cfg.volume_bytes, w.cfg.preallocate)
+                // sized to what the window still moves (at most a volume): a full disk has
+                // room for the live bytes, not for a whole preallocated volume (R11)
+                let size = shard_needle_size(h.len)
+                    .max(bytes.saturating_sub(moved_bytes))
+                    .min(w.cfg.volume_bytes);
+                let v = Volume::create(&w.shard_dir, n, size, w.cfg.preallocate)
                     .map_err(|e| format!("new volume {n}: {e}"))?;
                 cur = Some(v);
             }
@@ -460,6 +497,7 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
             });
             let size = shard_needle_size(h.len);
             *live_in.entry(v.number).or_default() += size;
+            moved_bytes = moved_bytes.saturating_add(size);
             f.verified = f.verified.saturating_add(1);
             w.job.bytes_done.fetch_add(size, Ordering::Relaxed);
         }
@@ -485,6 +523,10 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
             x.relocated = true;
         }
         save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+        // the index copy names the new volumes before the old files go: a restore from it
+        // never points at volumes this window deleted (R02)
+        refresh_index_copy(&ix, &w.shard_dir)
+            .map_err(|e| format!("the index copy after volumes {lo}..={hi}: {e}"))?;
         settle(w, &mut ix, f).map_err(|e| format!("removing volumes {lo}..={hi}: {e}"))?;
         f.bytes_done = w.job.bytes_done.load(Ordering::Relaxed);
         save(&w.shard_dir, f).map_err(|e| e.to_string())?;
@@ -513,7 +555,10 @@ impl PgEngine {
         running
     }
 
-    /// Whether `disk` may leave service now, under `map` and this server's liveness.
+    /// Whether `disk` may leave service now, under `map` and the cluster's liveness: this
+    /// server's own disks as it sees them, every other server's as the metadata group committed
+    /// them (R25: a disk of another server that is down shares groups with this one, and taking
+    /// this one out too would leave them at 4 of 6).
     pub fn may_compact(
         &self,
         store: &ShardStore,
@@ -522,13 +567,27 @@ impl PgEngine {
         disk: DiskId,
         now: i64,
     ) -> Result<(), String> {
+        self.compaction_gate(store, map, me, disk, now).map(|_| ())
+    }
+
+    /// [`PgEngine::may_compact`], and the other disks of `disk`'s groups (the job's watch aborts
+    /// when one of them goes down).
+    fn compaction_gate(
+        &self,
+        store: &ShardStore,
+        map: &ClusterMap,
+        me: ServerId,
+        disk: DiskId,
+        now: i64,
+    ) -> Result<BTreeSet<DiskId>, String> {
         if !store.has_disk(disk) {
             return Err(format!("disk {disk} is not open on this server"));
         }
         if let Some(d) = self.compactions.running() {
             return Err(format!("disk {d} is being compacted; one disk at a time"));
         }
-        let entries = self.overlay.entries(map, me, store, now);
+        let own = self.overlay.entries(map, me, store, now);
+        let entries = self.overlay_with(map, me, &own);
         let out = liveness::out_set(map, entries.iter(), now);
         let placements = Placer::with_out(map, &out)
             .all()
@@ -541,7 +600,13 @@ impl PgEngine {
         }
         let h = self.health();
         let age = h.survey_at.map(|t| now.saturating_sub(t));
-        may_start_maintenance(disk, &placements, &away, &h.histogram, age)
+        may_start_maintenance(disk, &placements, &away, &h.histogram, age)?;
+        Ok(placements
+            .iter()
+            .filter(|p| p.disks.contains(&disk))
+            .flat_map(|p| p.disks.iter().copied())
+            .filter(|d| *d != disk)
+            .collect())
     }
 
     /// Starts the compaction of `disk` after [`PgEngine::may_compact`] allowed it.
@@ -553,7 +618,7 @@ impl PgEngine {
         disk: DiskId,
         now: i64,
     ) -> Result<CompactProgress, String> {
-        self.may_compact(&store, map, me, disk, now)?;
+        let partners = self.compaction_gate(&store, map, me, disk, now)?;
         let spec = store
             .spec(disk)
             .ok_or_else(|| format!("disk {disk} is not open on this server"))?;
@@ -579,7 +644,7 @@ impl PgEngine {
             why: None,
         };
         save(&shard_dir, &file).map_err(|e| e.to_string())?;
-        Ok(self.launch(store, spec, shard_dir, index_path, file))
+        Ok(self.launch(store, spec, shard_dir, index_path, file, partners))
     }
 
     /// Resumes the compactions a restart interrupted (their file says running).
@@ -597,7 +662,15 @@ impl PgEngine {
                 "compaction",
                 "disk {disk}: resuming the compaction a restart interrupted"
             );
-            self.launch(store.clone(), spec, shard_dir, index_path, file);
+            // the map is not at hand here: the watch knows this server's disks only
+            self.launch(
+                store.clone(),
+                spec,
+                shard_dir,
+                index_path,
+                file,
+                BTreeSet::new(),
+            );
         }
     }
 
@@ -608,6 +681,7 @@ impl PgEngine {
         shard_dir: PathBuf,
         index_path: PathBuf,
         file: JobFile,
+        partners: BTreeSet<DiskId>,
     ) -> CompactProgress {
         let job = Arc::new(Job {
             started_at: file.started_at,
@@ -626,7 +700,7 @@ impl PgEngine {
         let engine = self.clone();
         tokio::spawn(async move {
             engine
-                .run_job(store, spec, shard_dir, index_path, file, job)
+                .run_job(store, spec, shard_dir, index_path, file, job, partners)
                 .await
         });
         progress
@@ -640,6 +714,7 @@ impl PgEngine {
         index_path: PathBuf,
         mut file: JobFile,
         job: Arc<Job>,
+        partners: BTreeSet<DiskId>,
     ) {
         let disk = spec.id;
         self.overlay
@@ -685,7 +760,7 @@ impl PgEngine {
                 cfg: store.config(),
                 job: job.clone(),
             };
-            let watcher = self.clone().watch(store.clone(), disk);
+            let watcher = self.clone().watch(store.clone(), disk, partners);
             let blocking = tokio::task::spawn_blocking(move || {
                 let r = compact(&work, &mut file);
                 (r, file)
@@ -757,8 +832,14 @@ impl PgEngine {
     }
 
     /// While a job runs: renews the disk's maintenance flag and aborts the job when another
-    /// of this server's disks fails or goes missing.
-    fn watch(self: Arc<Self>, store: Arc<ShardStore>, disk: DiskId) -> tokio::task::JoinHandle<()> {
+    /// of this server's disks fails or goes missing, or when a disk of another server that
+    /// shares the disk's groups (`partners`) is down or away in the committed liveness (R25).
+    fn watch(
+        self: Arc<Self>,
+        store: Arc<ShardStore>,
+        disk: DiskId,
+        partners: BTreeSet<DiskId>,
+    ) -> tokio::task::JoinHandle<()> {
         let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
         tokio::spawn(async move {
             let mut renewed = now();
@@ -779,6 +860,28 @@ impl PgEngine {
                     self.abort_compaction(
                         disk,
                         &format!("disk {other} failed: this disk comes back at once"),
+                    );
+                    return;
+                }
+                let partner_down = self
+                    .committed
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .find_map(|(s, l)| match s {
+                        liveness::Subject::Disk(d)
+                            if partners.contains(d) && !matches!(l, Liveness::Up) =>
+                        {
+                            Some(*d)
+                        }
+                        _ => None,
+                    });
+                if let Some(other) = partner_down {
+                    self.abort_compaction(
+                        disk,
+                        &format!(
+                            "disk {other}, which shares groups with it, is down: this disk comes back at once"
+                        ),
                     );
                     return;
                 }
