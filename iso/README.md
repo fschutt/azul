@@ -109,7 +109,7 @@ override them (CI).
 of that arch (`kernel/profiles/`): the kernel with the static `azinit` (and a static `mkfs.xfs`) as its
 initramfs, the Limine hybrid ISO (BIOS + UEFI), the raw GPT disk image for `dd` (BIOS boot partition, ESP
 `AZLINESP` with slots A/B and `limine.conf`), the signed-to-be manifest, and blank data disks. The profiles are
-`qemu-arm64-v80-virtio` and `qemu-x86-v1-virtio` (the local VMs), and the drafts `hcloud-x86-v3-virtio` and
+`qemu-arm64-v80-virtio` and `qemu-x86-v1-virtio` (the local VMs), and the drafts `kvm-x86-v3-virtio` and
 `t640-x86-v4-xfs12disk` (the stage-0 server, [NEXT.md](NEXT.md)); see [docs/RELEASES.md](docs/RELEASES.md). `init` (PID 1) mounts, logs to kmsg
 and Turso, reads `node.toml` from fw_cfg, the ESP or a cloud metadata service, runs DHCP or a static setup,
 SNTP, mounts the `azlin-data*` XFS disks (and formats a blank disk when s3d asks), kicks the watchdog and

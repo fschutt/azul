@@ -3,7 +3,7 @@
 # so does a symbol that is not =y in the merged fragments of its arch. The names are the PCI drivers sysfs shows
 # (`/sys/bus/pci/devices/*/driver`), which is what a node compares an image's `drivers` list against.
 
-# QEMU and Hetzner Cloud: every virtio device binds virtio-pci; its function drivers (virtio_blk, virtio_net,
+# QEMU and KVM clouds: every virtio device binds virtio-pci; its function drivers (virtio_blk, virtio_net,
 # virtio_scsi) are in common.config.
 virtio-pci = ["VIRTIO_PCI"]
 # storage

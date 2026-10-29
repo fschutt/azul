@@ -6,7 +6,6 @@ arch = "x86"
 cpu_level = "v4"                      # Skylake-SP has AVX-512 F/BW/CD/DQ/VL. confirm: flags
 cpu_signature = "06-55-04"            # family 6, model 0x55, stepping 4. confirm: /proc/cpuinfo
 cpu_model = "Intel(R) Xeon(R) Silver 4108 or Gold 5120"   # confirm
-provider = "rackrental"
 watchdog = "iTCO_wdt"                 # confirm: /sys/class/watchdog/*/identity; ipmi_watchdog is the other one
 boot_args = "console=tty0 console=ttyS1,115200"   # the iDRAC's virtual console, and serial-over-LAN on COM2. confirm
 firmware = ["intel-ucode/06-55-04"]   # built in for early loading. confirm the stepping; 06-55-07 for Cascade Lake

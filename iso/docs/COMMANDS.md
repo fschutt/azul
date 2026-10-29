@@ -422,7 +422,7 @@ Options:
       --data-disk <DATA_DISK>  
       --ssh-key <SSH_KEY>      
       --site <SITE>            The site the server stands at (its profile is the default)
-      --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --boot-disk <BOOT_DISK>  The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
       --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
@@ -454,7 +454,7 @@ Options:
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>            
-      --profile <PROFILE>      [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>      [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --ip <IP>                
       --ipv6 <IPV6>            
       --data-disk <DATA_DISK>  
@@ -480,7 +480,7 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --site <SITE>              
-      --profile <PROFILE>        [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>        [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --datacenter <DATACENTER>  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -582,7 +582,7 @@ Options:
       --data-dir <DATA_DIR>          
       --token <TOKEN>                A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld tokens are minted by ctl
       --site <SITE>                  
-      --profile <PROFILE>            [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>            [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
   -h, --help                         Print help
 ```
 
@@ -1918,7 +1918,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>  
-      --profile <PROFILE>    The hardware profile of the servers at this site: a checked-in profile, registered in the control database (`azctl profile register`) [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>    The hardware profile of the servers at this site: a checked-in profile, registered in the control database (`azctl profile register`) [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --weight <WEIGHT>      Placement preference for new buckets (0 = never) [default: 100]
       --notes <NOTES>        
   -h, --help                 Print help
@@ -1961,7 +1961,7 @@ Arguments:
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --weight <WEIGHT>      
-      --profile <PROFILE>    [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>    [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --provider <PROVIDER>  
@@ -2550,7 +2550,7 @@ Options:
       --site <SITE>
           [default: ""]
       --profile <PROFILE>
-          The server's hardware profile: a checked-in profile registered in the control database; the node's signed row names it, and it decides which image the node runs [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+          The server's hardware profile: a checked-in profile registered in the control database; the node's signed row names it, and it decides which image the node runs [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --public-ip <PUBLIC_IP>
           
       --private-ip <PRIVATE_IP>
@@ -2761,7 +2761,7 @@ Put checked-in profiles into the control database (all of them without a slug). 
 azctl profile register [OPTIONS] [SLUG]...
 
 Arguments:
-  [SLUG]...  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+  [SLUG]...  [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
 
 Options:
       --dry-run    

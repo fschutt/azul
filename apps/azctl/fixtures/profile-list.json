@@ -36,7 +36,7 @@
    "retired_at": null
   },
   {
-   "slug": "hcloud-x86-v3-virtio",
+   "slug": "kvm-x86-v3-virtio",
    "arch": "x86",
    "cpu_level": "v3",
    "drivers": [

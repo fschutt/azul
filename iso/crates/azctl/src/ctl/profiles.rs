@@ -37,7 +37,7 @@ macro_rules! profile {
 
 /// Every profile, sorted by slug.
 pub const PROFILES: &[ProfileSource] = &[
-    profile!("hcloud-x86-v3-virtio"),
+    profile!("kvm-x86-v3-virtio"),
     profile!("qemu-arm64-v80-virtio"),
     profile!("qemu-x86-v1-virtio"),
     profile!("t640-x86-v4-xfs12disk"),
@@ -607,8 +607,8 @@ mod tests {
         }
     }
 
-    /// The decided profiles of 2026-10-21: the VMs from today's fragments, Hetzner Cloud and the
-    /// T640 as drafts until a capture confirms them.
+    /// The decided profiles of 2026-10-21: the VMs from today's fragments, the overflow block's
+    /// KVM virtual servers and the T640 as drafts until a capture confirms them.
     #[test]
     fn the_shipped_profiles_are_the_decided_ones_with_the_drafts_marked() {
         let drafts: Vec<(&str, bool)> = all()
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(
             drafts,
             [
-                ("hcloud-x86-v3-virtio", true),
+                ("kvm-x86-v3-virtio", true),
                 ("qemu-arm64-v80-virtio", false),
                 ("qemu-x86-v1-virtio", false),
                 ("t640-x86-v4-xfs12disk", true),

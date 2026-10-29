@@ -1,11 +1,10 @@
-# DRAFT: the overflow block's Hetzner Cloud VMs (CX / CPX, QEMU/KVM), written from Hetzner's description of its
-# virtual hardware, not captured. Capture one from a CX/CPX VM before the first overflow block; every line marked
-# `confirm` is replaced by the capture.
-slug = "hcloud-x86-v3-virtio"
+# DRAFT: a KVM virtual machine with virtio devices on an x86-64-v3 host (the overflow block's virtual servers),
+# written from a cloud provider's description of its virtual hardware, not captured. Capture one such VM before the
+# first overflow block; every line marked `confirm` is replaced by the capture.
+slug = "kvm-x86-v3-virtio"
 draft = true
 arch = "x86"
-cpu_level = "v3"                     # CX (Intel) and CPX (AMD EPYC) both have AVX2. confirm: flags
-provider = "hetzner"
+cpu_level = "v3"                     # Intel and AMD EPYC hosts of this level both have AVX2. confirm: flags
 boot_args = "console=tty0 console=ttyS0,115200"   # the cloud console is VGA; serial for the rescue log. confirm
 
 [[device]]                           # the root disk and the volumes: virtio-scsi. confirm

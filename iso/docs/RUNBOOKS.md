@@ -269,9 +269,9 @@ monetization5 §0.3 item 7 are still open.
 
     ```sh
     azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
-      --profile hcloud-x86-v3-virtio --public-ip <scratch ip> --boot rescue --dry-run   # the plan: fence n1, register in its block and slot
+      --profile kvm-x86-v3-virtio --public-ip <scratch ip> --boot rescue --dry-run   # the plan: fence n1, register in its block and slot
     azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
-      --profile hcloud-x86-v3-virtio --public-ip <scratch ip> --boot rescue
+      --profile kvm-x86-v3-virtio --public-ip <scratch ip> --boot rescue
     ```
 
        n1's old rows are gone (it would refuse S3 if it came back), the new n1 is registered in the

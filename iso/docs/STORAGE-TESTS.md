@@ -269,7 +269,7 @@ or FAIL per check and exits non-zero on a failure; those that run under load sta
 | `dc-loss.sh [dc3]` | a datacenter dark for over 5 minutes, then back | `dc-loss` opens; nothing below 4 of 6 elsewhere; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean |
 | `drain.sh <node>` | `server drain`, then `server remove` | the server empties while it serves; no PG below 6 of 6 meanwhile; nothing lost |
 | `oom.sh <node> [MB]` | the node VM with 384 MB under a heavy load | s3d keeps running, or the kernel log names the OOM killer and PID 1 restarted it; the soak checker clean |
-| `cloud.sh up` / `deploy` / `drill` / `down` | 18 small cloud VMs (Hetzner Cloud in fsn1, nbg1 and hel1: three datacenters with real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
+| `providers/<type>.sh up` / `deploy` / `drill` / `down` | 18 small cloud VMs at a provider that creates them, in three of its locations (three datacenters with real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Needs the provider's token (its script names it) and release binaries built on Linux; one script per provider type, as the provider's own command line is called |
 
 Machines: a VM that serves stage 0's twelve disks takes 2.5 GB (azctl's default for it; a heal
 under load needs about 2 GiB). The 8 GB Mac runs stage 0 (one VM); the 16 GB Linux PC runs stage
@@ -281,7 +281,7 @@ disk within 1-13 s, no crash, every PG back at 6 of 6, a 25-minute soak with no 
 `throttle` passes (the node stays healthy, repair goes on); `plug` fails (the returning disk is not taken
 back: init keeps the shut-down mount); `errors` found false drain advice, fixed since, not rerun.
 Not run: `dying`, `oom`; `net.sh` (it needs root on the Mac); `growth.sh`, `dc-loss.sh` and `drain.sh`;
-`cloud.sh`. A drill VM that serves stage 0 needs 2.5 GB of memory.
+the cloud drill. A drill VM that serves stage 0 needs 2.5 GB of memory.
 
 ## 5. Soak: `azctl test soak`
 

@@ -1,8 +1,9 @@
 //! The owner (2026-10-29): no provider is hard-coded. A provider is configuration (a name the
 //! operator picks, a provider type, that type's fields), and a provider's name appears only where
 //! its type is defined: the type's module under `ctl/providers/adapters/` (its id, its label, the
-//! calls of its API), its recorded API answers under `iso/fixtures/<type id>*/`, and the type's own
-//! section of iso/docs/PROVIDERS.md. Everything else speaks of "a provider of type X" or of what
+//! calls of its API), its recorded API answers under `iso/fixtures/<type id>*/`, a drill that
+//! drives the provider's own command line (`local/drills/providers/<type id>*`), and the type's
+//! own section of iso/docs/PROVIDERS.md. Everything else speaks of "a provider of type X" or of what
 //! the provider does. `planning/` (market research and the business plan) and `notes/` (history)
 //! keep the names they were written with, and `design/azdrive-ui/` is a copy of AzDrive's strings,
 //! which the azul repository owns.
@@ -53,19 +54,12 @@ const KEPT: [&str; 5] = [
 
 /// The files that still name providers, until PROVIDERS27 has made each of them provider-neutral:
 /// the list only shrinks, and goes when it is empty.
-const PENDING: [&str; 53] = [
+const PENDING: [&str; 38] = [
     "README.md",
     "apps/azctl/docs/UI.md",
-    "apps/azctl/fixtures/image-activate-plan.json",
-    "apps/azctl/fixtures/image-list.json",
-    "apps/azctl/fixtures/profile-list.json",
     "iso/NEXT.md",
     "iso/PLAN.md",
     "iso/README.md",
-    "iso/STATUS.md",
-    "iso/crates/azctl/src/ctl/profiles.rs",
-    "iso/crates/azctl/src/ctl/testing/cli.rs",
-    "iso/crates/azlin-proto/src/profile.rs",
     "iso/crates/azlin-proto/src/rowsig.rs",
     "iso/crates/azlin-proto/src/tests/alerts_tests.rs",
     "iso/crates/azlin-proto/src/tests/watcher_rows_tests.rs",
@@ -92,19 +86,11 @@ const PENDING: [&str; 53] = [
     "iso/docs/REVIEW-RCLUSTER-2026-10.md",
     "iso/docs/REVIEW-S3D-FRONT-2026-10.md",
     "iso/docs/RUNBOOKS.md",
-    "iso/docs/STORAGE-TESTS.md",
     "iso/docs/STORE-V2-P0.md",
     "iso/docs/TAX-PLAN.md",
     "iso/docs/TESTING.md",
     "iso/fixtures/README.md",
-    "iso/image/provision-rescue.sh",
-    "iso/kernel/drivers.toml",
-    "iso/kernel/probes/README.md",
-    "iso/kernel/profiles/hcloud-x86-v3-virtio.config",
-    "iso/kernel/profiles/hcloud-x86-v3-virtio.toml",
-    "iso/kernel/profiles/t640-x86-v4-xfs12disk.toml",
     "local/azlin-local.env",
-    "local/drills/cloud.sh",
     "local/e2e.sh",
     "local/mkprofile.py",
 ];
@@ -135,11 +121,15 @@ fn names_in(line: &str) -> Vec<&'static str> {
     NAMES.iter().copied().filter(|w| hits(&lower, w)).collect()
 }
 
-/// Whether `path` is one of a type's recorded answers.
+/// Whether `path` is one of a type's recorded answers or its drill.
 fn type_fixture(path: &str) -> bool {
-    path.strip_prefix("iso/fixtures/")
-        .and_then(|rest| rest.split('/').next())
-        .is_some_and(|dir| TYPE_IDS.iter().any(|id| dir.starts_with(id)))
+    ["iso/fixtures/", "local/drills/providers/"]
+        .iter()
+        .any(|root| {
+            path.strip_prefix(root)
+                .and_then(|rest| rest.split('/').next())
+                .is_some_and(|name| TYPE_IDS.iter().any(|id| name.starts_with(id)))
+        })
 }
 
 /// The mentions in `text` of the file `path` that are not allowed there: `path:line: names`.
@@ -199,6 +189,8 @@ fn the_types_document_names_a_provider_only_in_its_own_section() {
         "iso/fixtures/hetzner-cloud-dns/GET zones.json"
     ));
     assert!(!type_fixture("iso/fixtures/README.md"));
+    assert!(type_fixture("local/drills/providers/hetzner-cloud.sh"));
+    assert!(!type_fixture("local/drills/growth.sh"));
 }
 
 /// The rule itself: every file of the repository outside the type modules, their recorded

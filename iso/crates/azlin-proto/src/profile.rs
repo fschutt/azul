@@ -196,7 +196,7 @@ pub fn cpu_level_from_cpuinfo(arch: Arch, cpuinfo: &str) -> Option<CpuLevel> {
 /// A profile slug, taken apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slug {
-    /// The server model as sold (`t640`), or `qemu` / `hcloud` for virtual machines.
+    /// The server model as sold (`t640`), or the hypervisor (`qemu`, `kvm`) for virtual machines.
     pub model: String,
     pub arch: Arch,
     /// The CPU level, when the slug names one.
@@ -327,8 +327,6 @@ struct ProfileFile {
     #[serde(default)]
     cpu_model: Option<String>,
     #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
     watchdog: Option<String>,
     #[serde(default)]
     boot_args: String,
@@ -357,8 +355,6 @@ pub struct Profile {
     pub cpu_signature: Option<String>,
     /// The CPU's name as `/proc/cpuinfo` shows it. Shown, not checked.
     pub cpu_model: Option<String>,
-    /// Who rents the machine out (`rackrental`, `hetzner`); none for local VMs.
-    pub provider: Option<String>,
     /// The watchdog identity init prefers in `/sys/class/watchdog/*/identity`.
     pub watchdog: Option<String>,
     /// The boot loader's extra arguments for this model (its consoles), written to the server's
@@ -492,7 +488,6 @@ impl Profile {
             cpu_level,
             cpu_signature: f.cpu_signature,
             cpu_model: f.cpu_model,
-            provider: f.provider,
             watchdog: f.watchdog,
             boot_args: f.boot_args,
             firmware: f.firmware,
@@ -707,7 +702,7 @@ mod tests {
             "t640-x86-v4-xfs12disk",
             "qemu-arm64-v80-virtio",
             "qemu-x86-v1-virtio",
-            "hcloud-x86-v3-virtio",
+            "kvm-x86-v3-virtio",
             "ax42-x86-nvme2",
             "rx170-arm64-v82-nvme2",
         ] {
@@ -833,7 +828,6 @@ draft = true
 arch = "x86"
 cpu_level = "v4"
 cpu_signature = "06-55-04"
-provider = "rackrental"
 watchdog = "iTCO_wdt"
 boot_args = "console=tty0 console=ttyS1,115200"
 firmware = ["intel-ucode/06-55-04"]

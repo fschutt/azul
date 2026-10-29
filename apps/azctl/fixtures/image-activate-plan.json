@@ -22,7 +22,7 @@
   "version": "v0.4.0",
   "profiles": [
    "qemu-x86-v1-virtio",
-   "hcloud-x86-v3-virtio",
+   "kvm-x86-v3-virtio",
    "t640-x86-v4-xfs12disk"
   ],
   "servers": [

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# provision-rescue.sh DISK_IMAGE NODE_TOML_PATH [DATA_DISKS...]: runs inside the Hetzner rescue system
+# provision-rescue.sh DISK_IMAGE NODE_TOML_PATH [DATA_DISKS...]: runs inside the provider's rescue system
 # (§7.5, M8), driven by `azctl node provision` / `node move` over SSH. azctl copies the disk image there
 # first, from its own copy read out of the control database and checked against the signed manifest
 # (`azctl image media`): this script fetches nothing. It checks the file against IMAGE_SHA256, writes

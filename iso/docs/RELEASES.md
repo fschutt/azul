@@ -24,8 +24,11 @@ every driver to its Kconfig symbols. The profiles today:
 |---|---|---|
 | `qemu-arm64-v80-virtio` | the arm64 dev VM on the Mac | confirmed |
 | `qemu-x86-v1-virtio` | the x86 test VM on Linux | confirmed |
-| `hcloud-x86-v3-virtio` | the overflow block's Hetzner Cloud VMs | draft |
-| `t640-x86-v4-xfs12disk` | the stage-0 Dell T640 at Rack Rental | draft |
+| `kvm-x86-v3-virtio` | the overflow block's virtual servers (KVM, virtio, x86-64-v3) | draft |
+| `t640-x86-v4-xfs12disk` | the stage-0 rented Dell T640 | draft |
+
+A slug describes the hardware (the model or the hypervisor, the arch level, the disks), never who rents
+it out; `kvm-x86-v3-virtio` carried its provider's name until 2026-10-29.
 
 A **draft** is written from a specification, not captured. Its drivers are built into the image of its arch and
 tested, but no image covering it is uploaded or activated (`image upload`, and the control database's trigger,

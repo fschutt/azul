@@ -19,7 +19,7 @@
    "approvals": 0,
    "profiles": [
     "qemu-x86-v1-virtio",
-    "hcloud-x86-v3-virtio",
+    "kvm-x86-v3-virtio",
     "t640-x86-v4-xfs12disk"
    ]
   },
@@ -38,7 +38,7 @@
    "approvals": 0,
    "profiles": [
     "qemu-x86-v1-virtio",
-    "hcloud-x86-v3-virtio",
+    "kvm-x86-v3-virtio",
     "t640-x86-v4-xfs12disk"
    ]
   },
@@ -88,7 +88,7 @@
   "uploaded": false,
   "differences": [
    "input kernel: 7.2.11 -> 7.2.12",
-   "profile hcloud-x86-v3-virtio: driver added: virtio_blk",
+   "profile kvm-x86-v3-virtio: driver added: virtio_blk",
    "floor: v0.3.0 -> v0.4.0"
   ],
   "errors": []
