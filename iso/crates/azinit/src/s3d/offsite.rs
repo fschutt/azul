@@ -2242,19 +2242,20 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         .collect();
     let live = newest_live_across(all);
     let total = live.len();
-    let (mut done, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
+    let (mut done, mut bytes, mut kept, mut failed) = (0usize, 0u64, 0usize, Vec::new());
     for (generation, s) in live {
         progress(
-            json!({ "state": "writing", "done": done, "total": total, "bytes": bytes, "failed": failed.len() }),
+            json!({ "state": "writing", "done": done, "total": total, "bytes": bytes, "kept": kept, "failed": failed.len() }),
         );
         let Some(dav) = clients.get(&generation) else {
             continue;
         };
         match restore_one(&node, dav, &s).await {
-            Ok(()) => {
+            Ok(Restored::Written) => {
                 done += 1;
                 bytes = bytes.saturating_add(s.size);
             }
+            Ok(Restored::Newer) => kept += 1,
             Err(e) => {
                 crate::event!(
                     log::Level::Error,
@@ -2272,6 +2273,7 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         "done": done,
         "total": total,
         "bytes": bytes,
+        "kept": kept,
         "failed": failed,
         "buckets": buckets,
     });
@@ -2280,7 +2282,7 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     if failed.is_empty() {
         super::status::status_event(
             "offsite_repair",
-            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy"),
+            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),
         );
     } else {
         crate::event!(
@@ -2293,7 +2295,45 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     Ok(report)
 }
 
-async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), String> {
+/// What a restore did with one key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    /// The copy's version is current now.
+    Written,
+    /// The key has a version already (a client wrote it while the restore ran, or a restore run
+    /// before put it back): it stays, the copy's older one is not written over it.
+    Newer,
+}
+
+/// Starts the restore unless one runs (`POST /admin/offsite/restore`). Its state says running
+/// before it is spawned, set under the lock that checked it, so two requests at once never both
+/// start one.
+pub fn start_restore(node: &Arc<Node>) -> bool {
+    {
+        let mut st = node.offsite.restore.lock().unwrap_or_else(|p| p.into_inner());
+        let running = st
+            .as_ref()
+            .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
+        if running {
+            return false;
+        }
+        *st = Some(json!({ "state": "starting" }));
+    }
+    let n = node.clone();
+    tokio::spawn(async move {
+        if let Err(e) = restore(n.clone()).await {
+            crate::event!(log::Level::Error, "offsite_error", "restore: {e}");
+            *n.offsite.restore.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(json!({ "state": "done", "error": e }));
+        }
+    });
+    true
+}
+
+/// Writes one key back from the copy, only where the key has no version now (If-None-Match: *):
+/// the endpoint may serve while the restore runs, and a client's newer write must stay. A run
+/// that stopped half way goes on where it was, as the keys it wrote are passed over.
+async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<Restored, String> {
     let path = object_path(&s.bucket, &s.key, s.version);
     let body = dav
         .get_stream(&path, s.size)
@@ -2338,10 +2378,12 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
     let share = restore_charge(node, s);
     let commit = super::s3::charged(
         share.as_deref(),
-        written.put_request(s.bucket.clone(), s.key.clone(), meta, None, false),
+        written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
     );
     match node.propose(commit).await {
-        Ok(RaftResponse::Written { .. }) => Ok(()),
+        Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
+        // the commit closed the upload session: its chunks go as garbage
+        Ok(RaftResponse::PreconditionFailed) => Ok(Restored::Newer),
         Ok(other) => Err(format!("commit: {other:?}")),
         Err(e) => {
             written.abort(node).await;

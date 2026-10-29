@@ -1127,28 +1127,13 @@ async fn route(
             }
         }
         ("POST", "/admin/offsite/restore") => {
-            let running = node
-                .offsite
-                .restore
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
-            if running {
+            if !super::offsite::start_restore(&node) {
                 return reply(
                     StatusCode::CONFLICT,
                     json!({ "error": "a restore is running" }).to_string(),
                     "application/json",
                 );
             }
-            let n = node.clone();
-            tokio::spawn(async move {
-                if let Err(e) = super::offsite::restore(n.clone()).await {
-                    crate::event!(log::Level::Error, "offsite_error", "restore: {e}");
-                    *n.offsite.restore.lock().unwrap_or_else(|p| p.into_inner()) =
-                        Some(json!({ "state": "done", "error": e }));
-                }
-            });
             reply(
                 StatusCode::ACCEPTED,
                 json!({ "started": true }).to_string(),
