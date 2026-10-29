@@ -268,10 +268,12 @@ impl AzlinS3 {
             }
             return Ok(());
         }
-        if self
-            .quota_of(bucket)
-            .refuses(self.node.held(bucket), incoming, freed)
-        {
+        // trash and versions past 1x the quota count too (OD28)
+        let held = self
+            .node
+            .held(bucket)
+            .saturating_add(self.node.retained_over(bucket));
+        if self.quota_of(bucket).refuses(held, incoming, freed) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())

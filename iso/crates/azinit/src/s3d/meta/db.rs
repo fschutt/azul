@@ -59,6 +59,7 @@ create table if not exists objects(
 create unique index if not exists objects_current on objects(bucket, key) where deleted_at is null;
 create index if not exists objects_tomb on objects(deleted_at) where deleted_at is not null;
 create index if not exists objects_hist on objects(bucket, key, created_at);
+create index if not exists objects_retained on objects(bucket, size) where deleted_at is not null;
 create table if not exists chunks(id blob primary key, len integer not null, piece_len integer not null,
   rot integer not null, pieces blob not null, refs integer not null, blake3 blob,
   epoch integer not null default 0);
@@ -200,6 +201,15 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What a bucket retains beyond its quota (OD28, n25): its deleted and overwritten versions
+/// (trash, versions) do not count toward the quota during their retention, but only up to 1x
+/// the quota; the bytes past that count, so a drive that writes and deletes over and over is
+/// refused new writes instead of holding many times its quota. Nothing is purged early: the
+/// versions a ransomware run replaced stay for their whole retention.
+pub fn retained_over(quota_bytes: i64, retained: u64) -> u64 {
+    retained.saturating_sub(u64::try_from(quota_bytes).unwrap_or(0))
 }
 
 /// A write charged to a share (S14, `RaftRequest::Charged`): its bytes count against the share
@@ -1494,6 +1504,17 @@ impl MetaDb {
             .optional()?;
         Ok(r.map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
             .unwrap_or((0, 0)))
+    }
+
+    /// What `bucket` retains: its deleted and overwritten versions not purged yet (OD28), summed
+    /// over the `objects_retained` index (the bucket's retained rows only).
+    pub fn retained(&self, bucket: &str) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "select coalesce(sum(size), 0) from objects where bucket=?1 and deleted_at is not null",
+            params![bucket],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// What `bucket` holds against its owner's quota: the owner's stored bytes and the parts of

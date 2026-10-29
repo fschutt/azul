@@ -332,6 +332,20 @@ impl Node {
             .fold(0u64, u64::saturating_add)
     }
 
+    /// What `bucket` retains past its quota (OD28, n25): its deleted and overwritten versions
+    /// count toward the quota only beyond 1x of it; the leader's stamp and the front's early
+    /// check take this much off.
+    pub fn retained_over(&self, bucket: &str) -> u64 {
+        let quota = self
+            .control
+            .get()
+            .snap
+            .bucket(bucket)
+            .map_or(0, |b| b.quota_bytes);
+        let retained = self.sm.lock().retained(bucket).unwrap_or(0);
+        meta::db::retained_over(quota, retained)
+    }
+
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
     pub fn share_held(&self, bucket: &str, share: &str) -> u64 {
         self.sm.lock().share_held(bucket, share).unwrap_or(0)
@@ -450,10 +464,12 @@ impl Node {
             *cap_bytes = g.cap_bytes.max(0) as u64;
         }
         // the state machine leaves every share's bytes out of the owner's; those of a share that
-        // is no longer live are the owner's again, so they come off the owner's quota here
-        let orphaned = req
-            .quota_mut()
-            .map_or(0, |(bucket, _)| self.orphaned_share_bytes(bucket));
+        // is no longer live are the owner's again, so they come off the owner's quota here, and
+        // so does what the bucket retains past its quota (trash and versions, OD28)
+        let orphaned = req.quota_mut().map_or(0, |(bucket, _)| {
+            self.orphaned_share_bytes(bucket)
+                .saturating_add(self.retained_over(bucket))
+        });
         if stamp_quota(&mut req, &self.control.get().snap, orphaned).is_err() {
             // a bucket made a moment ago may be newer than this leader's last poll
             self.control.refresh_now().await;
@@ -931,7 +947,12 @@ impl Node {
                 let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
-                let r = self.raft.handle().append_entries(req).await.map_err(internal)?;
+                let r = self
+                    .raft
+                    .handle()
+                    .append_entries(req)
+                    .await
+                    .map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {

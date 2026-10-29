@@ -349,3 +349,52 @@ fn a_share_s_parts_and_sessions_count_against_its_cap_not_the_owner_s_quota() {
     assert_eq!(db.share_usage(B, "s1").unwrap(), (10 * MIB, 1));
     assert_eq!(db.held(B).unwrap(), Q - MIB);
 }
+
+/// OD28 (n25): trash and versions do not count toward the quota during their retention, but
+/// only up to 1x of it: what a drive retains past that is what the leader's stamp and the
+/// front's early check take off, so writing and deleting over and over is refused rather than
+/// holding many times the quota. A purge gives the bytes back.
+#[test]
+fn what_a_drive_retains_past_its_quota_counts_toward_it() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(written(&apply(&mut db, 1, put("a", 40 * MIB, quota()))));
+    assert!(
+        written(&apply(&mut db, 2, put("a", 40 * MIB, quota()))),
+        "an overwrite: the old version is retained"
+    );
+    assert_eq!(db.retained(B).unwrap(), 40 * MIB);
+    apply(
+        &mut db,
+        3,
+        RaftRequest::Delete {
+            bucket: B.into(),
+            key: "a".into(),
+            at: 10,
+            if_match: None,
+        },
+    );
+    assert_eq!(db.retained(B).unwrap(), 80 * MIB);
+    let q = Q as i64;
+    assert_eq!(
+        retained_over(q, db.retained(B).unwrap()),
+        16 * MIB,
+        "80 MiB retained against a 64 MiB quota"
+    );
+    assert_eq!(retained_over(q, 10 * MIB), 0, "within 1x: free");
+    assert_eq!(
+        retained_over(-1, 5),
+        5,
+        "no quota: nothing retained is free"
+    );
+    apply(
+        &mut db,
+        4,
+        RaftRequest::Retention {
+            at: 100,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: vec![(B.into(), 11)],
+        },
+    );
+    assert_eq!(db.retained(B).unwrap(), 0, "the purge gives it back");
+}
