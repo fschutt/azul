@@ -383,10 +383,12 @@ pub struct ProvisionForm<'a> {
     pub boot_disk: &'a str,
     /// The data disks, comma- or space-separated (a dedicated server needs at least one).
     pub data_disks: &'a str,
+    /// The SSD for the metadata (optional; empty: the metadata stays on the data disks, twice).
+    pub meta_disk: &'a str,
 }
 
 /// `node provision <server> --block B --slot S [--create T --location L] [--ip IP]
-/// [--boot-disk D] [--data-disk D]...`.
+/// [--boot-disk D] [--data-disk D]... [--meta-disk D]`.
 ///
 /// # Errors
 /// A missing server or block, a slot that is not a number, a dedicated server (no type to
@@ -422,6 +424,7 @@ pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String>
         args.push("--data-disk".to_string());
         args.push(d.to_string());
     }
+    optional(&mut args, "--meta-disk", form.meta_disk);
     Ok(ActionRequest::new(ActionKind::NodeProvision, args))
 }
 

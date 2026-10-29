@@ -3063,6 +3063,10 @@ pub enum NodeCmd {
         /// server has no default).
         #[arg(long)]
         data_disk: Vec<String>,
+        /// The new server's metadata SSD (`node provision --meta-disk`). Without it the metadata
+        /// stays on the data disks, mirrored.
+        #[arg(long)]
+        meta_disk: Option<String>,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -4525,6 +4529,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     provider,
                     boot_disk,
                     data_disk,
+                    meta_disk,
                     cancel_old,
                     dry_run,
                 } => {
@@ -4540,6 +4545,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         provider.as_deref(),
                         boot_disk,
                         data_disk,
+                        meta_disk,
                         cancel_old,
                         dry_run,
                         yes,

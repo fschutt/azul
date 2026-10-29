@@ -2143,6 +2143,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 ip: f.get(Field::ProvIp),
                 boot_disk: f.get(Field::ProvBootDisk),
                 data_disks: f.get(Field::ProvDataDisks),
+                meta_disk: f.get(Field::ProvMetaDisk),
             });
             plan(app, s, info, request);
         }

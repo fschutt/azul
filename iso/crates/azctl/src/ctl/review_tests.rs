@@ -213,6 +213,24 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
         ),
         "azctl node provision 2345 --provider dc1 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --no-boot-disk-data --plain-http --yes"
     );
+    // the metadata SSD `node replace --meta-disk` named goes into the finishing provision
+    let with_ssd = super::fleet::BootDisk {
+        meta: Some("/dev/nvme1n1".into()),
+        ..boot
+    };
+    assert_eq!(
+        super::fleet::finish_replace_command(
+            "dc1",
+            "2345",
+            "b1",
+            2,
+            "n3r",
+            &with_ssd,
+            &["/dev/sdb".into()],
+            false
+        ),
+        "azctl node provision 2345 --provider dc1 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --no-boot-disk-data --meta-disk /dev/nvme1n1 --yes"
+    );
 }
 
 #[test]

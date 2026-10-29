@@ -73,6 +73,24 @@ fn provisioning_takes_a_server_the_provider_has_or_creates_a_virtual_one() {
         ])
     );
     assert!(dedicated.long_running());
+    // the metadata SSD, when named, goes along; empty, none (the metadata stays on the data disks)
+    let with_ssd = node_provision(&ProvisionForm {
+        server: "2345003",
+        block: "b1",
+        slot: "2",
+        boot_disk: "/dev/disk/by-id/nvme-a",
+        data_disks: "/dev/sdb",
+        meta_disk: " /dev/disk/by-id/nvme-meta ",
+        ..ProvisionForm::default()
+    })
+    .expect("valid");
+    assert_eq!(
+        with_ssd.args,
+        v(&[
+            "node", "provision", "2345003", "--block", "b1", "--slot", "2", "--boot-disk",
+            "/dev/disk/by-id/nvme-a", "--data-disk", "/dev/sdb", "--meta-disk", "/dev/disk/by-id/nvme-meta"
+        ])
+    );
     // azctl refuses a dedicated server without its disks: the form says so before
     let no_data = ProvisionForm {
         server: "2345003",

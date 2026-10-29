@@ -1412,6 +1412,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     form_row(vec![
                         field("azctl-capacity-boot-disk", Field::ProvBootDisk, s, app, ids::PROV_BOOT_DISK, "/dev/disk/by-id/…", 220.0),
                         field("azctl-capacity-data-disks", Field::ProvDataDisks, s, app, ids::PROV_DATA_DISKS, "/dev/sdb, /dev/sdc", 320.0),
+                        field("azctl-capacity-meta-disk", Field::ProvMetaDisk, s, app, ids::PROV_META_DISK, "azctl-capacity-meta-disk-hint", 200.0),
                         primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
                     ]),
                     quiet(tr("azctl-capacity-provision-note")),

@@ -19,6 +19,8 @@ pub enum Field {
     ProvBootDisk,
     /// The data disks, comma-separated (a dedicated server needs at least one).
     ProvDataDisks,
+    /// The SSD for the metadata (optional; none: the metadata stays on the data disks).
+    ProvMetaDisk,
     OvfEndpoint,
     OvfBucket,
     OvfName,

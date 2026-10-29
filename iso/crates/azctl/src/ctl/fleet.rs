@@ -1030,6 +1030,9 @@ pub fn finish_replace_command(
     if !boot.data {
         c.push_str(" --no-boot-disk-data");
     }
+    if let Some(m) = &boot.meta {
+        c.push_str(&format!(" --meta-disk {m}"));
+    }
     if plain_http {
         c.push_str(" --plain-http");
     }
@@ -1641,6 +1644,7 @@ pub async fn replace(
     provider: Option<&str>,
     boot: Option<String>,
     data_disks: Vec<String>,
+    meta_disk: Option<String>,
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
@@ -1654,7 +1658,8 @@ pub async fn replace(
         .ok_or_else(|| anyhow::anyhow!("block of {old}"))?;
     let provider = providers::configured::pick(&api.cfg, &api.env, provider, Capability::Servers)?;
     let new = Server::dedicated(&provider.name, new_server);
-    let boot = boot_disk(&new, boot.as_deref(), false)?;
+    let mut boot = boot_disk(&new, boot.as_deref(), false)?;
+    boot.meta = meta_disk.clone();
     let cert = has_cert(ctl, &block).await;
     let new_name = format!("{old}r");
     let opts = |dry_run: bool| ProvisionOpts {
@@ -1673,7 +1678,7 @@ pub async fn replace(
         profile: o.profile.clone(),
         boot_disk: Some(boot.device.clone()),
         no_boot_disk_data: !boot.data,
-        meta_disk: None,
+        meta_disk: meta_disk.clone(),
         // a block without a certificate runs on the plain port: so does the newcomer
         plain_http: !cert,
         // the newcomer keeps the old node's choice: no copy only when the old one had none
