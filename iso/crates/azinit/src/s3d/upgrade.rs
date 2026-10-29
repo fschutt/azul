@@ -130,7 +130,8 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
             .map()
             .and_then(|m| m.current())
             .ok_or("placed storage without a map")?;
-        placed_gate(&node.pg.health(), current.memory.epoch)?;
+        let alone = !needs_maintenance(&current.map);
+        placed_gate(&node.pg.health(), current.memory.epoch, alone)?;
         for s in current
             .map
             .servers
@@ -192,9 +193,15 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
 /// The part of the v1 gate a node judges from its own placement-group engine (`h`, its last
 /// report) under the map epoch it holds: every group it acts for is whole and settled under that
 /// epoch, nothing waits for repair and no chunk is lost. Going down then leaves each group the
-/// shards the rule keeps on the other servers (at stage 0 the server is the whole cluster and the
-/// reboot is its planned maintenance).
-pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Result<(), String> {
+/// shards the rule keeps on the other servers. A server that is the whole cluster (`alone`, stage
+/// 0) goes down whole anyway, as its planned maintenance: only its groups' redundancy counts
+/// then, and a backfill (a disk joined, a disk draining) or a balance move goes on after the
+/// reboot where it was (chaos upgrade-during-backfill: the rollout waited for the backfill).
+pub fn placed_gate(
+    h: &azlin_proto::pghealth::PgHealth,
+    map_epoch: u64,
+    alone: bool,
+) -> Result<(), String> {
     let Some(at) = h.epoch else {
         return Err("the placement-group engine has not reported yet".into());
     };
@@ -213,11 +220,19 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
             h.lost_chunks
         ));
     }
-    let waiting: u64 = h.backlog.values().sum();
+    use azlin_proto::pghealth::Priority;
+    let waiting: u64 = h
+        .backlog
+        .iter()
+        .filter(|(p, _)| {
+            !alone || matches!(p, Priority::Lost | Priority::Critical | Priority::Degraded)
+        })
+        .map(|(_, n)| *n)
+        .sum();
     if waiting > 0 {
         return Err(format!("{waiting} group(s) wait for repair"));
     }
-    if !h.settled {
+    if !h.settled && !alone {
         return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())
@@ -738,21 +753,47 @@ mod tests {
             ..PgHealth::default()
         };
         h.histogram.pgs[6] = 16384;
-        assert_eq!(placed_gate(&h, 2), Ok(()));
-        assert!(placed_gate(&h, 3).is_err(), "a report under an older epoch");
+        assert_eq!(placed_gate(&h, 2, false), Ok(()));
+        assert!(
+            placed_gate(&h, 3, false).is_err(),
+            "a report under an older epoch"
+        );
         let mut short = h.clone();
         short.histogram.pgs[6] -= 1;
         short.histogram.pgs[5] = 1;
-        assert!(placed_gate(&short, 2).is_err(), "a group at 5 of 6");
+        assert!(placed_gate(&short, 2, false).is_err(), "a group at 5 of 6");
+        assert!(placed_gate(&short, 2, true).is_err(), "alone too");
         let mut moving = h.clone();
         moving.settled = false;
-        assert!(placed_gate(&moving, 2).is_err(), "not settled");
+        assert!(placed_gate(&moving, 2, false).is_err(), "not settled");
         let mut lost = h.clone();
         lost.lost_chunks = 1;
-        assert!(placed_gate(&lost, 2).is_err(), "a lost chunk");
+        assert!(placed_gate(&lost, 2, false).is_err(), "a lost chunk");
         let mut none = h.clone();
         none.epoch = None;
-        assert!(placed_gate(&none, 2).is_err(), "no report yet");
+        assert!(placed_gate(&none, 2, false).is_err(), "no report yet");
+    }
+
+    /// A server that is the whole cluster (stage 0) goes down whole for its upgrade whatever it
+    /// does: a backfill of a disk that joined (whole groups moving) does not hold its rollout,
+    /// and goes on after the reboot (chaos upgrade-during-backfill waited 90 s on "N group(s)
+    /// wait for repair"); a group short of shards still does. With other servers the moves hold
+    /// it: a group mid-move may keep a third shard on the server going down.
+    #[test]
+    fn a_lone_server_upgrades_during_a_backfill_but_not_while_a_group_is_short() {
+        use azlin_proto::pghealth::{PgHealth, Priority};
+        let mut h = PgHealth {
+            epoch: Some(2),
+            acting_pgs: 16384,
+            settled: false,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 16384;
+        h.backlog.insert(Priority::Backfill, 26);
+        assert_eq!(placed_gate(&h, 2, true), Ok(()));
+        assert!(placed_gate(&h, 2, false).is_err(), "with other servers");
+        h.backlog.insert(Priority::Degraded, 1);
+        assert!(placed_gate(&h, 2, true).is_err(), "a group at 5 of 6 waits");
     }
 
     /// From two servers on the gate puts a server into maintenance for its reboot; a single
