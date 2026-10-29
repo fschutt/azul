@@ -202,11 +202,34 @@ pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), 
     })
 }
 
-pub(crate) fn new_token(family: &str, generation: i64) -> String {
-    format!(
-        "dt_{family}.{generation}.{}",
-        azlin_proto::b64url(&azlin_proto::random_vec(24))
-    )
+/// The random bytes of a drive token, before its tag.
+const TOKEN_NONCE: usize = 12;
+/// The length of a drive token's tag ([`rowsig::token_tag`]).
+const TOKEN_TAG: usize = 16;
+
+/// A drive token of `family` at `generation`: `dt_<family>.<generation>.<nonce><tag>`, the tag
+/// `master`'s over the three ([`rowsig::token_tag`]), so a token newer than its family's row is
+/// still known as ours ([`tagged_generation`]).
+pub(crate) fn new_token(master: &MasterKey, family: &str, generation: i64) -> String {
+    let mut tail = azlin_proto::random_vec(TOKEN_NONCE);
+    let tag = rowsig::token_tag(master, family, generation, &tail);
+    tail.extend_from_slice(&tag);
+    format!("dt_{family}.{generation}.{}", azlin_proto::b64url(&tail))
+}
+
+/// The family and the generation of `token` when one of `masters` tagged it; none for a token
+/// without a tag (made before the tags), another form, or a tag that does not check.
+pub(crate) fn tagged_generation(masters: &[MasterKey], token: &str) -> Option<(String, i64)> {
+    let mut parts = token.strip_prefix("dt_")?.splitn(3, '.');
+    let family = parts.next()?;
+    let generation: i64 = parts.next()?.parse().ok()?;
+    let tail = azlin_proto::b64url_decode(parts.next()?)?;
+    if tail.len() != TOKEN_NONCE + TOKEN_TAG {
+        return None;
+    }
+    let (nonce, tag) = tail.split_at(TOKEN_NONCE);
+    rowsig::token_tag_ok(masters, family, generation, nonce, tag)
+        .then(|| (family.to_string(), generation))
 }
 
 /// A token family for `member`, not written yet: its first token, its id and the statements that
@@ -225,7 +248,7 @@ pub(crate) fn plan_family(
     now: i64,
 ) -> PlannedFamily {
     let family = azlin_proto::random_id("f_");
-    let token = new_token(&family, 0);
+    let token = new_token(master, &family, 0);
     // a day's start only (D37): a family's times never line up with anything to the second
     let day = azlin_proto::time::day_start(now);
     let row = FamilyRow {
@@ -428,7 +451,78 @@ async fn authenticate_as<H: HttpPost>(
             "an old token was reused: the device must sign in again",
         ));
     }
+    // A token newer than its family's row that a token master tagged: the row is behind, not the
+    // token (the control database restored from an older export, DOCS27 #5). The family is
+    // re-anchored on it and the row's token counted as rotated away, so the device goes on and a
+    // later use of anything older is a reuse as before. A token without a tag (made before the
+    // tags) or with a forged one stays unknown.
+    if let Some((_, generation)) = tagged_generation(&masters, token)
+        .filter(|(fam, g)| *fam == f.family && *g > f.generation)
+    {
+        return reanchor(svc, drive, &seen, &h, generation, now).await;
+    }
     Err(Response::error(401, "unauthorized", "unknown token"))
+}
+
+/// Moves the family `seen` of `drive` on to the presented token (hash `h`, `generation`) and
+/// returns its caller: a compare-and-swap on the row as it was seen, with a line in the drive's
+/// log.
+async fn reanchor<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    seen: &VerifiedFamily,
+    h: &str,
+    generation: i64,
+    now: i64,
+) -> Result<Caller, Response> {
+    let f = seen.row();
+    let mut used: Vec<String> = f
+        .used_hashes
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    used.push(f.current_hash.clone());
+    while used.len() > USED_HASHES_KEPT {
+        used.remove(0);
+    }
+    let new = FamilyRow {
+        current_hash: h.to_string(),
+        generation,
+        used_hashes: used.join(","),
+        last_used_at: Some(azlin_proto::time::day_start(now)),
+        current_used: true,
+        ..f.clone()
+    };
+    let master = svc.current_master().await?;
+    let detail = format!(
+        "a token of generation {generation} came while the row knew {}: the control database was behind it (restored); the family goes on from it",
+        f.generation
+    );
+    let rows = svc
+        .db
+        .transaction(&[
+            rowsig::family_rotate(&master, seen, &new),
+            Stmt::new(
+                "insert into lockdown_log(drive, at, action, authorized_by, detail) select ?, ?, ?, ?, ? where changes() = 1",
+                args![drive, now, "token_reanchored", f.member.as_str(), detail],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    if rows.first().map_or(0, |r| r.affected_rows) != 1 {
+        return Err(changed_meanwhile());
+    }
+    let mac = rowsig::row_mac(&master, &rowsig::family_msg(&new));
+    let member = new.member.clone();
+    let seen = VerifiedFamily::check(std::slice::from_ref(&master), new, Some(&mac))
+        .ok_or_else(|| Response::error(500, "internal", "the re-anchored family does not verify"))?;
+    Ok(Caller {
+        family: seen.row().family.clone(),
+        member,
+        seen,
+        presented: Presented::Current,
+    })
 }
 
 /// Whether the drive is paid at `now`, or unpaid within its read-only grace, or locked: its
@@ -527,7 +621,8 @@ async fn rotation<H: HttpPost>(
 ) -> Result<(Stmt, String, i64), Response> {
     let old = caller.seen.row();
     let gen = old.generation + 1;
-    let token = new_token(&old.family, gen);
+    let master = svc.current_master().await.map_err(not_spent)?;
+    let token = new_token(&master, &old.family, gen);
     let mut used: Vec<String> = old
         .used_hashes
         .split(',')
@@ -555,7 +650,6 @@ async fn rotation<H: HttpPost>(
         ..old.clone()
     };
     // MAC'd again (AZLINSEC17 F25)
-    let master = svc.current_master().await.map_err(not_spent)?;
     Ok((
         rowsig::family_rotate(&master, &caller.seen, &new),
         token,

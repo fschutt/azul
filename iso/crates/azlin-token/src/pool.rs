@@ -221,7 +221,7 @@ pub async fn provision<H: HttpPost>(
         let id = azlin_proto::random_id("d_");
         let bucket = format!("d-{}", &id[2..]);
         let family = azlin_proto::random_id("f_");
-        let token = drives::new_token(&family, 0);
+        let token = drives::new_token(&master, &family, 0);
         let slot = azlin_proto::random_id("p_");
         let sealed = seal_slot(&key, &slot, &id, &token);
         let row = Bucket {

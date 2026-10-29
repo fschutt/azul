@@ -1348,6 +1348,42 @@ fn mac_key(master: &MasterKey) -> [u8; 32] {
     blake3::derive_key("azlin token row mac v1", &master.key)
 }
 
+/// The key a drive token's tag is made with: the master's own, apart from the rows' MAC key.
+fn token_tag_key(master: &MasterKey) -> [u8; 32] {
+    blake3::derive_key("azlin drive token tag v1", &master.key)
+}
+
+/// The tag a drive token carries after its nonce (`dt_<family>.<generation>.<nonce><tag>`): the
+/// first 16 bytes of HMAC-SHA256 under `master` over the family, the generation and the nonce.
+/// With it a token is known as one this server made even when its family's row does not know it
+/// yet: the control database restored from an export older than the token.
+#[must_use]
+pub fn token_tag(master: &MasterKey, family: &str, generation: i64, nonce: &[u8]) -> [u8; 16] {
+    let msg = Msg::new("drive_token")
+        .text(family)
+        .int(generation)
+        .text(&crate::hex(nonce))
+        .bytes();
+    let mac = crate::hmac_sha256(&token_tag_key(master), &msg);
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&mac[..16]);
+    tag
+}
+
+/// Whether `tag` is [`token_tag`] under one of `masters`.
+#[must_use]
+pub fn token_tag_ok(
+    masters: &[MasterKey],
+    family: &str,
+    generation: i64,
+    nonce: &[u8],
+    tag: &[u8],
+) -> bool {
+    masters
+        .iter()
+        .any(|m| crate::ct_eq(&token_tag(m, family, generation, nonce), tag))
+}
+
 /// The MAC of a token-server row under `master`'s generation: `g<N>:<hex HMAC-SHA256>`.
 pub fn row_mac(master: &MasterKey, msg: &[u8]) -> String {
     let mac = crate::hmac_sha256(&mac_key(master), msg);

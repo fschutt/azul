@@ -397,3 +397,86 @@ fn the_retention_keeps_idle_families_of_paid_drives() {
     );
     assert!(idle.args.contains(&cutoff), "{:?}", idle.args);
 }
+
+/// DOCS27 #5: the control database restored from an export older than the device's token. The
+/// device presents a token of a generation its family's row never saw; the token's tag shows a
+/// token master made it, so the family is re-anchored on it (the restored row's token counted as
+/// rotated away, a line in the drive's log) and the refresh goes on from there. A forged tag, a
+/// token without one, another master's and a generation the row knows already stay unknown.
+#[test]
+fn after_a_restore_a_newer_token_of_ours_re_anchors_its_family() {
+    let restored = held_family(true);
+    let newer = crate::drives::new_token(&master(), "f_r", 4);
+    let (r, sent, seen) = refresh_once(&restored, &newer);
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(!revoked(&seen));
+    let updates: Vec<&J> = sent
+        .iter()
+        .filter(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update drive_tokens set current_hash"))
+        })
+        .collect();
+    let anchored = updates
+        .iter()
+        .find(|s| int_of(&s["args"][1]) == 4)
+        .expect("the family re-anchored at generation 4");
+    assert_eq!(text_of(&anchored["args"][0]), token_hash(&newer));
+    assert!(
+        text_of(&anchored["args"][2]).ends_with(&token_hash(HELD)),
+        "the restored row's token is rotated away"
+    );
+    let logged = sent.iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.starts_with("insert into lockdown_log"))
+            && text_of(&s["args"][2]) == "token_reanchored"
+    });
+    assert!(logged, "{sent:#?}");
+    // the refresh rotates on from the re-anchored generation
+    assert!(
+        updates.iter().any(|s| int_of(&s["args"][1]) == 5),
+        "{updates:#?}"
+    );
+    let next = body["drive_token"].as_str().expect("the next token");
+    assert!(next.starts_with("dt_f_r.5."), "{next}");
+    assert!(crate::drives::tagged_generation(&[master()], next).is_some());
+
+    for unknown in [
+        format!("dt_f_r.4.{}", azlin_proto::b64url(&[0u8; 28])),
+        "dt_f_r.4.untagged-token".to_string(),
+        crate::drives::new_token(&MasterKey::new(9, [3; 32]), "f_r", 4),
+        crate::drives::new_token(&master(), "f_r", 1),
+        crate::drives::new_token(&master(), "f_other", 4),
+    ] {
+        let (r, sent, seen) = refresh_once(&restored, &unknown);
+        assert_eq!(r.status, 401, "{unknown}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "unauthorized", "{unknown}");
+        assert!(!revoked(&seen), "{unknown}");
+        assert!(
+            !sent.iter().any(|s| s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update drive_tokens"))),
+            "{unknown}: nothing re-anchored"
+        );
+    }
+}
+
+/// A token carries its family, its generation and a tag only a token master makes.
+#[test]
+fn a_drive_token_carries_a_tag_of_its_family_and_generation() {
+    let t = crate::drives::new_token(&master(), "f_r", 7);
+    assert!(t.starts_with("dt_f_r.7."), "{t}");
+    assert_eq!(
+        crate::drives::tagged_generation(&[master()], &t),
+        Some(("f_r".to_string(), 7))
+    );
+    assert_ne!(t, crate::drives::new_token(&master(), "f_r", 7), "a fresh nonce each time");
+    // the generation or the family changed in the token: the tag no longer checks
+    let moved = t.replacen("dt_f_r.7.", "dt_f_r.8.", 1);
+    assert_eq!(crate::drives::tagged_generation(&[master()], &moved), None);
+    let other = t.replacen("dt_f_r.", "dt_f_x.", 1);
+    assert_eq!(crate::drives::tagged_generation(&[master()], &other), None);
+}
