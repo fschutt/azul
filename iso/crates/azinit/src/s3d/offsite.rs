@@ -2469,8 +2469,9 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
     };
     let info: serde_json::Value =
         serde_json::from_slice(&info).map_err(|e| format!("its .json: {e}"))?;
-    let want = info["blake3"]
-        .as_str()
+    let want = info
+        .get("blake3")
+        .and_then(|b| b.as_str())
         .ok_or("its .json names no BLAKE3")?
         .to_string();
     let body = dav

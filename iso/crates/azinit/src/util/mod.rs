@@ -51,10 +51,7 @@ pub fn raise_nofile(want: u64) -> Result<u64, String> {
         return Ok(had.current.unwrap_or(u64::MAX));
     }
     // root may raise the hard limit too; an unlimited one stays unlimited
-    let maximum = match had.maximum {
-        None => None,
-        Some(h) => Some(h.max(want)),
-    };
+    let maximum = had.maximum.map(|h| h.max(want));
     if setrlimit(
         Resource::Nofile,
         Rlimit {

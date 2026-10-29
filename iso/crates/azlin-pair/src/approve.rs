@@ -964,7 +964,9 @@ impl Asked {
                 let fields: Vec<(&str, &str)> = lines
                     .map(|l| l.split_once('=').unwrap_or((l, "")))
                     .collect();
-                let want = &KEYS[..KEYS.len() - PHONE_KEYS.len()];
+                let want = KEYS
+                    .get(..KEYS.len().saturating_sub(PHONE_KEYS.len()))
+                    .unwrap_or_default();
                 if fields.len() != want.len() || fields.iter().zip(want).any(|((k, _), w)| k != w) {
                     return Err(mismatch("the statement's lines are not the requester's"));
                 }

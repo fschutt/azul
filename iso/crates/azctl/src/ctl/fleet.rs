@@ -3179,11 +3179,11 @@ mod move_tests {
         );
         assert!(named_host_keys(&Value::Null).is_empty(), "none named");
         assert_eq!(
-            fingerprints(&[key.clone()]),
+            fingerprints(std::slice::from_ref(&key)),
             vec!["SHA256:oVPQYkr593fzpWPQTDMTs6Ho6Si4IbAsuEuPrYxGGec".to_string()]
         );
         assert_eq!(
-            known_hosts_text("203.0.113.10", &[key.clone()]),
+            known_hosts_text("203.0.113.10", std::slice::from_ref(&key)),
             format!("203.0.113.10 {key}\n")
         );
         let known = Path::new("/tmp/rescue.known_hosts");

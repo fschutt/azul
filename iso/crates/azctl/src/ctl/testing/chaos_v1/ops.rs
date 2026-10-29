@@ -1168,7 +1168,7 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
     let base = rss_of(pid);
     let reading = r.cx.hold(30);
     let mut tasks = Vec::new();
-    for (key, _) in objects.iter().cloned() {
+    for key in objects.iter().map(|(k, _)| k.clone()) {
         let t = t.clone();
         tasks.push(tokio::spawn(async move {
             let req = t.client.get_object((t.now)(), &key, None, vec![]);

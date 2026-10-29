@@ -50,7 +50,9 @@ fn map_of(servers: &[&Node], key: &MapKey, t: i64) -> (Arc<MapState>, MapRow) {
     let row = key.sign(&m).unwrap();
     let state = MapState::load("eu1", vec![key.pin(0)], false, None);
     assert_eq!(
-        state.judge(&[key.root_row(t)], &[row.clone()], t).took,
+        state
+            .judge(&[key.root_row(t)], std::slice::from_ref(&row), t)
+            .took,
         Some(1)
     );
     (Arc::new(state), row)

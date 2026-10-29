@@ -531,8 +531,12 @@ mod tests {
         let (pinned, other) = (ca("our libsql"), ca("another trusted root"));
         let at_other = serve(&other).await;
         let url = format!("https://localhost:{at_other}");
-        let client =
-            crate::util::http::control_client_trusting(&url, None, None, &[pinned.pem.clone()]);
+        let client = crate::util::http::control_client_trusting(
+            &url,
+            None,
+            None,
+            std::slice::from_ref(&pinned.pem),
+        );
         let err = client
             .query("select 1", vec![])
             .await

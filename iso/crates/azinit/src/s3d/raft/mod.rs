@@ -507,11 +507,11 @@ impl RaftNode {
     /// (a new one, or one that lost both log copies) grants none for two election timeouts unless
     /// it has heard from a leader: before the loss it may have voted for another candidate in
     /// the same term, and two votes of one voter in one term can make two leaders (R37). Then
-    /// openraft decides.
+    /// openraft decides (its error boxed: it is large).
     pub async fn vote(
         &self,
         req: openraft::raft::VoteRequest<u64>,
-    ) -> Result<openraft::raft::VoteResponse<u64>, RaftError<u64>> {
+    ) -> Result<openraft::raft::VoteResponse<u64>, Box<RaftError<u64>>> {
         if let Some(until) = self.no_votes_until {
             let m = self.metrics();
             if tokio::time::Instant::now() < until && m.current_leader.is_none() {
@@ -522,7 +522,7 @@ impl RaftNode {
                 });
             }
         }
-        self.handle().vote(req).await
+        self.handle().vote(req).await.map_err(Box::new)
     }
 
     /// Forces a snapshot now (`/admin/snapshot`; the chaos "snapshot + log truncation" scenarios).
@@ -718,13 +718,14 @@ mod tests {
                 }
             }
         }
-        let db = sm.lock();
-        assert!(
-            db.object("b", "k2", false).unwrap().is_some(),
-            "the entry the full disk held up applied: never skipped"
-        );
-        assert!(db.object("b", "k3", false).unwrap().is_some());
-        drop(db);
+        {
+            let db = sm.lock();
+            assert!(
+                db.object("b", "k2", false).unwrap().is_some(),
+                "the entry the full disk held up applied: never skipped"
+            );
+            assert!(db.object("b", "k3", false).unwrap().is_some());
+        }
         node.shutdown().await;
     }
 
