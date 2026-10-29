@@ -781,6 +781,16 @@ fn the_dev_token_server_sells_through_the_payment_sandbox() {
         every(&sandbox, "--webhook-url"),
         ["http://127.0.0.1:8081/v1/webhook/{provider}"]
     );
+    // a release azctl or AzCtl starts it: the local test stack opts in, nothing else does
+    assert!(
+        sandbox.iter().any(|a| a == "--local-test-stack"),
+        "{sandbox:?}"
+    );
+    let cfg = crate::pay_sandbox::config(&sandbox[1..]).expect("the stack's arguments read");
+    assert!(cfg.local_test_stack, "{sandbox:?}");
+    let plain = crate::pay_sandbox::config(&["--port".to_string(), "8784".to_string()])
+        .expect("reads");
+    assert!(!plain.local_test_stack, "only the stack opts in");
 }
 
 /// The plan names the database the control plane runs on: AzCtl's own stand-in for Turso by
