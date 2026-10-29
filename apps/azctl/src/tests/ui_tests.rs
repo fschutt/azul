@@ -100,19 +100,21 @@ fn message<'a>(source: &'a str, key: &str) -> Option<&'a str> {
     source.lines().find_map(|l| l.strip_prefix(head.as_str()))
 }
 
-/// Every button says in its tooltip what a click does: `<label>-tip` in English and German, in
-/// one sentence without placeables (a button's tooltip is shown without arguments).
+/// A button's tooltip, where it has one, is `<label>-tip` in English and German without
+/// placeables (a button's tooltip is shown without arguments).
 #[test]
-fn every_button_says_in_its_tooltip_what_a_click_does() {
+fn a_buttons_tooltip_where_it_has_one_takes_no_arguments() {
+    // a tooltip only where the label alone is not clear (the resources' text rules): a button
+    // without a `-tip` has none
     let labels = button_labels();
     assert!(labels.len() > 50, "the scan found the buttons: {}", labels.len());
     for (lang, source) in [("en", crate::l10n::EN), ("de", crate::l10n::DE)] {
         for (file, label) in &labels {
             let key = format!("{label}-tip");
             let Some(words) = message(source, &key) else {
-                panic!("{lang}: {file}: the button {label} has no {key}");
+                continue;
             };
-            assert!(!words.contains("{ $"), "{lang}: {key} needs no arguments: {words}");
+            assert!(!words.contains("{ $"), "{lang}: {file}: {key} needs no arguments: {words}");
         }
     }
 }
@@ -122,9 +124,10 @@ fn every_button_says_in_its_tooltip_what_a_click_does() {
 fn a_buttons_tooltip_is_its_labels_tip_message() {
     crate::l10n::in_english();
     assert_eq!(
-        button_tip("azctl-frame-refresh").as_deref(),
-        Some("Fetches the page's data again.")
+        button_tip("azctl-trouble-rebuild").as_deref(),
+        Some("Makes the local environment anew for this version and starts it; its test data and test drives go.")
     );
+    assert_eq!(button_tip("azctl-frame-refresh"), None, "a label that says it all has none");
     assert_eq!(button_tip("azctl-word-yes"), None, "a key without a tip");
     assert_eq!(button_tip("Refresh"), None, "a name");
 }

@@ -2,6 +2,13 @@
 # (src/tests/l10n_tests.rs); appkit's words (`kit-...`) are registered with these.
 # Grouped by page. What azctl's documents say (names, hints, log lines) is data, not here.
 
+# Text rules (owner, 2026-10-29), for every word below:
+# 1. Say what a thing is or what an action changes; never explain the window (no "click", "below", "Details says why", "tries again").
+# 2. A banner's title names what failed in plain words ("Couldn't load status"); a second line only for a fact the title lacks.
+# 3. A tooltip only where the label alone isn't clear: what the action changes and how to undo it, never the label again.
+# 4. One place per control and per fact on a page; a page's header is its name plus at most one status fact.
+# 5. No filler or empathy ("please", "just", "simply", "don't worry"); German says the same as English, with "Sie".
+
 ## The pages (the sidebar, the window title)
 azctl-page-overview = Overview
 azctl-page-connections = Connections
@@ -86,73 +93,44 @@ azctl-env-source-fallback = default
 
 ## Every page's frame: the title row, what shows before the data, the banners
 azctl-frame-refresh = Refresh
-azctl-frame-refresh-tip = Fetches the page's data again.
 azctl-frame-fetched = fetched { $time } UTC, { $ago }
 azctl-frame-fetched-again = { $fetched }; fetching again…
 azctl-frame-fetching = fetching…
-azctl-frame-no-data = no data
 azctl-frame-not-fetched = not fetched yet
-azctl-frame-waiting-env = waiting for azctl's environment
-azctl-frame-on-buttons = runs on its buttons
 azctl-frame-fetching-what = Fetching { $what }…
-azctl-frame-fetching-bg = This runs in the background.
-azctl-frame-none = No { $what }
-azctl-frame-none-why = The banner above says why. Refresh tries again.
 azctl-frame-none-yet = No { $what } yet
-azctl-frame-refresh-fetches = Refresh fetches it.
 azctl-frame-findings = { $what }: some checks need your attention
-azctl-frame-findings-detail = The list below says what was found and how to fix it.
 azctl-frame-halfway = Done before it stopped:
 azctl-frame-finishes = Left to do: { $next }
 azctl-frame-dismiss = Dismiss
-azctl-frame-dismiss-tip = Hides this message.
 azctl-frame-running = Running: { $label } ({ $duration })
 azctl-frame-running-name = Running { $label }
 azctl-frame-cancel = Cancel
 azctl-frame-cancel-tip = Stops this task at its next step.
 
-## What an error document's kind means, and the hint under it
-azctl-err-usage = Internal error: AzCtl sent a request azctl does not accept
-azctl-err-needs-confirmation = Needs a confirmation
-azctl-err-no-environment = Local environment stopped
+## Banners: what could not be loaded, and the one button that helps
 azctl-err-not-configured = Setup needed
-azctl-err-not-found = Not found
-azctl-err-refused = Refused
-azctl-err-unreachable = Unreachable
-azctl-err-denied = Denied
-azctl-err-failed = Failed
-azctl-hint-usage = Please report this with its details.
-azctl-hint-needs-confirmation = Plan it first, then confirm.
-azctl-hint-no-environment = Start it in the sidebar, or switch to a real environment (Settings > Environment).
-azctl-hint-not-configured = Something is not set up yet; Details says what.
-azctl-hint-not-found = No such thing; check the name.
-azctl-hint-refused = The action was held back; Details says why.
-azctl-hint-unreachable = The control database, a server or a provider did not answer. Network shows which.
-azctl-hint-denied = The control database or a provider refused the stored credentials (Keys & secrets).
-azctl-hint-failed = It failed; Details says why.
 azctl-trouble-local-down = The local environment is not running
-azctl-trouble-local-down-why = Start it to see its data here.
 azctl-trouble-db-silent = The control database does not answer
 azctl-trouble-db-silent-at = The control database does not answer ({ $host })
-azctl-trouble-db-silent-why = Check the internet connection, or the database's address under Setup.
 azctl-trouble-db-denied = The control database refused the stored key
-azctl-trouble-db-denied-why = Check the database's key under Setup.
+azctl-trouble-db-old = The local database is from an older version
+azctl-trouble-db-tables = The control database is missing tables
 azctl-trouble-db-schema = This control database does not fit this AzCtl
 azctl-trouble-db-schema-why = A newer AzCtl made it, or it needs a step this AzCtl does not have. Update AzCtl, then open it again.
 azctl-trouble-db-empty = The control database isn't set up yet
-azctl-trouble-db-empty-why = Setup applies its schema; then this page fills.
 azctl-schema-notice = The control database was brought to this version
 azctl-schema-rebuilt = The local database was rebuilt for this version; the old one is kept as { $path }. Start brings the local environment back on it.
 azctl-schema-migrated = The control database was brought up to date (schema { $from } to { $to })
 azctl-trouble-silent-at = { $host } does not answer
-azctl-trouble-start = Start
-azctl-trouble-start-tip = Starts the local test environment; a kept one comes back with its data.
+azctl-trouble-load-failed = Couldn't load { $what }
+azctl-trouble-not-set-up = Not set up yet: { $what }
+azctl-trouble-usage = A bug in AzCtl: it asked azctl something azctl does not take.
 azctl-trouble-open-setup = Open Setup
-azctl-trouble-open-setup-tip = Opens Setup, where the control database's address and key are set.
+azctl-trouble-rebuild = Rebuild
+azctl-trouble-rebuild-tip = Makes the local environment anew for this version and starts it; its test data and test drives go.
 azctl-trouble-details = Details
-azctl-trouble-details-tip = Shows the full error message.
 azctl-trouble-hide-details = Hide details
-azctl-trouble-hide-details-tip = Hides the full error message.
 
 ## A plan's confirm
 azctl-confirm-cancel = Cancel

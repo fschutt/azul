@@ -760,26 +760,10 @@ pub fn meter(fill: f64, marks: &[f64], tone: Tone, label: &str) -> Dom {
 
 // ==== Banners and progress ====
 
-/// The words of an error kind: a key of the resources.
-#[must_use]
-pub fn kind_words(kind: &str) -> &'static str {
-    match kind {
-        "usage" => "azctl-err-usage",
-        "needs_confirmation" => "azctl-err-needs-confirmation",
-        "no_environment" => "azctl-err-no-environment",
-        "not_configured" => "azctl-err-not-configured",
-        "not_found" => "azctl-err-not-found",
-        "refused" => "azctl-err-refused",
-        "unreachable" => "azctl-err-unreachable",
-        "denied" => "azctl-err-denied",
-        _ => "azctl-err-failed",
-    }
-}
-
-/// An error document as a banner in plain words ([`crate::trouble::banner`]): a title, one
-/// sentence, the one button that helps (start the local environment, open Setup), and azctl's
-/// own message only under Details (`key` keeps its toggle). A run that stopped halfway lists
-/// what it had changed.
+/// An error document as a banner in plain words ([`crate::trouble::banner`]): a title that names
+/// what could not be loaded, a second line only for a fact the title lacks, the one button that
+/// helps (rebuild an outdated local database, open Setup), and azctl's own message only under
+/// Details (`key` keeps its toggle). A run that stopped halfway lists what it had changed.
 #[must_use]
 pub fn error_banner(s: &AzCtl, app: &RefAny, key: &str, what: &str, f: &Failure) -> Dom {
     let b = crate::trouble::banner(what, f, s.env_or_dev());
@@ -792,10 +776,10 @@ pub fn error_banner(s: &AzCtl, app: &RefAny, key: &str, what: &str, f: &Failure)
         let label = if open { "azctl-trouble-hide-details" } else { "azctl-trouble-details" };
         head.push(button(label, &format!("{}-{}", ids::ERROR_DETAILS, slug_of(key)), app, Act::Details(key.to_string())));
     }
-    let mut lines = vec![
-        hrow("gap: 8px; align-items: center; flex-wrap: wrap;", head),
-        para(b.sentence, "overflow-wrap: anywhere;"),
-    ];
+    let mut lines = vec![hrow("gap: 8px; align-items: center; flex-wrap: wrap;", head)];
+    if !b.sentence.is_empty() {
+        lines.push(para(b.sentence, "overflow-wrap: anywhere;"));
+    }
     // a run that stopped halfway: what it had changed, and what is left to do by hand
     if !f.completed.is_empty() {
         let mut done = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HALFWAY));
@@ -822,26 +806,24 @@ fn slug_of(key: &str) -> String {
     key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The button of a banner's `fix`: Start (a kept environment again with its data, else a new
-/// one as last chosen) or Open Setup at the control database.
+/// The button of a banner's `fix`: Rebuild (the local environment made anew for this version,
+/// after its plan) or Open Setup at the control database or its tables.
 fn fix_button(s: &AzCtl, app: &RefAny, fix: crate::trouble::Fix, key: &str) -> Dom {
     let id = format!("{}-{}", ids::ERROR_FIX, slug_of(key));
     match fix {
-        crate::trouble::Fix::Start => {
-            let state = s.light().state;
-            if state.busy() {
+        crate::trouble::Fix::Rebuild => {
+            if s.light().state.busy() {
                 return unable(fix.label(), "azctl-light-busy", &id);
             }
-            let act = if matches!(state, LocalState::Down | LocalState::Degraded) {
-                Act::LocalResume
-            } else {
-                Act::LocalUp
-            };
-            primary(fix.label(), &id, app, act)
+            primary(fix.label(), &id, app, Act::LocalRebuild)
         }
         crate::trouble::Fix::OpenSetup => {
             let control = crate::setup::section_of("control").unwrap_or(0);
             primary(fix.label(), &id, app, Act::Section(Page::Setup, control))
+        }
+        crate::trouble::Fix::OpenTables => {
+            let tables = crate::setup::section_of("tables").unwrap_or(0);
+            primary(fix.label(), &id, app, Act::Section(Page::Setup, tables))
         }
     }
 }
@@ -856,30 +838,38 @@ pub fn findings_banner(what: &str) -> Dom {
                 t_args("azctl-frame-findings", &[("what", Arg::from(t_label(what)))]),
                 look::BANNER_TITLE,
             ),
-            para(tr("azctl-frame-findings-detail"), ""),
         ],
     )
     .with_id(ids::id(ids::FINDINGS))
 }
 
-/// The last action's outcome on its page, with a Dismiss.
+/// The banner key of the outcome's Details toggle.
+pub const OUTCOME_DETAILS: &str = "outcome";
+
+/// The last action's outcome on its page, with a Dismiss; azctl's own message of a failure only
+/// under Details.
 #[must_use]
-pub fn outcome_banner(o: &Outcome, app: &RefAny) -> Dom {
+pub fn outcome_banner(s: &AzCtl, o: &Outcome, app: &RefAny) -> Dom {
     let tone = if o.ok { look::BANNER_OK } else { look::BANNER_BAD };
-    let mut col = vcol(
-        &format!("{} {tone}", look::BANNER),
-        vec![hrow(
-            "",
-            vec![
-                para(o.title.clone(), look::BANNER_TITLE),
-                spacer(),
-                button("azctl-frame-dismiss", ids::OUTCOME_DISMISS, app, Act::DismissOutcome),
-            ],
-        )],
-    )
-    .with_id(ids::id(ids::OUTCOME));
+    let open = s.details.contains(OUTCOME_DETAILS);
+    let mut head = vec![para(o.title.clone(), look::BANNER_TITLE), spacer()];
+    if !o.details.is_empty() {
+        let label = if open { "azctl-trouble-hide-details" } else { "azctl-trouble-details" };
+        head.push(button(
+            label,
+            &format!("{}-{}", ids::ERROR_DETAILS, OUTCOME_DETAILS),
+            app,
+            Act::Details(OUTCOME_DETAILS.to_string()),
+        ));
+    }
+    head.push(button("azctl-frame-dismiss", ids::OUTCOME_DISMISS, app, Act::DismissOutcome));
+    let mut col = vcol(&format!("{} {tone}", look::BANNER), vec![hrow("gap: 8px; align-items: center; flex-wrap: wrap;", head)])
+        .with_id(ids::id(ids::OUTCOME));
     for l in &o.lines {
         col.add_child(para(l.clone(), "overflow-wrap: anywhere;"));
+    }
+    if open && !o.details.is_empty() {
+        col.add_child(para(o.details.clone(), &format!("{} overflow-wrap: anywhere;", look::QUIET)).with_id(ids::id(ids::ERROR_TEXT)));
     }
     col
 }

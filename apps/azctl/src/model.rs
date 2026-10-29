@@ -2146,22 +2146,6 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
     }
 }
 
-/// What AzCtl tells the operator about an error kind (the contract's table).
-#[must_use]
-pub fn hint(kind: &str) -> &'static str {
-    match kind {
-        "usage" => "azctl-hint-usage",
-        "needs_confirmation" => "azctl-hint-needs-confirmation",
-        "no_environment" => "azctl-hint-no-environment",
-        "not_configured" => "azctl-hint-not-configured",
-        "not_found" => "azctl-hint-not-found",
-        "refused" => "azctl-hint-refused",
-        "unreachable" => "azctl-hint-unreachable",
-        "denied" => "azctl-hint-denied",
-        _ => "azctl-hint-failed",
-    }
-}
-
 // ==== images (release images in Turso, signed in AzCtl) ====
 
 // `image list` is the library's own struct (azctl::api), the same the CLI prints as JSON.

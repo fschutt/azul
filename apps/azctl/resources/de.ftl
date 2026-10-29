@@ -1,5 +1,12 @@
 # AzCtls Texte. Dieselben Schlüssel wie en.ftl (src/tests/l10n_tests.rs).
 
+# Textregeln (Inhaber, 2026-10-29), für jedes Wort unten:
+# 1. Sagen, was etwas ist oder was eine Aktion ändert; nie das Fenster erklären (kein „klicken“, „unten“, „die Details sagen, warum“, „versucht es erneut“).
+# 2. Der Titel eines Hinweises nennt in einfachen Worten, was fehlschlug („Konnte Status nicht laden“); eine zweite Zeile nur für eine Tatsache, die der Titel nicht hat.
+# 3. Ein Tooltip nur, wo die Beschriftung allein nicht klar ist: was die Aktion ändert und wie man sie rückgängig macht, nie die Beschriftung noch einmal.
+# 4. Ein Ort pro Bedienelement und pro Tatsache auf einer Seite; der Kopf einer Seite ist ihr Name plus höchstens eine Zustandsangabe.
+# 5. Keine Füllwörter, kein Mitgefühl („bitte“, „einfach“, „keine Sorge“); Deutsch sagt dasselbe wie Englisch, mit „Sie“.
+
 ## Die Seiten (Seitenleiste, Fenstertitel)
 azctl-page-overview = Übersicht
 azctl-page-connections = Verbindungen
@@ -84,73 +91,44 @@ azctl-env-source-fallback = Standard
 
 ## Der Rahmen jeder Seite: Titelzeile, was vor den Daten steht, die Banner
 azctl-frame-refresh = Aktualisieren
-azctl-frame-refresh-tip = Lädt die Daten der Seite neu.
 azctl-frame-fetched = geholt { $time } UTC, { $ago }
 azctl-frame-fetched-again = { $fetched }; hole erneut…
 azctl-frame-fetching = hole…
-azctl-frame-no-data = keine Daten
 azctl-frame-not-fetched = noch nicht geholt
-azctl-frame-waiting-env = warte auf azctls Umgebung
-azctl-frame-on-buttons = läuft auf Knopfdruck
 azctl-frame-fetching-what = Hole { $what }…
-azctl-frame-fetching-bg = Das läuft im Hintergrund.
-azctl-frame-none = Keine Daten: { $what }
-azctl-frame-none-why = Der Hinweis oben sagt, warum. Aktualisieren versucht es erneut.
 azctl-frame-none-yet = Noch keine Daten: { $what }
-azctl-frame-refresh-fetches = Aktualisieren holt sie.
 azctl-frame-findings = { $what }: Einige Prüfungen brauchen Ihre Aufmerksamkeit
-azctl-frame-findings-detail = Die Liste unten sagt, was gefunden wurde und wie es zu beheben ist.
 azctl-frame-halfway = Vor dem Abbruch erledigt:
 azctl-frame-finishes = Noch zu tun: { $next }
 azctl-frame-dismiss = Schließen
-azctl-frame-dismiss-tip = Blendet diese Meldung aus.
 azctl-frame-running = Läuft: { $label } ({ $duration })
 azctl-frame-running-name = { $label } läuft
 azctl-frame-cancel = Abbrechen
 azctl-frame-cancel-tip = Bricht diese Aufgabe beim nächsten Schritt ab.
 
-## Was die Art eines Fehlers bedeutet, und der Hinweis darunter
-azctl-err-usage = Interner Fehler: AzCtl hat eine Anfrage gesendet, die azctl nicht annimmt
-azctl-err-needs-confirmation = Braucht eine Bestätigung
-azctl-err-no-environment = Lokale Umgebung gestoppt
+## Hinweise: was nicht geladen werden konnte, und der eine Knopf, der hilft
 azctl-err-not-configured = Einrichtung nötig
-azctl-err-not-found = Nicht gefunden
-azctl-err-refused = Abgelehnt
-azctl-err-unreachable = Nicht erreichbar
-azctl-err-denied = Verweigert
-azctl-err-failed = Fehlgeschlagen
-azctl-hint-usage = Bitte melden Sie das mit den Details.
-azctl-hint-needs-confirmation = Erst planen, dann bestätigen.
-azctl-hint-no-environment = Starten Sie sie in der Seitenleiste oder wechseln Sie zu einer echten Umgebung (Einstellungen > Umgebung).
-azctl-hint-not-configured = Etwas ist noch nicht eingerichtet; die Details sagen, was.
-azctl-hint-not-found = Gibt es nicht; den Namen prüfen.
-azctl-hint-refused = Die Aktion wurde zurückgehalten; die Details sagen, warum.
-azctl-hint-unreachable = Die Steuerdatenbank, ein Server oder ein Anbieter hat nicht geantwortet. Netzwerk zeigt, welcher.
-azctl-hint-denied = Die Steuerdatenbank oder ein Anbieter hat die gespeicherten Zugangsdaten abgelehnt (Schlüssel & Geheimnisse).
-azctl-hint-failed = Es ist fehlgeschlagen; die Details sagen, warum.
 azctl-trouble-local-down = Die lokale Umgebung läuft nicht
-azctl-trouble-local-down-why = Starten Sie sie, um ihre Daten hier zu sehen.
 azctl-trouble-db-silent = Die Steuerdatenbank antwortet nicht
 azctl-trouble-db-silent-at = Die Steuerdatenbank antwortet nicht ({ $host })
-azctl-trouble-db-silent-why = Prüfen Sie die Internetverbindung oder die Adresse der Datenbank in der Einrichtung.
 azctl-trouble-db-denied = Die Steuerdatenbank hat den gespeicherten Schlüssel abgelehnt
-azctl-trouble-db-denied-why = Prüfen Sie den Schlüssel der Datenbank in der Einrichtung.
+azctl-trouble-db-old = Die lokale Datenbank stammt von einer älteren Version
+azctl-trouble-db-tables = Der Steuerdatenbank fehlen Tabellen
 azctl-trouble-db-schema = Diese Steuerdatenbank passt nicht zu diesem AzCtl
 azctl-trouble-db-schema-why = Ein neueres AzCtl hat sie angelegt, oder ihr fehlt ein Schritt, den dieses AzCtl nicht kennt. Aktualisieren Sie AzCtl und öffnen Sie sie dann erneut.
 azctl-trouble-db-empty = Die Steuerdatenbank ist noch nicht eingerichtet
-azctl-trouble-db-empty-why = Die Einrichtung legt ihr Schema an; danach füllt sich diese Seite.
 azctl-schema-notice = Die Steuerdatenbank wurde auf diese Version gebracht
 azctl-schema-rebuilt = Die lokale Datenbank wurde für diese Version neu angelegt; die alte liegt unter { $path }. Starten bringt die lokale Umgebung darauf zurück.
 azctl-schema-migrated = Die Steuerdatenbank wurde aktualisiert (Schema { $from } auf { $to })
 azctl-trouble-silent-at = { $host } antwortet nicht
-azctl-trouble-start = Starten
-azctl-trouble-start-tip = Startet die lokale Testumgebung; eine erhaltene kommt mit ihren Daten zurück.
+azctl-trouble-load-failed = Konnte { $what } nicht laden
+azctl-trouble-not-set-up = Noch nicht eingerichtet: { $what }
+azctl-trouble-usage = Ein Fehler in AzCtl: Es hat azctl etwas gefragt, das azctl nicht annimmt.
 azctl-trouble-open-setup = Einrichtung öffnen
-azctl-trouble-open-setup-tip = Öffnet die Einrichtung, wo Adresse und Schlüssel der Steuerdatenbank eingetragen werden.
+azctl-trouble-rebuild = Neu aufbauen
+azctl-trouble-rebuild-tip = Legt die lokale Umgebung für diese Version neu an und startet sie; ihre Testdaten und Testlaufwerke gehen verloren.
 azctl-trouble-details = Details
-azctl-trouble-details-tip = Zeigt die vollständige Fehlermeldung.
 azctl-trouble-hide-details = Details ausblenden
-azctl-trouble-hide-details-tip = Blendet die vollständige Fehlermeldung aus.
 
 ## Die Bestätigung eines Plans
 azctl-confirm-cancel = Abbrechen

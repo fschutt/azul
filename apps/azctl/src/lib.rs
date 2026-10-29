@@ -322,6 +322,8 @@ pub struct Outcome {
     pub ok: bool,
     pub title: String,
     pub lines: Vec<String>,
+    /// azctl's own message of a failure, shown only under Details (empty: none).
+    pub details: String,
 }
 
 impl Outcome {
@@ -345,11 +347,18 @@ impl Outcome {
             ok: true,
             title,
             lines: Vec::new(),
+            details: String::new(),
         }
     }
 
+    /// A change that failed: its title, the one fact a person needs when azctl's answer names
+    /// one (the local environment does not run, a host does not answer, the database is from
+    /// an older version), what it had done before it stopped, and azctl's message under Details.
     fn failed(page: Page, title: &str, f: &Failure) -> Self {
-        let mut lines = vec![f.message.clone()];
+        let mut lines = Vec::new();
+        if let Some(fact) = failure_fact(f) {
+            lines.push(fact);
+        }
         // a run that stopped halfway: what it had changed, and what finishes it
         lines.extend(
             f.completed
@@ -360,12 +369,12 @@ impl Outcome {
         if let Some(n) = f.next.as_deref().and_then(model::next_words) {
             lines.push(t_args("azctl-frame-finishes", &[("next", Arg::from(n))]));
         }
-        lines.push(t(model::hint(&f.kind)));
         Self {
             page,
             ok: false,
             title: title.to_string(),
             lines,
+            details: f.message.clone(),
         }
     }
 
@@ -392,6 +401,7 @@ impl Outcome {
                 t_args("azctl-outcome-not-done", &[("summary", Arg::from(&a.summary))])
             },
             lines,
+            details: String::new(),
         }
     }
 
@@ -401,6 +411,7 @@ impl Outcome {
             ok: false,
             title: t("azctl-outcome-form"),
             lines: vec![why.to_string()],
+            details: String::new(),
         }
     }
 
@@ -425,7 +436,22 @@ impl Outcome {
                 t_args("azctl-outcome-not-done", &[("summary", Arg::from(&a.summary))])
             },
             lines,
+            details: String::new(),
         }
+    }
+}
+
+/// The one fact worth a line when a change failed, in the banners' words ([`crate::trouble`]):
+/// the local environment does not run, a host does not answer, the database is from an older
+/// version or lacks tables; none when azctl's message is all there is (it stays under Details).
+fn failure_fact(f: &Failure) -> Option<String> {
+    if trouble::outdated(&f.message) {
+        return Some(t("azctl-trouble-db-tables"));
+    }
+    match (f.kind.as_str(), f.address.as_deref().filter(|a| !a.trim().is_empty())) {
+        ("no_environment", _) => Some(t("azctl-trouble-local-down")),
+        ("unreachable", Some(host)) => Some(t_args("azctl-trouble-silent-at", &[("host", Arg::from(host))])),
+        _ => None,
     }
 }
 
@@ -509,6 +535,9 @@ pub struct AzCtl {
     pub map: mapedit::EditorState,
     /// The error banners whose Details are open, by banner (a slot's key, or the page's).
     pub details: std::collections::BTreeSet<String>,
+    /// Rebuild was asked: once the planned wipe of the local environment ran, it starts again as
+    /// the Local page chooses (a declined plan forgets it).
+    pub start_after_wipe: bool,
 }
 
 impl AzCtl {
@@ -784,6 +813,9 @@ pub enum Act {
     LocalResume,
     /// Delete…: the plan of `dev down --wipe`, then its confirm.
     LocalDelete,
+    /// Rebuild (a local database from an older version): the plan of `dev down --wipe`, its
+    /// confirm, then the Start as the Local page chooses.
+    LocalRebuild,
     /// An error banner's Details: shown or hidden (the banner's key).
     Details(String),
     /// Teardown: Stop, or with "wipe data" the plan of `dev down --wipe`.
@@ -1305,6 +1337,7 @@ fn request_vars(s: &AzCtl, request: &ActionRequest) -> Vec<(String, String)> {
 
 /// The confirm's Cancel (and Escape, and its close button): nothing runs.
 fn decline(s: &mut AzCtl) {
+    s.start_after_wipe = false;
     if let Some(c) = s.confirm.take() {
         println!("AZCTL_DECLINED {}", c.request.label());
         s.say(t_args("azctl-notice-not-done", &[("label", Arg::from(ui::action_words(c.request.label())))]));
@@ -1555,6 +1588,10 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             if done_action(&parsed) {
                 after_local_change(app, s, info, request.kind);
             }
+            // Rebuild's start follows a wipe that ran; one that failed forgets it
+            if request.kind == ActionKind::DevDownWipe {
+                s.start_after_wipe = false;
+            }
             if request.kind == ActionKind::ServerAdd {
                 // the wizard's next steps read the new server's id and its boot instructions
                 if let Parsed::Doc(d) = &parsed {
@@ -1626,6 +1663,10 @@ fn after_local_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, kind
             kit::set_value(&kit_ref, info, ENV_KEY, "dev");
             set_env(app, s, info, "dev", EnvSource::Setting);
             println!("AZCTL_EVERYWHERE on");
+        }
+        ActionKind::DevDownWipe if s.start_after_wipe => {
+            s.start_after_wipe = false;
+            act_on(app, s, info, Act::LocalUp);
         }
         ActionKind::DevUseDefault => {
             let before = s
@@ -2053,7 +2094,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::Refresh => fetch_page(app, s, info, page, true),
         Act::Cancel(id) => cancel_job(s, id),
-        Act::DismissOutcome => s.outcome = None,
+        Act::DismissOutcome => {
+            s.outcome = None;
+            s.details.remove(ui::OUTCOME_DETAILS);
+        }
         Act::Live(block) => fetch(
             app,
             s,
@@ -2729,6 +2773,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::LocalDown => submit(app, s, info, local::down_args(), "dev down", true),
         Act::LocalResume => submit(app, s, info, local::resume_args(), "dev up", true),
         Act::LocalDelete => plan(app, s, info, Ok(actions::dev_down_wipe())),
+        Act::LocalRebuild => {
+            s.start_after_wipe = true;
+            plan(app, s, info, Ok(actions::dev_down_wipe()));
+        }
         Act::Details(key) => {
             if !s.details.remove(&key) {
                 s.details.insert(key);
@@ -3387,6 +3435,7 @@ pub fn start() {
         stack: stackcard::StackCard::default(),
         map: mapedit::EditorState::default(),
         details: std::collections::BTreeSet::new(),
+        start_after_wipe: false,
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
@@ -3461,6 +3510,35 @@ mod tests {
         let o = Outcome::brief(Page::Local, &open, true);
         assert!(o.lines.iter().any(|l| l == "pid: 5120"), "{:?}", o.lines);
         assert!(o.lines.iter().any(|l| l.starts_with("log: ")), "{:?}", o.lines);
+    }
+
+    #[test]
+    fn a_failed_change_keeps_azctls_message_under_details_and_says_one_fact_at_most() {
+        l10n::in_english();
+        let raw = Failure {
+            kind: "failed".to_string(),
+            message: "drives ban: SQLite error: something deep in the library".to_string(),
+            ..Failure::default()
+        };
+        let o = Outcome::failed(Page::Customers, "Ban a drive failed", &raw);
+        assert!(o.lines.is_empty(), "nothing but azctl's text to say: {:?}", o.lines);
+        assert!(o.details.contains("something deep"), "the raw text under Details");
+        let old = Failure {
+            message: "no such table: drive_bans".to_string(),
+            ..raw.clone()
+        };
+        let o = Outcome::failed(Page::Customers, "Ban a drive failed", &old);
+        assert_eq!(o.lines, vec!["The control database is missing tables".to_string()]);
+        let silent = Failure {
+            kind: "unreachable".to_string(),
+            address: Some("10.0.0.7:9101".to_string()),
+            ..raw
+        };
+        let o = Outcome::failed(Page::Disks, "Show failed", &silent);
+        assert_eq!(o.lines, vec!["10.0.0.7:9101 does not answer".to_string()]);
+        for l in &o.lines {
+            assert!(!l.contains("Details"), "{l}");
+        }
     }
 
     #[test]

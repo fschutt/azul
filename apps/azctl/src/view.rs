@@ -40,18 +40,10 @@ fn main_slot(page: Page, s: &AzCtl) -> Option<String> {
     page.fetches(&s.filters).into_iter().next().map(|f| f.key)
 }
 
-/// "fetched 05:06:40 UTC, 12 s ago", "fetching...", "not fetched yet".
-fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
-    let Some(key) = key else {
-        return t("azctl-frame-on-buttons");
-    };
-    let Some(slot) = s.slots.get(key) else {
-        return if s.env.is_none() {
-            t("azctl-frame-waiting-env")
-        } else {
-            t("azctl-frame-not-fetched")
-        };
-    };
+/// "fetched 05:06:40 UTC, 12 s ago", "fetching…": when the page's data came, or that it is on
+/// its way; nothing before any came (a header says no "no data").
+fn fetched_words(s: &AzCtl, key: Option<&str>) -> Option<String> {
+    let slot = s.slots.get(key?)?;
     let when = slot.fetched_at.map(|at| {
         t_args(
             "azctl-frame-fetched",
@@ -62,10 +54,9 @@ fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
         )
     });
     match (slot.running.is_some(), when) {
-        (true, Some(w)) => t_args("azctl-frame-fetched-again", &[("fetched", Arg::from(w))]),
-        (true, None) => t("azctl-frame-fetching"),
-        (false, Some(w)) => w,
-        (false, None) => t("azctl-frame-no-data"),
+        (true, Some(w)) => Some(t_args("azctl-frame-fetched-again", &[("fetched", Arg::from(w))])),
+        (true, None) => Some(t("azctl-frame-fetching")),
+        (false, w) => w,
     }
 }
 
@@ -77,9 +68,9 @@ fn head(s: &AzCtl, app: &RefAny) -> Dom {
     if let Some(section) = s.page.sections().get(s.filters.section(s.page)) {
         children.push(para(tr(section.title), look::PAGE_SUBTITLE));
     }
-    // a page of its own words (Help) fetches nothing and says so with nothing
-    if s.page != Page::Help {
-        children.push(quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)));
+    // the one status fact a header carries: when the data came (nothing before any came)
+    if let Some(words) = fetched_words(s, key.as_deref()) {
+        children.push(quiet(words).with_id(ids::id(ids::FETCHED)));
     }
     children.push(ui::spacer());
     if s.is_live() {
@@ -635,7 +626,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         .with_id(ids::id(ids::PAGE));
     pane.add_child(head(s, app));
     if let Some(o) = s.outcome.as_ref().filter(|o| o.page == s.page) {
-        pane.add_child(ui::outcome_banner(o, app));
+        pane.add_child(ui::outcome_banner(s, o, app));
     }
     for job in s.long_jobs(s.page) {
         pane.add_child(ui::progress_panel(job, app));
@@ -707,20 +698,19 @@ pub(crate) fn page_trouble(s: &AzCtl) -> Option<&model::Failure> {
     crate::trouble::page_failure(failures, s.env_or_dev())
 }
 
-/// What a page shows before its first document (`what` names it: a key of the resources): it is
-/// on its way, the banner above says why there is none, or Refresh fetches it.
+/// What a page shows before its first document (`what` names it: a key of the resources): that
+/// it is on its way, or none yet; nothing when its fetch failed (the banner says that).
 pub(crate) fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
     let what = [("what", Arg::from(t_label(what)))];
-    let (title, detail, icon) = if s.fetching(key) {
-        (t_args("azctl-frame-fetching-what", &what), t("azctl-frame-fetching-bg"), "hourglass_empty")
+    let (title, icon) = if s.fetching(key) {
+        (t_args("azctl-frame-fetching-what", &what), "hourglass_empty")
     } else if s.slots.get(key).is_some_and(|slot| slot.error.is_some()) {
-        (t_args("azctl-frame-none", &what), t("azctl-frame-none-why"), "cloud_off")
+        return Dom::create_div().with_id(ids::id(ids::EMPTY));
     } else {
-        (t_args("azctl-frame-none-yet", &what), t("azctl-frame-refresh-fetches"), "refresh")
+        (t_args("azctl-frame-none-yet", &what), "refresh")
     };
     ShellEmptyState::create(title)
         .with_icon(icon)
-        .with_detail(detail)
         .dom()
         .with_id(ids::id(ids::EMPTY))
 }

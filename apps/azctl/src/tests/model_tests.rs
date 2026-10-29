@@ -3,12 +3,6 @@
 
 use super::*;
 
-/// The hint of `kind` in English (the module's `hint` names a key).
-fn hint(kind: &str) -> String {
-    crate::l10n::in_english();
-    azul_appkit::l10n::t(super::hint(kind))
-}
-
 macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!("../../fixtures/", $name))
@@ -715,25 +709,6 @@ fn follow_lines_are_events_and_rollups() {
 }
 
 #[test]
-fn every_error_kind_has_a_hint() {
-    for kind in [
-        "usage",
-        "needs_confirmation",
-        "no_environment",
-        "not_configured",
-        "not_found",
-        "refused",
-        "unreachable",
-        "denied",
-        "failed",
-    ] {
-        assert!(!hint(kind).is_empty(), "{kind}");
-    }
-    assert!(hint("no_environment").contains("Start"), "the light's button, not a command");
-    assert_eq!(hint("a kind from a newer azctl"), hint("failed"));
-}
-
-#[test]
 fn the_local_environments_status_says_its_state_its_processes_and_what_the_apps_use() {
     let Body::DevStatus(q) = doc(fixture!("dev-status-quick.json")).body else {
         panic!("not a dev status")
@@ -787,21 +762,6 @@ fn the_logs_of_the_local_environment_come_per_process() {
     let names: Vec<&str> = l.files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["n1", "n2", "n3", "sqld", "lb", "token", "proxy"]);
     assert_eq!(l.files[0].lines.len(), 2);
-}
-
-#[test]
-fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_command() {
-    let words = hint("no_environment");
-    assert!(words.contains("Start"), "{words}");
-    for kind in ["usage", "needs_confirmation", "no_environment", "not_configured", "denied"] {
-        assert!(!hint_has_command(kind), "{kind}: {}", hint(kind));
-    }
-}
-
-/// Whether the hint of `kind` asks the operator to type a command.
-fn hint_has_command(kind: &str) -> bool {
-    let h = hint(kind);
-    h.contains('`') || h.contains("azctl dev") || h.contains("azctl init")
 }
 
 #[test]
