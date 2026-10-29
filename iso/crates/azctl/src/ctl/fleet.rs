@@ -366,7 +366,7 @@ pub async fn token_give(
     use azlin_token::upkeep;
     let ctl = &ops.ctl;
     let n = ctl.node_by_name(node).await?;
-    let local = local_sqld(Some(&ctl.url));
+    let local = local_sqld(Some(ctl.url.as_str()));
     let mut a = Action::new(
         "node token give",
         dry_run,
@@ -396,7 +396,7 @@ pub async fn token_give(
             out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}"))
         })?;
         let ends = azinit::util::now() + i64::from(upkeep::NODE_TOKEN_DAYS) * 86_400;
-        super::control::mint_jwt(&seed, "rw", ends, Some(&n.name))?
+        super::control::mint_jwt(&seed, "rw", ends, Some(n.name.as_str()))?
     } else {
         let platform = super::secrets::turso_platform(cfg, env).ok_or_else(|| {
             out::err(
