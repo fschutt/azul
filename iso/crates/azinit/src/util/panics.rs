@@ -165,10 +165,10 @@ mod tests {
             1
         })
         .await;
-        let Err(Panicked(why)) = boom else {
-            panic!("not caught: {boom:?}")
-        };
-        assert!(why.contains("boom in a request"), "{why}");
+        match boom {
+            Err(Panicked(why)) => assert!(why.contains("boom in a request"), "{why}"),
+            Ok(v) => panic!("not caught: {v}"),
+        }
         assert!(!in_request(), "the guard is left");
         let outer = guard(async {
             let inner = guard(async { panic!("inner") }).await;
