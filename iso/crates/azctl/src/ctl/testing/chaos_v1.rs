@@ -6569,6 +6569,13 @@ async fn compaction(r: &Run<'_>, suite: &mut Suite) {
 
 async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
     let _objs = seed_step(r, suite, 40, 4 * 1024 * 1024).await;
+    // the engine leaves a chunk younger than the writers' straggler bound to its writer (in
+    // flight, not short): the seed ages past it first. Disks killed seconds after the seed gave a
+    // pass that straddled the kill a moment at 4 of 6, the next pass counted the young chunks as
+    // in flight (the groups' hour at risk started over), and after the clock move they were
+    // short again with a fresh hour: no page
+    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS).unwrap_or(120);
+    tokio::time::sleep(Duration::from_secs(young + 5)).await;
     suite.run("pause repair", || r.pause_repair(true)).await;
     kill_disks(r, suite, 2).await;
     suite
