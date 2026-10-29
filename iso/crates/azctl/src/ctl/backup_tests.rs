@@ -1,6 +1,7 @@
 //! `azctl backup`: Turso's tables leave as one encrypted file, and the drill proves the file loads
 //! into a database with the very rows it was made from.
 
+use azlin_proto::backup::{exported, SchemaRow};
 use azlin_proto::hrana::Value;
 
 use super::*;

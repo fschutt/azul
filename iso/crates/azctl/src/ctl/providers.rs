@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 pub use adapter::{Adapter, Product, RentedServer, ServerKind};
 pub use configured::{Configured, ProviderConfig};
-pub use schema::{Capability, ProviderType};
+pub use schema::Capability;
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
@@ -44,6 +44,7 @@ pub enum Credential {
 /// How a call authenticates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {
+    #[cfg_attr(not(test), allow(dead_code))]
     None,
     /// HTTP basic.
     Basic {

@@ -46,7 +46,7 @@ pub struct Ops {
 #[derive(Clone)]
 pub struct AdminEndpoint {
     pub url: String,
-    pub key: [u8; 32],
+    /// Takes only the certificate with the node's key.
     client: reqwest::Client,
 }
 
@@ -80,7 +80,7 @@ impl AdminEndpoint {
             .use_preconfigured_tls(tls)
             .build()
             .map_err(|e| format!("the admin port's TLS client: {e}"))?;
-        Ok(AdminEndpoint { url, key, client })
+        Ok(AdminEndpoint { url, client })
     }
 
     /// The pinned client.

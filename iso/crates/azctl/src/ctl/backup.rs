@@ -21,8 +21,8 @@ use super::control::Ctl;
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
-    digest, expired, export_day, exported, file_name, quote_ident, Export, SchemaRow, TableDump,
-    FORMAT, MAX_EXPORT_BYTES, PAGE,
+    digest, expired, export_day, file_name, quote_ident, Export, TableDump, FORMAT,
+    MAX_EXPORT_BYTES, PAGE,
 };
 
 /// A restore goes into an empty database, or with `force` into one that holds rows.

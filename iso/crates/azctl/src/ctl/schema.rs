@@ -33,6 +33,7 @@ use super::control::{Ctl, SCHEMA_SQL};
 pub const VERSION: i64 = 5;
 
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256: &str = "6d8f991187799b34cc725627a0d9cc889612f6ea554c861c4e0e3fac70ca77ca";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
@@ -106,6 +107,7 @@ pub fn record_version(now: i64) -> Stmt {
 
 /// SHA-256 of a schema's statements as `schema apply` runs them ([`split_sql`]: `--` comments,
 /// line ends and the space around statements left out), hex: a comment changes no version.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn schema_hash(sql: &str) -> String {
     azlin_proto::hex(&azlin_proto::sha256(split_sql(sql).join(";\n").as_bytes()))
 }

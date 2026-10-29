@@ -85,6 +85,7 @@ impl Configured {
     }
 
     /// The secrets repo's path of the secret field `field` (`trial/provider-dc1.token`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn secret_path(&self, field: &str) -> String {
         format!("{}/{}.{field}", self.env, secrets_file(&self.name))
     }
