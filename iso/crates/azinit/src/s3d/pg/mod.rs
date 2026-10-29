@@ -68,6 +68,12 @@ use crate::util::now;
 
 /// The engine's file on the first data disk: the operator's pause.
 pub const STATE_FILE: &str = "pg-engine.json";
+/// The engine's file on the first data disk with the maps whose holders it still lists (the one
+/// the last pass used, the unsettled epochs before it), so a restart in the middle of a
+/// placement change still looks for the shards on their old disks.
+pub const MAPS_FILE: &str = "pg-maps.json";
+/// The most [`MAPS_FILE`] is read of: three maps of the largest size.
+const MAPS_FILE_MAX: u64 = 64 << 20;
 /// Groups healed at once.
 const PARALLEL: usize = 4;
 /// Earlier maps kept for their holders: `azctl` signs no third placement change while two are
@@ -100,6 +106,16 @@ struct StateFile {
     v: u32,
     /// Repair is paused until then (unix seconds); 0 when it runs.
     paused_until: i64,
+}
+
+/// [`MAPS_FILE`]: the engine's maps as they were last changed.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MapsFile {
+    v: u32,
+    /// The map the last pass used.
+    last: Option<ClusterMap>,
+    /// The earlier epochs whose groups had not settled, newest first.
+    earlier: Vec<ClusterMap>,
 }
 
 /// This server's disks the passes and the scrub work on, and the changes since the last look.
@@ -180,6 +196,8 @@ pub struct PgEngine {
     stop: AtomicBool,
     /// Where [`STATE_FILE`] is; none in tests that keep nothing.
     state_file: Option<PathBuf>,
+    /// Where [`MAPS_FILE`] is; none in tests that keep nothing.
+    maps_file: Option<PathBuf>,
     /// This server's disks the disk monitor advises draining (bad counters): the passes treat
     /// them as draining, so their shards move away without waiting for the operator.
     drain_advised: Mutex<BTreeSet<DiskId>>,
@@ -210,6 +228,21 @@ impl PgEngine {
             .and_then(|b| serde_json::from_slice::<StateFile>(&b).ok())
             .map(|s| s.paused_until)
             .unwrap_or(0);
+        // the maps a pass before the restart still listed holders of
+        let maps_file = dir.map(|d| d.join(MAPS_FILE));
+        let kept = maps_file
+            .as_deref()
+            .and_then(|p| crate::util::safe_fs::read_regular(p, MAPS_FILE_MAX).ok())
+            .and_then(|b| serde_json::from_slice::<MapsFile>(&b).ok())
+            .unwrap_or_default();
+        let maps = (
+            kept.last.map(Arc::new),
+            kept.earlier
+                .into_iter()
+                .take(EARLIER_MAPS)
+                .map(Arc::new)
+                .collect(),
+        );
         PgEngine {
             overlay: LocalOverlay::default(),
             budgets: Arc::new(Budgets::new(
@@ -221,7 +254,7 @@ impl PgEngine {
             kick: Notify::new(),
             paused_until: AtomicI64::new(paused_until),
             focus: Mutex::new(Vec::new()),
-            maps: Mutex::new((None, Vec::new())),
+            maps: Mutex::new(maps),
             at_risk: Mutex::new(HashMap::new()),
             paged: Mutex::new(HashMap::new()),
             full_scans: Mutex::new(HashMap::new()),
@@ -232,6 +265,7 @@ impl PgEngine {
             rate: Mutex::new((0, 0, 0)),
             stop: AtomicBool::new(false),
             state_file,
+            maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(BTreeSet::new()),
             settled_epoch: Mutex::new(None),
@@ -421,9 +455,11 @@ impl PgEngine {
         self.kick.notify_one();
     }
 
-    /// The maps to plan with: `map` and the earlier epochs still listed.
+    /// The maps to plan with: `map` and the earlier epochs still listed. A change is kept in
+    /// [`MAPS_FILE`].
     fn maps_for(&self, map: Arc<ClusterMap>) -> Vec<Arc<ClusterMap>> {
         let mut m = self.maps.lock().unwrap_or_else(|p| p.into_inner());
+        let save = m.0.as_ref().map(|last| last.epoch) != Some(map.epoch);
         let changed = m.0.as_ref().is_some_and(|last| last.epoch < map.epoch);
         if changed {
             if let Some(last) = m.0.take() {
@@ -432,7 +468,34 @@ impl PgEngine {
             }
         }
         m.0 = Some(map);
+        if save {
+            self.save_maps(&m);
+        }
         m.1.clone()
+    }
+
+    /// Writes the engine's maps to [`MAPS_FILE`]; a failure is an event (a restart before the
+    /// next change would forget the earlier epochs' holders).
+    fn save_maps(&self, m: &(Option<Arc<ClusterMap>>, Vec<Arc<ClusterMap>>)) {
+        let Some(p) = &self.maps_file else {
+            return;
+        };
+        let file = MapsFile {
+            v: 1,
+            last: m.0.as_deref().cloned(),
+            earlier: m.1.iter().map(|x| (**x).clone()).collect(),
+        };
+        let res = serde_json::to_vec(&file)
+            .map_err(std::io::Error::other)
+            .and_then(|b| crate::util::safe_fs::write_atomic(p, &b));
+        if let Err(e) = res {
+            crate::event!(
+                log::Level::Error,
+                "pg_engine",
+                "{}: the maps whose holders the repair still lists were not saved: {e}",
+                p.display()
+            );
+        }
     }
 
     /// Drops the earlier maps once every group is in place under the current one.
@@ -441,6 +504,7 @@ impl PgEngine {
         if !m.1.is_empty() {
             log::info!(target: "azlin::pg_repair", "every group is in place: earlier map epochs dropped");
             m.1.clear();
+            self.save_maps(&m);
         }
     }
 
