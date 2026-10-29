@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::args;
+use azlin_proto::rowsig;
 use azlin_proto::time::rfc3339;
 use serde::Serialize;
 use serde_json::json;
@@ -807,6 +808,16 @@ pub async fn revoke(
         drive,
         member.map(|m| format!(" member {m}")).unwrap_or_default()
     ));
+    // the whole drive: its bucket's long-lived keys too, as a lockdown revokes them (n24)
+    let bucket = d
+        .first()
+        .map(|r| col(r, "bucket"))
+        .filter(|b| member.is_none() && !b.is_empty());
+    if let Some(b) = &bucket {
+        a.steps.push(format!(
+            "revoke its bucket {b}'s long-lived keys; the nodes refuse them on their next poll"
+        ));
+    }
     if d.is_empty() {
         a.warnings.push(format!(
             "no drive {drive} in Turso (a typo, or a drive the token server never minted)"
@@ -828,6 +839,13 @@ pub async fn revoke(
     });
     if !dry_run {
         ctl.revoke(drive, member).await?;
+        let mut keys = 0;
+        if let Some(b) = &bucket {
+            let master = ctl.token_master()?;
+            let filter = "bucket = ?";
+            keys =
+                rowsig::revoke_keys(&ctl.client, &master, filter, args![b.clone()], now()).await?;
+        }
         ctl.log_done(
             "ctl",
             "revoke",
@@ -837,7 +855,7 @@ pub async fn revoke(
             )),
         )
         .await;
-        a.finish(json!({ "revoked": true }));
+        a.finish(json!({ "revoked": true, "keys_revoked": keys }));
     }
     Ok(a)
 }

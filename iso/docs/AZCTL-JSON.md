@@ -1639,7 +1639,7 @@ Each answers with the action document; `details` and `result` per command:
 | `prices draft set <name> --file LADDER.json` / `prices draft delete <name>` | `{}` | `{"name"}` / `{"deleted":n}` |
 | `prices competitors seed` / `prices competitors apply --file TABLE.json` | the table as it would be signed (the next version) | `{"version","hash"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
-| `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
+| `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true,"keys_revoked":n}` (a whole drive: its bucket's long-lived keys too) |
 | `link block <link-id> [--reason ..] [--report N]` | `{"link_id","bucket","object_key","reason","report"}` | `{"blocked":true}` |
 | `link unblock <link-id>` | `{"link_id","active_blocks"}` | `{"lifted":n}` |
 | `reports decide <id> <decision> [--block]` | `{"id","url","link_id","decision","status":"actioned"/"rejected","block_link":bool,"link":{"bucket","object_key"} or null}` | `{"status"}` |
