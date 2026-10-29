@@ -539,8 +539,8 @@ async fn next_position(
 }
 
 /// Puts one position: on its home disk, then on the placement's substitutes while disks fail.
-/// A disk whose server holds a newer map answers StaleMap: its epoch goes to `newer`, and the
-/// disk is gone around for this chunk like a dead one (the chunk is written again under the new
+/// A disk whose server holds a newer map answers StaleMap: its epoch goes to `newer` and the
+/// position fails at once, not counting the disk dead (the chunk is written again under the new
 /// map when it is not saved).
 async fn put_position<T: Shards>(
     t: Arc<T>,
@@ -594,11 +594,13 @@ async fn put_position<T: Shards>(
                 }
                 Ok(PutReply::Busy(b)) => last = format!("disk {disk} busy: {b}"),
                 Ok(PutReply::StaleMap { epoch, .. }) => {
+                    // the disk is fine and the substitutes were placed under the same old map:
+                    // the position fails at once, and the chunk is written again under the new one
                     newer.fetch_max(epoch, Ordering::Relaxed);
-                    last = format!(
+                    why.push(format!(
                         "disk {disk}'s server holds map epoch {epoch}, newer than this write's"
-                    );
-                    break;
+                    ));
+                    return (pos, Err(why.join("; ")));
                 }
                 Err(e) => last = format!("disk {disk}: {e}"),
                 Ok(other) => {
