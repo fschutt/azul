@@ -370,10 +370,12 @@ pub fn read_only_owner_deletes(
     is_delete(op) && read_only == Some(ReadOnlyWhy::Unpaid) && drive_member(caller)
 }
 
-/// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads, lists and
-/// the clean-up deletes, nothing new.
-pub fn moved_copy_refuses(op: &str, _operator: bool) -> bool {
-    is_write(op) && !op.starts_with("Delete") && !op.starts_with("Abort")
+/// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads and lists,
+/// and takes the clean-up deletes from the operator's credential (a move's `ctl:move`) only. A
+/// client that has not refreshed would delete from the old copy alone, and the file would come
+/// back from the new block (ST-20): it is told the bucket moved, and deletes there.
+pub fn moved_copy_refuses(op: &str, operator: bool) -> bool {
+    is_write(op) && !(operator && is_delete(op))
 }
 
 /// What a request that names a key or prefix outside its credential's prefix is told.
@@ -606,7 +608,7 @@ impl S3Access for Auth {
             if let Some(why) = archived_refusal(read_only, operator) {
                 return Err(errors::azlin(AzlinError::DriveArchived, why, &alt, &rid));
             }
-            // the old copy of a moved bucket: reads, lists and the clean-up deletes, nothing new
+            // the old copy of a moved bucket: reads and lists; the operator's clean-up deletes
             if st.snap.moved_away(b) && moved_copy_refuses(&op, operator) {
                 return Err(errors::azlin(
                     AzlinError::WrongBlock,
