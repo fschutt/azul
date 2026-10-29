@@ -36,6 +36,20 @@
 //! `RATE_STRICT` and `RATE_GRANT` of wrangler.toml. Every answer of the control database (Hrana)
 //! waits at most `azlin_token::DB_TIMEOUT_SECS` (n13).
 
+// a panic drops the isolate and answers 500: no panic paths (ENTERPRISE27 n12)
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;

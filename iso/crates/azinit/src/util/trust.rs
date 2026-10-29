@@ -268,7 +268,7 @@ impl TrustPolicy {
 /// The root store for `policy`. A pinned store starts empty: nothing of the public set is in it.
 pub fn roots_for(policy: &TrustPolicy) -> RootCertStore {
     let (mut roots, extra) = match policy {
-        TrustPolicy::WebPki => (public_roots(), &[][..]),
+        TrustPolicy::WebPki => (public_roots(), [].as_slice()),
         TrustPolicy::Pinned(certs) => (RootCertStore::empty(), certs.as_slice()),
         TrustPolicy::WebPkiPlus(certs) => (public_roots(), certs.as_slice()),
     };

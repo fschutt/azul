@@ -1084,8 +1084,8 @@ fn parse_args(args: &[String]) -> anyhow::Result<Args> {
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
     };
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
             "--node-toml" => {
                 out.node_toml = PathBuf::from(
                     args.get(i + 1)

@@ -3,6 +3,20 @@
 //! the `azinit` binary is what the image runs.
 
 #![deny(unsafe_code)]
+// init (PID 1) and s3d live here, not in main.rs: no panic paths in the node's library either
+// (ENTERPRISE27 n12); a test may unwrap
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,

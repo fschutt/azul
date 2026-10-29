@@ -33,6 +33,20 @@
 //! words, signs the statement the nodes check (or a refusal) with its approval key, and the
 //! computer checks the signature, the nonce, the expiry and that the device may answer.
 
+// AzCtl, azctl and the phone link it: no panic paths (ENTERPRISE27 n12); a test may unwrap
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 pub mod approve;
 pub mod device;
 pub mod pair;

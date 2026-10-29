@@ -8,6 +8,20 @@
 //! quiet. The Workers runtime hands secrets and vars over alike, so azctl's tests check that
 //! wrangler.toml names none of them.
 
+// a panic drops the isolate: no panic paths (ENTERPRISE27 n12)
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 use std::future::Future;
 use std::pin::Pin;
 

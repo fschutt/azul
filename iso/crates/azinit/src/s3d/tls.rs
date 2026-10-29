@@ -119,7 +119,7 @@ pub fn check(
     for name in names {
         let server_name = ServerName::try_from(name.clone()).map_err(|e| format!("{name}: {e}"))?;
         verifier
-            .verify_server_cert(&end, &chain[1..], &server_name, &[], at)
+            .verify_server_cert(&end, chain.get(1..).unwrap_or(&[]), &server_name, &[], at)
             .map_err(|e| format!("not valid for {name}: {e}"))?;
     }
     let not_after = not_after(&end).ok_or_else(|| "the certificate has no notAfter".to_string())?;
@@ -495,6 +495,9 @@ impl ResolvesServerCert for BlockCert {
 
 /// The S3 listener's TLS configuration: the certificate from `certs` at every handshake (none
 /// loaded: the handshake fails), HTTP/1.1 as on the plain port.
+// the protocol versions are aws-lc-rs's own defaults: this cannot fail, and the listener has
+// nothing to serve without it
+#[allow(clippy::expect_used)]
 pub fn server_config(certs: Arc<BlockCert>) -> Arc<rustls::ServerConfig> {
     let mut cfg = rustls::ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
