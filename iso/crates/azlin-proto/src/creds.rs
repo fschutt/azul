@@ -446,4 +446,49 @@ mod tests {
         assert!(is_revoked(&p, &[rev(Some("m1"), now + 1)]));
         assert!(!is_revoked(&p, &[rev(Some("m2"), now + 1)]));
     }
+
+    /// A drive's revocation ends every credential for its bucket, also one minted under another
+    /// drive id: `azctl creds --bucket d-x` mints under `--drive d_ctl` by default, and the nodes
+    /// matched revocations by the drive alone, so revoking `d_x` left the operator's 12 h
+    /// read-write credentials on `d-x` working (ENTERPRISE27 n24).
+    #[test]
+    fn a_drive_s_revocation_ends_every_credential_for_its_bucket() {
+        let now = 1_000_000;
+        let mint = |at: i64, drive: &str, bucket: &str, member: &str| {
+            new_principal(1, at, drive, bucket, Perms::Rw, None, Some(member.into()))
+        };
+        let rev = |drive: &str, member: Option<&str>| crate::control::Revocation {
+            drive: drive.into(),
+            member: member.map(String::from),
+            not_before: now + 1,
+            created_at: now + 1,
+        };
+        let op = mint(now, "d_ctl", "d-x", "ctl:alice");
+        assert!(
+            is_revoked(&op, &[rev("d_x", None)]),
+            "the revoked drive's bucket"
+        );
+        assert!(
+            !is_revoked(&op, &[rev("d_x", Some("m1"))]),
+            "a device of the drive was removed, not the operator"
+        );
+        assert!(
+            !is_revoked(&op, &[rev("d_y", None)]),
+            "another drive's revocation"
+        );
+        let later = mint(now + 2, "d_ctl", "d-x", "ctl:alice");
+        assert!(
+            !is_revoked(&later, &[rev("d_x", None)]),
+            "minted after the revocation"
+        );
+        let elsewhere = mint(now, "d_ctl", "d-y", "ctl:alice");
+        assert!(
+            !is_revoked(&elsewhere, &[rev("d_x", None)]),
+            "a credential for another bucket"
+        );
+        assert!(
+            !is_revoked(&mint(now, "d_ctl", "s3t-x", "ctl"), &[rev("ctl", None)]),
+            "a drive id without the d_ prefix names no bucket"
+        );
+    }
 }
