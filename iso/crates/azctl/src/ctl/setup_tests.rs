@@ -188,6 +188,7 @@ fn what_is_encrypted_counts_the_sealed_tokens_and_the_stores_files() {
         node_tokens: Some((2, 3)),
         block_keys: Some((3, 3)),
         block_secrets: Some((1, 1)),
+        local: false,
     };
     let rows = encryption_checks(&facts);
     let state = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.state);
@@ -232,6 +233,85 @@ fn what_is_encrypted_counts_the_sealed_tokens_and_the_stores_files() {
             .map(|r| r.state),
         Some(Seal::NoneYet)
     );
+}
+
+/// The local environment's own database takes tokens made from the stack's seed and gives its
+/// servers no Turso tokens: nothing to seal there. The secrets store still counts its files.
+#[test]
+fn the_local_environments_database_tokens_are_sealed_by_design() {
+    let local = SealFacts {
+        store_files: (3, 3),
+        recipients: 1,
+        identity: true,
+        control_token: false,
+        token_master: true,
+        offsite: true,
+        node_tokens: Some((0, 2)),
+        block_keys: Some((2, 2)),
+        block_secrets: Some((1, 1)),
+        local: true,
+    };
+    let state = |f: &SealFacts, id: &str| {
+        encryption_checks(f)
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.state)
+    };
+    assert_eq!(state(&local, "control-token"), Some(Seal::ByDesign));
+    assert_eq!(state(&local, "node-tokens"), Some(Seal::ByDesign));
+    assert_eq!(state(&local, "secrets-store"), Some(Seal::Encrypted));
+    let unsealed = SealFacts {
+        store_files: (1, 3),
+        ..local.clone()
+    };
+    assert_eq!(
+        state(&unsealed, "secrets-store"),
+        Some(Seal::Open),
+        "the files still count"
+    );
+    let empty = SealFacts {
+        store_files: (0, 0),
+        ..local.clone()
+    };
+    assert_eq!(state(&empty, "secrets-store"), Some(Seal::Open), "no files");
+    let elsewhere = SealFacts {
+        local: false,
+        ..local
+    };
+    assert_eq!(state(&elsewhere, "control-token"), Some(Seal::Open));
+    assert_eq!(state(&elsewhere, "node-tokens"), Some(Seal::Open));
+}
+
+/// The secrets store's files are age files, written armored (`secrets::encrypt`): both forms
+/// count as encrypted, plain YAML does not.
+#[test]
+fn an_armored_age_file_counts_as_encrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = age::x25519::Identity::generate();
+    std::fs::write(
+        dir.path().join(".age-recipients"),
+        format!("{}\n", id.to_public()),
+    )
+    .unwrap();
+    let sealed = super::super::secrets::encrypt(dir.path(), b"token: \"x\"\n").unwrap();
+    assert!(age_sealed(&sealed), "{}", String::from_utf8_lossy(&sealed));
+    assert!(age_sealed(b"age-encryption.org/v1\n-> X25519 abc\n"));
+    assert!(!age_sealed(b"token: \"x\"\n"));
+    assert!(!age_sealed(b""));
+}
+
+/// Making the database at Turso keeps the Workers' access to it in the secrets store too, when
+/// there is one.
+#[test]
+fn making_the_database_at_turso_keeps_the_workers_access_in_the_secrets_store() {
+    let workers = |steps: Vec<String>| steps.iter().any(|s| s.contains("Workers"));
+    assert!(workers(turso_steps(&platform(), "default", "trial", true)));
+    assert!(!workers(turso_steps(
+        &platform(),
+        "default",
+        "trial",
+        false
+    )));
 }
 
 #[test]

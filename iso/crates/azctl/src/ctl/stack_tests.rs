@@ -92,6 +92,65 @@ fn the_stacks_keys_are_made_once_and_signed_by_the_right_key() {
     }
 }
 
+/// The test values the stack keeps in its own secrets repo sit on its port base (the mock host's
+/// WebDAV stand-in, the watcher's test webhook, the control plane's database), each under a name
+/// the Setup page knows; no provider's value, and no Workers' token without one.
+#[test]
+fn the_stacks_test_secrets_sit_on_its_port_base_under_names_the_setup_page_knows() {
+    let found = Found {
+        checkout: true,
+        workers_runner: true,
+        relay: true,
+        sqld: true,
+    };
+    let mut cfg = LocalConfig::default();
+    cfg.services.port_base = Some(18_080);
+    let s = LocalStack::plan(&cfg, &StackRequest::default(), &found).unwrap();
+    let v = dev_secret_values(&s, "a-token\n");
+    let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, x)| x.as_str());
+    assert_eq!(get("offsite.url"), Some("http://127.0.0.1:18797/"));
+    assert_eq!(get("offsite.user"), Some("azlin-local"));
+    assert_eq!(
+        get("watcher.discord_webhook"),
+        Some("http://127.0.0.1:18799/discord/local")
+    );
+    assert_eq!(
+        get("watcher.alert_webhook"),
+        Some("http://127.0.0.1:18799/hook/local")
+    );
+    assert_eq!(
+        get("watcher.healthchecks_ping"),
+        Some("http://127.0.0.1:18799/ping/local")
+    );
+    assert_eq!(
+        get("token-server.control_url"),
+        Some("http://127.0.0.1:18080")
+    );
+    assert_eq!(get("watcher.control_url"), Some("http://127.0.0.1:18080"));
+    assert_eq!(get("token-server.control_token"), Some("a-token"));
+    assert_eq!(get("watcher.control_token"), Some("a-token"));
+    for (name, value) in &v {
+        assert!(super::super::setup::secret_key_ok(name), "{name}");
+        assert!(
+            super::super::setup::KNOWN_SECRETS.contains(&name.as_str()),
+            "{name}: the Setup page reports it"
+        );
+        assert!(!value.is_empty(), "{name}");
+    }
+    for provider in ["cloudflare.", "hetzner.", "token-server.turso_"] {
+        assert!(
+            !v.iter().any(|(n, _)| n.starts_with(provider)),
+            "{provider}: the local environment uses none"
+        );
+    }
+    let without = dev_secret_values(&s, "");
+    assert!(
+        !without.iter().any(|(n, _)| n.ends_with(".control_token")),
+        "{without:?}"
+    );
+    assert!(without.iter().any(|(n, _)| n == "watcher.control_url"));
+}
+
 #[test]
 fn the_start_is_the_preset_or_the_custom_shape() {
     let s = plan();

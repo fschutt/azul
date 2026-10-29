@@ -466,6 +466,55 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
     commit_and_push(cfg, &repo, &format!("secrets: set {path}"))
 }
 
+/// Sets each of `values` (`file.key`, value) in `env`'s files of the secrets store where its
+/// value differs: each file opened and written once (a file or the environment's folder that is
+/// not there yet is made), one commit for all of it. What the local stack keeps its test values
+/// with. Never says a value.
+///
+/// # Errors
+/// No secrets store, a name that is no `file.key`, a file that does not open or write.
+pub fn fill(
+    cfg: &CtlConfig,
+    env: &str,
+    values: &[(String, String)],
+    msg: &str,
+) -> anyhow::Result<bool> {
+    let repo = repo(cfg, false)?;
+    let mut files: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for (name, value) in values {
+        let (file, key) = name
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("{name:?} is no secret's name (file.key)"))?;
+        files.entry(file).or_default().push((key, value.as_str()));
+    }
+    let mut changed = false;
+    for (file, keys) in files {
+        let p = file_path(&repo, &format!("{env}/{file}.yaml"));
+        let before = if p.exists() {
+            String::from_utf8_lossy(&decrypt(&std::fs::read(&p)?)?).to_string()
+        } else {
+            String::new()
+        };
+        let mut text = before.clone();
+        for (key, value) in keys {
+            if yaml_get(&text, key).as_deref() != Some(value) {
+                text = yaml_set(&text, key, value);
+            }
+        }
+        if text != before {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&p, encrypt(&repo, text.as_bytes())?)?;
+            changed = true;
+        }
+    }
+    if changed {
+        commit(&repo, msg)?;
+    }
+    Ok(changed)
+}
+
 /// `azctl secrets edit trial/payment.yaml`: decrypt into a private temp file for `$EDITOR`, re-encrypt
 /// on exit, shred the temp file.
 pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
@@ -1188,21 +1237,14 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
             expires_at: num(r, "expires_at").unwrap_or(0),
         })
         .collect();
-    let (repo_dir, repo_error, files) = if super::dev::is_dev(env) {
-        (
-            None,
-            Some("the dev environment keeps its secrets in its state directory".to_string()),
-            Vec::new(),
-        )
-    } else {
-        match repo(cfg, false) {
-            Ok(r) => {
-                // a history that does not read leaves the repo shown, with the reason beside it
-                let (files, history_error) = repo_files(&r);
-                (Some(r.display().to_string()), history_error, files)
-            }
-            Err(e) => (None, Some(e.to_string()), Vec::new()),
+    // the local environment's own repo comes through `REPO_ENV`, which its callers set first
+    let (repo_dir, repo_error, files) = match repo(cfg, false) {
+        Ok(r) => {
+            // a history that does not read leaves the repo shown, with the reason beside it
+            let (files, history_error) = repo_files(&r);
+            (Some(r.display().to_string()), history_error, files)
         }
+        Err(e) => (None, Some(e.to_string()), Vec::new()),
     };
     Ok(StatusDoc {
         keychain: keychain::describe(),
@@ -2049,6 +2091,58 @@ mod tests {
         );
         // nothing changed: no second commit, the same dates
         assert!(!commit(Path::new(&made.repo), "again").unwrap());
+    }
+
+    /// The local stack keeps its test values with a fill: what differs is set (a folder and
+    /// files made as needed) and committed, and a fill that finds every value there changes and
+    /// commits nothing.
+    #[test]
+    fn a_fill_sets_what_differs_and_a_second_one_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_without_programs(dir.path()));
+        let mut cfg = CtlConfig::default();
+        let made = init(&mut cfg, true).expect("secrets init --local");
+        let values = |token: &str| -> Vec<(String, String)> {
+            [
+                ("offsite.url", "http://127.0.0.1:8797/"),
+                ("watcher.control_url", "http://127.0.0.1:8080"),
+                ("watcher.control_token", token),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+        };
+        assert!(
+            fill(&cfg, "dev", &values("token-1"), "secrets: fill").expect("filled"),
+            "the environment's folder and files are new"
+        );
+        assert_eq!(get(&cfg, "dev/watcher.control_token").unwrap(), "token-1");
+        assert_eq!(
+            get(&cfg, "dev/offsite.url").unwrap(),
+            "http://127.0.0.1:8797/"
+        );
+        assert!(
+            !commit(Path::new(&made.repo), "after the fill").unwrap(),
+            "the fill committed what it wrote"
+        );
+        assert!(
+            !fill(&cfg, "dev", &values("token-1"), "secrets: again").expect("filled"),
+            "every value is there already"
+        );
+        assert!(fill(&cfg, "dev", &values("token-2"), "secrets: a new token").expect("filled"));
+        assert_eq!(get(&cfg, "dev/watcher.control_token").unwrap(), "token-2");
+        assert_eq!(
+            get(&cfg, "dev/watcher.control_url").unwrap(),
+            "http://127.0.0.1:8080",
+            "the file's other values stay"
+        );
+        assert!(fill(
+            &cfg,
+            "dev",
+            &[("token".to_string(), "x".to_string())],
+            "bad"
+        )
+        .is_err());
     }
 
     #[test]

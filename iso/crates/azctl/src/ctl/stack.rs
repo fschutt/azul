@@ -3,7 +3,7 @@
 //! plan ([`crate::localstack`]) turns on:
 //!
 //! 1. the stack's keys, made once: the apps' database's own key and its token, the Workers' token
-//!    for the control plane;
+//!    for the control plane; and the test values in the local environment's own secrets repo;
 //! 2. the mock host (the off-site WebDAV stand-in, the watcher's test webhook and its tick, each
 //!    on a thread of it), then `dev up` with the plan's services: the control plane's database,
 //!    the relay, the fault proxy, the storage servers, the load balancer, the local CA, the
@@ -180,6 +180,63 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
         let t = mint_jwt(control, "rw", until, Some("workers"))?;
         write_private(&p.control_rw(), t.as_bytes())?;
     }
+    Ok(())
+}
+
+// ---- the local environment's secrets repo ---------------------------------------------------------
+
+/// The test values the stack keeps in the local environment's own secrets repo (`file.key`,
+/// value), where the Setup page finds them: the off-site copy at the mock host's WebDAV stand-in
+/// (it takes any login), the watcher's channels at its test webhook (the addresses the stack's
+/// watcher pages, ctl/devworkers.rs), the Workers' access to the control plane's database with
+/// `control_token` (left out when there is none). No Cloudflare, Hetzner or Turso Platform
+/// values: the local environment uses none of them.
+pub fn dev_secret_values(s: &LocalStack, control_token: &str) -> Vec<(String, String)> {
+    let hook_url = s.hook_url();
+    let hook = hook_url.trim_end_matches('/');
+    let control = s.url(Component::ControlDb);
+    let mut v: Vec<(&str, String)> = vec![
+        (
+            "offsite.url",
+            format!("http://127.0.0.1:{}/", on_base(s.port_base, DAV_PORT)),
+        ),
+        ("offsite.user", "azlin-local".to_string()),
+        ("offsite.password", "local-test-only".to_string()),
+        ("watcher.discord_webhook", format!("{hook}/discord/local")),
+        ("watcher.alert_webhook", format!("{hook}/hook/local")),
+        ("watcher.healthchecks_ping", format!("{hook}/ping/local")),
+        ("token-server.control_url", control.clone()),
+        ("watcher.control_url", control),
+    ];
+    let token = control_token.trim();
+    if !token.is_empty() {
+        v.push(("token-server.control_token", token.to_string()));
+        v.push(("watcher.control_token", token.to_string()));
+    }
+    v.into_iter().map(|(k, x)| (k.to_string(), x)).collect()
+}
+
+/// Keeps the stack's test values ([`dev_secret_values`], with the Workers' token for the control
+/// plane in `p`) in the local environment's own secrets repo, encrypted like every file of it;
+/// a value that differs is replaced. Says where they went, never a value.
+///
+/// # Errors
+/// The repo, or a file of it that does not open or write.
+pub fn fill_dev_secrets(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow::Result<()> {
+    dev::dev_secret_env_public();
+    let token = text_of(&p.control_rw()).unwrap_or_default();
+    let changed = super::secrets::fill(
+        cfg,
+        DEV_ENV,
+        &dev_secret_values(s, &token),
+        "secrets: the local stack's test values",
+    )?;
+    let repo = super::secrets::repo(cfg, false)?;
+    say!(
+        "the test values of the off-site copy, the alert channels and the Workers' database access: {} in the local secrets repo {}",
+        if changed { "kept" } else { "already" },
+        repo.join(DEV_ENV).display()
+    );
     Ok(())
 }
 
@@ -898,7 +955,14 @@ pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStat
     if dev::dev_json_path().exists() {
         // the recorded stack, as it was planned: what is down starts again with its data
         match resume().await {
-            Ok(_) => return Ok(status(false).await),
+            Ok(_) => {
+                let filled =
+                    running_plan().and_then(|s| fill_dev_secrets(cfg, &s, &StackPaths::of(&dir)));
+                if let Err(e) = filled {
+                    say!("warning: the local stack's test values did not reach its secrets repo: {e:#}");
+                }
+                return Ok(status(false).await);
+            }
             // M51: its control database does not fit this build: made again below
             Err(e) if e.downcast_ref::<MadeAgain>().is_some() => {}
             Err(e) => return Err(e),
@@ -932,6 +996,9 @@ async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result
     })?;
     let p = StackPaths::of(dir);
     make_keys(&p, &control)?;
+    if let Err(e) = fill_dev_secrets(cfg, s, &p) {
+        say!("warning: the local stack's test values did not reach its secrets repo: {e:#}");
+    }
 
     say!("step 2 of 5: the storage and its services");
     start_mocks(s, dir).await?;

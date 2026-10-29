@@ -20,9 +20,10 @@ use super::out::{self, Action};
 pub const SECRET_VAR: &str = "AZLIN_SETUP_SECRET";
 
 /// The secrets the Setup page asks for, as `file.key` of the environment's folder in the secrets
-/// store: the DNS provider, the off-site copy, the node tokens' Turso Platform API, the alert
-/// channels, the provider's API.
-pub const KNOWN_SECRETS: [&str; 16] = [
+/// store: the DNS provider, the off-site copy, the node tokens' Turso Platform API, the Workers'
+/// access to the control database (the token server's and the watcher's address and token), the
+/// alert channels, the provider's API.
+pub const KNOWN_SECRETS: [&str; 20] = [
     "cloudflare.token",
     "cloudflare.zone_id",
     "cloudflare.account_id",
@@ -32,6 +33,10 @@ pub const KNOWN_SECRETS: [&str; 16] = [
     "token-server.turso_api_token",
     "token-server.turso_org",
     "token-server.turso_database",
+    "token-server.control_url",
+    "token-server.control_token",
+    "watcher.control_url",
+    "watcher.control_token",
     "watcher.discord_webhook",
     "watcher.alert_webhook",
     "watcher.healthchecks_ping",
@@ -254,6 +259,10 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
             return s;
         }
     };
+    // the local environment's own repo is found through the run's variable, never the setting
+    if s.repo.is_none() {
+        s.repo = Some(repo.display().to_string());
+    }
     s.recipients = std::fs::read_to_string(repo.join(".age-recipients"))
         .map(|t| {
             t.lines()
@@ -470,6 +479,7 @@ fn turso_steps(
     ];
     if store {
         steps.push("keep the Platform API token, the organisation and the database in the secrets store, for the servers' own tokens".to_string());
+        steps.push("keep the database's address and token in the secrets store for the Workers (token server, watcher)".to_string());
     }
     steps
 }
@@ -558,11 +568,16 @@ pub async fn turso_create(
     connect(cfg, env, &url, Some(&token), false)?;
     if store {
         for (key, value) in [
-            ("turso_api_token", p.api_token.as_str()),
-            ("turso_org", p.org.as_str()),
-            ("turso_database", p.database.as_str()),
+            ("token-server.turso_api_token", p.api_token.as_str()),
+            ("token-server.turso_org", p.org.as_str()),
+            ("token-server.turso_database", p.database.as_str()),
+            // the Workers reach the control database with its address and the token just made
+            ("token-server.control_url", url.as_str()),
+            ("token-server.control_token", token.as_str()),
+            ("watcher.control_url", url.as_str()),
+            ("watcher.control_token", token.as_str()),
         ] {
-            super::secrets::set(cfg, &format!("{env}/token-server.{key}"), value)?;
+            super::secrets::set(cfg, &format!("{env}/{key}"), value)?;
         }
     }
     a.finish(json!({ "env": env, "url": url, "database": p.database }));
@@ -863,6 +878,9 @@ pub struct SealFacts {
     pub block_keys: Option<(u64, u64)>,
     /// Blocks with a sealed secret for the coming month, of the blocks.
     pub block_secrets: Option<(u64, u64)>,
+    /// The local environment: its own database takes tokens made from the stack's seed, and its
+    /// servers get no Turso tokens.
+    pub local: bool,
 }
 
 /// The checks of what is encrypted, from `f`.
@@ -887,6 +905,18 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
     };
     let (sealed, files) = f.store_files;
     let store_ok = f.identity && f.recipients > 0 && files > 0 && sealed == files;
+    // the local environment's own database: no stored token, no Turso tokens, nothing to seal
+    let (control_token, node_tokens) = if f.local {
+        (
+            one("control-token", Seal::ByDesign),
+            one("node-tokens", Seal::ByDesign),
+        )
+    } else {
+        (
+            one("control-token", yes_no(f.control_token)),
+            counted("node-tokens", f.node_tokens),
+        )
+    };
     vec![
         EncryptionCheck {
             id: "secrets-store".to_string(),
@@ -895,9 +925,9 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
             of: files,
         },
         one("key-store", Seal::ByDesign),
-        one("control-token", yes_no(f.control_token)),
+        control_token,
         one("token-master", yes_no(f.token_master)),
-        counted("node-tokens", f.node_tokens),
+        node_tokens,
         counted("block-keys", f.block_keys),
         counted("block-secrets", f.block_secrets),
         one("offsite", yes_no(f.offsite)),
@@ -906,8 +936,17 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
     ]
 }
 
-/// The age format's first line: every encrypted file of the secrets store starts with it.
-const AGE_HEADER: &[u8] = b"age-encryption.org/v1";
+/// The age format's first line, binary or ASCII-armored: every encrypted file of the secrets
+/// store starts with one of them (`secrets::encrypt` writes the armored one).
+const AGE_HEADERS: [&[u8]; 2] = [
+    b"age-encryption.org/v1",
+    b"-----BEGIN AGE ENCRYPTED FILE-----",
+];
+
+/// Whether the file `data` is age-encrypted, binary or armored.
+fn age_sealed(data: &[u8]) -> bool {
+    AGE_HEADERS.into_iter().any(|h| data.starts_with(h))
+}
 
 /// The environment's files in the secrets store: how many are age-encrypted, of how many.
 fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
@@ -926,7 +965,7 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
         }
         all += 1;
         let head = std::fs::read(e.path())
-            .map(|b| b.starts_with(AGE_HEADER))
+            .map(|b| age_sealed(&b))
             .unwrap_or(false);
         if head {
             sealed += 1;
@@ -979,6 +1018,7 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
         node_tokens: counts.map(|(nodes, tokens, _, _, _)| (tokens, nodes)),
         block_keys: counts.map(|(nodes, _, keys, _, _)| (keys, nodes)),
         block_secrets: counts.map(|(_, _, _, blocks, secrets)| (secrets, blocks)),
+        local: super::dev::is_dev(env),
     };
     EncryptionDoc {
         env: env.to_string(),
