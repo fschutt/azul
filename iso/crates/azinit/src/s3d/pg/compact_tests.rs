@@ -260,3 +260,22 @@ async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and
         }
     }
 }
+
+/// n33: the compaction's check places every group of the map (`Placer::all`); its async callers
+/// (the admin call, the night schedule) ran it on a runtime worker, the class of the `/health`
+/// stall e730c06a fixed. They run it on the blocking pool.
+#[test]
+fn the_compaction_check_runs_off_the_runtime() {
+    let src = include_str!("compact.rs");
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    for call in [".may_compact(", ".start_compaction("] {
+        for (i, _) in code.match_indices(call) {
+            let start = code[..i].rfind('\n').map_or(0, |n| n + 1);
+            let line = &code[start..i];
+            assert!(
+                line.contains("off_runtime(move || pg") || line.trim_start() == "self",
+                "{call} called on a runtime worker: {line:?}"
+            );
+        }
+    }
+}
