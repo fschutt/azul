@@ -148,22 +148,14 @@ pub fn notices_json(notices: &[Notice]) -> J {
     )
 }
 
-/// The promise to an unpaid drive's owner, in the words every text that states it uses (the
-/// docs; AzDrive's strings are the azul session's), its days from the contract's constants:
-/// "14 days after the paid period ends, the drive becomes read-only. 90 days after that (day
-/// 104), it is locked and its files are moved to one offline copy. Paying restores them." No
-/// time of keeping the copy is promised (the owner, 2026-10-29). The documents that state it
-/// are checked against this (policy_tests).
+/// The promise to an unpaid drive's owner, in the words every text that states it uses: the
+/// contract's ([`azlin_contract::unpaid_promise`], the apps' strings say the same), its days
+/// from the contract's constants: "14 days after the paid period ends, the drive becomes
+/// read-only. 90 days after that (day 104), it is locked and its files are moved to one offline
+/// copy. Paying restores them." No time of keeping the copy is promised (the owner, 2026-10-29).
+/// The documents that state it are checked against this (policy_tests).
 pub fn unpaid_promise() -> String {
-    let days = |secs: i64| secs / 86_400;
-    format!(
-        "{} days after the paid period ends, the drive becomes read-only. {} days after that \
-         (day {}), it is locked and its files are moved to one offline copy. Paying restores \
-         them.",
-        days(azlin_contract::WRITABLE_GRACE_SECS),
-        days(azlin_contract::READ_ONLY_SECS),
-        days(azlin_contract::LOCK_AFTER_SECS),
-    )
+    azlin_contract::unpaid_promise()
 }
 
 /// The detail of the drive log's `read_only` entry: why, and since when.

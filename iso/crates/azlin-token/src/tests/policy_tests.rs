@@ -353,6 +353,11 @@ fn every_text_of_the_unpaid_timeline_says_the_contract_s_days() {
     let read_only = azlin_contract::READ_ONLY_SECS / DAY;
     let lock = azlin_contract::LOCK_AFTER_SECS / DAY;
     assert_eq!(grace + read_only, lock);
+    let days = azlin_contract::UNPAID_DAYS;
+    assert_eq!(
+        (days.grace, days.read_only, days.lock),
+        (grace, read_only, lock)
+    );
     let promise = policy::unpaid_promise();
     assert_eq!(
         promise,
