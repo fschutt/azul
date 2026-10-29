@@ -64,6 +64,10 @@ const SIXTH_GRACE: Duration = Duration::from_millis(250);
 pub const STRAGGLER: Duration = Duration::from_secs(60);
 /// Servers asked for one shard on a read: those of the position's first candidates.
 const READ_CANDIDATES: usize = 4;
+/// A whole-chunk read still short of 4 shards this long after its last answer asks one more
+/// position: a server that is powered off or black-holed (no reset) answers only at the cluster
+/// client's timeouts (5 s to connect, 30 s for a shard), long before the overlay says it is down.
+const HEDGE_AFTER: Duration = Duration::from_millis(500);
 
 /// Where shards go and come from. The node's [`StoreShards`] puts on its own disks directly and
 /// on other servers over the shard RPCs; tests wrap it to inject failures.
@@ -181,21 +185,46 @@ impl Placed {
         }
     }
 
-    /// The positions of group `pg` in the order a whole-chunk read asks them: those whose shard
-    /// still lies on a draining disk last, so a slow disk the monitor drains is read only when
-    /// another position fails.
+    /// The positions of group `pg` in the order a whole-chunk read asks them: those whose home
+    /// the overlay skips (the disk, its server or its datacenter is down or in maintenance)
+    /// last, and before them those whose shard still lies on a draining disk, so a down server
+    /// or a slow disk the monitor drains is read only when another position fails.
     fn read_order(&self, pg: u32) -> Vec<u8> {
         let mut order: Vec<u8> = (0..SHARDS as u8).collect();
-        if let Some((held, leaving)) = &self.draining {
-            if let Ok(p) = held.place(pg) {
-                order.sort_by_key(|pos| {
-                    p.disks
-                        .get(usize::from(*pos))
-                        .is_some_and(|d| leaving.contains(d))
-                });
-            }
-        }
+        let homes = self.check.placer().place(pg).ok();
+        let held = self
+            .draining
+            .as_ref()
+            .and_then(|(held, leaving)| Some((held.place(pg).ok()?, leaving)));
+        order.sort_by_key(|pos| {
+            let skipped = homes
+                .as_ref()
+                .and_then(|p| p.disks.get(usize::from(*pos)))
+                .is_some_and(|d| self.skips(*d));
+            let draining = held.as_ref().is_some_and(|(p, leaving)| {
+                p.disks
+                    .get(usize::from(*pos))
+                    .is_some_and(|d| leaving.contains(d))
+            });
+            (skipped, draining)
+        });
         order
+    }
+
+    /// Whether the overlay skips `disk`: the disk itself, its server or its datacenter.
+    fn skips(&self, disk: DiskId) -> bool {
+        if self.skip.disks.contains(&disk) {
+            return true;
+        }
+        self.check
+            .placer()
+            .location(disk)
+            .is_some_and(|(server, dc)| self.skips_server(server, dc))
+    }
+
+    /// Whether the overlay skips server `server` (in datacenter `dc`) as a whole.
+    fn skips_server(&self, server: ServerId, dc: u32) -> bool {
+        self.skip.servers.contains(&server) || self.skip.dcs.contains(&dc)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -498,18 +527,20 @@ async fn get_position<T: Shards>(
     pos: u8,
     range: Option<(u32, u32)>,
 ) -> (u8, Result<Bytes, String>) {
-    let mut servers: Vec<ServerId> = Vec::new();
+    // (server, skipped by the overlay): a server that is down is asked last
+    let mut servers: Vec<(ServerId, bool)> = Vec::new();
     for d in view
         .check
         .placer()
         .candidates(pg, placement, pos, READ_CANDIDATES)
     {
-        if let Some(s) = view.server_of(d) {
-            if !servers.contains(&s) {
-                servers.push(s);
+        if let Some((s, dc)) = view.check.placer().location(d) {
+            if !servers.iter().any(|(x, _)| *x == s) {
+                servers.push((s, view.skips_server(s, dc)));
             }
         }
     }
+    servers.sort_by_key(|(_, skipped)| *skipped);
     let req = GetShard {
         from: 0,
         disk: None,
@@ -521,7 +552,7 @@ async fn get_position<T: Shards>(
         range,
     };
     let mut why = Vec::new();
-    for s in servers {
+    for (s, _) in servers {
         match t.get(s, req.clone()).await {
             Ok((GetReply::Found(_), bytes)) => return (pos, Ok(bytes)),
             Ok((GetReply::Missing, _)) => why.push(format!("server {s}: missing")),
@@ -553,7 +584,28 @@ pub async fn read_chunk<T: Shards>(
             &**t, view, pg, &placement, &chunk.id, pos, None,
         ));
     }
-    while let Some((pos, res)) = inflight.next().await {
+    let mut hedged = false;
+    loop {
+        let answered = if hedged {
+            inflight.next().await
+        } else {
+            match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
+                Ok(a) => a,
+                Err(_) => {
+                    // the ones asked are slow: one more position, once
+                    hedged = true;
+                    if let Some(pos) = next.next() {
+                        inflight.push(get_position(
+                            &**t, view, pg, &placement, &chunk.id, pos, None,
+                        ));
+                    }
+                    continue;
+                }
+            }
+        };
+        let Some((pos, res)) = answered else {
+            break;
+        };
         match res {
             Ok(b) => have.push((usize::from(pos), b.to_vec())),
             Err(e) => {
