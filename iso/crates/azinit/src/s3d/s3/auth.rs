@@ -393,6 +393,23 @@ pub fn moved_copy_refuses(op: &str, operator: bool) -> bool {
     is_write(op) && !(operator && is_delete(op))
 }
 
+/// What a write to a bucket in a move's write freeze is told (503 `maintenance`).
+pub const MOVE_FROZEN: &str =
+    "this drive is moving to other servers: writes wait a few seconds, then go on";
+
+/// The `Retry-After` of a write held by a move's freeze: the freeze lasts its two control polls
+/// and the move's final pass, well under a minute.
+pub const MOVE_FREEZE_RETRY_SECS: u64 = 10;
+
+/// Whether a bucket move's write freeze (`frozen`: its own knob on this bucket's block,
+/// [`azlin_proto::control::bucket_freeze_key`]) holds `op`: every write but a delete (the
+/// owner's deletes go on, RODEL25; the move's sweep makes them on the new block) and none of the
+/// operator's credential (the mover). The bucket row's read-only state is not the freeze's: an
+/// operator's own freeze, a lockdown or an unpaid period stays what it is (OD21).
+pub fn move_freeze_refuses(op: &str, operator: bool, frozen: bool) -> bool {
+    frozen && is_write(op) && !operator && !is_delete(op)
+}
+
 /// What a request that names a key or prefix outside its credential's prefix is told.
 pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
@@ -661,6 +678,17 @@ impl S3Access for Auth {
                     return Err(errors::plain(
                         S3ErrorCode::AccessDenied,
                         "read-only credentials",
+                        &rid,
+                    ));
+                }
+                // a bucket move's write freeze, its own knob (OD21): the client waits a moment
+                let frozen = st.snap.move_frozen(b, row.block_id);
+                if move_freeze_refuses(&op, operator, frozen) {
+                    return Err(errors::azlin_after(
+                        AzlinError::Maintenance,
+                        MOVE_FROZEN,
+                        MOVE_FREEZE_RETRY_SECS,
+                        &alt,
                         &rid,
                     ));
                 }

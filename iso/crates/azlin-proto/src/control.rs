@@ -786,6 +786,31 @@ pub fn parse_bucket_move(v: &str) -> Option<(i64, i64, Option<i64>)> {
     Some((src, at, dst))
 }
 
+/// The `node_config` key of a bucket move's write freeze (OD21): a knob of its own, signed as
+/// every knob, never the bucket row's read-only state, so an operator's freeze, a lockdown or
+/// an unpaid drive's reason in the row stays what it is. Its value names the source block and
+/// when the freeze began ([`bucket_freeze_value`]); the source block's nodes hold writes while
+/// it is there, and once the bucket switched blocks it says the move's sweep is still pending.
+pub fn bucket_freeze_key(bucket: &str) -> String {
+    format!("bucket_move_freeze:{bucket}")
+}
+
+/// The value of [`bucket_freeze_key`]: `<source block>:<freeze time on the source's clock>`.
+pub fn bucket_freeze_value(src: i64, since: i64) -> String {
+    format!("{src}:{since}")
+}
+
+/// `(source block, freeze time)` of a [`bucket_freeze_value`]; `None` for anything else.
+pub fn parse_bucket_freeze(v: &str) -> Option<(i64, i64)> {
+    let mut it = v.split(':');
+    let src = it.next()?.parse().ok()?;
+    let since = it.next()?.parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((src, since))
+}
+
 /// The bucket of a drive: the token server names a drive `d_<x>` and its bucket `d-<x>`.
 pub fn drive_bucket(drive: &str) -> Option<String> {
     drive.strip_prefix("d_").map(|rest| format!("d-{rest}"))
@@ -822,6 +847,21 @@ impl ControlSnapshot {
 
     pub fn moving_in(&self, name: &str) -> bool {
         self.moving_in.iter().any(|b| b == name)
+    }
+
+    /// The write freeze of a move of bucket `name` ([`bucket_freeze_key`]): `(source block,
+    /// freeze time)`, while there is one.
+    pub fn move_freeze(&self, name: &str) -> Option<(i64, i64)> {
+        self.node_config
+            .get(&bucket_freeze_key(name))
+            .and_then(|v| parse_bucket_freeze(v))
+    }
+
+    /// Whether a move's freeze holds the writes of bucket `name`, whose row names `block_id`:
+    /// only while the row is still on the move's source block.
+    pub fn move_frozen(&self, name: &str, block_id: i64) -> bool {
+        self.move_freeze(name)
+            .is_some_and(|(src, _)| src == block_id)
     }
 
     pub fn node(&self, id: i64) -> Option<&Node> {

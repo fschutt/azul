@@ -2525,104 +2525,25 @@ async fn wait_incoming(http: &reqwest::Client, dst: &S3Client, secs: u64) -> any
     }
 }
 
-/// How much a read-only state refuses, to keep the strictest of two: writable, unpaid and an
-/// operator's freeze (writes refused, the owner's deletes go on), a recovery lockdown (deletes
-/// held too), a reason this build does not know (everything held), locked (nothing served).
-fn strictness(why: Option<azlin_proto::control::ReadOnlyWhy>) -> u8 {
-    use azlin_proto::control::ReadOnlyWhy;
-    match why {
-        None => 0,
-        Some(ReadOnlyWhy::Unpaid) => 1,
-        Some(ReadOnlyWhy::Operator) => 2,
-        Some(ReadOnlyWhy::LockdownPending) => 3,
-        Some(ReadOnlyWhy::Unknown) => 4,
-        Some(ReadOnlyWhy::Archived) => 5,
-    }
-}
-
-/// The read-only state a moving bucket ends with (its switch, or a failure after its freeze):
-/// the row's state of that moment (`current`), the move's own freeze (`froze`: the move set
-/// `operator` on a writable row, and it is still there) given way, and the drive's own state
-/// now (`drive`, [`drive_wants`]) where the row lags it, the strictest of the two kept. Never
-/// the state read before the move: a lockdown, a payment or an unpaid period that came during
-/// it stays.
-pub fn read_only_after_move(
-    froze: bool,
-    current: Option<azlin_proto::control::ReadOnlyWhy>,
-    drive: Option<azlin_proto::control::ReadOnlyWhy>,
-) -> Option<azlin_proto::control::ReadOnlyWhy> {
-    use azlin_proto::control::ReadOnlyWhy;
-    let row = match current {
-        Some(ReadOnlyWhy::Operator) if froze => None,
-        other => other,
-    };
-    if strictness(drive) > strictness(row) {
-        drive
-    } else {
-        row
-    }
-}
-
-/// The read-only state a drive's row asks for at `now`: locked (archived, or proven and paid
-/// while its files come back), a recovery lockdown's notice, unpaid past its grace; none for an
-/// active drive.
-pub fn drive_wants(
-    status: &str,
-    lockdown_pending_until: Option<i64>,
-    now: i64,
-) -> Option<azlin_proto::control::ReadOnlyWhy> {
-    use azlin_proto::control::ReadOnlyWhy;
-    if status == "archived" || status == "restore_pending" {
-        return Some(ReadOnlyWhy::Archived);
-    }
-    if lockdown_pending_until.is_some_and(|until| until > now) {
-        return Some(ReadOnlyWhy::LockdownPending);
-    }
-    (status == "read_only").then_some(ReadOnlyWhy::Unpaid)
-}
-
-/// Sets a moving bucket's row to [`read_only_after_move`] of its state of this moment. Its
-/// lockdown's delete pause and its ban are not the move's to change and stay as they are.
-pub fn settle_read_only(
-    x: &mut azlin_proto::control::Bucket,
-    froze: bool,
-    drive: Option<azlin_proto::control::ReadOnlyWhy>,
-) {
-    let current = x.read_only.then_some(x.read_only_reason);
-    match read_only_after_move(froze, current, drive) {
-        Some(azlin_proto::control::ReadOnlyWhy::Archived) => x.lock_archived(),
-        why => x.set_read_only(why),
-    }
-}
-
-/// [`drive_wants`] of the drive of `bucket` now; none for a bucket without a drive, or when the
-/// control database does not answer (said: the row's own state stands then).
-async fn drive_read_only(ctl: &Ctl, bucket: &str) -> Option<azlin_proto::control::ReadOnlyWhy> {
-    let sql =
-        "select status, lockdown_pending_until from drives where bucket = ? and deleted_at is null";
-    match ctl.client.query(sql, args![bucket]).await {
-        Ok(rows) => rows.first().and_then(|r| {
-            let until = r.opt_i64("lockdown_pending_until");
-            drive_wants(&r.str("status"), until, azinit::util::now())
-        }),
-        Err(e) => {
-            say!("  could not read the drive of {bucket} ({e}): its bucket row's own read-only state stands");
-            None
-        }
-    }
+/// The bucket row at a move's switch: its block, nothing else. The move's write freeze is its own
+/// knob ([`azlin_proto::control::bucket_freeze_key`]), never the row's read-only state, so the
+/// row keeps whatever it says at that moment: an operator's own freeze, a recovery lockdown and
+/// its delete pause, an unpaid drive's reason, a ban, a lock (OD21).
+pub fn switch_row(x: &mut azlin_proto::control::Bucket, block_id: i64) {
+    x.block_id = block_id;
 }
 
 /// `bucket move <bucket> --to b3` (§7.10, §7.14, RC4). The source stays authoritative while copy
 /// passes fill the destination (its nodes take the incoming bucket from the signed knob
-/// `bucket_move:<b>` = `<src>:<time>:<dst>`); then a short write freeze on the source (`read_only`
-/// for [`freeze_secs`] when it is writable; the owner still deletes), the final pass, the switch
-/// (`block_id`, and the read-only state of that moment: [`settle_read_only`]), and a sweep for
+/// `bucket_move:<b>` = `<src>:<time>:<dst>`); then a short write freeze on the source (its own
+/// signed knob `bucket_move_freeze:<b>` for [`freeze_secs`]: writes wait, the owner still deletes,
+/// the row's read-only state is untouched), the final pass, the switch (`block_id` alone:
+/// [`switch_row`]), and a sweep for
 /// writes and deletes the source took late (only over the mover's copy, which every copy's mark
 /// names, never over a client's write: [`sweep_step`]). Clients learn the new endpoint at their
 /// next refresh; the old block serves reads for 7 days and answers writes with
-/// `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch leaves the
-/// source in the read-only state of that moment without the move's freeze, and deletes the
-/// partial copy.
+/// `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch ends the
+/// freeze and deletes the partial copy.
 pub async fn bucket_move(
     ctl: &Ctl,
     bucket: &str,
@@ -2717,10 +2638,9 @@ pub async fn bucket_move(
     let started_knob = azlin_proto::control::bucket_move_value(src.id, started, dst.id);
     let mark = moved_mark(&started_knob);
     ctl.node_config_set(&knob, &started_knob).await?;
-    // whether the freeze ran, and whether it froze the row itself (a writable bucket); a move
-    // ends with the read-only state of that moment (settle_read_only), never the one read here
+    // the move's write freeze: its own knob, never the row's read-only state (OD21)
+    let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
     let mut frozen = false;
-    let mut froze_row = false;
     let result: anyhow::Result<(PassStats, i64, i64)> = async {
         wait_incoming(&http, &dc, 120).await?;
         // 2. passes while the source takes writes
@@ -2744,22 +2664,15 @@ pub async fn bucket_move(
                 break;
             }
         }
-        // 3. the freeze: every source node refuses writes, the last pass catches up exactly;
-        // the owner still deletes (RODEL25, OD21): a key deleted while this pass copies it is
-        // gone, not a change, and one deleted after it is deleted on the destination by the
-        // sweep after the switch. A bucket read-only already (unpaid, a lockdown, locked, an
-        // operator's freeze) takes no writes and keeps its own reason.
-        let froze = std::sync::atomic::AtomicBool::new(false);
-        ctl.bucket_change(bucket, |x| {
-            froze.store(!x.read_only, std::sync::atomic::Ordering::Relaxed);
-            if !x.read_only {
-                x.set_read_only(Some(azlin_proto::control::ReadOnlyWhy::Operator));
-            }
-        })
-        .await?;
-        frozen = true;
-        froze_row = froze.load(std::sync::atomic::Ordering::Relaxed);
+        // 3. the freeze: every source node holds writes (503, its own knob), the last pass
+        // catches up exactly; the owner still deletes (RODEL25, OD21): a key deleted while this
+        // pass copies it is gone, not a change, and one deleted after it is deleted on the
+        // destination by the sweep after the switch. The row's read-only state is not touched.
+        // The freeze's time is the source's, read before it begins (a late write counts from it).
         let freeze_at = server_time(&http, &sc).await;
+        let value = azlin_proto::control::bucket_freeze_value(src.id, freeze_at);
+        frozen = true;
+        ctl.node_config_set(&freeze_knob, &value).await?;
         tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
         let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
         say!(
@@ -2783,15 +2696,17 @@ pub async fn bucket_move(
     let (mut total, freeze_at, _) = match result {
         Ok(r) => r,
         Err(e) => {
-            // nothing switched: the source keeps the read-only state of this moment without the
-            // move's freeze, the partial copy goes
+            // nothing switched: the freeze ends, the partial copy goes
             if frozen {
-                let drive = drive_read_only(ctl, bucket).await;
                 if let Err(u) = ctl
-                    .bucket_change(bucket, |x| settle_read_only(x, froze_row, drive))
+                    .client
+                    .execute(
+                        "delete from node_config where key = ?",
+                        args![freeze_knob.clone()],
+                    )
                     .await
                 {
-                    say!("  could not end the write pause of {bucket}: {u:#} (bucket set {bucket} --read-only false)");
+                    say!("  could not end the write pause of {bucket}: {u:#} (the knob {freeze_knob} stays: delete it from node_config)");
                 }
             }
             match delete_all(&http, &dc, now).await {
@@ -2818,15 +2733,10 @@ pub async fn bucket_move(
             )));
         }
     };
-    // 4. the switch: the row names the destination, writable as before; the drive follows
+    // 4. the switch: the row names the destination, its read-only state as it is; the drive follows
     // (AZLINSEC17 F30); the knob's time becomes the switch (the 7 days count from here)
     let dst_id = dst.id;
-    let drive = drive_read_only(ctl, bucket).await;
-    ctl.bucket_change(bucket, |x| {
-        x.block_id = dst_id;
-        settle_read_only(x, froze_row, drive);
-    })
-    .await?;
+    ctl.bucket_change(bucket, |x| switch_row(x, dst_id)).await?;
     let drive = "update drives set block_id = ? where bucket = ?";
     ctl.client.execute(drive, args![dst.id, bucket]).await?;
     let switched = now();
@@ -2860,6 +2770,11 @@ pub async fn bucket_move(
             }
         }
         Err(e) => say!("  the sweep for late writes failed: {e:#}; writes the old block took in the last seconds before the switch may be missing on {}, and its deletes undone there", dst.name),
+    }
+    // the freeze's knob goes with the sweep (the old block's nodes refuse writes as moved away)
+    let end = "delete from node_config where key = ?";
+    if let Err(e) = ctl.client.execute(end, args![freeze_knob.clone()]).await {
+        say!("  the knob {freeze_knob} stays ({e}): delete it from node_config");
     }
     let detail = format!(
         "{bucket}: {} -> {} ({} objects, {}; {} deleted on the way; {} s since the start)",
