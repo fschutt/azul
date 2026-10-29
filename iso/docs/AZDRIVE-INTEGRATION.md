@@ -53,7 +53,7 @@ is down, a client that knows the node ids still reaches them).
 ### Is it faster? (head-of-line blocking and saturation)
 
 Short answer: **about the same throughput on a good link, a little better on lossy links, not a reason
-on its own.** The numbers to measure on the stage-0 server (a Rack Rental T640) are in §9; the reasoning:
+on its own.** The numbers to measure on the stage-0 server (a rented Dell T640) are in §9; the reasoning:
 
 - **Head-of-line blocking.** HTTP/1.1 has one request in flight per connection; AzDrive already opens
   several connections (the client crate uses a pool and 4 parallel parts/ranges), so there is no
@@ -126,7 +126,7 @@ AzDrive's AZ_E2E flows against the cluster).
 
 The server side of "prefer iroh" (DNS17): every node's iroh endpoint binds a fixed UDP port on IPv4
 (node.toml `[iroh] port`, default 7001 = `azlin_proto::node_toml::DEFAULT_IROH_PORT`; 0 = random, as
-`dev up` sets for several nodes on one host), `azctl firewall sync` opens it (Robot and Cloud, where a provider firewall exists; the current hardware has none, and the node's own firewall, on by default since 2026-10-21, opens the iroh UDP port itself), and the
+`dev up` sets for several nodes on one host), `azctl firewall sync` opens it (at the server provider's firewall, where its type has one azctl sets; the current hardware has none, and the node's own firewall, on by default since 2026-10-21, opens the iroh UDP port itself), and the
 credential refresh lists, for every node, `iroh_addrs` next to `iroh_id`: `["<public IPv4>:7001"]` for a
 ready node with an IPv4, `[]` otherwise. A client dials those directly with the id (no relay, no
 discovery) and falls back to HTTPS. The port is fleet-wide: a fleet that moves it sets node.toml, the

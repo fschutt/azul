@@ -1,7 +1,7 @@
 # Shard store v2: what to measure on the stage-0 box (P0)
 
 The shard store (`crates/azinit/src/s3d/store/shard/`) has knobs whose right values depend on the
-real disks. This is the list to run on the Rack Rental T640 (12 x 16 TB SATA HDD, 240 GB SSD,
+real disks. This is the list to run on the rented Dell T640 (12 x 16 TB SATA HDD, 240 GB SSD,
 10 Gbit/s) before the defaults are fixed. Every number goes into a table with the disk model, the
 kernel and the date.
 

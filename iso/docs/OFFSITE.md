@@ -15,7 +15,7 @@ storage is any server that speaks WebDAV: no provider is built in.
 | `PUT`, `GET`, `DELETE`, `MKCOL`, `PROPFIND`, `MOVE` | what the copy uses; a server whose `Allow` header leaves one out is refused, naming it. A server that sends no `Allow` header is taken at its class |
 | `PROPFIND` at `Depth: 0` and `Depth: 1` | listings go one level at a time and ask for the resource type only; `Depth: infinity` is never sent |
 | HTTP Basic authentication over https | the user and the password have fields of their own and never sit in the URL. Plain http is accepted only to this machine (the local stack's stand-in) |
-| a certificate under DigiCert's roots, or the target's own roots named | the password travels on this connection, so the node and `backup export` trust DigiCert's current roots only (a Hetzner Storage Box is served under them). A target under another CA names its roots: `[offsite] roots` in node.toml, `<env>/offsite.roots` (PEM) in the secrets repo |
+| a certificate under DigiCert's roots, or the target's own roots named | the password travels on this connection, so the node and `backup export` trust DigiCert's current roots only (the target the copy was first set up for is served under them). A target under another CA names its roots: `[offsite] roots` in node.toml, `<env>/offsite.roots` (PEM) in the secrets repo |
 | an upload with its `Content-Length` | uploads are streamed with their length sent ahead, never chunked |
 | room for the stored bytes plus the exports | a full target answers `507 Insufficient Storage`; the copier names it full in its error and the lag alert follows |
 
