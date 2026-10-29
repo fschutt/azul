@@ -2795,6 +2795,14 @@ pub enum BlockCmd {
         #[arg(long)]
         block: String,
     },
+    /// A new box key for the block (M11; every fence does it): sealed to each of its nodes, and
+    /// everything sealed to the old key sealed again to it, so a fenced node's copy of the old
+    /// key opens nothing new.
+    Rekey {
+        block: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The remote-s3 backend of an overflow block (§7.10): endpoint, bucket and keys (secret sealed).
     RemoteSet {
         #[arg(long)]
@@ -4090,6 +4098,27 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         json!({"block": b.name, "epochs": epochs}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                BlockCmd::Rekey { block, dry_run } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let b = ctl.block_by_name(&block).await?;
+                    let mut a = Action::new(
+                        "block rekey",
+                        dry_run,
+                        format!("A new box key for block {}", b.name),
+                    );
+                    a.steps = vec![
+                        format!("a new X25519 key for block {}, its secret kept in this keychain", b.name),
+                        "sealed to each node of the block (block_keys); the blocks row signed with its public half".into(),
+                        "the block secrets, active long-lived keys, TLS keys and a remote-S3 secret sealed again to it, each row signed; one transaction".into(),
+                    ];
+                    if !dry_run {
+                        let r = ctl.block_rekey(&b).await?;
+                        let logged = ctl.log_done("ctl", "block-rekey", Some(&b.name)).await;
+                        a.warnings.extend(logged);
+                        a.finish(json!(r));
+                    }
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 BlockCmd::RemoteSet {
                     block,

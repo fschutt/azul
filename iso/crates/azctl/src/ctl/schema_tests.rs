@@ -67,12 +67,25 @@ where
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_db_vars(state, env, &[], f)
+}
+
+/// [`with_db`] with more variables of the run (`AZLIN_SECRET_<NAME>` stands in for a keychain
+/// entry).
+pub(crate) fn with_db_vars<F, Fut>(state: &Path, env: &str, vars: &[(&str, String)], f: F)
+where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     // the run's own configuration (no local settings name another state folder) and keychain
-    let io = Io::new(Sink::default(), Sink::default())
+    let mut io = Io::new(Sink::default(), Sink::default())
         .with_var("AZLIN_CONFIG_DIR", state.join("config"))
         .with_var("AZLIN_KEYCHAIN", "file")
         .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
         .with_var("AZLIN_DEV_STATE", state);
+    for (k, v) in vars {
+        io = io.with_var(*k, v.clone());
+    }
     let (_run, _entered) = ctx::begin(io);
     azinit::util::install_crypto_provider();
     let rt = tokio::runtime::Builder::new_current_thread()

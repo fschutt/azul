@@ -100,6 +100,17 @@ fn generation_args(g: &GenerationRow) -> Vec<Value> {
     ]
 }
 
+/// What [`Ctl::block_rekey`] sealed again (M11).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Rekeyed {
+    /// Nodes the new key was sealed to.
+    pub nodes: usize,
+    pub epochs: usize,
+    pub access_keys: usize,
+    pub certs: usize,
+    pub config: usize,
+}
+
 pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
@@ -461,6 +472,134 @@ impl Ctl {
         let stmts = self.seal_statements(block, master, &epochs, replace)?;
         self.client.execute_many(&stmts).await?;
         Ok(epochs.iter().map(|e| *e as i64).collect())
+    }
+
+    /// M11: a fenced node keeps the block's box key, which opens every secret sealed to the block
+    /// after it. `block` gets a new key: sealed to each of its nodes now (`block_keys`), the
+    /// block's row with the new public half signed, and everything sealed to the old key sealed
+    /// again to the new one (the block secrets of the sealed epochs, the active long-lived keys of
+    /// its buckets, its TLS keys, a remote-S3 secret), each signed row at its next version; one
+    /// transaction. The nodes take it on their next poll. The keychain holds the new secret as
+    /// `box-secret-next` until the transaction is in, then as `box-secret`.
+    pub async fn block_rekey(&self, block: &Block) -> anyhow::Result<Rekeyed> {
+        self.check_sealing_key(block).await?;
+        let old = self.block_key(&block.name)?;
+        let master = self.token_master()?;
+        let new = BoxKey::generate();
+        let secret = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
+        keychain::set(&secret("box-secret-next"), &new.to_b64())
+            .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        let mut row = block.clone();
+        row.box_pubkey = new.public_b64();
+        let pubkey = row.box_pubkey.clone();
+        let reseal = |sealed: &str, what: &str| -> anyhow::Result<String> {
+            let plain = old
+                .unseal_b64(sealed)
+                .map_err(|e| anyhow::anyhow!("{what} does not open with the block's key: {e}"))?;
+            Ok(keys::seal_to_b64(&pubkey, &plain)?)
+        };
+        let mut done = Rekeyed::default();
+        let mut stmts = vec![Stmt::new(
+            "update blocks set box_pubkey = ?, sig = ? where id = ?",
+            args![pubkey.clone(), master.sign_row(&rowsig::block_msg(&row)), block.id],
+        )];
+        for n in self.nodes(Some(block.id)).await? {
+            let sealed = keys::seal_to_b64(&n.box_pubkey, &new.0.to_bytes())?;
+            stmts.push(Stmt::new(
+                "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
+                args![block.id, n.id, sealed],
+            ));
+            done.nodes += 1;
+        }
+        let epochs = Self::sealed_epochs();
+        stmts.extend(self.seal_statements(&row, &master, &epochs, true)?);
+        done.epochs = epochs.len();
+        let active = self
+            .client
+            .query(
+                "select k.* from access_keys k join buckets b on b.name = k.bucket \
+                 where b.block_id = ? and k.revoked_at is null",
+                args![block.id],
+            )
+            .await?;
+        for r in active.iter() {
+            let (id, bucket, perms) = (r.str("id"), r.str("bucket"), r.str("perms"));
+            let sealed = reseal(&r.str("secret_sealed"), &format!("long-lived key {id}"))?;
+            let sig = master.sign_access_key(&AccessKeyFields {
+                id: &id,
+                bucket: &bucket,
+                perms: &perms,
+                created_at: r.i64("created_at"),
+                expires_at: r.i64("expires_at"),
+                secret_sealed: &sealed,
+            });
+            stmts.push(Stmt::new(
+                "update access_keys set secret_sealed = ?, sig = ? where id = ?",
+                args![sealed, sig, id],
+            ));
+            done.access_keys += 1;
+        }
+        let certs = self
+            .client
+            .query("select * from tls_certs where block_id = ?", args![block.id])
+            .await?;
+        for r in certs.iter() {
+            let sealed = reseal(&r.str("key_sealed"), "the TLS key")?;
+            stmts.push(rowsig::tls_cert_upsert(
+                &master,
+                block.id,
+                &r.str("cert_pem"),
+                &sealed,
+                r.i64("not_after"),
+                r.i64("version") + 1,
+            ));
+            done.certs += 1;
+        }
+        let domains = self
+            .client
+            .query(
+                "select * from tls_domain_certs where block_id = ?",
+                args![block.id],
+            )
+            .await?;
+        for r in domains.iter() {
+            let domain = r.str("domain");
+            let sealed = reseal(&r.str("key_sealed"), &format!("the TLS key of {domain}"))?;
+            stmts.push(rowsig::tls_domain_cert_upsert(
+                &master,
+                block.id,
+                &domain,
+                &r.str("cert_pem"),
+                &sealed,
+                r.i64("not_after"),
+                r.i64("version") + 1,
+            ));
+            done.certs += 1;
+        }
+        let remote = format!("remote_s3:{}:secret_sealed", block.id);
+        let config = self
+            .client
+            .query(
+                "select value, version from node_config where key = ?",
+                args![remote.clone()],
+            )
+            .await?;
+        if let Some(r) = config.first() {
+            let sealed = reseal(&r.str("value"), "the remote-S3 secret")?;
+            stmts.push(rowsig::config_stmt(
+                &master,
+                &remote,
+                &sealed,
+                r.i64("version"),
+                now(),
+            ));
+            done.config += 1;
+        }
+        self.client.transaction(&stmts).await?;
+        keychain::set(&secret("box-secret"), &new.to_b64())
+            .map_err(|e| anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}"))?;
+        let _ = keychain::delete(&secret("box-secret-next"));
+        Ok(done)
     }
 
     /// `update access_keys set sig = ?` by `master` for every active long-lived key one of `held`
@@ -1209,3 +1348,7 @@ mod schema_tests {
         assert!(has("tax_journal", "prev_hash"), "tax.sql too");
     }
 }
+
+#[cfg(test)]
+#[path = "rekey_tests.rs"]
+mod rekey_tests;

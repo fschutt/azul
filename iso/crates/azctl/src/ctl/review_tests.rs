@@ -146,7 +146,12 @@ fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_on
         "{:?}",
         a.steps
     );
-    assert!(a.steps[1].contains("register node n3r"), "{:?}", a.steps);
+    assert!(
+        a.steps[1].contains("new box key for block b1"),
+        "M11: the block is rekeyed before the newcomer: {:?}",
+        a.steps
+    );
+    assert!(a.steps[2].contains("register node n3r"), "{:?}", a.steps);
     assert!(
         a.steps.last().unwrap().contains("cancel"),
         "--cancel-old is the last step: {:?}",

@@ -181,6 +181,10 @@ pub fn replace_plan(
                 old.name
             ),
             format!(
+                "a new box key for block {} (the fenced node keeps the old one), sealed to its nodes, its secrets sealed again (`block rekey`)",
+                old.block_id
+            ),
+            format!(
                 "register {} in block {} slot {slot}, its row signed with the token master",
                 spec.name, old.block_id
             ),
@@ -381,12 +385,21 @@ pub async fn add(
                 .into_iter()
                 .find(|b| b.id == p.block_id)
                 .ok_or_else(|| anyhow::anyhow!("block {} of {}", p.block_id, old.name))?;
-            let key = ctl.block_key(&block.name)?;
+            // the keychain must hold the block's key before anything changes
+            ctl.block_key(&block.name)?;
             ctl.client.transaction(&p.fence).await?;
             progress.did(format!(
                 "fenced {}: its rows are gone (it refuses S3 and stops copying)",
                 old.name
             ));
+            // M11: the fenced node keeps the old box key; the block gets a new one first
+            let r = progress.check(ctl.block_rekey(&block).await)?;
+            progress.did(format!(
+                "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
+                block.name, r.nodes
+            ));
+            let block = progress.check(ctl.block_by_name(&block.name).await)?;
+            let key = ctl.block_key(&block.name)?;
             (block, key, p.slot)
         }
         None => progress.check(block_for(ctl, &spec).await)?,

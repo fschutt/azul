@@ -835,6 +835,9 @@ pub fn replace_plan(
     a.steps.push(format!(
         "remove {old} from block {block} slot {slot}: its nodes and block_keys rows in one transaction (the peers drop it from Raft on their next poll)"
     ));
+    a.steps.push(format!(
+        "a new box key for block {block} ({old} keeps the old one), sealed to its nodes, its secrets sealed again (`block rekey`)"
+    ));
     a.steps.extend(prov.steps);
     if cancel_old {
         a.steps
@@ -1438,6 +1441,12 @@ pub async fn replace(
     p.did(format!(
         "removed {old} from block {} slot {} (the peers drop it from Raft on their next poll)",
         block.name, o.slot
+    ));
+    // M11: the old node keeps the block's box key; the block gets a new one before the newcomer
+    let r = p.check(ctl.block_rekey(&block).await)?;
+    p.did(format!(
+        "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
+        block.name, r.nodes
     ));
     p.next(finish_replace_command(
         new_server,
