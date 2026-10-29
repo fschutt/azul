@@ -216,7 +216,7 @@ fn a_rule_that_needs_more_servers_says_what_one_would_hold() {
         refused_words(&EditError::StillHoldsData {
             server: "s1".into()
         }),
-        "Server s1 still holds data. Empty it, apply that change, and remove it once its data has moved."
+        "Server s1 still holds data: it can be removed once it is emptied and its data has moved."
     );
 }
 
