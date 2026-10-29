@@ -155,7 +155,9 @@ impl QrModules {
     }
 
     pub fn is_dark(&self, x: usize, y: usize) -> bool {
-        x < self.width && y < self.width && self.dark[y * self.width + x]
+        x < self.width
+            && y < self.width
+            && self.dark.get(y * self.width + x).copied().unwrap_or(false)
     }
 
     /// The code for a terminal: two module rows per text line, as half blocks.
