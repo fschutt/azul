@@ -176,8 +176,8 @@ out/                 build artifacts (ignored)
 - **Off-site copy:** committed ciphertext and metadata snapshots to a WebDAV target at another provider,
   single-chunk repair and whole-server restore from it.
 - **S3:** s3s 0.17 with temporary credentials verified statelessly, long-lived keys, revocations, read-only and
-  banned drives; conditional PUT/GET, multipart, ListObjectsV2; `x-azlin-error`, `Retry-After`,
-  `x-azlin-alt-endpoints`, `x-amz-request-id` on every error.
+  banned drives; conditional PUT/GET, multipart, ListObjectsV2; `x-amz-request-id` on every error,
+  `x-azlin-error` on Azlin's own refusals, `Retry-After` and `x-azlin-alt-endpoints` only with the transient ones.
 - **Reporting:** heartbeats (`node_status`), folded and rate-limited events (`node_events`), the hardware
   report (`node_inventory`), disk states and burn-in records, SMART; the kernel log, init's and s3d's go to
   Turso. `/admin/status`, `/admin/logs`, `/admin/pg/status`, `/admin/disks/life` on the admin port.

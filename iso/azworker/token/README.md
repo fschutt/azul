@@ -6,7 +6,7 @@ The same `azlin-token` crate as `azctl token`, compiled to WebAssembly.
 cd iso/azworker/token
 cargo check                              # wasm32 target from .cargo/config.toml
 npx wrangler secret put CONTROL_URL      # libsql://azlin-trial-<org>.turso.io
-npx wrangler secret put CONTROL_TOKEN    # azctl jwt --env trial --rw --expires 90d
+npx wrangler secret put CONTROL_TOKEN    # a Turso database token: turso db tokens create azlin-trial -e 90d
 npx wrangler secret put TOKEN_MASTER     # azctl secrets get trial/token-server.token_master
 npx wrangler secret put ISSUER_KEYS      # azctl token keys --file <keys.json> --year <ISSUER_YEAR> (keep the file)
 npx wrangler secret put WEBHOOK_SECRET   # the payment provider's endpoint secret (token-webhook-secret)
