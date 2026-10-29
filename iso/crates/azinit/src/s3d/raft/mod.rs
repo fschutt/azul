@@ -75,6 +75,11 @@ pub struct RaftNode {
     no_votes_until: Option<tokio::time::Instant>,
 }
 
+/// How long a proposal waits for its entry to commit and apply: a leader cut off from its
+/// majority answers 503 after this instead of holding the request for the whole partition
+/// (R23).
+const PROPOSE_WAIT: Duration = Duration::from_secs(10);
+
 /// How long a member's word on its Raft protocol counts before it is asked again.
 const SPOKE_FOR: Duration = Duration::from_secs(60);
 
@@ -349,7 +354,14 @@ impl RaftNode {
         }
         self.full_told.store(false, Ordering::Relaxed);
         self.gate(&req).await.map_err(ProposeError::Throttled)?;
-        match self.handle().client_write(req).await {
+        let raft = self.handle();
+        let Ok(written) = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(req)).await else {
+            return Err(ProposeError::Throttled(format!(
+                "the entry did not commit within {} s (no majority answers this leader); it may still apply",
+                PROPOSE_WAIT.as_secs()
+            )));
+        };
+        match written {
             Ok(r) => Ok(r.data),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 Err(ProposeError::NotLeader(f.leader_id))
