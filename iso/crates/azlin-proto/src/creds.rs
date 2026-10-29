@@ -305,9 +305,12 @@ pub fn verify(
 
 /// A revocation applies when it names the drive (and the member, if any) and the credential was issued
 /// at or before its `not_before` (whole seconds: credentials issued after a revocation get `now + 1`).
+/// A revoked drive is revoked on its bucket too: a credential for the drive's bucket minted under
+/// another drive id (`azctl creds --bucket`, whose `--drive` is `d_ctl`) ends with it.
 pub fn is_revoked(principal: &Principal, revocations: &[crate::control::Revocation]) -> bool {
     revocations.iter().any(|r| {
-        r.drive == principal.drive
+        (r.drive == principal.drive
+            || crate::control::drive_bucket(&r.drive).as_deref() == Some(principal.bucket.as_str()))
             && principal.issued_at <= r.not_before
             && r.member
                 .as_ref()
