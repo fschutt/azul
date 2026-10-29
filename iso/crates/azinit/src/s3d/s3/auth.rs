@@ -145,13 +145,14 @@ pub fn take_poll_turn(last: &AtomicI64, now: i64, spacing: i64) -> bool {
         .is_ok()
 }
 
-/// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
+/// The secret of a key ID's epoch word, of the block the ID names (another block of the cluster
+/// has its own, REVIEW27 R03). A word of a generation newer than every trusted one is a
 /// rotation this node has not polled yet: it polls once first, one request per
 /// [`UNKNOWN_GENERATION_POLL_SECS`]; the others are judged by the cache meanwhile.
-async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
+async fn epoch_secret_for(node: &Node, block: u32, word: u32) -> Option<[u8; 32]> {
     static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
     let st = node.control.get();
-    if let Some(s) = st.epoch_secret(word, now()) {
+    if let Some(s) = st.epoch_secret_of(block, word, now()) {
         return Some(s.secret);
     }
     if !st.unknown_generation(word) {
@@ -162,24 +163,26 @@ async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
     }
     node.control.refresh_now().await;
     let st = node.control.get();
-    st.epoch_secret(word, now()).map(|s| s.secret)
+    st.epoch_secret_of(block, word, now()).map(|s| s.secret)
 }
 
 #[async_trait::async_trait]
 impl S3Auth for Auth {
     async fn get_secret_key(&self, access_key: &str) -> S3Result<SecretKey> {
         if access_key.starts_with(TEMP_PREFIX) {
-            let (_, epoch, _) = creds::parse_access_key_id(access_key)
+            let (block, epoch, _) = creds::parse_access_key_id(access_key)
                 .map_err(|_| S3Error::new(S3ErrorCode::InvalidAccessKeyId))?;
-            let secret = epoch_secret_for(&self.node, epoch).await.ok_or_else(|| {
-                errors::named(
-                    S3Error::with_message(
-                        S3ErrorCode::InvalidAccessKeyId,
-                        "unknown or expired epoch",
-                    ),
-                    AzlinError::SessionExpired,
-                )
-            })?;
+            let secret = epoch_secret_for(&self.node, block, epoch)
+                .await
+                .ok_or_else(|| {
+                    errors::named(
+                        S3Error::with_message(
+                            S3ErrorCode::InvalidAccessKeyId,
+                            "unknown or expired epoch",
+                        ),
+                        AzlinError::SessionExpired,
+                    )
+                })?;
             return Ok(SecretKey::from(creds::secret_for(&secret, access_key)));
         }
         if access_key.starts_with(LONG_LIVED_PREFIX) {
@@ -491,18 +494,19 @@ impl S3Access for Auth {
         };
         let access_key = creds.access_key.clone();
         if creds.access_key.starts_with(TEMP_PREFIX) {
-            if let Ok((_, word, _)) = creds::parse_access_key_id(&creds.access_key) {
+            if let Ok((block, word, _)) = creds::parse_access_key_id(&creds.access_key) {
                 // A rotation this node has not polled yet: poll before judging.
-                let _ = epoch_secret_for(&node, word).await;
+                let _ = epoch_secret_for(&node, block, word).await;
             }
         }
         let st = node.control.get();
         let t = now();
         let caller = if creds.access_key.starts_with(TEMP_PREFIX) {
-            let (_, epoch, _) = creds::parse_access_key_id(&creds.access_key).map_err(|_| {
-                errors::plain(S3ErrorCode::InvalidAccessKeyId, "malformed key", &rid)
-            })?;
-            let secret = st.epoch_secret(epoch, t).ok_or_else(|| {
+            let (block, epoch, _) =
+                creds::parse_access_key_id(&creds.access_key).map_err(|_| {
+                    errors::plain(S3ErrorCode::InvalidAccessKeyId, "malformed key", &rid)
+                })?;
+            let secret = st.epoch_secret_of(block, epoch, t).ok_or_else(|| {
                 errors::azlin(AzlinError::SessionExpired, "expired epoch", &alt, &rid)
             })?;
             let token = session_token(cx).ok_or_else(|| {

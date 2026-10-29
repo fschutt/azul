@@ -1714,6 +1714,12 @@ pub async fn replace(
         },
         Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
     }
+    // the cluster's other blocks whose key the old node holds (REVIEW27 R03): read before its
+    // rows go, rekeyed after its own block's
+    let others = ctl.held_cluster_blocks(&o).await?;
+    for b in &others {
+        ctl.block_key(&b.name)?;
+    }
     // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
     // membership change (old out, new in) once the new row fills the slot again (RC12)
     ctl.client.transaction(&remove_node_stmts(o.id)).await?;
@@ -1727,6 +1733,13 @@ pub async fn replace(
         "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
         block.name, r.nodes
     ));
+    for b in &others {
+        let r = p.check(ctl.block_rekey(b).await)?;
+        p.did(format!(
+            "block {} of the cluster: a new box key (the old node held it too), sealed to its {} holder(s), its secrets sealed again",
+            b.name, r.nodes
+        ));
+    }
     p.next(finish_replace_command(
         &provider.name,
         new_server,

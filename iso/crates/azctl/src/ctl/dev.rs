@@ -1378,6 +1378,9 @@ async fn first_map(
         .sign(&m)
         .map_err(|e| anyhow::anyhow!("signing the first map: {e}"))?;
     super::map::publish(ctl, &signed).await?;
+    for w in super::map::seal_keys(ctl, &signed).await {
+        say!("  {w}");
+    }
     say!(
         "cluster map {DEV_CLUSTER} epoch {}: {} servers, {} disks, at most {} pieces of a chunk per server",
         m.epoch,

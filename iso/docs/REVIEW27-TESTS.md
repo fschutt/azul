@@ -29,7 +29,7 @@ end runs them.
 | R01 | chaos | `r01-meta-disk-unmounted` (stage 0 without the metadata SSD: 20 objects, a restart with azlin-data0 unmounted, writes, a restart with it back) | fixed by d8f30fa8 (the group stays on the disks that hold it, mirrored, and a node never founds a second one) and 178f26fb (the disklife guard); provisioning an SSD by tag is not done |
 | R02 | integration | `store::shard::review27::r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_every_shard` | shard index half fixed by 4658fff4 |
 | R02 | integration | `pg::compact::review27::r02_after_a_compaction_the_index_copy_names_no_deleted_volume` | compaction half fixed by 706747fe |
-| R03 | chaos | `r03-later-server-leads` (stage 1': a PUT and a multipart upload through every server, while n1 leads and with the leadership moved to a later server) | fixed by 78fdf443 (`server add` puts a cluster's later servers into its block; `dev add-server` since 897dc7c9) |
+| R03 | chaos + azctl | `r03-later-server-leads` (stage 1': a PUT and a multipart upload through every server, while n1 leads and with the leadership moved to a later server); `ctl::control::cluster_keys_tests` (a cluster in two blocks, the control database faked by the stand-in: each server holds and opens both blocks' buckets, keys and block secrets, stamps their quota and sees a lockdown) | fixed by 78fdf443 (`server add` puts a cluster's later servers into its block; `dev add-server` since 897dc7c9), and at the root since: the control poll loads every block of the cluster |
 | R04 | integration | `raft::review27::r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_space` | fixed by abd59771, 54951a79 (the `/health` half needs a whole node: `meta-ssd-full`) |
 | R05 | chaos | `r05-fd-shortage` (soft NOFILE 256, 400 idle clients) | fixed: the disks' half 6d1761e9, d495deb9; the limit raised at start by init and s3d (NODEFRONT27) |
 | R06 | integration | `store::shard::review27::r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_is_synced` | fixed by 4408de9b |
@@ -87,9 +87,13 @@ the directory after each rename (R36), or passes the 5 GiB cap (R39).
   makes one). A robustness finding.
 - R04: before B02 (fbc9c58a) an apply error became `RaftResponse::Error` and the core went on, so a full meta.db
   alone did not stop it; a failed log append did. Since B02 both do.
-- R03: fixed by keeping a cluster in one block (78fdf443: `server add` without `--block` joins the block of the
-  cluster's servers) rather than by REVIEW27's suggestion (the control poll loading every block's buckets). The
-  leader still loads only its own block's buckets, so a cluster spread over blocks by hand (`--block`) still shows
-  R03; the scenario checks what a cluster grown as the tools grow it must do.
+- R03: a cluster stays in one block by default (78fdf443: `server add` without `--block` joins the block of the
+  cluster's servers), and REVIEW27's root fix is in too: a node's control poll loads the buckets, long-lived keys,
+  shares, revocations, link blocks and block secrets of every block a server of its cluster map stands in
+  (`ControlSnapshot::cluster_blocks`, each block row signed), and every map publish seals each such block's key to
+  the map's servers that lack it (`Ctl::seal_cluster_keys`; a replace rekeys the cluster blocks the lost node held).
+  So a cluster spread over blocks (`--block`, or stage 1' clusters from before 78fdf443) has its leader stamp the
+  quota of every bucket, and every server front S3, run the lockdown's delete pause, the share writes and the
+  retention ticks for all of them, whichever block leads.
 - R14: since R08's fix (680aeddb) a purged chunk is an orphan, not a lost chunk, so garbage no longer starves the
   off-site repair; lost chunks of versions the copy lacks (inside the copier's lag, set aside) still do.

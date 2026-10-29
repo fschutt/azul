@@ -606,7 +606,9 @@ fn lost_note(lost: &std::collections::HashSet<[u8; 16]>) -> String {
 }
 
 /// One retention tick proposed by the leader: windows from the bucket's retention days (dev builds can
-/// shorten them through `node.toml`). Returns the apply result.
+/// shorten them through `node.toml`). Returns the apply result. It covers every bucket the control
+/// state holds: the cluster's other blocks' too, whichever block the leader stands in (REVIEW27
+/// R03).
 pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let t = now();
     let flag = node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS);

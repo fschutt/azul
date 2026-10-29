@@ -604,6 +604,25 @@ pub struct ControlSnapshot {
     /// The shares of this block's buckets (S14), signed; none in a cache from before.
     #[serde(default)]
     pub share_grants: Vec<ShareGrant>,
+    /// The other blocks of this node's cluster (REVIEW27 R03): those of the servers its cluster
+    /// map lists. Their buckets, long-lived keys, shares, revocations, link blocks and block
+    /// secrets are in the fields above, beside this block's: one metadata group holds every bucket
+    /// of the cluster, so its leader stamps their quota wherever it stands, and every server of
+    /// the cluster fronts S3 for them (monetization5.md §8.3). None in a cluster of one block, and
+    /// in a cache from before.
+    #[serde(default)]
+    pub cluster_blocks: Vec<ClusterBlock>,
+}
+
+/// Another block of a node's cluster ([`ControlSnapshot::cluster_blocks`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClusterBlock {
+    /// Its signed `blocks` row: the public half its key must match.
+    pub block: Block,
+    /// Its box key sealed to this node (`block_keys`), which opens its block secrets and its
+    /// buckets' long-lived keys; none until `azctl` sealed it (`map apply` does).
+    #[serde(default)]
+    pub key_sealed: Option<String>,
 }
 
 /// A node's failure domain: its site and its datacenter (`site-a/DC-A-14`); `None` when no
@@ -773,8 +792,9 @@ pub fn drive_bucket(drive: &str) -> Option<String> {
 }
 
 impl ControlSnapshot {
-    /// Keeps the revocations of drives whose bucket this block holds (its own and the old copies of
-    /// moved ones): a node caches no other drive's (AZLINSEC17 F19).
+    /// Keeps the revocations of drives whose bucket this node holds (its block's, its cluster's
+    /// other blocks', and the old copies of moved ones): a node caches no other drive's
+    /// (AZLINSEC17 F19).
     pub fn scope_revocations(&mut self) {
         let buckets = &self.buckets;
         let held = |b: String| buckets.iter().any(|x| x.name == b);
@@ -784,6 +804,11 @@ impl ControlSnapshot {
 
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.buckets.iter().find(|b| b.name == name)
+    }
+
+    /// Whether `block` is another block of this node's cluster ([`Self::cluster_blocks`]).
+    pub fn in_cluster(&self, block: i64) -> bool {
+        self.cluster_blocks.iter().any(|c| c.block.id == block)
     }
 
     /// Share grant `id` (S14).

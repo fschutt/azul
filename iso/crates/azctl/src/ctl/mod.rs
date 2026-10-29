@@ -4203,7 +4203,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     );
                     a.steps = vec![
                         format!("a new X25519 key for block {}, its secret kept in this keychain", b.name),
-                        "sealed to each node of the block (block_keys); the blocks row signed with its public half".into(),
+                        "sealed to each node of the block and to each server of its cluster that held the old one (block_keys); the blocks row signed with its public half".into(),
                         "the block secrets, active long-lived keys, TLS keys and a remote-S3 secret sealed again to it, each row signed; one transaction".into(),
                     ];
                     if !dry_run {

@@ -1338,6 +1338,9 @@ async fn publish_next(ctl: &Ctl, key: &MapKey, next: &ClusterMap) -> anyhow::Res
         )
     })?;
     super::map::publish(ctl, &row).await?;
+    for w in super::map::seal_keys(ctl, &row).await {
+        say!("  {w}");
+    }
     say!(
         "cluster map {} epoch {}: {} servers, {} disks in",
         next.cluster,

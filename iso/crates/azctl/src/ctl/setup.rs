@@ -999,10 +999,12 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
     (sealed, all)
 }
 
-/// The counts of the sealed rows: node tokens, block keys, block secrets of the coming month.
+/// The counts of the sealed rows: node tokens, block keys (each node's of its own block; the keys
+/// of its cluster's other blocks come on top, REVIEW27 R03), block secrets of the coming month.
 const SEALED_SQL: &str = "select (select count(*) from nodes) as nodes, \
     (select count(distinct node_id) from node_tokens where not_after > ?) as tokens, \
-    (select count(*) from block_keys) as block_keys, \
+    (select count(*) from block_keys join nodes on nodes.id = block_keys.node_id \
+     and nodes.block_id = block_keys.block_id) as block_keys, \
     (select count(*) from blocks) as blocks, \
     (select count(distinct block_id) from block_secrets where not_after > ?) as secrets";
 

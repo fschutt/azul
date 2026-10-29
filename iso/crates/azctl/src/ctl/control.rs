@@ -111,6 +111,20 @@ pub struct Rekeyed {
     pub config: usize,
 }
 
+/// What [`Ctl::seal_cluster_keys`] sealed (REVIEW27 R03).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ClusterKeys {
+    /// The `block_keys` rows written: the block's name and the node it was sealed to.
+    pub sealed: Vec<(String, i64)>,
+    /// Blocks of the cluster whose key this keychain does not hold, or may not seal (a
+    /// `blocks.box_pubkey` that is not the keychain's): the servers of the other blocks refuse
+    /// their buckets' credentials until a run from the keychain that holds it seals it.
+    pub missing: Vec<String>,
+    /// Servers whose `nodes` row no token master of this keychain signed: nothing is sealed to
+    /// them.
+    pub unsigned: Vec<i64>,
+}
+
 pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
@@ -483,6 +497,118 @@ impl Ctl {
         Ok(epochs.iter().map(|e| *e as i64).collect())
     }
 
+    /// REVIEW27 R03: every server of a cluster fronts S3 for each of the cluster's buckets (design
+    /// §8.3), so each holds the key of every block a server of the cluster stands in: its own
+    /// block's from `node add`, the others' sealed here, to the box key of its signed `nodes`
+    /// row. `servers` are the cluster map's server ids; what is sealed already stays.
+    pub async fn seal_cluster_keys(&self, servers: &[i64]) -> anyhow::Result<ClusterKeys> {
+        let mut done = ClusterKeys::default();
+        if servers.is_empty() {
+            return Ok(done);
+        }
+        let list = servers
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let found = self
+            .client
+            .query(&format!("select * from nodes where id in ({list})"), vec![])
+            .await?;
+        // a node row a Turso writer added or changed gets no key (RCONTROL17 RC2)
+        let legacy = self.generations().await?.is_empty();
+        let mut held = Vec::new();
+        if !legacy {
+            held = self.token_masters()?;
+            held.extend(self.token_master_next());
+        }
+        let mut nodes = Vec::new();
+        for r in found.iter() {
+            let n = row_node(r);
+            if legacy || rowsig::node_signed(&held, &n, &azlin_proto::control::rows::row_sig(r)) {
+                nodes.push(n);
+            } else {
+                done.unsigned.push(n.id);
+            }
+        }
+        let mut block_ids: Vec<i64> = nodes.iter().map(|n| n.block_id).collect();
+        block_ids.sort_unstable();
+        block_ids.dedup();
+        if block_ids.len() < 2 {
+            // a cluster of one block: `node add` sealed its key to each of its nodes
+            return Ok(done);
+        }
+        let have: std::collections::HashSet<(i64, i64)> = self
+            .client
+            .query(
+                &format!("select block_id, node_id from block_keys where node_id in ({list})"),
+                vec![],
+            )
+            .await?
+            .iter()
+            .map(|r| (r.i64("block_id"), r.i64("node_id")))
+            .collect();
+        let mut stmts = Vec::new();
+        for block in self.blocks().await? {
+            if !block_ids.contains(&block.id) {
+                continue;
+            }
+            let lacking: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| !have.contains(&(block.id, n.id)))
+                .collect();
+            if lacking.is_empty() {
+                continue;
+            }
+            let key = match self.block_key(&block.name) {
+                Ok(k) => k,
+                Err(_) => {
+                    done.missing.push(block.name.clone());
+                    continue;
+                }
+            };
+            // a `blocks.box_pubkey` a Turso writer swapped: nothing sealed (RCONTROL17 RC1)
+            if self.check_sealing_key(&block).await.is_err() {
+                done.missing.push(block.name.clone());
+                continue;
+            }
+            for n in lacking {
+                let sealed = keys::seal_to_b64(&n.box_pubkey, &key.0.to_bytes())?;
+                stmts.push(Stmt::new(
+                    "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
+                    args![block.id, n.id, sealed],
+                ));
+                done.sealed.push((block.name.clone(), n.id));
+            }
+        }
+        if !stmts.is_empty() {
+            self.client.execute_many(&stmts).await?;
+        }
+        Ok(done)
+    }
+
+    /// The other blocks whose key `node` holds (`block_keys`): its cluster's (REVIEW27 R03). A
+    /// fenced node keeps them as it keeps its own block's, so a replace gives each a new key too
+    /// (M11). Read before the fence deletes the rows.
+    pub async fn held_cluster_blocks(&self, node: &Node) -> anyhow::Result<Vec<Block>> {
+        let ids: Vec<i64> = self
+            .client
+            .query(
+                "select block_id from block_keys where node_id = ? and block_id != ?",
+                args![node.id, node.block_id],
+            )
+            .await?
+            .iter()
+            .map(|r| r.i64("block_id"))
+            .collect();
+        Ok(self
+            .blocks()
+            .await?
+            .into_iter()
+            .filter(|b| ids.contains(&b.id))
+            .collect())
+    }
+
     /// M11: a fenced node keeps the block's box key, which opens every secret sealed to the block
     /// after it. `block` gets a new key: sealed to each of its nodes now (`block_keys`), the
     /// block's row with the new public half signed, and everything sealed to the old key sealed
@@ -516,7 +642,18 @@ impl Ctl {
                 block.id
             ],
         )];
-        for n in self.nodes(Some(block.id)).await? {
+        // its nodes, and the servers of the cluster's other blocks that held the old key
+        // (REVIEW27 R03); a fenced node's rows are gone already
+        let mut holders = self.nodes(Some(block.id)).await?;
+        let others = self
+            .client
+            .query(
+                "select nodes.* from nodes join block_keys on block_keys.node_id = nodes.id where block_keys.block_id = ? and nodes.block_id != ?",
+                args![block.id, block.id],
+            )
+            .await?;
+        holders.extend(others.iter().map(row_node));
+        for n in holders {
             let sealed = keys::seal_to_b64(&n.box_pubkey, &new.0.to_bytes())?;
             stmts.push(Stmt::new(
                 "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
@@ -1411,3 +1548,7 @@ mod schema_tests {
 #[cfg(test)]
 #[path = "rekey_tests.rs"]
 mod rekey_tests;
+
+#[cfg(test)]
+#[path = "cluster_keys_tests.rs"]
+mod cluster_keys_tests;

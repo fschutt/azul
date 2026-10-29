@@ -1048,6 +1048,40 @@ pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// After a publish: seals the key of every block a server of `row`'s map stands in to each
+/// server of the map that lacks it, so every server fronts S3 for every bucket of the cluster
+/// (REVIEW27 R03, [`Ctl::seal_cluster_keys`]). What it could not seal comes back as warnings; the
+/// published epoch stands either way, and the next publish seals what is still missing.
+pub async fn seal_keys(ctl: &Ctl, row: &MapRow) -> Vec<String> {
+    let map = match row.parse() {
+        Ok(m) => m,
+        Err(e) => return vec![format!("epoch {}: no block key sealed: {e}", row.epoch)],
+    };
+    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
+    let k = match ctl.seal_cluster_keys(&ids).await {
+        Ok(k) => k,
+        Err(e) => {
+            return vec![format!(
+                "the cluster's block keys were not sealed to its servers: {e:#} (the next publish seals them)"
+            )]
+        }
+    };
+    let mut w = Vec::new();
+    if !k.missing.is_empty() {
+        w.push(format!(
+            "this keychain holds no usable key of block(s) {}: the servers of the cluster's other blocks refuse their buckets' credentials until a publish from the keychain that holds it",
+            k.missing.join(", ")
+        ));
+    }
+    if !k.unsigned.is_empty() {
+        w.push(format!(
+            "server(s) {:?}: their nodes row carries no signature of this keychain's token master; no block key was sealed to them",
+            k.unsigned
+        ));
+    }
+    w
+}
+
 /// The published epochs not every live node has settled under yet: those above the lowest epoch
 /// the nodes report settled (`settled`: each node's, none for one that never settled). Without a
 /// live node nothing waits.
@@ -1332,6 +1366,7 @@ pub async fn apply(
         .sign(&d.map)
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     publish(ctl, &row).await?;
+    a.warnings.extend(seal_keys(ctl, &row).await);
     // kept on this computer too: a database restored from an older export gets it back
     if let Err(e) = keep_record(env, &row) {
         a.warnings.push(format!(

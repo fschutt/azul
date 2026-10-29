@@ -1,0 +1,238 @@
+//! REVIEW27 R03: a cluster whose servers stand in two blocks. One metadata group holds every
+//! bucket of the cluster, so whichever block its leader stands in, it stamps the quota of each
+//! one, and every server fronts S3 for each one (monetization5.md §8.3). The control poll of a
+//! server loads the buckets, long-lived keys and block secrets of every block a server of its
+//! cluster map stands in, and opens them with that block's key, which a map publish sealed to it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use azinit::s3d::control::{Control, Unsealed};
+use azinit::s3d::map::MapState;
+use azlin_proto::args;
+use azlin_proto::creds::Perms;
+use azlin_proto::keys::BoxKey;
+use azlin_proto::master::MasterKey;
+use azlin_proto::node_toml::{Dev, NodeToml, Ports};
+use azlin_proto::placement::map::{ClusterMap, Rule};
+use azlin_proto::placement::sign::{MapKey, MapRow};
+use azlin_proto::raft::{QuotaCheck, RaftRequest};
+
+use super::*;
+
+async fn add(ctl: &Ctl, block: &Block, key: &BoxKey, slot: u32, name: &str) -> (Node, NodeToml) {
+    ctl.node_add(
+        block,
+        key,
+        slot,
+        name,
+        &format!("10.0.{}.{slot}:7000", block.id),
+        &format!("http://{name}.test"),
+        None,
+        None,
+        Some("a token".into()),
+        Ports::default(),
+        Vec::new(),
+        None,
+        Dev::default(),
+    )
+    .await
+    .unwrap()
+}
+
+/// The signed map of cluster `eu1` that lists `servers`, as a node takes it.
+fn map_of(servers: &[&Node], key: &MapKey, t: i64) -> (Arc<MapState>, MapRow) {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, t);
+    let dc = super::super::map::ensure_dc(&mut m, "ams1", "ams");
+    for n in servers {
+        super::super::map::put_server(&mut m, super::super::map::server_from_node(n, dc)).unwrap();
+    }
+    let row = key.sign(&m).unwrap();
+    let state = MapState::load("eu1", vec![key.pin(0)], false, None);
+    assert_eq!(
+        state.judge(&[key.root_row(t)], &[row.clone()], t).took,
+        Some(1)
+    );
+    (Arc::new(state), row)
+}
+
+/// What a node's control poll gives it, with `map` as its cluster map.
+async fn view(ctl: &Ctl, node: &NodeToml, map: &Arc<MapState>) -> Arc<Unsealed> {
+    let client = azinit::util::http::control_client(&ctl.url, None);
+    let c = Control::new(
+        node.node_id as i64,
+        Some(client),
+        None,
+        BoxKey(node.seed.box_secret()),
+        Duration::from_secs(3600),
+        86_400,
+    )
+    .with_map(map.clone());
+    c.poll_once().await.unwrap();
+    c.get()
+}
+
+/// The secret of each block secret of `block` valid at `t`, by its epoch word, opened with the
+/// block's key as the token server opens it.
+async fn secrets_of(ctl: &Ctl, block: &Block, t: i64) -> Vec<(u32, [u8; 32])> {
+    let key = ctl.block_key(&block.name).unwrap();
+    let rows = ctl
+        .client
+        .query(
+            "select epoch, sealed from block_secrets where block_id = ? and not_before <= ? and not_after > ?",
+            args![block.id, t, t],
+        )
+        .await
+        .unwrap();
+    let out: Vec<(u32, [u8; 32])> = rows
+        .iter()
+        .map(|r| {
+            let s = key.unseal_b64(&r.str("sealed")).unwrap();
+            (
+                r.i64("epoch") as u32,
+                <[u8; 32]>::try_from(s.as_slice()).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        !out.is_empty(),
+        "block {} has secrets valid now",
+        block.name
+    );
+    out
+}
+
+fn session_open(bucket: &str) -> RaftRequest {
+    RaftRequest::SessionOpen {
+        bucket: bucket.into(),
+        session: [1; 16],
+        nonce: [2; 32],
+        reserved: 1,
+        chunk_limit: 1,
+        ttl_secs: 60,
+        at: 0,
+        quota: QuotaCheck::of_quota(Some(0)),
+        replaces: None,
+    }
+}
+
+#[test]
+fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let t = azinit::util::now();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, t1) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let (n2, t2) = add(&ctl, &b1, &k1, 1, "n2").await;
+        let (n3, t3) = add(&ctl, &b2, &k2, 0, "n3").await;
+        for b in [&b1, &b2] {
+            ctl.seal_block_secrets(b, &master, false).await.unwrap();
+        }
+        let first = ctl
+            .bucket_create("bk1", &b1, 1 << 30, false, 14)
+            .await
+            .unwrap();
+        let (akid, secret) = ctl
+            .key_create(&first, &b1, Perms::Rw, 86_400)
+            .await
+            .unwrap();
+        ctl.bucket_create("bk2", &b2, 2 << 30, false, 14)
+            .await
+            .unwrap();
+        let key = MapKey::generate(0);
+
+        // a map of the first block's servers alone: n1 holds its own block's buckets only
+        let (alone, _) = map_of(&[&n1, &n2], &key, t);
+        let st = view(&ctl, &t1, &alone).await;
+        assert!(st.snap.cluster_blocks.is_empty());
+        assert!(st.bucket("bk1").is_some() && st.bucket("bk2").is_none());
+
+        // the cluster's map lists n3 too, before any publish sealed the keys: n3 holds the first
+        // block's bucket (its leader stamps the quota) but opens none of its credentials yet
+        let (cluster, row) = map_of(&[&n1, &n2, &n3], &key, t);
+        let st = view(&ctl, &t3, &cluster).await;
+        assert_eq!(st.block().map(|b| b.id), Some(b2.id));
+        assert!(st.snap.in_cluster(b1.id), "{:?}", st.snap.cluster_blocks);
+        assert!(
+            st.bucket("bk1").is_some(),
+            "the first block's bucket, at the second block's server"
+        );
+        assert!(
+            st.access_key(&akid, t).is_none(),
+            "no key of the first block sealed to n3 yet"
+        );
+
+        // the publish seals each block's key to the servers of the other one, once
+        let warned = super::super::map::seal_keys(&ctl, &row).await;
+        assert!(warned.is_empty(), "{warned:?}");
+        let ids: Vec<i64> = [&n1, &n2, &n3].iter().map(|n| n.id).collect();
+        let again = ctl.seal_cluster_keys(&ids).await.unwrap();
+        assert!(again.sealed.is_empty(), "sealed already: {again:?}");
+
+        // n3, in the second block, fronts the first block's bucket: its long-lived key, its
+        // temporary credentials (the first block's secret for a key ID that names it, not the
+        // second block's of the same epoch word), and its leader stamps the bucket's quota
+        let st = view(&ctl, &t3, &cluster).await;
+        let (got, row_k) = st
+            .access_key(&akid, t)
+            .expect("the first block's long-lived key");
+        assert_eq!((got, row_k.bucket.as_str()), (secret.as_str(), "bk1"));
+        let theirs = secrets_of(&ctl, &b1, t).await;
+        let own = secrets_of(&ctl, &b2, t).await;
+        for (word, s) in &theirs {
+            let found = st.epoch_secret_of(b1.id as u32, *word, t).map(|e| e.secret);
+            assert_eq!(found, Some(*s), "the first block's secret of word {word}");
+        }
+        for (word, s) in &own {
+            let found = st.epoch_secret_of(b2.id as u32, *word, t).map(|e| e.secret);
+            assert_eq!(found, Some(*s), "n3's own block's secret of word {word}");
+            assert_ne!(
+                Some(*s),
+                theirs.iter().find(|(w, _)| w == word).map(|(_, s)| *s)
+            );
+        }
+        for (bucket, quota) in [("bk1", 1i64 << 30), ("bk2", 2 << 30)] {
+            let mut req = session_open(bucket);
+            azinit::s3d::stamp_quota(&mut req, &st.snap, 0).expect("a bucket of the cluster");
+            assert_eq!(
+                req.quota_mut().map(|(_, q)| *q),
+                Some(QuotaCheck::of_quota(Some(quota)))
+            );
+        }
+
+        // and the other way: n1 and n2 front the second block's bucket
+        for t_n in [&t1, &t2] {
+            let st = view(&ctl, t_n, &cluster).await;
+            assert!(st.bucket("bk2").is_some() && st.snap.in_cluster(b2.id));
+            for (word, s) in &own {
+                let found = st.epoch_secret_of(b2.id as u32, *word, t).map(|e| e.secret);
+                assert_eq!(found, Some(*s));
+            }
+        }
+
+        // a lockdown of the first block's bucket holds its deletes at n3 as at n1
+        let until = t + 86_400;
+        let set = rowsig::update_bucket(&ctl.client, &master, "bk1", |b| {
+            b.lockdown_until = Some(until)
+        })
+        .await
+        .unwrap();
+        assert!(set);
+        for t_n in [&t1, &t3] {
+            let st = view(&ctl, t_n, &cluster).await;
+            let lockdown = st.bucket("bk1").and_then(|b| b.lockdown_until);
+            assert_eq!(lockdown, Some(until));
+            assert!(azinit::s3d::s3::auth::delete_paused(lockdown, t));
+        }
+    });
+}

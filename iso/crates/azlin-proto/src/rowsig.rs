@@ -406,6 +406,14 @@ pub fn verify_snapshot(
             snap.block = Some(b);
         }
     }
+    // the cluster's other blocks (REVIEW27 R03): a row names the public half their keys must
+    // match, so only a signed one counts
+    for c in std::mem::take(&mut snap.cluster_blocks) {
+        let what = format!("block {}", c.block.id);
+        if j.grant(&block_key(c.block.id), &block_msg(&c.block), false, &what) {
+            snap.cluster_blocks.push(c);
+        }
+    }
     for n in std::mem::take(&mut snap.nodes) {
         let key = node_key(n.id);
         let msg = node_msg(&n, j.version(&key));
@@ -1926,6 +1934,45 @@ mod tests {
         snap.sigs.insert(block_key(1), signed_block);
         let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
         assert_eq!(v.snap.block, None, "k changed under the signature");
+    }
+
+    #[test]
+    fn a_cluster_s_other_block_counts_only_with_its_signed_row() {
+        // REVIEW27 R03: the row names the public half the block's key must match
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let t = trust(&m0);
+        let other = |id: i64, box_pubkey: &str| crate::control::ClusterBlock {
+            block: Block {
+                id,
+                name: format!("b{id}"),
+                box_pubkey: box_pubkey.into(),
+                ..block()
+            },
+            key_sealed: Some("sealed".into()),
+        };
+        let mut snap = ControlSnapshot {
+            block: Some(block()),
+            cluster_blocks: vec![other(2, "two"), other(3, "three"), other(4, "swapped")],
+            ..Default::default()
+        };
+        snap.sigs
+            .insert(block_key(1), sig(&m0, block_msg(&block()), 0));
+        let signed =
+            |c: &crate::control::ClusterBlock, by: &MasterKey| sig(by, block_msg(&c.block), 0);
+        snap.sigs
+            .insert(block_key(2), signed(&other(2, "two"), &m0));
+        snap.sigs
+            .insert(block_key(3), signed(&other(3, "three"), &evil));
+        snap.sigs
+            .insert(block_key(4), signed(&other(4, "four"), &m0));
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        let ids: Vec<i64> = v.snap.cluster_blocks.iter().map(|c| c.block.id).collect();
+        assert_eq!(
+            ids,
+            vec![2],
+            "3 is forged, 4's key swapped under the signature"
+        );
+        assert!(v.snap.in_cluster(2) && !v.snap.in_cluster(3));
     }
 
     #[test]

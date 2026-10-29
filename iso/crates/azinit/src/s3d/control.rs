@@ -15,7 +15,7 @@
     )
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -43,6 +43,9 @@ pub struct Unsealed {
     pub block_key: Option<BoxKey>,
     /// The block secrets per epoch that check temporary credentials, unsealed.
     pub epoch_secrets: Vec<EpochSecret>,
+    /// The block secrets of the cluster's other blocks whose key unsealed here, by block
+    /// (REVIEW27 R03): a temporary credential minted for one of their buckets checks here too.
+    pub cluster_secrets: BTreeMap<i64, Vec<EpochSecret>>,
     /// Long-lived access keys: id -> (secret, row, the generation that signed the row; none while
     /// no generation is known).
     pub access_keys: HashMap<String, (String, AccessKey, Option<u32>)>,
@@ -76,6 +79,17 @@ impl Unsealed {
     /// The secret of a key ID's epoch word, valid at `at` and of a live generation.
     pub fn epoch_secret(&self, epoch: u32, at: i64) -> Option<&EpochSecret> {
         let es = creds::find_epoch(&self.epoch_secrets, epoch, at)?;
+        self.generation_live(es.gen(), at).then_some(es)
+    }
+    /// [`Self::epoch_secret`] of the block a temporary key ID names: another block of this
+    /// node's cluster checks with its own secrets (REVIEW27 R03), none while its key is not
+    /// sealed to this node; any other block with this block's, as before.
+    pub fn epoch_secret_of(&self, block: u32, epoch: u32, at: i64) -> Option<&EpochSecret> {
+        let block = i64::from(block);
+        if !self.snap.in_cluster(block) {
+            return self.epoch_secret(epoch, at);
+        }
+        let es = creds::find_epoch(self.cluster_secrets.get(&block)?, epoch, at)?;
         self.generation_live(es.gen(), at).then_some(es)
     }
     /// The secret the node's own credentials use (archives, cold export): the current epoch in the
@@ -336,6 +350,7 @@ impl Control {
             snap: ControlSnapshot::default(),
             block_key: None,
             epoch_secrets: Vec::new(),
+            cluster_secrets: BTreeMap::new(),
             access_keys: HashMap::new(),
             my_slot: None,
             my_node: None,
@@ -553,11 +568,12 @@ impl Control {
             Ok(false) => {}
             Err(e) => log::warn!(target: "azlin::control_cache", "control: cache unreadable: {e}"),
         }
+        // the map first: the poll loads the rows of the blocks its servers stand in
+        self.poll_map().await;
         if let Err(e) = self.poll_once().await {
             log::warn!(target: "azlin::control_poll", "control: initial poll failed: {e}; serving from cache");
             *self.last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
         }
-        self.poll_map().await;
         let me = self.clone();
         tokio::spawn(async move {
             loop {
@@ -723,62 +739,90 @@ impl Control {
             }
             (k, _) => k,
         };
+        // the keys of the cluster's other blocks (REVIEW27 R03): each opens its block's secrets
+        // and its buckets' long-lived keys; every other row opens with this block's key
+        let cluster_keys: BTreeMap<i64, BoxKey> = snap
+            .cluster_blocks
+            .iter()
+            .filter_map(|c| Some((c.block.id, self.cluster_key(c)?)))
+            .collect();
+        let key_of = |block: i64| {
+            if snap.in_cluster(block) {
+                cluster_keys.get(&block)
+            } else {
+                block_key.as_ref()
+            }
+        };
         let mut epoch_secrets = Vec::new();
+        let mut cluster_secrets: BTreeMap<i64, Vec<EpochSecret>> = BTreeMap::new();
         let mut access_keys = HashMap::new();
-        if let Some(bk) = &block_key {
-            for s in &snap.block_secrets {
-                let word = s.epoch as u32;
-                let secret: [u8; 32] = match bk
-                    .unseal_b64(&s.sealed)
-                    .ok()
-                    .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-                {
-                    Some(k) => k,
-                    None => {
-                        self.log_once(format!("block secret word {word} does not unseal"));
-                        continue;
-                    }
-                };
-                let sig = s.sig.as_deref();
-                let (nb, na) = (s.not_before, s.not_after);
-                let block = s.block_id as u32;
-                match trust.check_block_secret(block, word, nb, na, &secret, sig, t, cfg.overlap) {
-                    Ok(()) => epoch_secrets.push(EpochSecret {
+        for s in &snap.block_secrets {
+            let Some(bk) = key_of(s.block_id) else {
+                continue;
+            };
+            let word = s.epoch as u32;
+            let secret: [u8; 32] = match bk
+                .unseal_b64(&s.sealed)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            {
+                Some(k) => k,
+                None => {
+                    self.log_once(format!("block secret word {word} does not unseal"));
+                    continue;
+                }
+            };
+            let sig = s.sig.as_deref();
+            let (nb, na) = (s.not_before, s.not_after);
+            let block = s.block_id as u32;
+            match trust.check_block_secret(block, word, nb, na, &secret, sig, t, cfg.overlap) {
+                Ok(()) => {
+                    let es = EpochSecret {
                         epoch: word,
                         secret,
                         not_before: nb,
                         not_after: na,
-                    }),
-                    Err(why) => self.log_once(format!(
-                        "block secret of epoch {} generation {} refused: {why}",
-                        creds::word_epoch(word),
-                        creds::word_gen(word)
-                    )),
+                    };
+                    if snap.in_cluster(s.block_id) {
+                        cluster_secrets.entry(s.block_id).or_default().push(es);
+                    } else {
+                        epoch_secrets.push(es);
+                    }
                 }
+                Err(why) => self.log_once(format!(
+                    "block secret of epoch {} generation {} refused: {why}",
+                    creds::word_epoch(word),
+                    creds::word_gen(word)
+                )),
             }
-            for k in &snap.access_keys {
-                let Ok(b) = bk.unseal_b64(&k.secret_sealed) else {
-                    continue;
-                };
-                let fields = AccessKeyFields {
-                    id: &k.id,
-                    bucket: &k.bucket,
-                    perms: &k.perms,
-                    created_at: k.created_at,
-                    expires_at: k.expires_at,
-                    secret_sealed: &k.secret_sealed,
-                };
-                let signer = signer_of(&trust, &fields, k.sig.as_deref());
-                if !trust.is_legacy() && signer.is_none() {
-                    self.log_once(format!(
-                        "long-lived key {} refused: no trusted generation signed it",
-                        k.id
-                    ));
-                    continue;
-                }
-                let secret = String::from_utf8_lossy(&b).to_string();
-                access_keys.insert(k.id.clone(), (secret, k.clone(), signer));
+        }
+        for k in &snap.access_keys {
+            // sealed to the key of its bucket's block
+            let block = snap.bucket(&k.bucket).map(|b| b.block_id);
+            let Some(bk) = block.map_or(block_key.as_ref(), key_of) else {
+                continue;
+            };
+            let Ok(b) = bk.unseal_b64(&k.secret_sealed) else {
+                continue;
+            };
+            let fields = AccessKeyFields {
+                id: &k.id,
+                bucket: &k.bucket,
+                perms: &k.perms,
+                created_at: k.created_at,
+                expires_at: k.expires_at,
+                secret_sealed: &k.secret_sealed,
+            };
+            let signer = signer_of(&trust, &fields, k.sig.as_deref());
+            if !trust.is_legacy() && signer.is_none() {
+                self.log_once(format!(
+                    "long-lived key {} refused: no trusted generation signed it",
+                    k.id
+                ));
+                continue;
             }
+            let secret = String::from_utf8_lossy(&b).to_string();
+            access_keys.insert(k.id.clone(), (secret, k.clone(), signer));
         }
         let unsealed = Unsealed {
             my_slot: my_node.as_ref().map(|n| n.slot),
@@ -786,11 +830,48 @@ impl Control {
             snap,
             block_key,
             epoch_secrets,
+            cluster_secrets,
             access_keys,
             trust,
             overlap: cfg.overlap,
         };
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
+    }
+
+    /// The box key of another block of the cluster, unsealed with this node's key; none (logged
+    /// once) while it is not sealed to this node, or when it is not the block's signed public half.
+    fn cluster_key(&self, c: &ClusterBlock) -> Option<BoxKey> {
+        let b = &c.block;
+        let Some(sealed) = c.key_sealed.as_deref() else {
+            self.log_once(format!(
+                "block {} of this cluster: its key is not sealed to this node yet (`azctl map apply` seals it); credentials of its buckets are refused here meanwhile",
+                b.name
+            ));
+            return None;
+        };
+        let key = self
+            .box_secret
+            .unseal_b64(sealed)
+            .ok()
+            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+            .map(BoxKey::from_bytes);
+        match key {
+            Some(k) if k.public_b64() == b.box_pubkey => Some(k),
+            Some(_) => {
+                self.log_once(format!(
+                    "block {} of this cluster: key refused: its public half is not the signed blocks.box_pubkey",
+                    b.name
+                ));
+                None
+            }
+            None => {
+                self.log_once(format!(
+                    "block {} of this cluster: its key does not unseal",
+                    b.name
+                ));
+                None
+            }
+        }
     }
 
     /// The active images covering `profile` for `arch`; empty without a control plane.
@@ -910,44 +991,61 @@ impl Control {
         // A row no trusted generation signed never moves this node to another block. Otherwise it
         // would load that block's rows and hand its own Raft group their membership.
         let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;
+        // The cluster's other blocks (REVIEW27 R03): their buckets, with their keys, shares,
+        // revocations and block secrets, load beside this block's. `held` lists them all.
+        let others = self.cluster_blocks(c, &gens, block_id).await?;
+        let mut all = vec![block_id];
+        all.extend_from_slice(&others);
+        let held = id_list(&all);
         let t = now();
-        let results = c
-            .execute_many(&[
-                azlin_proto::hrana::Stmt::new("select * from blocks where id = ?", args![block_id]),
-                azlin_proto::hrana::Stmt::new("select * from nodes where block_id = ? order by slot", args![block_id]),
-                azlin_proto::hrana::Stmt::new("select sealed_key from block_keys where block_id = ? and node_id = ?", args![block_id, self.node_id]),
-                azlin_proto::hrana::Stmt::new("select * from block_secrets where block_id = ? and not_after > ?", args![block_id, t - 86_400]),
-                azlin_proto::hrana::Stmt::new("select * from buckets where block_id = ?", args![block_id]),
-                // The revocations of this block's drives only, its moved-away copies included.
-                // `scope_revocations` below keeps it so, whatever this query returns.
+        let mut stmts = vec![
+            azlin_proto::hrana::Stmt::new("select * from blocks where id = ?", args![block_id]),
+            azlin_proto::hrana::Stmt::new("select * from nodes where block_id = ? order by slot", args![block_id]),
+            azlin_proto::hrana::Stmt::new("select sealed_key from block_keys where block_id = ? and node_id = ?", args![block_id, self.node_id]),
+            azlin_proto::hrana::Stmt::new(format!("select * from block_secrets where block_id in ({held}) and not_after > ?"), args![t - 86_400]),
+            azlin_proto::hrana::Stmt::new(format!("select * from buckets where block_id in ({held})"), args![]),
+            // The revocations of the held drives only, the moved-away copies included.
+            // `scope_revocations` below keeps it so, whatever this query returns.
+            azlin_proto::hrana::Stmt::new(
+                format!("select revocations.* from revocations join buckets on buckets.name = 'd-' || substr(revocations.drive, 3) where revocations.created_at > ? and (buckets.block_id in ({held}) or exists (select 1 from node_config where node_config.key = 'bucket_move:' || buckets.name and node_config.value like ?))"),
+                args![t - 3 * 86_400, format!("{block_id}:%")],
+            ),
+            azlin_proto::hrana::Stmt::new(
+                format!("select access_keys.* from access_keys join buckets on buckets.name = access_keys.bucket where buckets.block_id in ({held}) and access_keys.expires_at > ?"),
+                args![t],
+            ),
+            // the lifted ones of the last 30 days too: a signed lift ends a remembered block
+            azlin_proto::hrana::Stmt::new(
+                format!("select link_blocks.* from link_blocks join buckets on buckets.name = link_blocks.bucket where buckets.block_id in ({held}) and (link_blocks.lifted_at is null or link_blocks.lifted_at > ?)"),
+                args![t - 30 * 86_400],
+            ),
+            azlin_proto::hrana::Stmt::new("select * from tls_certs where block_id = ?", args![block_id]),
+            azlin_proto::hrana::Stmt::new("select * from node_config", args![]),
+            // Buckets that moved away but whose old copy is still here (bucket move). One that
+            // moved within the cluster is held anyway.
+            azlin_proto::hrana::Stmt::new(
+                format!("select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id not in ({held})"),
+                args![format!("{block_id}:%")],
+            ),
+            // Buckets moving here: the mover copies into them before the switch. The knob's
+            // destination is checked again in `rowsig::verify_snapshot`.
+            azlin_proto::hrana::Stmt::new(
+                format!("select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id not in ({held})"),
+                args![format!("%:%:{block_id}")],
+            ),
+        ];
+        if !others.is_empty() {
+            let others = id_list(&others);
+            stmts.extend([
+                // 12, 13: the other blocks' rows and their keys sealed to this node
+                azlin_proto::hrana::Stmt::new(format!("select * from blocks where id in ({others})"), args![]),
                 azlin_proto::hrana::Stmt::new(
-                    "select revocations.* from revocations join buckets on buckets.name = 'd-' || substr(revocations.drive, 3) where revocations.created_at > ? and (buckets.block_id = ? or exists (select 1 from node_config where node_config.key = 'bucket_move:' || buckets.name and node_config.value like ?))",
-                    args![t - 3 * 86_400, block_id, format!("{block_id}:%")],
+                    format!("select block_id, sealed_key from block_keys where node_id = ? and block_id in ({others})"),
+                    args![self.node_id],
                 ),
-                azlin_proto::hrana::Stmt::new(
-                    "select access_keys.* from access_keys join buckets on buckets.name = access_keys.bucket where buckets.block_id = ? and access_keys.expires_at > ?",
-                    args![block_id, t],
-                ),
-                // the lifted ones of the last 30 days too: a signed lift ends a remembered block
-                azlin_proto::hrana::Stmt::new(
-                    "select link_blocks.* from link_blocks join buckets on buckets.name = link_blocks.bucket where buckets.block_id = ? and (link_blocks.lifted_at is null or link_blocks.lifted_at > ?)",
-                    args![block_id, t - 30 * 86_400],
-                ),
-                azlin_proto::hrana::Stmt::new("select * from tls_certs where block_id = ?", args![block_id]),
-                azlin_proto::hrana::Stmt::new("select * from node_config", args![]),
-                // Buckets that moved away but whose old copy is still here (bucket move).
-                azlin_proto::hrana::Stmt::new(
-                    "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
-                    args![format!("{block_id}:%"), block_id],
-                ),
-                // Buckets moving here: the mover copies into them before the switch. The knob's
-                // destination is checked again in `rowsig::verify_snapshot`.
-                azlin_proto::hrana::Stmt::new(
-                    "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
-                    args![format!("%:%:{block_id}"), block_id],
-                ),
-            ])
-            .await?;
+            ]);
+        }
+        let results = c.execute_many(&stmts).await?;
         // The extra domains' certificates (the failover domain's), asked for on their own, so a
         // database without the table keeps the poll whole and what the last poll saw. Each row's
         // signature and version go with it; verify_snapshot judges them.
@@ -986,13 +1084,13 @@ impl Control {
                 last.snap.tls_domain_certs.clone()
             }
         };
-        // The shares of this block's buckets (S14), asked for on their own as the certificates
+        // The shares of the held buckets (S14), asked for on their own as the certificates
         // above: a database before the table keeps the poll whole and what the last poll saw.
         let mut sigs_shares: Vec<(String, rowsig::RowSig)> = Vec::new();
         let share_grants = match c
             .query(
-                "select share_grants.* from share_grants join buckets on buckets.name = share_grants.bucket where buckets.block_id = ?",
-                args![block_id],
+                &format!("select share_grants.* from share_grants join buckets on buckets.name = share_grants.bucket where buckets.block_id in ({held})"),
+                vec![],
             )
             .await
         {
@@ -1032,7 +1130,7 @@ impl Control {
         let none = azlin_proto::hrana::Rows::default();
         let res = |i: usize| results.get(i).unwrap_or(&none);
         let sigs = &mut snap.sigs;
-        if let Some(r) = res(0).first() {
+        for r in res(0).iter().take(1).chain(res(12).iter()) {
             sigs.insert(rowsig::block_key(r.i64("id")), rows::row_sig(r));
         }
         for r in res(1).iter() {
@@ -1061,6 +1159,17 @@ impl Control {
             sigs.insert(rowsig::config_key(&r.str("key")), rows::row_sig(r));
         }
         snap.block = res(0).first().map(row_block);
+        snap.cluster_blocks = res(12)
+            .iter()
+            .map(|r| {
+                let block = row_block(r);
+                let key_sealed = res(13)
+                    .iter()
+                    .find(|k| k.i64("block_id") == block.id)
+                    .map(|k| k.str("sealed_key"));
+                ClusterBlock { block, key_sealed }
+            })
+            .collect();
         snap.nodes = res(1).iter().map(row_node).collect();
         snap.block_key_sealed = res(2).first().map(|r| r.str("sealed_key"));
         snap.block_secrets = res(3)
@@ -1128,6 +1237,47 @@ impl Control {
         Ok(())
     }
 
+    /// The other blocks of this node's cluster (REVIEW27 R03): those of the servers its cluster
+    /// map lists, each known from a `nodes` row a trusted generation signed (any row while no
+    /// generation is known). None without a map: a node of the block store serves its block.
+    async fn cluster_blocks(
+        &self,
+        c: &ControlClient,
+        gens: &[GenerationRow],
+        own: i64,
+    ) -> Result<Vec<i64>, ControlError> {
+        let Some(map) = self.map.as_ref().and_then(|m| m.current()) else {
+            return Ok(Vec::new());
+        };
+        let servers: Vec<i64> = map.map.servers.iter().map(|s| i64::from(s.id)).collect();
+        if servers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "select * from nodes where block_id != ? and id in ({})",
+            id_list(&servers)
+        );
+        let found = c.query(&sql, args![own]).await?;
+        let (trust, cfg, _) = self.trust_of(gens);
+        let t = now();
+        let mut blocks = Vec::new();
+        for r in found.iter() {
+            let n = row_node(r);
+            let sig = rows::row_sig(r);
+            let msg = rowsig::node_msg(&n, sig.version);
+            match trust.check_row(&msg, sig.sig.as_deref(), t, cfg.overlap) {
+                Ok(()) => blocks.push(n.block_id),
+                Err(why) => self.log_once(format!(
+                    "node {} of the cluster map refused ({why}): its block's buckets are not served here",
+                    n.id
+                )),
+            }
+        }
+        blocks.sort_unstable();
+        blocks.dedup();
+        Ok(blocks)
+    }
+
     /// The block this node's own `nodes` row names, if a trusted generation signed it (any row
     /// while no generation is known); else the block it was in, or a refusal before it ever was in
     /// one.
@@ -1157,6 +1307,11 @@ impl Control {
 }
 
 pub use azlin_proto::control::rows::{row_block, row_bucket, row_node};
+
+/// Ids as an SQL list (`1,5,7`): integers only, so no text a row holds reaches the SQL.
+fn id_list(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
 
 #[cfg(test)]
 mod tests {

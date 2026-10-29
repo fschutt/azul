@@ -1422,9 +1422,10 @@ pub async fn serve(
 /// The most buckets the hourly quota report reads from `bucket_usage`.
 const QUOTA_REPORT_MAX_BUCKETS: usize = 100_000;
 
-/// The leader's hourly `quota_usage` rows: this block's live buckets grouped by quota, with how
+/// The leader's hourly `quota_usage` rows: each block's live buckets grouped by quota, with how
 /// many there are and what they store. The token server watches the fill of the big tiers with
-/// them; no row names a bucket.
+/// them; no row names a bucket. The cluster's one leader reports its other blocks too, each under
+/// its own id (REVIEW27 R03); the old copy of a moved bucket counts in this block.
 fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
     let control = node.control.get();
     let Some(block_id) = control.block().map(|b| b.id) else {
@@ -1438,26 +1439,42 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         }
     };
     let stored: std::collections::HashMap<String, u64> = usage.into_iter().collect();
-    let buckets = control
+    let mut by_block: std::collections::BTreeMap<i64, Vec<(i64, u64)>> = Default::default();
+    for b in control
         .snap
         .buckets
         .iter()
         .filter(|b| b.deleted_at.is_none())
-        .map(|b| (b.quota_bytes, stored.get(&b.name).copied().unwrap_or(0)));
+    {
+        let block = if control.snap.in_cluster(b.block_id) {
+            b.block_id
+        } else {
+            block_id
+        };
+        let bytes = stored.get(&b.name).copied().unwrap_or(0);
+        by_block
+            .entry(block)
+            .or_default()
+            .push((b.quota_bytes, bytes));
+    }
     let hour = t - t.rem_euclid(3600);
-    azlin_proto::prices::quota_classes(buckets)
+    by_block
         .into_iter()
-        .map(|c| {
-            Stmt::new(
-                "insert or replace into quota_usage(block_id, at, quota_bytes, buckets, stored_bytes) values(?1,?2,?3,?4,?5)",
-                args![
-                    block_id,
-                    hour,
-                    c.quota_bytes,
-                    i64::try_from(c.buckets).unwrap_or(i64::MAX),
-                    i64::try_from(c.stored_bytes).unwrap_or(i64::MAX)
-                ],
-            )
+        .flat_map(|(block, buckets)| {
+            azlin_proto::prices::quota_classes(buckets)
+                .into_iter()
+                .map(move |c| {
+                    Stmt::new(
+                        "insert or replace into quota_usage(block_id, at, quota_bytes, buckets, stored_bytes) values(?1,?2,?3,?4,?5)",
+                        args![
+                            block,
+                            hour,
+                            c.quota_bytes,
+                            i64::try_from(c.buckets).unwrap_or(i64::MAX),
+                            i64::try_from(c.stored_bytes).unwrap_or(i64::MAX)
+                        ],
+                    )
+                })
         })
         .collect()
 }

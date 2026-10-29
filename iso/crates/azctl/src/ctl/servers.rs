@@ -386,8 +386,13 @@ pub async fn add(
                 .into_iter()
                 .find(|b| b.id == p.block_id)
                 .ok_or_else(|| anyhow::anyhow!("block {} of {}", p.block_id, old.name))?;
-            // the keychain must hold the block's key before anything changes
+            // the keychain must hold the block's key before anything changes, and the keys of
+            // the cluster's other blocks the lost node held (REVIEW27 R03)
             ctl.block_key(&block.name)?;
+            let others = ctl.held_cluster_blocks(old).await?;
+            for b in &others {
+                ctl.block_key(&b.name)?;
+            }
             ctl.client.transaction(&p.fence).await?;
             progress.did(format!(
                 "fenced {}: its rows are gone (it refuses S3 and stops copying)",
@@ -399,6 +404,13 @@ pub async fn add(
                 "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
                 block.name, r.nodes
             ));
+            for b in &others {
+                let r = progress.check(ctl.block_rekey(b).await)?;
+                progress.did(format!(
+                    "block {} of the cluster: a new box key (the fenced node held it too), sealed to its {} holder(s), its secrets sealed again",
+                    b.name, r.nodes
+                ));
+            }
             let block = progress.check(ctl.block_by_name(&block.name).await)?;
             let key = ctl.block_key(&block.name)?;
             (block, key, p.slot, false)
