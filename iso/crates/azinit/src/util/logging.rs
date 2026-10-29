@@ -287,12 +287,15 @@ fn tail_kmsg_linux() {
     }
 }
 
-/// The ring's contents, oldest first.
+/// The ring's contents, oldest first, for `/admin/logs`: each line through [`EVENT_SCRUB`], as
+/// the events and init's shipped lines, because it leaves the node (ENTERPRISE27 M27). The ring
+/// itself keeps the lines whole: customer addresses stay in RAM.
 pub fn ring() -> String {
-    LOGGER
+    let lines: Vec<String> = LOGGER
         .get()
         .and_then(|l| l.ring.lock().ok().map(|r| r.0.iter().cloned().collect()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    lines.iter().map(|l| EVENT_SCRUB.scrub(l)).collect()
 }
 
 /// Takes the pending warn/error events (for the Turso reporter).
