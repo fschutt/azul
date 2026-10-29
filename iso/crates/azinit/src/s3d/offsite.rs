@@ -1716,9 +1716,25 @@ pub struct Offsite {
     pub copy: Mutex<Option<CopyState>>,
     /// The running or last restore.
     pub restore: Mutex<Option<serde_json::Value>>,
-    /// Lost chunks the PG engine's repair asked the copy for, and when ([`ask_again`]), so a
-    /// chunk the copy lacks is not fetched every pass. At most [`REPAIR_TRIED_MAX`] entries.
+    /// Lost chunks the PG engine's repair asked the copy for, when, and what came of it
+    /// ([`ask_again`]), so a chunk the copy cannot give back is not fetched every pass. At most
+    /// [`REPAIR_TRIED_MAX`] entries.
     pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
+}
+
+impl Offsite {
+    /// The lost chunks the copy can never give back ([`Outcome::Gone`]): no object version holds
+    /// them, or only versions the copier set aside as unreadable here. The PG engine leaves them
+    /// out when it picks the lost chunks of a pass (R14), so the ones the copy holds come first.
+    pub fn unrecoverable(&self) -> Vec<[u8; 16]> {
+        self.tried
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, a)| a.outcome == Outcome::Gone)
+            .map(|(c, _)| *c)
+            .collect()
+    }
 }
 
 /// The HTTP client for the target `cfg` names: it trusts the Storage Box's DigiCert roots, or the
@@ -2057,29 +2073,37 @@ pub async fn repair_object(
 
 /// Brings one chunk back from the copy: its range of the version that holds it, checked against
 /// the chunk's BLAKE3, written as six new shards (a home that still holds its shard keeps it).
+/// Why the copy did not give a chunk back.
+enum Miss {
+    /// The copy does not hold the version.
+    NotInCopy(String),
+    /// The target failed, the range did not match, or the write here failed.
+    Other(String),
+}
+
 async fn repair_chunk(
     dav: &DavClient,
     ctx: &super::placed::PlacedCtx,
     view: &Arc<super::ingest::Placed>,
     at: &ChunkUse,
-) -> Result<(), String> {
+) -> Result<(), Miss> {
     let path = object_path(&at.bucket, &at.key, at.version);
     let c = &at.chunk;
     let end = at.offset.saturating_add(u64::from(c.len)).saturating_sub(1);
     let bytes = dav
         .get(&path, Some((at.offset, end)), c.len as usize)
         .await
-        .map_err(dav_err)?
-        .ok_or_else(|| format!("{path} is not in the copy"))?;
+        .map_err(|e| Miss::Other(dav_err(e)))?
+        .ok_or_else(|| Miss::NotInCopy(format!("{path} is not in the copy")))?;
     if blake3::hash(&bytes).as_bytes() != &c.blake3 {
-        return Err(format!(
+        return Err(Miss::Other(format!(
             "chunk {} from the copy does not match its BLAKE3",
             azlin_proto::hex(&c.id)
-        ));
+        )));
     }
     super::ingest::write_chunk(&ctx.shards, view, bucket_id(&at.bucket), c.id, bytes)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Miss::Other(e.to_string()))?;
     crate::event!(
         log::Level::Warn,
         "offsite_repair",
@@ -2091,20 +2115,65 @@ async fn repair_chunk(
     Ok(())
 }
 
-/// When a lost chunk was asked of the copy, and the copy's last round then.
+/// When a lost chunk was asked of the copy, and what came of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asked {
     pub at: i64,
-    /// [`CopyState::updated_at`] when it was asked.
-    pub copy_at: i64,
+    pub outcome: Outcome,
 }
 
-/// Whether a chunk the copy could not give back at `asked` is asked for again at `now`, the
-/// copy's last round having ended at `copy_at`: once a round ended since (a chunk written just
-/// before its disks died is in the copy one round later), else after [`REPAIR_AGAIN_SECS`] (a
-/// fetch that failed on the target's side).
-pub fn ask_again(asked: Asked, now: i64, copy_at: i64) -> bool {
-    copy_at > asked.copy_at || now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS
+/// What asking the copy for a lost chunk came to, and so when it is asked again (R14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The fetch failed (the target, a range that did not match its hash): asked again after
+    /// [`REPAIR_AGAIN_SECS`].
+    Failed,
+    /// The copier had not copied the newest version that holds it yet: asked again once its
+    /// cursor passed `version` (a chunk written just before its disks died is in the copy a round
+    /// later), and after [`REPAIR_AGAIN_SECS`] at the latest.
+    NotYet { version: u64 },
+    /// No object version holds it (the garbage of a deleted object, a write that never
+    /// committed), or only versions the copier set aside as unreadable here: never asked again
+    /// ([`Offsite::unrecoverable`]).
+    Gone,
+}
+
+/// Whether a chunk asked of the copy at `asked` is asked for again at `now`, the copier's cursor
+/// standing at version `copied_through`.
+pub fn ask_again(asked: Asked, now: i64, copied_through: u64) -> bool {
+    let waited = now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS;
+    match asked.outcome {
+        Outcome::Failed => waited,
+        Outcome::NotYet { version } => copied_through >= version || waited,
+        Outcome::Gone => false,
+    }
+}
+
+/// What came of one lost chunk ([`repair_lost`]), from the versions that hold it (`holders`), the
+/// ones the copier set aside as unreadable here and where its cursor stands: back (`None`), gone,
+/// waiting for the copier to pass its newest holder, or failed.
+pub fn outcome_of(
+    back: bool,
+    holders: &[u64],
+    set_aside: &[u64],
+    copied_through: u64,
+) -> Option<Outcome> {
+    if back {
+        return None;
+    }
+    let live: Vec<u64> = holders
+        .iter()
+        .copied()
+        .filter(|v| !set_aside.contains(v))
+        .collect();
+    let Some(newest) = live.iter().copied().max() else {
+        return Some(Outcome::Gone);
+    };
+    // the copier has not passed its newest holder: the copy holds it a round after it has
+    if newest > copied_through {
+        return Some(Outcome::NotYet { version: newest });
+    }
+    Some(Outcome::Failed)
 }
 
 /// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object
@@ -2125,17 +2194,23 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
         }
     };
     let t = now();
-    let copy_at = node
+    // where the copier stands, and the versions it set aside as unreadable here (never copied)
+    let (copied_through, set_aside): (u64, Vec<u64>) = node
         .offsite
         .copy
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .map(|c| c.updated_at)
-        .unwrap_or(0);
+        .map(|c| {
+            (
+                c.cursor.version,
+                c.unreadable.iter().map(|a| a.version).collect(),
+            )
+        })
+        .unwrap_or_default();
     let wanted: Vec<[u8; 16]> = {
         let mut tried = node.offsite.tried.lock().unwrap_or_else(|p| p.into_inner());
-        tried.retain(|_, asked| !ask_again(*asked, t, copy_at));
+        tried.retain(|_, asked| !ask_again(*asked, t, copied_through));
         let wanted: Vec<[u8; 16]> = lost
             .iter()
             .map(|(_, c)| *c)
@@ -2144,7 +2219,13 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
             .collect();
         for c in &wanted {
             if tried.len() < REPAIR_TRIED_MAX {
-                tried.insert(*c, Asked { at: t, copy_at });
+                tried.insert(
+                    *c,
+                    Asked {
+                        at: t,
+                        outcome: Outcome::Failed,
+                    },
+                );
             }
         }
         wanted
@@ -2183,20 +2264,46 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
     for c in &wanted {
         let mut errors = Vec::new();
         let mut done = false;
-        // newest versions first: the copy may still lack an old version purged since
-        for u in uses.iter().rev().filter(|u| u.chunk.id == *c) {
+        let holders: Vec<u64> = uses
+            .iter()
+            .filter(|u| u.chunk.id == *c)
+            .map(|u| u.version)
+            .collect();
+        // newest versions first: the copy may still lack an old version purged since; a version
+        // set aside as unreadable here was never copied
+        for u in uses
+            .iter()
+            .rev()
+            .filter(|u| u.chunk.id == *c && !set_aside.contains(&u.version))
+        {
             match repair_chunk(&dav, ctx, &view, u).await {
                 Ok(()) => {
                     done = true;
                     break;
                 }
-                Err(e) => errors.push(e),
+                Err(Miss::NotInCopy(e) | Miss::Other(e)) => errors.push(e),
+            }
+        }
+        // what came of it decides when it is asked again (R14)
+        {
+            let mut tried = node.offsite.tried.lock().unwrap_or_else(|p| p.into_inner());
+            match outcome_of(done, &holders, &set_aside, copied_through) {
+                None => {
+                    tried.remove(c);
+                }
+                Some(outcome) => {
+                    if let Some(a) = tried.get_mut(c) {
+                        a.outcome = outcome;
+                    }
+                }
             }
         }
         if done {
             back = back.saturating_add(1);
-        } else if errors.is_empty() {
+        } else if holders.is_empty() {
             log::info!(target: "azlin::offsite", "lost chunk {}: no object version holds it (deleted, or a write that never committed): nothing to bring back", azlin_proto::hex(c));
+        } else if errors.is_empty() {
+            log::info!(target: "azlin::offsite", "lost chunk {}: only versions the copier set aside as unreadable here hold it, and the copy never got them", azlin_proto::hex(c));
         } else {
             crate::event!(
                 log::Level::Error,

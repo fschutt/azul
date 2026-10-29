@@ -972,23 +972,50 @@ fn a_set_aside_version_waits_longer_after_every_failed_try() {
     assert_eq!(retry_after(40), 6 * 3600);
 }
 
-/// A lost chunk the copy could not give back is asked for again as soon as the copier finished a
-/// round since: a chunk written moments before its disks died is in the copy one round later,
-/// and the group heals then, not ten minutes on. While the copy stands still it is not fetched
-/// every pass; after [`REPAIR_AGAIN_SECS`] it is asked again anyway (a target that failed one
-/// fetch).
+/// R14: what came of asking the copy for a lost chunk decides when it is asked again. A failed
+/// fetch waits [`REPAIR_AGAIN_SECS`]; a chunk whose newest version the copier has not passed yet
+/// is asked again as soon as it has (a chunk written moments before its disks died is in the copy
+/// a round later), not at every pass; a chunk no version holds (garbage) is never asked again and
+/// is named unrecoverable, so the PG engine stops spending its passes on it.
 #[test]
-fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
-    let asked = Asked {
+fn a_lost_chunk_is_asked_again_as_its_outcome_says() {
+    let failed = Asked {
         at: 1000,
-        copy_at: 990,
+        outcome: Outcome::Failed,
     };
-    assert!(!ask_again(asked, 1010, 990), "the copy stood still");
-    assert!(ask_again(asked, 1010, 1005), "a round ended since");
-    assert!(
-        ask_again(asked, 1000 + REPAIR_AGAIN_SECS, 990),
-        "long enough"
+    assert!(!ask_again(failed, 1010, 99));
+    assert!(ask_again(failed, 1000 + REPAIR_AGAIN_SECS, 0), "long enough");
+    let waits = Asked {
+        at: 1000,
+        outcome: Outcome::NotYet { version: 50 },
+    };
+    assert!(!ask_again(waits, 1010, 49), "the copier stands before it");
+    assert!(ask_again(waits, 1010, 50), "the copier passed it");
+    assert!(ask_again(waits, 1000 + REPAIR_AGAIN_SECS, 0), "at the latest");
+    let gone = Asked {
+        at: 1000,
+        outcome: Outcome::Gone,
+    };
+    assert!(!ask_again(gone, 1000 + 100 * REPAIR_AGAIN_SECS, u64::MAX));
+    // the outcomes: back, no holder, only set-aside holders, not copied yet, failed
+    assert_eq!(outcome_of(true, &[7], &[], 0), None);
+    assert_eq!(outcome_of(false, &[], &[], 100), Some(Outcome::Gone));
+    assert_eq!(outcome_of(false, &[7], &[7], 100), Some(Outcome::Gone));
+    assert_eq!(
+        outcome_of(false, &[7, 60], &[], 50),
+        Some(Outcome::NotYet { version: 60 })
     );
+    assert_eq!(
+        outcome_of(false, &[7, 60], &[60], 50),
+        Some(Outcome::Failed),
+        "the newer holder is set aside: the copier passed the one it copied"
+    );
+    assert_eq!(outcome_of(false, &[7], &[], 50), Some(Outcome::Failed));
+    // the engine is told which chunks to leave out
+    let o = Offsite::default();
+    o.tried.lock().unwrap().insert([1; 16], gone);
+    o.tried.lock().unwrap().insert([2; 16], failed);
+    assert_eq!(o.unrecoverable(), vec![[1u8; 16]]);
 }
 
 /// Only the leader of a server that is still in its block copies (or reports a missing copy): a
