@@ -3942,6 +3942,9 @@ azctl-setup-alert-class-canary-failed = The self-check failed
 azctl-setup-alert-class-canary-stalled = The self-check stopped
 azctl-setup-alert-class-cert-unknown = An unknown certificate was issued for your names
 azctl-setup-alert-class-backup-stale = The control database has no fresh off-site export
+azctl-setup-alert-class-tls-pin = A server refused a certificate it does not trust
+azctl-setup-alert-class-meta-disk-full = A server's metadata disk is full
+azctl-setup-alert-class-operator-credential = Someone made access to a customer's storage
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)
 

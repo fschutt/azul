@@ -70,6 +70,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             ct_unknown: 0,
             open_reversals: 0,
             turso_export_at: Some(NOW - 3 * HOUR),
+            operator_credential_at: None,
         },
     }
 }
@@ -263,6 +264,7 @@ fn everything_wrong() -> Facts {
         ct_unknown: 0,
         open_reversals: 0,
         turso_export_at: Some(NOW - 2 * DAY),
+        operator_credential_at: Some(NOW - 600),
     };
     f
 }
@@ -294,6 +296,7 @@ fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
             "dc-loss:b2",
             "secrets-ending:b2",
             "backup-stale",
+            "operator-credential",
             "canary-failed",
             "canary-stalled",
             "token-server-errors",
@@ -1112,7 +1115,10 @@ fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old(
     f.service.turso_export_at = None;
     assert!(keys(&f).is_empty(), "no exporter has reported: no claim");
     f.service.turso_export_at = Some(NOW - 25 * HOUR);
-    assert!(keys(&f).is_empty(), "a day and an hour is within the retries");
+    assert!(
+        keys(&f).is_empty(),
+        "a day and an hour is within the retries"
+    );
     f.service.turso_export_at = Some(NOW - BACKUP_STALE_SECS);
     assert_eq!(keys(&f), strings(&["backup-stale"]));
     f.service.turso_export_at = Some(0);
@@ -1125,15 +1131,29 @@ fn the_control_database_export_warns_when_its_last_success_is_over_26_hours_old(
     assert_eq!(r.id, "backup-stale");
     assert_eq!(r.severity, Severity::Warning);
     assert_eq!(r.subject, SubjectKind::None);
-    assert!(!r.event && !r.cleared.is_empty(), "it resolves with a notice");
+    assert!(
+        !r.event && !r.cleared.is_empty(),
+        "it resolves with a notice"
+    );
     assert_eq!(BACKUP_STALE_SECS, 26 * HOUR);
-    assert!(r.todo.contains("azctl backup export --offsite"), "{}", r.todo);
+    assert!(
+        r.todo.contains("azctl backup export --offsite"),
+        "{}",
+        r.todo
+    );
     // the watcher's reading of the evidence
     use crate::watcher::turso_export_at;
     assert_eq!(turso_export_at(None, Some(NOW)), None, "no node named");
     assert_eq!(turso_export_at(Some(""), Some(NOW)), None);
-    assert_eq!(turso_export_at(Some("3"), Some(NOW - HOUR)), Some(NOW - HOUR));
-    assert_eq!(turso_export_at(Some("1, 3"), None), Some(0), "named, none on record");
+    assert_eq!(
+        turso_export_at(Some("3"), Some(NOW - HOUR)),
+        Some(NOW - HOUR)
+    );
+    assert_eq!(
+        turso_export_at(Some("1, 3"), None),
+        Some(0),
+        "named, none on record"
+    );
 }
 
 #[test]
@@ -1259,6 +1279,35 @@ fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
     f.nodes[1].offsite_lag_at = Some(NOW - 25 * HOUR);
     assert!(keys(&f).is_empty(), "events: they close after their window");
     assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
+}
+
+/// A certificate a node's pins refuse (`tls_pin`) and a full metadata disk (`disk_full` at error
+/// level) page from the node's events; an operator's grant on a customer's bucket in live is an
+/// informational page from azctl's event. All three are events: they close after their window.
+#[test]
+fn a_refused_pin_a_full_metadata_disk_and_an_operators_grant_reach_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].tls_pin_at = Some(NOW - HOUR);
+    f.nodes[1].meta_disk_full_at = Some(NOW - HOUR);
+    f.service.operator_credential_at = Some(NOW - 600);
+    assert_eq!(
+        keys(&f),
+        strings(&["meta-disk-full:n2", "operator-credential", "tls-pin:n1"])
+    );
+    assert_eq!(Class::TlsPin.rule().severity, Severity::Warning);
+    assert_eq!(Class::MetaDiskFull.rule().severity, Severity::Critical);
+    let r = Class::OperatorCredential.rule();
+    assert_eq!(
+        (r.severity, r.subject, r.event),
+        (Severity::Notice, SubjectKind::None, true),
+        "informational, about no node"
+    );
+    assert!(r.todo.contains("azctl audit"), "{}", r.todo);
+    assert!(Class::TlsPin.rule().todo.contains("certificate is refused"));
+    f.nodes[0].tls_pin_at = Some(NOW - 25 * HOUR);
+    f.nodes[1].meta_disk_full_at = Some(NOW - 25 * HOUR);
+    f.service.operator_credential_at = Some(NOW - OPERATOR_CREDENTIAL_WINDOW_SECS);
+    assert!(keys(&f).is_empty(), "events: they close after their window");
 }
 
 /// A failed disk of the v1 store is swapped and replaced in the map (`azctl disk replace`, which

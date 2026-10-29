@@ -195,8 +195,50 @@ fn fixture() -> Tables {
         own_certs: rows(&["node_id", "not_after"], vec![]),
         renewals: rows(&["node_id", "phase", "attempts"], vec![]),
         ct: rows(&["n"], vec![args![0i64]]),
+        // no export node named, no operator's grant of the last hour
+        exported: rows(&["at"], vec![]),
+        export_nodes: rows(&["value"], vec![]),
+        credentials: rows(&["at"], vec![]),
         missing: vec![],
     }
+}
+
+/// A node's `tls_pin` event and its metadata disk's `disk_full` (EVENTS_SQL reads that kind at
+/// error level only: a data disk's is a warning) reach its facts, and azctl's
+/// `operator_credential` event of the control plane the service's; each opens its page.
+#[test]
+fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
+    let mut t = fixture();
+    t.events.rows.push(args![1i64, "tls_pin", NOW - HOUR]);
+    t.events.rows.push(args![2i64, "disk_full", NOW - HOUR]);
+    t.credentials = rows(&["at"], vec![args![NOW - 600]]);
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(n(1).tls_pin_at, Some(NOW - HOUR));
+    assert_eq!(n(2).meta_disk_full_at, Some(NOW - HOUR));
+    assert_eq!(n(1).meta_disk_full_at, None);
+    assert_eq!(f.service.operator_credential_at, Some(NOW - 600));
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    for k in ["tls-pin:n1", "meta-disk-full:n2", "operator-credential"] {
+        assert!(keys.iter().any(|x| x == k), "{k}: {keys:?}");
+    }
+    assert!(
+        EVENTS_SQL.contains("(kind = 'disk_full' and level = 'error')"),
+        "a data disk that fills is no page"
+    );
+    let mut none = fixture();
+    none.credentials = rows(&["at"], vec![vec![Value::Null]]);
+    let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(
+        f.service.operator_credential_at, None,
+        "max(at) of no event"
+    );
 }
 
 #[test]

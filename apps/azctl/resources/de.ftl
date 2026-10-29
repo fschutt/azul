@@ -3940,6 +3940,9 @@ azctl-setup-alert-class-canary-failed = Die Selbstprüfung ist fehlgeschlagen
 azctl-setup-alert-class-canary-stalled = Die Selbstprüfung ist stehen geblieben
 azctl-setup-alert-class-cert-unknown = Für Ihre Namen wurde ein unbekanntes Zertifikat ausgestellt
 azctl-setup-alert-class-backup-stale = Die Kontrolldatenbank hat keine frische externe Sicherung
+azctl-setup-alert-class-tls-pin = Ein Server hat ein Zertifikat abgelehnt, dem er nicht vertraut
+azctl-setup-alert-class-meta-disk-full = Die Metadaten-Platte eines Servers ist voll
+azctl-setup-alert-class-operator-credential = Jemand hat Zugang zum Speicher eines Kunden angelegt
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

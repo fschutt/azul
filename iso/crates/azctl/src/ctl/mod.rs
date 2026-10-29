@@ -3902,7 +3902,10 @@ async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()>
 }
 
 /// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked
-/// once more in live, and its audit row written before it is made (not on the local stack).
+/// once more in live, and its audit row written before it is made (not on the local stack). In
+/// live the watcher tells the operators about it (`operator-credential`, informational): an info
+/// event of the control plane beside the audit row, which names only the action (the bucket stays
+/// in the audit row). The watcher knows no environment, so only live writes the event.
 async fn audited_grant(
     ctl: &Ctl,
     env: &str,
@@ -3922,7 +3925,22 @@ async fn audited_grant(
             "cancelled"
         );
     }
-    ctl.audit_first(action, Some(detail)).await
+    ctl.audit_first(action, Some(detail)).await?;
+    if env == "live" {
+        let event = azlin_proto::stmts::node_event(
+            0,
+            azinit::util::now(),
+            "info",
+            azlin_proto::watcher::OPERATOR_CREDENTIAL_EVENT,
+            action,
+            1,
+        );
+        // the audit row holds the grant; a lost event only leaves the page out
+        if let Err(e) = ctl.client.execute_many(&[event]).await {
+            say!("warning: the operators are not paged about this {action} ({e:#}); the audit trail holds it");
+        }
+    }
+    Ok(())
 }
 
 /// [`live_guard`], except for a plan: a dry run changes nothing and never asks.

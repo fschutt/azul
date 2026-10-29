@@ -97,11 +97,14 @@ pub enum Class {
     CanaryStalled,
     CertUnknown,
     BackupStale,
+    TlsPin,
+    MetaDiskFull,
+    OperatorCredential,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 46] = [
+    pub const ALL: [Class; 49] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -148,6 +151,9 @@ impl Class {
         Class::CanaryStalled,
         Class::CertUnknown,
         Class::BackupStale,
+        Class::TlsPin,
+        Class::MetaDiskFull,
+        Class::OperatorCredential,
     ];
 
     /// The class's entry in the text table.
@@ -242,6 +248,9 @@ pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
+/// An operator's grant on a customer's bucket in live (`operator-credential`) is told about
+/// within this long of it; each hour's grants make one notice.
+pub const OPERATOR_CREDENTIAL_WINDOW_SECS: i64 = 3600;
 /// A node's Turso token notifies this long before it ends (the upkeep renews 10 days ahead).
 pub const NODE_TOKEN_WARN_SECS: i64 = 5 * 86_400;
 /// The token server's and the watcher's own Turso tokens notify this long before they end.
@@ -263,7 +272,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 46] = [
+pub static RULES: [Rule; 49] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -862,6 +871,45 @@ pub static RULES: [Rule; 46] = [
         clear_secs: 0,
         event: false,
     },
+    Rule {
+        class: Class::TlsPin,
+        id: "tls-pin",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) refused a certificate under none of the roots it pins",
+        cleared: "",
+        todo: "The control database (Turso) or an encrypted DNS server showed the node a certificate it does not trust: either that service moved to another CA, or something between them is not who it says. The node's errors name which (`azctl logs --node {node} --level error`, kind tls_pin); RUNBOOKS.md, The control plane's certificate is refused, has the steps. Every node at once: the service changed its CA; one node: look at its network.",
+        when: "the node reported a certificate under none of its pinned roots in the last 24 hours (each far end at most once an hour)",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::MetaDiskFull,
+        id: "meta-disk-full",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the disk that holds its metadata is full",
+        cleared: "",
+        todo: "While the disk that holds the node's metadata group (meta.db, the Raft log, its snapshots) has almost no room, the node takes no new writes (503) and a snapshot waits; reads go on, and writes resume by themselves once there is room. The node's errors name the path (`azctl logs --node {node} --level error`, kind disk_full). Free space on that disk, or move the node to a server with a larger SSD for the metadata (`azctl node move` with --meta-disk). A data disk that fills is no page: new shards go to the other disks.",
+        when: "the node reported its metadata disk full (an error disk_full event) in the last 24 hours",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::OperatorCredential,
+        id: "operator-credential",
+        severity: Severity::Notice,
+        subject: SubjectKind::None,
+        title: "an operator made access to a customer's bucket in live",
+        cleared: "",
+        todo: "For your information: someone with the live keychain made temporary credentials (`azctl creds`, 12 hours) or a long-lived S3 key (`azctl key create`) on a customer's bucket. `azctl audit --action creds` and `azctl audit --action key-create` show who, when and for which bucket, signed by that operator's audit key. Nothing to do if it was planned; if not, revoke the key (`azctl key revoke <id>`) and find out whose computer made it.",
+        when: "azctl wrote an operator_credential event (beside the audit row of creds or key create, in live only) in the last hour",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1120,6 +1168,12 @@ pub struct NodeFacts {
     pub offsite_gap_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
+    /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
+    /// showed a certificate under none of its roots.
+    pub tls_pin_at: Option<i64>,
+    /// The node's newest `disk_full` event at error level: the disk of its metadata group is full
+    /// (a data disk's is a warning: new shards go to the other disks).
+    pub meta_disk_full_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
     pub logs_dropped_at: Option<i64>,
     /// When the node's missing pieces last went down, or first appeared ([`advance_marks`]).
@@ -1181,6 +1235,9 @@ pub struct ServiceFacts {
     /// export node, [`crate::watcher::turso_export_at`]); 0 when none is on record, none while no
     /// node is named to export it.
     pub turso_export_at: Option<i64>,
+    /// When azctl last made access to a customer's bucket in live (`creds`, `key create`): the
+    /// newest `operator_credential` event of the control plane.
+    pub operator_credential_at: Option<i64>,
 }
 
 /// How far back an undecided SEPA return or chargeback pages the operator.
@@ -1493,6 +1550,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MetaCorrupt));
     }
+    if within(n.meta_disk_full_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::MetaDiskFull));
+    }
+    if within(n.tls_pin_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::TlsPin));
+    }
     if within(n.offsite_lag_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::OffsiteLag));
     }
@@ -1562,6 +1625,11 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS)
     {
         out.push(Alert::plain(Class::BackupStale));
+    }
+    if s.operator_credential_at
+        .is_some_and(|t| now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS)
+    {
+        out.push(Alert::plain(Class::OperatorCredential));
     }
     let fresh = s
         .capacity

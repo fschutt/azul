@@ -55,8 +55,9 @@ const PAGES_LOOKBACK_SECS: i64 = 8 * 86_400;
 const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 
 /// The events the rules read, the newest per node and kind of the last day. The index
-/// `node_events_kind_at` keeps the rows Turso reads to these kinds.
-const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped') and at > ? group by node_id, kind";
+/// `node_events_kind_at` keeps the rows Turso reads to these kinds. `disk_full` counts only at
+/// error level, the metadata disk's (`meta-disk-full`): a data disk's is a warning.
+const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where (kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped', 'tls_pin') or (kind = 'disk_full' and level = 'error')) and at > ? group by node_id, kind";
 /// The newest boot of every node.
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
@@ -156,6 +157,9 @@ pub struct Tables {
     pub exported: Rows,
     /// `value` of node_config's [`EXPORT_NODES_KEY`]: the nodes that make the export.
     pub export_nodes: Rows,
+    /// `at`: the newest [`OPERATOR_CREDENTIAL_EVENT`] of the last hour (azctl made access to a
+    /// customer's bucket in live).
+    pub credentials: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -229,10 +233,15 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let since = now - alerts::REVERSALS_WINDOW_SECS;
     t.reversals = rows_or_none(db, sql, args![since], m).await?;
     // the control database's daily export (B10): its newest success, and whether a node makes it
-    let sql = "select max(at) as at from node_events where kind = 'backup_export' and level = 'info'";
+    let sql =
+        "select max(at) as at from node_events where kind = 'backup_export' and level = 'info'";
     t.exported = rows_or_none(db, sql, vec![], m).await?;
     let sql = "select value from node_config where key = ?";
     t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
+    // an operator's grant on a customer's bucket in live (azctl's event beside its audit row)
+    let sql = "select max(at) as at from node_events where node_id = 0 and kind = ? and at > ?";
+    let since = now - alerts::OPERATOR_CREDENTIAL_WINDOW_SECS;
+    t.credentials = rows_or_none(db, sql, args![OPERATOR_CREDENTIAL_EVENT, since], m).await?;
     Ok(t)
 }
 
@@ -366,6 +375,9 @@ pub fn facts_from(
                 offsite_missing_at: event_at(n.id, "offsite_missing"),
                 offsite_gap_at: event_at(n.id, "offsite_gap"),
                 events_dropped_at: event_at(n.id, "events_dropped"),
+                tls_pin_at: event_at(n.id, "tls_pin"),
+                // EVENTS_SQL reads disk_full at error level only: the metadata disk's
+                meta_disk_full_at: event_at(n.id, "disk_full"),
                 ..Default::default()
             }
         })
@@ -427,6 +439,7 @@ pub fn facts_from(
                 t.export_nodes.first().map(|r| r.str("value")).as_deref(),
                 t.exported.first().and_then(|r| r.opt_i64("at")),
             ),
+            operator_credential_at: t.credentials.first().and_then(|r| r.opt_i64("at")),
         },
     }
 }
@@ -438,6 +451,10 @@ pub const SERVICE_WATCHER: &str = "watcher";
 /// node_config's key naming the nodes that export the control database every day (B10); the
 /// token server mints their export tokens, the watcher pages `backup-stale` while it names one.
 pub const EXPORT_NODES_KEY: &str = "turso_export_nodes";
+/// The control plane's info event azctl writes when it makes access to a customer's bucket in
+/// live (`creds`, `key create`), beside the audit row: the watcher knows no environment, so the
+/// event is written in live only, and `operator-credential` tells the operator about it.
+pub const OPERATOR_CREDENTIAL_EVENT: &str = "operator_credential";
 
 /// The `service_status` row of `service` at `now`, with when its Turso token ends.
 pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {
