@@ -54,7 +54,7 @@ or a long-lived key from `azctl --env dev key create --bucket d-devtest`. `aws s
 ## 3. The fully local stack
 
 Everything production talks to, on this machine: the apps, `azctl` and the test scripts run against it
-without Turso, Hetzner or Cloudflare. [HARDCODED.md](HARDCODED.md) (and azul's `docs/HARDCODED.md`)
+without Turso, a server provider or Cloudflare. [HARDCODED.md](HARDCODED.md) (and azul's `docs/HARDCODED.md`)
 lists every value that used to point elsewhere and what replaces it.
 
 | Service | Address | Started by |
@@ -67,7 +67,7 @@ lists every value that used to point elsewhere and what replaces it.
 | meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
 | iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |
 | the token Worker build in place of the native one (optional) | `:8081` | `azctl dev up --no-token`, then `cd iso/azworker/token && npx wrangler dev --env local --port 8081` (secrets in `.dev.vars`, see the `[env.local]` comments); the watcher: `cd iso/azworker/watcher && npx wrangler dev --env local --port 8788` |
-| a Hetzner / Cloudflare stand-in (optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
+| a stand-in for the providers' APIs and Cloudflare (optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
 | a tile server (optional) | e.g. `http://127.0.0.1:8099/{z}/{x}/{y}.pbf` | AzMaps reads it from `--tiles`, `AZMAPS_TILES` or `endpoints.tiles` |
 
 Then make the profile and load it into the shell that starts the apps and the scripts:
@@ -111,7 +111,7 @@ the nodes and of azlin-client (n0's public relays, being made configurable); the
 azctl init                       # asks for the Turso URL and token, creates the keys, stores them in the OS keychain
 azctl config set secrets.repo git@github.com:you/azlin-secrets.git   # or a local path / USB stick
 azctl secrets init               # your age identity (keychain + printed backup), the repo layout trial/ live/
-azctl secrets set trial/hetzner.robot_user ...   # see RUNBOOKS.md "Secrets" for the full list
+azctl --env trial providers add dc1 --type <type> --set ...   # a server provider (docs/PROVIDERS.md); RUNBOOKS.md "Secrets" lists the rest
 azctl secrets set trial/token-server.turso_api_token ...   # node tokens: Turso Cloud takes only its own
 azctl --env trial schema apply   # schema/control.sql
 azctl --env trial map key init   # the operator's map key, which signs every cluster map and price ladder

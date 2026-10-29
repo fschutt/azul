@@ -162,13 +162,13 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
 
 ## The first server (stage 0)
 
-Designed and run end to end on the local stack only. The stage-0 server (a Dell T640 at Rack Rental) is the
+Designed and run end to end on the local stack only. The stage-0 server (a rented Dell T640) is the
 profile `t640-x86-v4-xfs12disk` (a draft) and boots the x86 image `generic-x86-v1`: `azctl image media
 generic-x86-v1 <version> --iso` gives the active image's ISO from the control database, checked against its
 signed manifest, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual medium, a
 small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual console and its
 serial-over-LAN (COM2, last on the ISO's command line). Its driver list is from Dell's documentation until
-the first boot's capture confirms it (`kernel/probes/`); Rack Rental's answers to the questions in
+the first boot's capture confirms it (`kernel/probes/`); the provider's answers to the questions in
 monetization5 §0.3 item 7 are still open.
 
 1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
@@ -189,6 +189,7 @@ monetization5 §0.3 item 7 are still open.
    azctl secrets set trial/token-server.turso_database azlin-trial
    azctl secrets set trial/cloudflare.token ...   # and cloudflare.zone_id, cloudflare.account_id
    azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: the node's off-site copy and `backup export --offsite`
+   azctl --env trial providers add dc1 --type manual   # where the T640 is rented: no API ([PROVIDERS.md](PROVIDERS.md))
    azctl --env trial schema apply
    azctl --env trial map key init  # the operator's map key (keychain); its public half anchors every node
    ```
@@ -199,7 +200,7 @@ monetization5 §0.3 item 7 are still open.
    activate` with the phone's approval. Until the Developer ID and the paired phone exist only dev images
    can be made, and a release build takes none of them.
 3. **Register the server:**
-   `azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider rackrental --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
+   `azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider dc1 --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
    <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media --dry-run`, then without
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
@@ -265,7 +266,7 @@ monetization5 §0.3 item 7 are still open.
     d. The scratch server takes n1's place, exactly as after a real loss. Power n1 off first
        (iDRAC: Power Control, Power Off System): the replace fences it, and one server must hold the
        slot. Then register the scratch server as n1's replacement, under n1's name so the endpoint
-       stays (a Hetzner Cloud VM in its rescue system will do):
+       stays (a virtual server in its provider's rescue system will do):
 
     ```sh
     azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
@@ -302,7 +303,7 @@ monetization5 §0.3 item 7 are still open.
        shows the copied count grow within a minute, into the new group's directory.
 
     f. Back onto the stage-0 server, the same way: `azctl server add --name n1 --replace n1 --dc
-       <dc> --provider rackrental --profile t640-x86-v4-xfs12disk --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
+       <dc> --provider dc1 --profile t640-x86-v4-xfs12disk --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
        fenced in its turn; the T640's disks are formatted anew), boot it as `boot.txt` says with the
        normal `[offsite]` login, `server confirm n1`, `map apply`, `lb sync`, then step e again: the
        second restore and read-back on the real hardware (it reads the root and the scratch group's

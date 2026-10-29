@@ -60,8 +60,9 @@ says so and takes the project. Then the overflow block at another S3 service.
 
 ![Capacity / Providers](screenshots/03-capacity.png)
 
-Providers: where a provider project is named, what Hetzner's dedicated and cloud APIs list and
-which are ours; a server rented without an API does not appear here (Servers & disks lists it). Buckets (not pictured) shows the
+Providers: where the environment has a provider whose type lists servers (Setup > Providers),
+what each provider's API lists and which servers are ours; a server installed by hand does not
+appear here (Servers & disks lists it). Buckets (not pictured) shows the
 buckets per block and the cold archive.
 
 ## Logs
@@ -137,8 +138,8 @@ Checks (names, reverse names, the nodes, the endpoints), Speed, Failover (the DN
 the failover domain), Firewalls and Stale names. The Firewalls card shows per node its own
 firewall's state - always on; a node saying otherwise is red - where the admin port answers
 from (anyone, in amber, is a fault to fix), the provider's filter where one exists, and what
-stands in front. The vSwitch card (a Hetzner Robot feature) shows only where a provider project
-is named.
+stands in front. The vSwitch card (a provider's private network) shows only where a provider
+whose type lists servers is set up.
 
 ## Self-test
 

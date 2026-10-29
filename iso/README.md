@@ -89,7 +89,7 @@ azctl secrets | cert | node-config                      the age-encrypted secret
 azctl prices | payments | voucher | finance             price ladders, payments, vouchers and cash, the books
 azctl drives | revoke | link | incident | authority     customers: bans, revocations, public links, incidents, authority requests
 azctl release | rollout | rollback                      releases and upgrades (docs/RELEASES.md)
-azctl block | node | bucket | site | overflow | lb | dns | hetzner | firewall   the block store's fleet, and the providers
+azctl block | node | bucket | site | overflow | lb | dns | providers | firewall   the block store's fleet, and the providers
 azctl dev up|down|status|logs|...                       the local environment
 azctl test e2e|chaos|sim|soak|cli|kernel|client|gui|... the test suites (docs/TESTING.md)
 azctl build [--all] | build fetch | build check-inputs  the artifacts
@@ -149,7 +149,7 @@ image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs
 kernel/              config fragments per target, probes/ (build.sh writes the initramfs list)
 azworker/token       the production token server (workers-rs)
 azworker/watcher     paging, dead-man's switch, status.json
-fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`
+fixtures/            recorded provider and Cloudflare answers for `azctl test providers` (one folder per type)
 fuzz/                cargo-fuzz targets
 releases/<tag>/      SHA256SUMS of every prepared release (committed; made by the first `release prepare`)
 docs/                getting started, commands, runbooks, releases, testing, prices, payments, taxes

@@ -54,16 +54,12 @@ const KEPT: [&str; 5] = [
 
 /// The files that still name providers, until PROVIDERS27 has made each of them provider-neutral:
 /// the list only shrinks, and goes when it is empty.
-const PENDING: [&str; 22] = [
-    "README.md",
-    "apps/azctl/docs/UI.md",
+const PENDING: [&str; 16] = [
     "iso/NEXT.md",
     "iso/PLAN.md",
-    "iso/README.md",
     "iso/docs/AZCTL-JSON.md",
     "iso/docs/AZDRIVE-INTEGRATION.md",
     "iso/docs/COMMANDS.md",
-    "iso/docs/GETTING-STARTED.md",
     "iso/docs/HARDCODED.md",
     "iso/docs/OFFSITE.md",
     "iso/docs/REVIEW-2026-10.md",
@@ -72,11 +68,9 @@ const PENDING: [&str; 22] = [
     "iso/docs/REVIEW-INIT-2026-10.md",
     "iso/docs/REVIEW-RCLUSTER-2026-10.md",
     "iso/docs/REVIEW-S3D-FRONT-2026-10.md",
-    "iso/docs/RUNBOOKS.md",
     "iso/docs/STORE-V2-P0.md",
     "iso/docs/TAX-PLAN.md",
     "iso/docs/TESTING.md",
-    "iso/fixtures/README.md",
 ];
 
 /// The document with a section per provider type.
