@@ -2163,7 +2163,11 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                     on_panic: s3_panicked,
                 };
                 tokio::spawn(crate::util::panics::guard(async move {
-                    let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
+                    // as on TCP: a client that stops reading loses its stream (R24)
+                    let io = hyper_util::rt::TokioIo::new(crate::util::deadline_io::WriteDeadline::new(
+                        tokio::io::join(recv, send),
+                        datapath::GET_SEND_DEADLINE,
+                    ));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(Duration::from_secs(HEADER_READ_SECS))
@@ -2273,6 +2277,10 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             let _open = open;
             let _slot = slot;
             let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
+            // a client that stops reading loses its connection after the deadline, and with it
+            // the response body that holds chunks and its key's slot (REVIEW27 R24)
+            let stream =
+                crate::util::deadline_io::WriteDeadline::new(stream, datapath::GET_SEND_DEADLINE);
             let served = match acceptor {
                 None => {
                     let io = hyper_util::rt::TokioIo::new(stream);

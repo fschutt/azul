@@ -165,12 +165,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
 
 /// The open findings' scenarios and why each is pending. A fix lane deletes its row in the commit
 /// of the fix.
-pub const OPEN: &[(&str, &str)] = &[
-    (
-        "r24-stalled-readers",
-        "R24 open: a GET body has no send deadline, a stalled reader holds its response for ever",
-    ),
-];
+pub const OPEN: &[(&str, &str)] = &[];
 
 /// Scenarios that run as production lays a server out: no metadata SSD, the group on the first
 /// data disk (`azctl test chaos` leaves `AZLIN_DEV_META_SSD` unset for them).

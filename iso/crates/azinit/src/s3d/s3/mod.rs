@@ -341,6 +341,20 @@ impl AzlinS3 {
         }
     }
 
+    /// One of the node's GET streams ([`limits::reads`], REVIEW27 R24), waiting up to
+    /// [`READ_WAIT_SECS`] for one; then `SlowDown`.
+    async fn read_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
+        let wait = std::time::Duration::from_secs(READ_WAIT_SECS);
+        match tokio::time::timeout(wait, limits::reads().clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(self.azlin(
+                cx,
+                AzlinError::Unavailable,
+                "too many downloads at once on this node",
+            )),
+        }
+    }
+
     /// The body's digests against what the client sent ([`digest_mismatch`]); a mismatch aborts
     /// the written body (its chunks become garbage).
     async fn check_digests(
@@ -533,6 +547,9 @@ fn check_read_conditions(
 
 /// How long a PUT or UploadPart waits for one of the node's write slots before `SlowDown`.
 pub const WRITE_WAIT_SECS: u64 = 30;
+
+/// How long a GET waits for one of the node's read streams ([`limits::reads`]) before `SlowDown`.
+pub const READ_WAIT_SECS: u64 = 10;
 
 /// A request body that sends nothing for this long ends its request with `RequestTimeout`.
 pub const BODY_IDLE_SECS: u64 = 60;
@@ -946,6 +963,8 @@ impl S3 for AzlinS3 {
                     bucket: input.bucket.clone(),
                     key: input.key.clone(),
                 };
+                // one of the node's read streams, held until the body is sent or cut off (R24)
+                let read = self.read_slot(&cx).await?;
                 let mut rx = datapath::read_stream(
                     self.node.clone(),
                     meta.chunks.clone(),
@@ -967,6 +986,7 @@ impl S3 for AzlinS3 {
                         first,
                         rx,
                         _slot: slot,
+                        _read: read,
                     },
                     cx.meter(&input.bucket),
                 ))
@@ -1968,6 +1988,8 @@ struct RecvStream {
     rx: tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
     /// The key's request slot: held until the body is sent, never read.
     _slot: Option<limits::KeySlot>,
+    /// One of the node's read streams ([`limits::reads`]): held as long, never read.
+    _read: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl futures::Stream for RecvStream {

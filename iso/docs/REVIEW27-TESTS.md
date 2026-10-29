@@ -51,7 +51,7 @@ end runs them.
 | R21 | integration | `ingest::review27::r21_a_stale_map_answer_refreshes_the_map_instead_of_failing_the_write` | fixed by d81de066, 6a918077 |
 | R22 | unit | `meta::db::review27::r22_an_uploads_head_is_read_without_its_parts_chunk_lists` | fixed by a74e7967 |
 | R23 | chaos | `r23-isolated-leader-holds-puts` (stage 1', every cluster call blackholed, a PUT to the leader) | fixed by 5e03a18b |
-| R24 | chaos | `r24-stalled-readers` (32 GETs of 32 MiB that stop reading for 150 s) | open |
+| R24 | chaos | `r24-stalled-readers` (32 GETs of 32 MiB that stop reading for 150 s) | fixed: a 60 s write deadline per connection and per GET piece, a node-wide read bound (NODEFRONT27) |
 | R25 | integration | `pg::review27::r25_no_compaction_while_another_servers_disk_of_its_groups_is_down` | fixed by 706747fe |
 | R26 | chaos | `r26-restart-mid-backfill`; engine companion `pg::review27::r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost` | fixed by 56e32614 |
 | R27 | integration | `store::shard::review27::r27_one_disk_slow_to_open_does_not_keep_the_others_closed` | fixed by 42493f5d |

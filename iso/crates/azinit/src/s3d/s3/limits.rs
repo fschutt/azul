@@ -494,6 +494,15 @@ impl WriteSlots {
     }
 }
 
+/// The node's GET bodies streaming at once (REVIEW27 R24): as many as it admits uploads
+/// ([`write_slots`]), which the memory budget reserves for reads as well (`memory::budget`'s
+/// `reads`); a GET holds one until its body is sent or cut off. Without it every stalled reader
+/// held its chunks, and a few dozen of them on a few keys ran a small server out of memory.
+pub fn reads() -> &'static Arc<tokio::sync::Semaphore> {
+    static READS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    READS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(write_slots(mem_total()))))
+}
+
 /// The node's body-carrying requests: [`write_slots`] of its memory.
 pub fn writes() -> &'static WriteSlots {
     static WRITES: std::sync::OnceLock<WriteSlots> = std::sync::OnceLock::new();

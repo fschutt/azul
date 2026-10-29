@@ -2,6 +2,7 @@
 //! Turso's Hrana API, safe file access in directories another user owns, hashing, and the few
 //! kernel calls rustix has no wrapper for (Linux only).
 
+pub mod deadline_io;
 pub mod dns;
 pub mod http;
 pub mod logging;

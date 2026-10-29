@@ -16,6 +16,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use azlin_proto::raft::{ChunkRef, Locator, CHUNK_SIZE};
 use bytes::{Bytes, BytesMut};
@@ -322,6 +323,11 @@ async fn fetch_range(
     }
 }
 
+/// How long a GET's next piece waits for its client to take the one before (REVIEW27 R24): a
+/// reader that stopped is cut off after it, so it holds no chunks, no key slot and no task for
+/// ever. A client that reads at all, however slowly, takes a piece (a few MiB) well within it.
+pub const GET_SEND_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Streams `[start, end)` of an object, at most two chunks in flight, in order. Each chunk goes
 /// through the node's object cache; `reader` says whether its misses are admitted.
 pub fn read_stream(
@@ -366,8 +372,18 @@ pub fn read_stream(
             match res {
                 Ok(parts) => {
                     for part in parts {
-                        if tx.send(Ok(part)).await.is_err() {
-                            return;
+                        // REVIEW27 R24: a client that stops reading holds this task, its chunks
+                        // and its key's slot only until the deadline, then its response ends
+                        match tokio::time::timeout(GET_SEND_DEADLINE, tx.send(Ok(part))).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => return,
+                            Err(_) => {
+                                log::info!(target: "azlin::s3", "a GET's client took nothing for {} s: its response ends", GET_SEND_DEADLINE.as_secs());
+                                for h in pending {
+                                    h.abort();
+                                }
+                                return;
+                            }
                         }
                     }
                 }
