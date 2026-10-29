@@ -235,7 +235,7 @@ async fn read_back(
     let side = match dav.get_meta(&sidecar_path(path), SMALL_MAX).await {
         Ok(side) => side,
         // a sidecar that does not open under the key is damaged as one that does not parse
-        Err(DavError::Sealed(e)) => return Ok(Err(GapKind::Damaged(e))),
+        Err(DavError::Sealed(e) | DavError::Damaged(e)) => return Ok(Err(GapKind::Damaged(e))),
         Err(e) => return Err(dav_err(e)),
     };
     let Some(side) = side else {

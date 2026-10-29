@@ -132,10 +132,13 @@ pub enum DavError {
     /// The target is not a WebDAV server the copy can use.
     #[error("the off-site target {0}")]
     Unusable(String),
-    /// A sealed file of the copy did not open (M28): another key, damage, or another file's
-    /// place.
+    /// A sealed file of the copy did not open because of the configuration (M28): node.toml's
+    /// `[offsite]` has no key, or another than the file was sealed under.
     #[error("{0}")]
     Sealed(String),
+    /// A sealed file of the copy is damaged: cut short, changed, or put in another file's place.
+    #[error("{0}")]
+    Damaged(String),
 }
 
 /// What [`DavClient::probe`] found: the target's WebDAV compliance classes (OPTIONS' DAV header)
@@ -312,7 +315,10 @@ impl DavClient {
         };
         seal::open(self.seal.as_ref(), path, &data)
             .map(|b| Some(Bytes::from(b)))
-            .map_err(DavError::Sealed)
+            .map_err(|e| match e {
+                seal::SealError::Damaged(m) => DavError::Damaged(m),
+                seal::SealError::NoKey(m) | seal::SealError::OtherKey(m) => DavError::Sealed(m),
+            })
     }
 
     fn method(method: &str) -> Result<reqwest::Method, DavError> {
@@ -1693,7 +1699,20 @@ fn file_stream(f: tokio::fs::File) -> BodyStream {
 /// good. One that does not open under the key stays an error: a wrong key is the operator's to
 /// fix, and starting again would not help.
 pub async fn load_remote_state(dav: &DavClient) -> Result<Option<CopyState>, String> {
-    match dav.get_meta(CURSOR, SMALL_MAX).await.map_err(dav_err)? {
+    let raw = match dav.get_meta(CURSOR, SMALL_MAX).await {
+        Ok(raw) => raw,
+        // sealed under this key and torn or damaged: as one that does not parse
+        Err(DavError::Damaged(e)) => {
+            crate::event!(
+                log::Level::Error,
+                "offsite_error",
+                "the copy's {CURSOR} is damaged ({e}): the copy starts again from the first version"
+            );
+            return Ok(None);
+        }
+        Err(e) => return Err(dav_err(e)),
+    };
+    match raw {
         Some(b) => match serde_json::from_slice(&b) {
             Ok(s) => Ok(Some(s)),
             Err(e) => {
@@ -2462,12 +2481,15 @@ async fn group_sidecars(node: &Node, dav: &DavClient) -> Result<Vec<Sidecar>, St
                 if !name.ends_with(".json") {
                     continue;
                 }
-                let Some(raw) = dav
-                    .get_meta(&format!("{dir}{name}"), SMALL_MAX)
-                    .await
-                    .map_err(dav_err)?
-                else {
-                    continue;
+                let raw = match dav.get_meta(&format!("{dir}{name}"), SMALL_MAX).await {
+                    Ok(Some(raw)) => raw,
+                    Ok(None) => continue,
+                    // one damaged sidecar costs its object, not the restore (it is in the log)
+                    Err(DavError::Damaged(e)) => {
+                        crate::event!(log::Level::Error, "offsite_error", "the restore passes over {dir}{name}: {e}");
+                        continue;
+                    }
+                    Err(e) => return Err(dav_err(e)),
                 };
                 match serde_json::from_slice::<Sidecar>(&raw) {
                     Ok(s) => sides.push(s),

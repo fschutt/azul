@@ -137,11 +137,13 @@ time a node needs it) it is sealed before it leaves (`s3d/offsite_seal.rs`):
 - `cursor.json` (the last key copied, the versions set aside);
 - the metadata snapshots `meta/snap-<index>.db` and their `.json`.
 
-A sealed file starts with `azlin-sealed-v1`, then age's payload stream (ChaCha20-Poly1305 in 64 KiB
-chunks) under a key derived from `[offsite] key` and the file's path in its group directory, so a
-sealed file put in another file's place does not open. The audit and a restore run on a server with
-the same key and open them; a server without it says so (`sealed, and node.toml's [offsite] has no
-key to open it`) instead of reading anything. A copy started before the key keeps its older plain
+A sealed file starts with `azlin-sealed-v1`, the key's id (8 bytes), then age's payload stream
+(ChaCha20-Poly1305 in 64 KiB chunks) under a key derived from `[offsite] key` and the file's path in
+its group directory, so a sealed file put in another file's place does not open. The audit and a
+restore run on a server with the same key and open them; a server without it, or with another key,
+says so and reads nothing. A file sealed under the key that does not open is damaged: the audit
+writes it again, a restore passes over its object (logged), and a damaged cursor starts the copy
+again from the first version. A copy started before the key keeps its older plain
 files, and both are read; to have them sealed too, start the copy anew in another directory of the
 target.
 
