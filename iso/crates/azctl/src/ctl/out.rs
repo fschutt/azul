@@ -56,6 +56,11 @@ pub fn set_command(command: &str) {
     }
 }
 
+/// The subcommand path of this run, as [`set_command`] set it (M13: a live action's audit row).
+pub fn command() -> Option<String> {
+    context().0
+}
+
 /// The environment this run works on, for the envelope.
 pub fn set_env(env: &str) {
     if let Ok(mut c) = crate::ctx::current().envelope.lock() {

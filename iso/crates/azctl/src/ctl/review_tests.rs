@@ -879,6 +879,20 @@ fn every_mutating_command_asks_once_more_in_live() {
 }
 
 #[test]
+fn creds_and_key_create_are_asked_in_live_and_in_the_audit_trail_before_they_exist() {
+    // M13: 12 h read-write and keys of up to a year on any customer bucket
+    for (start, len) in [("Cmd::Creds {", 1200), ("KeyCmd::Create {", 1400)] {
+        let a = arm(start, len);
+        let audit = a.find("audited_grant(").unwrap_or_else(|| panic!("{start}: {a}"));
+        let made = a
+            .find("issue_creds(")
+            .or_else(|| a.find("key_create("))
+            .expect("the grant");
+        assert!(audit < made, "{start}: the row comes first: {a}");
+    }
+}
+
+#[test]
 fn creds_mint_from_the_environment_the_document_names() {
     let a = arm("Cmd::Creds {", 500);
     assert!(
@@ -966,7 +980,7 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
     let q = super::audit::audit_query(30, Some("rollout_"), 10_000_000);
     assert_eq!(
         q.sql,
-        "select at, actor, action, detail from rollout_log where at >= ? and action like ? escape '\\' order by at desc, id desc limit 1001"
+        "select id, at, actor, action, detail, key_id, prev_hash, hash, sig from rollout_log where at >= ? and action like ? escape '\\' order by at desc, id desc limit 1001"
     );
     assert_eq!(q.args[0], Value::Integer(10_000_000 - 30 * 86_400));
     assert_eq!(
@@ -977,15 +991,17 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
     let all = super::audit::audit_query(7, None, 1_000_000);
     assert!(!all.sql.contains("like"), "{}", all.sql);
     let r = rows(
-        &["at", "actor", "action", "detail"],
+        &["id", "at", "actor", "action", "detail"],
         vec![
             vec![
+                Value::Integer(2),
                 Value::Integer(20),
                 "ctl".into(),
                 "lb-sync".into(),
                 "1 creates".into(),
             ],
             vec![
+                Value::Integer(1),
                 Value::Integer(10),
                 "ctl".into(),
                 "drives-ban".into(),
@@ -993,15 +1009,17 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
             ],
         ],
     );
-    let d = super::audit::audit_doc(&r, 30, None);
+    let keys = std::collections::BTreeMap::new();
+    let d = super::audit::audit_doc(&r, 30, None, &keys);
     assert_eq!(d.entries.len(), 2);
     assert_eq!(d.entries[0].action, "lb-sync");
     assert_eq!(d.entries[1].detail, None);
     assert!(!d.truncated);
+    assert_eq!(d.chain, "ok", "rows from before the chain are no break");
     let many: Vec<Vec<Value>> = (0..1001)
-        .map(|i| vec![Value::Integer(i), "ctl".into(), "x".into(), Value::Null])
+        .map(|i| vec![Value::Integer(i), Value::Integer(i), "ctl".into(), "x".into(), Value::Null])
         .collect();
-    let d = super::audit::audit_doc(&rows(&["at", "actor", "action", "detail"], many), 30, None);
+    let d = super::audit::audit_doc(&rows(&["id", "at", "actor", "action", "detail"], many), 30, None, &keys);
     assert_eq!(d.entries.len(), super::audit::AUDIT_CAP);
     assert!(d.truncated);
 }

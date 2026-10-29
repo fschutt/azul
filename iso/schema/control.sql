@@ -205,6 +205,10 @@ create trigger if not exists release_blobs_pinned before delete on release_blobs
 create trigger if not exists approver_sets_append_only before update on approver_sets begin select raise(abort, 'an approver list never changes: append the next one'); end;
 create trigger if not exists approver_sets_never_deleted before delete on approver_sets begin select raise(abort, 'approver lists are never deleted'); end;
 create trigger if not exists image_approvals_never_deleted before delete on image_approvals begin select raise(abort, 'approvals are never deleted'); end;
+create trigger if not exists rollout_log_no_update before update on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
+create trigger if not exists rollout_log_no_delete before delete on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
+create trigger if not exists operator_keys_never_deleted before delete on operator_keys begin select raise(abort, 'an operator key stays: the rows it signed are checked with it'); end;
+create unique index if not exists rollout_log_prev on rollout_log(prev_hash) where prev_hash is not null;   -- one successor per row: two writers at once, one goes again
 create table if not exists public_links (
   id text primary key, bucket text not null, object_key text not null,
   expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,
@@ -315,8 +319,17 @@ create table if not exists schema_meta (       -- M51: the schema's version, one
   id integer primary key check (id = 1),
   version integer not null,             -- written by `schema apply` once control.sql applied; older: azctl migrates (schema/migrations) or rebuilds a local one
   applied_at integer not null);
-create table if not exists rollout_log (
-  id integer primary key, at integer not null, actor text not null, action text not null, detail text);
+create table if not exists rollout_log (       -- the operator's actions (`azctl audit`); M13: append-only, hash-chained, signed
+  id integer primary key, at integer not null, actor text not null, action text not null, detail text,
+  key_id text,                          -- the operator's audit key that signed it (operator_keys); none: a row from before M13
+  prev_hash text,                       -- the hash of the chained row before it; '' for the first
+  hash text,                            -- SHA-256 over prev_hash and the row (azctl ctl/audit.rs entry_hash)
+  sig text);                            -- Ed25519 of the audit key over hash, base64
+create table if not exists operator_keys (     -- M13: each operator's audit key (one per machine and environment, kept in its keychain)
+  key_id text primary key,              -- the first 8 bytes of SHA-256 of the public key, hex
+  pubkey text not null,                 -- Ed25519, base64
+  name text not null,                   -- the operator's login on that machine
+  added_at integer not null);
 create table if not exists node_status (       -- the heartbeat, every 30 s
   node_id integer primary key, release text, role text, term integer,
   applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,

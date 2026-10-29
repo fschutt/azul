@@ -62,7 +62,7 @@ impl std::io::Write for Sink {
 }
 
 /// `f` with a stand-in database served on a port, as `env`, the local stack's state in `state`.
-fn with_db<F, Fut>(state: &Path, env: &str, f: F)
+pub(crate) fn with_db<F, Fut>(state: &Path, env: &str, f: F)
 where
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,

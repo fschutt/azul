@@ -961,19 +961,40 @@ impl Ctl {
         master.issue(p)
     }
 
+    /// One row of the operator's audit trail (M13): `actor` "ctl" is this operator
+    /// (`ctl:<login>`, [`super::drives::operator`]); the row is signed with this machine's audit
+    /// key and chained after the newest row. Two writers at once: one of them loses the unique
+    /// `prev_hash` and is told so (its caller tries again).
     pub async fn rollout_log(
         &self,
         actor: &str,
         action: &str,
         detail: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.client
-            .execute(
-                "insert into rollout_log(at, actor, action, detail) values(?,?,?,?)",
-                args![now(), actor, action, detail],
-            )
-            .await?;
+        let key = super::audit::audit_key(&self.env)?;
+        let who = super::drives::operator();
+        let actor = if actor == "ctl" { who.as_str() } else { actor };
+        let login = who.trim_start_matches("ctl:");
+        let prev = self
+            .client
+            .query(super::audit::NEWEST_HASH, vec![])
+            .await?
+            .first()
+            .map(|r| r.str("hash"))
+            .unwrap_or_default();
+        let stmts = super::audit::append_stmts(&key, login, &prev, now(), actor, action, detail);
+        self.client.transaction(&stmts).await?;
         Ok(())
+    }
+
+    /// A live action's audit row before it runs (M13): without the row, no action.
+    pub async fn audit_first(&self, action: &str, detail: Option<&str>) -> anyhow::Result<()> {
+        self.rollout_log("ctl", action, detail).await.map_err(|e| {
+            super::out::err(
+                super::out::REFUSED,
+                format!("the audit trail did not take `{action}` ({e:#}): nothing was changed"),
+            )
+        })
     }
 
     /// The `rollout_log` row of a change that is DONE: tried three times, and when Turso still

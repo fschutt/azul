@@ -3793,22 +3793,61 @@ fn node_admin_text(a: &Action) -> String {
 }
 
 /// Live commands that change something ask once more (§7.13: the default environment is trial).
-fn live_guard(env: &str, yes: bool) -> anyhow::Result<()> {
-    if env == "live" && !yes {
+///
+/// M13: in live the action's row goes into the audit trail before it runs (the operator, its
+/// command); a trail that does not take it stops the action.
+async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()> {
+    if env != "live" {
+        return Ok(());
+    }
+    if !yes {
         anyhow::ensure!(
             config::confirm("this is the LIVE environment; continue?", false)?,
             "cancelled"
         );
     }
-    Ok(())
+    let what = out::command().unwrap_or_else(|| "a live command".to_string());
+    ctl_for(cfg, env)
+        .await?
+        .audit_first(&format!("live {what}"), None)
+        .await
+}
+
+/// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked
+/// once more in live, and its audit row written before it is made (not on the local stack).
+async fn audited_grant(
+    ctl: &Ctl,
+    env: &str,
+    yes: bool,
+    action: &str,
+    detail: &str,
+) -> anyhow::Result<()> {
+    if dev::is_dev(env) {
+        return Ok(());
+    }
+    if env == "live" && !yes {
+        anyhow::ensure!(
+            config::confirm(
+                &format!("this is the LIVE environment: {action} {detail}; continue?"),
+                false
+            )?,
+            "cancelled"
+        );
+    }
+    ctl.audit_first(action, Some(detail)).await
 }
 
 /// [`live_guard`], except for a plan: a dry run changes nothing and never asks.
-fn live_guard_unless(dry_run: bool, env: &str, yes: bool) -> anyhow::Result<()> {
+async fn live_guard_unless(
+    cfg: &CtlConfig,
+    dry_run: bool,
+    env: &str,
+    yes: bool,
+) -> anyhow::Result<()> {
     if dry_run {
         return Ok(());
     }
-    live_guard(env, yes)
+    live_guard(cfg, env, yes).await
 }
 
 /// Suite outcomes go to `rollout_log` (`azctl trial report` counts them, §7.13); best effort.
@@ -4055,7 +4094,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     access_key,
                     secret_key,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let secret_key = config::secret_arg(&secret_key, "--secret-key")?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
@@ -4092,7 +4131,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let mut a = providers::block_order_plan(
                         &api,
@@ -4215,7 +4254,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     no_offsite,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let a = fleet::provision(
                         &cfg,
@@ -4264,7 +4303,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cancel_old,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let ops = ops_for(&cfg, &e).await?;
                     let a = sites::node_move(
@@ -4300,7 +4339,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     profile,
                     datacenter,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     sites::node_set_site(&ctl, &node, site.as_deref(), profile.as_deref()).await?;
                     if let Some(dc) = &datacenter {
                         sites::node_set_datacenter(&ctl, &node, dc).await?;
@@ -4345,7 +4384,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     hard,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     fleet::reset(&ctl, &api, &node, hard, yes).await?;
                 }
@@ -4354,7 +4393,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     fleet::rescue(&ctl, &api, &node, ssh_key.as_deref(), yes).await?;
                 }
@@ -4362,10 +4401,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     old,
                     new_server,
                     boot_disk,
+                    data_disk,
                     cancel_old,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let a = fleet::replace(
                         &cfg,
@@ -4375,6 +4415,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &old,
                         &new_server,
                         boot_disk,
+                        data_disk,
                         cancel_old,
                         dry_run,
                         yes,
@@ -4385,7 +4426,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::Token {
                     cmd: NodeTokenCmd::Renew { dry_run },
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = fleet::token_renew(&cfg, &e, &ctl, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -4401,7 +4442,6 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     since,
                     level,
                     limit,
-                    data_disk,
                 } => {
                     node_logs::run(&ctl, &node, boot, follow, since, level.as_deref(), limit)
                         .await?;
@@ -4415,7 +4455,6 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         .into_iter()
                         .map(|n| {
                             let st = statuses.iter().find(|s| s.node_id == n.id);
-                        data_disk,
                             NodeListRow {
                                 release: st.and_then(|s| s.release.clone()),
                                 ready: st.map(|s| s.ready).unwrap_or(false),
@@ -4518,7 +4557,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     quota,
                     retention_days,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let q = quota.map(|q| control::parse_size(&q)).transpose()?;
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
@@ -4530,7 +4569,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BucketCmd::Move { name, to, finish } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     if finish {
                         let ops = ops_for(&cfg, &e).await?;
                         fleet::bucket_move_finish(&ops, &name, yes).await?;
@@ -4580,6 +4619,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
                         .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
+                    // M13: a key of up to a year on a customer's bucket: asked in live, in the
+                    // audit trail before it exists
+                    audited_grant(
+                        &ctl,
+                        &e,
+                        yes,
+                        "key-create",
+                        &format!("{bucket} {perms} {expires}"),
+                    )
+                    .await?;
                     let (akid, secret) = ctl.key_create(&bu, &b, p, secs).await?;
                     // the one document that carries a secret: shown once, as the text does
                     out::emit(
@@ -4590,7 +4639,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )?;
                 }
                 KeyCmd::Revoke { id } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     ctl.key_revoke(&id).await?;
                     let a = done("key revoke", format!("revoked {id}"), json!({ "id": id }));
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
@@ -4621,6 +4670,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let master = ctl.token_master()?;
             let p = azlin_proto::creds::Perms::parse(&perms)
                 .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
+            // M13: 12 hours on a customer's bucket: asked in live, in the audit trail first
+            audited_grant(&ctl, &e, yes, "creds", &format!("{bucket} {drive} {perms}")).await?;
             let c = ctl.issue_creds(
                 &master,
                 block_id as u32,
@@ -5359,7 +5410,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             dry_run,
         } => {
             let e = env_of(&cfg, &env);
-            live_guard_unless(dry_run, &e, yes)?;
+            live_guard_unless(&cfg, dry_run, &e, yes).await?;
             let ctl = ctl_for(&cfg, &e).await?;
             let a = incident::revoke(&ctl, &drive, member.as_deref(), dry_run).await?;
             out::emit(&a, |a| {
@@ -5428,7 +5479,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             format!("`secrets push` knows token-server and watcher, not {what}");
                         return Err(out::err(out::USAGE, why));
                     };
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     secrets::push(&cfg, &e, target, dry_run).await?;
                 }
                 SecretsCmd::Rotate {
@@ -5442,7 +5493,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         let why = format!("{name} takes no node: only `node-admin` does");
                         return Err(out::err(out::USAGE, why));
                     }
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     if per_node {
                         let t = target.as_deref();
                         let a = node_admin::rotate(&cfg, &e, t, all, yes, dry_run).await?;
@@ -5453,14 +5504,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 SecretsCmd::Anchor { node, all, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a =
                         node_admin::anchor(&cfg, &e, node.as_deref(), all, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, node_admin_text))?;
                     return Ok(finding(dry_run || node_admin::all_done(&a, "anchored")));
                 }
                 SecretsCmd::IssuerKeys { year, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = secrets::issuer_keys(&cfg, &e, year, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
@@ -5487,7 +5538,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         let q = "lb sync changes Cloudflare and asks before each delete";
                         return Err(out::needs_confirmation(q));
                     }
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = golive::dns_sync(&cfg, &e, &ctl, dry_run, yes).await?;
                     out::emit(&a, |a| {
                         let mut t = String::new();
@@ -5557,7 +5608,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 DnsCmd::Rdns { dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = golive::dns_rdns(&cfg, &e, &ctl, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -5575,7 +5626,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Ok(finding(!st.on || st.certs.iter().all(|c| !c.due)));
                     }
                     FailoverCmd::Enable { dry_run } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = failover::enable(&cfg, &e, &ctl, dry_run).await?;
                         out::emit(&a, |a| {
                             action_text(a, |a| {
@@ -5587,7 +5638,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         })?;
                     }
                     FailoverCmd::Disable { dry_run } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = failover::disable(&cfg, &e, &ctl, dry_run).await?;
                         out::emit(&a, |a| {
                             action_text(a, |a| {
@@ -5620,7 +5671,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     off,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let o = netops::VswitchOpts {
                         block,
                         node,
@@ -5652,7 +5703,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 },
         } => {
             let e = env_of(&cfg, &env);
-            live_guard_unless(dry_run, &e, yes)?;
+            live_guard_unless(&cfg, dry_run, &e, yes).await?;
             let ops = ops_for(&cfg, &e).await?;
             let o = firewall::SetOpts {
                 node,
@@ -5693,7 +5744,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let q = "firewall sync changes Hetzner's firewalls";
                 return Err(out::needs_confirmation(q));
             }
-            live_guard_unless(dry_run, &e, yes)?;
+            live_guard_unless(&cfg, dry_run, &e, yes).await?;
             let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
             let next = "azctl firewall sync --yes (with the same --block and --admin-from)";
             let a = firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run)
@@ -5771,7 +5822,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 } => {
                     if enable {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     }
                     let o = cert_setup::SetupOpts {
                         resolver,
@@ -5785,7 +5836,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     return Ok(finding(d.all_ok));
                 }
                 CertCmd::RetireShared { dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = cert::retire_shared(&ctl, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |_| {
@@ -5798,11 +5849,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             };
             let a = match run {
                 CertRun::Issue(o) => {
-                    live_guard_unless(o.dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, o.dry_run, &e, yes).await?;
                     cert::issue(&cfg, &e, &ctl, o).await?
                 }
                 CertRun::Import(c, k, dry_run) => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     cert::import(&cfg, &e, &ctl, &c, &k, dry_run).await?
                 }
             };
@@ -6022,7 +6073,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             version,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let a = image::upload(&ctl, &image_slug, &version, dry_run).await?;
                             out::emit(&a, |a| {
                                 action_text(a, |a| format!("{}: done\n", a.summary))
@@ -6046,7 +6097,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             confirm,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             // the phone is asked only for a run that would go ahead: a plan, or
                             // a version not confirmed, is answered before anyone is bothered
                             let approval = if ask_phone && !dry_run && confirm == version {
@@ -6076,7 +6127,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ask_phone,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let ops = ops_for(&cfg, &e).await?;
                             // during an outage the lists come from the last read beside the image
                             let approval = if ask_phone && !dry_run {
@@ -6124,7 +6175,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             version,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let a = image::retire(&ctl, &image_slug, &version, dry_run).await?;
                             out::emit(&a, |a| {
                                 action_text(a, |a| format!("{}: done\n", a.summary))
@@ -6132,7 +6183,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         }
                         ImageCmd::Gc { apply } => {
                             if apply {
-                                live_guard(&e, yes)?;
+                                live_guard(&cfg, &e, yes).await?;
                             }
                             let a = image::gc(&ctl, apply).await?;
                             out::emit(&a, |a| {
@@ -6221,7 +6272,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         ),
                         ApproversCmd::List | ApproversCmd::SignNext { .. } => return Ok(0),
                     };
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let ctl = ctl_for(&cfg, &e).await?;
                     let o = approvers::change(&ctl, &e, &edit, cosign_of(cosign)?).await?;
                     out::emit(&o, approver_outcome_text)?;
@@ -6240,7 +6291,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     soak_secs,
                     no_wait,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = release::rollout(
                         &ctl,
                         &version,
@@ -6261,14 +6312,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 RolloutCmd::Halt { reason, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = release::halt_action(&ctl, &reason, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |_| format!("rollouts halted: {reason}\n"))
                     })?;
                 }
                 RolloutCmd::Resume { dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = release::resume_action(&ctl, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |_| "rollouts resumed\n".into()))?;
                 }
@@ -6285,7 +6336,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             permission,
         } => {
             let e = env_of(&cfg, &env);
-            live_guard_unless(dry_run, &e, yes)?;
+            live_guard_unless(&cfg, dry_run, &e, yes).await?;
             let ops = ops_for(&cfg, &e).await?;
             let permission = match permission {
                 Some(p) => Some(
@@ -6329,7 +6380,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     report,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     if !dry_run
                         && !config::confirm(
                             &format!("block public link {link_id} for every node?"),
@@ -6346,7 +6397,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 LinkCmd::Unblock { link_id, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = incident::link_unblock(&ctl, &link_id, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -6377,7 +6428,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     key,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let mut a = offsite::repair_action(&node, &bucket, &key, dry_run);
                     if !dry_run {
                         a.finish(offsite::repair(&ops, &node, &bucket, &key).await?);
@@ -6387,7 +6438,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 OffsiteCmd::Restore { node, wait } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     // with --wait, the devices of every restored bucket take its older index as
                     // this restore (V3)
                     let v = if wait {
@@ -6410,7 +6461,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     as_of,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let at = match as_of.as_deref() {
                         None => None,
                         Some(s) => Some(
@@ -6533,7 +6584,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     into_env,
                     force,
                 } => {
-                    live_guard(&into_env, yes)?;
+                    live_guard(&cfg, &into_env, yes).await?;
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
                     let ex = backup::decode(&secrets::decrypt(&data)?)?;
@@ -6562,7 +6613,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     location,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = overflow::up(
                         &cfg,
                         &e,
@@ -6758,7 +6809,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     channel,
                     pdf,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let r = voucher::issue(
                         &ctl,
                         voucher::IssueOpts {
@@ -6912,7 +6963,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     location,
                     notes,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let s = sites::set(
                         &ops.ctl,
                         &name,
@@ -6934,7 +6985,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     weight,
                     others,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     let all = sites::prefer(&ops.ctl, &name, weight, others).await?;
                     out::emit(&json!({ "sites": all }), |_| {
                         let mut t = String::new();
@@ -6954,11 +7005,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     do_move,
                     finish,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     sites::drain(&ops, &name, do_move, finish, yes).await?;
                 }
                 SiteCmd::Undrain { name } => {
-                    live_guard(&e, yes)?;
+                    live_guard(&cfg, &e, yes).await?;
                     sites::set_draining(&ops.ctl, &name, false).await?;
                     let a = done(
                         "site undrain",
@@ -6988,7 +7039,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     format,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = if format {
                         disklife::burnin_blank(&ops, &e, &node, &disk, confirm, dry_run).await?
                     } else {
@@ -7009,7 +7060,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     disk,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = sites::disk_evacuate(&ops, &node, &disk, yes, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -7018,7 +7069,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 DiskCmd::Rebalance { node, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = sites::disk_rebalance(&ops, &node, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -7120,7 +7171,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         out::emit(&d, |d| d.text())?;
                         return Ok(finding(d.ok()));
                     }
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = health::compact(&ops, &cluster, disk, dry_run).await?;
                     out::emit(&a, |a| a.text())?;
                 }
@@ -7190,7 +7241,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                     dev_skip_burnin,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = map::apply(
                         &ctl,
                         &e,
@@ -7268,7 +7319,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )?;
                     }
                     MapKeyCmd::Rotate { cluster } => {
-                        live_guard(&e, yes)?;
+                        live_guard(&cfg, &e, yes).await?;
                         if !config::confirm(
                             "rotate the map key and re-sign the current map with it?",
                             yes,
@@ -7340,7 +7391,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     replace,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ipmi_password = match ipmi_password {
                         Some(v) => Some(config::secret_arg(&v, "the IPMI password")?),
                         None => crate::ctx::var("AZLIN_IPMI_PASSWORD")
@@ -7436,7 +7487,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cluster,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = servers::edit(
                         &ctl,
                         &e,
@@ -7665,7 +7716,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 }) => {
                     if !dry_run {
-                        live_guard(&e, yes)?;
+                        live_guard(&cfg, &e, yes).await?;
                         if block
                             && !config::confirm(&format!("block the link of report #{id}?"), yes)?
                         {
@@ -7844,7 +7895,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     currencies,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = prices::apply(
                         &cfg,
                         &ctl,
@@ -7879,7 +7930,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     note,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = prices::schedule(
                         &ctl,
                         &e,
@@ -7907,7 +7958,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         let d = prices::rates_show(&ctl).await?;
                         out::emit(&d, prices::rates_text)?;
                     } else {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let u = prices::RatesUpdate {
                             ecb,
                             set,
@@ -7925,12 +7976,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         out::emit(&d, prices::competitors_text)?;
                     }
                     CompetitorsCmd::Seed { dry_run } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = prices::competitors_apply(&ctl, &e, None, yes, dry_run).await?;
                         out::emit(&a, done)?;
                     }
                     CompetitorsCmd::Apply { file, dry_run } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a =
                             prices::competitors_apply(&ctl, &e, Some(&file), yes, dry_run).await?;
                         out::emit(&a, done)?;
@@ -7952,12 +8003,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, payments::show_text)?;
                 }
                 PaymentsCmd::Accept { id, note, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::accept(&ctl, id, note.as_deref(), yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::StopMandate { id, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
@@ -7966,7 +8017,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, payments::unsettled_text)?;
                 }
                 PaymentsCmd::Settle { id, eur, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
@@ -7975,7 +8026,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     file,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a =
                         payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
@@ -7986,7 +8037,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     amount,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::refund(
                         &cfg,
                         &ctl,
@@ -8019,7 +8070,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         accept_short,
                         dry_run,
                     } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = cash::activate(
                             &ctl,
                             &cfg,
@@ -8038,7 +8089,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         reason,
                         dry_run,
                     } => {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = cash::reject(&ctl, &cfg, &e, &code, &reason, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                     }
@@ -8060,11 +8111,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     grace,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     drives::ban(&ctl, &drive, &reason, grace, yes, dry_run).await?
                 }
                 DrivesCmd::Unban { drive, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     drives::unban(&ctl, &drive, yes, dry_run).await?
                 }
                 DrivesCmd::DeleteObjects {
@@ -8074,7 +8125,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     reason,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let link = share.as_deref();
                     drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run).await?
                 }
@@ -8096,7 +8147,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     label,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ctl = ctl_for(&cfg, &e).await?;
                     archive::export(&ctl, &drive, &to, label.as_deref(), yes, dry_run).await?
                 }
@@ -8105,7 +8156,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     archive::verify(&ctl, &drive, from.as_deref()).await?
                 }
                 ArchiveCmd::ReleaseLive { drive, dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ops = ops_for(&cfg, &e).await?;
                     archive::release_live(&ops, &drive, yes, dry_run).await?
                 }
@@ -8114,7 +8165,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     from,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ctl = ctl_for(&cfg, &e).await?;
                     archive::import(&ctl, &drive, &from, yes, dry_run).await?
                 }
@@ -8228,7 +8279,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             note,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             let args = bookkeeping::InvoiceArgs {
                                 supplier,
                                 number,
@@ -8250,11 +8301,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             reason,
                             dry_run,
                         } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             bookkeeping::invoice_storno(&ctl, seq, &reason, yes, dry_run).await?
                         }
                         InvoiceCmd::Paid { seq, day, dry_run } => {
-                            live_guard_unless(dry_run, &e, yes)?;
+                            live_guard_unless(&cfg, dry_run, &e, yes).await?;
                             bookkeeping::invoice_paid(&ctl, seq, &day, yes, dry_run).await?
                         }
                     };
@@ -8270,7 +8321,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     tax,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let args = bookkeeping::BookArgs {
                         day,
                         debit,
@@ -8294,7 +8345,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 } => {
                     if post {
-                        live_guard_unless(dry_run, &e, yes)?;
+                        live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = bookkeeping::yearend_post(&ctl, &e, year, yes, dry_run).await?;
                         out::emit(&a, done)?;
                     } else {
@@ -8362,7 +8413,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             dry_run,
                         ),
                     };
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let cert = certificate.as_deref();
                     let a = bookkeeping::submit(&ctl, &e, &what, cert, test, yes, dry_run).await?;
                     out::emit(&a, done)?;
@@ -8398,7 +8449,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, finance::project_text)?;
                 }
                 FinanceCmd::Post { dry_run } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = finance::post(&ctl, dry_run).await?;
                     out::emit(&a, done)?;
                 }
@@ -8412,7 +8463,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     special_prepayment,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let args = finance::FiledArgs {
                         kind,
                         period,
@@ -8434,7 +8485,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     settlement_rate,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let args = finance::SettingsArgs {
                         oss_since,
                         taxation,
@@ -8490,7 +8541,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     notes,
                     dry_run,
                 } => {
-                    live_guard_unless(dry_run, &e, yes)?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = authority::respond(
                         &ctl,
                         id,
@@ -8683,7 +8734,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             };
             // every node reads it on its next poll
-            live_guard(&e, yes)?;
+            live_guard(&cfg, &e, yes).await?;
             let ctl = ctl_for(&cfg, &e).await?;
             ctl.node_config_set(&key, &value).await?;
             let a = done(

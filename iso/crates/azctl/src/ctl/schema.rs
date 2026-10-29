@@ -30,13 +30,16 @@ use super::control::{Ctl, SCHEMA_SQL};
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
 /// beyond control.sql's additive apply; a comment alone when nothing) and pin [`SCHEMA_SHA256`].
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// SHA-256 of control.sql (its `\r\n` read as `\n`) at [`VERSION`].
-pub const SCHEMA_SHA256: &str = "6a55c2e87c5298d7b24a26a4c45a7ec71305b2c35054e8128d583be99b69272c";
+pub const SCHEMA_SHA256: &str = "82129ca4e5a5b6dcb392be6b7c6878f8b9f30807723555bde1baa0b4928efad8";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
-pub const STEPS: &[(i64, &str)] = &[(1, include_str!("../../../../schema/migrations/001.sql"))];
+pub const STEPS: &[(i64, &str)] = &[
+    (1, include_str!("../../../../schema/migrations/001.sql")),
+    (2, include_str!("../../../../schema/migrations/002.sql")),
+];
 
 /// What a database says about its schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,4 +309,4 @@ pub async fn rebuild(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
 
 #[cfg(test)]
 #[path = "schema_tests.rs"]
-mod tests;
+pub(crate) mod tests;
