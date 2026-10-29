@@ -2614,6 +2614,10 @@ mod placed_tests;
 mod quota_tests;
 
 #[cfg(test)]
+#[path = "../review27/meta_db.rs"]
+mod review27;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

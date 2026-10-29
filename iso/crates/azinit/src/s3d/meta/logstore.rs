@@ -1290,3 +1290,7 @@ mod tests {
         assert_eq!(index_range(&(..=u64::MAX)), (0, i64::MAX), "saturates");
     }
 }
+
+#[cfg(test)]
+#[path = "../review27/meta_logstore.rs"]
+mod review27;

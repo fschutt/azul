@@ -1598,3 +1598,7 @@ mod tests {
         assert!(sm.heal_snapshots().is_empty(), "nothing left to heal");
     }
 }
+
+#[cfg(test)]
+#[path = "../review27/meta_sm.rs"]
+mod review27;
