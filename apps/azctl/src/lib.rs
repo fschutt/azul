@@ -325,6 +325,29 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// What a connect did to the control database's schema (M51), in plain words.
+    fn schema(page: Page, change: &azctl::api::SchemaChange) -> Self {
+        use azctl::api::SchemaChange;
+        let to = Arg::from(azctl::api::SCHEMA_VERSION.to_string());
+        let title = match change {
+            SchemaChange::Rebuilt { kept, .. } => t_args(
+                "azctl-schema-rebuilt",
+                &[("path", Arg::from(kept.display().to_string()))],
+            ),
+            SchemaChange::Migrated { from } => t_args(
+                "azctl-schema-migrated",
+                &[("from", Arg::from(from.to_string())), ("to", to)],
+            ),
+            SchemaChange::Ready => t("azctl-schema-notice"),
+        };
+        Self {
+            page,
+            ok: true,
+            title,
+            lines: Vec::new(),
+        }
+    }
+
     fn failed(page: Page, title: &str, f: &Failure) -> Self {
         let mut lines = vec![f.message.clone()];
         // a run that stopped halfway: what it had changed, and what finishes it
@@ -1569,6 +1592,11 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 s.follow.error = Some(f);
             }
         }
+    }
+    // M51: the call's connect rebuilt the local stack's database or migrated a trial or live
+    // one; said once, on the page the call was for
+    if let Some(change) = azctl::api::schema_notice() {
+        s.outcome = Some(Outcome::schema(page, &change));
     }
 }
 

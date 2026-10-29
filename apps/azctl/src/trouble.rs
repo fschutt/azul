@@ -48,6 +48,9 @@ pub fn page_wide(f: &Failure, env: &str) -> bool {
         "no_environment" => dev,
         "unreachable" => f.peer == Some(Peer::ControlDb) || (dev && f.peer.is_none()),
         "denied" => f.peer == Some(Peer::ControlDb),
+        // M51: a database of another schema, or one not set up yet; nothing on the page can be
+        // read from it
+        "refused" | "not_configured" => f.peer == Some(Peer::ControlDb),
         _ => false,
     }
 }
@@ -78,6 +81,16 @@ pub fn banner(what: &str, f: &Failure, env: &str) -> Banner {
         ("denied", Some(Peer::ControlDb)) => (
             t("azctl-trouble-db-denied"),
             t("azctl-trouble-db-denied-why"),
+            Some(Fix::OpenSetup),
+        ),
+        ("refused", Some(Peer::ControlDb)) => (
+            t("azctl-trouble-db-schema"),
+            t("azctl-trouble-db-schema-why"),
+            None,
+        ),
+        ("not_configured", Some(Peer::ControlDb)) => (
+            t("azctl-trouble-db-empty"),
+            t("azctl-trouble-db-empty-why"),
             Some(Fix::OpenSetup),
         ),
         ("unreachable", Some(Peer::Other)) if f.address.is_some() => (

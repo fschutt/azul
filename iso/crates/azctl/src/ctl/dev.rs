@@ -826,11 +826,15 @@ pub async fn up_with(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    let fresh = !dev_json_path().exists();
-    if !fresh {
+    if dev_json_path().exists() {
         // the environment is kept (as after a restart of the computer): what of it does not run
         // starts again with its data, nothing is planned again
-        return super::stack::resume().await.map(|_| ());
+        match super::stack::resume().await {
+            Ok(_) => return Ok(()),
+            // M51: its control database does not fit this build: made again as a first start
+            Err(e) if e.downcast_ref::<super::stack::MadeAgain>().is_some() => {}
+            Err(e) => return Err(e),
+        }
     }
     super::devsim::check_up_memory(&opts, sizing)?;
     let mode = if opts.processes { "processes" } else { "vms" };

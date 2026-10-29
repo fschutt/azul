@@ -121,11 +121,22 @@ where
     })
 }
 
+/// What the last connect of this process did to the control database's schema (M51): the local
+/// stack's database rebuilt for this version (where the old one is kept), or a trial or live one
+/// migrated. Once: the next call answers `None` until it happens again.
+pub fn schema_notice() -> Option<SchemaChange> {
+    super::schema::take_notice()
+}
+
+/// What a connect did to the control database's schema ([`schema_notice`]); the version this
+/// build writes is [`SCHEMA_VERSION`].
+pub use super::schema::{Gated as SchemaChange, VERSION as SCHEMA_VERSION};
+
 /// `status` (every block), or `status <block>` with the nodes' own live figures.
 pub fn status(io: Io, env: Option<&str>, block: Option<&str>) -> Result<StatusDoc, Failure> {
     let block = block.map(str::to_string);
     call(io, env, |cfg, env| async move {
-        let ops = super::ops::Ops::new(cfg, env)?;
+        let ops = super::ops_for(&cfg, &env).await?;
         ops.status_report(block.as_deref()).await
     })
 }
@@ -133,7 +144,7 @@ pub fn status(io: Io, env: Option<&str>, block: Option<&str>) -> Result<StatusDo
 /// `image list`: every image in Turso and the one being prepared on this computer.
 pub fn images(io: Io, env: Option<&str>) -> Result<ImagesDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::image::list_doc(&ctl).await
     })
 }
@@ -141,7 +152,7 @@ pub fn images(io: Io, env: Option<&str>) -> Result<ImagesDoc, Failure> {
 /// `alert silence list`: the silences in force.
 pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::alerts::silence_list(&ctl).await
     })
 }
@@ -204,7 +215,7 @@ pub fn setup_connect(
 /// (`dry_run`) lists them and changes nothing.
 pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for_apply(&cfg, &env).await?;
         super::setup::schema_apply(&ctl, dry_run).await
     })
 }
@@ -213,7 +224,7 @@ pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
 /// nothing and changes nothing.
 pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::setup::map_key_init(&ctl, &env, dry_run).await
     })
 }
@@ -280,7 +291,7 @@ pub fn setup_release_prepare(
 /// `profile list`: every hardware type of this version with its registration and its servers.
 pub fn profiles(io: Io, env: Option<&str>) -> Result<Vec<ProfileView>, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::profiles::list(&ctl).await
     })
 }
@@ -295,7 +306,7 @@ pub fn profile_register(
 ) -> Result<Action, Failure> {
     let slugs = slugs.to_vec();
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::profiles::register(&ctl, &slugs, dry_run).await
     })
 }
@@ -327,7 +338,7 @@ pub fn silence_add(
     let (matchers, duration, reason) =
         (matchers.to_vec(), duration.to_string(), reason.to_string());
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::alerts::silence_add(&ctl, &matchers, &duration, &reason, None).await
     })
 }
@@ -335,7 +346,7 @@ pub fn silence_add(
 /// A test alert: the watcher sends it through every channel it has on its next run.
 pub fn alert_test(io: Io, env: Option<&str>) -> Result<Action, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         let http = super::http::shared();
         super::alerts::test(&ctl, &cfg, &env, &http, false).await
     })
@@ -429,7 +440,7 @@ pub fn release_key_new(
 /// Ends the silence `id` now: what it held back pages on the watcher's next run.
 pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::alerts::silence_expire(&ctl, id).await
     })
 }
@@ -444,7 +455,7 @@ pub fn setup_map_key_rotate(
 ) -> Result<Action, Failure> {
     let cluster = cluster.to_string();
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::setup::map_key_rotate(&ctl, &env, &cluster, dry_run).await
     })
 }
@@ -554,7 +565,7 @@ pub fn dev_node_add(io: Io, dc: Option<&str>) -> Result<NodeAdded, Failure> {
 pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Result<Action, Failure> {
     let (node, disk) = (node.to_string(), disk.to_string());
     call(io, None, |cfg, _| async move {
-        let ops = super::ops::Ops::new(cfg, super::dev::DEV_ENV.to_string())?;
+        let ops = super::ops_for(&cfg, super::dev::DEV_ENV).await?;
         super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
     })
 }
@@ -578,7 +589,7 @@ pub fn setup_approver_change(
 ) -> Result<Action, Failure> {
     let op = op.clone();
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         let given = crate::ctx::var(SECRET_VAR).ok();
         super::approvers::change_action(&ctl, &env, &op, ask_phone, given.as_deref(), dry_run).await
     })
@@ -591,7 +602,7 @@ pub use azlin_pair::DeviceRecord;
 /// this computer's id and name.
 pub fn approvers(io: Io, env: Option<&str>) -> Result<ApproversDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::approvers::approvers(&ctl).await
     })
 }
@@ -607,7 +618,7 @@ pub fn approver_add(
 ) -> Result<ApproverOutcome, Failure> {
     let edit = ApproverEdit::Add(record.clone());
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::approvers::change(&ctl, &env, &edit, cosign).await
     })
 }
@@ -631,7 +642,7 @@ pub fn approver_change(
     cosign: Cosign,
 ) -> Result<ApproverOutcome, Failure> {
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::approvers::change(&ctl, &env, &edit, cosign).await
     })
 }
@@ -688,7 +699,7 @@ pub fn approval_request(
     ask: AskFor,
 ) -> Result<ApprovalSession, Failure> {
     let prepared = call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::approvers::prepare(&ctl, &ask).await
     })?;
     ApprovalSession::start(prepared).map_err(|e| Failure::of(&e))
@@ -782,7 +793,7 @@ pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = super::map::DEFAULT_LINK_BYTES_PER_S
 /// stands in the way. Reads Turso; changes nothing.
 pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::load(&ctl, &env, None).await
     })
 }
@@ -793,7 +804,7 @@ pub fn map_editor(io: Io, env: Option<&str>) -> Result<EditorDoc, Failure> {
 pub fn map_edit(io: Io, env: Option<&str>, edit: &Edit) -> Result<EditorDoc, Failure> {
     let edit = edit.clone();
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::edit(&ctl, &env, &edit).await
     })
 }
@@ -808,7 +819,7 @@ pub fn map_preview(
 ) -> Result<Preview, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::preview_of(&ctl, &env, link).await
     })
 }
@@ -822,7 +833,7 @@ pub fn map_apply(
 ) -> Result<Action, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::apply(&ctl, &env, link).await
     })
 }
@@ -831,7 +842,7 @@ pub fn map_apply(
 /// the key store may ask the operator, so a window calls this only on a button.
 pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Failure> {
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::key(&ctl, &env, create).await
     })
 }
@@ -843,7 +854,7 @@ pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> 
         if super::dev::is_dev(&env) {
             return super::rebalance::rebalance().await;
         }
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::mapedit::progress(&ctl, &env).await
     })
 }
@@ -855,7 +866,7 @@ pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> 
 /// the one honest contact line (there is none).
 pub fn archive_list(io: Io, env: Option<&str>) -> Result<ReviewDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::archive::review(&ctl).await
     })
 }
@@ -877,7 +888,7 @@ pub fn archive_export(
         label.map(str::to_string),
     );
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::archive::export(&ctl, &drive, &to, label.as_deref(), true, dry_run).await
     })
 }
@@ -891,7 +902,7 @@ pub fn archive_verify(
 ) -> Result<Action, Failure> {
     let (drive, from) = (drive.to_string(), from.map(std::path::Path::to_path_buf));
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::archive::verify(&ctl, &drive, from.as_deref()).await
     })
 }
@@ -906,7 +917,7 @@ pub fn archive_release_live(
 ) -> Result<Action, Failure> {
     let drive = drive.to_string();
     call(io, env, move |cfg, env| async move {
-        let ops = super::ops::Ops::new(cfg, env)?;
+        let ops = super::ops_for(&cfg, &env).await?;
         super::archive::release_live(&ops, &drive, true, dry_run).await
     })
 }
@@ -922,7 +933,7 @@ pub fn archive_import(
 ) -> Result<Action, Failure> {
     let (drive, from) = (drive.to_string(), from.to_path_buf());
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::archive::import(&ctl, &drive, &from, true, dry_run).await
     })
 }

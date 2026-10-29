@@ -137,17 +137,23 @@ impl Ctl {
         }
     }
 
+    /// control.sql and tax.sql, then the schema's version (M51, [`super::schema::VERSION`]) once
+    /// both applied.
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
-        self.rename_target_columns().await?;
+        self.copy_target_columns().await?;
         let control = self.client.apply_schema(SCHEMA_SQL).await?;
-        Ok(control + self.client.apply_schema(TAX_SQL).await?)
+        let n = control + self.client.apply_schema(TAX_SQL).await?;
+        self.client
+            .execute_many(&[super::schema::record_version(now())])
+            .await?;
+        Ok(n)
     }
 
     /// `nodes.target` and `sites.target` became `profile` (a hardware profile's slug). The value
-    /// moves with the column, so a signed nodes row keeps verifying (the signature covers the value
-    /// in its place). Where something already added `profile` (the token server applies the schema
-    /// too), the values are copied over and `target` is dropped.
-    pub async fn rename_target_columns(&self) -> anyhow::Result<()> {
+    /// is copied into `profile` in its place, so a signed nodes row keeps verifying (the signature
+    /// covers the value). `target` stays (M51: the schema only adds, so an older build that reads
+    /// it still runs after a rollback); it goes once no build that reads it is left.
+    pub async fn copy_target_columns(&self) -> anyhow::Result<()> {
         for table in ["nodes", "sites"] {
             let cols: Vec<String> = self
                 .rows(&format!("pragma table_info({table})"), vec![])
@@ -156,31 +162,24 @@ impl Ctl {
                 .filter_map(|r| r.get("name").cloned())
                 .collect();
             let has = |c: &str| cols.iter().any(|x| x == c);
-            match (has("target"), has("profile")) {
-                (true, false) => {
-                    self.client
-                        .execute(
-                            &format!("alter table {table} rename column target to profile"),
-                            vec![],
-                        )
-                        .await?;
-                }
-                (true, true) => {
-                    self.client
-                        .execute_many(&[
-                            azlin_proto::hrana::Stmt::new(
-                                format!(
-                                    "update {table} set profile = target where (profile is null or profile = '') \
-                                     and target is not null"
-                                ),
-                                vec![],
-                            ),
-                            azlin_proto::hrana::Stmt::new(format!("alter table {table} drop column target"), vec![]),
-                        ])
-                        .await?;
-                }
-                _ => {}
+            if !has("target") {
+                continue;
             }
+            let mut stmts = Vec::new();
+            if !has("profile") {
+                stmts.push(Stmt::new(
+                    format!("alter table {table} add column profile text"),
+                    vec![],
+                ));
+            }
+            stmts.push(Stmt::new(
+                format!(
+                    "update {table} set profile = target where (profile is null or profile = '') \
+                     and target is not null"
+                ),
+                vec![],
+            ));
+            self.client.execute_many(&stmts).await?;
         }
         Ok(())
     }

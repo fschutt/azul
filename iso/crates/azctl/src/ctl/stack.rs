@@ -897,8 +897,12 @@ pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStat
     std::fs::create_dir_all(&dir)?;
     if dev::dev_json_path().exists() {
         // the recorded stack, as it was planned: what is down starts again with its data
-        resume().await?;
-        return Ok(status(false).await);
+        match resume().await {
+            Ok(_) => return Ok(status(false).await),
+            // M51: its control database does not fit this build: made again below
+            Err(e) if e.downcast_ref::<MadeAgain>().is_some() => {}
+            Err(e) => return Err(e),
+        }
     }
     write_json(&dir.join(PLAN_FILE), &s)?;
     let marker = Marker::starting(std::process::id(), azinit::util::now());
@@ -991,7 +995,16 @@ pub async fn resume() -> anyhow::Result<Vec<Component>> {
     let s = running_plan()?;
     let look = InDir(dir.clone());
     let parts = part_statuses(&s, &dir, &look, &node_procs(&devjson), &|_| None);
-    let todo = resume_parts(&s, &parts);
+    let mut todo = resume_parts(&s, &parts);
+    // M51: the control database first, and nothing else connects before its schema fits
+    if let Some(at) = todo.iter().position(|c| *c == Component::ControlDb) {
+        restart(todo.remove(at)).await?;
+    }
+    if let Some(why) = control_db_unfit(&devjson).await? {
+        say!("the local stack is made again: {why}");
+        super::devenv::down(false, false, true).await?;
+        return Err(anyhow::Error::new(MadeAgain(why)));
+    }
     if todo.is_empty() {
         say!("the local stack runs already ({})", dir.display());
         return Ok(todo);
@@ -1029,6 +1042,57 @@ pub async fn resume() -> anyhow::Result<Vec<Component>> {
         }
     }
     Ok(todo)
+}
+
+/// A recorded stack whose control database does not fit this build (M51): stopped, its data
+/// kept, so the start makes it again as a first start does ([`up`], [`dev::up_with`]).
+#[derive(Debug)]
+pub struct MadeAgain(pub String);
+
+impl std::fmt::Display for MadeAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the local stack is made again: {}", self.0)
+    }
+}
+
+impl std::error::Error for MadeAgain {}
+
+/// Why the recorded stack's control database does not fit this build, if it does not: another
+/// schema (an older one is kept as a copy first; a newer one is refused), or none of the stack's
+/// own rows (a database in memory starts empty; a rebuilt one has none).
+async fn control_db_unfit(devjson: &DevJson) -> anyhow::Result<Option<String>> {
+    use super::schema::{self, Found, Verdict};
+    let ctl = dev::dev_ctl(devjson);
+    let found = schema::found(&ctl).await?;
+    match schema::verdict(found, schema::VERSION) {
+        Verdict::Newer(_) => {
+            // refused as every connect refuses it
+            schema::gate(&ctl).await?;
+            Ok(None)
+        }
+        Verdict::Older(v) => {
+            let kept = schema::keep_copy(&ctl, v).await?;
+            Ok(Some(format!(
+                "its control database is from an older AzCtl (schema {v}, this one {}); the old one is kept as {}",
+                schema::VERSION,
+                kept.display()
+            )))
+        }
+        Verdict::Go if found == Found::Empty => {
+            Ok(Some("its control database has no tables".to_string()))
+        }
+        Verdict::Go => {
+            let rows = ctl
+                .client
+                .query(
+                    "select count(*) as n from blocks where id = ?",
+                    azlin_proto::args![devjson.block_id],
+                )
+                .await?;
+            let n = rows.first().map(|r| r.i64("n")).unwrap_or(0);
+            Ok((n == 0).then(|| "its control database holds none of its servers".to_string()))
+        }
+    }
 }
 
 /// The plan of the stack that runs.

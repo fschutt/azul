@@ -84,3 +84,43 @@ fn the_page_takes_the_first_failure_that_takes_it_down() {
     assert_eq!(got.map(|f| f.kind.as_str()), Some("unreachable"));
     assert!(page_failure([&one], "trial").is_none());
 }
+
+#[test]
+fn a_database_of_another_schema_says_update_in_plain_words_over_the_whole_page() {
+    // M51: azctl refuses a control database a newer AzCtl made (refused, peer control_db)
+    in_english();
+    let f = Failure {
+        kind: "refused".into(),
+        message: "this database was made by a newer AzCtl/azctl (schema version 3; this one knows 2): update AzCtl/azctl first".into(),
+        peer: Some(Peer::ControlDb),
+        ..Failure::default()
+    };
+    for env in ["dev", "trial", "live"] {
+        assert!(page_wide(&f, env), "{env}");
+        let b = banner("azctl-overview-status", &f, env);
+        assert_eq!(b.title, "This control database does not fit this AzCtl");
+        assert!(b.sentence.contains("Update AzCtl"), "{}", b.sentence);
+        assert!(!b.sentence.contains("schema version"), "the raw text only under Details");
+        assert!(b.details.contains("schema version 3"));
+        assert_eq!(b.fix, None);
+    }
+}
+
+#[test]
+fn a_trial_database_without_tables_says_not_set_up_and_opens_setup() {
+    // M51: azctl refuses a trial or live database that has no tables (not_configured, control_db)
+    in_english();
+    let f = Failure {
+        kind: "not_configured".into(),
+        message: "the control database libsql://x.turso.io is not set up yet (no tables)".into(),
+        peer: Some(Peer::ControlDb),
+        ..Failure::default()
+    };
+    assert!(page_wide(&f, "trial"));
+    let b = banner("azctl-overview-status", &f, "trial");
+    assert_eq!(b.title, "The control database isn't set up yet");
+    assert_eq!(b.fix, Some(Fix::OpenSetup));
+    assert!(!b.sentence.contains("libsql"), "{}", b.sentence);
+    let other = failure("not_configured", None, None);
+    assert!(!page_wide(&other, "trial"), "a missing setting of one card is no page banner");
+}

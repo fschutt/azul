@@ -1,0 +1,220 @@
+//! M51: the schema's version, pinned to control.sql, and what a connect does with a database of
+//! another one: the stand-in for Turso (`azctl local-db`) serves the databases over Hrana as Turso
+//! does.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::ctx::{self, Io};
+
+#[test]
+fn control_sql_is_pinned_to_the_schema_version() {
+    let now = schema_hash(SCHEMA_SQL);
+    assert_eq!(
+        now,
+        SCHEMA_SHA256,
+        "control.sql changed: bump schema::VERSION to {}, add schema/migrations/{:03}.sql (what a database of version {} needs beyond control.sql's additive apply; a comment when nothing) and pin SCHEMA_SHA256 = \"{now}\"",
+        VERSION + 1,
+        VERSION + 1,
+        VERSION
+    );
+    assert_eq!(
+        schema_hash("a\r\nb\n"),
+        schema_hash("a\nb\n"),
+        "a checkout's line ends do not count"
+    );
+}
+
+#[test]
+fn every_version_has_its_migration_step() {
+    let steps = steps_after(0, STEPS, VERSION).expect("a step for every version");
+    assert_eq!(steps.len() as i64, VERSION);
+    let err = steps_after(0, &[], 1).unwrap_err();
+    assert!(
+        err.contains("001.sql") && err.contains("nothing was changed"),
+        "{err}"
+    );
+    assert!(steps_after(VERSION, STEPS, VERSION).unwrap().is_empty());
+}
+
+#[test]
+fn the_verdict_goes_on_refuses_or_brings_an_older_database_up() {
+    assert_eq!(verdict(Found::Empty, 3), Verdict::Go);
+    assert_eq!(verdict(Found::At(3), 3), Verdict::Go);
+    assert_eq!(verdict(Found::At(0), 3), Verdict::Older(0));
+    assert_eq!(verdict(Found::At(2), 3), Verdict::Older(2));
+    assert_eq!(verdict(Found::At(4), 3), Verdict::Newer(4));
+}
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `f` with a stand-in database served on a port, as `env`, the local stack's state in `state`.
+fn with_db<F, Fut>(state: &Path, env: &str, f: F)
+where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    // the run's own configuration (no local settings name another state folder) and keychain
+    let io = Io::new(Sink::default(), Sink::default())
+        .with_var("AZLIN_CONFIG_DIR", state.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", state);
+    let (_run, _entered) = ctx::begin(io);
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        f(Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, env)).await;
+    });
+}
+
+/// A database as a build from before versions left it: control.sql's tables, no schema_meta, a
+/// recovery key held twice (no unique index yet), and the nodes' old `target` column.
+async fn old_database(ctl: &Ctl) {
+    ctl.client.apply_schema(SCHEMA_SQL).await.unwrap();
+    for sql in [
+        "drop table schema_meta",
+        "drop index recovery_keys_drive_pubkey",
+        "insert into recovery_keys(id, drive, pubkey, label, created_at) values('rk_a', 'd1', 'PK', '', 1)",
+        "insert into recovery_keys(id, drive, pubkey, label, created_at) values('rk_b', 'd1', 'PK', '', 2)",
+        "alter table nodes add column target text",
+        "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, target) values(1, 0, 'n1', 's', 'b', 'a:1', 'http://n1', 1, 'storage-x86-v1')",
+    ] {
+        ctl.client.execute(sql, vec![]).await.unwrap();
+    }
+}
+
+async fn version(ctl: &Ctl) -> i64 {
+    match found(ctl).await.unwrap() {
+        Found::At(v) => v,
+        Found::Empty => -1,
+    }
+}
+
+#[test]
+fn an_older_trial_database_is_migrated_and_keeps_its_rows_and_old_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        old_database(&ctl).await;
+        assert_eq!(found(&ctl).await.unwrap(), Found::At(0));
+        let done = gate(&ctl).await.unwrap();
+        assert_eq!(done, Gated::Migrated { from: 0 });
+        assert_eq!(version(&ctl).await, VERSION);
+        let keys = ctl
+            .client
+            .query("select id from recovery_keys order by id", vec![])
+            .await
+            .unwrap();
+        let ids: Vec<String> = keys.iter().map(|r| r.str("id")).collect();
+        assert_eq!(ids, vec!["rk_a"], "the oldest of the twice-held key stays");
+        let n = ctl
+            .client
+            .query("select target, profile from nodes where name = 'n1'", vec![])
+            .await
+            .unwrap();
+        let row = n.iter().next().expect("the node row stays");
+        assert_eq!(row.str("profile"), "storage-x86-v1", "copied in its place");
+        assert_eq!(row.str("target"), "storage-x86-v1", "the old column stays (rollback)");
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
+    });
+}
+
+#[test]
+fn a_newer_database_is_refused_before_anything_is_read_or_written() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "live", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.client
+            .execute("update schema_meta set version = ?", azlin_proto::args![VERSION + 1])
+            .await
+            .unwrap();
+        let err = gate(&ctl).await.unwrap_err();
+        let t = super::super::out::classify(&err);
+        assert_eq!(t.kind, super::super::out::REFUSED);
+        assert_eq!(t.peer, Some(super::super::out::Peer::ControlDb));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("newer") && msg.contains("update"), "{msg}");
+        assert_eq!(version(&ctl).await, VERSION + 1, "left as it is");
+    });
+}
+
+#[test]
+fn an_older_local_database_is_rebuilt_and_the_old_one_kept_beside_the_state() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "dev", |ctl| async move {
+        old_database(&ctl).await;
+        let Gated::Rebuilt { from, kept } = gate(&ctl).await.unwrap() else {
+            panic!("an older local database is rebuilt")
+        };
+        assert_eq!(from, 0);
+        assert_eq!(kept.file_name().unwrap(), "data.sqlite.old-0");
+        assert!(kept.exists(), "the old database is kept");
+        let old = rusqlite::Connection::open(&kept).unwrap();
+        let n: i64 = old
+            .query_row("select count(*) from recovery_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "the copy is the old database as it was");
+        assert_eq!(version(&ctl).await, VERSION);
+        let rows = ctl
+            .client
+            .query("select count(*) as n from nodes", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.iter().next().unwrap().i64("n"), 0, "made anew");
+        // a second rebuild from the same version keeps the first copy
+        let state = kept.parent().unwrap();
+        assert_ne!(kept_path(state, 0, 7), kept);
+    });
+}
+
+#[test]
+fn a_trial_database_without_tables_is_not_set_up_until_schema_apply_sets_it_up() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        assert_eq!(found(&ctl).await.unwrap(), Found::Empty);
+        let err = gate(&ctl).await.unwrap_err();
+        let t = super::super::out::classify(&err);
+        assert_eq!(t.kind, super::super::out::NOT_CONFIGURED);
+        assert_eq!(t.peer, Some(super::super::out::Peer::ControlDb));
+        assert!(format!("{err:#}").contains("schema apply"), "{err:#}");
+        assert_eq!(gate_for_apply(&ctl).await.unwrap(), Gated::Ready, "schema apply sets it up");
+        ctl.apply_schema().await.unwrap();
+        assert_eq!(version(&ctl).await, VERSION, "schema apply records it");
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);
+    });
+}
+
+#[test]
+fn a_local_database_without_tables_is_set_up_from_control_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "dev", |ctl| async move {
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);
+        assert_eq!(version(&ctl).await, VERSION);
+        let rows = ctl
+            .client
+            .query("select count(*) as n from map_keys", vec![])
+            .await
+            .expect("every table of control.sql is there");
+        assert_eq!(rows.first().unwrap().i64("n"), 0);
+    });
+}

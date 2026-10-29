@@ -171,7 +171,7 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>
         url: configured,
         ..ControlState::default()
     };
-    let ctl = match super::ctl_for(cfg, env) {
+    let ctl = match super::ctl_for(cfg, env).await {
         Ok(ctl) => ctl,
         Err(e) => {
             c.problem = Some(e.to_string());
@@ -949,7 +949,7 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
     let secrets = secrets_state(cfg, env);
     let now = azinit::util::now();
     let month = now + 30 * 86_400;
-    let counts = match super::ctl_for(cfg, env) {
+    let counts = match super::ctl_for(cfg, env).await {
         Ok(ctl) => ctl
             .client
             .query(SEALED_SQL, azlin_proto::args![now, month])
@@ -1220,7 +1220,7 @@ pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
         keychain: super::relkey::KEYCHAIN_SIGNER,
         ..ReleaseKeysDoc::default()
     };
-    match super::ctl_for(cfg, env) {
+    match super::ctl_for(cfg, env).await {
         Ok(ctl) => match super::image::approver_lists(&ctl).await {
             Ok(rows) => d.approvers = approver_list(&rows, &super::release::trusted_pubkeys()),
             Err(e) => d.problem = Some(e.to_string()),

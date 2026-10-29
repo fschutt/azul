@@ -79,6 +79,7 @@ pub mod providers;
 pub mod rebalance;
 pub mod release;
 pub mod relkey;
+pub mod schema;
 pub mod secrets;
 pub mod servers;
 pub mod settlement;
@@ -3821,12 +3822,38 @@ async fn record_suite(action: &str, what: &str, code: i32) {
         .await;
 }
 
-/// The environment's control plane: the dev environment's local sqld (dev.json) or Turso.
-fn ctl_for(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
-    if dev::is_dev(env) {
-        return Ok(dev::dev_ctl(&dev::load_dev()?));
-    }
-    Ctl::connect(cfg, env)
+/// The environment's control plane, the dev environment's local sqld (dev.json) or Turso, its
+/// schema checked first (M51, [`schema::gate`]): the
+/// same version goes on, a newer one is refused, an older one is migrated (trial, live) or
+/// rebuilt (the local stack).
+async fn ctl_for(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
+    let ctl = if dev::is_dev(env) {
+        dev::dev_ctl(&dev::load_dev()?)
+    } else {
+        Ctl::connect(cfg, env)?
+    };
+    schema::gate(&ctl).await?;
+    Ok(ctl)
+}
+
+/// [`ctl_for`] for `schema apply`: a trial or live database without tables is what it sets up
+/// ([`schema::gate_for_apply`]).
+async fn ctl_for_apply(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
+    let ctl = if dev::is_dev(env) {
+        dev::dev_ctl(&dev::load_dev()?)
+    } else {
+        Ctl::connect(cfg, env)?
+    };
+    schema::gate_for_apply(&ctl).await?;
+    Ok(ctl)
+}
+
+/// [`ops::Ops`] of the environment, its control database's schema checked first as
+/// [`ctl_for`] checks it.
+async fn ops_for(cfg: &CtlConfig, env: &str) -> anyhow::Result<ops::Ops> {
+    let ops = ops::Ops::new(cfg.clone(), env.to_string())?;
+    schema::gate(&ops.ctl).await?;
+    Ok(ops)
 }
 
 fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
@@ -3891,12 +3918,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )?;
                 }
                 ProfileCmd::List => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let v = profiles::list(&ctl).await?;
                     out::emit(&json!({ "profiles": v }), |_| profiles::list_text(&v))?;
                 }
                 ProfileCmd::Register { slug, dry_run } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let a = profiles::register(&ctl, &slug, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
@@ -3906,7 +3933,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             cmd: SchemaCmd::Apply,
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for_apply(&cfg, &e).await?;
             let n = ctl.apply_schema().await?;
             let m = ctl.apply_migrations().await?;
             let a = done(
@@ -3921,7 +3948,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 BlockCmd::Create {
                     name,
@@ -4112,7 +4139,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Node { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 NodeCmd::Add {
                     block,
@@ -4235,7 +4262,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                    let ops = ops_for(&cfg, &e).await?;
                     let a = sites::node_move(
                         &cfg,
                         &e,
@@ -4417,7 +4444,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Bucket { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 BucketCmd::Create {
                     name,
@@ -4429,7 +4456,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let b = match block {
                         Some(b) => ctl.block_by_name(&b).await?,
                         None => {
-                            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                            let ops = ops_for(&cfg, &e).await?;
                             sites::pick_block(&ops, None).await?
                         }
                     };
@@ -4499,7 +4526,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 BucketCmd::Move { name, to, finish } => {
                     live_guard(&e, yes)?;
                     if finish {
-                        let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                        let ops = ops_for(&cfg, &e).await?;
                         fleet::bucket_move_finish(&ops, &name, yes).await?;
                     } else {
                         fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
@@ -4524,7 +4551,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Key { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 KeyCmd::Create {
                     bucket,
@@ -4576,7 +4603,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let d = dev::load_dev()?;
                 (dev::dev_ctl(&d), d.block_id)
             } else {
-                let ctl = ctl_for(&cfg, &e)?;
+                let ctl = ctl_for(&cfg, &e).await?;
                 let bu = ctl
                     .buckets(None)
                     .await?
@@ -4786,7 +4813,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     disk,
                     dry_run,
                 } => {
-                    let ops = ops::Ops::new(cfg.clone(), dev::DEV_ENV.into())?;
+                    let ops = ops_for(&cfg, dev::DEV_ENV).await?;
                     let a = devsim::disk_evacuate(&ops, &node, &disk, yes, dry_run).await?;
                     out::emit(&a, |a| {
                         devenv::action_text(a, |a| format!("{}\n", a.summary))
@@ -5097,7 +5124,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 if iroh {
                     cmd.args(["--features", "iroh"]);
                     // the first node's iroh id is its Ed25519 identity (sign_pubkey), reported by /admin/status
-                    let ops = ops::Ops::new(cfg.clone(), dev::DEV_ENV.into())?;
+                    let ops = ops_for(&cfg, dev::DEV_ENV).await?;
                     if let Some(n) = ops.ctl.nodes(None).await?.first() {
                         if let Ok(st) = ops.admin_get(n, "/admin/status").await {
                             let v: serde_json::Value =
@@ -5327,7 +5354,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let a = incident::revoke(&ctl, &drive, member.as_deref(), dry_run).await?;
             out::emit(&a, |a| {
                 action_text(a, |_| {
@@ -5436,7 +5463,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Hetzner { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 HetznerCmd::Status { dry_run } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
@@ -5447,7 +5474,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Lb { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 LbCmd::Sync { dry_run } => {
                     if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
@@ -5499,12 +5526,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(finding(doc.ok));
             }
             if let DnsCmd::Stale { node } = &cmd {
-                let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                let ops = ops_for(&cfg, &e).await?;
                 let d = netops::stale(&ops, node.as_deref()).await?;
                 out::emit(&d, netops::stale_text)?;
                 return Ok(0);
             }
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 DnsCmd::Check | DnsCmd::Stale { .. } => {}
                 DnsCmd::Forget {
@@ -5570,7 +5597,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Vswitch { cmd } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             match cmd {
                 VswitchCmd::Status { block } => {
                     let d = netops::vswitch_status(&ops, block.as_deref()).await?;
@@ -5620,7 +5647,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             let o = firewall::SetOpts {
                 node,
                 block,
@@ -5640,7 +5667,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             cmd: FirewallCmd::Status { block },
         } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             let api = providers::Api::new(cfg.clone(), e.clone(), false);
             let d = firewall::status_doc(&ops, &api, block.as_deref()).await?;
             out::emit(&d, firewall::status_text)?;
@@ -5655,7 +5682,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 },
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
                 let q = "firewall sync changes Hetzner's firewalls";
                 return Err(out::needs_confirmation(q));
@@ -5675,7 +5702,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Cert { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             enum CertRun {
                 Issue(cert::IssueOpts),
                 Import(std::path::PathBuf, std::path::PathBuf, bool),
@@ -5903,7 +5930,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     }
                 }
                 cmd => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     match cmd {
                         ImageCmd::Reproduce { .. } => {}
                         ImageCmd::List => {
@@ -6044,7 +6071,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             dry_run,
                         } => {
                             live_guard_unless(dry_run, &e, yes)?;
-                            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                            let ops = ops_for(&cfg, &e).await?;
                             // during an outage the lists come from the last read beside the image
                             let approval = if ask_phone && !dry_run {
                                 let rows = match approvers::lists(&ops.ctl).await {
@@ -6121,7 +6148,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             Some(PairCmd::List) => {
                 let e = env_of(&cfg, &env);
-                let ctl = ctl_for(&cfg, &e)?;
+                let ctl = ctl_for(&cfg, &e).await?;
                 let d = approvers::approvers(&ctl).await?;
                 let text = paired_text(&d.paired);
                 out::emit(&d.paired, |_| text)?;
@@ -6145,7 +6172,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             match cmd.unwrap_or(ApproversCmd::List) {
                 ApproversCmd::List => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let d = approvers::approvers(&ctl).await?;
                     out::emit(&d, approvers_text)?;
                 }
@@ -6189,7 +6216,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         ApproversCmd::List | ApproversCmd::SignNext { .. } => return Ok(0),
                     };
                     live_guard(&e, yes)?;
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let o = approvers::change(&ctl, &e, &edit, cosign_of(cosign)?).await?;
                     out::emit(&o, approver_outcome_text)?;
                 }
@@ -6197,7 +6224,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Rollout { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 RolloutCmd::Start {
                     version,
@@ -6253,7 +6280,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             let permission = match permission {
                 Some(p) => Some(
                     std::fs::read_to_string(&p)
@@ -6274,7 +6301,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Incident { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 IncidentCmd::Drive { id } => {
                     let d = incident::drive_doc(&ctl, &id).await?;
@@ -6288,7 +6315,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Link { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 LinkCmd::Block {
                     link_id,
@@ -6332,7 +6359,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Offsite { cmd } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             match cmd {
                 OffsiteCmd::Status { node } => {
                     let v = offsite::status(&ops, &node).await?;
@@ -6429,7 +6456,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     offsite: upload,
                     to,
                 } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let o = backup::ExportTo {
                         out: file,
                         dir,
@@ -6504,7 +6531,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
                     let ex = backup::decode(&secrets::decrypt(&data)?)?;
-                    let ctl = ctl_for(&cfg, &into_env)?;
+                    let ctl = ctl_for(&cfg, &into_env).await?;
                     let written = backup::restore(&ctl, &ex, force).await?;
                     let doc =
                         json!({ "into_env": into_env, "rows": written, "tables": ex.tables.len() });
@@ -6516,7 +6543,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Overflow { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 OverflowCmd::Up {
                     name,
@@ -6579,7 +6606,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             report,
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             if report {
                 let rows = canary::recent(&ctl).await?;
                 out::emit(&rows, |rows| {
@@ -6660,7 +6687,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             repeat,
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let o = verify::VerifyOpts {
                 bucket,
                 records,
@@ -6701,7 +6728,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Trial { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 TrialCmd::Report => {
                     let d = trial::report(&ctl).await?;
@@ -6711,7 +6738,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Voucher { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 VoucherCmd::List => {
                     let d = voucher::list(&ctl).await?;
@@ -6785,7 +6812,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             outln!("{jwt}");
         }
         Cmd::Status { block } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = ops.status_report(block.as_deref()).await?;
             out::emit(&d, ops::status_text)?;
         }
@@ -6796,7 +6823,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             since,
             raw,
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             if follow {
                 ops.logs_follow(node.as_deref(), level.as_deref(), &since)
                     .await?;
@@ -6808,18 +6835,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
         }
         Cmd::Report { discord } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = ops.report(discord).await?;
             out::emit(&d, ops::report_text)?;
         }
         Cmd::Disks => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = ops.disks_doc().await?;
             out::emit(&d, ops::disks_text)?;
         }
         Cmd::Site { cmd } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             match cmd {
                 SiteCmd::Create {
                     name,
@@ -6938,7 +6965,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Disk { cmd } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             match cmd {
                 DiskCmd::Status { node } => {
                     let d = sites::disk_status_doc(&ops, &node).await?;
@@ -7095,7 +7122,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Map { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let link = |mbps: Option<u64>| {
                 mbps.map(|m| m.saturating_mul(125_000))
                     .unwrap_or(map::DEFAULT_LINK_BYTES_PER_SEC)
@@ -7270,7 +7297,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Server { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 ServerCmd::Add {
                     name,
@@ -7459,7 +7486,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
         }
         Cmd::Repair { block, cmd } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             match (block, cmd) {
                 (Some(block), _) => {
                     let d = ops.repair_doc(&block).await?;
@@ -7501,7 +7528,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             deep,
             cluster,
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = health::check(&ops, &cluster, sample, pg, deep).await?;
             let ok = d.verdict != azlin_proto::hwcheck::Level::Red;
             out::emit(&d, health::check_text)?;
@@ -7515,18 +7542,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cluster,
                 },
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = health::scrub_start(&ops, &cluster, disk, deep).await?;
             out::emit(&d, |d| d.text())?;
             return Ok(finding(d.ok()));
         }
         Cmd::Capacity => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = ops.capacity_doc().await?;
             out::emit(&d, ops::capacity_text)?;
         }
         Cmd::Connections => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = connections::report(&ops).await?;
             out::emit(&d, connections::text)?;
         }
@@ -7535,7 +7562,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             no_ping,
             no_dns,
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = net::report(
                 &ops,
                 &net::NetOpts {
@@ -7555,7 +7582,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             bucket,
             nodes,
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = speed::speed(
                 &ops,
                 &speed::SpeedOpts {
@@ -7576,7 +7603,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             bucket,
             nodes,
         } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = speed::selftest(
                 &ops,
                 &speed::SelftestOpts {
@@ -7592,7 +7619,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Reports { cmd } => {
             let e = env_of(&cfg, &env);
-            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let ops = ops_for(&cfg, &e).await?;
             match cmd {
                 None => {
                     let d = ops.reports_doc(false).await?;
@@ -7683,7 +7710,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let ctl = if offline {
                         None
                     } else {
-                        Some(ctl_for(&cfg, &e)?)
+                        Some(ctl_for(&cfg, &e).await?)
                     };
                     let d = prices::compute(
                         ctl.as_ref(),
@@ -7705,7 +7732,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let ctl = if offline {
                         None
                     } else {
-                        Some(ctl_for(&cfg, &e)?)
+                        Some(ctl_for(&cfg, &e).await?)
                     };
                     let d = prices::report(ctl.as_ref(), &e, params.as_deref(), path.as_deref())
                         .await?;
@@ -7714,7 +7741,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 _ => {}
             }
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 PricesCmd::Show => {
                     let d = prices::show(&ctl, &e).await?;
@@ -7908,7 +7935,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Payments { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 PaymentsCmd::List { all, kind, days } => {
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
@@ -8014,7 +8041,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Drives { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let a = match cmd {
                 DrivesCmd::Bans => {
                     let d = drives::bans(&ctl).await?;
@@ -8052,7 +8079,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let a = match cmd {
                 ArchiveCmd::List => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let d = archive::review(&ctl).await?;
                     out::emit(&d, archive::review_text)?;
                     return Ok(0);
@@ -8064,16 +8091,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     archive::export(&ctl, &drive, &to, label.as_deref(), yes, dry_run).await?
                 }
                 ArchiveCmd::Verify { drive, from } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     archive::verify(&ctl, &drive, from.as_deref()).await?
                 }
                 ArchiveCmd::ReleaseLive { drive, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                    let ops = ops_for(&cfg, &e).await?;
                     archive::release_live(&ops, &drive, yes, dry_run).await?
                 }
                 ArchiveCmd::Import {
@@ -8082,7 +8109,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     archive::import(&ctl, &drive, &from, yes, dry_run).await?
                 }
             };
@@ -8090,7 +8117,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Finance { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let done = |a: &Action| action_text(a, |a| format!("{}: done\n", a.summary));
             match cmd {
                 FinanceCmd::Summary { year } => {
@@ -8417,7 +8444,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Authority { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
                 AuthorityCmd::List { all } => {
                     let d = authority::list_doc(&ctl, all).await?;
@@ -8474,7 +8501,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Audit { days, action } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             let d = audit::audit(&ctl, days, action.as_deref()).await?;
             out::emit(&d, audit::audit_text)?;
         }
@@ -8488,12 +8515,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, |d| alerts::rules_text(&d.rules))?;
                 }
                 AlertsCmd::List { days } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let d = alerts::list(&ctl, &cfg, &e, days).await?;
                     out::emit(&d, alerts::alerts_text)?;
                 }
                 AlertsCmd::Test { direct } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let http = testing::http_client();
                     let a = alerts::test(&ctl, &cfg, &e, &http, direct).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
@@ -8504,17 +8531,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     node,
                     block,
                 } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let a = alerts::mute(&ctl, &class, &duration, node, block).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 AlertsCmd::Unmute { class, node, block } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let a = alerts::unmute(&ctl, &class, node, block).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 AlertsCmd::Silence { cmd } => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     match cmd {
                         SilenceCmd::Add {
                             matchers,
@@ -8540,12 +8567,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
         }
         Cmd::Trace { request_id } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let d = ops.trace_doc(&request_id).await?;
             out::emit(&d, ops::trace_text)?;
         }
         Cmd::Locate { cmd } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             match cmd {
                 locate::LocateCmd::Object {
                     bucket,
@@ -8578,7 +8605,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
         }
         Cmd::Watch { dry_run, interval } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let ops = ops_for(&cfg, &env_of(&cfg, &env)).await?;
             let mut failures = 0u32;
             loop {
                 let o = match ops.watch_once(dry_run).await {
@@ -8632,7 +8659,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let (key, value) = match (key, value) {
                 (Some(k), Some(v)) => (k, v),
                 (None, None) => {
-                    let ctl = ctl_for(&cfg, &e)?;
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let rows = ctl
                         .client
                         .query(
@@ -8651,7 +8678,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             };
             // every node reads it on its next poll
             live_guard(&e, yes)?;
-            let ctl = ctl_for(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e).await?;
             ctl.node_config_set(&key, &value).await?;
             let a = done(
                 "node-config",

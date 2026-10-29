@@ -63,7 +63,7 @@ pub fn golive_save_media(
         dest.to_path_buf(),
     );
     call(io, env, move |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::save_image_media(&ctl, &slug, &version, &artifact, &dest).await
     })
 }
@@ -87,7 +87,7 @@ pub fn golive_save_config_disk(
 pub fn golive_cert_state(io: Io, env: Option<&str>) -> Result<CertState, Failure> {
     call(io, env, |cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::cert_state(&cfg, &env, &ctl).await
     })
 }
@@ -102,7 +102,7 @@ pub fn golive_cert_check(
     let zone = zone.map(str::to_string);
     call(io, env, move |mut cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::cert_check(&mut cfg, &env, &ctl, zone.as_deref()).await
     })
 }
@@ -111,7 +111,7 @@ pub fn golive_cert_check(
 pub fn golive_cert_enable(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::cert_enable(&cfg, &env, &ctl, dry_run).await
     })
 }
@@ -190,7 +190,7 @@ pub fn golive_worker_setting(
 pub fn golive_dns_sync(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::dns_sync(&cfg, &env, &ctl, dry_run, true).await
     })
 }
@@ -199,7 +199,7 @@ pub fn golive_dns_sync(io: Io, env: Option<&str>, dry_run: bool) -> Result<Actio
 pub fn golive_dns_rdns(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(io, env, move |cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::golive::dns_rdns(&cfg, &env, &ctl, dry_run).await
     })
 }
@@ -266,7 +266,7 @@ pub fn golive_backups(io: Io, env: Option<&str>) -> Result<BackupsDoc, Failure> 
 pub fn golive_backup_now(io: Io, env: Option<&str>) -> Result<ExportDoc, Failure> {
     call(io, env, |cfg, env| async move {
         secrets_env(&env);
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         let o = super::backup::ExportTo {
             dir: Some(super::backup::schedule_dir(&env)),
             offsite: super::offsite::target(&cfg, &env, None).is_ok(),
@@ -310,7 +310,7 @@ pub fn golive_backup_schedule(
 /// The drill under way, the last one, and the servers it can run on.
 pub fn golive_drill(io: Io, env: Option<&str>) -> Result<DrillDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         super::drill::doc(&env, &ctl).await
     })
 }
@@ -370,7 +370,7 @@ pub fn golive_drill_step(
         if dry_run {
             return Ok(drill_plan(step, node.as_deref()));
         }
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         let t = now();
         let s = match step {
             DrillStep::Seed => {
@@ -442,7 +442,7 @@ pub fn golive_vouchers(
         if dry_run {
             return Ok(a);
         }
-        let ctl = super::ctl_for(&cfg, &env)?;
+        let ctl = super::ctl_for(&cfg, &env).await?;
         let sheet = super::golive::voucher_sheet(&ctl, &r, &pdf).await?;
         a.warnings = sheet.warnings.clone();
         a.finish(serde_json::json!({ "count": sheet.count, "pdf": sheet.pdf }));

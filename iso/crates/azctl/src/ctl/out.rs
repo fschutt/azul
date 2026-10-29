@@ -234,6 +234,22 @@ pub fn classify(e: &anyhow::Error) -> Trouble {
         if let Some(c) = cause.downcast_ref::<CtlError>() {
             return Trouble::of(c.kind);
         }
+        // M51: a database of another schema, refused before anything was read or written
+        if cause.downcast_ref::<super::schema::Mismatch>().is_some() {
+            return Trouble {
+                kind: REFUSED,
+                peer: Some(Peer::ControlDb),
+                address: None,
+            };
+        }
+        // M51: a trial or live control database without tables
+        if cause.downcast_ref::<super::schema::NotSetUp>().is_some() {
+            return Trouble {
+                kind: NOT_CONFIGURED,
+                peer: Some(Peer::ControlDb),
+                address: None,
+            };
+        }
         if let Some(h) = cause.downcast_ref::<HranaError>() {
             let kind = match h {
                 HranaError::Transport(_) => UNREACHABLE,

@@ -311,6 +311,10 @@ create table if not exists vouchers (            -- D57; never the code itself, 
   code_hash text primary key, tier text, months integer, value_cents integer,
   channel text not null,                                   -- 'site' | 'reseller:<name>' | 'cash'
   redeemed integer not null default 0, voided integer not null default 0);
+create table if not exists schema_meta (       -- M51: the schema's version, one row (azctl ctl/schema.rs VERSION); Turso has no user_version to write
+  id integer primary key check (id = 1),
+  version integer not null,             -- written by `schema apply` once control.sql applied; older: azctl migrates (schema/migrations) or rebuilds a local one
+  applied_at integer not null);
 create table if not exists rollout_log (
   id integer primary key, at integer not null, actor text not null, action text not null, detail text);
 create table if not exists node_status (       -- the heartbeat, every 30 s
