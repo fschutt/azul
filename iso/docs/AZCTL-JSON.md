@@ -637,8 +637,13 @@ device token), and the opt-in client error counts.
 ```json
 {"contract":1,"command":"bucket list","env":"dev","at":1759900000,
  "buckets":[{"name":"d-devtest","block_id":1,"quota_bytes":100000000000,"read_only":false,"canary":false,
-   "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null}]}
+   "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null}],
+ "sweeps_pending":["d-7f3a"]}
 ```
+
+`sweeps_pending`: the buckets whose move switched and whose sweep is not done (their
+`bucket_move_freeze` knob names another block than their row); `bucket sweep <bucket>` runs it (AzCtl:
+Buckets, Finish move), and the watcher pages `move-sweep-pending` 15 minutes after the move's freeze.
 
 ### `block placement [<block>]`
 

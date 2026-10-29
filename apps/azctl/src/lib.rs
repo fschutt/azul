@@ -840,6 +840,9 @@ pub enum Act {
     ImageImport,
     /// Capacity / Buckets: `offsite repair` of the object typed, planned.
     PlanOffsiteRepair,
+    /// Capacity / Buckets: Finish move of a bucket whose move's sweep is pending (`bucket sweep
+    /// <bucket>`, at once: it only finishes what the move began).
+    BucketSweep(String),
     /// Alerts: a silence's Expire (`alerts silence expire <id>`, no confirm: it ends the
     /// silence, what it held back pages).
     SilenceExpire(i64),
@@ -2835,6 +2838,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 s.forms.get(Field::OffsiteKey),
             );
             plan(app, s, info, repair);
+        }
+        Act::BucketSweep(bucket) => {
+            let req = actions::bucket_sweep(&bucket);
+            submit_on(app, s, info, req.args.clone(), req.label(), Page::Capacity);
         }
         Act::ImageReproduce { slug, version } => submit_on(
             app,

@@ -3117,6 +3117,12 @@ pub enum BucketCmd {
         #[arg(long)]
         finish: bool,
     },
+    /// Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages
+    /// move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old
+    /// block's late writes and deletes over, once every node of both clusters reads its entries.
+    Sweep {
+        name: String,
+    },
     Create {
         #[arg(long)]
         name: String,
@@ -4689,18 +4695,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         None => None,
                     };
                     let buckets = ctl.buckets(bid).await?;
-                    out::emit(&json!({ "buckets": buckets }), |_| {
+                    // the moves whose sweep is pending (AzCtl's Finish move, OD21)
+                    let pending = fleet::sweeps_pending(&ctl).await?;
+                    let doc = json!({ "buckets": buckets, "sweeps_pending": pending });
+                    out::emit(&doc, |_| {
                         let mut t = String::new();
                         for b in &buckets {
                             t.push_str(&format!(
-                                "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}\n",
+                                "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}{}\n",
                                 b.name,
                                 b.block_id,
                                 azinit::util::human_bytes(b.quota_bytes as u64),
                                 b.read_only,
                                 b.canary,
                                 b.retention_days,
-                                b.deleted_at.map(|_| " DELETED").unwrap_or("")
+                                b.deleted_at.map(|_| " DELETED").unwrap_or(""),
+                                if pending.contains(&b.name) {
+                                    " SWEEP PENDING (azctl bucket sweep)"
+                                } else {
+                                    ""
+                                }
                             ));
                         }
                         t
@@ -4732,6 +4746,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } else {
                         fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
                     }
+                }
+                BucketCmd::Sweep { name } => {
+                    let swept = fleet::run_pending_sweep(&ctl, &name).await?;
+                    let summary = if swept {
+                        format!("the sweep of {name}'s move is done")
+                    } else {
+                        format!("{name} has no move whose sweep is pending")
+                    };
+                    let a = done(
+                        "bucket sweep",
+                        summary,
+                        json!({ "bucket": name, "swept": swept }),
+                    );
+                    out::emit(&a, |a| action_text(a, |a| format!("{}\n", a.summary)))?;
                 }
                 BucketCmd::Delete { name } => {
                     if !config::confirm(

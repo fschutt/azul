@@ -1224,6 +1224,7 @@ pub fn action_words(label: &str) -> String {
         "image retire" => "azctl-job-image-retire",
         "image gc" => "azctl-job-image-gc",
         "offsite repair" => "azctl-job-offsite-repair",
+        "bucket sweep" => "azctl-job-bucket-sweep",
         "disk weight" => "azctl-job-disk-weight",
         "disk state" => "azctl-job-disk-state",
         "dev disk evacuate" => "azctl-job-dev-disk-evacuate",

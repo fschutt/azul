@@ -18,7 +18,7 @@ use crate::{
         SecretsStatusDoc,
     },
     ui::{
-        badge, button, card, card_help, facts, form_row, para, primary, quiet, table,
+        badge, button, card, card_help, facts, form_row, hrow, para, primary, quiet, table,
         toggle, vcol, Row, Tone,
     },
     view::{pending, slot},
@@ -748,6 +748,9 @@ pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     if x.deleted_at.is_some() {
                         flags.push(t("azctl-capacity-deleted"));
                     }
+                    if b.sweep_pending(&x.name) {
+                        flags.push(t("azctl-capacity-sweep-pending"));
+                    }
                     Row::texts(vec![
                         x.name.clone(),
                         format!("b{}", x.block_id),
@@ -769,6 +772,21 @@ pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 rows,
                 app,
             ));
+            // a move whose sweep is pending: one click finishes it (`bucket sweep`)
+            for name in &b.sweeps_pending {
+                body.add_child(hrow(
+                    "gap: 8px; align-items: center; margin-top: 6px;",
+                    vec![
+                        quiet(t_args("azctl-capacity-sweep-row", &[("bucket", Arg::from(name))])),
+                        button(
+                            "azctl-capacity-finish-move",
+                            &format!("bucket-sweep-{name}"),
+                            app,
+                            Act::BucketSweep(name.clone()),
+                        ),
+                    ],
+                ));
+            }
         }
         _ => body.add_child(pending(s, "buckets", "azctl-capacity-buckets-slot")),
     }

@@ -100,11 +100,13 @@ pub enum Class {
     TlsPin,
     MetaDiskFull,
     OperatorCredential,
+    MoveSweepPending,
+    MoveFrozen,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 49] = [
+    pub const ALL: [Class; 51] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -154,6 +156,8 @@ impl Class {
         Class::TlsPin,
         Class::MetaDiskFull,
         Class::OperatorCredential,
+        Class::MoveSweepPending,
+        Class::MoveFrozen,
     ];
 
     /// The class's entry in the text table.
@@ -248,6 +252,12 @@ pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
+/// A bucket move's sweep pending this long after its freeze pages its destination block
+/// (`move-sweep-pending`): the move tries it for five minutes itself first.
+pub const MOVE_SWEEP_GRACE_SECS: i64 = 15 * 60;
+/// A bucket move's write freeze still on its source block this long pages it (`move-frozen`): a
+/// move holds writes for seconds, so this one stopped in its freeze.
+pub const MOVE_FROZEN_SECS: i64 = 3600;
 /// An operator's grant on a customer's bucket in live (`operator-credential`) is told about
 /// within this long of it; each hour's grants make one notice.
 pub const OPERATOR_CREDENTIAL_WINDOW_SECS: i64 = 3600;
@@ -272,7 +282,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 49] = [
+pub static RULES: [Rule; 51] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -910,6 +920,32 @@ pub static RULES: [Rule; 49] = [
         clear_secs: 0,
         event: true,
     },
+    Rule {
+        class: Class::MoveSweepPending,
+        id: "move-sweep-pending",
+        severity: Severity::Warning,
+        subject: SubjectKind::Block,
+        title: "a bucket move onto block {block} has its sweep pending",
+        cleared: "the sweep of the bucket move onto block {block} is done",
+        todo: "A bucket switched to this block, but the sweep that brings over what its old block took in the last seconds before the switch (late writes, the owner's deletes) is not done: until it is, a file deleted then may still be here and a late write may be missing. The old copy is kept meanwhile. AzCtl: Capacity, Buckets, Finish move on the bucket's row (or `azctl bucket sweep <bucket>`; `azctl bucket list` names it). It waits for every node of both clusters to run a release that reads a move's entries, then runs the sweep again until it is done.",
+        when: "a bucket's bucket_move_freeze knob names another block than its row for 15 minutes: the move switched and its sweep is not done",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::MoveFrozen,
+        id: "move-frozen",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "a bucket move stopped in its write freeze on block {block}",
+        cleared: "no bucket move holds writes on block {block} any more",
+        todo: "A bucket move froze a bucket of this block for its final pass (writes wait with 503, deletes and reads go on) and has not switched for over an hour: azctl stopped while it ran. Its writes wait until the move goes on: `azctl bucket move <bucket> --to <the block it was moving to>` resumes it (`azctl node-config` lists the knob bucket_move_freeze:<bucket> and bucket_move:<bucket>, which names both blocks).",
+        when: "a bucket's bucket_move_freeze knob names its row's own block for over an hour",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1098,6 +1134,12 @@ pub struct BlockFacts {
     /// Whether losing any one datacenter leaves the block whole; none while a node's datacenter
     /// is unknown (no claim either way, so no alert).
     pub survives_dc_loss: Option<bool>,
+    /// The freeze time of the oldest bucket move onto this block whose sweep is pending (its
+    /// `bucket_move_freeze` knob names another block than the bucket's row).
+    pub move_sweep_pending_since: Option<i64>,
+    /// The freeze time of the oldest bucket move still in its write freeze on this block (its
+    /// knob names the bucket row's own block).
+    pub move_frozen_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1442,6 +1484,14 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     if b.survives_dc_loss == Some(false) {
         out.push(Alert::of_block(Class::DcLoss, b.id));
+    }
+    // a bucket move left unfinished: its sweep pending here, or its freeze holding writes here
+    let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
+    if lasted(b.move_sweep_pending_since, MOVE_SWEEP_GRACE_SECS) {
+        out.push(Alert::of_block(Class::MoveSweepPending, b.id));
+    }
+    if lasted(b.move_frozen_since, MOVE_FROZEN_SECS) {
+        out.push(Alert::of_block(Class::MoveFrozen, b.id));
     }
     out
 }

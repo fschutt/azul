@@ -114,6 +114,9 @@ pub enum ActionKind {
     /// `dev disk evacuate --node <n> --disk <label>`: everything off a disk of the local
     /// environment (the block store's evacuation, or the v1 store's next map epoch draining it).
     DevDiskEvacuate,
+    /// `bucket sweep <bucket>`: a bucket move whose sweep is pending finished (the Buckets
+    /// card's Finish move): the old block's late writes and deletes brought over.
+    BucketSweep,
     /// A change of the Go-live page's screens (crate::golive): certificates, cloud services, DNS,
     /// the backups' schedule, the restore drill, vouchers.
     GoLive(crate::golive::Plan),
@@ -185,6 +188,7 @@ impl ActionKind {
             ActionKind::DiskWeight => "disk weight",
             ActionKind::DiskState => "disk state",
             ActionKind::DevDiskEvacuate => "dev disk evacuate",
+            ActionKind::BucketSweep => "bucket sweep",
             ActionKind::GoLive(p) => p.label(),
             ActionKind::Setup(label) => label,
         }
@@ -203,6 +207,7 @@ impl ActionKind {
                 | ActionKind::NodeAdminRotate
                 | ActionKind::SecretsAnchor
                 | ActionKind::DevDownWipe
+                | ActionKind::BucketSweep
         ) || matches!(self, ActionKind::GoLive(p) if p.long_running())
             || matches!(self, ActionKind::Setup(label) if crate::setup::long_running(label))
     }
@@ -595,6 +600,16 @@ pub fn revoke(drive: &str, member: &str) -> Result<ActionRequest, String> {
     let mut args = words(&["revoke", drive]);
     optional(&mut args, "--member", member);
     Ok(ActionRequest::new(ActionKind::Revoke, args))
+}
+
+/// `bucket sweep <bucket>`: the Buckets card's Finish move for a bucket whose move's sweep is
+/// pending (`bucket list` names it). It runs at once: it only finishes what the move began.
+#[must_use]
+pub fn bucket_sweep(bucket: &str) -> ActionRequest {
+    ActionRequest::new(
+        ActionKind::BucketSweep,
+        words(&["bucket", "sweep", bucket.trim()]),
+    )
 }
 
 /// `link unblock <link-id>`.

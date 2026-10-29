@@ -307,6 +307,7 @@ azctl-job-image-activate = Image aktivieren
 azctl-job-image-retire = Image ausmustern
 azctl-job-image-gc = Ungenutzte Image-Teile löschen
 azctl-job-offsite-repair = Datei aus der externen Kopie reparieren
+azctl-job-bucket-sweep = Umzug eines Buckets abschließen
 azctl-job-disk-weight = Anteil einer Festplatte ändern
 azctl-job-disk-state = Zustand einer Festplatte ändern
 azctl-job-dev-disk-evacuate = Daten von einer Testfestplatte holen
@@ -1090,6 +1091,10 @@ azctl-capacity-col-quota = Quote
 azctl-capacity-col-retention = Aufbewahrung
 azctl-capacity-days = { $n } Tage
 azctl-capacity-read-only = nur lesen
+azctl-capacity-sweep-pending = Umzug nicht fertig
+azctl-capacity-sweep-row = { $bucket }: sein Umzug auf andere Server ist nicht fertig. Die letzten Änderungen auf den alten Servern kurz vor dem Wechsel (neue Dateien, Löschungen) müssen noch übertragen werden.
+azctl-capacity-finish-move = Umzug abschließen
+azctl-capacity-finish-move-tip = Überträgt die letzten Änderungen der alten Server auf die neuen, sobald jeder Server eine Version hat, die das kann. Sonst ändert sich nichts; die alte Kopie bleibt, bis das erledigt ist.
 azctl-capacity-canary = Test-Bucket
 azctl-capacity-lockdown-until = gesperrt bis { $date }
 azctl-capacity-banned-until = verbannt bis { $date }
@@ -3943,6 +3948,8 @@ azctl-setup-alert-class-backup-stale = Die Kontrolldatenbank hat keine frische e
 azctl-setup-alert-class-tls-pin = Ein Server hat ein Zertifikat abgelehnt, dem er nicht vertraut
 azctl-setup-alert-class-meta-disk-full = Die Metadaten-Platte eines Servers ist voll
 azctl-setup-alert-class-operator-credential = Jemand hat Zugang zum Speicher eines Kunden angelegt
+azctl-setup-alert-class-move-sweep-pending = Ein Bucket-Umzug ist nicht fertig: seine letzten Änderungen sind noch nicht auf den neuen Servern
+azctl-setup-alert-class-move-frozen = Ein Bucket-Umzug ist stehen geblieben, während er die Schreibzugriffe des Buckets anhielt
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

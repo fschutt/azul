@@ -1689,6 +1689,16 @@ pub struct Knob {
 #[serde(default)]
 pub struct BucketsDoc {
     pub buckets: Vec<BucketRow>,
+    /// The buckets whose move switched and whose sweep is not done (`bucket sweep` runs it).
+    pub sweeps_pending: Vec<String>,
+}
+
+impl BucketsDoc {
+    /// Whether `bucket`'s move has its sweep pending: its row shows it with Finish move.
+    #[must_use]
+    pub fn sweep_pending(&self, bucket: &str) -> bool {
+        self.sweeps_pending.iter().any(|b| b == bucket)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

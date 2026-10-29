@@ -2564,13 +2564,115 @@ pub fn blocks_speak(
     })
 }
 
-/// [`blocks_speak`] for the nodes of `blocks` now, from the control database.
+/// The servers of a cluster map's metadata group: its voters (`meta_voters`, every server when it
+/// names none, as the nodes form the group) and every server it lists but a retired one (each of
+/// its disks out): each applies the group's entries, and each takes a request for any bucket of
+/// the cluster, so each must read a move's entries and honour its freeze's knob.
+pub fn map_group(map: &azlin_proto::placement::map::ClusterMap) -> Vec<i64> {
+    use azlin_proto::placement::map::DiskState;
+    let retired = |id: u32| {
+        let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
+        disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
+    };
+    let mut out: Vec<i64> = map.meta_voters.iter().map(|v| i64::from(*v)).collect();
+    out.extend(
+        map.servers
+            .iter()
+            .filter(|s| !retired(s.id))
+            .map(|s| i64::from(s.id)),
+    );
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The nodes a move waits for: every node of the metadata groups its entries go through - the
+/// group ([`map_group`]) of each published cluster map that lists a node of either block - and
+/// the blocks' own nodes (a block no map lists yet).
+pub fn move_members(
+    maps: &[azlin_proto::placement::map::ClusterMap],
+    block_nodes: &[i64],
+) -> Vec<i64> {
+    let mut out: Vec<i64> = block_nodes.to_vec();
+    for m in maps {
+        let lists = m
+            .servers
+            .iter()
+            .any(|s| block_nodes.contains(&i64::from(s.id)));
+        if lists {
+            out.extend(map_group(m));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Every cluster's newest published map that verifies (the move's metadata groups).
+async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::ClusterMap>, String> {
+    let sql = "select distinct cluster from cluster_maps";
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| format!("the cluster maps: {e}"))?;
+    let mut maps = Vec::new();
+    for r in rows.iter() {
+        let cluster = r.str("cluster");
+        match super::map::published(ctl, &ctl.env, &cluster).await {
+            Ok(Some((_, m))) => maps.push(m),
+            Ok(None) => {}
+            Err(e) => return Err(format!("cluster {cluster}'s map: {e:#}")),
+        }
+    }
+    Ok(maps)
+}
+
+/// The buckets whose move's sweep is pending ([`sweep_pending`]), from the freeze knobs
+/// (`bucket`, value) and the bucket rows (`name`, block): what `bucket list` names for AzCtl's
+/// Finish move button and the watcher pages as `move-sweep-pending`.
+pub fn pending_sweeps(knobs: &[(String, String)], rows: &[(String, i64)]) -> Vec<String> {
+    let mut out: Vec<String> = knobs
+        .iter()
+        .filter(|(bucket, value)| {
+            let freeze = azlin_proto::control::parse_bucket_freeze(value);
+            rows.iter()
+                .find(|(name, _)| name == bucket)
+                .is_some_and(|(_, block)| sweep_pending(freeze, *block).is_some())
+        })
+        .map(|(bucket, _)| bucket.clone())
+        .collect();
+    out.sort();
+    out
+}
+
+/// [`pending_sweeps`] of the control database now.
+pub async fn sweeps_pending(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
+    let sql = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
+    let rows = ctl.client.query(sql, vec![]).await?;
+    let (knobs, blocks): (Vec<(String, String)>, Vec<(String, i64)>) = rows
+        .iter()
+        .map(|r| {
+            let bucket = r.str("bucket");
+            (
+                (bucket.clone(), r.str("value")),
+                (bucket, r.i64("block_id")),
+            )
+        })
+        .unzip();
+    Ok(pending_sweeps(&knobs, &blocks))
+}
+
+/// [`blocks_speak`] for the nodes a move of `blocks` waits for now ([`move_members`]), from the
+/// control database.
 async fn move_protocol_ready(ctl: &Ctl, blocks: &[i64]) -> Result<(), String> {
-    let mut members = Vec::new();
+    let mut block_nodes = Vec::new();
     for b in blocks {
         let nodes = ctl.nodes(Some(*b)).await.map_err(|e| format!("{e:#}"))?;
-        members.extend(nodes.iter().map(|n| n.id));
+        block_nodes.extend(nodes.iter().map(|n| n.id));
     }
+    let maps = published_maps(ctl).await?;
+    let members = move_members(&maps, &block_nodes);
     let sql = "select node_id, raft_protocol, reported_at from node_status";
     let rows = ctl
         .client

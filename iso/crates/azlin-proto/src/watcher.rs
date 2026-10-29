@@ -57,6 +57,10 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 /// The events the rules read, the newest per node and kind of the last day. The index
 /// `node_events_kind_at` keeps the rows Turso reads to these kinds. `disk_full` counts only at
 /// error level, the metadata disk's (`meta-disk-full`): a data disk's is a warning.
+/// Every bucket move's write freeze knob with its bucket's row's block: `bucket, value, block_id`
+/// (`move-sweep-pending`, `move-frozen`; the knob is `bucket_move_freeze:<bucket>`).
+const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
+
 const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where (kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped', 'tls_pin') or (kind = 'disk_full' and level = 'error')) and at > ? group by node_id, kind";
 /// The newest boot of every node.
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
@@ -160,6 +164,8 @@ pub struct Tables {
     /// `at`: the newest [`OPERATOR_CREDENTIAL_EVENT`] of the last hour (azctl made access to a
     /// customer's bucket in live).
     pub credentials: Rows,
+    /// `bucket, value, block_id`: every bucket move's freeze knob and its bucket row's block.
+    pub moves: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -242,6 +248,8 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let sql = "select max(at) as at from node_events where node_id = 0 and kind = ? and at > ?";
     let since = now - alerts::OPERATOR_CREDENTIAL_WINDOW_SECS;
     t.credentials = rows_or_none(db, sql, args![OPERATOR_CREDENTIAL_EVENT, since], m).await?;
+    // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
+    t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
     Ok(t)
 }
 
@@ -382,6 +390,20 @@ pub fn facts_from(
             }
         })
         .collect();
+    // a bucket move's freeze knob, its (source block, freeze time), against its row's block:
+    // another block than the source is a switched move whose sweep is pending onto the row's
+    // block; the source itself, a move still in its freeze there
+    let move_since = |block: i64, pending: bool| {
+        t.moves
+            .iter()
+            .filter_map(|r| {
+                let (src, since) = crate::control::parse_bucket_freeze(&r.str("value"))?;
+                let row = r.i64("block_id");
+                let hit = row == block && (src != row) == pending;
+                hit.then_some(since)
+            })
+            .min()
+    };
     let block_facts = blocks
         .iter()
         .map(|b| {
@@ -408,6 +430,8 @@ pub fn facts_from(
                     .map(crate::creds::word_epoch)
                     .collect(),
                 survives_dc_loss: known.then_some(p.survives_datacenter_loss),
+                move_sweep_pending_since: move_since(b.id, true),
+                move_frozen_since: move_since(b.id, false),
             }
         })
         .collect();

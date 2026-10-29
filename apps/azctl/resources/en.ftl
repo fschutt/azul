@@ -309,6 +309,7 @@ azctl-job-image-activate = Activate an image
 azctl-job-image-retire = Retire an image
 azctl-job-image-gc = Delete unused image parts
 azctl-job-offsite-repair = Repair a file from the off-site copy
+azctl-job-bucket-sweep = Finish a bucket's move
 azctl-job-disk-weight = Change a disk's share
 azctl-job-disk-state = Change a disk's state
 azctl-job-dev-disk-evacuate = Move data off a test disk
@@ -1092,6 +1093,10 @@ azctl-capacity-col-quota = Quota
 azctl-capacity-col-retention = Retention
 azctl-capacity-days = { $n } days
 azctl-capacity-read-only = read-only
+azctl-capacity-sweep-pending = move not finished
+azctl-capacity-sweep-row = { $bucket }: its move to other servers is not finished. The last changes made on the old servers just before the switch (new files, deletions) still have to be brought over.
+azctl-capacity-finish-move = Finish move
+azctl-capacity-finish-move-tip = Brings the last changes of the old servers over to the new ones, once every server runs a version that can do it. Nothing else changes; the old copy stays until this is done.
 azctl-capacity-canary = test bucket
 azctl-capacity-lockdown-until = lockdown until { $date }
 azctl-capacity-banned-until = banned until { $date }
@@ -3945,6 +3950,8 @@ azctl-setup-alert-class-backup-stale = The control database has no fresh off-sit
 azctl-setup-alert-class-tls-pin = A server refused a certificate it does not trust
 azctl-setup-alert-class-meta-disk-full = A server's metadata disk is full
 azctl-setup-alert-class-operator-credential = Someone made access to a customer's storage
+azctl-setup-alert-class-move-sweep-pending = A bucket move is not finished: its last changes are not on the new servers yet
+azctl-setup-alert-class-move-frozen = A bucket move stopped while it held the bucket's writes
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)
 

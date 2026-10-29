@@ -705,8 +705,30 @@ write freeze. The freeze is its own knob `bucket_move_freeze:<bucket>` (writes w
 owner's deletes go on, the bucket row's read-only state is untouched). After the switch the sweep carries the
 old block's late writes and deletes over, only onto the mover's own copies; one that is not done after its tries
 stays pending in that knob: the command ends with an error naming it, and the next `bucket move <bucket>` (with
-`--to` the new block, or `--finish`) runs it again before anything else. The old copy is not purged while it is
-pending.
+`--to` the new block, or `--finish`) runs it again before anything else, as does `azctl bucket sweep <bucket>` (AzCtl: Capacity,
+Buckets, Finish move). `bucket list` names the buckets whose sweep is pending, and the watcher pages
+`move-sweep-pending` 15 minutes after the freeze. The old copy is not purged while it is pending. The wait covers
+every node of each cluster whose published map lists a node of either block (its voters and servers), not only
+the two blocks' nodes. A move that stopped in its freeze (azctl ended before the switch) holds the bucket's writes
+until `bucket move --to` resumes it; the watcher pages `move-frozen` after an hour.
+
+#### `azctl bucket sweep`
+
+Finish a bucket move whose sweep is pending: runs the sweep that brings the old block's late writes and deletes
+over, once every node of both clusters reads its entries
+
+```
+azctl bucket sweep [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
 
 #### `azctl bucket create`
 
