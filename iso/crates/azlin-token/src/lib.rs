@@ -174,6 +174,26 @@ pub type ApiResult = Result<Response, Response>;
 /// reading; [`Service::handle`] answers 413 `body_too_large` above it whatever the host did.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
+/// How long a host waits for one answer of the control database before it gives up (n13): a
+/// Turso that hangs must not hold every request and the tick. The Worker aborts the exchange.
+pub const DB_TIMEOUT_SECS: u64 = 10;
+
+/// `work`'s output, or none when `timer` ends first (the host then aborts what `work` started).
+pub async fn within<F: std::future::Future, T: std::future::Future<Output = ()>>(
+    work: F,
+    timer: T,
+) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    let mut timer = std::pin::pin!(timer);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = std::future::Future::poll(work.as_mut(), cx) {
+            return std::task::Poll::Ready(Some(v));
+        }
+        std::future::Future::poll(timer.as_mut(), cx).map(|()| None)
+    })
+    .await
+}
+
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
 pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 
@@ -1774,6 +1794,16 @@ mod tests {
         let html = String::from_utf8_lossy(&shown.body);
         assert_eq!(shown.status, 200);
         assert!(!html.contains("<i>x"), "{html}");
+    }
+
+    #[test]
+    fn a_database_answer_that_does_not_come_in_time_is_given_up() {
+        let late = within(std::future::pending::<u8>(), std::future::ready(()));
+        assert_eq!(ready(late), None, "the timer ended first");
+        let answered = within(std::future::ready(7u8), std::future::pending::<()>());
+        assert_eq!(ready(answered), Some(7));
+        let both = within(std::future::ready(7u8), std::future::ready(()));
+        assert_eq!(ready(both), Some(7), "an answer that is there counts");
     }
 
     #[test]

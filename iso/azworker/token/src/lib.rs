@@ -31,6 +31,8 @@
 //! vars `CHALLENGE_ZONE` and `CHALLENGE_ZONE_ID` (that zone), `ACME_DIRECTORY` and
 //! `CHALLENGE_DNS_API` (empty: Let's Encrypt and Cloudflare). The account key signs through
 //! WebCrypto and never leaves it. Without all four, no certificate is ordered.
+//!
+//! Every answer of the control database (Hrana) waits at most `azlin_token::DB_TIMEOUT_SECS` (n13).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -74,13 +76,30 @@ impl HttpPost for WorkerHttp {
                 .with_headers(headers)
                 .with_body(Some(js_sys::Uint8Array::from(&body[..]).into()));
             let req = Request::new_with_init(url, &init).map_err(|e| e.to_string())?;
-            let mut resp = Fetch::Request(req)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            let status = resp.status_code();
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-            Ok((status, bytes))
+            // a control database that does not answer must not hold every request (n13): the
+            // exchange, the body included, is aborted after DB_TIMEOUT_SECS
+            let abort = AbortController::default();
+            let signal = abort.signal();
+            let exchange = async move {
+                let mut resp = Fetch::Request(req)
+                    .send_with_signal(&signal)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let status = resp.status_code();
+                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                Ok::<_, String>((status, bytes))
+            };
+            let limit = std::time::Duration::from_secs(azlin_token::DB_TIMEOUT_SECS);
+            match azlin_token::within(exchange, Delay::from(limit)).await {
+                Some(r) => r,
+                None => {
+                    abort.abort();
+                    Err(format!(
+                        "the control database did not answer within {} s",
+                        limit.as_secs()
+                    ))
+                }
+            }
         })
     }
 }
@@ -152,16 +171,7 @@ impl AcmeHttp for WorkerFetch {
             let Some(limit) = req.timeout else {
                 return exchange.await;
             };
-            let mut exchange = std::pin::pin!(exchange);
-            let mut timer = std::pin::pin!(Delay::from(limit));
-            let finished = std::future::poll_fn(|cx| {
-                if let std::task::Poll::Ready(r) = exchange.as_mut().poll(cx) {
-                    return std::task::Poll::Ready(Some(r));
-                }
-                timer.as_mut().poll(cx).map(|()| None)
-            })
-            .await;
-            match finished {
+            match azlin_token::within(exchange, Delay::from(limit)).await {
                 Some(r) => r,
                 None => {
                     abort.abort();
