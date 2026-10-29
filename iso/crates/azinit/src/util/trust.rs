@@ -8,8 +8,85 @@
 //! (an S3 provider, a release mirror, a DNS server), and downloads whose content is checked by
 //! signature or hash anyway. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
 
+use std::sync::Mutex;
+
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::RootCertStore;
+
+/// A far end whose roots are pinned, for the `tls_pin` event a refusal raises (ENTERPRISE27 n08):
+/// a CA change there breaks the connection on purpose, and the event says why and what overrides
+/// the pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pinned {
+    /// Turso (the control plane and its Platform API): Amazon's roots, or node.toml
+    /// `[tls] control_roots`.
+    ControlPlane,
+    /// The default encrypted DNS fallback (Quad9 and Cloudflare over DoT and DoH).
+    PublicDns,
+}
+
+impl Pinned {
+    /// What a refusal means and how an operator gets past it.
+    pub fn why(self) -> &'static str {
+        match self {
+            Pinned::ControlPlane => "the control plane's certificate chains to none of the roots pinned for it (Amazon Root CA 1-4 and Starfield G2, or node.toml [tls] control_roots): Turso may have moved to another CA. node.toml [tls] control_roots names the new root (RUNBOOKS.md \"The control plane's certificate is refused\")",
+            Pinned::PublicDns => "the encrypted DNS fallback's certificate (Quad9 or Cloudflare) chains to none of the roots pinned for it (DigiCert, SSL.com): its DoT and DoH are off, the plain fallback still answers. node.toml dns_fallback names other servers",
+        }
+    }
+}
+
+/// Whether an error (its whole chain, as text) is a certificate that chains to none of the
+/// trusted roots: rustls's `UnknownIssuer`.
+pub fn refused_by_pin(chain: &str) -> bool {
+    let _ = chain;
+    false
+}
+
+/// The `tls_pin` events: at most one an hour per far end, so a node that retries every few
+/// seconds does not flood `node_events`.
+pub struct PinReports {
+    /// When each far end's last line was logged.
+    last: Mutex<Vec<(Pinned, i64)>>,
+}
+
+/// How often one far end's refusal is logged again.
+pub const PIN_REPORT_SECS: i64 = 3600;
+
+impl PinReports {
+    pub const fn new() -> PinReports {
+        PinReports {
+            last: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The line to log for a refusal by `end` at `now`, when one is due.
+    pub fn report(&self, end: Pinned, now: i64) -> Option<String> {
+        let _ = (end, now);
+        None
+    }
+
+    /// When `end`'s last refusal was logged.
+    pub fn last(&self, end: Pinned) -> Option<i64> {
+        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        last.iter().find(|(e, _)| *e == end).map(|(_, t)| *t)
+    }
+}
+
+impl Default for PinReports {
+    fn default() -> PinReports {
+        PinReports::new()
+    }
+}
+
+/// The process's pin refusals.
+pub static PIN_REPORTS: PinReports = PinReports::new();
+
+/// Logs a refusal by `end` as an error event of kind `tls_pin`, at most once an hour.
+pub fn pin_refused(end: Pinned) {
+    if let Some(line) = PIN_REPORTS.report(end, crate::util::now()) {
+        log::error!(target: "azlin::tls_pin", "{line}");
+    }
+}
 
 /// The roots one kind of connection trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,6 +448,36 @@ mod tests {
         assert!(get(&TrustPolicy::WebPki, at_pinned).await.is_err());
     }
 
+    /// A refusal by a pinned far end is logged at once, then at most once an hour per far end
+    /// (ENTERPRISE27 n08).
+    #[test]
+    fn a_pin_refusal_is_reported_once_an_hour_per_far_end() {
+        let r = PinReports::new();
+        let line = r.report(Pinned::ControlPlane, 1000).expect("at once");
+        assert!(line.contains("control_roots"), "{line}");
+        assert_eq!(r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS - 1), None);
+        assert!(r.report(Pinned::PublicDns, 1001).is_some(), "another far end");
+        assert!(r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS).is_some());
+        assert_eq!(r.last(Pinned::PublicDns), Some(1001));
+        assert!(refused_by_pin("invalid peer certificate: UnknownIssuer"));
+        assert!(!refused_by_pin("invalid peer certificate: Expired"));
+        assert!(!refused_by_pin("connection refused"));
+    }
+
+    /// The control plane's client says why a server under another CA is refused, and raises the
+    /// `tls_pin` event, where before the poll only logged "error sending request".
+    #[tokio::test]
+    async fn the_control_client_names_a_pin_refusal() {
+        let (pinned, other) = (ca("our libsql"), ca("another trusted root"));
+        let at_other = serve(&other).await;
+        let url = format!("https://localhost:{at_other}");
+        let client =
+            crate::util::http::control_client_trusting(&url, None, None, &[pinned.pem.clone()]);
+        let err = client.query("select 1", vec![]).await.unwrap_err().to_string();
+        assert!(err.contains("control_roots"), "{err}");
+        assert!(PIN_REPORTS.last(Pinned::ControlPlane).is_some());
+    }
+
     /// Every root of `policy` is also a root of the public set (same key, same subject).
     fn assert_public_roots(policy: &TrustPolicy) {
         for anchor in &roots_for(policy).roots {
@@ -469,5 +576,9 @@ mod tests {
         };
         assert!(handshake(at_pinned).await.is_ok());
         assert!(handshake(at_other).await.is_err());
+        assert!(
+            PIN_REPORTS.last(Pinned::PublicDns).is_some(),
+            "the refusal is a tls_pin event"
+        );
     }
 }
