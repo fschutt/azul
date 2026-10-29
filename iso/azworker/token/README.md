@@ -25,6 +25,16 @@ providers' public values ([iso/docs/PAYMENTS-SETUP.md](../../docs/PAYMENTS-SETUP
 `CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
 runs in workerd (`local/fullsim.sh --worker-token`) against the payment sandbox only.
 
+The rate limits across isolates (M03, `azlin_token::limits`) are the `[[ratelimits]]` bindings
+`RATE_STRICT` (10 a minute per client and route scope: signups, recovery, pick-ups, vouchers,
+checkouts and their payment steps, lockdowns, archive proofs) and `RATE_GRANT` (60 a minute:
+credentials, period tokens, diagnostics), declared in `wrangler.toml` for every environment with
+namespaces of its own; Cloudflare counts them per location, an IPv6 client by its /64. Each isolate
+also keeps its own 10-minute windows (20 and 120). `azctl` uploads the bindings with the Worker and
+refuses a live deploy without them, so no Cloudflare dashboard rule is needed. Every answer of the
+control database waits at most 10 s (`azlin_token::DB_TIMEOUT_SECS`, n13): a Turso that hangs
+fails its requests with 503 instead of holding them.
+
 `azctl secrets push token-server --env <env>` installs every secret above from `<env>/token-server.yaml`
 (`webhook_secret` is the provider's endpoint secret: `x-provider-signature` is the HMAC-SHA256 of the
 raw body under it; without it the Worker answers every webhook 401; `cash_key` and `cash_mail_to`

@@ -102,7 +102,25 @@ pub struct WorkerConfig {
     /// `wrangler.toml` has a section of this environment: without one its settings are the
     /// top-level ones, which name another environment's script (live's), so nothing is deployed.
     pub own_section: bool,
+    /// Its rate-limiting bindings (`[[ratelimits]]`, the environment's own: wrangler does not
+    /// inherit them).
+    pub rate_limits: Vec<RateLimit>,
 }
+
+/// One rate-limiting binding of a Worker (M03): Cloudflare counts `limit` requests per `period`
+/// seconds and key in the namespace `namespace_id`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RateLimit {
+    pub name: String,
+    pub namespace_id: String,
+    pub limit: u64,
+    pub period: u64,
+}
+
+/// The token server's rate-limiting bindings (`azlin_token::limits::Class::binding`): a live
+/// deploy without both is refused, since the isolates' own limits alone are per isolate.
+pub const TOKEN_RATE_LIMITS: [&str; 2] = ["RATE_STRICT", "RATE_GRANT"];
 
 /// The settings of `worker` for `env` as its `wrangler.toml` text says (the environment's
 /// section over the top-level one, as wrangler reads it).
@@ -159,8 +177,34 @@ pub fn wrangler_config(text: &str, env: &str) -> anyhow::Result<WorkerConfig> {
                 .collect()
         })
         .unwrap_or_default();
+    // the environment's own only, as wrangler reads them (they are not inherited)
+    let rate_limits = section
+        .map_or_else(|| doc.get("ratelimits"), |s| s.get("ratelimits"))
+        .and_then(|r| r.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    let text = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+                    let number = |k: &str| {
+                        r.get("simple")
+                            .and_then(|s| s.get(k))
+                            .and_then(toml::Value::as_integer)
+                            .and_then(|n| u64::try_from(n).ok())
+                            .unwrap_or_default()
+                    };
+                    RateLimit {
+                        name: text("name").to_string(),
+                        namespace_id: text("namespace_id").to_string(),
+                        limit: number("limit"),
+                        period: number("period"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(WorkerConfig {
         own_section: section.is_some(),
+        rate_limits,
         script: text_of("name"),
         main_module: text_of("main").trim_start_matches("build/").to_string(),
         compatibility_date: text_of("compatibility_date"),
@@ -329,6 +373,12 @@ pub fn metadata(c: &WorkerConfig, build: &str) -> Value {
         .map(|(k, v)| json!({ "type": "plain_text", "name": k, "text": v }))
         .collect();
     bindings.push(json!({ "type": "plain_text", "name": BUILD_VAR, "text": build }));
+    for r in &c.rate_limits {
+        bindings.push(json!({
+            "type": "ratelimit", "name": r.name, "namespace_id": r.namespace_id,
+            "simple": { "limit": r.limit, "period": r.period },
+        }));
+    }
     json!({
         "main_module": c.main_module,
         "compatibility_date": c.compatibility_date,
@@ -690,6 +740,18 @@ pub async fn deploy(
             ),
         )
     })?;
+    // the token server's limits across isolates (M03): live is not deployed without them
+    let missing = missing_rate_limits(worker, &c);
+    if env == "live" && !missing.is_empty() {
+        return Err(out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "the {} has no rate-limiting binding {} for live ([[env.live.ratelimits]] in its wrangler settings)",
+                worker.name(),
+                missing.join(", ")
+            ),
+        ));
+    }
     let modules = bundle_modules(&dir, &c.main_module)?;
     let build = build_id(&modules);
     // the token server sells only what the cluster-map key signed: this computer's key, unless set
@@ -719,6 +781,12 @@ pub async fn deploy(
     }
     for d in &c.domains {
         a.steps.push(format!("it answers at {d}"));
+    }
+    if !missing.is_empty() {
+        a.warnings.push(format!(
+            "no rate-limiting binding {}: the limits are each isolate's only",
+            missing.join(", ")
+        ));
     }
     if worker == Worker::TokenServer && c.vars.get("MAP_KEYS").is_none_or(|v| v.trim().is_empty()) {
         a.warnings.push(
@@ -769,6 +837,23 @@ pub async fn deploy(
     }
     a.finish(json!({ "build": build, "script": c.script }));
     Ok(a)
+}
+
+/// The token server's rate-limiting bindings `c` lacks (none for another Worker): a binding counts
+/// with a limit and a period.
+#[must_use]
+pub fn missing_rate_limits(worker: Worker, c: &WorkerConfig) -> Vec<&'static str> {
+    if worker != Worker::TokenServer {
+        return Vec::new();
+    }
+    TOKEN_RATE_LIMITS
+        .into_iter()
+        .filter(|name| {
+            !c.rate_limits.iter().any(|r| {
+                r.name == *name && r.limit > 0 && r.period > 0 && !r.namespace_id.is_empty()
+            })
+        })
+        .collect()
 }
 
 /// The script upload itself: a multipart PUT (the provider calls speak JSON only).

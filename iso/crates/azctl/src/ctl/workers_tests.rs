@@ -212,3 +212,61 @@ fn a_worker_setting_set_through_the_configuration_overrides_and_a_blank_one_goes
         .unwrap();
     assert!(cfg.env_config("trial").worker_vars.is_empty());
 }
+
+/// M03: the token server's rate limits across isolates are the environment's own bindings
+/// (wrangler does not inherit them), uploaded with the Worker; every environment of the built-in
+/// settings names both, and a configuration without them is named short of them.
+#[test]
+fn the_rate_limits_are_each_environments_own_and_go_up_with_the_worker() {
+    let text = format!(
+        "{WRANGLER}\n[[ratelimits]]\nname = \"RATE_STRICT\"\nnamespace_id = \"1\"\nsimple = {{ limit = 10, period = 60 }}\n\n[env.live]\nname = \"azlin-token\"\n\n[[env.trial.ratelimits]]\nname = \"RATE_GRANT\"\nnamespace_id = \"22\"\nsimple = {{ limit = 60, period = 60 }}\n"
+    );
+    let trial = wrangler_config(&text, "trial").unwrap();
+    let names: Vec<&str> = trial.rate_limits.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["RATE_GRANT"],
+        "the section's own, not the top level's"
+    );
+    assert_eq!(trial.rate_limits[0].namespace_id, "22");
+    assert_eq!(
+        (trial.rate_limits[0].limit, trial.rate_limits[0].period),
+        (60, 60)
+    );
+    assert!(
+        wrangler_config(&text, "live")
+            .unwrap()
+            .rate_limits
+            .is_empty(),
+        "a section without them has none"
+    );
+    assert_eq!(
+        missing_rate_limits(Worker::TokenServer, &trial),
+        ["RATE_STRICT"]
+    );
+    assert!(missing_rate_limits(Worker::Watcher, &trial).is_empty());
+    let meta = metadata(&trial, "abc123");
+    let bound: Vec<&Value> = meta["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "ratelimit")
+        .collect();
+    assert_eq!(bound.len(), 1, "{meta}");
+    assert_eq!(bound[0]["name"], "RATE_GRANT");
+    assert_eq!(bound[0]["namespace_id"], "22");
+    assert_eq!(bound[0]["simple"], json!({"limit": 60, "period": 60}));
+    for env in ["trial", "live", "local"] {
+        let c = wrangler_config(wrangler_text(Worker::TokenServer), env).unwrap();
+        assert!(
+            missing_rate_limits(Worker::TokenServer, &c).is_empty(),
+            "{env}: {:?}",
+            c.rate_limits
+        );
+    }
+    let classes: Vec<&str> = azlin_token::limits::CLASSES
+        .iter()
+        .map(|c| c.binding())
+        .collect();
+    assert_eq!(classes, TOKEN_RATE_LIMITS);
+}

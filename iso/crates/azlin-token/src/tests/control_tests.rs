@@ -415,20 +415,21 @@ fn diagnostics_take_only_codes_and_versions_and_a_bounded_number_of_rows_a_day()
 fn the_rate_limit_still_limits_and_its_memory_forgets_old_windows_and_stays_bounded() {
     let svc = crate::tests::service(false);
     let ip = |i: usize| format!("10.{}.{}.{}", i / 65_536, (i / 256) % 256, i % 256);
+    let max = crate::limits::Class::Strict.per_window();
     for i in 0..crate::RATE_MAP_MAX + 50 {
-        svc.rate_limited("signup", Some(&ip(i)), T);
+        svc.counted("signup", max, &ip(i), T);
     }
     let size = svc.state.lock().unwrap().rate.len();
     assert!(size <= crate::RATE_MAP_MAX, "{size}");
     let limited: Vec<bool> = (0..21)
-        .map(|_| svc.rate_limited("recovery", Some("192.0.2.1"), T))
+        .map(|_| svc.counted("recovery", max, "192.0.2.1", T))
         .collect();
     assert!(
         !limited[19] && limited[20],
         "the 21st in 10 minutes is refused"
     );
     // ten minutes later every earlier window is over and forgotten
-    svc.rate_limited("signup", Some("192.0.2.9"), T + 601);
+    svc.counted("signup", max, "192.0.2.9", T + 601);
     let st = svc.state.lock().unwrap();
     assert!(
         st.rate.values().all(|(start, _)| *start == T + 601),

@@ -65,15 +65,53 @@ PROVIDER_STRIPE_FIELDS_PAGE = ""
 # the periodic work of `Service::tick` (delayed approvals, lockdowns past 48 h)
 crons = ["*/5 * * * *"]
 
+# The rate limits across isolates (azlin_token::limits, M03), counted by Cloudflare per location,
+# client (an IPv6 client by its /64) and route scope: RATE_STRICT for what anyone may call that
+# makes something, moves money or probes a secret (signups, recovery, pick-ups, vouchers,
+# checkouts and their payment steps, lockdowns, archive proofs), RATE_GRANT for credentials,
+# period tokens and diagnostics. Each isolate also keeps its own 10-minute windows. Like the vars,
+# every environment below names its own (wrangler does not inherit them; `azctl`'s tests check
+# it, and a live deploy without them is refused); each environment counts in namespaces of its
+# own. The period is 10 or 60 seconds (Cloudflare's).
+[[ratelimits]]
+name = "RATE_STRICT"
+namespace_id = "2711"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "RATE_GRANT"
+namespace_id = "2712"
+simple = { limit = 60, period = 60 }
+
 [env.trial]
 name = "azlin-token-trial"
 vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
+[[env.trial.ratelimits]]
+name = "RATE_STRICT"
+namespace_id = "2721"
+simple = { limit = 10, period = 60 }
+
+[[env.trial.ratelimits]]
+name = "RATE_GRANT"
+namespace_id = "2722"
+simple = { limit = 60, period = 60 }
+
 [env.live]
 name = "azlin-token"
 vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
 routes = [{ pattern = "token.azlin.io", custom_domain = true }, { pattern = "pay.azlin.io", custom_domain = true }]
+
+[[env.live.ratelimits]]
+name = "RATE_STRICT"
+namespace_id = "2711"
+simple = { limit = 10, period = 60 }
+
+[[env.live.ratelimits]]
+name = "RATE_GRANT"
+namespace_id = "2712"
+simple = { limit = 60, period = 60 }
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8081`,
 # the Worker build of the token server in place of the native one (`azctl dev up --no-token`), on the
@@ -89,3 +127,13 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }, { pattern = "pay
 [env.local]
 name = "azlin-token-local"
 vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
+
+[[env.local.ratelimits]]
+name = "RATE_STRICT"
+namespace_id = "2731"
+simple = { limit = 10, period = 60 }
+
+[[env.local.ratelimits]]
+name = "RATE_GRANT"
+namespace_id = "2732"
+simple = { limit = 60, period = 60 }

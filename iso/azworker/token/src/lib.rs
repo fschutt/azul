@@ -32,7 +32,9 @@
 //! `CHALLENGE_DNS_API` (empty: Let's Encrypt and Cloudflare). The account key signs through
 //! WebCrypto and never leaves it. Without all four, no certificate is ordered.
 //!
-//! Every answer of the control database (Hrana) waits at most `azlin_token::DB_TIMEOUT_SECS` (n13).
+//! The rate limits across isolates (`azlin_token::limits`, M03): the `[[ratelimits]]` bindings
+//! `RATE_STRICT` and `RATE_GRANT` of wrangler.toml. Every answer of the control database (Hrana)
+//! waits at most `azlin_token::DB_TIMEOUT_SECS` (n13).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -180,6 +182,61 @@ impl AcmeHttp for WorkerFetch {
             }
         })
     }
+}
+
+/// The rate-limiting bindings (`[[ratelimits]]` in wrangler.toml, M03): the limits across this
+/// Worker's isolates, counted by Cloudflare per client and route scope. A binding that is not
+/// there lets everything through (the isolate's own limit still counts); `service` says so.
+struct CfLimits {
+    strict: Option<worker::RateLimiter>,
+    grant: Option<worker::RateLimiter>,
+}
+
+impl azlin_token::limits::Limiter for CfLimits {
+    fn allow<'a>(
+        &'a self,
+        class: azlin_token::limits::Class,
+        key: &'a str,
+    ) -> BoxFut<'a, std::result::Result<bool, String>> {
+        Box::pin(async move {
+            let binding = match class {
+                azlin_token::limits::Class::Strict => &self.strict,
+                azlin_token::limits::Class::Grant => &self.grant,
+            };
+            let Some(b) = binding else {
+                return Ok(true);
+            };
+            b.limit(key.to_string())
+                .await
+                .map(|o| o.success)
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// The rate-limiting bindings of `env`, said once per isolate when one is missing.
+fn limits(env: &Env) -> CfLimits {
+    use azlin_token::limits::Class;
+    let get = |c: Class| env.rate_limiter(c.binding()).ok();
+    let l = CfLimits {
+        strict: get(Class::Strict),
+        grant: get(Class::Grant),
+    };
+    let missing: Vec<&str> = [
+        (l.strict.is_none(), Class::Strict),
+        (l.grant.is_none(), Class::Grant),
+    ]
+    .iter()
+    .filter(|(none, _)| *none)
+    .map(|(_, c)| c.binding())
+    .collect();
+    if !missing.is_empty() {
+        azlin_token::log_err(&format!(
+            "no rate-limiting binding {}: the limits are this isolate's only ([[ratelimits]] in wrangler.toml)",
+            missing.join(", ")
+        ));
+    }
+    l
 }
 
 /// A JavaScript error as text.
@@ -517,7 +574,8 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
             .with_turso_platform(platform)
             .with_prices(prices)
             .with_renewer(renewer(env))
-            .with_providers(payment, Some(Box::new(WorkerFetch))),
+            .with_providers(payment, Some(Box::new(WorkerFetch)))
+            .with_limiter(Some(Box::new(limits(env)))),
     );
     SERVICE.with(|s| *s.borrow_mut() = Some(svc.clone()));
     Ok(svc)

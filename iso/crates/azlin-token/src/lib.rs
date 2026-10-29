@@ -29,6 +29,7 @@ pub mod blind;
 pub mod cash;
 pub mod drives;
 pub mod idempotent;
+pub mod limits;
 pub mod payments;
 pub mod policy;
 pub mod pool;
@@ -652,6 +653,9 @@ pub struct Service<H: HttpPost> {
     /// The host's transport to the providers' APIs (the same seam as ACME's); none: no
     /// provider session can be made.
     pub provider_http: Option<Box<dyn providers::Http>>,
+    /// The rate limit across isolates (the Worker's bindings, [`limits`]); none: each server's
+    /// own memory only.
+    pub limiter: Option<Box<dyn limits::Limiter>>,
 }
 
 /// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
@@ -693,7 +697,14 @@ impl<H: HttpPost> Service<H> {
             renewer: None,
             providers: providers::Providers::default(),
             provider_http: None,
+            limiter: None,
         }
+    }
+
+    /// The rate limit across isolates ([`limits::Limiter`]).
+    pub fn with_limiter(mut self, limiter: Option<Box<dyn limits::Limiter>>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     /// The payment providers ([`providers::Providers::build`]) and the transport to them.
@@ -989,15 +1000,16 @@ impl<H: HttpPost> Service<H> {
         }
     }
 
-    /// The rate limit per client IP (S1) and `scope`, each its own window: 20 per 10 minutes. The
-    /// routes anyone may call without a token: the signups, the recovery-key lookup.
-    fn rate_limited(&self, scope: &str, ip: Option<&str>, now: i64) -> bool {
-        let Some(ip) = ip else { return false };
+    /// The in-memory rate limit (S1): whether a request of `scope` from `client`
+    /// ([`limits::client_key`]) is past `max` in its window, counting it. Each scope and client
+    /// has its own window.
+    fn counted(&self, scope: &str, max: u32, client: &str, now: i64) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // windows that are over are forgotten, and at most RATE_MAP_MAX addresses are kept, the
         // oldest window dropped first (RCONTROL17 RC10)
-        st.rate.retain(|_, (start, _)| now - *start <= 600);
-        let key = format!("{scope}:{ip}");
+        let window = limits::WINDOW_SECS;
+        st.rate.retain(|_, (start, _)| now - *start <= window);
+        let key = format!("{scope}:{client}");
         if !st.rate.contains_key(&key) && st.rate.len() >= RATE_MAP_MAX {
             let oldest = st
                 .rate
@@ -1009,11 +1021,43 @@ impl<H: HttpPost> Service<H> {
             }
         }
         let e = st.rate.entry(key).or_insert((now, 0));
-        if now - e.0 > 600 {
+        if now - e.0 > window {
             *e = (now, 0);
         }
         e.1 = e.1.saturating_add(1);
-        e.1 > 20
+        e.1 > max
+    }
+
+    /// Whether a request of `scope` from `ip` is over its limit (M03): this server's memory first,
+    /// then the limit across isolates ([`Service::limiter`]). A limiter that fails lets it
+    /// through (said once per isolate): the memory still counted it. A development server does
+    /// not limit loopback clients (the local stack's suites).
+    async fn limited(&self, scope: &str, class: limits::Class, ip: Option<&str>, now: i64) -> bool {
+        let Some(ip) = ip else { return false };
+        let dev = self.cfg.lock().unwrap_or_else(|p| p.into_inner()).dev;
+        if dev && limits::is_loopback(ip) {
+            return false;
+        }
+        let client = limits::client_key(ip);
+        if self.counted(scope, class.per_window(), &client, now) {
+            return true;
+        }
+        let Some(limiter) = &self.limiter else {
+            return false;
+        };
+        match limiter.allow(class, &format!("{scope}:{client}")).await {
+            Ok(allowed) => !allowed,
+            Err(e) => {
+                static SAID: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log_err(&format!(
+                        "the rate limit across isolates did not answer: {e}"
+                    ));
+                }
+                false
+            }
+        }
     }
 
     /// The router (§10.1).
@@ -1032,36 +1076,23 @@ impl<H: HttpPost> Service<H> {
             return client_too_old(&old);
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+        // every route that spends or grants, per client (M03)
+        if let Some((scope, class)) = limits::of(&req.method, &segs) {
+            if self
+                .limited(scope, class, req.client_ip.as_deref(), now)
+                .await
+            {
+                return limits::refused(scope);
+            }
+        }
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
-            ("POST", ["v1", "drives"]) => {
-                if self.rate_limited("signup", req.client_ip.as_deref(), now) {
-                    Err(Response::error(
-                        429,
-                        "rate_limited",
-                        "too many signups from this address",
-                    ))
-                } else {
-                    drives::create_dev(self, &req, now).await
-                }
-            }
-            ("POST", ["v1", "recovery", "challenge"]) => {
-                if self.rate_limited("recovery", req.client_ip.as_deref(), now) {
-                    Err(recovery_limited())
-                } else {
-                    recovery::challenge(self, now)
-                }
-            }
-            ("POST", ["v1", "recovery", "lookup"]) => {
-                if self.rate_limited("recovery", req.client_ip.as_deref(), now) {
-                    Err(recovery_limited())
-                } else {
-                    recovery::lookup(self, &req, now).await
-                }
-            }
+            ("POST", ["v1", "drives"]) => drives::create_dev(self, &req, now).await,
+            ("POST", ["v1", "recovery", "challenge"]) => recovery::challenge(self, now),
+            ("POST", ["v1", "recovery", "lookup"]) => recovery::lookup(self, &req, now).await,
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
             // before `checkout/{id}`: the offers of the provider adapters
             ("GET", ["v1", "checkout", "options"]) => {
@@ -1098,14 +1129,7 @@ impl<H: HttpPost> Service<H> {
                 drives::refresh(self, id, &req, now).await
             }
             ("GET", ["v1", "drives", id]) => drives::info(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "claim"]) => {
-                if self.rate_limited("claim", req.client_ip.as_deref(), now) {
-                    let why = "too many pick-ups from this address";
-                    Err(Response::error(429, "rate_limited", why))
-                } else {
-                    drives::claim(self, id, &req, now).await
-                }
-            }
+            ("POST", ["v1", "drives", id, "claim"]) => drives::claim(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "members"]) => {
                 drives::add_member(self, id, &req, now).await
             }
@@ -1206,11 +1230,6 @@ fn client_too_old(old: &azlin_contract::ClientTooOld) -> Response {
         old.min_contract
     ));
     Response::json(426, body)
-}
-
-fn recovery_limited() -> Response {
-    let why = "too many recovery requests from this address";
-    Response::error(429, "rate_limited", why)
 }
 
 /// What the log says about a request's hello: one of another contract, or one that does not
