@@ -124,7 +124,7 @@ fn a_reversal_swaps_the_sides() {
 }
 
 #[test]
-fn rented_servers_rent_books_on_the_automatic_13b_account_and_owes_and_deducts_the_same_vat() {
+fn a_rented_servers_rent_books_on_the_automatic_13b_account_and_owes_and_deducts_the_same_vat() {
     let rent = invoice(
         51_400,
         0,

@@ -1341,7 +1341,7 @@ fn a_silence_holds_back_the_pages_its_labels_match_and_no_others() {
     let down = row(2, &Alert::of_node(Class::NodeDown, 3, 1), NOW);
     let other = row(3, &Alert::of_node(Class::OffsiteMissing, 4, 2), NOW);
     let sites =
-        std::collections::BTreeMap::from([(3, "ams1".to_string()), (4, "fsn1".to_string())]);
+        std::collections::BTreeMap::from([(3, "ams1".to_string()), (4, "site-a".to_string())]);
     let rows = vec![missing, down, other];
     let due = |s: &[Silence]| {
         due_notices_with(&rows, s, &sites, NOW, None)

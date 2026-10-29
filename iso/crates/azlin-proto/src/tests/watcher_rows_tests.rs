@@ -101,12 +101,12 @@ fn fixture() -> Tables {
                 "created_at",
             ],
             vec![
-                node_row(1, 1, 0, Some("FSN1-DC1")),
-                node_row(2, 1, 1, Some("FSN1-DC2")),
-                node_row(3, 1, 2, Some("NBG1-DC3")),
-                node_row(4, 2, 0, Some("FSN1-DC14")),
-                node_row(5, 2, 1, Some("FSN1-DC14")),
-                node_row(6, 2, 2, Some("FSN1-DC14")),
+                node_row(1, 1, 0, Some("DC-A-1")),
+                node_row(2, 1, 1, Some("DC-A-2")),
+                node_row(3, 1, 2, Some("DC-B-3")),
+                node_row(4, 2, 0, Some("DC-A-14")),
+                node_row(5, 2, 1, Some("DC-A-14")),
+                node_row(6, 2, 2, Some("DC-A-14")),
             ],
         ),
         status: rows(
@@ -278,9 +278,9 @@ fn a_datacenter_unknown_for_one_node_makes_no_claim_either_way() {
     t.nodes = rows(
         &["id", "block_id", "slot", "name", "datacenter", "created_at"],
         vec![
-            args![1i64, 1i64, 0i64, "n1", "FSN1-DC1", NOW - DAY],
+            args![1i64, 1i64, 0i64, "n1", "DC-A-1", NOW - DAY],
             args![2i64, 1i64, 1i64, "n2", None::<String>, NOW - DAY],
-            args![3i64, 1i64, 2i64, "n3", "FSN1-DC1", NOW - DAY],
+            args![3i64, 1i64, 2i64, "n3", "DC-A-1", NOW - DAY],
         ],
     );
     let f = facts_from(&t, NOW, 120, None);

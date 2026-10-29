@@ -54,24 +54,12 @@ const KEPT: [&str; 5] = [
 
 /// The files that still name providers, until PROVIDERS27 has made each of them provider-neutral:
 /// the list only shrinks, and goes when it is empty.
-const PENDING: [&str; 37] = [
+const PENDING: [&str; 22] = [
     "README.md",
     "apps/azctl/docs/UI.md",
     "iso/NEXT.md",
     "iso/PLAN.md",
     "iso/README.md",
-    "iso/crates/azlin-proto/src/rowsig.rs",
-    "iso/crates/azlin-proto/src/tests/alerts_tests.rs",
-    "iso/crates/azlin-proto/src/tests/watcher_rows_tests.rs",
-    "iso/crates/azlin-tax/src/costmodel.rs",
-    "iso/crates/azlin-tax/src/purchases.rs",
-    "iso/crates/azlin-tax/src/tests/annual_tests.rs",
-    "iso/crates/azlin-tax/src/tests/books_tests.rs",
-    "iso/crates/azlin-tax/src/tests/costmodel_tests.rs",
-    "iso/crates/azlin-tax/src/tests/datev_tests.rs",
-    "iso/crates/azlin-tax/src/tests/export_tests.rs",
-    "iso/crates/azlin-tax/src/tests/purchases_tests.rs",
-    "iso/crates/azlin-tax/src/tests/yearend_tests.rs",
     "iso/docs/AZCTL-JSON.md",
     "iso/docs/AZDRIVE-INTEGRATION.md",
     "iso/docs/COMMANDS.md",
@@ -89,9 +77,6 @@ const PENDING: [&str; 37] = [
     "iso/docs/TAX-PLAN.md",
     "iso/docs/TESTING.md",
     "iso/fixtures/README.md",
-    "local/azlin-local.env",
-    "local/e2e.sh",
-    "local/mkprofile.py",
 ];
 
 /// The document with a section per provider type.

@@ -2010,7 +2010,7 @@ mod tests {
     fn a_node_s_datacenter_is_signed_when_set_and_an_old_row_signs_as_before() {
         let n = node(1);
         let placed = Node {
-            datacenter: Some("FSN1-DC14".into()),
+            datacenter: Some("DC-A-14".into()),
             ..n.clone()
         };
         assert_ne!(
@@ -2019,7 +2019,7 @@ mod tests {
             "the datacenter is under the signature"
         );
         let other = Node {
-            datacenter: Some("FSN1-DC15".into()),
+            datacenter: Some("DC-A-15".into()),
             ..n.clone()
         };
         assert_ne!(node_msg(&placed, 3), node_msg(&other, 3));

@@ -5,9 +5,9 @@
 //! - a German supplier charges German VAT, which we deduct (Kz 66);
 //! - a service of a business in another EU country is taxed by us under § 13b (1) UStG: we owe the
 //!   VAT (Kz 46 / 47) and deduct it at once (Kz 67), so it costs nothing but must be declared
-//!   (Rack Rental's rent, Apple's developer fee);
+//!   (a rented server's rent from another EU country, Apple's developer fee);
 //! - a service of a business outside the EU is the same under § 13b (2) Nr. 1 UStG (Kz 84 / 85,
-//!   Kz 67): Turso, Cloudflare, Backblaze;
+//!   Kz 67): Turso, Cloudflare, an S3 service billed from the US;
 //! - goods bought from a business in another EU country are an intra-EU acquisition (§ 1a UStG,
 //!   Kz 89 with the form's tax, Kz 61): disks from a Dutch shop;
 //! - bank fees, payment fees, insurance and public fees carry no VAT;
@@ -261,38 +261,10 @@ pub struct Supplier {
     pub note: &'static str,
 }
 
-/// The suppliers the books know, by a word of their name.
+/// The suppliers the books know, by a word of their name: the platform's services, payment
+/// processing, public fees. A server provider's treatment is the operator's to pick on its first
+/// invoice (it depends on where the provider invoices from, not on who it is).
 const KNOWN: &[(&str, Supplier)] = &[
-    (
-        "rackrental",
-        Supplier {
-            name: "Rack Rental B.V.",
-            country: "NL",
-            treatment: Treatment::ReverseChargeEu,
-            category: Category::Hosting,
-            note: "the server's rent: the invoice must show our VAT ID and the reverse charge",
-        },
-    ),
-    (
-        "leaseweb",
-        Supplier {
-            name: "Leaseweb Netherlands B.V.",
-            country: "NL",
-            treatment: Treatment::ReverseChargeEu,
-            category: Category::Hosting,
-            note: "a rented server: the invoice must show our VAT ID and the reverse charge",
-        },
-    ),
-    (
-        "hetzner",
-        Supplier {
-            name: "Hetzner Online GmbH",
-            country: "DE",
-            treatment: Treatment::Domestic19,
-            category: Category::Hosting,
-            note: "the off-site copy's Storage Boxes, with German VAT",
-        },
-    ),
     (
         "turso",
         Supplier {
@@ -321,16 +293,6 @@ const KNOWN: &[(&str, Supplier)] = &[
             treatment: Treatment::ReverseChargeForeign,
             category: Category::Hosting,
             note: "check the invoice's issuer: an EU entity makes it reverse-charge-eu",
-        },
-    ),
-    (
-        "backblaze",
-        Supplier {
-            name: "Backblaze, Inc.",
-            country: "US",
-            treatment: Treatment::ReverseChargeForeign,
-            category: Category::Hosting,
-            note: "S3 storage, billed from the US",
         },
     ),
     (

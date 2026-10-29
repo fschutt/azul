@@ -38,7 +38,7 @@ fn capital(day: &str, cents: Cents) -> Booking {
     )
 }
 
-/// A month of Rack Rental's rent, reverse-charged, from the bank.
+/// A month of A rented server's rent, reverse-charged, from the bank.
 fn rent(day: &str) -> Booking {
     b(
         day,

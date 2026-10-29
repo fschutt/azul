@@ -64,7 +64,7 @@ pub struct Model {
 }
 
 impl Default for Model {
-    /// Stage 0 of the storage plan: one rented Rack Rental T640 and the off-site copy, with the
+    /// Stage 0 of the storage plan: one rented T640 and the off-site copy, with the
     /// running costs of the UG. The prices are the offers and lists read on 2026-10-14; the rest
     /// are estimates the operator confirms in the calculator.
     fn default() -> Self {
@@ -126,13 +126,13 @@ impl Default for Model {
                 item("Business bank account", 1_000, "estimate: a business account"),
             ],
             per_server: vec![item(
-                "Rack Rental T640 (12 x 16 TB, 10 Gbit/s)",
+                "Rented T640 (12 x 16 TB, 10 Gbit/s)",
                 51_400,
                 "an example price",
             )],
             per_tb: vec![
                 item(
-                    "The off-site copy (Hetzner Storage Box)",
+                    "The off-site copy (WebDAV storage)",
                     203,
                     "2.03 a TB in 20 TB boxes (storage plan §10.5)",
                 ),

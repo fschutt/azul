@@ -28,7 +28,7 @@ fn october() -> Period {
     Period::Month(Month::new(2026, 10))
 }
 
-/// Rack Rental's rent for a month, invoiced on its first day.
+/// A rented server's rent for a month, invoiced on its first day.
 fn rent(month: u32, day: &str) -> Invoice {
     let mut i = invoice("Rack Rental", day, 51_400, 0, Treatment::ReverseChargeEu);
     let m = Month::new(2026, month);
@@ -68,7 +68,7 @@ fn treatments_parse_from_the_inventorys_words() {
 }
 
 #[test]
-fn rented_servers_rent_is_a_reverse_charge_service_of_the_month_it_was_rendered() {
+fn a_rented_servers_rent_is_a_reverse_charge_service_of_the_month_it_was_rendered() {
     // § 13b (1) UStG: the tax arises at the end of the month the service was rendered
     let v = purchase_vat(&[rent(10, "2026-10-01")], october());
     assert_eq!(
@@ -116,7 +116,7 @@ fn a_us_service_is_reverse_charge_under_13b_2_in_kz_84_and_85() {
 #[test]
 fn a_german_invoice_deducts_its_stated_vat_in_kz_66() {
     // § 15 (1) Satz 1 Nr. 1 UStG: the invoice is there and the service rendered
-    let mut box_ = invoice("Hetzner", "2026-10-02", 4_060, 771, Treatment::Domestic19);
+    let mut box_ = invoice("Box Host", "2026-10-02", 4_060, 771, Treatment::Domestic19);
     box_.service_from = Some(d("2026-10-01"));
     box_.service_to = Some(d("2026-10-31"));
     let v = purchase_vat(&[box_], october());
@@ -195,10 +195,10 @@ fn a_reverse_charge_invoice_that_shows_vat_is_flagged() {
 
 #[test]
 fn a_german_invoice_whose_vat_is_not_19_percent_of_its_net_is_flagged() {
-    let off = invoice("Hetzner", "2026-10-02", 4_060, 500, Treatment::Domestic19);
+    let off = invoice("Box Host", "2026-10-02", 4_060, 500, Treatment::Domestic19);
     assert!(!check(&off).is_empty());
     // a cent or two of rounding over the invoice's lines is fine
-    let close = invoice("Hetzner", "2026-10-02", 4_060, 772, Treatment::Domestic19);
+    let close = invoice("Box Host", "2026-10-02", 4_060, 772, Treatment::Domestic19);
     assert!(check(&close).is_empty(), "{:?}", check(&close));
 }
 
@@ -216,7 +216,7 @@ fn a_quarter_sums_its_three_months() {
 
 #[test]
 fn the_purchase_kennzahlen_reach_the_ustva_and_only_the_deductible_vat_lowers_kz_83() {
-    let mut box_ = invoice("Hetzner", "2026-10-02", 4_060, 771, Treatment::Domestic19);
+    let mut box_ = invoice("Box Host", "2026-10-02", 4_060, 771, Treatment::Domestic19);
     box_.service_to = Some(d("2026-10-31"));
     let purchases = purchase_vat(&[rent(10, "2026-10-01"), box_], october());
     let u = returns::ustva_with(&[], october(), &purchases, 0);
@@ -237,13 +237,21 @@ fn the_purchase_kennzahlen_reach_the_ustva_and_only_the_deductible_vat_lowers_kz
 
 #[test]
 fn the_known_suppliers_carry_their_vat_treatment_and_category() {
-    let ws = known_supplier("rackrental").expect("Rack Rental");
+    let cf = known_supplier("cloudflare").expect("Cloudflare");
     assert_eq!(
-        (ws.treatment, ws.category, ws.country),
-        (Treatment::ReverseChargeEu, Category::Hosting, "NL")
+        (cf.treatment, cf.category, cf.country),
+        (Treatment::ReverseChargeForeign, Category::Hosting, "US")
     );
-    let h = known_supplier("Hetzner Online GmbH").expect("Hetzner");
-    assert_eq!(h.treatment, Treatment::Domestic19);
+    let apple = known_supplier("Apple Distribution International Ltd.").expect("Apple");
+    assert_eq!(apple.treatment, Treatment::ReverseChargeEu);
+    assert_eq!(
+        known_supplier("bundesanzeiger").map(|s| s.treatment),
+        Some(Treatment::Domestic19)
+    );
+    assert!(
+        known_supplier("a rented server").is_none(),
+        "a server provider's treatment is the operator's to pick"
+    );
     assert_eq!(
         known_supplier("turso").map(|s| s.treatment),
         Some(Treatment::ReverseChargeForeign)

@@ -18,7 +18,7 @@ fn stage0() -> Model {
             item("Cloudflare", 500),
             item("Bank", 1_000),
         ],
-        per_server: vec![item("Rack Rental T640", 51_400)],
+        per_server: vec![item("Rented T640", 51_400)],
         per_tb: vec![item("Off-site copy", 203)],
         per_customer: vec![item("Payment fees", 29), item("Support", 15)],
         revenue_per_customer_cents: 846,
