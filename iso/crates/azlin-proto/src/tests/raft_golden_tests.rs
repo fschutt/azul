@@ -264,6 +264,12 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 inner: Box::new(put()),
             },
         ),
+        (
+            "gc_done",
+            RaftRequest::GcDone {
+                before: 1_699_913_600,
+            },
+        ),
     ]
 }
 

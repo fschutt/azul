@@ -933,6 +933,12 @@ impl MetaDb {
                 }
                 RaftResponse::Ok
             }
+            RaftRequest::GcDone { before } => {
+                // every running server dropped these chunks' shards long ago (M31, s3d::gc)
+                tx.execute("delete from deletes where at < ?1", params![before])?;
+                tx.execute("delete from orphans where at < ?1", params![before])?;
+                RaftResponse::Ok
+            }
         })
     }
 

@@ -335,6 +335,15 @@ pub enum RaftRequest {
         cap_bytes: u64,
         inner: Box<RaftRequest>,
     },
+    /// The garbage collection's end of its delete queues (M31, monetization5 §8.6): the rows of
+    /// `deletes` (chunks nobody references, refcount 0) and `orphans` (sessions that ended
+    /// without a commit) queued before `before` go. Every server dropped their shards long
+    /// before (it does so within minutes of the row); a server that was down all that time
+    /// keeps strays for the Bloom sweep. The leader proposes it alone, from its own clock.
+    /// Protocol 2.
+    GcDone {
+        before: i64,
+    },
 }
 
 /// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,
@@ -397,7 +406,9 @@ impl LiveFact {
 /// A variant's encoding never changes (the golden fixtures in `tests/raft_golden_tests.rs` pin
 /// each one); a new shape is a new variant, appended last, with this raised by one and the
 /// variant given the new number in [`RaftRequest::protocol`] (OD20, M48).
-pub const PROTOCOL: u32 = 1;
+///
+/// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
+pub const PROTOCOL: u32 = 2;
 
 /// The protocol of a node that does not say which one it speaks: every release before the
 /// version gate reads the variants up to [`RaftRequest::Charged`].
@@ -473,6 +484,7 @@ impl RaftRequest {
             | RaftRequest::Liveness { .. }
             | RaftRequest::FoundGroup { .. } => PROTOCOL_BASE,
             RaftRequest::Charged { inner, .. } => inner.protocol().max(PROTOCOL_BASE),
+            RaftRequest::GcDone { .. } => 2,
         }
     }
 

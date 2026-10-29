@@ -11,6 +11,7 @@ pub mod datapath;
 pub mod disklife;
 pub mod disks;
 pub mod ec;
+pub mod gc;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
@@ -1608,6 +1609,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::probe_loop(node.clone()));
     tokio::spawn(pg::scrub_loop(node.clone()));
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
+    // the delete queues: the shards of chunks nobody references leave the disks (M31)
+    tokio::spawn(gc::gc_loop(node.clone()));
     // what the previous run could not send (an upgrade's re-exec, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {
