@@ -203,6 +203,41 @@ impl AzlinS3 {
         errors::azlin(code, msg, &self.node.alt_endpoints(), &cx.rid)
     }
 
+    /// What a write the gate let through only as the owner's index rewrite ([`auth::ShrinkOnly`])
+    /// is told when its object would grow or is new: the drive state's own refusal.
+    fn held(&self, cx: &Ctx, held: &auth::ShrinkOnly) -> S3Error {
+        let alt = self.node.alt_endpoints();
+        match held.retry_after {
+            Some(secs) => errors::azlin_after(held.code, held.why, secs, &alt, &cx.rid),
+            None => errors::azlin(held.code, held.why, &alt, &cx.rid),
+        }
+    }
+
+    /// The object at `key` an owner's index rewrite replaces, when the gate let it through only as
+    /// one ([`auth::ShrinkOnly`]): refused as the gate would have when the new one, of `size`
+    /// bytes, is larger or there is none ([`auth::shrinks`]). `Ok(None)` for any other write.
+    async fn shrink_from(
+        &self,
+        cx: &Ctx,
+        held: Option<&auth::ShrinkOnly>,
+        bucket: &str,
+        key: &str,
+        size: u64,
+    ) -> S3Result<Option<ObjectMeta>> {
+        let Some(held) = held else {
+            return Ok(None);
+        };
+        let current = self
+            .node
+            .meta_get(bucket, key, false)
+            .await
+            .map_err(|e| self.node_err(cx, e))?;
+        if !auth::shrinks(current.as_ref().map(|m| m.size), size) {
+            return Err(self.held(cx, held));
+        }
+        Ok(current)
+    }
+
     async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
         self.node
             .propose(charged(cx.caller.share(), req))
@@ -678,13 +713,17 @@ pub fn too_large_for_one_put(declared: u64) -> bool {
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
 /// them).
 pub fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
+    complete_size(up, parts) > MAX_OBJECT_SIZE
+}
+
+/// The bytes of the object a completion of `up` with `parts` makes: its named parts' sizes.
+pub fn complete_size(up: &UploadMeta, parts: &[(u32, String)]) -> u64 {
     let sizes: std::collections::BTreeMap<u32, u64> =
         up.parts.iter().map(|p| (p.number, p.size)).collect();
-    let total = parts
+    parts
         .iter()
         .filter_map(|(n, _)| sizes.get(n))
-        .fold(0u64, |sum, size| sum.saturating_add(*size));
-    total > MAX_OBJECT_SIZE
+        .fold(0u64, |sum, size| sum.saturating_add(*size))
 }
 
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
@@ -865,6 +904,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let cx = self.ctx(&req, "PutObject")?;
         let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
+        let held = req.extensions.get::<auth::ShrinkOnly>().copied();
         let r = async {
             let input = req.input;
             if moved_only && !cx.caller.operator() {
@@ -887,6 +927,18 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(meta_error(&cx.rid));
             }
+            // an owner's index rewrite on a drive that takes no writes: no larger than the object
+            // it replaces (checked again once the body's size is known), and that very object
+            let from = match self
+                .shrink_from(&cx, held.as_ref(), &input.bucket, &input.key, declared)
+                .await
+            {
+                Ok(from) => from,
+                Err(e) => {
+                    Self::drain(input.body, 16 << 20).await;
+                    return Err(e);
+                }
+            };
             if let Err(e) = self.quota_precheck(&cx, &input.bucket, Some(&input.key), declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
@@ -923,6 +975,12 @@ impl S3 for AzlinS3 {
             };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
+            if let (Some(held), Some(from)) = (&held, &from) {
+                if !auth::shrinks(Some(from.size), written.size) {
+                    written.abort(&self.node).await;
+                    return Err(self.held(&cx, held));
+                }
+            }
             let meta = ObjectMeta {
                 version: 0,
                 size: written.size,
@@ -940,7 +998,7 @@ impl S3 for AzlinS3 {
                 input.bucket.clone(),
                 input.key.clone(),
                 meta,
-                if_match_value(input.if_match.as_ref()),
+                if_match_value(input.if_match.as_ref()).or(from.map(|m| m.etag)),
                 none_match_any(input.if_none_match.as_ref()),
             );
             // a bucket move's late write replaces only the mover's copy (OD21)
@@ -1693,6 +1751,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
         let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
+        let held = req.extensions.get::<auth::ShrinkOnly>().copied();
         let r = async {
             let input = req.input;
             let up = self
@@ -1731,6 +1790,12 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
+            // an owner's index rewrite on a drive that takes no writes: no larger than the object
+            // it replaces, and that very object
+            let size = complete_size(&up, &parts);
+            let from = self
+                .shrink_from(&cx, held.as_ref(), &input.bucket, &input.key, size)
+                .await?;
             let quota = self.quota_of(&input.bucket);
             let complete = RaftRequest::MultipartComplete {
                 bucket: input.bucket.clone(),
@@ -1738,7 +1803,7 @@ impl S3 for AzlinS3 {
                 upload_id: input.upload_id,
                 parts,
                 at: now(),
-                if_match: if_match_value(input.if_match.as_ref()),
+                if_match: if_match_value(input.if_match.as_ref()).or(from.map(|m| m.etag)),
                 if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                 quota,
             };

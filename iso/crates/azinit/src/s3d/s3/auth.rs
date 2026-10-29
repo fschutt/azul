@@ -385,6 +385,73 @@ pub fn read_only_owner_deletes(
         && drive_member(caller)
 }
 
+/// A synced folder's index under its prefix (azcloud-kit `sync::remote::index_key`): the commit
+/// point of a sync, whose deletes rewrite it.
+pub const SYNC_INDEX: &str = ".azlin/index.json";
+
+/// The manifest of an encrypted drive's index (azul-storage `meta::keys::MANIFEST`): the object of
+/// that index replaced at its own key (a compare-and-swap). Its log entries and packs are new
+/// objects at new keys.
+pub const META_MANIFEST: &str = ".azlin/meta/manifest";
+
+/// Whether `key` is an index object a drive rewrites at its own key ([`SYNC_INDEX`] at the root
+/// or under a prefix, [`META_MANIFEST`]).
+pub fn is_index_key(key: &str) -> bool {
+    key == META_MANIFEST
+        || key == SYNC_INDEX
+        || key
+            .strip_suffix(SYNC_INDEX)
+            .is_some_and(|prefix| prefix.ends_with('/'))
+}
+
+/// Whether a credential is the drive owner's: one of its devices, not an access link, a share's
+/// grantee, a long-lived key or the operator.
+fn drive_owner(caller: &Caller) -> bool {
+    drive_member(caller) && caller.share().is_none()
+}
+
+/// Whether a write a drive's state refuses passes as its owner's delete on a drive whose deletes
+/// are commits of its index (an encrypted drive, a synced folder): a PutObject or a multipart
+/// upload's completion of an index object ([`is_index_key`]) from the owner's devices, on a drive
+/// that keeps its owner's deletes (`read_only` unpaid or the operator's hold, or no reason but a
+/// bucket move's freeze, `frozen`). The operation takes it only when the new object is no larger
+/// than the one it replaces ([`shrinks`], [`ShrinkOnly`]): entries go, nothing is stored. A part
+/// or a new object stores bytes and is refused.
+pub fn shrink_only(
+    op: &str,
+    key: Option<&str>,
+    read_only: Option<azlin_proto::control::ReadOnlyWhy>,
+    frozen: bool,
+    caller: &Caller,
+) -> bool {
+    use azlin_proto::control::ReadOnlyWhy;
+    let rewrite =
+        matches!(op, "PutObject" | "CompleteMultipartUpload") && key.is_some_and(is_index_key);
+    if !rewrite || !drive_owner(caller) {
+        return false;
+    }
+    match read_only {
+        Some(why) => matches!(why, ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator),
+        None => frozen,
+    }
+}
+
+/// Whether an index object of `new` bytes may replace the one of `current` bytes (`None`: there
+/// is none) on a drive that takes no writes: never a larger one, never a new one.
+pub fn shrinks(current: Option<u64>, new: u64) -> bool {
+    current.is_some_and(|current| new <= current)
+}
+
+/// A write the gate let through only as the owner's index rewrite ([`shrink_only`]): the
+/// operation refuses it with the drive state's own code when the object would grow or is new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShrinkOnly {
+    pub code: AzlinError,
+    pub why: &'static str,
+    /// The `Retry-After` of a bucket move's freeze.
+    pub retry_after: Option<u64>,
+}
+
 /// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads and lists,
 /// and takes the clean-up deletes from the operator's credential (a move's `ctl:move`) only. A
 /// client that has not refreshed would delete from the old copy alone, and the file would come
@@ -654,11 +721,23 @@ impl S3Access for Auth {
                 // keeps them paused (the client waits out what is left of the pause). See
                 // write_gate.
                 let read_only = gate_reason(read_only, operator);
+                let frozen = st.snap.move_frozen(b, row.block_id);
+                // the owner's delete on a drive whose deletes rewrite its index: taken by the
+                // operation only when the index object does not grow (shrink_only)
+                let shrink = shrink_only(&op, key.as_deref(), read_only, frozen, &caller);
+                let mut held = None;
                 match write_gate(&op, read_only, row.lockdown_until, now()) {
                     WriteGate::Open => {}
                     WriteGate::ReadOnly(reason) => {
                         let (code, why) = read_only_refusal(reason);
-                        return Err(errors::azlin(code, why, &alt, &rid));
+                        if !shrink {
+                            return Err(errors::azlin(code, why, &alt, &rid));
+                        }
+                        held = Some(ShrinkOnly {
+                            code,
+                            why,
+                            retry_after: None,
+                        });
                     }
                     WriteGate::DeletePaused(left) => {
                         return Err(errors::azlin_after(
@@ -670,7 +749,10 @@ impl S3Access for Auth {
                         ));
                     }
                 }
-                if !caller.perms.can_write() && !read_only_owner_deletes(&op, read_only, &caller) {
+                if !caller.perms.can_write()
+                    && !read_only_owner_deletes(&op, read_only, &caller)
+                    && held.is_none()
+                {
                     if let Some(code) = stale_credentials_refusal(&caller) {
                         let why = "credentials from while the drive was read-only: refresh them";
                         return Err(errors::azlin(code, why, &alt, &rid));
@@ -682,15 +764,24 @@ impl S3Access for Auth {
                     ));
                 }
                 // a bucket move's write freeze, its own knob (OD21): the client waits a moment
-                let frozen = st.snap.move_frozen(b, row.block_id);
                 if move_freeze_refuses(&op, operator, frozen) {
-                    return Err(errors::azlin_after(
-                        AzlinError::Maintenance,
-                        MOVE_FROZEN,
-                        MOVE_FREEZE_RETRY_SECS,
-                        &alt,
-                        &rid,
-                    ));
+                    if !shrink {
+                        return Err(errors::azlin_after(
+                            AzlinError::Maintenance,
+                            MOVE_FROZEN,
+                            MOVE_FREEZE_RETRY_SECS,
+                            &alt,
+                            &rid,
+                        ));
+                    }
+                    held.get_or_insert(ShrinkOnly {
+                        code: AzlinError::Maintenance,
+                        why: MOVE_FROZEN,
+                        retry_after: Some(MOVE_FREEZE_RETRY_SECS),
+                    });
+                }
+                if let Some(held) = held {
+                    cx.extensions_mut().insert(held);
                 }
             }
             if let Some(k) = &key {
