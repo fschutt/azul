@@ -21,6 +21,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use azlin_proto::raft::{RaftRequest, RaftResponse};
@@ -49,6 +50,10 @@ pub struct StateMachine {
     /// The object cache, told of every applied entry so a name that now points elsewhere gives
     /// its blocks back ([`ObjectCache::on_applied`]); none where no cache runs (tools, tests).
     pub cache: Option<Arc<ObjectCache>>,
+    /// The clones' shared fence, and this clone's place behind it: a clone the fence has passed
+    /// changes meta.db no more ([`StateMachine::fenced`]).
+    fence: Arc<AtomicU64>,
+    epoch: u64,
 }
 
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
@@ -275,6 +280,33 @@ impl StateMachine {
             snap_dir: snap_dir.to_path_buf(),
             snap_mirror: None,
             cache: None,
+            fence: Arc::new(AtomicU64::new(0)),
+            epoch: 0,
+        })
+    }
+
+    /// The clone a new Raft core gets after the old one stopped: every clone before it applies
+    /// and installs nothing more (a batch the old core's worker still had queued would otherwise
+    /// apply after the new core read where meta.db stands: twice), and one that is applying now
+    /// ends before this returns.
+    pub async fn fenced(&self) -> StateMachine {
+        let epoch = self.fence.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let db = self.db.clone();
+        // an apply holding the lock ends first; any after it sees the new epoch
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(db.lock().unwrap_or_else(|p| p.into_inner()));
+        })
+        .await;
+        StateMachine {
+            epoch,
+            ..self.clone()
+        }
+    }
+
+    /// Why this clone may not change meta.db: a newer one took its place ([`Self::fenced`]).
+    fn fenced_off(&self) -> Option<std::io::Error> {
+        (self.fence.load(Ordering::SeqCst) != self.epoch).then(|| {
+            io_err("this state machine was replaced when the Raft core started again; it changes nothing more")
         })
     }
 
@@ -570,7 +602,11 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
             let building = me.snap_dir.join("building.db");
             {
                 let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
-                reader.vacuum_into(&building).map_err(io_err)?;
+                if let Err(e) = reader.vacuum_into(&building) {
+                    // a cut-off copy gives its space back at once: the disk may be full
+                    let _ = std::fs::remove_file(&building);
+                    return Err(io_err(e));
+                }
             }
             let (last_log_id, last_membership) = {
                 let copy = MetaDb::open_reader(&building).map_err(io_err)?;
@@ -649,8 +685,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
         let cache = self.cache.clone();
+        let me = self.clone();
         let (out, stopped) = self
-            .blocking(move |db| Ok(apply_entries(db, &entries, cache.as_deref())))
+            .blocking(move |db| match me.fenced_off() {
+                Some(e) => Err(e),
+                None => Ok(apply_entries(db, &entries, cache.as_deref())),
+            })
             .await
             .map_err(|e| StorageIOError::write_state_machine(&e))?;
         match stopped {
@@ -726,24 +766,46 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
             // old database or the new one, never none. Then reopen.
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(e) = me.fenced_off() {
+                return Err(e);
+            }
             let placeholder = MetaDb::open_memory().map_err(io_err)?;
             let old = std::mem::replace(&mut *guard, placeholder);
             drop(old);
-            for suffix in ["-wal", "-shm"] {
-                let path = format!("{}{suffix}", me.db_path.display());
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
+            let installed = (|| -> std::io::Result<MetaDb> {
+                for suffix in ["-wal", "-shm"] {
+                    let path = format!("{}{suffix}", me.db_path.display());
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                std::fs::rename(&incoming, &me.db_path)?;
+                let db = MetaDb::open(&me.db_path).map_err(io_err)?;
+                db.meta_set("last_applied", &enc(&meta.last_log_id)?)
+                    .map_err(io_err)?;
+                db.meta_set("membership", &enc(&meta.last_membership)?)
+                    .map_err(io_err)?;
+                Ok(db)
+            })();
+            match installed {
+                Ok(db) => *guard = db,
+                Err(e) => {
+                    // never an empty database in memory in meta.db's place, where the next core
+                    // (it starts again after this error) would apply the log: the file as it is
+                    // now (the old meta.db, or the new one once renamed) opens again (R35)
+                    match MetaDb::open(&me.db_path) {
+                        Ok(db) => *guard = db,
+                        Err(again) => crate::event!(
+                            log::Level::Error,
+                            "meta_corrupt",
+                            "meta.db did not open again after a failed snapshot install: {again}"
+                        ),
+                    }
+                    return Err(e);
                 }
             }
-            std::fs::rename(&incoming, &me.db_path)?;
-            let db = MetaDb::open(&me.db_path).map_err(io_err)?;
-            db.meta_set("last_applied", &enc(&meta.last_log_id)?)
-                .map_err(io_err)?;
-            db.meta_set("membership", &enc(&meta.last_membership)?)
-                .map_err(io_err)?;
-            *guard = db;
             // the names the cache filed its blocks under come from the replaced meta.db
             if let Some(cache) = &me.cache {
                 cache.clear();

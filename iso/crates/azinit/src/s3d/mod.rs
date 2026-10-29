@@ -760,7 +760,9 @@ impl Node {
             removed: self.control.removed(),
             loaded: self.control.is_loaded(),
             draining: self.draining.load(Ordering::Relaxed),
-            leader: m.current_leader.is_some(),
+            // a core a storage failure stopped keeps its last leader in the metrics: not ready
+            // until it runs again (R04)
+            leader: m.current_leader.is_some() && m.running_state.is_ok(),
             caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
                 (Some(l), Some(a)) => a.index + 64 >= l,
                 (None, _) => true,
@@ -929,13 +931,13 @@ impl Node {
                 let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
-                let r = self.raft.raft.append_entries(req).await.map_err(internal)?;
+                let r = self.raft.handle().append_entries(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
                 let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
-                let r = self.raft.raft.vote(req).await.map_err(internal)?;
+                let r = self.raft.handle().vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/snapshot") => {
@@ -945,7 +947,7 @@ impl Node {
                 #[allow(deprecated)]
                 let r = self
                     .raft
-                    .raft
+                    .handle()
                     .install_snapshot(req)
                     .await
                     .map_err(internal)?;

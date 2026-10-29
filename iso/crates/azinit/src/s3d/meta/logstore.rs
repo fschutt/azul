@@ -67,6 +67,8 @@ struct Copies {
 pub struct LogStore {
     /// The copies. Calls run on tokio's blocking pool ([`LogStore::blocking`]), one at a time.
     copies: Arc<Mutex<Copies>>,
+    /// Each copy's name and file, for [`LogStore::reopen`].
+    paths: Arc<Vec<(&'static str, PathBuf)>>,
 }
 
 fn io_err<E: std::fmt::Display>(e: E) -> io::Error {
@@ -690,13 +692,26 @@ impl LogStore {
 
     /// The log on the SSD (`primary`) and, when given, a mirror on another device.
     pub fn open_mirrored(primary: &Path, mirror: Option<&Path>) -> io::Result<LogStore> {
-        let mut paths = vec![("ssd", primary)];
+        let mut paths = vec![("ssd", primary.to_path_buf())];
         if let Some(m) = mirror {
-            paths.push(("mirror", m));
+            paths.push(("mirror", m.to_path_buf()));
         }
+        let copies = Copies::open(paths.iter().map(|(n, p)| (*n, p.as_path())).collect())?;
         Ok(LogStore {
-            copies: Arc::new(Mutex::new(Copies::open(paths)?)),
+            copies: Arc::new(Mutex::new(copies)),
+            paths: Arc::new(paths),
         })
+    }
+
+    /// Opens the copies again, as a start does: a copy left out after a failed write (its disk
+    /// was full, a hiccup) comes back, rebuilt from the other one when it missed writes. Runs
+    /// before a new Raft core starts in place of a stopped one. On an error the copies stay as
+    /// they were.
+    pub fn reopen(&self) -> io::Result<()> {
+        let mut copies = self.lock();
+        let fresh = Copies::open(self.paths.iter().map(|(n, p)| (*n, p.as_path())).collect())?;
+        *copies = fresh;
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Copies> {
@@ -1138,6 +1153,36 @@ mod tests {
         let st = log.status();
         assert_eq!(st["copies"][1]["failed"], true, "{st}");
         assert_eq!(st["copies"][0]["failed"], false, "{st}");
+    }
+
+    /// M57: the only copy's disk fills up. The copy was left out after the failed write until
+    /// the node restarted, so the log (and Raft) stayed stopped after space was freed. Opening
+    /// the copies again takes it back with every entry it had.
+    #[test]
+    fn a_copy_left_out_on_a_full_disk_comes_back_when_the_log_opens_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _) = files(dir.path());
+        let log = LogStore::open(&p).unwrap();
+        log.append_rows(rows(1, 3)).unwrap();
+        {
+            // the disk is full: no page more (the limit is this connection's own)
+            let c = log.lock();
+            let conn = &c.list[0].conn;
+            let pages: i64 = conn
+                .query_row("pragma page_count", [], |r| r.get(0))
+                .unwrap();
+            conn.execute_batch(&format!("pragma max_page_count = {pages}"))
+                .unwrap();
+        }
+        let big = vec![(3u64, vec![7u8; 256 << 10])];
+        assert!(log.append_rows(big.clone()).is_err(), "the full disk");
+        assert!(log.append_rows(rows(3, 4)).is_err(), "the copy is left out");
+        // space freed: the copies open again (new connections, without the limit)
+        log.reopen().unwrap();
+        log.append_rows(big.clone()).unwrap();
+        assert_eq!(log.read_rows(1, 3).unwrap(), rows(1, 3));
+        assert_eq!(log.read_rows(3, 4).unwrap(), big);
+        assert_eq!(log.status()["copies"][0]["failed"], false);
     }
 
     #[test]
