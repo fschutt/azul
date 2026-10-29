@@ -723,15 +723,24 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 /// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty, and
 /// so does a disk with shard volumes while the node holds no map yet to say whether they count
 /// (a fresh start, a map cache that was refused). A disk that holds the metadata group's files
-/// or their mirror is never empty: it is never offered for pulling or wiped while meta.db and
-/// raft.db are open on it.
+/// or their mirror is never empty: it is never offered for pulling while meta.db and raft.db are
+/// open on it (R01).
 async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
-    let dir = d.dir.clone();
     let meta = holds_meta(node, &d.dir);
+    stored_bytes(node, d, map)
+        .await
+        .saturating_add(u64::from(meta))
+}
+
+/// [`live_bytes`] without the metadata group's files: what a burn-in's wipe would take. A burn-in
+/// never touches them (the wipe removes the shard store, the pattern files leave the node's own
+/// files their reserve), so the first data disk of a server without a metadata SSD, which holds
+/// the group from the node's first start, is burned in as every other disk before the map.
+async fn stored_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
+    let dir = d.dir.clone();
     let v1 = blocking(move || {
         super::store::dir_size(&dir.join("volumes"))
             .saturating_add(super::store::dir_size(&dir.join("cold")))
-            .saturating_add(u64::from(meta))
     })
     .await
     .unwrap_or(1);
@@ -804,7 +813,7 @@ async fn burnin_data_disk(
     let health = HealthFiles::detect().read(&d.dir).ok().flatten();
     let facts = StartFacts {
         map_state: map.map(|m| m.1),
-        live: live_bytes(node, &d, map).await,
+        live: stored_bytes(node, &d, map).await,
         confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
         admission: admit_on_node(&d.inv, health.as_ref(), super::health::virtual_disks()),
