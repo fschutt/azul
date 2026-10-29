@@ -334,13 +334,13 @@ Order servers at a provider that sells them through its API (§7.9): lists match
 azctl block order [OPTIONS] --type <SERVER_TYPE>
 
 Options:
-      --provider <PROVIDER>    The provider (default: the environment's only one that orders servers)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --provider <PROVIDER>    The provider (default: the environment's only one that orders servers)
       --type <SERVER_TYPE>     The provider's server type (its product, e.g. what `block order --dry-run` lists)
-      --locations <LOCATIONS>  
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
-      --count <COUNT>          [default: 3]
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --locations <LOCATIONS>  
+      --count <COUNT>          [default: 3]
       --uplink-10g             
       --ssh-key <SSH_KEY>      
       --dry-run                
@@ -463,13 +463,13 @@ Arguments:
   <SERVER>  The provider's id of the server; with --create, the name of the virtual server to create
 
 Options:
-      --provider <PROVIDER>    The server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --provider <PROVIDER>    The server's provider (default: the environment's only server provider)
       --create <CREATE>        Create a virtual server of this type at the provider instead of using a server it has
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>    Where --create puts it (default: the provider's `location`)
       --block <BLOCK>          
-      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --slot <SLOT>            
       --name <NAME>            
       --ip <IP>                
@@ -504,12 +504,12 @@ Arguments:
   <NEW_SERVER>  The provider's id of the new server; with --create, the name of the virtual server to create
 
 Options:
-      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --create <CREATE>        Create a virtual server of this type at the provider
-      --location <LOCATION>    Where --create puts it (default: the provider's `location`)
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --location <LOCATION>    Where --create puts it (default: the provider's `location`)
       --site <SITE>            
       --profile <PROFILE>      [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --ip <IP>                
@@ -610,15 +610,15 @@ Arguments:
   <NEW_SERVER>  
 
 Options:
-      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --provider <PROVIDER>    The new server's provider (default: the environment's only server provider)
       --boot-disk <BOOT_DISK>  The new server's boot disk (`node provision --boot-disk`)
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --data-disk <DATA_DISK>  The new server's data disks, once per disk (`node provision --data-disk`; a dedicated server has no default)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --meta-disk <META_DISK>  The new server's metadata SSD (`node provision --meta-disk`). Without it the metadata stays on the data disks, mirrored
       --cancel-old             
-      --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --dry-run                
-      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help                   Print help
 ```
 
@@ -668,6 +668,7 @@ azctl bucket [OPTIONS] <COMMAND>
 
 Commands:
   move    Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy
+  sweep   Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old block's late writes and deletes over, once every node of both clusters reads its entries
   create  
   list    
   set     
@@ -714,8 +715,7 @@ until `bucket move --to` resumes it; the watcher pages `move-frozen` after an ho
 
 #### `azctl bucket sweep`
 
-Finish a bucket move whose sweep is pending: runs the sweep that brings the old block's late writes and deletes
-over, once every node of both clusters reads its entries
+Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old block's late writes and deletes over, once every node of both clusters reads its entries
 
 ```
 azctl bucket sweep [OPTIONS] <NAME>
@@ -893,7 +893,7 @@ Commands:
   disk          The running environment's disks: `add` one to a node while it runs, `evacuate` one
   rebalance     How the data moves: per disk and per node the fill, what moved and what is left, the rate, the time to go, and the state (idle, rebalancing, evacuating). `--watch`: a look every `--every` seconds until the moves are done (with --json one document per line)
   replace-node  `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until the newcomer is ready, then stops); without it the old node is stopped first (a dead node)
-  add-server    One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node, its own one-node block (as `server add` registers a rented server), started and its disks burned in. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
+  add-server    One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node in the cluster's block at its next free slot (as `server add --block` registers a rented server), in the balancer's pool, started and its disks burned in: it answers S3 for every bucket. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
   add-block     A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1` (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM)
   keys          What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
   drive         Test drives at the local token server: `drive create`, `drive delete <id>`
@@ -1123,7 +1123,7 @@ Options:
 
 #### `azctl dev add-server`
 
-One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node, its own one-node block (as `server add` registers a rented server), started and its disks burned in. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
+One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node in the cluster's block at its next free slot (as `server add --block` registers a rented server), in the balancer's pool, started and its disks burned in: it answers S3 for every bucket. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
 
 ```
 azctl dev add-server [OPTIONS] --dc <DC>
@@ -5377,8 +5377,8 @@ Arguments:
   <NAME>  
 
 Options:
-      --type <KIND>        The provider type (`azctl providers types`)
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --type <KIND>        The provider type (`azctl providers types`)
       --set <FIELD=VALUE>  
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --dry-run            
@@ -5406,8 +5406,8 @@ Arguments:
 Options:
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
       --set <FIELD=VALUE>  
-      --yes                Answer yes to confirmations (scripted tests against a test account only)
       --dry-run            
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help               Print help
 ```
@@ -5423,8 +5423,8 @@ Arguments:
   <NAME>  
 
 Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
