@@ -709,6 +709,53 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     assert!(matches!(s.gaps[0].kind, audit::GapKind::Damaged(_)), "{s:?}");
 }
 
+/// R42: the copy cannot check a multipart object by its ETag; its sidecar keeps every chunk's
+/// length and BLAKE3, and a restore's stream is checked against them: a changed byte ends it with an
+/// error naming the chunk, the right bytes pass whole.
+#[tokio::test]
+async fn a_restore_checks_the_bytes_against_the_chunk_hashes_of_the_sidecar() {
+    let body: Vec<u8> = (0..10_000u32).flat_map(|i| i.to_le_bytes()).collect();
+    let (first, second) = body.split_at(20_000);
+    let chunks = vec![
+        ChunkHash {
+            len: 20_000,
+            blake3: azlin_proto::hex(blake3::hash(first).as_bytes()),
+        },
+        ChunkHash {
+            len: 20_000,
+            blake3: azlin_proto::hex(blake3::hash(second).as_bytes()),
+        },
+    ];
+    let pieces = |b: &[u8]| -> BodyStream {
+        let v: Vec<Result<Bytes, NodeError>> = b
+            .chunks(7_000)
+            .map(|p| Ok(Bytes::copy_from_slice(p)))
+            .collect();
+        Box::pin(futures::stream::iter(v))
+    };
+    let read = |s: BodyStream| async move {
+        let mut s = s;
+        let mut out = Vec::new();
+        while let Some(p) = s.next().await {
+            out.extend_from_slice(&p?);
+        }
+        Ok::<Vec<u8>, NodeError>(out)
+    };
+    let whole = read(checked_body(pieces(&body), chunks.clone(), "o".into())).await;
+    assert_eq!(whole.unwrap(), body);
+    let mut bad = body.clone();
+    bad[30_000] ^= 1;
+    let e = read(checked_body(pieces(&bad), chunks.clone(), "o".into()))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("chunk 1"), "{e}");
+    let mut longer = body.clone();
+    longer.push(0);
+    assert!(read(checked_body(pieces(&longer), chunks, "o".into()))
+        .await
+        .is_err());
+}
+
 /// Sidecars written before n34 have no writer: they read as the owner's.
 #[test]
 fn a_sidecar_from_before_the_writer_reads_as_the_owners() {
@@ -738,6 +785,7 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
         content_disposition: None,
         content_encoding: None,
         writer: None,
+        chunks: Vec::new(),
     };
     let all = vec![
         side("a", 1, Some(5)),
@@ -1164,6 +1212,7 @@ fn gen_side(key: &str, version: u64, deleted: Option<i64>) -> Sidecar {
         content_disposition: None,
         content_encoding: None,
         writer: None,
+        chunks: Vec::new(),
     }
 }
 

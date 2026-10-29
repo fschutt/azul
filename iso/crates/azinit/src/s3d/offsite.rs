@@ -832,6 +832,70 @@ pub struct Sidecar {
     /// the bucket's owner. A restore charges the share again (n34).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<String>,
+    /// Its chunks' lengths and BLAKE3s, in order (R42): what a restore checks the bytes against
+    /// where the ETag cannot be (a multipart one). Empty for a version whose chunks carry none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkHash>,
+}
+
+/// One chunk of a version as its sidecar names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkHash {
+    pub len: u32,
+    /// Hex BLAKE3 of the chunk's bytes.
+    pub blake3: String,
+}
+
+/// The chunk hashes of `m` for its sidecar: every chunk's, when every chunk has one and they
+/// cover the version; none otherwise.
+fn chunk_hashes(m: &ObjectMeta) -> Vec<ChunkHash> {
+    let whole = !m.chunks.is_empty()
+        && m.chunks.iter().all(|c| c.blake3 != [0u8; 32])
+        && m.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == m.size;
+    if !whole {
+        return Vec::new();
+    }
+    m.chunks
+        .iter()
+        .map(|c| ChunkHash {
+            len: c.len,
+            blake3: azlin_proto::hex(&c.blake3),
+        })
+        .collect()
+}
+
+/// `body` checked against `chunks` as it streams (R42): the piece that completes a chunk whose
+/// BLAKE3 is not the sidecar's, or brings more bytes than the chunks hold, ends it with an error.
+fn checked_body(body: BodyStream, chunks: Vec<ChunkHash>, path: String) -> BodyStream {
+    let (mut idx, mut in_chunk, mut h) = (0usize, 0u64, blake3::Hasher::new());
+    Box::pin(body.map(move |item| {
+        let piece = item?;
+        let mut rest: &[u8] = &piece;
+        while !rest.is_empty() {
+            let Some(c) = chunks.get(idx) else {
+                return Err(NodeError::Internal(format!(
+                    "{path}: more bytes than its chunks in the sidecar"
+                )));
+            };
+            let want = u64::from(c.len).saturating_sub(in_chunk);
+            let take = usize::try_from(want).map_or(rest.len(), |w| w.min(rest.len()));
+            let (here, later) = rest.split_at(take);
+            h.update(here);
+            in_chunk = in_chunk.saturating_add(take as u64);
+            rest = later;
+            if in_chunk == u64::from(c.len) {
+                if azlin_proto::hex(h.finalize().as_bytes()) != c.blake3 {
+                    return Err(NodeError::Internal(format!(
+                        "{path}: chunk {idx} does not match its BLAKE3 in the sidecar: damaged at the provider"
+                    )));
+                }
+                idx += 1;
+                in_chunk = 0;
+                h = blake3::Hasher::new();
+            }
+        }
+        Ok(piece)
+    }))
 }
 
 impl Sidecar {
@@ -850,6 +914,7 @@ impl Sidecar {
             content_disposition: m.content_disposition.clone(),
             content_encoding: m.content_encoding.clone(),
             writer,
+            chunks: chunk_hashes(m),
         }
     }
 }
@@ -2648,6 +2713,13 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<Restor
         .await
         .map_err(dav_err)?
         .ok_or_else(|| format!("{path} is not in the copy"))?;
+    // the chunks' hashes check what the ETag cannot (a multipart one, R42); a sidecar from
+    // before them has only the ETag
+    let body = if s.chunks.is_empty() {
+        body
+    } else {
+        checked_body(body, s.chunks.clone(), path.clone())
+    };
     // the operator's restore brings back what the drive held, whatever its quota is now
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
     let written = super::placed::write_body(
