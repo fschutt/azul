@@ -225,6 +225,61 @@ pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     mounts
 }
 
+/// The metadata SSD's XFS label (REVIEW27 R01): `node provision --meta-disk` formats it, init
+/// mounts it at `/data/azlin-meta` for s3d (node.toml `[meta] dir`: the Raft log, meta.db, its
+/// snapshots and the data disks' indexes). Never a data disk: s3d gets no `--data-dir` for it.
+pub const META_LABEL: &str = "azlin-meta";
+
+/// Mounts the metadata SSD (label [`META_LABEL`]) at `/data/azlin-meta`, owned by `uid`, when the
+/// server has one and it is not mounted yet: by its label, never by the order the disks appear.
+/// The mount point, or none (no SSD, or it did not mount: s3d then keeps the metadata on the
+/// data disks, mirrored, and says so).
+pub fn mount_meta(uid: u32) -> Option<String> {
+    let target = format!("{DATA_ROOT}/{META_LABEL}");
+    if is_mounted(&target) {
+        return Some(target);
+    }
+    let found: Vec<String> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
+        .into_iter()
+        .filter(|(_, label)| label == META_LABEL)
+        .map(|(dev, _)| dev)
+        .collect();
+    let dev = found.first()?.clone();
+    if found.len() > 1 {
+        initwarn!("{} devices carry the label {META_LABEL} ({}): /dev/{dev} is mounted", found.len(), found.join(", "));
+    }
+    if let Err(e) = std::fs::create_dir_all(&target) {
+        initwarn!("{target}: {e}");
+        return None;
+    }
+    super::watchdog::alive();
+    let (src, at) = (format!("/dev/{dev}"), target.clone());
+    let opts = data_mount_options(false);
+    let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
+        sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
+    });
+    match mounted {
+        Some(Ok(())) => {
+            if let Err(e) = sys::chown(&target, uid, uid) {
+                initwarn!("{target}: chown to s3d: {e}");
+            }
+            initlog!("mounted /dev/{dev} ({META_LABEL}) at {target}: the metadata SSD");
+            Some(target)
+        }
+        Some(Err(e)) => {
+            initwarn!("mount /dev/{dev} ({META_LABEL}): {e}; the metadata stays on the data disks");
+            None
+        }
+        None => {
+            initwarn!(
+                "mount /dev/{dev} ({META_LABEL}) did not finish within {} s; the metadata stays on the data disks",
+                MOUNT_LIMIT.as_secs()
+            );
+            None
+        }
+    }
+}
+
 /// Handles s3d's disk requests. s3d runs unprivileged and cannot mount, so it leaves a file named
 /// after the request in `/run/azlin/disks`. `rescan` mounts disks that appeared since boot.
 /// `umount-<label>` unmounts a disk whose data s3d has moved away, so it can be pulled. Returns the

@@ -2960,6 +2960,10 @@ pub enum NodeCmd {
         /// The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0).
         #[arg(long)]
         no_boot_disk_data: bool,
+        /// The server's SSD for the metadata group (formatted azlin-meta, node.toml [meta]; the Raft
+        /// log mirrored on azlin-data0). Without it the metadata stays on the data disks, mirrored.
+        #[arg(long)]
+        meta_disk: Option<String>,
         /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
         #[arg(long)]
         plain_http: bool,
@@ -3000,6 +3004,9 @@ pub enum NodeCmd {
         /// The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0).
         #[arg(long)]
         no_boot_disk_data: bool,
+        /// The new server's metadata SSD (required when the node's node.toml names [meta] dir).
+        #[arg(long)]
+        meta_disk: Option<String>,
         /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
         #[arg(long)]
         keep_data: bool,
@@ -4358,6 +4365,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     profile,
                     boot_disk,
                     no_boot_disk_data,
+                    meta_disk,
                     plain_http,
                     no_offsite,
                     dry_run,
@@ -4385,6 +4393,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             profile,
                             boot_disk,
                             no_boot_disk_data,
+                            meta_disk,
                             plain_http,
                             no_offsite,
                             dry_run,
@@ -4408,6 +4417,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     data_disk,
                     boot_disk,
                     no_boot_disk_data,
+                    meta_disk,
                     keep_data,
                     ssh_key,
                     cancel_old,
@@ -4434,6 +4444,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             data_disks: data_disk,
                             boot_disk,
                             no_boot_disk_data,
+                            meta_disk,
                             keep_data,
                             ssh_key,
                             cancel_old,

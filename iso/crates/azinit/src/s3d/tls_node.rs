@@ -21,7 +21,7 @@ use azlin_proto::control::{ControlSnapshot, Node as NodeRow};
 use super::Node;
 use crate::util::{now, safe_fs};
 
-/// Where the key lives, under the first data disk.
+/// Where the key lives, under the node's state home (beside its metadata, `s3d::state_home`).
 pub const KEY_FILE: &str = "tls/node-key.pem";
 /// The longest key file read (a P-256 PKCS#8 PEM is about 240 bytes).
 pub const MAX_KEY_BYTES: u64 = 16 * 1024;
@@ -32,7 +32,7 @@ pub const REPUBLISH_SECS: i64 = 86_400;
 /// The longest chain taken from Turso.
 pub const MAX_CHAIN_BYTES: usize = 64 * 1024;
 
-/// The key file under the first data disk `data_dir`.
+/// The key file under the node's state home `data_dir`.
 pub fn key_path(data_dir: &Path) -> PathBuf {
     data_dir.join(KEY_FILE)
 }

@@ -46,7 +46,8 @@ fn a_cloud_server_boots_from_its_one_disk_without_a_data_partition() {
         b,
         BootDisk {
             device: "/dev/sda".into(),
-            data: false
+            data: false,
+            meta: None,
         }
     );
     assert_eq!(
@@ -81,6 +82,7 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
     let b = BootDisk {
         device: "/dev/sda".into(),
         data: true,
+        meta: None,
     };
     let sha = "ab".repeat(32);
     let env = fleet::script_env(&b, false, &sha, "console=ttyS1,115200");
@@ -91,6 +93,7 @@ fn the_script_is_told_the_boot_disk_the_data_partition_and_the_images_hash() {
     let quoted = BootDisk {
         device: "/dev/disk/by-id/it's".into(),
         data: false,
+        meta: None,
     };
     let env = fleet::script_env(&quoted, true, "", "");
     assert_eq!(
@@ -186,6 +189,7 @@ fn node_provision_never_hands_the_rescue_system_a_url() {
     let boot = BootDisk {
         device: "/dev/sda".into(),
         data: true,
+        meta: None,
     };
     let env = fleet::script_env(&boot, false, "ab12", "console=tty0 console=ttyS1,115200");
     assert!(env.contains("IMAGE_SHA256='ab12'"), "{env}");

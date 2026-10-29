@@ -1,5 +1,5 @@
-//! The node's release floor: the highest release version it has run, kept in [`FILE`] on its first
-//! data disk. The node never downgrades by itself, so an upgrade to a signed version below the
+//! The node's release floor: the highest release version it has run, kept in [`FILE`] in the
+//! node's state home, beside its metadata (`s3d::state_home`; before R01 the first data disk). The node never downgrades by itself, so an upgrade to a signed version below the
 //! floor is refused before anything is fetched. Otherwise anyone who can write to Turso could
 //! point `desired_release` at an older signed release with a known bug. The operator can allow one
 //! exact lower version through the admin port (`POST /admin/allow-downgrade`, `azctl rollback`)

@@ -890,6 +890,9 @@ pub struct MoveOpts {
     /// The new server's boot disk (`node provision --boot-disk`; required for a dedicated server).
     pub boot_disk: Option<String>,
     pub no_boot_disk_data: bool,
+    /// The new server's metadata SSD (`node provision --meta-disk`, R01): required when the node's
+    /// node.toml names `[meta] dir`.
+    pub meta_disk: Option<String>,
     pub keep_data: bool,
     pub ssh_key: Option<String>,
     pub cancel_old: bool,
@@ -943,7 +946,8 @@ pub async fn node_move(
             .map(|s| fleet::Server::of(&provider, s))
             .unwrap_or_else(|| fleet::Server::dedicated(&provider.name, &o.new_server)),
     };
-    let boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
+    let mut boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
+    boot.meta = o.meta_disk.clone();
     if o.data_disks.is_empty() {
         // M59: refused before anything changes, not after the new server is in its rescue system
         fleet::default_data_disks(&planned, &boot)?;
@@ -968,6 +972,16 @@ pub async fn node_move(
     anyhow::ensure!(
         has_toml,
         "{shown} is not here: `node move` needs the node's own node.toml (written by `node provision`)"
+    );
+    // R01: a node whose metadata is on an SSD needs the new server's named, before anything changes
+    let on_ssd = std::fs::read_to_string(&toml_path)
+        .ok()
+        .and_then(|t| azlin_proto::node_toml::NodeToml::parse(&t).ok())
+        .is_some_and(|t| t.meta.dir.is_some());
+    anyhow::ensure!(
+        !on_ssd || boot.meta.is_some(),
+        "{}: its node.toml keeps the metadata on an SSD ([meta] dir): name the new server's with --meta-disk",
+        o.node
     );
     anyhow::ensure!(confirm(&format!("{}?", a.summary), o.yes)?, "cancelled");
     let mut p = out::Progress::new();
@@ -1223,8 +1237,19 @@ async fn move_to_server(
         o.node
     ));
     toml.admin_token_sha256 = Some(azinit::util::sha256_hex(fresh.as_bytes()));
+    toml.admin_token_set_at = Some(azinit::util::now());
     if let Ok(m) = ctl.token_master() {
         toml.master_keys = vec![m.anchor()];
+    }
+    // R01: a node whose metadata is on an SSD moves to a server with one, named; one named now
+    // gets [meta] (the log mirrored on data0)
+    match (&boot.meta, toml.meta.dir.is_some()) {
+        (None, true) => anyhow::bail!(
+            "{}: its node.toml keeps the metadata on an SSD ([meta] dir): name the new server's with --meta-disk",
+            o.node
+        ),
+        (Some(_), false) => toml.meta = fleet::provisioned_meta(boot),
+        _ => {}
     }
     let moved_path = toml_path.with_extension("moved.toml");
     super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;

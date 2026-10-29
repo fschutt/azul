@@ -4179,9 +4179,14 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         .run(
             "restarted with every resolver silent: dns-cache.json finds Turso",
             || async {
-                let cache = std::path::Path::new(&victim.dir)
-                    .join("azlin-data0")
-                    .join(azinit::util::dns::CACHE_FILE);
+                // the node's state lives beside its metadata (R01): the SSD stand-in when the
+                // stack has one, else the first data disk
+                let dir = std::path::Path::new(&victim.dir);
+                let cache = ["ssd", "azlin-data0"]
+                    .iter()
+                    .map(|d| dir.join(d).join(azinit::util::dns::CACHE_FILE))
+                    .find(|p| p.exists())
+                    .unwrap_or_else(|| dir.join("azlin-data0").join(azinit::util::dns::CACHE_FILE));
                 let text = std::fs::read_to_string(&cache).unwrap_or_default();
                 expect(
                     text.contains(OUTAGE_NAME),

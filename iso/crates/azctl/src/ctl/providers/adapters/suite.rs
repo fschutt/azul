@@ -218,6 +218,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     profile: None,
                     boot_disk: Some("/dev/sda".into()),
                     no_boot_disk_data: false,
+                    meta_disk: None,
                     plain_http: true,
                     no_offsite: false,
                     dry_run: true,

@@ -301,6 +301,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 profile: Some(VM_PROFILE.into()),
                 boot_disk: None,
                 no_boot_disk_data: false,
+                meta_disk: None,
                 // an overflow block has no certificate until `cert renew` gives it the others'
                 plain_http: true,
                 // its chunks live in the remote S3 target, so a missing off-site target does not

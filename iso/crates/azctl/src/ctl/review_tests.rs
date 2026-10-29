@@ -198,6 +198,7 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
     let boot = super::fleet::BootDisk {
         device: "/dev/sda".into(),
         data: false,
+        meta: None,
     };
     assert_eq!(
         super::fleet::finish_replace_command(
@@ -219,6 +220,7 @@ fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_
     let boot = super::fleet::BootDisk {
         device: "/dev/sda".into(),
         data: true,
+        meta: None,
     };
     assert_eq!(
         super::fleet::finish_provision_command(
@@ -287,6 +289,7 @@ fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
         data_disks: vec![],
         boot_disk: Some("/dev/sda".into()),
         no_boot_disk_data: false,
+        meta_disk: None,
         keep_data: true,
         ssh_key: None,
         cancel_old: true,
@@ -300,6 +303,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
     let boot = super::fleet::BootDisk {
         device: "/dev/sda".into(),
         data: true,
+        meta: None,
     };
     let a = super::sites::move_plan(
         &move_opts(true),
@@ -336,6 +340,7 @@ fn a_node_move_plan_without_the_nodes_toml_says_the_run_refuses() {
     let boot = super::fleet::BootDisk {
         device: "/dev/sda".into(),
         data: true,
+        meta: None,
     };
     let a = super::sites::move_plan(
         &move_opts(true),
@@ -360,6 +365,7 @@ fn a_cloud_move_costs_money() {
     let boot = super::fleet::BootDisk {
         device: "/dev/sda".into(),
         data: false,
+        meta: None,
     };
     let mut o = move_opts(true);
     o.create = Some("small".into());

@@ -43,6 +43,10 @@ pub struct ProvisionOpts {
     pub boot_disk: Option<String>,
     /// `--no-boot-disk-data`: the boot disk holds only the image.
     pub no_boot_disk_data: bool,
+    /// `--meta-disk`: the server's SSD for the metadata group (REVIEW27 R01): formatted
+    /// `azlin-meta`, mounted by init at [`META_MOUNT`], node.toml's `[meta]`. None: the metadata
+    /// stays on the data disks, mirrored on a second one.
+    pub meta_disk: Option<String>,
     /// `--plain-http`: plain HTTP on 9000 until the block's certificate is loaded (D13 fallback).
     pub plain_http: bool,
     /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
@@ -61,6 +65,27 @@ pub struct BootDisk {
     pub device: String,
     /// The boot disk past its first GiB is a data partition (GPT partition 3, label azlin-data0).
     pub data: bool,
+    /// The metadata SSD (`--meta-disk`, R01), formatted `azlin-meta` beside the image; none: the
+    /// server has none.
+    pub meta: Option<String>,
+}
+
+/// Where init mounts the metadata SSD (XFS label `azlin-meta`, R01): node.toml's `[meta] dir`.
+pub const META_MOUNT: &str = "/data/azlin-meta";
+/// The data disk the Raft log is mirrored on when the SSD holds the metadata: data0 by its label,
+/// never the disk that mounts first.
+pub const META_MIRROR: &str = "/data/azlin-data0";
+
+/// node.toml's `[meta]` for a server provisioned with `boot`: the SSD and data0's mirror when it
+/// has a metadata SSD, else none (the metadata stays on the data disks, mirrored).
+pub fn provisioned_meta(boot: &BootDisk) -> azlin_proto::node_toml::MetaToml {
+    match boot.meta {
+        Some(_) => azlin_proto::node_toml::MetaToml {
+            dir: Some(META_MOUNT.to_string()),
+            mirror: Some(META_MIRROR.to_string()),
+        },
+        None => azlin_proto::node_toml::MetaToml::default(),
+    }
 }
 
 /// `--boot-disk` / `--no-boot-disk-data`: a dedicated server must name its boot disk (the rescue
@@ -88,6 +113,7 @@ pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow:
     Ok(BootDisk {
         device,
         data: server.kind == ServerKind::Dedicated && !no_data,
+        meta: None,
     })
 }
 
@@ -112,7 +138,8 @@ pub fn default_data_disks(server: &Server, boot: &BootDisk) -> anyhow::Result<Ve
     }
 }
 
-/// The boot disk must not be a data disk too (the script would format what it just wrote).
+/// The boot disk must not be a data disk too (the script would format what it just wrote), and
+/// the metadata SSD neither of them.
 pub fn check_disks(boot: &BootDisk, data: &[String]) -> anyhow::Result<()> {
     if data.contains(&boot.device) {
         return Err(out::err(
@@ -123,6 +150,16 @@ pub fn check_disks(boot: &BootDisk, data: &[String]) -> anyhow::Result<()> {
             ),
         ));
     }
+    if let Some(m) = &boot.meta {
+        if !m.starts_with("/dev/") || *m == boot.device || data.contains(m) {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "--meta-disk {m}: a device path under /dev that is neither the boot disk nor a data disk"
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -132,16 +169,20 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// The provisioning script's environment: `BOOT_DISK`, `BOOT_DATA`, `KEEP_DATA`, `IMAGE_SHA256`,
-/// shell-quoted.
+/// `BOOT_ARGS`, and `META_DISK` when the server has a metadata SSD, shell-quoted.
 pub fn script_env(boot: &BootDisk, keep_data: bool, image_sha256: &str, boot_args: &str) -> String {
-    format!(
+    let mut env = format!(
         "BOOT_DISK={} BOOT_DATA={} KEEP_DATA={} IMAGE_SHA256={} BOOT_ARGS={}",
         sh_quote(&boot.device),
         u8::from(boot.data),
         u8::from(keep_data),
         sh_quote(image_sha256),
         sh_quote(boot_args)
-    )
+    );
+    if let Some(m) = &boot.meta {
+        env.push_str(&format!(" META_DISK={}", sh_quote(m)));
+    }
+    env
 }
 
 /// A provisioned node's S3 ports and `[tls]` (D13): TLS on 443; with `--plain-http` also plain
@@ -861,6 +902,9 @@ pub fn finish_provision_command(
     if !boot.data {
         c.push_str(" --no-boot-disk-data");
     }
+    if let Some(m) = &boot.meta {
+        c.push_str(&format!(" --meta-disk {m}"));
+    }
     for d in data_disks {
         c.push_str(&format!(" --data-disk {d}"));
     }
@@ -1034,7 +1078,10 @@ async fn provision_steps(
         super::profiles::require_registered(ctl, &target).await?;
     }
     let image = image_ref(ctl, &target).await;
-    let boot = boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data);
+    let boot = boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data).map(|mut b| {
+        b.meta = o.meta_disk.clone();
+        b
+    });
     let disks = match (&boot, o.data_disks.is_empty()) {
         (_, false) => Ok(o.data_disks.clone()),
         (Ok(b), true) => default_data_disks(&planned, b),
@@ -1179,7 +1226,7 @@ async fn provision_steps(
         "image_url": Value::Null,
         "image_sha256": image.found.then(|| image.sha256.clone()),
         "image": if image.found { json!({"image_slug": image.image_slug, "version": image.version, "sha256": image.sha256}) } else { Value::Null },
-        "boot_disk": boot.as_ref().ok().map(|b| json!({"device": b.device, "data_partition": b.data})),
+        "boot_disk": boot.as_ref().ok().map(|b| json!({"device": b.device, "data_partition": b.data, "meta_disk": b.meta})),
         "data_disks": disks,
         "tls": {"port": ports.s3, "plain_port": tls.plain_port, "certificate": cert},
         "slot_taken_by": slot_taken_by,
@@ -1319,6 +1366,8 @@ async fn provision_steps(
     }
     toml.net = vec![net];
     toml.tls = tls.clone();
+    // the metadata on the SSD, mirrored on data0, both by label (R01); none: on the data disks
+    toml.meta = provisioned_meta(&boot);
     if let Some(jwt) = &node_token {
         // its end on record, so the upkeep renews it in time
         let now = azinit::util::now();
@@ -1543,6 +1592,7 @@ pub async fn replace(
         profile: o.profile.clone(),
         boot_disk: Some(boot.device.clone()),
         no_boot_disk_data: !boot.data,
+        meta_disk: None,
         // a block without a certificate runs on the plain port: so does the newcomer
         plain_http: !cert,
         // the newcomer keeps the old node's choice: no copy only when the old one had none
@@ -2582,6 +2632,7 @@ mod move_tests {
         let boot = BootDisk {
             device: "/dev/disk/by-id/nvme-boot".into(),
             data: true,
+            meta: None,
         };
         flash(
             "203.0.113.10",

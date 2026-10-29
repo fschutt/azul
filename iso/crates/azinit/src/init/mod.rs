@@ -521,6 +521,8 @@ pub fn main(args: &[String]) {
     status::set_phase(status::TIME);
 
     disks::mount_data(supervisor::S3D_UID);
+    // the metadata SSD by its label (R01): node.toml's [meta] dir, never a data disk
+    disks::mount_meta(supervisor::S3D_UID);
     // what s3d may offer the operator to format: disks that arrived without a file system
     format::publish_blank("");
     let mut formats = format::Formats::default();
@@ -696,6 +698,11 @@ fn shutdown(
         initwarn!("shutdown: sync did not finish within 30 s; going on");
     }
     disks::unmount_all(data_dirs);
+    // the metadata SSD after s3d stopped (R01)
+    let meta = format!("{}/{}", disks::DATA_ROOT, disks::META_LABEL);
+    if disks::is_mounted(&meta) {
+        disks::unmount_all(std::slice::from_ref(&meta));
+    }
     match sys::umount(config::ESP_MOUNT) {
         Ok(()) => {}
         // Not mounted (a direct kernel boot, QEMU's fw_cfg).

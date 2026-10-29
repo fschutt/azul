@@ -1333,11 +1333,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         "no data directories (node.toml data_dirs or --data-dir)"
     );
     let dirs = usable_data_dirs(dirs)?;
-    // the first data disk keeps the control cache, the pins and the release floor
-    let first_dir = dirs
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("no usable data directory"))?;
+    // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
+    // and the node's own state beside it (the control cache, the trust pins, the release floor,
+    // the node's TLS key, ...), never on whichever data disk happened to mount first
+    let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
+    let home = state_home(&meta_paths, &dirs)?;
+    move_state_home(&home, &dirs);
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1361,7 +1362,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let dns = crate::util::dns::NodeResolver::for_node(
         &cfg.dns,
         &cfg.dns_fallback,
-        dirs.first().map(|d| d.join(crate::util::dns::CACHE_FILE)),
+        Some(home.join(crate::util::dns::CACHE_FILE)),
         cfg.dev.dns_min_ttl_secs,
     );
     let client = control_url.as_deref().map(|u| {
@@ -1379,12 +1380,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
     // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
-    let pins = Some(first_dir.join(control::PINS_FILE));
+    let pins = Some(home.join(control::PINS_FILE));
     let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
     let control = Control::new(
         node_id as i64,
         client,
-        Some(first_dir.join("control-cache.json")),
+        Some(home.join(CONTROL_CACHE_FILE)),
         azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
         poll,
         max_age,
@@ -1395,7 +1396,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &cfg.map.cluster,
         map::anchors(&cfg.map.keys),
         dev_build(),
-        Some(first_dir.clone()),
+        Some(home.clone()),
     )));
     let control = Arc::new(control);
     control.start().await;
@@ -1440,8 +1441,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     };
 
     // the release floor: what runs now raises it
-    let floor_path = first_dir.join(release_floor::FILE);
+    let floor_path = home.join(release_floor::FILE);
     let mut floor = release_floor::Floor::load(&floor_path);
+    // a floor another disk kept higher (written there while it mounted first) still counts
+    raise_floor_from(&mut floor, &floor_path, &dirs);
     if let Some(why) = &floor.unreadable {
         crate::event!(
             log::Level::Error,
@@ -1488,7 +1491,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving).
     // The log and meta.db live on the SSD when node.toml names one, the log mirrored on a data
     // disk; a broken meta.db comes back from the newest verified snapshot.
-    let meta_paths = placed::meta_paths(&cfg.meta, &dirs);
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     let fresh_log =
@@ -1746,6 +1748,135 @@ fn generation_overlap(configured: Option<i64>) -> i64 {
         Some(secs) if cfg!(feature = "dev") => secs.max(0),
         Some(secs) => secs.max(default),
         None => default,
+    }
+}
+
+/// The control tables' cache, in the node's state home ([`state_home`]).
+pub const CONTROL_CACHE_FILE: &str = "control-cache.json";
+
+/// The node's own state, relative to its home ([`state_home`]): what [`move_state_home`] carries
+/// over from the data disk that held it when the first mounted disk was its home.
+const STATE_FILES: [&str; 13] = [
+    CONTROL_CACHE_FILE,
+    control::PINS_FILE,
+    control::REMEMBERED_FILE,
+    map::MAP_FILE,
+    map::MAP_PINS_FILE,
+    map::MAP_KEYS_FILE,
+    release_floor::FILE,
+    pg::STATE_FILE,
+    pg::MAPS_FILE,
+    repair::AUDIT_FILE,
+    status::UNSENT_FILE,
+    crate::util::dns::CACHE_FILE,
+    tls_node::KEY_FILE,
+];
+
+/// node.toml's `[meta]` as this start can use it: `dir` (the metadata SSD) only when something is
+/// mounted there. Under init an SSD that did not mount leaves an empty directory on the root file
+/// system (RAM): then the metadata goes on from its mirror on the data disks, with an event.
+fn mounted_meta(meta: &azlin_proto::node_toml::MetaToml) -> azlin_proto::node_toml::MetaToml {
+    let Some(dir) = meta.dir.as_deref().filter(|d| !d.trim().is_empty()) else {
+        return meta.clone();
+    };
+    if !upgrade::under_init() || is_mount_point(std::path::Path::new(dir)) {
+        return meta.clone();
+    }
+    crate::event!(
+        log::Level::Error,
+        "meta_corrupt",
+        "the metadata SSD ({dir}, label azlin-meta) is not mounted: the metadata goes on from its mirror on the data disks until it is back"
+    );
+    azlin_proto::node_toml::MetaToml {
+        dir: None,
+        mirror: meta.mirror.clone(),
+    }
+}
+
+/// Whether `p` is a mount point: it is on another device than its parent.
+fn is_mount_point(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(p), p.parent().map(std::fs::metadata)) {
+        (Ok(m), Some(Ok(parent))) => m.dev() != parent.dev(),
+        _ => false,
+    }
+}
+
+/// The node's state home: the disk that holds its metadata (`meta/`'s parent: the SSD, or the data
+/// disk whose `meta/` is the group's), placed by what the disks hold (`placed::meta_paths`).
+fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<PathBuf> {
+    meta.dir
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| dirs.first().cloned())
+        .ok_or_else(|| anyhow::anyhow!("no usable data directory"))
+}
+
+/// Carries each of [`STATE_FILES`] that `home` lacks over from the data disk with its newest copy:
+/// the disk that mounted first kept them before (R01), so a node's trust pins, release floor and
+/// TLS key survive the move to its home.
+fn move_state_home(home: &std::path::Path, dirs: &[PathBuf]) {
+    /// The largest state file carried over (the control cache is the big one).
+    const MAX: u64 = 256 << 20;
+    for name in STATE_FILES {
+        let to = home.join(name);
+        if to.exists() {
+            continue;
+        }
+        let newest = dirs
+            .iter()
+            .filter(|d| d.as_path() != home)
+            .map(|d| d.join(name))
+            .filter_map(|p| {
+                let at = std::fs::symlink_metadata(&p).ok()?;
+                (at.is_file()).then(|| (at.modified().ok(), p))
+            })
+            .max_by_key(|(at, _)| *at);
+        let Some((_, from)) = newest else {
+            continue;
+        };
+        let copied = crate::util::safe_fs::read_regular(&from, MAX).and_then(|b| {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::util::safe_fs::write_atomic_mode(&to, &b, 0o600)
+        });
+        match copied {
+            Ok(()) => log::warn!(target: "azlin::meta", "{} carried over to {} (the node's state lives beside its metadata now)", from.display(), to.display()),
+            Err(e) => log::warn!(target: "azlin::meta", "{} not carried over to {}: {e}", from.display(), to.display()),
+        }
+    }
+}
+
+/// Raises `floor` (kept at `path`) to a higher one another data disk kept: a disk that mounted
+/// first held the node's floor once, and a floor never goes down (R01).
+fn raise_floor_from(floor: &mut release_floor::Floor, path: &std::path::Path, dirs: &[PathBuf]) {
+    if floor.unreadable.is_some() {
+        return;
+    }
+    let mut raised = false;
+    for d in dirs {
+        let other_path = d.join(release_floor::FILE);
+        if other_path == path {
+            continue;
+        }
+        let other = release_floor::Floor::load(&other_path);
+        let Some(h) = other.highest.as_deref().filter(|_| other.unreadable.is_none()) else {
+            continue;
+        };
+        let higher = match floor.highest.as_deref() {
+            Some(cur) => azlin_proto::release::is_downgrade(cur, h),
+            None => azlin_proto::release::version_key(h).is_some(),
+        };
+        if higher {
+            floor.highest = Some(h.to_string());
+            raised = true;
+        }
+    }
+    if raised {
+        if let Err(e) = floor.save(path) {
+            log::warn!(target: "azlin::upgrade", "{}: {e}", path.display());
+        }
     }
 }
 

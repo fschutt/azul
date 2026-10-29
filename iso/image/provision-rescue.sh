@@ -14,7 +14,11 @@
 #                          server whose disks are all HDDs, without it one disk holds only the
 #                          300 MiB image). The data disks are numbered from 1 then.
 #   KEEP_DATA=1            `node move --keep-data` (§7.14): a filesystem that already carries an
-#                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it).
+#                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it),
+#                          and so is the metadata SSD's azlin-meta.
+#   META_DISK=/dev/X       the server's SSD for the metadata group (`--meta-disk`, REVIEW27 R01): XFS
+#                          azlin-meta, which init mounts at /data/azlin-meta (node.toml [meta] dir).
+#                          Unset: the metadata stays on the data disks.
 #   IMAGE_SHA256=<hex>     the SHA-256 of the compressed image, as the signed manifest lists it (required);
 #                          checked before a byte is written.
 #   BOOT_ARGS="..."        the server's profile's boot arguments (its consoles): they replace the console
@@ -31,6 +35,7 @@ BOOT_DATA="${BOOT_DATA:-0}"
 KEEP_DATA="${KEEP_DATA:-0}"
 IMAGE_SHA256="${IMAGE_SHA256:?IMAGE_SHA256 is required: the disk image is checked against its signed hash}"
 BOOT_ARGS="${BOOT_ARGS:-}"
+META_DISK="${META_DISK:-}"
 # GPT partition 3 of the boot disk starts at 1 GiB (sector 2097152 of 512 bytes): the same start on
 # every run, so `node move --keep-data` finds the filesystem where it left it.
 DATA_START=2097152
@@ -52,10 +57,18 @@ for d in "${DATA_DISKS[@]}"; do
   [ -b "$d" ] || die "data disk $d is not a block device"
   [ "$(readlink -f "$d")" != "$BOOT_REAL" ] || die "data disk $d is the boot disk $BOOT_DISK"
 done
+if [ -n "$META_DISK" ]; then
+  [ -b "$META_DISK" ] || die "META_DISK $META_DISK is not a block device"
+  META_REAL="$(readlink -f "$META_DISK")"
+  [ "$META_REAL" != "$BOOT_REAL" ] || die "META_DISK $META_DISK is the boot disk $BOOT_DISK"
+  for d in "${DATA_DISKS[@]}"; do
+    [ "$(readlink -f "$d")" != "$META_REAL" ] || die "META_DISK $META_DISK is the data disk $d"
+  done
+fi
 
 echo "== disks in this server:"
 lsblk -d -o NAME,SIZE,ROTA,TRAN,MODEL,SERIAL
-echo "== boot disk $BOOT_DISK ($BOOT_REAL), data partition on it: $BOOT_DATA; data disks ${DATA_DISKS[*]:-none}"
+echo "== boot disk $BOOT_DISK ($BOOT_REAL), data partition on it: $BOOT_DATA; data disks ${DATA_DISKS[*]:-none}; metadata SSD ${META_DISK:-none}"
 [ -d /sys/firmware/efi ] && echo "== firmware: UEFI" || echo "== firmware: legacy BIOS (Limine handles both)"
 
 # the image azctl copied here, checked before anything is written
@@ -120,6 +133,15 @@ for d in "${DATA_DISKS[@]}"; do
   fi
   i=$((i+1))
 done
+# the metadata SSD (R01): its own label, never a data disk's; kept on KEEP_DATA=1 when it is one
+if [ -n "$META_DISK" ]; then
+  label="$(blkid -s LABEL -o value "$META_DISK" 2>/dev/null || true)"
+  if [ "$KEEP_DATA" = "1" ] && [ "$label" = azlin-meta ]; then
+    echo "== keeping $META_DISK ($label)"
+  else
+    mkfs.xfs -q -f -L azlin-meta -m crc=1,finobt=1 "$META_DISK"
+  fi
+fi
 sync
 echo "== provisioned; rebooting"
 reboot
