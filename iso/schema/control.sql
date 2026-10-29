@@ -8,7 +8,7 @@ create table if not exists blocks (
   endpoint text not null,               -- public base URL, e.g. https://b1.s3.azlin.io (phase 0: http://127.0.0.1:9000)
   box_pubkey text not null,             -- X25519, base64; secrets are sealed to this
   k integer not null default 2, m integer not null default 1,
-  backend text not null default 'local',  -- 'local' (volumes + EC) | 'remote-s3' (B2 overflow, §7.10)
+  backend text not null default 'local',  -- 'local' (volumes + EC) | 'remote-s3' (the overflow block's S3 bucket, §7.10)
   created_at integer not null,
   sig text);                            -- AZLINSEC17: a token-master generation's signature (rowsig.rs)
 create table if not exists nodes (
@@ -23,15 +23,15 @@ create table if not exists nodes (
   desired_release text,                 -- M7
   site text,                            -- §7.14: where the server is (a sites row); null = unknown
   profile text,                         -- the hardware profile of this server (a hw_profiles slug): which image it runs; signed with the row
-  datacenter text,                      -- the building (Hetzner `dc`, e.g. FSN1-DC14): the failure domain
+  datacenter text,                      -- the building, as the provider names it: the failure domain
   created_at integer not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text,                             -- a token-master generation's signature (rowsig.rs)
   unique(block_id, slot));
-create table if not exists sites (      -- §7.14: a Hetzner location or our own rack; placement and migration
+create table if not exists sites (      -- §7.14: a provider's location or our own rack; placement and migration
   name text primary key,
-  provider text not null default 'hetzner-robot',  -- hetzner-robot | hetzner-cloud | own
-  location text,                        -- fsn1, or where the rack stands
+  provider text not null default '',    -- the site's provider (its name in `azctl providers list`), own: our own rack
+  location text,                        -- the provider's location code, or where the rack stands
   profile text not null default '',     -- the default hardware profile of servers at this site (empty: none, `server add` needs one)
   weight integer not null default 100,  -- placement preference for new buckets (0 = never)
   draining integer not null default 0,  -- 1: no new buckets here; `site drain --move` moves the old ones away

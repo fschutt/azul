@@ -669,7 +669,7 @@ mod tests {
             "2026-10-10T12:00:00.123Z INFO  [n1] started: release v0.9.3 on s3 0.0.0.0:9000",
             "boot 6c2e1f7a-1b2c-4d5e-8f90-123456789abc phase serving",
             "[    5.140900] NET: Registered PF_PACKET protocol family",
-            "sntp: ntp1.hetzner.de: 1790000000 (was 1789999999, +1 s)",
+            "sntp: 0.pool.ntp.org: 1790000000 (was 1789999999, +1 s)",
             "ThreadPoolBuildError at upgrade v2.1.0 (slot b)",
             "",
         ] {

@@ -30,15 +30,16 @@ use super::control::{Ctl, SCHEMA_SQL};
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
 /// beyond control.sql's additive apply; a comment alone when nothing) and pin [`SCHEMA_SHA256`].
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
-pub const SCHEMA_SHA256: &str = "332bdf0bfc851f7d9d07efc79046a846c532af93c34d7014e89c267ab2ce7285";
+pub const SCHEMA_SHA256: &str = "1c346f3e54af38cbeb7a736977a33af1b1ff608b64ae6f8e3d64e87085b10cd2";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
     (1, include_str!("../../../../schema/migrations/001.sql")),
     (2, include_str!("../../../../schema/migrations/002.sql")),
+    (3, include_str!("../../../../schema/migrations/003.sql")),
 ];
 
 /// What a database says about its schema.
@@ -70,7 +71,11 @@ pub fn verdict(found: Found, ours: i64) -> Verdict {
 
 /// The steps a database at `from` runs to reach [`VERSION`], in order; the first one missing is
 /// an error that names it.
-pub fn steps_after(from: i64, steps: &[(i64, &'static str)], to: i64) -> Result<Vec<&'static str>, String> {
+pub fn steps_after(
+    from: i64,
+    steps: &[(i64, &'static str)],
+    to: i64,
+) -> Result<Vec<&'static str>, String> {
     ((from + 1)..=to)
         .map(|n| {
             steps
@@ -157,7 +162,11 @@ pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
         .query("select version from schema_meta where id = 1", vec![])
         .await
     {
-        Ok(rows) if !rows.is_empty() => return Ok(Found::At(rows.iter().next().map(|r| r.i64("version")).unwrap_or(0))),
+        Ok(rows) if !rows.is_empty() => {
+            return Ok(Found::At(
+                rows.iter().next().map(|r| r.i64("version")).unwrap_or(0),
+            ))
+        }
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
         Err(e) => return Err(e.into()),
@@ -227,7 +236,10 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     }
     ctl.client.add_missing_columns(SCHEMA_SQL).await?;
     for sql in steps {
-        let stmts: Vec<Stmt> = split_sql(sql).into_iter().map(|s| Stmt::new(s, vec![])).collect();
+        let stmts: Vec<Stmt> = split_sql(sql)
+            .into_iter()
+            .map(|s| Stmt::new(s, vec![]))
+            .collect();
         if !stmts.is_empty() {
             ctl.client.transaction(&stmts).await?;
         }
@@ -258,7 +270,11 @@ pub fn kept_path(state: &std::path::Path, from: i64, now: i64) -> PathBuf {
 pub async fn keep_copy(ctl: &Ctl, from: i64) -> anyhow::Result<PathBuf> {
     let kept = kept_path(&super::dev::state_dir(), from, azinit::util::now());
     let path = kept.display().to_string();
-    if let Err(e) = ctl.client.execute("vacuum into ?", azlin_proto::args![path]).await {
+    if let Err(e) = ctl
+        .client
+        .execute("vacuum into ?", azlin_proto::args![path])
+        .await
+    {
         return Err(anyhow::Error::new(Mismatch(format!(
             "the local control database is from an older AzCtl (schema version {from}; this one knows {VERSION}) and no copy of it could be kept ({e}), so it was left as it is: wipe the local stack and start it again"
         ))));
@@ -288,11 +304,17 @@ pub async fn rebuild(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
                 "view" => 1,
                 _ => 2,
             };
-            (order, format!("drop {kind} if exists \"{}\"", name.replace('"', "\"\"")))
+            (
+                order,
+                format!("drop {kind} if exists \"{}\"", name.replace('"', "\"\"")),
+            )
         })
         .collect();
     drops.sort();
-    let stmts: Vec<Stmt> = drops.into_iter().map(|(_, s)| Stmt::new(s, vec![])).collect();
+    let stmts: Vec<Stmt> = drops
+        .into_iter()
+        .map(|(_, s)| Stmt::new(s, vec![]))
+        .collect();
     if !stmts.is_empty() {
         ctl.client.transaction(&stmts).await?;
     }

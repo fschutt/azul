@@ -1821,7 +1821,7 @@ impl Offsite {
     }
 }
 
-/// The HTTP client for the target `cfg` names: it trusts the Storage Box's DigiCert roots, or the
+/// The HTTP client for the target `cfg` names: it trusts DigiCert's roots, or the
 /// roots `[offsite] roots` names, and nothing else. The WebDAV password goes over this connection,
 /// so a certificate from any other CA must not be enough to receive it. An error when the roots do
 /// not load: then there is no client, never one that trusts the public set instead.

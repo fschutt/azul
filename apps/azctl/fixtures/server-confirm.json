@@ -313,7 +313,7 @@
    "level": "amber",
    "title": "node firewall off",
    "detail": "The node serves behind mutual TLS and its admin token, but every port is reachable unless the provider's firewall closes them.",
-   "fix": "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall."
+   "fix": "Turn on the node firewall (`azctl firewall enable`) or configure the provider's firewall."
   },
   {
    "id": "rule",

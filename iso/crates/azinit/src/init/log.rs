@@ -2,8 +2,8 @@
 //! sends to Turso: init's own lines, the kernel's from `/dev/kmsg`, and what s3d and logship print
 //! on stdout and stderr. Each line is scrubbed of secrets and customer data first (`scrub.rs`).
 //!
-//! init's and the children's lines also go to the console (the serial line, or Hetzner's KVM
-//! console). init's own lines go to `/dev/kmsg` too, so they show in dmesg and in s3d's
+//! init's and the children's lines also go to the console (the serial line, or a provider's
+//! remote console). init's own lines go to `/dev/kmsg` too, so they show in dmesg and in s3d's
 //! `/admin/logs`. They use kmsg levels 5 and 6, below the console level (`loglevel=5`), so the
 //! kernel does not print them on the console a second time.
 //!
@@ -345,7 +345,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).ok()
     }
 
-    /// A console that takes nothing, like Hetzner's KVM console after a Ctrl-S or a slow serial
+    /// A console that takes nothing, like a remote KVM console after a Ctrl-S or a slow serial
     /// line after a burst, must not stop init, nor s3d, whose lines init forwards.
     #[test]
     fn a_console_that_does_not_drain_never_blocks_a_writer() {

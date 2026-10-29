@@ -1,5 +1,5 @@
 //! Brings up the network with nothing but system calls: interfaces up, DHCP (a small client over a
-//! UDP socket), static addresses with on-link gateways (Hetzner's point-to-point /32 setup), IPv6,
+//! UDP socket), static addresses with on-link gateways (a dedicated server's point-to-point /32 setup), IPv6,
 //! routes through `ioctl`, and `/etc/resolv.conf`. The image has no `ip` tool and no DHCP daemon.
 
 use std::io;
@@ -114,7 +114,7 @@ pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
     s.add_addr(addr, prefix, ifindex(iface)?)
 }
 
-/// Adds the IPv6 default route via `gw` (on Hetzner usually the link-local `fe80::1`), with
+/// Adds the IPv6 default route via `gw` (on a dedicated server usually the link-local `fe80::1`), with
 /// metric 1024, the kernel's default for IPv6.
 pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
     let s = Inet6Ioctl::open()?;
@@ -650,9 +650,10 @@ pub fn apply_lease(iface: &str, lease: &Lease) -> io::Result<()> {
     Ok(())
 }
 
-/// The resolver `/etc/resolv.conf` starts with when node.toml and the DHCP lease name none: Hetzner's
-/// (it answers inside Hetzner's network only; Quad9 and Cloudflare follow it).
-const DEFAULT_RESOLVER: Ipv4Addr = Ipv4Addr::new(185, 12, 64, 1);
+/// The resolver `/etc/resolv.conf` starts with when node.toml and the DHCP lease name none:
+/// Google's public one (Quad9 and Cloudflare follow it; a provider's own resolver goes in
+/// node.toml's `dns`).
+const DEFAULT_RESOLVER: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 /// The public resolvers after it: Quad9 and Cloudflare, as s3d's fallback (`util::dns`).
 const PUBLIC_RESOLVERS: [Ipv4Addr; 2] = [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(1, 1, 1, 1)];
 /// musl reads at most three `nameserver` lines (MAXNS) and asks them in parallel.
@@ -754,7 +755,7 @@ fn take_lease(
     leases.push((iface.to_string(), lease));
 }
 
-/// Configures every `[[net]]` of node.toml. With none (Hetzner Cloud, QEMU), it tries DHCP on up to
+/// Configures every `[[net]]` of node.toml. With none (a cloud's virtual server, QEMU), it tries DHCP on up to
 /// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use
 /// and the leases, for renewal.
 pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
@@ -764,7 +765,7 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
         initwarn!("lo: up: {e}");
     }
     if nets.is_empty() {
-        // No [[net]] (Hetzner Cloud, QEMU): DHCP on the interfaces in order until one answers.
+        // No [[net]] (a cloud's virtual server, QEMU): DHCP on the interfaces in order until one answers.
         let candidates = interfaces();
         for c in &candidates {
             if let Err(e) = link_up(c) {
@@ -965,8 +966,8 @@ mod tests {
         assert_eq!(resolv_conf_servers(&mixed), mixed);
         assert_eq!(
             resolv_conf_servers(&[]),
-            mixed,
-            "nothing named: Hetzner's resolver first"
+            s(&["8.8.8.8", "9.9.9.9", "1.1.1.1"]),
+            "nothing named: three public operators"
         );
         // a DHCP lease's resolver (QEMU's) first
         assert_eq!(

@@ -30,7 +30,7 @@ pub struct NodeToml {
     pub net: Vec<Net>,
     /// The resolvers: `init` writes them (with Quad9 and Cloudflare, three operators) into
     /// `/etc/resolv.conf`, and they are s3d's primary tier (PLAN §4.8 "DNS"). An address, or
-    /// `ip:port` (s3d only). Empty: the DHCP lease's, else Hetzner's.
+    /// `ip:port` (s3d only). Empty: the DHCP lease's, else the public resolvers of `init`.
     #[serde(default)]
     pub dns: Vec<String>,
     /// s3d's fallback resolvers when `dns` fails (`azinit::util::dns`): `udp://`, `tcp://`,
@@ -120,7 +120,7 @@ pub struct OffsiteToml {
     #[serde(default)]
     pub password: Option<String>,
     /// The roots (PEM) the target's certificate must chain to, replacing the compiled-in DigiCert
-    /// roots a Storage Box is served under: a WebDAV target under another CA. Empty: DigiCert's.
+    /// roots: a WebDAV target under another CA. Empty: DigiCert's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<String>,
     /// The group directory a restore starts at (`groups/000001-<id>/`, or "" for the copy's root):
@@ -277,20 +277,21 @@ impl Default for Firewall {
     }
 }
 
-/// The vSwitch MTU Hetzner documents for a VLAN between dedicated servers.
+/// The MTU of the private network unless set: what the smallest of the providers' private VLANs
+/// carry (1400), so a frame never outgrows the network it crosses.
 pub const DEFAULT_VSWITCH_MTU: u16 = 1400;
 
 fn default_vswitch_mtu() -> u16 {
     DEFAULT_VSWITCH_MTU
 }
 
-/// The vSwitch (opt-in): Robot's VLAN between the block's
+/// The vSwitch (opt-in): a provider's private VLAN between the block's
 /// dedicated servers. init brings up `vlan<id>` on the uplink with `address`; the cluster port
 /// is dialed at a peer's private address when both nodes have one (Turso `node_config`
 /// `vswitch_addr:<node id>`), else at its public one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Vswitch {
-    /// The VLAN id Robot shows for the vSwitch (4000-4091).
+    /// The VLAN id the provider shows for the private network.
     pub vlan_id: u16,
     /// This node's address on it with its prefix (`10.42.0.11/24`).
     pub address: String,
@@ -450,12 +451,13 @@ pub struct Dev {
     pub admin_token_lifetime_secs: Option<i64>,
 }
 
-/// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
+/// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own
+/// servers go in `node.toml`'s `ntp` (`envs.<env>.ntp` at provisioning).
 pub const DEFAULT_NTP: [&str; 4] = [
-    "ntp1.hetzner.de",
-    "ntp2.hetzner.com",
-    "ntp3.hetzner.net",
-    "pool.ntp.org",
+    "0.pool.ntp.org",
+    "1.pool.ntp.org",
+    "2.pool.ntp.org",
+    "3.pool.ntp.org",
 ];
 
 /// The NTP servers asked by address after the named ones, for when DNS fails at boot (TLS needs the
@@ -803,7 +805,7 @@ mod tests {
         assert_eq!(back.firewall, n.firewall);
         assert_eq!(back.vswitch, n.vswitch);
         let v: Vswitch = toml::from_str("vlan_id = 4001\naddress = \"10.42.0.1/24\"\n").unwrap();
-        assert_eq!(v.mtu, 1400, "Hetzner's vSwitch MTU unless set");
+        assert_eq!(v.mtu, 1400, "the private network's MTU unless set");
     }
 
     #[test]

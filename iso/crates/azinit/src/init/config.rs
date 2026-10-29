@@ -1,6 +1,8 @@
 //! Finds `node.toml`, the node's configuration. init tries three places in order: QEMU's fw_cfg
 //! (the local dev VMs), the boot partition (ESP) labelled `AZLINESP`, and, once DHCP has given the
-//! node an address, the Hetzner Cloud metadata service.
+//! node an address, a cloud's link-local metadata service (the server's user data at the
+//! EC2-style `/latest/user-data`). Provisioning writes node.toml to the ESP, so the metadata
+//! service is the fallback of a server created with its node.toml as user data.
 //!
 //! s3d may ask to change node.toml while the node runs. It cannot write the ESP itself, so it
 //! leaves requests in a directory and init applies them ([`answer_node_toml_changes`]).
@@ -16,7 +18,7 @@ use super::disks;
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
 pub const ESP_MOUNT: &str = "/boot/esp";
 pub const METADATA_URL: &str = "169.254.169.254:80";
-pub const METADATA_PATH: &str = "/hetzner/v1/userdata";
+pub const METADATA_PATH: &str = "/latest/user-data";
 
 /// Where node.toml came from. [`answer_node_toml_changes`] uses it to decide whether a change can
 /// be stored at all.
@@ -26,7 +28,7 @@ pub enum Source {
     FwCfg,
     /// `azlin/node.toml` on the ESP. The only source init can write changes back to.
     Esp,
-    /// The Hetzner Cloud metadata service. The node cannot change it.
+    /// A cloud's metadata service. The node cannot change it.
     Metadata,
 }
 
@@ -109,7 +111,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     let refuse = match source {
         Some(Source::Esp) => None,
         Some(Source::FwCfg) => Some("node.toml comes from QEMU's fw_cfg: change it on the host"),
-        Some(Source::Metadata) => Some("node.toml comes from the Hetzner Cloud metadata service"),
+        Some(Source::Metadata) => Some("node.toml comes from the cloud's metadata service"),
         None => Some("this node has no node.toml"),
     };
     if let Some(why) = refuse {
@@ -208,7 +210,7 @@ fn sweep_non_regular(dir: &std::path::Path) {
     }
 }
 
-/// node.toml from the Hetzner Cloud metadata service: the server's `user_data`, over plain HTTP on
+/// node.toml from a cloud's metadata service: the server's user data, over plain HTTP on
 /// the link-local address. Needs the network.
 pub fn metadata() -> Option<(Source, String)> {
     let addr: std::net::SocketAddr = METADATA_URL.parse().ok()?;
@@ -288,7 +290,7 @@ control_token = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicncifQ.c2ln"
 admin_token_sha256 = "9f2c"
 master_keys = ["g0:AAAA"]
 dns = ["185.12.64.1", "9.9.9.9"]
-ntp = ["ntp1.hetzner.de"]
+ntp = ["ntp.example"]
 
 [[net]]
 iface = "eth0"

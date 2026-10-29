@@ -23,7 +23,8 @@ pub struct Block {
     pub k: u32,
     pub m: u32,
     pub created_at: i64,
-    /// `local` (volumes + erasure coding) or `remote-s3` (the B2 overflow backend, §7.10).
+    /// `local` (volumes + erasure coding) or `remote-s3` (the overflow block's bucket at an
+    /// S3-compatible service, §7.10).
     #[serde(default = "default_backend")]
     pub backend: String,
 }
@@ -44,7 +45,7 @@ impl Block {
     }
 }
 
-/// A place where servers stand (§7.14): a Hetzner location or our own rack. Placement of new buckets
+/// A place where servers stand (§7.14): a provider's location or our own rack. Placement of new buckets
 /// prefers sites by `weight`; `draining` sites take no new buckets and `site drain --move` empties them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Site {
@@ -88,8 +89,8 @@ pub struct Node {
     /// Serialized as `target`, the name of contract 1 and of the control caches on the nodes' disks.
     #[serde(default, rename = "target", alias = "profile")]
     pub profile: Option<String>,
-    /// The building the server stands in (Hetzner's `dc`, e.g. `FSN1-DC14`; a Cloud server's
-    /// datacenter): with the site, the failure domain of [`placement`].
+    /// The building the server stands in, as its provider names it (`DC-A-14`): with the site,
+    /// the failure domain of [`placement`].
     #[serde(default)]
     pub datacenter: Option<String>,
 }
@@ -605,7 +606,7 @@ pub struct ControlSnapshot {
     pub share_grants: Vec<ShareGrant>,
 }
 
-/// A node's failure domain: its site and its datacenter (`fsn1/FSN1-DC14`); `None` when no
+/// A node's failure domain: its site and its datacenter (`site-a/DC-A-14`); `None` when no
 /// datacenter is recorded.
 pub fn failure_domain(n: &Node) -> Option<String> {
     let dc = n.datacenter.as_deref().filter(|d| !d.is_empty())?;
@@ -1018,7 +1019,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, dc)| Node {
-                site: Some("fsn1".into()),
+                site: Some("site-a".into()),
                 datacenter: dc.map(String::from),
                 ..node(i as i64 + 1, i as u32)
             })
@@ -1040,7 +1041,7 @@ mod tests {
             &placed(&[Some("DC1"), Some("DC1"), Some("DC2")]),
         );
         assert!(!p.survives_datacenter_loss);
-        assert!(p.verdict.contains("fsn1/DC1"), "{}", p.verdict);
+        assert!(p.verdict.contains("site-a/DC1"), "{}", p.verdict);
         // 4+2 split 3+3 over two buildings: 3 left < 4 needed (the user's question)
         let two = [
             Some("A"),
@@ -1052,7 +1053,7 @@ mod tests {
         ];
         let p = placement(&block_kn(4, 2), &placed(&two));
         assert!(!p.survives_datacenter_loss, "{}", p.verdict);
-        assert_eq!(p.per_datacenter.get("fsn1/A"), Some(&3));
+        assert_eq!(p.per_datacenter.get("site-a/A"), Some(&3));
         // 4+2 over three buildings, two each: 4 left, and 4 of 6 Raft voters
         let three = [
             Some("A"),
@@ -1198,9 +1199,7 @@ pub mod rows {
     pub fn row_site(r: Row<'_>) -> Site {
         Site {
             name: r.str("name"),
-            provider: r
-                .opt_str("provider")
-                .unwrap_or_else(|| "hetzner-robot".into()),
+            provider: r.opt_str("provider").unwrap_or_default(),
             location: r.opt_str("location"),
             // none recorded: a server there needs --profile
             profile: r

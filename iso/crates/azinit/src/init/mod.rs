@@ -2,7 +2,7 @@
 //!
 //! 1. The early mounts (`/proc`, `/sys`, `/dev`, `/run`, ...), the log ring and the kernel log.
 //! 2. The hardware watchdog, before anything that can hang.
-//! 3. node.toml, from fw_cfg, the ESP or the Hetzner Cloud metadata service.
+//! 3. node.toml, from fw_cfg, the ESP or a cloud's metadata service.
 //! 4. The network (DHCP, or static addresses with on-link gateways), then the optional VLAN and
 //!    firewall.
 //! 5. logship, the clock (SNTP) and the data disks.

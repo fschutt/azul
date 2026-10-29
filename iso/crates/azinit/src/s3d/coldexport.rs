@@ -1,6 +1,6 @@
 //! Cold retention export. Buckets with a retention of a year or more send the pieces of their cold
-//! tombstones out, in bundles per block, to Glacier-class storage (OVHcloud Cold Archive first, AWS
-//! Glacier Deep Archive second). The pieces are already encrypted and erasure coded. A bundle is
+//! tombstones out, in bundles per block, to Glacier-class storage at an S3-compatible cold-archive
+//! service. The pieces are already encrypted and erasure coded. A bundle is
 //! one object (`cold/<block>/<day>/<pass start>-<seq>.bundle`: `AZCB` and then records of chunk id,
 //! slot, length and bytes) plus its index (`.index.json`). `cold_bundles` in Turso records what
 //! went out.

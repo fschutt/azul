@@ -1,6 +1,6 @@
 //! How a shutdown or a reboot is asked for. There are two ways in:
 //!
-//! - The power button, read over evdev. Hetzner Cloud's "shutdown" and QEMU's `system_powerdown`
+//! - The power button, read over evdev. A cloud console's "shutdown" and QEMU's `system_powerdown`
 //!   both press the ACPI button; on arm64 `virt` it is a gpio-keys device.
 //! - Signals to PID 1. SIGTERM and SIGPWR power off, SIGINT (ctrl-alt-del) and SIGUSR1 reboot,
 //!   SIGUSR2 kexecs into a staged kernel, and SIGCHLD means a child exited. SIGHUP asks for

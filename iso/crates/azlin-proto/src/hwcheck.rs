@@ -269,7 +269,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
             Level::Amber,
             "node firewall off".to_string(),
             "The node serves behind mutual TLS and its admin token, but every port is reachable unless the provider's firewall closes them.",
-            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall.",
+            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's firewall.",
         ),
     });
 

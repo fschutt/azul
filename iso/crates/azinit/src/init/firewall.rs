@@ -1,7 +1,7 @@
 //! The node firewall (node.toml `[firewall]`, on unless the local stack turns it off): one
 //! nf_tables table `inet azlin` that init applies through netlink ([`super::nl`]) right after the
-//! network is up, before s3d starts. The servers have no provider firewall in front (Robot's is
-//! not available with the 10G uplink), so this is the only filter. A release build keeps it on
+//! network is up, before s3d starts. A server may have no provider firewall in front (some are
+//! not available with a 10G uplink), so this is the filter every node has. A release build keeps it on
 //! whatever `enabled` says, and opens the admin port only to `admin_from` (none when it is
 //! empty); the local stack's switches (`enabled = false`, an empty `admin_from` meaning anyone)
 //! work in a dev build only (OD6, `azlin_proto::node_toml::Firewall::policy`).

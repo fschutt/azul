@@ -603,7 +603,7 @@ pub struct BurnInRow {
 /// What the operator keeps about a server: never in the map, sealed in `operator_inventory`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
-    /// `rackrental`, `leaseweb`, `hetzner`, `colo`, `other`.
+    /// The provider's name in the environment (`azctl providers list`); empty: not recorded.
     pub provider: String,
     /// The provider's order or contract number.
     #[serde(default)]
@@ -676,7 +676,7 @@ pub struct Asset {
     /// Months over which a straight-line write-off spreads the price.
     #[serde(default)]
     pub useful_life_months: Option<u32>,
-    /// `reverse-charge` (an EU supplier such as Rack Rental), `domestic-19`, `domestic-7`, `none`.
+    /// `reverse-charge` (a supplier in another EU country), `domestic-19`, `domestic-7`, `none`.
     #[serde(default)]
     pub vat_treatment: String,
     /// The operator's notes.

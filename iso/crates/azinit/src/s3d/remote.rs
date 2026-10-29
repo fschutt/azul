@@ -1,6 +1,6 @@
 //! The overflow backend. A block with `backend = "remote-s3"` keeps Raft and `meta.db` on its
-//! small nodes, but stores every 4 MiB chunk as one object in an external S3 bucket (Backblaze B2
-//! in production; `s3s-fs` or MinIO in tests). That bucket keeps its own redundancy, so a remote
+//! small nodes, but stores every 4 MiB chunk as one object in an external S3 bucket (a provider
+//! of type s3-compatible in production; `s3s-fs` or MinIO in tests). That bucket keeps its own redundancy, so a remote
 //! chunk is not erasure coded: it is a `ChunkRef` with `rot = REMOTE_ROT` and one locator on disk
 //! `remote`.
 //!

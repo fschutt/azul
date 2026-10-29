@@ -2,7 +2,7 @@
 //!
 //! s3d resolves every name it dials through this, not through musl's `getaddrinfo`: Turso, the
 //! token server, the release mirror and iroh's relays. `getaddrinfo` asks only `/etc/resolv.conf`'s
-//! servers and keeps nothing. When Hetzner's recursive resolvers fail, every Turso poll would fail,
+//! servers and keeps nothing. When the provider's recursive resolvers fail, every Turso poll would fail,
 //! and after 24 h the block would refuse writes. This resolver asks, in order:
 //!
 //! 1. the primary tier: node.toml `dns` (else the system's `/etc/resolv.conf`), plain DNS;

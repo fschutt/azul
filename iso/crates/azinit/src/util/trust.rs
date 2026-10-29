@@ -3,7 +3,7 @@
 //! The public web PKI is about 150 roots, and any one of them can issue a certificate for any
 //! name. Where the far end is known, a connection trusts only the roots that far end uses: the
 //! control plane and Turso's Platform API (Amazon), the ACME CA and iroh's relays (Let's Encrypt),
-//! the off-site copy (the Storage Box, DigiCert) and the default encrypted DNS fallback (Quad9 and
+//! the off-site copy (DigiCert, unless node.toml names its CA) and the default encrypted DNS fallback (Quad9 and
 //! Cloudflare: DigiCert and SSL.com). The rest keep the public set: far ends the operator chooses
 //! (an S3 provider, a release mirror, a DNS server), and downloads whose content is checked by
 //! signature or hash anyway. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
@@ -177,9 +177,9 @@ const ACME_PEMS: [&str; 2] = [
     include_str!("../../roots/ISRGRootX2.pem"),
 ];
 
-/// DigiCert's current roots, for the off-site copy: the Storage Box chains to Global Root G2 (via
-/// Thawte TLS RSA CA G1). G3 and the two G5 roots are the ones DigiCert issues under next, so a
-/// reissue at Hetzner does not stop the copy.
+/// DigiCert's current roots, for the off-site copy: a WebDAV target served under DigiCert chains
+/// to Global Root G2 (via Thawte TLS RSA CA G1). G3 and the two G5 roots are the ones DigiCert
+/// issues under next, so a reissue at the target's provider does not stop the copy.
 const OFFSITE_PEMS: [&str; 4] = [
     include_str!("../../roots/DigiCertGlobalRootG2.pem"),
     include_str!("../../roots/DigiCertGlobalRootG3.pem"),
@@ -242,7 +242,7 @@ impl TrustPolicy {
     }
 
     /// The off-site copy's: [`OFFSITE_PEMS`], or `override_pems` when node.toml `[offsite] roots`
-    /// names the CA of a target that is not a Storage Box.
+    /// names the CA of a target served under another CA.
     pub fn offsite(override_pems: &[String]) -> Result<TrustPolicy, String> {
         if override_pems.is_empty() {
             return certs_of(&OFFSITE_PEMS).map(TrustPolicy::Pinned);
@@ -507,9 +507,17 @@ mod tests {
         let r = PinReports::new();
         let line = r.report(Pinned::ControlPlane, 1000).expect("at once");
         assert!(line.contains("control_roots"), "{line}");
-        assert_eq!(r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS - 1), None);
-        assert!(r.report(Pinned::PublicDns, 1001).is_some(), "another far end");
-        assert!(r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS).is_some());
+        assert_eq!(
+            r.report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS - 1),
+            None
+        );
+        assert!(
+            r.report(Pinned::PublicDns, 1001).is_some(),
+            "another far end"
+        );
+        assert!(r
+            .report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS)
+            .is_some());
         assert_eq!(r.last(Pinned::PublicDns), Some(1001));
         assert!(refused_by_pin("invalid peer certificate: UnknownIssuer"));
         assert!(!refused_by_pin("invalid peer certificate: Expired"));
@@ -525,7 +533,11 @@ mod tests {
         let url = format!("https://localhost:{at_other}");
         let client =
             crate::util::http::control_client_trusting(&url, None, None, &[pinned.pem.clone()]);
-        let err = client.query("select 1", vec![]).await.unwrap_err().to_string();
+        let err = client
+            .query("select 1", vec![])
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("control_roots"), "{err}");
         assert!(PIN_REPORTS.last(Pinned::ControlPlane).is_some());
     }
@@ -543,7 +555,7 @@ mod tests {
         }
     }
 
-    /// The Storage Box is served under DigiCert (checked 2026-10-22: *.your-storagebox.de ->
+    /// The off-site target the decision was made for is served under DigiCert (checked 2026-10-22:
     /// Thawte TLS RSA CA G1 -> DigiCert Global Root G2). DigiCert's four current roots are pinned;
     /// node.toml `[offsite] roots` replaces them for a target under another CA.
     #[test]

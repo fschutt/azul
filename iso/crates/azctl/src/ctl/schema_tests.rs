@@ -106,7 +106,12 @@ where
         let addr = listener.local_addr().unwrap();
         let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
         tokio::spawn(crate::localdb::serve(listener, db));
-        f(Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, env)).await;
+        f(Ctl::with_token(
+            &format!("libsql://{addr}?tls=0"),
+            None,
+            env,
+        ))
+        .await;
     });
 }
 
@@ -151,12 +156,19 @@ fn an_older_trial_database_is_migrated_and_keeps_its_rows_and_old_columns() {
         assert_eq!(ids, vec!["rk_a"], "the oldest of the twice-held key stays");
         let n = ctl
             .client
-            .query("select target, profile from nodes where name = 'n1'", vec![])
+            .query(
+                "select target, profile from nodes where name = 'n1'",
+                vec![],
+            )
             .await
             .unwrap();
         let row = n.iter().next().expect("the node row stays");
         assert_eq!(row.str("profile"), "storage-x86-v1", "copied in its place");
-        assert_eq!(row.str("target"), "storage-x86-v1", "the old column stays (rollback)");
+        assert_eq!(
+            row.str("target"),
+            "storage-x86-v1",
+            "the old column stays (rollback)"
+        );
         assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
     });
 }
@@ -167,7 +179,10 @@ fn a_newer_database_is_refused_before_anything_is_read_or_written() {
     with_db(dir.path(), "live", |ctl| async move {
         ctl.apply_schema().await.unwrap();
         ctl.client
-            .execute("update schema_meta set version = ?", azlin_proto::args![VERSION + 1])
+            .execute(
+                "update schema_meta set version = ?",
+                azlin_proto::args![VERSION + 1],
+            )
             .await
             .unwrap();
         let err = gate(&ctl).await.unwrap_err();
@@ -219,7 +234,11 @@ fn a_trial_database_without_tables_is_not_set_up_until_schema_apply_sets_it_up()
         assert_eq!(t.kind, super::super::out::NOT_CONFIGURED);
         assert_eq!(t.peer, Some(super::super::out::Peer::ControlDb));
         assert!(format!("{err:#}").contains("schema apply"), "{err:#}");
-        assert_eq!(gate_for_apply(&ctl).await.unwrap(), Gated::Ready, "schema apply sets it up");
+        assert_eq!(
+            gate_for_apply(&ctl).await.unwrap(),
+            Gated::Ready,
+            "schema apply sets it up"
+        );
         ctl.apply_schema().await.unwrap();
         assert_eq!(version(&ctl).await, VERSION, "schema apply records it");
         assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);

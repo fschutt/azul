@@ -219,21 +219,15 @@ pub fn cluster_addrs(snap: &ControlSnapshot, node: &crate::control::Node) -> Vec
     out
 }
 
-/// The most VLAN ids Robot hands out for a vSwitch: 4000 to 4091.
-pub const HETZNER_VLAN_IDS: std::ops::RangeInclusive<u16> = 4000..=4091;
-
 /// A `[vswitch]` section a node can bring up: a VLAN id 1-4094, a private IPv4 address with a
 /// prefix of 8 to 30 bits, an MTU of 576 to 9000. The address and its prefix.
 pub fn validate_vswitch(v: &crate::node_toml::Vswitch) -> Result<(std::net::Ipv4Addr, u8), String> {
     if !(1..=4094).contains(&v.vlan_id) {
-        return Err(format!(
-            "vlan_id {} is no VLAN id (1-4094; Robot's vSwitch uses 4000-4091)",
-            v.vlan_id
-        ));
+        return Err(format!("vlan_id {} is no VLAN id (1-4094)", v.vlan_id));
     }
     if !(576..=9000).contains(&v.mtu) {
         return Err(format!(
-            "mtu {} is out of 576-9000 (Hetzner's vSwitch carries 1400)",
+            "mtu {} is out of 576-9000 (a provider's private network may carry no more than 1400)",
             v.mtu
         ));
     }
@@ -647,7 +641,7 @@ mod tests {
         assert!(validate_vswitch(&v(4000, "10.42.0.11/24", 100)).is_err());
         assert!(
             validate_vswitch(&v(100, "192.168.7.2/16", 9000)).is_ok(),
-            "not Hetzner's range, still a VLAN"
+            "any VLAN id from 1 to 4094"
         );
     }
 
