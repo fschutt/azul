@@ -335,7 +335,23 @@ impl ShardDisk {
             crate::event!(log::Level::Warn, "store_recovered", "{label}: {note}");
         }
         let current = match found.append {
-            Some((n, end)) => Some(volume::Volume::open(&shard_dir, n, end, cfg.volume_bytes)?),
+            Some((n, end)) => {
+                let v = volume::Volume::open(&shard_dir, n, end, cfg.volume_bytes)?;
+                match cfg.preallocate.then(|| v.preallocate_rest()) {
+                    Some(Err(e)) => {
+                        // no room for its preallocation: the next put makes a new volume, and a
+                        // disk without room for that is full, not failed
+                        crate::event!(
+                            log::Level::Warn,
+                            "shard_volume",
+                            "{label}: v{n:08x} lacks its preallocation and cannot get it ({e}); \
+                             new shards go to a new volume"
+                        );
+                        None
+                    }
+                    _ => Some(v),
+                }
+            }
             None => None,
         };
         let lookup = Index::open_reader(&index_path, icfg)?;

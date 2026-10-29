@@ -133,6 +133,17 @@ impl Volume {
         })
     }
 
+    /// Gives a volume that lacks its preallocation (a crash between its creation and its
+    /// `fallocate` left it short) the rest of it, synced: its appends must never meet a full
+    /// file system, which a failed write would take for a failed disk.
+    pub fn preallocate_rest(&self) -> io::Result<()> {
+        if self.file.metadata()?.len() >= self.capacity {
+            return Ok(());
+        }
+        preallocate_file(&self.file, self.capacity)?;
+        self.file.sync_all()
+    }
+
     /// Whether a needle with `len` payload bytes still fits.
     pub fn fits(&self, len: u32) -> bool {
         self.end
