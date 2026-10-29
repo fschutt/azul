@@ -281,6 +281,7 @@ impl RaftNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn pristine() -> Option<PeerRaft> {
         Some(PeerRaft {
@@ -296,6 +297,100 @@ mod tests {
             applied: 40,
             has_leader: true,
         })
+    }
+
+    fn test_net() -> network::Factory {
+        let control = crate::s3d::control::Control::new(
+            1,
+            None,
+            None,
+            azlin_proto::keys::BoxKey::generate(),
+            Duration::from_secs(10),
+            86_400,
+        );
+        network::Factory {
+            client: Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None).unwrap()),
+        }
+    }
+
+    fn put(key: &str, meta_bytes: usize) -> RaftRequest {
+        RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: azlin_proto::raft::ObjectMeta {
+                size: 1,
+                etag: "e".into(),
+                user_meta: vec![("x".into(), "y".repeat(meta_bytes))],
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(u64::MAX)),
+        }
+    }
+
+    /// M57: meta.db's disk fills under a running node and is freed again. The node stayed broken
+    /// ("database or disk is full") until it was restarted. Now the entry that met the full disk
+    /// stops the core with nothing of it kept; once there is room the core starts again by
+    /// itself, applies that entry (never skips it) and takes writes again.
+    #[tokio::test]
+    async fn a_full_meta_disk_freed_again_lets_the_node_go_on_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm.clone())
+            .await
+            .unwrap();
+        node.initialize(BTreeMap::from([(1, BasicNode::new("127.0.0.1:1"))]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !node.is_leader().await {
+            assert!(tokio::time::Instant::now() < deadline, "no leader");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let r = node.propose(put("k1", 10)).await;
+        assert!(matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        // the disk is full: meta.db gets no page more
+        {
+            let db = sm.lock();
+            let pages: i64 = db
+                .conn
+                .query_row("pragma page_count", [], |r| r.get(0))
+                .unwrap();
+            db.conn
+                .execute_batch(&format!("pragma max_page_count = {pages}"))
+                .unwrap();
+        }
+        let r = node.propose(put("k2", 256 << 10)).await;
+        assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
+        // space is freed
+        sm.lock()
+            .conn
+            .execute_batch("pragma max_page_count = 1073741823")
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match node.propose(put("k3", 10)).await {
+                Ok(RaftResponse::Written { .. }) => break,
+                other => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the node did not go on: {other:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+        let db = sm.lock();
+        assert!(
+            db.object("b", "k2", false).unwrap().is_some(),
+            "the entry the full disk held up applied: never skipped"
+        );
+        assert!(db.object("b", "k3", false).unwrap().is_some());
+        drop(db);
+        node.shutdown().await;
     }
 
     /// openraft 0.9's `Config::default()` runs clap's argument parser, which links clap, byte-unit
