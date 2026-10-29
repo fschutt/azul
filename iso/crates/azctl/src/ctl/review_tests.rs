@@ -126,13 +126,14 @@ fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_on
     let mut prov = out::Action::new(
         "node provision",
         true,
-        "Provision Robot server #2345 as n3r into block b1 slot 2 (wipes its disks)",
+        "Provision server #2345 at dc1 as n3r into block b1 slot 2 (wipes its disks)",
     );
     prov.destructive = true;
     prov.steps
         .push("register node n3r in block b1 slot 2 (seed, node.toml, ...)".into());
     prov.warnings.push("the image is not checked".into());
-    let a = super::fleet::replace_plan(prov, "n3", "b1", 2, "2345", true);
+    let new = super::fleet::Server::dedicated("dc1", "2345");
+    let a = super::fleet::replace_plan(prov, "n3", "b1", 2, &new, true);
     assert_eq!(a.action, "node replace");
     assert!(a.dry_run, "still a plan");
     assert!(a.destructive);
@@ -200,6 +201,7 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
     };
     assert_eq!(
         super::fleet::finish_replace_command(
+            "dc1",
             "2345",
             "b1",
             2,
@@ -208,7 +210,7 @@ fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_ru
             &["/dev/sdb".into(), "/dev/sdc".into()],
             true
         ),
-        "azctl node provision 2345 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --no-boot-disk-data --plain-http --yes"
+        "azctl node provision 2345 --provider dc1 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --no-boot-disk-data --plain-http --yes"
     );
 }
 
@@ -221,12 +223,13 @@ fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_
     assert_eq!(
         super::fleet::finish_provision_command(
             "n5",
+            "dc1",
             "2345",
             "203.0.113.5",
             &boot,
             &["/dev/sdb".to_string(), "/dev/sdc".to_string()]
         ),
-        "azctl node move n5 2345 --ip 203.0.113.5 --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --yes"
+        "azctl node move n5 2345 --provider dc1 --ip 203.0.113.5 --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --yes"
     );
 }
 
@@ -236,16 +239,17 @@ fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_
 fn an_order_that_stops_after_some_servers_names_the_order_for_the_rest() {
     assert_eq!(
         super::providers::order_rest_command(
-            "ex-hdd12",
-            &["fsn1".to_string(), "nbg1".to_string()],
+            "dc1",
+            "big-12",
+            &["dc-a".to_string(), "dc-b".to_string()],
             2,
             true
         ),
-        "azctl block order --type ex-hdd12 --count 2 --locations fsn1,nbg1 --uplink-10g"
+        "azctl block order --provider dc1 --type big-12 --count 2 --locations dc-a,dc-b --uplink-10g"
     );
     assert_eq!(
-        super::providers::order_rest_command("ex-hdd12", &[], 1, false),
-        "azctl block order --type ex-hdd12 --count 1"
+        super::providers::order_rest_command("dc1", "big-12", &[], 1, false),
+        "azctl block order --provider dc1 --type big-12 --count 1"
     );
 }
 
@@ -255,7 +259,7 @@ fn a_failed_order_says_it_may_have_been_placed() {
     let msg = format!("{e:#}");
     assert!(msg.contains("order 2 of 3"), "{msg}");
     assert!(msg.contains("may have been placed"), "{msg}");
-    assert!(msg.contains("azctl hetzner status"), "{msg}");
+    assert!(msg.contains("azctl providers status"), "{msg}");
     assert!(msg.contains("operation timed out"), "{msg}");
 }
 
@@ -273,8 +277,9 @@ fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
     super::sites::MoveOpts {
         node: "n3".into(),
         new_server: "2345".into(),
-        cloud: None,
-        location: "fsn1".into(),
+        provider: Some("dc1".into()),
+        create: None,
+        location: None,
         site: None,
         profile: None,
         ip: None,
@@ -298,6 +303,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
     };
     let a = super::sites::move_plan(
         &move_opts(true),
+        &super::fleet::Server::dedicated("dc1", "2345"),
         "b1",
         2,
         "cloud-x86",
@@ -306,7 +312,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
     );
     assert_eq!(a.action, "node move");
     assert!(a.dry_run && a.destructive);
-    assert!(!a.costs_money, "a Robot server is paid already");
+    assert!(!a.costs_money, "a dedicated server is paid already");
     assert!(a.steps[0].starts_with("drain n3"), "{:?}", a.steps);
     let flash = a.steps.iter().position(|s| s.contains("image")).unwrap();
     let row = a
@@ -331,7 +337,15 @@ fn a_node_move_plan_without_the_nodes_toml_says_the_run_refuses() {
         device: "/dev/sda".into(),
         data: true,
     };
-    let a = super::sites::move_plan(&move_opts(true), "b1", 2, "cloud-x86", &boot, None);
+    let a = super::sites::move_plan(
+        &move_opts(true),
+        &super::fleet::Server::dedicated("dc1", "2345"),
+        "b1",
+        2,
+        "cloud-x86",
+        &boot,
+        None,
+    );
     assert!(
         a.warnings
             .iter()
@@ -348,11 +362,21 @@ fn a_cloud_move_costs_money() {
         data: false,
     };
     let mut o = move_opts(true);
-    o.cloud = Some("cx32".into());
-    let a = super::sites::move_plan(&o, "b1", 2, "cloud-x86", &boot, Some("/c/nodes/n3.toml"));
+    o.create = Some("small".into());
+    let a = super::sites::move_plan(
+        &o,
+        &super::fleet::Server::vm("vm1", "n3-new"),
+        "b1",
+        2,
+        "cloud-x86",
+        &boot,
+        Some("/c/nodes/n3.toml"),
+    );
     assert!(a.costs_money);
     assert!(
-        a.steps.iter().any(|s| s.contains("POST /servers")),
+        a.steps
+            .iter()
+            .any(|s| s.contains("create the virtual server") && s.contains("vm1")),
         "{:?}",
         a.steps
     );
@@ -588,7 +612,7 @@ fn azctl_builds_its_http_clients_in_one_place() {
 }
 
 /// The clients whose far end is known trust only that far end's CA: the off-site upload goes
-/// through the Storage Box's pinned client, and the Turso Platform API through the control plane's
+/// through the off-site target's pinned client, and the Turso Platform API through the control plane's
 /// Amazon roots, never through a client with the whole public set.
 #[test]
 fn the_offsite_upload_and_the_turso_platform_api_use_pinned_clients() {
@@ -687,7 +711,7 @@ fn a_provider_answer_that_is_not_json_is_kept_as_text_never_dropped() {
 
 #[test]
 fn the_changes_a_provider_accepted_are_listed_when_a_later_call_fails() {
-    use super::providers::{Api, Provider, Transport};
+    use super::providers::{cloudflare, Api, Transport};
     let dir = tempfile::tempdir().unwrap();
     let cf = dir.path().join("cloudflare");
     std::fs::create_dir_all(&cf).unwrap();
@@ -705,15 +729,10 @@ fn the_changes_a_provider_accepted_are_listed_when_a_later_call_fails() {
         .unwrap();
     rt.block_on(async {
         let body = json!({"type": "A", "name": "n5.s3.example", "content": "203.0.113.5"});
-        api.call(
-            Provider::Cloudflare,
-            "POST",
-            "/zones/z/dns_records",
-            Some(body),
-        )
-        .await
-        .unwrap();
-        api.call(Provider::Cloudflare, "GET", "/zones/z/dns_records", None)
+        api.call(&cloudflare(), "POST", "/zones/z/dns_records", Some(body))
+            .await
+            .unwrap();
+        api.call(&cloudflare(), "GET", "/zones/z/dns_records", None)
             .await
             .unwrap_err();
     });
@@ -771,7 +790,7 @@ fn a_dash_reads_the_secret_from_stdin_and_a_value_on_the_command_line_is_flagged
 #[test]
 fn a_secret_with_quotes_hashes_backslashes_or_newlines_survives_the_secrets_file() {
     use super::secrets::{yaml_get, yaml_set};
-    let before = "robot_user: \"me\"\nrobot_password: \"\"\n";
+    let before = "api_user: \"me\"\napi_password: \"\"\n";
     for v in [
         "ab#cd",
         "with \"quotes\"",
@@ -781,13 +800,13 @@ fn a_secret_with_quotes_hashes_backslashes_or_newlines_survives_the_secrets_file
         "",
         "plain",
     ] {
-        let text = yaml_set(before, "robot_password", v);
+        let text = yaml_set(before, "api_password", v);
         assert_eq!(
-            yaml_get(&text, "robot_password").as_deref(),
+            yaml_get(&text, "api_password").as_deref(),
             Some(v),
             "{text}"
         );
-        assert_eq!(yaml_get(&text, "robot_user").as_deref(), Some("me"));
+        assert_eq!(yaml_get(&text, "api_user").as_deref(), Some("me"));
         assert_eq!(text.lines().count(), 2, "no line injected: {text}");
     }
 }
@@ -892,7 +911,9 @@ fn creds_and_key_create_are_asked_in_live_and_in_the_audit_trail_before_they_exi
     // M13: 12 h read-write and keys of up to a year on any customer bucket
     for (start, len) in [("Cmd::Creds {", 1200), ("KeyCmd::Create {", 1400)] {
         let a = arm(start, len);
-        let audit = a.find("audited_grant(").unwrap_or_else(|| panic!("{start}: {a}"));
+        let audit = a
+            .find("audited_grant(")
+            .unwrap_or_else(|| panic!("{start}: {a}"));
         let made = a
             .find("issue_creds(")
             .or_else(|| a.find("key_create("))
@@ -1026,9 +1047,22 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
     assert!(!d.truncated);
     assert_eq!(d.chain, "ok", "rows from before the chain are no break");
     let many: Vec<Vec<Value>> = (0..1001)
-        .map(|i| vec![Value::Integer(i), Value::Integer(i), "ctl".into(), "x".into(), Value::Null])
+        .map(|i| {
+            vec![
+                Value::Integer(i),
+                Value::Integer(i),
+                "ctl".into(),
+                "x".into(),
+                Value::Null,
+            ]
+        })
         .collect();
-    let d = super::audit::audit_doc(&rows(&["id", "at", "actor", "action", "detail"], many), 30, None, &keys);
+    let d = super::audit::audit_doc(
+        &rows(&["id", "at", "actor", "action", "detail"], many),
+        30,
+        None,
+        &keys,
+    );
     assert_eq!(d.entries.len(), super::audit::AUDIT_CAP);
     assert!(d.truncated);
 }

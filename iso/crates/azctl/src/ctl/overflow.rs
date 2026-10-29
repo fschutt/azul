@@ -1,12 +1,14 @@
-//! `azctl overflow up|drill` (§7.10, §7.13, D32): the overflow block on an external S3 (Backblaze B2 in
-//! production, `s3s-fs` or MinIO as the stand-in) and the weekly drill the trial checklist wants.
+//! `azctl overflow up|drill` (§7.10, §7.13, D32): the overflow block on an external S3 (a provider
+//! of type s3-compatible in production, `s3s-fs` or MinIO as the stand-in) and the weekly drill the
+//! trial checklist wants.
 //!
 //! `overflow up` creates the block row with the `remote-s3` backend, seals the remote credentials into
-//! `node_config` for its nodes, and provisions three Hetzner Cloud VMs into its slots (`node provision
-//! --cloud`); in the dev environment it starts three local `s3d` processes instead. The remote's
-//! endpoint, bucket and keys come from the flags, else from the secrets repo (`<env>/backblaze.yaml`:
-//! `endpoint`, `bucket`, `key_id`, `application_key`), so the secret key need not pass through a
-//! command line. `--dry-run` is the plan.
+//! `node_config` for its nodes, and provisions virtual servers of a provider that creates them into
+//! its slots (`node provision --create`); in the dev environment it starts local `s3d` processes
+//! instead. The remote's endpoint, bucket and keys come from the flags, else from the environment's
+//! object-storage provider (`--storage`, or its only one: `endpoint`, `bucket`, `access_key`, and
+//! `secret_key` from the secrets repo), so the secret key need not pass through a command line.
+//! `--dry-run` is the plan.
 //! `overflow drill` writes, reads back and deletes test objects through the overflow block and records the
 //! result in `rollout_log` (`overflow-drill`), which `azctl trial report` reads.
 
@@ -20,8 +22,8 @@ use serde_json::json;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
-use super::providers::Api;
-use super::{dev, fleet, secrets};
+use super::providers::{self, Api, Capability};
+use super::{dev, fleet};
 use azinit::util::now;
 
 pub struct UpOpts {
@@ -31,8 +33,13 @@ pub struct UpOpts {
     pub bucket: Option<String>,
     pub access_key: Option<String>,
     pub secret_key: Option<String>,
-    pub server_type: String,
-    pub location: String,
+    /// The object-storage provider the flags fall back to (none: the environment's only one).
+    pub storage: Option<String>,
+    /// The provider that creates the block's servers (none: the environment's only one).
+    pub provider: Option<String>,
+    /// The servers' type and location (none: the provider's own).
+    pub server_type: Option<String>,
+    pub location: Option<String>,
     pub dry_run: bool,
     pub yes: bool,
 }
@@ -47,31 +54,52 @@ struct Remote {
     secret_source: String,
 }
 
-/// The remote from the flags, else the secrets repo's `<env>/backblaze.*` (or
-/// `AZLIN_SECRET_<ENV>_BACKBLAZE_<KEY>`).
+/// The remote from the flags, else the environment's object-storage provider (its fields, its
+/// `secret_key` from the secrets repo or `AZLIN_SECRET_<ENV>_PROVIDER_<NAME>_SECRET_KEY`).
 fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
+    let all_given = [&o.endpoint, &o.bucket, &o.access_key, &o.secret_key]
+        .iter()
+        .all(|f| f.as_deref().is_some_and(|v| !v.is_empty()));
+    // the provider only when a flag is missing: a run with every flag needs none
+    let storage = if all_given {
+        None
+    } else {
+        Some(providers::configured::pick(
+            cfg,
+            env,
+            o.storage.as_deref(),
+            Capability::ObjectStorage,
+        )?)
+    };
     let pick = |flag: &Option<String>, key: &str| -> anyhow::Result<(String, String)> {
         if let Some(v) = flag.clone().filter(|v| !v.is_empty()) {
             return Ok((v, "flag".into()));
         }
-        secrets::provider(cfg, env, "backblaze", key)
-            .map(|v| (v, format!("secrets repo {env}/backblaze.{key}")))
-            .ok_or_else(|| {
-                out::err(
-                    out::NOT_CONFIGURED,
-                    format!("no overflow {key}: pass it, or `azctl secrets set {env}/backblaze.{key} <value>`"),
-                )
-            })
+        let Some(p) = &storage else {
+            return Err(out::err(out::USAGE, format!("no overflow {key}")));
+        };
+        let secret = p
+            .kind
+            .field(key)
+            .is_some_and(|f| f.kind == providers::schema::FieldKind::Secret);
+        let found = if secret {
+            p.secret(cfg, key)
+        } else {
+            p.field(key)
+        };
+        found
+            .map(|v| (v, format!("provider {} ({key})", p.name)))
+            .ok_or_else(|| if secret { p.missing(key) } else { p.needs(key) })
     };
     let (endpoint, _) = pick(&o.endpoint, "endpoint")?;
     let (bucket, _) = pick(&o.bucket, "bucket")?;
-    let (access_key, _) = pick(&o.access_key, "key_id")?;
+    let (access_key, _) = pick(&o.access_key, "access_key")?;
     let given = o
         .secret_key
         .as_deref()
         .map(|v| super::config::secret_arg(v, "--secret-key"))
         .transpose()?;
-    let (secret_key, secret_source) = pick(&given, "application_key")?;
+    let (secret_key, secret_source) = pick(&given, "secret_key")?;
     Ok(Remote {
         endpoint,
         bucket,
@@ -86,6 +114,17 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     let r = remote(cfg, env, &o)?;
     let (k, m) = super::control::parse_layout(&o.layout)?;
     let in_dev = dev::is_dev(env);
+    // the provider that creates the block's servers, with their type and location (the dev
+    // environment starts local processes instead)
+    let servers = if in_dev {
+        None
+    } else {
+        let p = providers::configured::pick(cfg, env, o.provider.as_deref(), Capability::Create)?;
+        let (kind, at) = providers::adapter_of(&p)?
+            .create_spec(&p, o.server_type.as_deref(), o.location.as_deref())
+            .map_err(|m| out::err(out::NOT_CONFIGURED, m))?;
+        Some((p, kind, at))
+    };
     let domain = cfg.domain(env);
     let block_endpoint = format!("https://{}.{domain}", o.name);
     let mut a = Action::new(
@@ -100,14 +139,16 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 k + m
             )
         } else {
+            let (p, kind, at) = servers
+                .as_ref()
+                .map(|(p, t, l)| (p.name.as_str(), t.as_str(), l.as_str()))
+                .unwrap_or_default();
             format!(
-                "Create the overflow block {} ({k}+{m}) on {} bucket {}, with {} {} Hetzner Cloud servers in {}",
+                "Create the overflow block {} ({k}+{m}) on {} bucket {}, with {} {kind} virtual servers at {p} in {at}",
                 o.name,
                 r.endpoint,
                 r.bucket,
                 k + m,
-                o.server_type,
-                o.location
             )
         },
     );
@@ -126,17 +167,19 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
             k + m
         ));
     } else {
+        let (p, kind, at) = servers
+            .as_ref()
+            .map(|(p, t, l)| (p.name.as_str(), t.as_str(), l.as_str()))
+            .unwrap_or_default();
         a.steps.push(format!(
-            "create {} {} Hetzner Cloud servers in {} and provision them into slots 0..{}",
+            "create {} {kind} virtual servers at {p} in {at} and provision them into slots 0..{}",
             k + m,
-            o.server_type,
-            o.location,
             k + m - 1
         ));
         a.steps
             .push("`azctl lb sync` publishes the block; `azctl overflow drill` proves it".into());
         a.warnings.push(format!(
-            "the {} Cloud servers are billed by the hour, the remote bucket by what it stores",
+            "the {} virtual servers are billed by the hour, the remote bucket by what it stores",
             k + m
         ));
     }
@@ -156,9 +199,9 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
         "block_endpoint": if in_dev { "local processes".to_string() } else { block_endpoint.clone() },
         "servers": {
             "count": k + m,
-            "type": if in_dev { "process".to_string() } else { o.server_type.clone() },
-            "location": if in_dev { "local".to_string() } else { o.location.clone() },
-            "provider": if in_dev { "dev" } else { "hetzner-cloud" },
+            "type": servers.as_ref().map_or("process".to_string(), |(_, t, _)| t.clone()),
+            "location": servers.as_ref().map_or("local".to_string(), |(_, _, l)| l.clone()),
+            "provider": servers.as_ref().map_or("dev".to_string(), |(p, _, _)| p.name.clone()),
         },
     });
     if o.dry_run {
@@ -190,18 +233,20 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
         }));
         return Ok(a);
     }
+    let Some((provider, kind, at)) = servers else {
+        anyhow::bail!("no provider creates the overflow block's servers");
+    };
     anyhow::ensure!(
         confirm(
             &format!(
-                "create overflow block {} ({}+{}, remote S3 {} bucket {}) and {} {} cloud servers in {}?",
+                "create overflow block {} ({}+{}, remote S3 {} bucket {}) and {} {kind} virtual servers at {} in {at}?",
                 o.name,
                 k,
                 m,
                 r.endpoint,
                 r.bucket,
                 k + m,
-                o.server_type,
-                o.location
+                provider.name,
             ),
             o.yes
         )?,
@@ -240,8 +285,9 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
             &api,
             fleet::ProvisionOpts {
                 server: name.clone(),
-                cloud: Some(o.server_type.clone()),
-                location: o.location.clone(),
+                provider: Some(provider.name.clone()),
+                create: Some(kind.clone()),
+                location: Some(at.clone()),
                 block: o.name.clone(),
                 slot,
                 name: None,
@@ -250,9 +296,9 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 data_disks: vec![],
                 ssh_key: None,
                 site: None,
-                // the overflow VMs' profile: a draft until a CX/CPX VM is captured, so no image
+                // the overflow VMs' profile: a draft until such a VM is captured, so no image
                 // covers it yet and provisioning refuses (iso/kernel/profiles)
-                profile: Some("hcloud-x86-v3-virtio".into()),
+                profile: Some(VM_PROFILE.into()),
                 boot_disk: None,
                 no_boot_disk_data: false,
                 // an overflow block has no certificate until `cert renew` gives it the others'
@@ -275,6 +321,10 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     a.finish(json!({ "block_id": block.id, "nodes": names }));
     Ok(a)
 }
+
+/// The hardware profile of the overflow block's virtual servers: a KVM virtual machine, x86-64-v3,
+/// virtio devices.
+pub const VM_PROFILE: &str = "kvm-x86-v3-virtio";
 
 pub struct DrillOpts {
     pub block: Option<String>,

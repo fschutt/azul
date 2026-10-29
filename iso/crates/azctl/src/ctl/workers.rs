@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use super::config::CtlConfig;
 use super::out::{self, Action};
-use super::providers::{Api, Provider};
+use super::providers::{cloudflare, Api};
 use super::secrets;
 
 /// A Worker azctl deploys.
@@ -534,7 +534,7 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
     let listed: Option<Vec<Value>> = match (&acct, doc.cloudflare) {
         (Some(a), true) => api
             .call(
-                Provider::Cloudflare,
+                &cloudflare(),
                 "GET",
                 &format!("/accounts/{a}/workers/scripts"),
                 None,
@@ -582,12 +582,7 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
             if row.is_some() {
                 let base = format!("/accounts/{a}/workers/scripts/{}", s.script);
                 at_cf = api
-                    .call(
-                        Provider::Cloudflare,
-                        "GET",
-                        &format!("{base}/secrets"),
-                        None,
-                    )
+                    .call(&cloudflare(), "GET", &format!("{base}/secrets"), None)
                     .await
                     .ok()
                     .and_then(|v| result(&v).as_array().cloned())
@@ -599,12 +594,7 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
                             .collect()
                     });
                 s.deployed_build = api
-                    .call(
-                        Provider::Cloudflare,
-                        "GET",
-                        &format!("{base}/settings"),
-                        None,
-                    )
+                    .call(&cloudflare(), "GET", &format!("{base}/settings"), None)
                     .await
                     .ok()
                     .and_then(|v| deployed_build(result(&v)));
@@ -684,7 +674,7 @@ pub async fn push_secrets(
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let listed = api
         .call(
-            Provider::Cloudflare,
+            &cloudflare(),
             "GET",
             &format!("/accounts/{acct}/workers/scripts"),
             None,
@@ -803,7 +793,7 @@ pub async fn deploy(
     let base = format!("/accounts/{acct}/workers/scripts/{}", c.script);
     let crons: Vec<Value> = c.crons.iter().map(|x| json!({ "cron": x })).collect();
     api.call(
-        Provider::Cloudflare,
+        &cloudflare(),
         "PUT",
         &format!("{base}/schedules"),
         Some(Value::Array(crons)),
@@ -812,7 +802,7 @@ pub async fn deploy(
     .map_err(|e| api.halfway(e, "deploy it again"))?;
     // only the custom domains answer, not a workers.dev address
     api.call(
-        Provider::Cloudflare,
+        &cloudflare(),
         "POST",
         &format!("{base}/subdomain"),
         Some(json!({ "enabled": false })),
@@ -826,7 +816,7 @@ pub async fn deploy(
             body["zone_id"] = json!(z);
         }
         api.call(
-            Provider::Cloudflare,
+            &cloudflare(),
             "PUT",
             &format!("/accounts/{acct}/workers/domains"),
             Some(body),
@@ -875,7 +865,7 @@ async fn upload(
     let mock = crate::ctx::var("AZLIN_PROVIDER_API")
         .ok()
         .filter(|m| !m.trim().is_empty());
-    let url = super::providers::call_url(Provider::Cloudflare, mock.as_deref(), &path);
+    let url = super::providers::call_url(&cloudflare(), mock.as_deref(), &path);
     let boundary = format!("azctl-{build}");
     let body = multipart(&boundary, &metadata(c, build), modules);
     let r = super::testing::http_client()

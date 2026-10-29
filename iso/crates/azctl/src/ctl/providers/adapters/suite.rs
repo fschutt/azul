@@ -1,11 +1,15 @@
-//! `azctl test providers` (M6c acceptance): every Hetzner / Cloudflare command against the recorded
-//! fixtures under `iso/fixtures/`, checking the call sequences. No live API is ever reached.
+//! `azctl test providers` (M6c acceptance): every command that calls a provider's API, against
+//! the recorded answers of the adapters here (`iso/fixtures/<type id>*/`) and Cloudflare's,
+//! checking the call sequences. The dev environment gets one provider of each type with an API
+//! for the run (`dedicated`, `cloud`, `dns`), in memory. No live API is ever reached.
 
-use super::super::config::CtlConfig;
-use super::super::control::Ctl;
-use super::super::providers::{self, Api, Provider, Transport};
-use super::super::{dev, fleet};
-use super::Suite;
+use std::collections::BTreeMap;
+
+use crate::ctl::config::CtlConfig;
+use crate::ctl::control::Ctl;
+use crate::ctl::providers::{self, configured, Api, Capability, ProviderConfig, Transport};
+use crate::ctl::testing::Suite;
+use crate::ctl::{dev, fleet};
 
 fn expect(cond: bool, msg: String) -> Result<String, String> {
     if cond {
@@ -15,38 +19,80 @@ fn expect(cond: bool, msg: String) -> Result<String, String> {
     }
 }
 
-fn api() -> Api {
-    let fixtures = super::super::build::iso_dir()
+/// The dev environment's providers for the run: the three types with an API.
+fn with_providers(mut cfg: CtlConfig, dns_api: &str) -> CtlConfig {
+    let e = cfg.envs.entry(dev::DEV_ENV.to_string()).or_default();
+    let add = |kind: &str, fields: &[(&str, &str)]| ProviderConfig {
+        kind: kind.to_string(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+    };
+    e.providers.insert(
+        "dedicated".into(),
+        add(super::hetzner_robot::TYPE.id, &[("user", "suite")]),
+    );
+    e.providers.insert(
+        "cloud".into(),
+        add(super::hetzner_cloud::TYPE.id, &[("location", "fsn1")]),
+    );
+    e.providers.insert(
+        "dns".into(),
+        add(
+            super::hetzner_dns::TYPE.id,
+            &[("api", dns_api), ("zone_id", "fz1")],
+        ),
+    );
+    e.failover_dns = None;
+    cfg
+}
+
+fn api_with(dns_api: &str) -> Api {
+    let fixtures = crate::ctl::build::iso_dir()
         .map(|i| i.join("fixtures"))
         .unwrap_or_default();
-    let mut api = Api::new(
-        CtlConfig::load().unwrap_or_default(),
-        dev::DEV_ENV.into(),
-        true,
-    );
+    let cfg = with_providers(CtlConfig::load().unwrap_or_default(), dns_api);
+    let mut api = Api::new(cfg, dev::DEV_ENV.into(), true);
     api.transport = Transport::Fixtures { dir: fixtures };
     api
 }
 
+fn api() -> Api {
+    api_with("legacy")
+}
+
+const ROBOT: &str = super::hetzner_robot::TYPE.id;
+const CLOUD: &str = super::hetzner_cloud::TYPE.id;
+const DNS: &str = super::hetzner_dns::TYPE.id;
+const CLOUD_DNS: &str = "hetzner-cloud-dns";
+
 pub async fn run(ctl: &Ctl) -> Suite {
     let mut s = Suite::new("providers");
-    crate::ctx::set_var("AZLIN_SECRET_DEV_HETZNER_FAILOVER_ZONE_ID", "fz1");
     s.run(
-        "block order: lists EX-HDD12 products, orders 3 transactions, waits for them",
+        "block order: lists EX-HDD12 products, orders 3 servers with the 10G uplink",
         || async {
             let api = api();
-            let ids =
-                providers::block_order(&api, "ex-hdd12", &["FSN1".into()], 3, true, None, true)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            expect(ids.len() == 3, format!("{} transactions", ids.len()))?;
+            let p = configured::pick(&api.cfg, &api.env, Some("dedicated"), Capability::Order)
+                .map_err(|e| e.to_string())?;
+            let tx = providers::block_order_tx(
+                &api,
+                &p,
+                "ex-hdd12",
+                &["FSN1".into()],
+                3,
+                true,
+                None,
+                true,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(tx.len() == 3, format!("{} orders", tx.len()))?;
             let calls = api.calls();
             let orders = calls
                 .iter()
                 .filter(|c| {
-                    c.provider == Provider::Robot
-                        && c.method == "POST"
-                        && c.path == "/order/server/transaction"
+                    c.dir == ROBOT && c.method == "POST" && c.path == "/order/server/transaction"
                 })
                 .count();
             expect(orders == 3, format!("{orders} order calls"))?;
@@ -68,16 +114,12 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 with_uplink,
                 "the 10G uplink add-on is on every order".into(),
             )?;
-            let tx = providers::transaction_wait(&api, &ids)
-                .await
-                .map_err(|e| e.to_string())?;
-            expect(tx.iter().all(|t| t["status"] == "ready"), format!("{tx:?}"))?;
             Ok(format!("{} calls", api.calls().len()))
         },
     )
     .await;
     s.run(
-        "hetzner status: Robot and Cloud servers next to ours",
+        "providers status: the dedicated and the cloud servers next to ours",
         || async {
             let api = api();
             let text = providers::status(&api, ctl)
@@ -99,76 +141,62 @@ pub async fn run(ctl: &Ctl) -> Suite {
         expect(has("POST", "/accounts/account/load_balancers/monitors"), "monitor created".into())?;
         expect(has("POST", "/accounts/account/load_balancers/pools"), "pool created".into())?;
         expect(has("POST", "/zones/zone/load_balancers"), "load balancer created".into())?;
-        expect(calls.iter().any(|c| c.provider == Provider::HetznerDns && c.method == "POST"), "failover records at Hetzner DNS".into())?;
+        expect(calls.iter().any(|c| c.dir == DNS && c.method == "POST"), "failover records at the DNS provider".into())?;
         expect(plan.deletes.iter().any(|d| d.contains("n9")) && plan.deletes.iter().any(|d| d.contains("b9")), format!("stale record and pool removed: {:?}", plan.deletes))?;
         Ok(format!("{} creates, {} updates, {} deletes", plan.creates.len(), plan.updates.len(), plan.deletes.len()))
     })
     .await;
-    s.run("lb sync with hetzner.dns_api = cloud: the failover records as RRSets of the Cloud API's zone (UNVERIFIED shapes)", || async {
-        let mut api = api();
-        api.cfg.hetzner.dns_api = super::super::config::HetznerDnsApi::Cloud;
+    s.run("lb sync with api = cloud: the failover records as RRSets of the Cloud API's zone (UNVERIFIED shapes)", || async {
+        let api = api_with("cloud");
         let plan = providers::lb_sync(&api, ctl, true).await.map_err(|e| e.to_string())?;
         let calls = api.calls();
         expect(
-            calls.iter().any(|c| c.provider == Provider::HetznerCloudDns && c.method == "POST" && c.path == "/zones/fz1/rrsets"),
+            calls.iter().any(|c| c.dir == CLOUD_DNS && c.method == "POST" && c.path == "/zones/fz1/rrsets"),
             "failover RRSets at the Cloud API".into(),
         )?;
         expect(
-            !calls.iter().any(|c| c.provider == Provider::HetznerDns),
+            !calls.iter().any(|c| c.dir == DNS),
             "nothing at the legacy API".into(),
         )?;
         Ok(format!("{} creates", plan.creates.len()))
     })
     .await;
-    s.run(
-        "dns check: both Hetzner DNS APIs asked, read-only",
-        || async {
-            let api = api();
-            let doc = super::super::hetzner_dns::check(
-                &api,
-                Some("fz1".into()),
-                "azlin-dns-failover.com".into(),
-            )
-            .await;
-            let calls = api.calls();
-            expect(
-                calls.iter().all(|c| c.method == "GET"),
-                format!("read-only: {calls:?}"),
-            )?;
-            expect(
-                doc.apis.len() == 2,
-                format!("{} APIs asked", doc.apis.len()),
-            )?;
-            Ok(doc.advice)
-        },
-    )
-    .await;
-    s.run("dns rdns: a PTR per node IP", || async {
+    s.run("dns check: both DNS APIs asked, read-only", || async {
         let api = api();
-        // the dev nodes have 127.0.0.1; the Robot fixture answers for 203.0.113.10 only, so this checks
-        // the call shape rather than the count
-        let r = providers::rdns(&api, ctl).await;
+        let p = configured::named(&api.cfg, &api.env, "dns").map_err(|e| e.to_string())?;
+        let doc = super::hetzner_dns::check(&api, &p, Some("fz1"), "azlin-dns-failover.com").await;
         let calls = api.calls();
-        let puts = calls
-            .iter()
-            .filter(|c| c.method == "PUT" && c.path.starts_with("/rdns/"))
-            .count();
-        expect(puts >= 1 || r.is_err(), format!("{puts} PTR calls"))?;
-        Ok(format!(
-            "{puts} PTR calls ({})",
-            if r.is_ok() {
-                "ok"
-            } else {
-                "no fixture for 127.0.0.1, as expected"
-            }
-        ))
+        expect(
+            calls.iter().all(|c| c.method == "GET"),
+            format!("read-only: {calls:?}"),
+        )?;
+        expect(
+            doc.apis.len() == 2,
+            format!("{} APIs asked", doc.apis.len()),
+        )?;
+        Ok(doc.advice)
+    })
+    .await;
+    s.run("dns rdns: a PTR per node IP at the server's provider", || async {
+        let api = api();
+        // a node whose IP the fixtures know; the dev nodes' 127.0.0.1 is no provider's
+        ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nptr', 'x', 'y', '203.0.113.10:7000', 'https://nptr', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
+        let r = providers::rdns(&api, ctl).await;
+        let _ = ctl.client.execute("delete from nodes where name = 'nptr'", vec![]).await;
+        let n = r.map_err(|e| e.to_string())?;
+        let calls = api.calls();
+        expect(
+            calls.iter().any(|c| c.dir == ROBOT && c.method == "PUT" && c.path == "/rdns/203.0.113.10"),
+            format!("{n} PTR records: {:?}", calls.iter().map(|c| format!("{} {}", c.method, c.path)).collect::<Vec<_>>()),
+        )?;
+        Ok(format!("{n} PTR records"))
     })
     .await;
     s.run(
         "node provision --dry-run plans the server, its calls and its image and writes nothing",
         || async {
             let api = api();
-            let cfg = CtlConfig::load().unwrap_or_default();
+            let cfg = api.cfg.clone();
             let plan = fleet::provision(
                 &cfg,
                 dev::DEV_ENV,
@@ -176,8 +204,9 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 &api,
                 fleet::ProvisionOpts {
                     server: "2345003".into(),
-                    cloud: None,
-                    location: "fsn1".into(),
+                    provider: Some("dedicated".into()),
+                    create: None,
+                    location: None,
                     block: "b1".into(),
                     slot: 9,
                     name: Some("nprov".into()),
@@ -201,13 +230,12 @@ pub async fn run(ctl: &Ctl) -> Suite {
             expect(plan.dry_run && !plan.done, format!("{plan:?}"))?;
             expect(
                 plan.details["server"]["ip"] == "203.0.113.12",
-                format!("the IP from Robot's server list: {}", plan.details),
+                format!("the IP from the provider's server list: {}", plan.details),
             )?;
             expect(
                 plan.steps
                     .iter()
-                    .any(|s| s.contains("/boot/2345003/rescue"))
-                    && plan.steps.iter().any(|s| s.contains("/reset/2345003")),
+                    .any(|s| s.contains("rescue system") && s.contains("2345003")),
                 format!("{:?}", plan.steps),
             )?;
             expect(
@@ -225,28 +253,28 @@ pub async fn run(ctl: &Ctl) -> Suite {
                         .collect::<Vec<_>>()
                 ),
             )?;
-            Ok("planned rescue + reset of 2345003 at 203.0.113.12; nothing registered".into())
+            Ok("planned the rescue system of 2345003 at 203.0.113.12; nothing registered".into())
         },
     )
     .await;
     s.run(
-        "firewall sync: Robot's rules per dedicated node, a Cloud Firewall per block of Cloud servers",
+        "firewall sync: rules per dedicated node, a firewall per block of cloud servers",
         || async {
             let api = api();
-            let cfg = CtlConfig::load().unwrap_or_default();
+            let cfg = api.cfg.clone();
             let add = "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, ?, ?, 'x', 'y', ?, ?, ?, 0)";
             for (slot, name, ip) in [(7i64, "nfw1", "203.0.113.10"), (6, "nfw2", "203.0.113.50")] {
                 let args = azlin_proto::args![slot, name, format!("{ip}:7000"), format!("https://{name}"), ip];
                 ctl.client.execute(add, args).await.map_err(|e| e.to_string())?;
             }
             let admin = vec!["198.51.100.7/32".to_string()];
-            let r = super::super::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false).await;
+            let r = crate::ctl::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false).await;
             let _ = ctl.client.execute("delete from nodes where name in ('nfw1', 'nfw2')", vec![]).await;
             let a = r.map_err(|e| e.to_string())?;
             let calls = api.calls();
             let robot = calls
                 .iter()
-                .find(|c| c.provider == Provider::Robot && c.path == "/firewall/2345001")
+                .find(|c| c.dir == ROBOT && c.path == "/firewall/2345001")
                 .ok_or_else(|| format!("no POST /firewall/2345001: {:?}", a.steps))?;
             let body = robot.body.clone().unwrap_or_default();
             expect(body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true", format!("{body}"))?;
@@ -257,14 +285,14 @@ pub async fn run(ctl: &Ctl) -> Suite {
             // the admin port and the rescue ssh share one range rule; iroh's UDP port is open
             expect(from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1, format!("{body}"))?;
             expect(
-                calls.iter().any(|c| c.provider == Provider::Cloud && c.method == "POST" && c.path == "/firewalls"),
-                "a Cloud Firewall for the Cloud server".into(),
+                calls.iter().any(|c| c.dir == CLOUD && c.method == "POST" && c.path == "/firewalls"),
+                "a Cloud Firewall for the cloud server".into(),
             )?;
             Ok(format!("{} calls, {} warnings", calls.len(), a.warnings.len()))
         },
     )
     .await;
-    s.run("node reset/rescue by name through Robot", || async {
+    s.run("node reset/rescue by name at the server's provider", || async {
         let api = api();
         // a node whose IP the fixtures know
         ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nfix', 'x', 'y', '203.0.113.10:7000', 'https://nfix', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
@@ -274,7 +302,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
         r1.map_err(|e| e.to_string())?;
         r2.map_err(|e| e.to_string())?;
         let calls = api.calls();
-        expect(calls.iter().filter(|c| c.path == "/reset/2345001").count() == 2, "two resets (one for the rescue)".into())?;
+        expect(calls.iter().filter(|c| c.dir == ROBOT && c.path == "/reset/2345001").count() == 2, "two resets (one for the rescue)".into())?;
         Ok("reset and rescue recorded".into())
     })
     .await;

@@ -1,68 +1,123 @@
-//! Hetzner (Robot, Cloud, DNS) and Cloudflare from `ctl` (§7.9, §7.12, D31). Every call goes through a
-//! `Transport`: the live API (never in tests), a `--dry-run` that prints what would be sent, or
-//! recorded fixtures (`iso/fixtures/<provider>/<METHOD> <path>.json`) that the tests replay. Anything
-//! that costs money or deletes something asks for confirmation (`--yes` only against test accounts).
+//! The providers' APIs from `ctl` (§7.9, §7.12, D31): the environment's server providers, the DNS
+//! provider of the failover domain, and Cloudflare, the platform the S3 names live on (its load
+//! balancer and the main zone). A provider is configuration ([`configured`]): a name the operator
+//! picks, a provider type ([`schema`]) and that type's fields; a type with an API has an adapter
+//! ([`adapters`], the only modules that name a provider). Every call goes through a `Transport`:
+//! the live API (never in tests), a `--dry-run` that prints what would be sent, or recorded
+//! fixtures (`iso/fixtures/<type id>/<METHOD> <path>.json`) that the tests replay. Anything that
+//! costs money or deletes something asks for confirmation (`--yes` only against test accounts).
+
+pub mod adapter;
+pub mod adapters;
+pub mod configured;
+pub mod schema;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub use adapter::{Adapter, Product, RentedServer, ServerKind};
+pub use configured::{Configured, ProviderConfig};
+pub use schema::{Capability, ProviderType};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action, Progress};
 use super::secrets;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provider {
-    Robot,
-    Cloud,
-    /// The DNS Console's API (`dns.hetzner.com`, `hetzner.dns_api = legacy`).
-    HetznerDns,
-    /// The Cloud API's DNS zones (`api.hetzner.cloud/v1/zones`, `hetzner.dns_api = cloud`): the
-    /// same host as [`Provider::Cloud`], its own fixtures folder and token (`hetzner.dns_token`,
-    /// else `hetzner.cloud_token`).
-    HetznerCloudDns,
-    Cloudflare,
+/// A credential a call sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// A provider's field that is no secret (a user name in ctl.toml): its value, none when unset.
+    Field {
+        provider: String,
+        field: String,
+        value: Option<String>,
+    },
+    /// A secret of the secrets repo, `<env>/<file>.<key>`, read only when a call goes out.
+    Secret { file: String, key: String },
 }
 
-impl Provider {
-    pub fn base(&self) -> &'static str {
-        match self {
-            Provider::Robot => "https://robot-ws.your-server.de",
-            Provider::Cloud => "https://api.hetzner.cloud/v1",
-            Provider::HetznerDns => "https://dns.hetzner.com/api/v1",
-            Provider::HetznerCloudDns => "https://api.hetzner.cloud/v1",
-            Provider::Cloudflare => "https://api.cloudflare.com/client/v4",
+/// How a call authenticates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Auth {
+    None,
+    /// HTTP basic.
+    Basic {
+        user: Credential,
+        password: Credential,
+    },
+    /// `Authorization: Bearer <token>`.
+    Bearer(Credential),
+    /// The token in a header of its own.
+    Header {
+        name: String,
+        token: Credential,
+    },
+}
+
+/// Where an API's calls go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The recorded answers' folder (`iso/fixtures/<dir>/`) and the stand-in server's prefix: a
+    /// provider type's id (or a second API of the type), or the platform's name.
+    pub dir: String,
+    /// The live API's base URL.
+    pub base: String,
+    pub auth: Auth,
+    /// Bodies go as a form, lists as `key[]=v` (else as JSON).
+    pub form: bool,
+}
+
+impl Endpoint {
+    pub fn new(dir: &str, base: &str, auth: Auth) -> Endpoint {
+        Endpoint {
+            dir: dir.to_string(),
+            base: base.to_string(),
+            auth,
+            form: false,
         }
     }
-    fn dir(&self) -> &'static str {
-        match self {
-            Provider::Robot => "hetzner-robot",
-            Provider::Cloud => "hetzner-cloud",
-            Provider::HetznerDns => "hetzner-dns",
-            Provider::HetznerCloudDns => "hetzner-cloud-dns",
-            Provider::Cloudflare => "cloudflare",
-        }
+
+    /// Bodies go as a form.
+    pub fn with_form(mut self) -> Endpoint {
+        self.form = true;
+        self
     }
 }
 
+/// The platform's API (Cloudflare: the load balancer, the main zone, the Workers), its token from
+/// the secrets repo (`<env>/cloudflare.token`).
+pub fn cloudflare() -> Endpoint {
+    Endpoint::new(
+        "cloudflare",
+        "https://api.cloudflare.com/client/v4",
+        Auth::Bearer(Credential::Secret {
+            file: "cloudflare".into(),
+            key: "token".into(),
+        }),
+    )
+}
+
+/// One call, as the tests look at it.
 #[derive(Debug, Clone)]
 pub struct Call {
-    pub provider: Provider,
+    /// The endpoint's folder ([`Endpoint::dir`]).
+    pub dir: String,
     pub method: String,
     pub path: String,
     pub body: Option<Value>,
 }
 
 pub enum Transport {
-    /// The real APIs, with credentials from the secrets repo. Never used by tests.
+    /// The real APIs, with credentials from ctl.toml and the secrets repo. Never used by tests.
     Live { http: reqwest::Client },
-    /// A stand-in server for every provider (`AZLIN_PROVIDER_API=<base>`, a local mock): each call
-    /// goes to `<base>/<provider folder><path>` (`/hetzner-robot/server`, the fixtures' folder
-    /// names), with the environment's credentials when it has them. Never the real APIs.
+    /// A stand-in server for every API (`AZLIN_PROVIDER_API=<base>`, a local mock): each call
+    /// goes to `<base>/<endpoint folder><path>` (the fixtures' folder names), with the
+    /// environment's credentials when it has them. Never the real APIs.
     Mock { base: String, http: reqwest::Client },
     /// Prints every call and answers with the fixture when one exists, else an empty object.
     DryRun,
@@ -113,12 +168,12 @@ fn transport_of(pick: Pick) -> Transport {
     }
 }
 
-/// Where a call goes: the stand-in server's `<base>/<provider folder><path>` when one is named
-/// (`mock`), else the provider's own API.
-pub(crate) fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
+/// Where a call goes: the stand-in server's `<base>/<endpoint folder><path>` when one is named
+/// (`mock`), else the API itself.
+pub(crate) fn call_url(ep: &Endpoint, mock: Option<&str>, path: &str) -> String {
     match mock {
-        Some(base) => format!("{}/{}{path}", base.trim_end_matches('/'), p.dir()),
-        None => format!("{}{path}", p.base()),
+        Some(base) => format!("{}/{}{path}", base.trim_end_matches('/'), ep.dir),
+        None => format!("{}{path}", ep.base),
     }
 }
 
@@ -146,6 +201,14 @@ fn read_through(mock: Option<String>, dev: bool) -> Option<Pick> {
         None if dev => None,
         None => Some(Pick::Live),
     }
+}
+
+/// The credentials a call sends, read.
+#[derive(Debug, Default)]
+struct Creds {
+    basic: Option<(String, String)>,
+    bearer: Option<String>,
+    header: Option<(String, String)>,
 }
 
 impl Api {
@@ -178,80 +241,75 @@ impl Api {
         }
     }
 
-    fn fixture(&self, p: Provider, method: &str, path: &str) -> Option<Value> {
+    fn fixture(&self, ep: &Endpoint, method: &str, path: &str) -> Option<Value> {
         let name = format!(
             "{method} {}.json",
             path.trim_start_matches('/').replace(['/', '?'], "_")
         );
-        let f = self.fixtures_dir().join(p.dir()).join(name);
+        let f = self.fixtures_dir().join(&ep.dir).join(name);
         std::fs::read(&f)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
     }
 
-    fn auth(&self, p: Provider) -> anyhow::Result<(Option<(String, String)>, Option<String>)> {
-        let env = self.env.clone();
-        match p {
-            Provider::Robot => {
-                let u = secrets::provider(&self.cfg, &env, "hetzner", "robot_user")
-                    .ok_or_else(|| missing(&env, "hetzner.robot_user"))?;
-                let pw = secrets::provider(&self.cfg, &env, "hetzner", "robot_password")
-                    .ok_or_else(|| missing(&env, "hetzner.robot_password"))?;
-                Ok((Some((u, pw)), None))
+    /// The value of `c`, or why there is none.
+    fn credential(&self, c: &Credential) -> anyhow::Result<String> {
+        match c {
+            Credential::Field {
+                provider,
+                field,
+                value,
+            } => value
+                .clone()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| {
+                    out::err(
+                        out::NOT_CONFIGURED,
+                        format!(
+                            "provider {provider}: no {field} (`azctl providers set {provider} --set {field}=<value>`)"
+                        ),
+                    )
+                }),
+            Credential::Secret { file, key } => {
+                secrets::provider(&self.cfg, &self.env, file, key)
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| missing(&self.env, file, key))
             }
-            Provider::Cloud => Ok((
-                None,
-                Some(
-                    secrets::provider(&self.cfg, &env, "hetzner", "cloud_token")
-                        .ok_or_else(|| missing(&env, "hetzner.cloud_token"))?,
-                ),
-            )),
-            Provider::HetznerDns => Ok((
-                None,
-                Some(
-                    secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
-                        .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
-                ),
-            )),
-            // a Cloud project token for the project that holds the zone: the DNS token when one
-            // is set, else the servers' token (one project for both)
-            Provider::HetznerCloudDns => Ok((
-                None,
-                Some(
-                    secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
-                        .filter(|t| !t.is_empty())
-                        .or_else(|| secrets::provider(&self.cfg, &env, "hetzner", "cloud_token"))
-                        .filter(|t| !t.is_empty())
-                        .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
-                ),
-            )),
-            Provider::Cloudflare => Ok((
-                None,
-                Some(
-                    secrets::provider(&self.cfg, &env, "cloudflare", "token")
-                        .ok_or_else(|| missing(&env, "cloudflare.token"))?,
-                ),
-            )),
         }
+    }
+
+    fn auth(&self, ep: &Endpoint) -> anyhow::Result<Creds> {
+        let mut c = Creds::default();
+        match &ep.auth {
+            Auth::None => {}
+            Auth::Basic { user, password } => {
+                c.basic = Some((self.credential(user)?, self.credential(password)?));
+            }
+            Auth::Bearer(t) => c.bearer = Some(self.credential(t)?),
+            Auth::Header { name, token } => {
+                c.header = Some((name.clone(), self.credential(token)?));
+            }
+        }
+        Ok(c)
     }
 
     pub async fn call(
         &self,
-        p: Provider,
+        ep: &Endpoint,
         method: &str,
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        let described = describe(p, method, path, body.as_ref());
+        let described = describe(ep, method, path, body.as_ref());
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(Call {
-                provider: p,
+                dir: ep.dir.clone(),
                 method: method.into(),
                 path: path.into(),
                 body: body.clone(),
             });
         }
-        let r = self.dispatch(p, method, path, body).await;
+        let r = self.dispatch(ep, method, path, body).await;
         if r.is_ok() && method != "GET" && !matches!(self.transport, Transport::DryRun) {
             if let Ok(mut applied) = self.applied.lock() {
                 applied.push(described);
@@ -278,7 +336,7 @@ impl Api {
 
     async fn dispatch(
         &self,
-        p: Provider,
+        ep: &Endpoint,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -287,23 +345,23 @@ impl Api {
             Transport::DryRun => {
                 if method == "GET" {
                     if let Some(reads) = &self.reads {
-                        return self.send(reads, p, method, path, body).await;
+                        return self.send(reads, ep, method, path, body).await;
                     }
                 }
                 say!(
                     "[dry-run] {method} {}{path}{}",
-                    p.base(),
+                    ep.base,
                     body.as_ref().map(|b| format!(" {b}")).unwrap_or_default()
                 );
-                Ok(self.fixture(p, method, path).unwrap_or_else(|| json!({})))
+                Ok(self.fixture(ep, method, path).unwrap_or_else(|| json!({})))
             }
-            Transport::Fixtures { .. } => self.fixture(p, method, path).ok_or_else(|| {
+            Transport::Fixtures { .. } => self.fixture(ep, method, path).ok_or_else(|| {
                 anyhow::anyhow!(
                     "no fixture for {method} {path} under {}",
-                    self.fixtures_dir().join(p.dir()).display()
+                    self.fixtures_dir().join(&ep.dir).display()
                 )
             }),
-            live_or_mock => self.send(live_or_mock, p, method, path, body).await,
+            live_or_mock => self.send(live_or_mock, ep, method, path, body).await,
         }
     }
 
@@ -313,7 +371,7 @@ impl Api {
     async fn send(
         &self,
         transport: &Transport,
-        p: Provider,
+        ep: &Endpoint,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -324,28 +382,27 @@ impl Api {
             _ => anyhow::bail!("{method} {path}: not a sending transport"),
         };
         // A stand-in server gets the environment's credentials when it has them.
-        let (basic, bearer) = match mock {
-            Some(_) => self.auth(p).unwrap_or((None, None)),
-            None => self.auth(p)?,
+        let creds = match mock {
+            Some(_) => self.auth(ep).unwrap_or_default(),
+            None => self.auth(ep)?,
         };
-        let url = call_url(p, mock, path);
+        let url = call_url(ep, mock, path);
         let verb = reqwest::Method::from_bytes(method.as_bytes())?;
         let mut attempt = 0u32;
         loop {
             attempt += 1;
             let mut req = http.request(verb.clone(), &url);
-            if let Some((u, pw)) = &basic {
+            if let Some((u, pw)) = &creds.basic {
                 req = req.basic_auth(u, Some(pw));
             }
-            if let Some(t) = &bearer {
-                if p == Provider::HetznerDns {
-                    req = req.header("Auth-API-Token", t);
-                } else {
-                    req = req.bearer_auth(t);
-                }
+            if let Some(t) = &creds.bearer {
+                req = req.bearer_auth(t);
+            }
+            if let Some((name, t)) = &creds.header {
+                req = req.header(name.as_str(), t.as_str());
             }
             if let Some(b) = &body {
-                req = if p == Provider::Robot {
+                req = if ep.form {
                     req.form(&flatten_form(b))
                 } else {
                     req.json(b)
@@ -428,15 +485,15 @@ pub fn needs_plan_or_yes(json: bool, dry_run: bool, yes: bool) -> bool {
 
 /// A change as the record of a stopped run lists it: `POST cloudflare /zones/z/dns_records (A
 /// n5.s3.example 203.0.113.5)`.
-fn describe(p: Provider, method: &str, path: &str, body: Option<&Value>) -> String {
+fn describe(ep: &Endpoint, method: &str, path: &str, body: Option<&Value>) -> String {
     let fields: Vec<String> = ["type", "name", "content", "value"]
         .iter()
         .filter_map(|k| body.and_then(|b| b[*k].as_str()).map(String::from))
         .collect();
     if fields.is_empty() {
-        format!("{method} {} {path}", p.dir())
+        format!("{method} {} {path}", ep.dir)
     } else {
-        format!("{method} {} {path} ({})", p.dir(), fields.join(" "))
+        format!("{method} {} {path} ({})", ep.dir, fields.join(" "))
     }
 }
 
@@ -444,12 +501,12 @@ impl Api {
     /// A read-only `GET` that reports what came back instead of failing on it (`dns check`): the
     /// status (none: no answer, or no credential to send), the body and the error. A fixture
     /// answers 200 when it exists; a dry run reads through like [`Api::call`].
-    pub async fn probe(&self, p: Provider, path: &str) -> Probe {
+    pub async fn probe(&self, ep: &Endpoint, path: &str) -> Probe {
         self.calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Call {
-                provider: p,
+                dir: ep.dir.clone(),
                 method: "GET".into(),
                 path: path.into(),
                 body: None,
@@ -459,7 +516,7 @@ impl Api {
             (t, _) => t,
         };
         match transport {
-            Transport::DryRun | Transport::Fixtures { .. } => match self.fixture(p, "GET", path) {
+            Transport::DryRun | Transport::Fixtures { .. } => match self.fixture(ep, "GET", path) {
                 Some(body) => Probe {
                     status: Some(200),
                     body,
@@ -476,7 +533,7 @@ impl Api {
                     Transport::Mock { base, .. } => Some(base.as_str()),
                     _ => None,
                 };
-                let (basic, bearer) = match self.auth(p) {
+                let creds = match self.auth(ep) {
                     Ok(creds) => creds,
                     Err(e) if mock.is_none() => {
                         return Probe {
@@ -485,21 +542,20 @@ impl Api {
                             error: Some(format!("{e:#}")),
                         }
                     }
-                    Err(_) => (None, None),
+                    Err(_) => Creds::default(),
                 };
                 // a probe answers within 15 s whatever the client's own timeout is
                 let mut req = http
-                    .get(call_url(p, mock, path))
+                    .get(call_url(ep, mock, path))
                     .timeout(std::time::Duration::from_secs(15));
-                if let Some((u, pw)) = basic {
+                if let Some((u, pw)) = creds.basic {
                     req = req.basic_auth(u, Some(pw));
                 }
-                if let Some(t) = bearer {
-                    req = if p == Provider::HetznerDns {
-                        req.header("Auth-API-Token", t)
-                    } else {
-                        req.bearer_auth(t)
-                    };
+                if let Some(t) = creds.bearer {
+                    req = req.bearer_auth(t);
+                }
+                if let Some((name, t)) = creds.header {
+                    req = req.header(name.as_str(), t.as_str());
                 }
                 match req.send().await {
                     Ok(r) => {
@@ -533,16 +589,20 @@ pub struct Probe {
     pub error: Option<String>,
 }
 
-/// A provider credential the secrets repo lacks.
-fn missing(env: &str, what: &str) -> anyhow::Error {
+/// A credential the secrets repo lacks: a provider's secret names the command that stores it.
+fn missing(env: &str, file: &str, key: &str) -> anyhow::Error {
+    let how = match file.strip_prefix("provider-") {
+        Some(name) => format!("`azctl providers set {name} --set {key}=-` reads it from stdin"),
+        None => format!("`azctl secrets set {env}/{file}.{key} <value>`"),
+    };
     out::err(
         out::NOT_CONFIGURED,
-        format!("no {env}/{what} in the secrets repo (`azctl secrets set {env}/{what} <value>`)"),
+        format!("no {env}/{file}.{key} in the secrets repo ({how})"),
     )
 }
 
-/// Robot takes form bodies; lists become `key[]=v`.
-fn flatten_form(v: &Value) -> Vec<(String, String)> {
+/// A form body: lists become `key[]=v`.
+pub fn flatten_form(v: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(o) = v.as_object() {
         for (k, v) in o {
@@ -563,77 +623,58 @@ fn flatten_form(v: &Value) -> Vec<(String, String)> {
     out
 }
 
-// ---- Hetzner Robot: ordering, rescue, reset, rDNS ----------------------------------------------------
+// ---- servers: what every server provider lists, orders, rescues ----------------------------------
 
-/// Robot's products matching `server_type` (`ex-hdd12` matches "EX-HDD12") that are sold in one of
-/// `locations` (any case; none: everywhere).
-pub async fn order_products(
-    api: &Api,
-    server_type: &str,
-    locations: &[String],
-) -> anyhow::Result<Vec<Value>> {
-    let products = api
-        .call(Provider::Robot, "GET", "/order/server/product", None)
-        .await?;
-    let wanted = server_type.to_ascii_uppercase().replace('-', "");
-    Ok(products
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| p.get("product").cloned().unwrap_or(p))
-        .filter(|p| {
-            p["name"]
-                .as_str()
-                .map(|n| {
-                    n.to_ascii_uppercase()
-                        .replace(['-', ' '], "")
-                        .contains(&wanted)
-                })
-                .unwrap_or(false)
-        })
-        .filter(|p| {
-            locations.is_empty()
-                || p["location"]
-                    .as_array()
-                    .map(|l| {
-                        l.iter().any(|x| {
-                            locations.iter().any(|w| {
-                                x.as_str()
-                                    .map(|x| x.eq_ignore_ascii_case(w))
-                                    .unwrap_or(false)
-                            })
-                        })
-                    })
-                    .unwrap_or(true)
-        })
-        .collect())
+/// The adapter of `p`, or why it has none (a type without an API).
+pub fn adapter_of(p: &Configured) -> anyhow::Result<&'static dyn Adapter> {
+    p.adapter().ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "provider {} is of type {}, which has no API azctl calls",
+                p.name, p.kind.id
+            ),
+        )
+    })
+}
+
+/// A server provider's servers, or why they could not be read.
+pub type Listed = (Configured, Result<Vec<RentedServer>, String>);
+
+/// Every server provider of the environment with its servers, or why it did not answer.
+pub async fn servers_by_provider(api: &Api) -> Vec<Listed> {
+    let mut out = Vec::new();
+    for p in configured::able(&api.cfg, &api.env, Capability::Servers) {
+        let r = match p.adapter() {
+            Some(a) => a.servers(api, &p).await.map_err(|e| format!("{e:#}")),
+            None => Err(format!("provider {} has no API azctl calls", p.name)),
+        };
+        out.push((p, r));
+    }
+    out
+}
+
+/// The server with the public IPv4 `ip` among `all`, with its provider.
+pub fn server_at<'a>(all: &'a [Listed], ip: &str) -> Option<(&'a Configured, &'a RentedServer)> {
+    if ip.is_empty() {
+        return None;
+    }
+    all.iter()
+        .find_map(|(p, r)| r.as_ref().ok()?.iter().find(|s| s.ip == ip).map(|s| (p, s)))
 }
 
 /// Where an order of `product` goes: the first wanted location as the product spells it, else the
 /// product's first location.
-fn order_location(product: &Value, locations: &[String]) -> String {
-    let sold: Vec<String> = product["location"]
-        .as_array()
-        .map(|l| {
-            l.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+fn order_location(product: &Product, locations: &[String]) -> String {
     match locations.first() {
-        Some(w) => sold
+        Some(w) => product
+            .locations
             .iter()
             .find(|x| x.eq_ignore_ascii_case(w))
             .cloned()
             .unwrap_or_else(|| w.clone()),
-        None => sold.first().cloned().unwrap_or_default(),
+        None => product.locations.first().cloned().unwrap_or_default(),
     }
-}
-
-/// The net amount of a Robot price (`{"net": "104.00", "gross": ...}`, or a plain amount).
-pub fn price_of(v: &Value) -> Option<String> {
-    v["net"].as_str().or_else(|| v.as_str()).map(String::from)
 }
 
 /// `count` times the first of `prices`, two decimals.
@@ -642,39 +683,41 @@ pub fn total_of(prices: &[String], count: u32) -> Option<String> {
     Some(format!("{:.2}", p * count as f64))
 }
 
-fn product_row(p: &Value) -> Value {
+fn product_row(p: &Product) -> Value {
     json!({
-        "id": p["id"].as_str().unwrap_or(""),
-        "name": p["name"].as_str().unwrap_or(""),
-        "price_monthly_net": price_of(&p["price"]),
-        "price_setup_net": price_of(&p["price_setup"]),
-        "locations": p["location"]
-            .as_array()
-            .map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
-            .unwrap_or_default(),
+        "id": p.id,
+        "name": p.name,
+        "price_monthly_net": p.price_monthly_net,
+        "price_setup_net": p.price_setup_net,
+        "locations": p.locations,
     })
 }
 
-/// `block order` as an action: the matching products with their prices, the product and location
-/// the order takes, what it costs a month. Reads only (`dry_run`: the plan).
+/// `block order` as an action: the matching products of provider `p` with their prices, the
+/// product and location the order takes, what it costs a month. Reads only (`dry_run`: the plan).
 pub async fn block_order_plan(
     api: &Api,
+    p: &Configured,
     server_type: &str,
     locations: &[String],
     count: u32,
     uplink_10g: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let matching = order_products(api, server_type, locations).await?;
+    let matching = adapter_of(p)?
+        .products(api, p, server_type, locations)
+        .await?;
     let Some(product) = matching.first() else {
         return Err(out::err(
             out::NOT_FOUND,
-            format!("no product matches {server_type} in {locations:?}"),
+            format!(
+                "provider {} sells no product matching {server_type} in {locations:?}",
+                p.name
+            ),
         ));
     };
     let location = order_location(product, locations);
-    let name = product["name"].as_str().unwrap_or("").to_string();
-    let monthly = price_of(&product["price"]);
+    let monthly = product.price_monthly_net.clone();
     let total = monthly
         .as_ref()
         .and_then(|m| total_of(std::slice::from_ref(m), count));
@@ -682,12 +725,14 @@ pub async fn block_order_plan(
         "block order",
         dry_run,
         format!(
-            "Order {count} x {name} in {location}{} at Hetzner{}",
+            "Order {count} x {} in {location}{} at {}{}",
+            product.name,
             if uplink_10g {
                 " with the 10G uplink"
             } else {
                 ""
             },
+            p.name,
             total
                 .as_ref()
                 .map(|t| format!(", EUR {t} a month net"))
@@ -696,31 +741,36 @@ pub async fn block_order_plan(
     );
     a.costs_money = true;
     a.steps.push(format!(
-        "{count} Robot order transaction(s) for product {} in {location}, delivered into the rescue system",
-        product["id"].as_str().unwrap_or("")
+        "{count} order(s) of product {} at {} in {location}, delivered into the rescue system",
+        product.id, p.name
     ));
     a.steps.push(
-        "wait for delivery: `azctl hetzner status` lists the servers when they are ready".into(),
+        "wait for delivery: `azctl providers status` lists the servers when they are ready".into(),
     );
     a.steps.push(
         "provision each into a slot of the new block: `azctl node provision <server> --block <b> --slot <n>`"
             .into(),
     );
-    if let Some(setup) = price_of(&product["price_setup"]).filter(|p| p != "0.00") {
+    if let Some(setup) = product
+        .price_setup_net
+        .clone()
+        .filter(|s| s != "0.00" && !s.is_empty())
+    {
         a.warnings
             .push(format!("a setup fee of EUR {setup} net per server"));
     }
     a.warnings
         .push("dedicated servers are billed monthly from delivery; cancel with notice".into());
     a.details = json!({
+        "provider": p.name,
         "server_type": server_type,
         "count": count,
         "locations": locations,
         "uplink_10g": uplink_10g,
         "products": matching.iter().map(product_row).collect::<Vec<_>>(),
         "chosen": {
-            "id": product["id"].as_str().unwrap_or(""),
-            "name": name,
+            "id": product.id,
+            "name": product.name,
             "location": location,
             "price_monthly_net": monthly,
         },
@@ -729,27 +779,11 @@ pub async fn block_order_plan(
     Ok(a)
 }
 
-pub async fn block_order(
-    api: &Api,
-    server_type: &str,
-    locations: &[String],
-    count: u32,
-    uplink_10g: bool,
-    ssh_key: Option<&str>,
-    yes: bool,
-) -> anyhow::Result<Vec<String>> {
-    Ok(
-        block_order_tx(api, server_type, locations, count, uplink_10g, ssh_key, yes)
-            .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect(),
-    )
-}
-
-/// Orders `count` servers (after a confirmation): the transactions' ids and statuses.
+/// Orders `count` servers at `p` (after a confirmation): the orders' ids and statuses.
+#[allow(clippy::too_many_arguments)]
 pub async fn block_order_tx(
     api: &Api,
+    p: &Configured,
     server_type: &str,
     locations: &[String],
     count: u32,
@@ -757,42 +791,31 @@ pub async fn block_order_tx(
     ssh_key: Option<&str>,
     yes: bool,
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let matching = order_products(api, server_type, locations).await?;
+    let api_of = adapter_of(p)?;
+    let matching = api_of.products(api, p, server_type, locations).await?;
     anyhow::ensure!(
         !matching.is_empty(),
-        "no product matches {server_type} in {locations:?}"
+        "provider {} sells no product matching {server_type} in {locations:?}",
+        p.name
     );
     say!("{:<12} {:<40} {:<10} locations", "id", "name", "price/mo");
-    for p in &matching {
+    for x in &matching {
         say!(
             "{:<12} {:<40} {:<10} {}",
-            p["id"].as_str().unwrap_or(""),
-            p["name"].as_str().unwrap_or(""),
-            p["price"]["net"]
-                .as_str()
-                .unwrap_or(&p["price"].to_string()),
-            p["location"]
-                .as_array()
-                .map(|l| l
-                    .iter()
-                    .filter_map(|x| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(","))
-                .unwrap_or_default()
+            x.id,
+            x.name,
+            x.price_monthly_net.as_deref().unwrap_or("?"),
+            x.locations.join(",")
         );
     }
     let product = &matching[0];
     let location = order_location(product, locations);
-    let addons: Vec<&str> = if uplink_10g {
-        vec!["10G_uplink"]
-    } else {
-        vec![]
-    };
     anyhow::ensure!(
         confirm(
             &format!(
-                "order {count} x {} in {location}{} (costs money)?",
-                product["name"].as_str().unwrap_or(""),
+                "order {count} x {} in {location} at {}{} (costs money)?",
+                product.name,
+                p.name,
                 if uplink_10g {
                     " with the 10G uplink"
                 } else {
@@ -804,68 +827,49 @@ pub async fn block_order_tx(
         "cancelled"
     );
     // every placed order is kept: a stop names them and the order for the rest (an order is a
-    // POST, never retried; a timeout does not say whether Robot placed it)
-    let mut p = Progress::new();
+    // POST, never retried; a timeout does not say whether the provider placed it)
+    let mut progress = Progress::new();
     let mut out = Vec::new();
     for i in 1..=count {
-        let mut body = json!({"product_id": product["id"], "location": location, "dist": "Rescue system", "lang": "en"});
-        if let Some(k) = ssh_key {
-            body["authorized_key"] = json!([k]);
-        }
-        if !addons.is_empty() {
-            body["addon"] = json!(addons);
-        }
-        let r = match api
-            .call(
-                Provider::Robot,
-                "POST",
-                "/order/server/transaction",
-                Some(body),
-            )
-            .await
-        {
-            Ok(r) => r,
+        let req = adapter::OrderRequest {
+            product,
+            location: &location,
+            ssh_key,
+            uplink_10g,
+        };
+        let ordered = match api_of.order(api, p, &req).await {
+            Ok(o) => o,
             Err(e) => {
-                p.next(order_rest_command(
+                progress.next(order_rest_command(
+                    &p.name,
                     server_type,
                     locations,
                     count - i + 1,
                     uplink_10g,
                 ));
-                return Err(p.fail(order_failed(i, count, e)));
+                return Err(progress.fail(order_failed(i, count, e)));
             }
         };
-        let Some(id) = r["transaction"]["id"].as_str().map(String::from) else {
-            p.next(order_rest_command(
-                server_type,
-                locations,
-                count - i,
-                uplink_10g,
-            ));
-            let e = anyhow::anyhow!("Robot answered without a transaction id: {r}");
-            return Err(p.fail(order_failed(i, count, e)));
-        };
-        let status = r["transaction"]["status"]
-            .as_str()
-            .unwrap_or("?")
-            .to_string();
-        say!("transaction {id}: {status}");
-        p.did(format!(
-            "ordered server {i} of {count}: transaction {id} ({status})"
+        say!("order {}: {}", ordered.id, ordered.status);
+        progress.did(format!(
+            "ordered server {i} of {count}: order {} ({})",
+            ordered.id, ordered.status
         ));
-        out.push((id, status));
+        out.push((ordered.id, ordered.status));
     }
     Ok(out)
 }
 
 /// The order for the servers a stopped `block order` did not place.
 pub fn order_rest_command(
+    provider: &str,
     server_type: &str,
     locations: &[String],
     left: u32,
     uplink_10g: bool,
 ) -> String {
-    let mut c = format!("azctl block order --type {server_type} --count {left}");
+    let mut c =
+        format!("azctl block order --provider {provider} --type {server_type} --count {left}");
     if !locations.is_empty() {
         c.push_str(&format!(" --locations {}", locations.join(",")));
     }
@@ -876,151 +880,14 @@ pub fn order_rest_command(
 }
 
 /// The error of order `i` of `count`: it may have been placed (a timeout does not say), so the
-/// transactions are looked at before anything is ordered again.
+/// provider's servers are looked at before anything is ordered again.
 pub fn order_failed(i: u32, count: u32, e: anyhow::Error) -> anyhow::Error {
     e.context(format!(
-        "order {i} of {count} failed and may have been placed: look at the transactions (`azctl hetzner status`) before ordering again"
+        "order {i} of {count} failed and may have been placed: look at the provider's servers and orders (`azctl providers status`) before ordering again"
     ))
 }
 
-pub async fn transaction_wait(api: &Api, ids: &[String]) -> anyhow::Result<Vec<Value>> {
-    let mut out = Vec::new();
-    for id in ids {
-        let r = api
-            .call(
-                Provider::Robot,
-                "GET",
-                &format!("/order/server/transaction/{id}"),
-                None,
-            )
-            .await?;
-        out.push(r["transaction"].clone());
-    }
-    Ok(out)
-}
-
-pub async fn robot_servers(api: &Api) -> anyhow::Result<Vec<Value>> {
-    let r = api.call(Provider::Robot, "GET", "/server", None).await?;
-    Ok(r.as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| s.get("server").cloned().unwrap_or(s))
-        .collect())
-}
-
-/// Robot's view of an IP (`GET /ip/{ip}`): its gateway, mask and server.
-pub async fn robot_ip(api: &Api, ip: &str) -> anyhow::Result<Value> {
-    api.call(Provider::Robot, "GET", &format!("/ip/{ip}"), None)
-        .await
-}
-
-pub async fn rescue(
-    api: &Api,
-    server: &str,
-    ssh_key_fingerprint: Option<&str>,
-) -> anyhow::Result<String> {
-    let mut body = json!({"os": "linux"});
-    if let Some(k) = ssh_key_fingerprint {
-        body["authorized_key"] = json!([k]);
-    }
-    let r = api
-        .call(
-            Provider::Robot,
-            "POST",
-            &format!("/boot/{server}/rescue"),
-            Some(body),
-        )
-        .await?;
-    Ok(r["rescue"]["password"].as_str().unwrap_or("").to_string())
-}
-
-pub async fn reset(api: &Api, server: &str, hard: bool) -> anyhow::Result<()> {
-    let kind = if hard { "hw" } else { "sw" };
-    api.call(
-        Provider::Robot,
-        "POST",
-        &format!("/reset/{server}"),
-        Some(json!({"type": kind})),
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn rdns_set(api: &Api, ip: &str, ptr: &str) -> anyhow::Result<()> {
-    api.call(
-        Provider::Robot,
-        "PUT",
-        &format!("/rdns/{ip}"),
-        Some(json!({"ptr": ptr})),
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn cancel_server(api: &Api, server: &str, date: &str) -> anyhow::Result<()> {
-    api.call(
-        Provider::Robot,
-        "POST",
-        &format!("/server/{server}/cancellation"),
-        Some(json!({"cancellation_date": date})),
-    )
-    .await?;
-    Ok(())
-}
-
-// ---- Hetzner Cloud -------------------------------------------------------------------------------------
-
-pub async fn cloud_servers(api: &Api) -> anyhow::Result<Vec<Value>> {
-    let r = api.call(Provider::Cloud, "GET", "/servers", None).await?;
-    Ok(r["servers"].as_array().cloned().unwrap_or_default())
-}
-
-pub async fn cloud_create(
-    api: &Api,
-    name: &str,
-    server_type: &str,
-    location: &str,
-    image: &str,
-    user_data: &str,
-) -> anyhow::Result<Value> {
-    api.call(Provider::Cloud, "POST", "/servers", Some(json!({"name": name, "server_type": server_type, "location": location, "image": image, "user_data": user_data, "start_after_create": true}))).await
-}
-
-pub async fn cloud_reset(api: &Api, id: i64, hard: bool) -> anyhow::Result<()> {
-    api.call(
-        Provider::Cloud,
-        "POST",
-        &format!(
-            "/servers/{id}/actions/{}",
-            if hard { "reset" } else { "reboot" }
-        ),
-        Some(json!({})),
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn cloud_rescue(api: &Api, id: i64, ssh_keys: &[String]) -> anyhow::Result<String> {
-    let r = api
-        .call(
-            Provider::Cloud,
-            "POST",
-            &format!("/servers/{id}/actions/enable_rescue"),
-            Some(json!({"type": "linux64", "ssh_keys": ssh_keys})),
-        )
-        .await?;
-    api.call(
-        Provider::Cloud,
-        "POST",
-        &format!("/servers/{id}/actions/reset"),
-        Some(json!({})),
-    )
-    .await?;
-    Ok(r["root_password"].as_str().unwrap_or("").to_string())
-}
-
-// ---- Cloudflare: pools, monitors, load balancers, DNS; Hetzner DNS for the failover domain ------------
+// ---- Cloudflare: pools, monitors, load balancers, DNS; the failover domain's DNS provider ------------
 
 pub struct LbPlan {
     pub creates: Vec<String>,
@@ -1083,28 +950,63 @@ pub fn failover_domain(cfg: &CtlConfig, env: &str) -> String {
 /// The failover domain the plan names (§7.12).
 pub const DEFAULT_FAILOVER_DOMAIN: &str = "azlin-dns-failover.com";
 
-/// The failover domain's zone at Hetzner DNS: `hetzner.failover_zone_id`; a secrets repo from
-/// before has it as `cloudflare.failover_zone_id` (the old template's place), still read, with a
-/// warning. None: the failover domain is not configured.
-pub fn failover_zone(cfg: &CtlConfig, env: &str) -> Option<String> {
-    if let Some(z) =
-        secrets::provider(cfg, env, "hetzner", "failover_zone_id").filter(|z| !z.is_empty())
-    {
-        return Some(z);
+/// The field of a DNS provider that names the failover domain's zone.
+pub const ZONE_FIELD: &str = "zone_id";
+
+/// The failover domain's DNS provider (D36, §7.12): the provider `envs.<env>.failover_dns` names,
+/// else the environment's only provider that keeps DNS records. None: the failover domain is not
+/// configured; several and none named: an error that asks to name one.
+pub fn failover_dns(cfg: &CtlConfig, env: &str) -> anyhow::Result<Option<Configured>> {
+    let named = cfg
+        .env_config(env)
+        .failover_dns
+        .filter(|n| !n.trim().is_empty());
+    if let Some(name) = named {
+        return configured::pick(cfg, env, Some(name.as_str()), Capability::Dns).map(Some);
     }
-    let old =
-        secrets::provider(cfg, env, "cloudflare", "failover_zone_id").filter(|z| !z.is_empty())?;
-    say!(
-        "warning: {env}/cloudflare.failover_zone_id is read for now; move it: `azctl secrets set \
-         {env}/hetzner.failover_zone_id {old}`"
-    );
-    Some(old)
+    let mut able = configured::able(cfg, env, Capability::Dns);
+    match able.len() {
+        0 => Ok(None),
+        1 => Ok(Some(able.remove(0))),
+        _ => Err(out::err(
+            out::USAGE,
+            format!(
+                "several providers of {env} keep DNS records ({}): name the failover domain's with \
+                 `azctl config set envs.{env}.failover_dns <provider>`",
+                able.iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
 }
 
-/// Whether the nodes answer on IPv6. No: s3d binds IPv4 only (`0.0.0.0`, s3d/mod.rs) and the Robot
-/// firewall is IPv4 (firewall.rs). Until they do, `lb sync` publishes no AAAA record for a node - a
-/// client that prefers IPv6 would dial an address nothing listens on - and removes one left from
-/// before. Future work: bind `[::]` too, open the firewall for IPv6, then flip this.
+/// The failover domain's zone: its DNS provider and the zone's id there (the provider's
+/// [`ZONE_FIELD`]). None: the failover domain is not configured.
+pub fn failover_zone(cfg: &CtlConfig, env: &str) -> anyhow::Result<Option<(Configured, String)>> {
+    Ok(failover_dns(cfg, env)?.and_then(|p| {
+        let zone = p.field(ZONE_FIELD)?;
+        Some((p, zone))
+    }))
+}
+
+/// The zone `zone_id` at `p` through its adapter.
+pub fn zone_of<'a>(
+    api: &'a Api,
+    p: &Configured,
+    zone_id: &str,
+) -> anyhow::Result<Box<dyn adapter::Zone + 'a>> {
+    adapter_of(p)?
+        .zone(api, p, zone_id)
+        .ok_or_else(|| adapter::unsupported(p, "keep DNS records"))
+}
+
+/// Whether the nodes answer on IPv6. No: s3d binds IPv4 only (`0.0.0.0`, s3d/mod.rs) and the
+/// providers' firewalls filter IPv4 (firewall.rs). Until they do, `lb sync` publishes no AAAA
+/// record for a node - a client that prefers IPv6 would dial an address nothing listens on - and
+/// removes one left from before. Future work: bind `[::]` too, open the firewalls for IPv6, then
+/// flip this.
 pub const NODES_LISTEN_ON_IPV6: bool = false;
 
 /// The node records `lb sync` wants: `(name, type) -> address`, an A record per node with an IPv4
@@ -1143,11 +1045,14 @@ fn is_node_name(name: &str, domain: &str) -> bool {
 }
 
 /// The node records in `existing` (Cloudflare's `dns_records`) that `wanted` no longer names:
-/// `(record id, "<type> <name>")`. Only A and AAAA records of node names (`n<ID>.<domain>`).
+/// `(record id, "<type> <name>")`. Only A and AAAA records of node names (`n<ID>.<domain>`) and,
+/// when `challenges` (the challenge zone is set up, so `wanted` holds the CNAMEs), a node name's
+/// `_acme-challenge` CNAME.
 pub fn stale_node_records(
     existing: &[Value],
     wanted: &BTreeMap<(String, String), String>,
     domain: &str,
+    challenges: bool,
 ) -> Vec<(String, String)> {
     existing
         .iter()
@@ -1155,18 +1060,79 @@ pub fn stale_node_records(
             let name = r["name"].as_str()?;
             let typ = r["type"].as_str()?;
             let id = r["id"].as_str()?;
-            let ours = matches!(typ, "A" | "AAAA") && is_node_name(name, domain);
+            let challenge = challenges
+                && typ == "CNAME"
+                && name
+                    .strip_prefix("_acme-challenge.")
+                    .is_some_and(|n| is_node_name(n, domain));
+            let ours = (matches!(typ, "A" | "AAAA") && is_node_name(name, domain)) || challenge;
             let wanted = wanted.contains_key(&(name.to_string(), typ.to_string()));
             (ours && !wanted).then(|| (id.to_string(), format!("{typ} {name}")))
         })
         .collect()
 }
 
+/// The token server's challenge zone of `env` (its `CHALLENGE_ZONE`), where it writes the nodes'
+/// DNS-01 TXT records; none: the nodes' own certificates are not set up.
+pub fn challenge_zone(cfg: &CtlConfig, env: &str) -> Option<String> {
+    super::workers::config_of(cfg, env, super::workers::Worker::TokenServer)
+        .ok()
+        .and_then(|c| c.vars.get("CHALLENGE_ZONE").cloned())
+        .map(|z| z.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|z| !z.is_empty())
+}
+
+/// The challenge CNAMEs of `domain` that `lb sync` keeps and `cert setup` checks: per name a node
+/// serves there (its own and its block's, [`azlin_proto::acme::node::node_names`])
+/// `_acme-challenge.<name>` CNAME into the challenge zone `zone`, where the token server writes
+/// the TXT records with a token that can edit nothing else. `(name, "CNAME") -> target`.
+pub fn challenge_records(
+    blocks: &[azlin_proto::control::Block],
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+    zone: &str,
+) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    let domains = [domain.trim_end_matches('.').to_ascii_lowercase()];
+    for n in nodes {
+        let block = blocks
+            .iter()
+            .find(|b| b.id == n.block_id)
+            .map(|b| b.name.as_str());
+        for name in azlin_proto::acme::node::node_names(&n.name, block, &domains) {
+            out.insert(
+                (format!("_acme-challenge.{name}"), "CNAME".to_string()),
+                azlin_proto::acme::delegated_name(&name, zone),
+            );
+        }
+    }
+    out
+}
+
+/// A record's TTL at the zone: a day for a node's address, five minutes for a challenge CNAME.
+fn ttl_of(typ: &str) -> u32 {
+    if typ == "CNAME" {
+        300
+    } else {
+        86_400
+    }
+}
+
+/// Two names the same, whatever their case and a trailing dot.
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(b.trim().trim_end_matches('.'))
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
 /// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A
-/// record `n<ID>.s3.<zone>` per node (TTL 1 day; no AAAA, [`NODES_LISTEN_ON_IPV6`]), and the same node records on the failover domain at
-/// Hetzner DNS when `failover_zone_id` is set. Decommissioned nodes and blocks are removed.
+/// record `n<ID>.s3.<zone>` per node (TTL 1 day; no AAAA, [`NODES_LISTEN_ON_IPV6`]), the
+/// `_acme-challenge` CNAMEs into the challenge zone once it is set up ([`challenge_records`]),
+/// and the same records on the failover domain at its DNS provider when that is configured.
+/// Decommissioned nodes and blocks are removed.
 pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> {
+    let cf = cloudflare();
     let zone = secrets::provider(&api.cfg, &api.env, "cloudflare", "zone_id")
         .or_else(|| {
             api.cfg
@@ -1187,7 +1153,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     };
     let monitors = api
         .call(
-            Provider::Cloudflare,
+            &cf,
             "GET",
             &format!("/accounts/{account}/load_balancers/monitors"),
             None,
@@ -1201,15 +1167,13 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         None => {
             plan.creates.push("monitor azlin /health".into());
             let path = format!("/accounts/{account}/load_balancers/monitors");
-            let r = api
-                .call(Provider::Cloudflare, "POST", &path, Some(monitor_body()))
-                .await?;
+            let r = api.call(&cf, "POST", &path, Some(monitor_body())).await?;
             r["result"]["id"].as_str().unwrap_or("new").to_string()
         }
     };
     let pools = api
         .call(
-            Provider::Cloudflare,
+            &cf,
             "GET",
             &format!("/accounts/{account}/load_balancers/pools"),
             None,
@@ -1218,7 +1182,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     let existing_pools: Vec<Value> = pools["result"].as_array().cloned().unwrap_or_default();
     let records = api
         .call(
-            Provider::Cloudflare,
+            &cf,
             "GET",
             &format!("/zones/{zone}/dns_records?per_page=500"),
             None,
@@ -1226,17 +1190,18 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         .await?;
     let existing_records: Vec<Value> = records["result"].as_array().cloned().unwrap_or_default();
     let lbs = api
-        .call(
-            Provider::Cloudflare,
-            "GET",
-            &format!("/zones/{zone}/load_balancers"),
-            None,
-        )
+        .call(&cf, "GET", &format!("/zones/{zone}/load_balancers"), None)
         .await?;
     let existing_lbs: Vec<Value> = lbs["result"].as_array().cloned().unwrap_or_default();
     let mut wanted_pools = Vec::new();
     // (name, type) -> address: an A record per node (no AAAA while nodes listen on IPv4 only)
     let wanted_records = node_records(&nodes, &domain);
+    // and the challenge CNAMEs of the nodes' names, once the challenge zone is set up
+    let challenge = challenge_zone(&api.cfg, &api.env);
+    let mut wanted_all = wanted_records.clone();
+    if let Some(cz) = &challenge {
+        wanted_all.extend(challenge_records(&blocks, &nodes, &domain, cz));
+    }
     for b in &blocks {
         let origins = pool_origins(b, &nodes, &domain);
         let pool_name = format!("azlin-{}-{}", api.env, b.name);
@@ -1246,7 +1211,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             Some(p) if p["origins"] != body["origins"] => {
                 plan.updates.push(format!("pool {pool_name}"));
                 api.call(
-                    Provider::Cloudflare,
+                    &cf,
                     "PUT",
                     &format!(
                         "/accounts/{account}/load_balancers/pools/{}",
@@ -1261,7 +1226,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
                 plan.creates.push(format!("pool {pool_name}"));
                 let r = api
                     .call(
-                        Provider::Cloudflare,
+                        &cf,
                         "POST",
                         &format!("/accounts/{account}/load_balancers/pools"),
                         Some(body),
@@ -1271,36 +1236,39 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
                 let lb_name = format!("{}.{domain}", b.name);
                 if !existing_lbs.iter().any(|l| l["name"] == lb_name) {
                     plan.creates.push(format!("load balancer {lb_name}"));
-                    api.call(Provider::Cloudflare, "POST", &format!("/zones/{zone}/load_balancers"), Some(json!({"name": lb_name, "default_pools": [pool_id], "fallback_pool": pool_id, "proxied": false, "ttl": 30, "steering_policy": "random"}))).await?;
+                    api.call(&cf, "POST", &format!("/zones/{zone}/load_balancers"), Some(json!({"name": lb_name, "default_pools": [pool_id], "fallback_pool": pool_id, "proxied": false, "ttl": 30, "steering_policy": "random"}))).await?;
                 }
             }
         }
     }
-    for ((name, typ), content) in &wanted_records {
+    for ((name, typ), content) in &wanted_all {
+        let ttl = ttl_of(typ);
         match existing_records
             .iter()
             .find(|r| r["name"] == *name && r["type"] == *typ)
         {
-            Some(r) if r["content"] != *content => {
+            Some(r) if !same_name(r["content"].as_str().unwrap_or(""), content) => {
                 plan.updates.push(format!("{typ} {name} -> {content}"));
-                api.call(Provider::Cloudflare, "PUT", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), Some(json!({"type": typ, "name": name, "content": content, "ttl": 86400, "proxied": false}))).await?;
+                api.call(&cf, "PUT", &format!("/zones/{zone}/dns_records/{}", r["id"].as_str().unwrap_or("")), Some(json!({"type": typ, "name": name, "content": content, "ttl": ttl, "proxied": false}))).await?;
             }
             Some(_) => {}
             None => {
                 plan.creates.push(format!("{typ} {name} -> {content}"));
-                api.call(Provider::Cloudflare, "POST", &format!("/zones/{zone}/dns_records"), Some(json!({"type": typ, "name": name, "content": content, "ttl": 86400, "proxied": false}))).await?;
+                api.call(&cf, "POST", &format!("/zones/{zone}/dns_records"), Some(json!({"type": typ, "name": name, "content": content, "ttl": ttl, "proxied": false}))).await?;
             }
         }
     }
     // decommissioned nodes' records, and AAAA records from before NODES_LISTEN_ON_IPV6
-    for (id, what) in stale_node_records(&existing_records, &wanted_records, &domain) {
+    for (id, what) in
+        stale_node_records(&existing_records, &wanted_all, &domain, challenge.is_some())
+    {
         if confirm(
             &format!("delete DNS record {what} (no node in Turso wants it)?"),
             yes,
         )? {
             plan.deletes.push(format!("record {what}"));
             api.call(
-                Provider::Cloudflare,
+                &cf,
                 "DELETE",
                 &format!("/zones/{zone}/dns_records/{id}"),
                 None,
@@ -1324,7 +1292,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         )? {
             plan.deletes.push(format!("pool {name}"));
             api.call(
-                Provider::Cloudflare,
+                &cf,
                 "DELETE",
                 &format!(
                     "/accounts/{account}/load_balancers/pools/{}",
@@ -1335,15 +1303,21 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             .await?;
         }
     }
-    // the failover domain at Hetzner DNS (§7.12): node records only, skipped until configured
-    if let Some(fz) = failover_zone(&api.cfg, &api.env) {
-        let fdomain = failover_domain(&api.cfg, &api.env);
-        sync_failover_records(api, &fz, &fdomain, &domain, &wanted_records, &mut plan).await?;
-    } else {
-        say!(
-            "failover domain: not configured ({}/hetzner.failover_zone_id empty); skipped (§7.12)",
+    // the failover domain at its DNS provider (§7.12): node records only, skipped until configured
+    match failover_zone(&api.cfg, &api.env)? {
+        Some((p, fz)) => {
+            let fdomain = failover_domain(&api.cfg, &api.env);
+            sync_failover_records(api, &p, &fz, &fdomain, &domain, &wanted_records, &mut plan)
+                .await?;
+            if let Some(cz) = &challenge {
+                let wanted = challenge_records(&blocks, &nodes, &fdomain, cz);
+                sync_failover_challenges(api, &p, &fz, &fdomain, &wanted, &mut plan).await?;
+            }
+        }
+        None => say!(
+            "failover domain: not configured (no DNS provider in {} with a {ZONE_FIELD}); skipped (§7.12)",
             api.env
-        );
+        ),
     }
     Ok(plan)
 }
@@ -1353,16 +1327,17 @@ fn failover_short(name: &str, domain: &str) -> String {
     name.trim_end_matches(&format!(".{domain}")).to_string()
 }
 
-/// How many of `wanted` (node records in `domain`, [`node_records`]) the failover zone has with
-/// the same address (`dns failover status`), through the configured Hetzner DNS API.
+/// How many of `wanted` (node records in `domain`, [`node_records`]) the failover zone at `p` has
+/// with the same address (`dns failover status`).
 pub async fn failover_records_present(
     api: &Api,
+    p: &Configured,
     zone_id: &str,
     domain: &str,
     wanted: &BTreeMap<(String, String), String>,
 ) -> anyhow::Result<usize> {
-    let sets = super::hetzner_dns::zone(api, zone_id).record_sets().await?;
-    let have = super::hetzner_dns::by_key(&sets);
+    let sets = zone_of(api, p, zone_id)?.record_sets().await?;
+    let have = adapter::by_key(&sets);
     Ok(wanted
         .iter()
         .filter(|((name, typ), content)| {
@@ -1372,21 +1347,21 @@ pub async fn failover_records_present(
         .count())
 }
 
-/// The node records on the failover domain at Hetzner DNS (§7.12): each of `wanted` (names in
-/// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day, one address per name;
-/// through the API `hetzner.dns_api` names (legacy or the Cloud API's zones); changes
-/// go into `plan`.
+/// The node records on the failover domain at its DNS provider `p` (§7.12): each of `wanted`
+/// (names in `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day, one address per
+/// name; changes go into `plan`.
 pub async fn sync_failover_records(
     api: &Api,
+    p: &Configured,
     zone_id: &str,
     fdomain: &str,
     domain: &str,
     wanted: &BTreeMap<(String, String), String>,
     plan: &mut LbPlan,
 ) -> anyhow::Result<()> {
-    let zone = super::hetzner_dns::zone(api, zone_id);
+    let zone = zone_of(api, p, zone_id)?;
     let sets = zone.record_sets().await?;
-    let have = super::hetzner_dns::by_key(&sets);
+    let have = adapter::by_key(&sets);
     for ((name, typ), content) in wanted {
         let short = failover_short(name, domain);
         let existing = have.get(&(short.clone(), typ.clone())).copied();
@@ -1407,15 +1382,42 @@ pub async fn sync_failover_records(
     Ok(())
 }
 
-/// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
-/// theirs in the server object).
-pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
-    let mut n = 0;
-    for (ip, ptr) in rdns_records(api, ctl).await? {
-        rdns_set(api, &ip, &ptr).await?;
-        n += 1;
+/// The challenge CNAMEs of the failover domain at its DNS provider `p`: each of `wanted` (names
+/// in `fdomain`, [`challenge_records`]) relative to the zone `zone_id`, the target as a fully
+/// qualified name (a trailing dot), five minutes' TTL; changes go into `plan`.
+pub async fn sync_failover_challenges(
+    api: &Api,
+    p: &Configured,
+    zone_id: &str,
+    fdomain: &str,
+    wanted: &BTreeMap<(String, String), String>,
+    plan: &mut LbPlan,
+) -> anyhow::Result<()> {
+    if wanted.is_empty() {
+        return Ok(());
     }
-    Ok(n)
+    let zone = zone_of(api, p, zone_id)?;
+    let sets = zone.record_sets().await?;
+    let have = adapter::by_key(&sets);
+    for ((name, typ), target) in wanted {
+        let short = failover_short(name, fdomain);
+        let fqdn = format!("{}.", target.trim_end_matches('.'));
+        match have.get(&(short.clone(), typ.clone())).copied() {
+            Some(e) if e.values.len() == 1 && e.values.iter().all(|v| same_name(v, target)) => {}
+            Some(e) => {
+                plan.updates
+                    .push(format!("failover {typ} {name} -> {target}"));
+                zone.set_one(&short, typ, &fqdn, ttl_of(typ), Some(e))
+                    .await?;
+            }
+            None => {
+                plan.creates
+                    .push(format!("failover {typ} {name} -> {target}"));
+                zone.set_one(&short, typ, &fqdn, ttl_of(typ), None).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The PTR records `dns rdns` sets: every node IP (v4, then v6) to `<node>.<domain>`.
@@ -1430,37 +1432,70 @@ pub async fn rdns_records(api: &Api, ctl: &Ctl) -> anyhow::Result<Vec<(String, S
     Ok(out)
 }
 
-/// `azctl hetzner status`: Robot's and Cloud's view next to ours.
-#[derive(Debug, Clone, Serialize)]
-pub struct StatusDoc {
-    pub robot: Vec<RobotServer>,
-    pub cloud: Vec<CloudServer>,
-    pub robot_error: Option<String>,
-    pub cloud_error: Option<String>,
-    pub calls: usize,
+/// `azctl dns rdns`: the PTR record of every node IP at the provider whose server has it, where
+/// that provider sets reverse DNS through its API (a virtual server's name is its own; a server
+/// without such a provider is said and skipped). The records set.
+pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
+    let all = servers_by_provider(api).await;
+    let domain = api.cfg.domain(&api.env);
+    let mut n = 0;
+    for node in ctl.nodes(None).await? {
+        let Some((p, _)) = node.ipv4.as_deref().and_then(|ip| server_at(&all, ip)) else {
+            say!(
+                "{}: no provider lists its server; its reverse DNS is set by hand",
+                node.name
+            );
+            continue;
+        };
+        if !p.can(Capability::ReverseDns) {
+            say!(
+                "{}: provider {} sets no reverse DNS through its API; set it by hand",
+                node.name,
+                p.name
+            );
+            continue;
+        }
+        let a = adapter_of(p)?;
+        let ptr = format!("{}.{domain}", node.name);
+        for ip in node.ipv4.iter().chain(node.ipv6.iter()) {
+            a.set_rdns(api, p, ip, &ptr).await?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RobotServer {
-    pub server_number: i64,
-    pub ip: String,
-    pub product: String,
-    pub dc: String,
-    pub status: String,
-    pub cancelled: bool,
+// ---- providers status: every server provider's view next to ours --------------------------------
+
+/// One server of a provider, with the node it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerRow {
+    #[serde(flatten)]
+    pub server: RentedServer,
     /// The node with this IP, if one is ours.
     pub ours: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct CloudServer {
-    pub id: i64,
-    pub ip: String,
+/// One server provider's servers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderServers {
+    /// Its name in the environment.
+    pub name: String,
+    /// Its type and the type's label.
     #[serde(rename = "type")]
-    pub server_type: String,
-    pub location: String,
-    pub status: String,
-    pub ours: Option<String>,
+    pub kind: String,
+    pub label: String,
+    pub servers: Vec<ServerRow>,
+    /// Why its servers could not be read (none: they were).
+    pub error: Option<String>,
+}
+
+/// `azctl providers status`: every server provider's servers next to ours.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusDoc {
+    pub providers: Vec<ProviderServers>,
+    /// How many API calls it took.
+    pub calls: usize,
 }
 
 pub async fn status_doc(api: &Api, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
@@ -1468,83 +1503,61 @@ pub async fn status_doc(api: &Api, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
     let ours = |ip: &str| {
         nodes
             .iter()
-            .find(|n| n.ipv4.as_deref() == Some(ip))
+            .find(|n| !ip.is_empty() && n.ipv4.as_deref() == Some(ip))
             .map(|n| n.name.clone())
     };
-    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let (robot, robot_error) = match robot_servers(api).await {
-        Ok(servers) => (
-            servers
-                .iter()
-                .map(|x| RobotServer {
-                    server_number: x["server_number"].as_i64().unwrap_or(0),
-                    ip: s(&x["server_ip"]),
-                    product: s(&x["product"]),
-                    dc: s(&x["dc"]),
-                    status: s(&x["status"]),
-                    cancelled: x["cancelled"].as_bool().unwrap_or(false),
-                    ours: ours(x["server_ip"].as_str().unwrap_or("")),
-                })
-                .collect(),
-            None,
-        ),
-        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
-    };
-    let (cloud, cloud_error) = match cloud_servers(api).await {
-        Ok(servers) => (
-            servers
-                .iter()
-                .map(|x| CloudServer {
-                    id: x["id"].as_i64().unwrap_or(0),
-                    ip: s(&x["public_net"]["ipv4"]["ip"]),
-                    server_type: s(&x["server_type"]["name"]),
-                    location: s(&x["datacenter"]["location"]["name"]),
-                    status: s(&x["status"]),
-                    ours: ours(x["public_net"]["ipv4"]["ip"].as_str().unwrap_or("")),
-                })
-                .collect(),
-            None,
-        ),
-        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
-    };
+    let providers = servers_by_provider(api)
+        .await
+        .into_iter()
+        .map(|(p, r)| {
+            let (servers, error) = match r {
+                Ok(list) => (
+                    list.into_iter()
+                        .map(|s| ServerRow {
+                            ours: ours(&s.ip),
+                            server: s,
+                        })
+                        .collect(),
+                    None,
+                ),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            ProviderServers {
+                name: p.name.clone(),
+                kind: p.kind.id.to_string(),
+                label: p.kind.label.to_string(),
+                servers,
+                error,
+            }
+        })
+        .collect();
     Ok(StatusDoc {
-        robot,
-        cloud,
-        robot_error,
-        cloud_error,
+        providers,
         calls: api.calls().len(),
     })
 }
 
 pub fn status_text(d: &StatusDoc) -> String {
     let mut out = String::new();
-    let ours = |o: &Option<String>| o.clone().unwrap_or_else(|| "-".into());
-    if d.robot_error.is_none() {
-        out.push_str("dedicated (Robot):\n");
-        for s in &d.robot {
-            out.push_str(&format!(
-                "  #{:<8} {:<16} {:<14} {:<8} status {:<10} cancelled {}  ours: {}\n",
-                s.server_number,
-                s.ip,
-                s.product,
-                s.dc,
-                s.status,
-                s.cancelled,
-                ours(&s.ours)
-            ));
-        }
+    if d.providers.is_empty() {
+        out.push_str("no server provider with an API (`azctl providers list`)\n");
     }
-    if d.cloud_error.is_none() {
-        out.push_str("cloud:\n");
-        for s in &d.cloud {
+    for p in &d.providers {
+        out.push_str(&format!("{} ({}):\n", p.name, p.label));
+        if let Some(e) = &p.error {
+            out.push_str(&format!("  not read: {e}\n"));
+        }
+        for r in &p.servers {
+            let s = &r.server;
             out.push_str(&format!(
-                "  #{:<8} {:<16} {:<14} {:<8} status {:<10}  ours: {}\n",
+                "  #{:<8} {:<16} {:<14} {:<10} status {:<10}{}  ours: {}\n",
                 s.id,
                 s.ip,
-                s.server_type,
-                s.location,
+                s.product,
+                s.datacenter.as_deref().unwrap_or(&s.location),
                 s.status,
-                ours(&s.ours)
+                if s.cancelled { " cancelled" } else { "" },
+                r.ours.as_deref().unwrap_or("-")
             ));
         }
     }
@@ -1552,7 +1565,7 @@ pub fn status_text(d: &StatusDoc) -> String {
     out
 }
 
-/// `hetzner status` as text (the providers suite reads it).
+/// `providers status` as text (the providers suite reads it).
 pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
     Ok(status_text(&status_doc(api, ctl).await?))
 }
@@ -1638,11 +1651,76 @@ mod tests {
             json!({"id": "r5", "name": "n1.s3.example", "type": "TXT", "content": "x"}),
             json!({"id": "r6", "name": "n1.other.example", "type": "A", "content": "203.0.113.1"}),
         ];
-        let stale: Vec<String> = stale_node_records(&existing, &wanted, "s3.example")
+        let stale: Vec<String> = stale_node_records(&existing, &wanted, "s3.example", false)
             .into_iter()
             .map(|(id, _)| id)
             .collect();
         assert_eq!(stale, vec!["r2".to_string(), "r3".to_string()]);
+    }
+
+    fn block(id: i64, name: &str) -> azlin_proto::control::Block {
+        azlin_proto::control::Block {
+            id,
+            name: name.into(),
+            endpoint: String::new(),
+            box_pubkey: String::new(),
+            k: 2,
+            m: 1,
+            backend: "local".into(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn every_name_a_node_serves_gets_its_challenge_cname_into_the_challenge_zone() {
+        let r = challenge_records(
+            &[block(1, "b1")],
+            &[node(1, Some("203.0.113.10"), None), node(2, None, None)],
+            "s3.example",
+            "acme.example.org",
+        );
+        assert_eq!(
+            r.get(&key("_acme-challenge.n1.s3.example", "CNAME"))
+                .map(String::as_str),
+            Some("n1.s3.example.acme.example.org")
+        );
+        assert_eq!(
+            r.get(&key("_acme-challenge.b1.s3.example", "CNAME"))
+                .map(String::as_str),
+            Some("b1.s3.example.acme.example.org"),
+            "the block's name once"
+        );
+        assert!(r.contains_key(&key("_acme-challenge.n2.s3.example", "CNAME")));
+        assert_eq!(r.len(), 3, "{r:?}");
+        assert_eq!(ttl_of("CNAME"), 300);
+        assert_eq!(ttl_of("A"), 86_400);
+    }
+
+    #[test]
+    fn a_decommissioned_node_s_challenge_cname_goes_only_once_the_zone_is_set_up() {
+        let wanted = BTreeMap::from([(
+            key("_acme-challenge.n1.s3.example", "CNAME"),
+            "n1.s3.example.acme.example.org".to_string(),
+        )]);
+        let existing = vec![
+            json!({"id": "c1", "name": "_acme-challenge.n1.s3.example", "type": "CNAME", "content": "n1.s3.example.acme.example.org"}),
+            json!({"id": "c9", "name": "_acme-challenge.n9.s3.example", "type": "CNAME", "content": "n9.s3.example.acme.example.org"}),
+            json!({"id": "cx", "name": "_acme-challenge.www.s3.example", "type": "CNAME", "content": "elsewhere.example"}),
+        ];
+        let stale: Vec<String> = stale_node_records(&existing, &wanted, "s3.example", true)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            stale,
+            vec!["c9".to_string()],
+            "a name that is no node's stays"
+        );
+        assert!(
+            stale_node_records(&existing, &BTreeMap::new(), "s3.example", false).is_empty(),
+            "no challenge zone: the operator's CNAMEs stay"
+        );
+        assert!(same_name("N1.s3.example.", "n1.s3.example"));
     }
 
     #[test]
@@ -1689,29 +1767,80 @@ mod tests {
     }
 
     #[test]
-    fn a_robot_price_is_read_from_its_net_amount() {
+    fn a_stand_in_server_is_asked_under_the_endpoint_s_fixture_folder() {
+        let ep = Endpoint::new("example-type", "https://api.example/v1", Auth::None);
         assert_eq!(
-            price_of(&json!({"net": "104.00", "gross": "123.76"})),
-            Some("104.00".into())
-        );
-        assert_eq!(price_of(&json!("39.00")), Some("39.00".into()));
-        assert_eq!(price_of(&Value::Null), None);
-        assert_eq!(total_of(&["104.00".to_string()], 3), Some("312.00".into()));
-    }
-
-    #[test]
-    fn a_stand_in_server_is_asked_under_the_providers_fixture_folder() {
-        assert_eq!(
-            call_url(Provider::Robot, Some(MOCK), "/order/server/product"),
-            "http://127.0.0.1:8099/hetzner-robot/order/server/product"
+            call_url(&ep, Some(MOCK), "/servers"),
+            "http://127.0.0.1:8099/example-type/servers"
         );
         assert_eq!(
-            call_url(Provider::Cloudflare, Some(MOCK), "/zones/z/dns_records"),
+            call_url(&cloudflare(), Some(MOCK), "/zones/z/dns_records"),
             "http://127.0.0.1:8099/cloudflare/zones/z/dns_records"
         );
         assert_eq!(
-            call_url(Provider::Cloud, None, "/servers"),
-            "https://api.hetzner.cloud/v1/servers"
+            call_url(&ep, None, "/servers"),
+            "https://api.example/v1/servers"
         );
+    }
+
+    #[test]
+    fn a_missing_provider_secret_names_the_command_that_stores_it() {
+        let e = format!("{:#}", missing("trial", "provider-dc1", "token"));
+        assert!(e.contains("azctl providers set dc1 --set token=-"), "{e}");
+        let e = format!("{:#}", missing("trial", "cloudflare", "token"));
+        assert!(
+            e.contains("azctl secrets set trial/cloudflare.token"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn an_order_goes_to_the_wanted_location_as_the_product_spells_it() {
+        let p = Product {
+            id: "p1".into(),
+            name: "Big".into(),
+            locations: vec!["DC-A".into(), "DC-B".into()],
+            ..Default::default()
+        };
+        assert_eq!(order_location(&p, &["dc-b".into()]), "DC-B");
+        assert_eq!(order_location(&p, &[]), "DC-A");
+        assert_eq!(order_location(&p, &["dc-z".into()]), "dc-z");
+        assert_eq!(total_of(&["104.00".to_string()], 3), Some("312.00".into()));
+        assert_eq!(
+            order_rest_command("dc1", "big", &["dc-a".into()], 2, true),
+            "azctl block order --provider dc1 --type big --count 2 --locations dc-a --uplink-10g"
+        );
+    }
+
+    #[test]
+    fn a_server_is_found_by_its_address_among_every_provider_s_list() {
+        let mut cfg = CtlConfig::default();
+        cfg.envs
+            .entry("trial".into())
+            .or_default()
+            .providers
+            .insert(
+                "hand".into(),
+                ProviderConfig {
+                    kind: "manual".into(),
+                    fields: BTreeMap::new(),
+                },
+            );
+        let p = configured::named(&cfg, "trial", "hand").unwrap();
+        let s = |id: &str, ip: &str| RentedServer {
+            id: id.into(),
+            ip: ip.into(),
+            ..Default::default()
+        };
+        let all: Vec<Listed> = vec![
+            (p.clone(), Err("no answer".into())),
+            (p, Ok(vec![s("1", "203.0.113.1"), s("2", "203.0.113.2")])),
+        ];
+        assert_eq!(
+            server_at(&all, "203.0.113.2").map(|(_, s)| s.id.as_str()),
+            Some("2")
+        );
+        assert!(server_at(&all, "203.0.113.9").is_none());
+        assert!(server_at(&all, "").is_none());
     }
 }

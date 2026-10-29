@@ -1,6 +1,6 @@
 //! The secrets repo (D26, D60): a private git repository (any remote, a local path or a USB stick) of
-//! age-encrypted YAML files, one per concern and environment (`trial/hetzner.yaml.age`,
-//! `live/cloudflare.yaml.age`, ...). Your age identity lives in the OS keychain, its backup with you;
+//! age-encrypted YAML files, one per concern and environment (`trial/cloudflare.yaml.age`,
+//! `live/provider-dc1.yaml.age`, ...). Your age identity lives in the OS keychain, its backup with you;
 //! `ctl` keeps a local clone and works from it when the remote is unreachable. Its commits and
 //! history are worked on in-process (ctl/git.rs); only the exchange with a remote (clone,
 //! pull, push) runs the git program, which a store without a remote never needs.
@@ -301,7 +301,7 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
         std::fs::write(&rec, format!("{existing}{pubkey}\n"))?;
     }
     if !repo.join("README.md").exists() {
-        std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: hetzner.yaml, cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml.\n")?;
+        std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
     }
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
@@ -313,8 +313,7 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
 }
 
 /// The files `secrets init` makes for an environment, empty: `(environment, file, YAML)`.
-pub const TEMPLATES: [(&str, &str, &str); 6] = [
-    ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\nfailover_zone_id: \"\"   # D36: the failover domain's zone at Hetzner DNS\n"),
+pub const TEMPLATES: [(&str, &str, &str); 5] = [
     ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\n"),
     ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\nacme_account_key: \"\"   # the nodes' certificates: the ACME account key (azctl cert setup stores it)\nchallenge_zone_token: \"\"   # Cloudflare token with DNS edit on the challenge zone only\nprovider_stripe_secret_key: \"\"   # Stripe: a restricted key (rk_test_ in trial, rk_live_ in live)\nprovider_stripe_webhook_secret: \"\"   # whsec_ of the endpoint /v1/webhook/stripe\nprovider_gocardless_secret_key: \"\"   # GoCardless: an access token (sandbox_ in trial, live_ in live)\nprovider_gocardless_webhook_secret: \"\"   # the endpoint secret of /v1/webhook/gocardless\nprovider_dlocal_secret_key: \"\"   # dLocal: the secret key (sandbox keys in trial, live keys in live)\nprovider_dlocal_webhook_secret: \"\"   # the same secret key: dLocal signs its notifications with it\nprovider_dlocal_login: \"\"   # dLocal's X-Login\nprovider_dlocal_trans_key: \"\"   # dLocal's X-Trans-Key\nprovider_ebanx_secret_key: \"\"   # EBANX: the integration key (sandbox in trial, live in live)\nprovider_ebanx_webhook_secret: \"\"   # a random token of 16+ characters; EBANX's notification URL is /v1/webhook/ebanx?token=<it>\nprovider_ebanx_jws_key: \"\"   # once EBANX takes signed requests: our 4096-bit RSA key on one line, the base64 of its PKCS#8 DER (openssl pkey -in ebanx-jws.pem -outform DER | base64)\nprovider_ebanx_jws_kid: \"\"   # the id EBANX gave the key's public half\nprovider_komoju_secret_key: \"\"   # KOMOJU: the secret key (a test merchant's in trial, the live merchant's in live)\nprovider_komoju_webhook_secret: \"\"   # the secret token of the webhook /v1/webhook/komoju\n"),
     ("trial", "discord.yaml", "webhook: \"\"\n"),
@@ -858,7 +857,7 @@ async fn send_secrets(
     let path = format!("/accounts/{account}/workers/scripts/{script}/secrets");
     for (var, v) in values {
         api.call(
-            super::providers::Provider::Cloudflare,
+            &super::providers::cloudflare(),
             "PUT",
             &path,
             Some(json!({ "name": var, "text": v, "type": "secret_text" })),
@@ -1885,23 +1884,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_failover_zone_is_a_hetzner_secret_where_lb_sync_and_cert_issue_read_it() {
-        let file = |name: &str| {
-            TEMPLATES
-                .iter()
-                .find(|(_, f, _)| *f == name)
-                .map(|(_, _, t)| *t)
-                .unwrap_or_default()
-        };
-        assert!(
-            file("hetzner.yaml").contains("failover_zone_id:"),
-            "D36: the failover domain's zone lives at Hetzner DNS: {}",
-            file("hetzner.yaml")
-        );
-        assert!(
-            !file("cloudflare.yaml").contains("failover_zone_id"),
-            "nothing reads cloudflare.failover_zone_id"
-        );
+    fn no_template_is_a_provider_s_whose_secrets_come_with_the_provider() {
+        for (_, file, text) in TEMPLATES {
+            assert!(
+                !file.starts_with("provider-"),
+                "{file}: `providers add` makes a provider's file"
+            );
+            assert!(
+                !text.contains("failover_zone_id"),
+                "the failover zone is the DNS provider's zone_id: {file}"
+            );
+        }
     }
 
     /// The `[vars]` names of a Worker's wrangler.toml, and each `[env.<name>]`'s.
@@ -2085,7 +2078,7 @@ mod tests {
             doc.files
         );
         assert!(
-            changed("trial/hetzner.yaml.age").is_some(),
+            changed("trial/watcher.yaml.age").is_some(),
             "{:?}",
             doc.files
         );
@@ -2152,7 +2145,7 @@ mod tests {
         // a store in place on a stick that is a plain folder, not a git repository
         let stick = dir.path().join("stick");
         std::fs::create_dir_all(stick.join("trial")).unwrap();
-        std::fs::write(stick.join("trial").join("hetzner.yaml.age"), "x").unwrap();
+        std::fs::write(stick.join("trial").join("provider-dc1.yaml.age"), "x").unwrap();
         let mut cfg = CtlConfig::default();
         cfg.secrets.repo = Some(stick.display().to_string());
         let doc = list_doc(&cfg).unwrap();

@@ -1,6 +1,6 @@
 //! `azctl dns failover enable|disable|status` (D36, §7.12): the failover domain switched on and off,
 //! planned first (`--dry-run`) like every command that changes something. On means: every node has
-//! an A record `n<ID>.<failover domain>` at Hetzner DNS, every block a certificate for the domain
+//! an A record `n<ID>.<failover domain>` at the domain's DNS provider, every block a certificate for the domain
 //! (`tls_domain_certs`), and the signed `node_config` row `failover_domain` names it, so the
 //! credential refresh lists the nodes' URLs there.
 
@@ -14,21 +14,22 @@ use super::config::CtlConfig;
 use super::control::Ctl;
 use super::out::{self, Action};
 use super::providers::{self, Api, LbPlan};
-use super::secrets;
 
 /// What `dns failover status` shows, and what `enable` and `disable` plan from.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FailoverStatus {
     pub domain: String,
-    /// `hetzner.failover_zone_id`: the domain's zone at Hetzner DNS.
+    /// The domain's DNS provider (its name in the environment; none: none keeps DNS records).
+    pub dns_provider: Option<String>,
+    /// The provider's `zone_id`: the domain's zone there.
     pub zone_id: Option<String>,
-    /// Whether `hetzner.dns_token` is set.
+    /// Whether the provider's token is stored.
     pub dns_token: bool,
     /// The `node_config` value of `failover_domain` (none: no row; empty: off).
     pub node_config: Option<String>,
     /// Whether refreshes name the failover domain now (the row holds the domain).
     pub on: bool,
-    /// The node records `lb sync` wants there, and how many Hetzner DNS has (none: not asked).
+    /// The node records `lb sync` wants there, and how many the DNS provider has (none: not asked).
     pub records_wanted: usize,
     pub records_present: Option<usize>,
     /// Every block's failover certificate.
@@ -44,15 +45,21 @@ pub fn enable_steps(st: &FailoverStatus, env: &str) -> Result<Vec<String>, Strin
             "{d:?} is not a domain: `azctl config set envs.{env}.failover_domain <domain>`"
         ));
     }
+    let Some(provider) = &st.dns_provider else {
+        return Err(format!(
+            "no DNS provider for {d} in {env}: `azctl providers add <name> --type <type> --set \
+             zone_id=<zone id> ...` with a type that keeps DNS records (`azctl providers types`)"
+        ));
+    };
     let Some(zone) = &st.zone_id else {
         return Err(format!(
-            "no failover zone: `azctl secrets set {env}/hetzner.failover_zone_id <zone id>` (the \
-             zone of {d} at Hetzner DNS)"
+            "no failover zone: `azctl providers set {provider} --set zone_id=<zone id>` (the \
+             zone of {d} there)"
         ));
     };
     if !st.dns_token {
         return Err(format!(
-            "no Hetzner DNS token: `azctl secrets set {env}/hetzner.dns_token <token>`"
+            "no DNS token: `azctl providers set {provider} --set token=-` reads it from stdin"
         ));
     }
     let present = st
@@ -60,7 +67,7 @@ pub fn enable_steps(st: &FailoverStatus, env: &str) -> Result<Vec<String>, Strin
         .map(|n| n.to_string())
         .unwrap_or_else(|| "?".into());
     let mut steps = vec![format!(
-        "Hetzner DNS zone {zone}: an A record n<ID>.{d} per node, TTL 1 day ({} wanted, {present} \
+        "{provider} zone {zone}: an A record n<ID>.{d} per node, TTL 1 day ({} wanted, {present} \
          there)",
         st.records_wanted
     )];
@@ -69,7 +76,7 @@ pub fn enable_steps(st: &FailoverStatus, env: &str) -> Result<Vec<String>, Strin
         "the failover certificate: every block has a fresh one".to_string()
     } else {
         format!(
-            "the failover certificate for *.{d}, {d}: DNS-01 at Hetzner DNS, into tls_domain_certs \
+            "the failover certificate for *.{d}, {d}: DNS-01 at {provider}, into tls_domain_certs \
              for {} block(s)",
             st.certs.len()
         )
@@ -99,13 +106,13 @@ pub fn disable_steps(st: &FailoverStatus) -> Vec<String> {
              what it has until its next refresh",
             st.domain
         ),
-        "kept: the records at Hetzner DNS and the certificates (harmless; `enable` turns it on \
+        "kept: the records at the DNS provider and the certificates (harmless; `enable` turns it on \
          again at once)"
             .to_string(),
     ]
 }
 
-/// `dns failover status`; `ask_dns`: count the records at Hetzner DNS (a call).
+/// `dns failover status`; `ask_dns`: count the records at the DNS provider (a call).
 pub async fn status(
     cfg: &CtlConfig,
     env: &str,
@@ -113,9 +120,14 @@ pub async fn status(
     ask_dns: bool,
 ) -> anyhow::Result<FailoverStatus> {
     let domain = providers::failover_domain(cfg, env);
-    let zone_id = providers::failover_zone(cfg, env);
-    let dns_token =
-        secrets::provider(cfg, env, "hetzner", "dns_token").is_some_and(|t| !t.is_empty());
+    let provider = providers::failover_dns(cfg, env)?;
+    let zone_id = provider
+        .as_ref()
+        .and_then(|p| p.field(providers::ZONE_FIELD));
+    let dns_token = provider
+        .as_ref()
+        .and_then(|p| p.secret(cfg, "token"))
+        .is_some_and(|t| !t.trim().is_empty());
     let node_config = ctl
         .rows(
             "select value from node_config where key = ?",
@@ -129,13 +141,15 @@ pub async fn status(
         .is_some_and(|v| v.trim().eq_ignore_ascii_case(&domain));
     let nodes = ctl.nodes(None).await?;
     let wanted = providers::node_records(&nodes, &cfg.domain(env));
-    let records_present = match (&zone_id, dns_token && ask_dns) {
-        (Some(zone), true) => {
+    let records_present = match (&provider, &zone_id, dns_token && ask_dns) {
+        (Some(p), Some(zone), true) => {
             let api = Api::new(cfg.clone(), env.to_string(), false);
-            match providers::failover_records_present(&api, zone, &cfg.domain(env), &wanted).await {
+            match providers::failover_records_present(&api, p, zone, &cfg.domain(env), &wanted)
+                .await
+            {
                 Ok(n) => Some(n),
                 Err(e) => {
-                    say!("Hetzner DNS: {e}");
+                    say!("{}: {e}", p.name);
                     None
                 }
             }
@@ -145,6 +159,7 @@ pub async fn status(
     Ok(FailoverStatus {
         certs: cert::domain_states(ctl, &domain).await?,
         domain,
+        dns_provider: provider.map(|p| p.name),
         zone_id,
         dns_token,
         node_config,
@@ -161,14 +176,17 @@ pub fn status_text(st: &FailoverStatus) -> String {
         if st.on { "ON" } else { "off" }
     );
     out.push_str(&format!(
-        "  zone at Hetzner DNS: {}\n  DNS token: {}\n",
+        "  DNS provider: {}\n  zone: {}\n  DNS token: {}\n",
+        st.dns_provider
+            .as_deref()
+            .unwrap_or("none (`azctl providers add`)"),
         st.zone_id
             .as_deref()
-            .unwrap_or("not set (hetzner.failover_zone_id)"),
+            .unwrap_or("not set (the provider's zone_id)"),
         if st.dns_token {
             "set"
         } else {
-            "not set (hetzner.dns_token)"
+            "not set (the provider's token)"
         }
     ));
     out.push_str(&format!(
@@ -213,7 +231,7 @@ pub async fn enable(
     if dry_run {
         return Ok(a);
     }
-    let Some(zone) = st.zone_id.clone() else {
+    let Some((provider, zone)) = providers::failover_zone(cfg, env)? else {
         return Err(out::err(out::NOT_CONFIGURED, "no failover zone"));
     };
     let api = Api::new(cfg.clone(), env.to_string(), false);
@@ -225,7 +243,10 @@ pub async fn enable(
         updates: vec![],
         deletes: vec![],
     };
-    providers::sync_failover_records(&api, &zone, &st.domain, &domain, &wanted, &mut plan).await?;
+    providers::sync_failover_records(
+        &api, &provider, &zone, &st.domain, &domain, &wanted, &mut plan,
+    )
+    .await?;
     let c = cert::issue(
         cfg,
         env,
@@ -294,6 +315,7 @@ mod tests {
     fn status() -> FailoverStatus {
         FailoverStatus {
             domain: "azlin-dns-failover.com".into(),
+            dns_provider: Some("dns1".into()),
             zone_id: Some("fz1".into()),
             dns_token: true,
             node_config: None,
@@ -329,15 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn enabling_without_the_zone_or_the_token_says_which_secret_to_set() {
+    fn enabling_without_the_provider_the_zone_or_the_token_says_what_to_set() {
+        let mut st = status();
+        st.dns_provider = None;
+        let e = enable_steps(&st, "trial").unwrap_err();
+        assert!(e.contains("azctl providers add"), "{e}");
         let mut st = status();
         st.zone_id = None;
         let e = enable_steps(&st, "trial").unwrap_err();
-        assert!(e.contains("trial/hetzner.failover_zone_id"), "{e}");
+        assert!(e.contains("azctl providers set dns1 --set zone_id="), "{e}");
         let mut st = status();
         st.dns_token = false;
         let e = enable_steps(&st, "trial").unwrap_err();
-        assert!(e.contains("trial/hetzner.dns_token"), "{e}");
+        assert!(e.contains("azctl providers set dns1 --set token=-"), "{e}");
         let mut st = status();
         st.domain = "not a domain".into();
         assert!(enable_steps(&st, "trial").is_err());

@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use super::config;
 use super::control::Ctl;
 use super::out::{self, Action};
-use super::providers::{self, Api, Provider};
+use super::providers::{self, Api, Capability};
 use azinit::util::now;
 
 // ---- the settings file -----------------------------------------------------------------------
@@ -75,11 +75,11 @@ impl Default for FilingConfig {
     }
 }
 
-/// The costs besides the Hetzner servers azctl reads from Robot and Cloud (TAX-PLAN.md §15).
+/// The costs besides the servers azctl reads from the server providers' APIs (TAX-PLAN.md §15).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CostConfig {
-    /// Monthly costs: Cloudflare, Turso, B2, the domains, ... There is no tax advisor: AzCtl
+    /// Monthly costs: Cloudflare, Turso, the overflow's object storage, the domains, ... There is no tax advisor: AzCtl
     /// keeps the books and files the returns itself.
     pub items: Vec<CostItem>,
     /// What a stored TB costs beyond the current fleet (0: the fleet is the cost).
@@ -87,9 +87,10 @@ pub struct CostConfig {
     /// What doing the VAT ourselves costs a year beyond AzCtl's own filings: 0 by default, a
     /// service the operator buys goes here (it is what the merchants of record are compared with).
     pub compliance_yearly_cents: Cents,
-    /// Read the Hetzner servers and their prices from the APIs.
-    pub hetzner: bool,
-    /// Monthly net prices of Cloud server types (`cx22 = 399`): the servers list has none.
+    /// Read the servers and their prices from the server providers' APIs.
+    pub providers: bool,
+    /// Monthly net prices of server types a provider's server list names no price for
+    /// (`<type> = 399`).
     pub cloud_types: BTreeMap<String, Cents>,
 }
 
@@ -103,12 +104,12 @@ impl Default for CostConfig {
             items: vec![
                 item("Cloudflare"),
                 item("Turso"),
-                item("Backblaze B2"),
+                item("Object storage"),
                 item("Domains"),
             ],
             per_tb_month_cents: 0,
             compliance_yearly_cents: 0,
-            hetzner: true,
+            providers: true,
             cloud_types: BTreeMap::new(),
         }
     }
@@ -1075,7 +1076,7 @@ pub struct DeadlinesDoc {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CostLine {
     pub name: String,
-    /// `hetzner-robot` | `hetzner-cloud` | `finance.toml`.
+    /// The server provider's name, or `finance.toml`.
     pub source: String,
     pub monthly_cents: Cents,
     pub note: Option<String>,
@@ -1088,7 +1089,8 @@ pub struct CostsDoc {
     pub monthly_cents: Cents,
     pub per_tb_month_cents: Cents,
     pub compliance_yearly_cents: Cents,
-    pub hetzner_error: Option<String>,
+    /// Why a server provider's costs could not be read (none: they were, or none was asked).
+    pub provider_error: Option<String>,
     pub config_path: String,
     /// The month's actual costs from the books (invoices, write-offs), per stored TB and per
     /// paying customer.
@@ -1101,77 +1103,16 @@ pub struct CostsDoc {
     pub findings: Vec<String>,
 }
 
-/// The Hetzner servers as costs: each Robot server at its product's monthly net price, each Cloud
-/// server at its type's price (`cloud_types`).
-pub fn hetzner_lines(
-    robot: &[Value],
-    products: &[Value],
-    cloud: &[Value],
-    cloud_types: &BTreeMap<String, Cents>,
-) -> Vec<CostLine> {
-    let mut out = Vec::new();
-    for s in robot {
-        let product = s["product"].as_str().unwrap_or("?");
-        let name = s["server_name"]
-            .as_str()
-            .filter(|n| !n.is_empty())
-            .map_or_else(|| s["server_number"].to_string(), String::from);
-        let price = robot_price(products, product);
-        out.push(CostLine {
-            name: format!("{name} ({product})"),
-            source: "hetzner-robot".into(),
-            monthly_cents: price.unwrap_or(0),
-            note: price
-                .is_none()
-                .then(|| format!("no price for {product} in Robot's product list")),
-        });
-    }
-    for s in cloud {
-        let kind = s["server_type"]["name"].as_str().unwrap_or("?");
-        let name = s["name"].as_str().unwrap_or("?");
-        let listed = s["server_type"]["prices"][0]["price_monthly"]["net"].as_str();
-        let price = cloud_types
-            .get(kind)
-            .copied()
-            .or_else(|| listed.and_then(euros_to_cents));
-        out.push(CostLine {
-            name: format!("{name} ({kind})"),
-            source: "hetzner-cloud".into(),
-            monthly_cents: price.unwrap_or(0),
-            note: price
-                .is_none()
-                .then(|| format!("no price for {kind} in finance.toml")),
-        });
-    }
-    out
-}
-
-/// A Robot product's monthly net price (`{"price": {"net": "104.00"}}`), by name or id.
-fn robot_price(products: &[Value], product: &str) -> Option<Cents> {
-    let norm = |s: &str| s.to_ascii_uppercase().replace(['-', ' '], "");
-    let want = norm(product);
-    let matches = |p: &&Value| {
-        let named = p["name"].as_str().map(norm) == Some(want.clone());
-        named || p["id"].as_str().map(norm) == Some(want.clone())
-    };
-    let p = products
-        .iter()
-        .map(|p| p.get("product").unwrap_or(p))
-        .find(matches)?;
-    let net = p["price"]["net"].as_str().or_else(|| p["price"].as_str())?;
-    euros_to_cents(net)
-}
-
 /// `104.00` as cents.
 fn euros_to_cents(s: &str) -> Option<Cents> {
     let v: f64 = s.trim().parse().ok()?;
     Some((v * 100.0).round() as Cents)
 }
 
-/// The costs of `cfg` and the Hetzner servers (`Err`: why the APIs could not be asked).
-pub fn costs_doc(cfg: &FinanceConfig, hetzner: Result<Vec<CostLine>, String>) -> CostsDoc {
+/// The costs of `cfg` and the providers' servers (`Err`: why a provider's API could not be asked).
+pub fn costs_doc(cfg: &FinanceConfig, servers: Result<Vec<CostLine>, String>) -> CostsDoc {
     let mut items: Vec<CostLine> = Vec::new();
-    let hetzner_error = match hetzner {
+    let provider_error = match servers {
         Ok(lines) => {
             items.extend(lines);
             None
@@ -1191,7 +1132,7 @@ pub fn costs_doc(cfg: &FinanceConfig, hetzner: Result<Vec<CostLine>, String>) ->
         items,
         per_tb_month_cents: cfg.costs.per_tb_month_cents,
         compliance_yearly_cents: cfg.costs.compliance_yearly_cents,
-        hetzner_error,
+        provider_error,
         config_path: config_path().display().to_string(),
         ..CostsDoc::default()
     }
@@ -1695,31 +1636,36 @@ pub async fn deadlines_cmd(ctl: &Ctl) -> anyhow::Result<DeadlinesDoc> {
     Ok(deadlines_doc(b.today, &b.cfg, s, e, f))
 }
 
-/// The Hetzner servers as costs, from Robot and Cloud (the recorded fixtures in dev).
-async fn hetzner_costs(api: &Api, cfg: &FinanceConfig) -> anyhow::Result<Vec<CostLine>> {
-    let robot = providers::robot_servers(api).await?;
-    let products = if robot.is_empty() {
-        Vec::new()
-    } else {
-        let list = api
-            .call(Provider::Robot, "GET", "/order/server/product", None)
-            .await?;
-        list.as_array().cloned().unwrap_or_default()
-    };
-    let cloud = providers::cloud_servers(api).await?;
-    let types = &cfg.costs.cloud_types;
-    Ok(hetzner_lines(&robot, &products, &cloud, types))
+/// Every server of the providers that price theirs, as costs (the recorded fixtures in dev); the
+/// source of each is its provider's name.
+async fn provider_costs(api: &Api, cfg: &FinanceConfig) -> anyhow::Result<Vec<CostLine>> {
+    let mut out = Vec::new();
+    for p in providers::configured::able(&api.cfg, &api.env, Capability::Costs) {
+        let costs = providers::adapter_of(&p)?
+            .costs(api, &p, &cfg.costs.cloud_types)
+            .await
+            .map_err(|e| e.context(format!("provider {}", p.name)))?;
+        out.extend(costs.into_iter().map(|c| CostLine {
+            name: c.name,
+            source: p.name.clone(),
+            monthly_cents: c.monthly_cents.unwrap_or(0),
+            note: c.note,
+        }));
+    }
+    Ok(out)
 }
 
 /// `finance costs`.
 pub async fn costs(api: &Api) -> anyhow::Result<CostsDoc> {
     let cfg = load_config()?;
-    let hetzner = if cfg.costs.hetzner {
-        hetzner_costs(api, &cfg).await.map_err(|e| format!("{e:#}"))
+    let servers = if cfg.costs.providers {
+        provider_costs(api, &cfg)
+            .await
+            .map_err(|e| format!("{e:#}"))
     } else {
         Ok(Vec::new())
     };
-    Ok(costs_doc(&cfg, hetzner))
+    Ok(costs_doc(&cfg, servers))
 }
 
 /// `finance costs [--month M] [--model ...]`: the configured costs, the month's actual costs from
@@ -2349,8 +2295,8 @@ pub fn costs_text(d: &CostsDoc) -> String {
         eur(d.per_tb_month_cents),
         eur(d.compliance_yearly_cents)
     ));
-    if let Some(e) = &d.hetzner_error {
-        out.push_str(&format!("Hetzner not read: {e}\n"));
+    if let Some(e) = &d.provider_error {
+        out.push_str(&format!("the providers' servers not read: {e}\n"));
     }
     if let Some(m) = &d.month {
         out.push_str(&super::bookkeeping::month_text(m));

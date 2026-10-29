@@ -252,9 +252,19 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         ("--json bucket list", vec!["bucket", "list"], "buckets"),
         ("--json dev status", vec!["dev", "status"], "nodes"),
         (
-            "--json hetzner status --dry-run",
-            vec!["hetzner", "status", "--dry-run"],
-            "robot",
+            "--json providers types",
+            vec!["providers", "types"],
+            "types",
+        ),
+        (
+            "--json providers list",
+            vec!["providers", "list"],
+            "providers",
+        ),
+        (
+            "--json providers status --dry-run",
+            vec!["providers", "status", "--dry-run"],
+            "providers",
         ),
     ] {
         check_json(s, name, &args, 0, |v| {
@@ -365,6 +375,52 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         },
     )
     .await;
+
+    // a provider whose type orders servers, as `providers add` takes it: every required field
+    // from the type's schema (the dev environment answers its calls from the recorded fixtures)
+    let ordering = super::super::providers::schema::types()
+        .into_iter()
+        .find(|t| {
+            t.can(super::super::providers::Capability::Order)
+                && t.can(super::super::providers::Capability::Servers)
+        });
+    if let Some(t) = ordering {
+        let mut add: Vec<String> = ["providers", "add", "dedicated", "--type", t.id]
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+        for f in t
+            .fields
+            .iter()
+            .filter(|f| f.required && f.default.is_none())
+        {
+            let value = match f.kind {
+                super::super::providers::schema::FieldKind::Secret => "suite-secret",
+                super::super::providers::schema::FieldKind::Number => "1",
+                super::super::providers::schema::FieldKind::Choice => {
+                    f.choices.first().copied().unwrap_or("")
+                }
+                super::super::providers::schema::FieldKind::Text => "suite",
+            };
+            add.push("--set".into());
+            add.push(format!("{}={value}", f.name));
+        }
+        let words: Vec<&str> = add.iter().map(String::as_str).collect();
+        check_json(
+            s,
+            "--json providers add a provider that orders servers",
+            &words,
+            0,
+            |v| {
+                no_error(v)?;
+                if v["done"] != true || v.to_string().contains("suite-secret") {
+                    return Err(format!("{v}"));
+                }
+                Ok(format!("{}", v["summary"]))
+            },
+        )
+        .await;
+    }
 
     // plans: nothing changes, the document says what would
     check_json(
@@ -1737,13 +1793,13 @@ pub async fn run(dev: &DevView) -> Suite {
         "secrets list shows the environment's throwaway repo",
         &["secrets", "list"],
         0,
-        "hetzner.yaml.age",
+        "cloudflare.yaml.age",
     )
     .await;
     check(
         &mut s,
-        "hetzner status --dry-run",
-        &["hetzner", "status", "--dry-run"],
+        "providers status --dry-run",
+        &["providers", "status", "--dry-run"],
         0,
         "",
     )
@@ -2101,7 +2157,7 @@ async fn own_certificates(dev: &DevView) -> Result<String, String> {
 }
 
 /// TRIAL17: the commands of RUNBOOKS "The first dedicated server" that run without Let's Encrypt, Turso
-/// Cloud or Hetzner - the plans, the refusals, and a certificate brought along.
+/// Cloud or a provider's API - the plans, the refusals, and a certificate brought along.
 async fn first_server(s: &mut Suite, dev: &DevView) {
     let b1 = dev.block.clone();
     check(

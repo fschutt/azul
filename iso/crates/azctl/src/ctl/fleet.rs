@@ -15,14 +15,19 @@ use serde_json::{json, Value};
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action, Progress};
-use super::providers::{self, Api};
+use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKind};
 
 pub struct ProvisionOpts {
-    /// A Robot server number, or with `cloud` the name of the Cloud server to create.
+    /// The provider's id of the server (a dedicated server's number), or with `create` the name
+    /// of the virtual server to create.
     pub server: String,
-    /// Hetzner Cloud server type (cx32, ccx23, ...): creates the server first (§7.9, the Cloud test block).
-    pub cloud: Option<String>,
-    pub location: String,
+    /// The provider whose server it is (its name in the environment); none: the environment's
+    /// only server provider (with `create`: the only one that creates servers).
+    pub provider: Option<String>,
+    /// A server type: the provider creates a virtual server of it first (§7.9, the test block).
+    pub create: Option<String>,
+    /// Where a created server goes; none: the provider's own `location`.
+    pub location: Option<String>,
     pub block: String,
     pub slot: u32,
     pub name: Option<String>,
@@ -34,7 +39,7 @@ pub struct ProvisionOpts {
     /// profile, which decides the image.
     pub site: Option<String>,
     pub profile: Option<String>,
-    /// `--boot-disk`: required for a Robot server (§7.5; never a silent `/dev/sda`).
+    /// `--boot-disk`: required for a dedicated server (§7.5; never a silent `/dev/sda`).
     pub boot_disk: Option<String>,
     /// `--no-boot-disk-data`: the boot disk holds only the image.
     pub no_boot_disk_data: bool,
@@ -58,18 +63,18 @@ pub struct BootDisk {
     pub data: bool,
 }
 
-/// `--boot-disk` / `--no-boot-disk-data`: a Robot server must name its boot disk (the rescue
-/// system's disk order is not stable; never a silent `/dev/sda`); a Cloud server has one disk,
-/// `/dev/sda`. The data partition is the default on Robot servers, never on Cloud ones.
+/// `--boot-disk` / `--no-boot-disk-data`: a dedicated server must name its boot disk (the rescue
+/// system's disk order is not stable; never a silent `/dev/sda`); a virtual server has one disk,
+/// `/dev/sda`. The data partition is the default on dedicated servers, never on virtual ones.
 pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow::Result<BootDisk> {
-    let device = match (server, given) {
+    let device = match (server.kind, given) {
         (_, Some(d)) => d.to_string(),
-        (Server::Cloud(_), None) => "/dev/sda".to_string(),
-        (Server::Robot(n), None) => {
+        (ServerKind::Virtual, None) => "/dev/sda".to_string(),
+        (ServerKind::Dedicated, None) => {
             return Err(out::err(
                 out::REFUSED,
                 format!(
-                    "server #{n}: name the disk the image goes to with --boot-disk (`azctl node \
+                    "{server}: name the disk the image goes to with --boot-disk (`azctl node \
                      rescue`, then `lsblk` there; \
                      /dev/disk/by-id/... names stay the same across boots)"
                 ),
@@ -82,24 +87,24 @@ pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow:
     );
     Ok(BootDisk {
         device,
-        data: matches!(server, Server::Robot(_)) && !no_data,
+        data: server.kind == ServerKind::Dedicated && !no_data,
     })
 }
 
-/// The data disks unless `--data-disk` names them: a Cloud server's `/dev/sdb` (its one volume).
-/// A Robot server has no default (M59): its disks are named, every one (12 on the storage box),
-/// or the run refuses; a guess formats the wrong disks or leaves most of them out.
+/// The data disks unless `--data-disk` names them: a virtual server's `/dev/sdb` (its one
+/// volume). A dedicated server has no default (M59): its disks are named, every one (12 on the
+/// storage server), or the run refuses; a guess formats the wrong disks or leaves most of them out.
 pub fn default_data_disks(server: &Server, boot: &BootDisk) -> anyhow::Result<Vec<String>> {
-    match server {
-        Server::Cloud(_) => Ok(["/dev/sdb"]
+    match server.kind {
+        ServerKind::Virtual => Ok(["/dev/sdb"]
             .iter()
             .filter(|d| **d != boot.device)
             .map(|d| d.to_string())
             .collect()),
-        Server::Robot(n) => Err(out::err(
+        ServerKind::Dedicated => Err(out::err(
             out::REFUSED,
             format!(
-                "server #{n}: name every data disk with --data-disk, once per disk (`azctl node \
+                "{server}: name every data disk with --data-disk, once per disk (`azctl node \
                  rescue`, then `lsblk` there; /dev/disk/by-id/... names stay the same across \
                  boots)"
             ),
@@ -432,76 +437,61 @@ pub async fn token_give(
     Ok(a)
 }
 
-/// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
+/// The server behind `--create` (created at `p`) or `p`'s id for it (looked up), with its IPv4.
 pub async fn resolve_server(
     api: &Api,
+    p: &Configured,
     server: &str,
-    cloud: Option<&str>,
-    location: &str,
+    create: Option<&str>,
+    location: Option<&str>,
     ip: Option<String>,
 ) -> anyhow::Result<(Server, String)> {
-    match cloud {
+    let adapter = providers::adapter_of(p)?;
+    match create {
         Some(t) => {
-            let s = providers::cloud_create(api, server, t, location, "ubuntu-24.04", "").await?;
-            let id = s["server"]["id"]
-                .as_i64()
-                .ok_or_else(|| anyhow::anyhow!("cloud create: no server id in the answer"))?;
+            let s = adapter.create(api, p, server, Some(t), location).await?;
             let ip = ip
-                .or_else(|| {
-                    s["server"]["public_net"]["ipv4"]["ip"]
-                        .as_str()
-                        .map(String::from)
-                })
+                .or_else(|| (!s.ip.is_empty()).then(|| s.ip.clone()))
                 .ok_or_else(|| {
-                    anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)")
+                    anyhow::anyhow!(
+                        "{}: no IPv4 in the answer to the create (pass --ip)",
+                        p.name
+                    )
                 })?;
-            Ok((Server::Cloud(id), ip))
+            Ok((Server::of(p, &s), ip))
         }
         None => {
-            let servers = providers::robot_servers(api).await.unwrap_or_default();
+            let listed = adapter.servers(api, p).await.unwrap_or_default();
+            let found = listed.iter().find(|s| s.id == server);
             let ip = ip
-                .or_else(|| {
-                    servers
-                        .iter()
-                        .find(|s| s["server_number"] == server.parse::<i64>().unwrap_or(-1))
-                        .and_then(|s| s["server_ip"].as_str().map(String::from))
-                })
-                .ok_or_else(|| anyhow::anyhow!("no IP for server {server} (pass --ip)"))?;
-            Ok((Server::Robot(server.to_string()), ip))
+                .or_else(|| found.map(|s| s.ip.clone()).filter(|ip| !ip.is_empty()))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("no IP for server {server} at {} (pass --ip)", p.name)
+                })?;
+            let s = match found {
+                Some(s) => Server::of(p, s),
+                None => Server::dedicated(&p.name, server),
+            };
+            Ok((s, ip))
         }
     }
 }
 
-/// The IPv4 gateway of a dedicated server's main IP from Robot's `GET /ip/{ip}` (`gateway`, else
-/// the first address of its `mask`'s network): the subnet is a /26, /27 or smaller, so the old
-/// guess (the /26's first address) could point at nobody.
-pub fn gateway_from(doc: &Value, ip: &str) -> String {
-    if let Some(g) = doc["ip"]["gateway"].as_str().filter(|g| !g.is_empty()) {
-        return g.to_string();
-    }
-    let mask = doc["ip"]["mask"].as_u64().filter(|m| (1..=30).contains(m));
-    if let (Some(mask), Ok(addr)) = (mask, ip.parse::<std::net::Ipv4Addr>()) {
-        let network = u32::from(addr) & (u32::MAX << (32 - mask));
-        return std::net::Ipv4Addr::from(network + 1).to_string();
-    }
-    gateway_of(ip)
-}
-
-/// A provisioned node's network: a Robot server's static /32 (and /64) with Robot's gateway on-link;
-/// a Cloud server takes DHCP (its gateway is 172.31.1.1, given by DHCP).
+/// A provisioned node's network: a dedicated server's static /32 (and /64) with its provider's
+/// gateway on-link (IPv6: the link-local `fe80::1`); a virtual server takes DHCP.
 pub fn node_net(
     server: &Server,
     ip: &str,
     ipv6: Option<&str>,
     gateway: &str,
 ) -> azlin_proto::node_toml::Net {
-    match server {
-        Server::Cloud(_) => azlin_proto::node_toml::Net {
+    match server.kind {
+        ServerKind::Virtual => azlin_proto::node_toml::Net {
             iface: "eth0".into(),
             dhcp: true,
             ..Default::default()
         },
-        Server::Robot(_) => azlin_proto::node_toml::Net {
+        ServerKind::Dedicated => azlin_proto::node_toml::Net {
             iface: "eth0".into(),
             dhcp: false,
             addr: vec![format!("{ip}/32")]
@@ -514,19 +504,22 @@ pub fn node_net(
     }
 }
 
-/// The network of a node on `server`: Robot's gateway for its IP (`GET /ip/{ip}`), else DHCP.
+/// The network of a node on `server` at `p`: a dedicated server's gateway as its provider names
+/// it (else the first address of the /26 its IP sits in), a virtual server's from DHCP.
 pub async fn server_net(
     api: &Api,
+    p: &Configured,
     server: &Server,
     ip: &str,
     ipv6: Option<&str>,
 ) -> azlin_proto::node_toml::Net {
-    let gateway = match server {
-        Server::Robot(_) => {
-            let doc = providers::robot_ip(api, ip).await.unwrap_or(Value::Null);
-            gateway_from(&doc, ip)
-        }
-        Server::Cloud(_) => String::new(),
+    let gateway = match (server.kind, p.adapter()) {
+        (ServerKind::Virtual, _) => String::new(),
+        (ServerKind::Dedicated, Some(a)) => a
+            .gateway(api, p, ip)
+            .await
+            .unwrap_or_else(|| gateway_of(ip)),
+        (ServerKind::Dedicated, None) => gateway_of(ip),
     };
     node_net(server, ip, ipv6, &gateway)
 }
@@ -683,8 +676,8 @@ pub async fn wait_health_at(
     }
     let at = pin.map(|(_, a)| format!(" at {a}")).unwrap_or_default();
     anyhow::bail!(
-        "{url}{at} did not answer within {} minutes; `azctl node rescue` for a look (Robot's KVM \
-         shows the console)",
+        "{url}{at} did not answer within {} minutes; `azctl node rescue` for a look (the provider's \
+         remote console shows the boot)",
         secs / 60
     )
 }
@@ -700,88 +693,118 @@ pub async fn has_cert(ctl: &Ctl, block: &Block) -> bool {
     .unwrap_or(false)
 }
 
-/// Cancels the Robot server with this IP at the next possible date (after a confirmation).
+/// Cancels the server with this IP at the next possible date (after a confirmation), at the
+/// provider that lists it; a provider that takes no cancellation through its API is said.
 pub async fn cancel_by_ip(api: &Api, ip: &str, yes: bool) -> anyhow::Result<()> {
-    let Some(server) = providers::robot_servers(api)
-        .await?
-        .into_iter()
-        .find(|s| s["server_ip"].as_str() == Some(ip))
-        .and_then(|s| s["server_number"].as_i64())
-    else {
-        say!("no Robot server with IP {ip}; nothing cancelled");
+    let listed = providers::servers_by_provider(api).await;
+    let Some((p, s)) = providers::server_at(&listed, ip) else {
+        say!("no provider lists a server with IP {ip}; nothing cancelled");
         return Ok(());
     };
+    let server = Server::of(p, s);
+    if !p.can(Capability::Order) {
+        say!("{server}: cancel or delete it in the provider's own console (its API takes no cancellation)");
+        return Ok(());
+    }
     if confirm(
-        &format!("cancel the old server #{server} at the next possible date?"),
+        &format!("cancel the old {server} at the next possible date?"),
         yes,
     )? {
-        providers::cancel_server(api, &server.to_string(), "now").await?;
+        providers::adapter_of(p)?.cancel(api, p, s, "now").await?;
     }
     Ok(())
 }
 
-/// A server at Hetzner: dedicated (Robot, by server number) or Cloud (by id).
+/// A server at a provider: the provider (its name in the environment), the provider's id for it,
+/// and whether it is a dedicated machine or a virtual one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Server {
-    Robot(String),
-    Cloud(i64),
+pub struct Server {
+    pub provider: String,
+    pub kind: ServerKind,
+    pub id: String,
+}
+
+impl Server {
+    /// A dedicated server `id` at `provider`.
+    pub fn dedicated(provider: &str, id: &str) -> Server {
+        Server {
+            provider: provider.to_string(),
+            kind: ServerKind::Dedicated,
+            id: id.to_string(),
+        }
+    }
+
+    /// A virtual server `id` at `provider`.
+    pub fn vm(provider: &str, id: &str) -> Server {
+        Server {
+            kind: ServerKind::Virtual,
+            ..Server::dedicated(provider, id)
+        }
+    }
+
+    /// `s` as `p` lists it.
+    pub fn of(p: &Configured, s: &RentedServer) -> Server {
+        Server {
+            provider: p.name.clone(),
+            kind: s.kind,
+            id: s.id.clone(),
+        }
+    }
+
+    /// As the provider's calls take it.
+    pub fn rented(&self) -> RentedServer {
+        RentedServer {
+            id: self.id.clone(),
+            kind: self.kind,
+            ..RentedServer::default()
+        }
+    }
 }
 
 impl std::fmt::Display for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Server::Robot(n) => write!(f, "server #{n}"),
-            Server::Cloud(id) => write!(f, "cloud server {id}"),
+        match self.kind {
+            ServerKind::Dedicated => write!(f, "server #{} at {}", self.id, self.provider),
+            ServerKind::Virtual => write!(f, "virtual server {} at {}", self.id, self.provider),
         }
     }
 }
 
-/// The server behind a node's IP: Robot first, then Cloud.
-async fn find_server(api: &Api, ip: &str) -> anyhow::Result<Server> {
-    let robot = providers::robot_servers(api)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s["server_ip"].as_str() == Some(ip))
-        .and_then(|s| s["server_number"].as_i64());
-    if let Some(n) = robot {
-        return Ok(Server::Robot(n.to_string()));
-    }
-    providers::cloud_servers(api)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip))
-        .and_then(|s| s["id"].as_i64())
-        .map(Server::Cloud)
-        .ok_or_else(|| anyhow::anyhow!("no Robot or Cloud server with IP {ip}"))
+/// The server behind a node's IP, with its provider: whichever provider lists it.
+async fn find_server(api: &Api, ip: &str) -> anyhow::Result<(Configured, Server)> {
+    let listed = providers::servers_by_provider(api).await;
+    providers::server_at(&listed, ip)
+        .map(|(p, s)| (p.clone(), Server::of(p, s)))
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!(
+                    "no provider of {} lists a server with IP {ip} (`azctl providers status`)",
+                    api.env
+                ),
+            )
+        })
 }
 
-/// Boots a server into the rescue system (Cloud: enable + reset in one go); the one-time password, if any.
+/// Boots a server into its provider's rescue system (a reset included); the one-time password,
+/// if any.
 pub async fn boot_rescue(
     api: &Api,
+    p: &Configured,
     server: &Server,
     ssh_key: Option<&str>,
 ) -> anyhow::Result<String> {
-    match server {
-        Server::Robot(n) => {
-            let pw = providers::rescue(api, n, ssh_key).await?;
-            providers::reset(api, n, true).await?;
-            Ok(pw)
-        }
-        Server::Cloud(id) => {
-            let keys: Vec<String> = ssh_key.map(String::from).into_iter().collect();
-            providers::cloud_rescue(api, *id, &keys).await
-        }
-    }
+    providers::adapter_of(p)?
+        .rescue(api, p, &server.rented(), ssh_key)
+        .await
 }
 
 /// `node provision <server-number> --block b2 --slot 0`: `node add` (seed, token, node.toml), rescue
 /// system with a one-time key, reset, the provisioning script over SSH into the rescue system (the
-/// image has no SSH), reboot, wait for `/health`. With `--cloud <type>` the server is created at Hetzner
-/// Cloud first and the positional is its name. With `--dry-run` the plan: which server (its IP from
-/// Robot's server list, a read), the node it becomes, the provider calls, the image and the disks -
-/// nothing is registered, ordered or written.
+/// image has no SSH), reboot, wait for `/health`. With `--create <type>` the provider creates a
+/// virtual server first and the positional is its name. With `--dry-run` the plan: which server
+/// (its IP from the provider's server list, a read), the node it becomes, the provider calls, the
+/// image and the disks - nothing is registered, ordered or written.
 pub async fn provision(
     cfg: &CtlConfig,
     env: &str,
@@ -822,16 +845,17 @@ pub fn refusals(plan: &Action) -> Vec<String> {
 }
 
 /// The command that finishes a provision stopped after the registration: the registered node
-/// moved onto the same (Robot) server, which flashes it with its node.toml.
+/// moved onto the same (dedicated) server at `provider`, which flashes it with its node.toml.
 pub fn finish_provision_command(
     name: &str,
+    provider: &str,
     server: &str,
     ip: &str,
     boot: &BootDisk,
     data_disks: &[String],
 ) -> String {
     let mut c = format!(
-        "azctl node move {name} {server} --ip {ip} --boot-disk {}",
+        "azctl node move {name} {server} --provider {provider} --ip {ip} --boot-disk {}",
         boot.device
     );
     if !boot.data {
@@ -870,7 +894,9 @@ pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
 
 /// The command that finishes a replace stopped after the old node left: the provisioning it was
 /// running, into the freed slot.
+#[allow(clippy::too_many_arguments)]
 pub fn finish_replace_command(
+    provider: &str,
     server: &str,
     block: &str,
     slot: u32,
@@ -880,7 +906,7 @@ pub fn finish_replace_command(
     plain_http: bool,
 ) -> String {
     let mut c = format!(
-        "azctl node provision {server} --block {block} --slot {slot} --name {name} --boot-disk {}",
+        "azctl node provision {server} --provider {provider} --block {block} --slot {slot} --name {name} --boot-disk {}",
         boot.device
     );
     for d in data_disks {
@@ -903,14 +929,14 @@ pub fn replace_plan(
     old: &str,
     block: &str,
     slot: u32,
-    new_server: &str,
+    new_server: &Server,
     cancel_old: bool,
 ) -> Action {
     let mut a = Action::new(
         "node replace",
         prov.dry_run,
         format!(
-            "Replace {old} (block {block}, slot {slot}) with Robot server #{new_server}: the new node rebuilds every piece of the slot from its peers"
+            "Replace {old} (block {block}, slot {slot}) with {new_server}: the new node rebuilds every piece of the slot from its peers"
         ),
     );
     a.destructive = true;
@@ -923,15 +949,17 @@ pub fn replace_plan(
     ));
     a.steps.extend(prov.steps);
     if cancel_old {
-        a.steps
-            .push(format!("cancel {old}'s server at Hetzner (asks first)"));
+        a.steps.push(format!(
+            "cancel {old}'s server at its provider (asks first)"
+        ));
     }
     a.warnings = prov.warnings;
     a.details = json!({
         "old": old,
         "block": block,
         "slot": slot,
-        "new_server": new_server,
+        "new_server": new_server.id,
+        "provider": new_server.provider,
         "cancel_old": cancel_old,
         "provision": prov.details,
     });
@@ -959,7 +987,23 @@ async fn provision_steps(
         o.slot,
         block.slots().saturating_sub(1)
     );
-    let name = o.name.clone().unwrap_or_else(|| match o.cloud {
+    // the provider: named, else the environment's only one that can do what this needs
+    let need = if o.create.is_some() {
+        Capability::Create
+    } else {
+        Capability::Servers
+    };
+    let provider = providers::configured::pick(&api.cfg, &api.env, o.provider.as_deref(), need)?;
+    let adapter = providers::adapter_of(&provider)?;
+    let created = match &o.create {
+        Some(t) => Some(
+            adapter
+                .create_spec(&provider, Some(t.as_str()), o.location.as_deref())
+                .map_err(|m| out::err(out::NOT_CONFIGURED, m))?,
+        ),
+        None => None,
+    };
+    let name = o.name.clone().unwrap_or_else(|| match o.create {
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),
     });
@@ -969,9 +1013,21 @@ async fn provision_steps(
         Some(name) => Some(super::sites::site_by_name(ctl, name).await?),
         None => None,
     };
-    let planned = match &o.cloud {
-        Some(_) => Server::Cloud(0),
-        None => Server::Robot(o.server.clone()),
+    // the server's IP and kind: --ip, else the provider's server list (a read); a created
+    // server's once it exists
+    let listed = match &o.create {
+        Some(_) => None,
+        None => adapter
+            .servers(api, &provider)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.id == o.server),
+    };
+    let planned = match (&o.create, &listed) {
+        (Some(_), _) => Server::vm(&provider.name, &o.server),
+        (None, Some(s)) => Server::of(&provider, s),
+        (None, None) => Server::dedicated(&provider.name, &o.server),
     };
     let target = super::profiles::resolve(o.profile.as_deref(), site.as_ref(), None)?;
     if !o.dry_run {
@@ -996,66 +1052,54 @@ async fn provision_steps(
         o.replacing.as_deref(),
     );
     let name_taken = ctl.node_by_name(&name).await.is_ok();
-    // the server's IP: --ip, else Robot's server list (a read); a Cloud server's once it exists
-    let ip = match (&o.ip, &o.cloud) {
+    let ip = match (&o.ip, &o.create) {
         (Some(ip), _) => Some(ip.clone()),
         (None, Some(_)) => None,
-        (None, None) => providers::robot_servers(api)
-            .await
-            .unwrap_or_default()
-            .iter()
-            .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
-            .and_then(|s| s["server_ip"].as_str().map(String::from)),
+        (None, None) => listed
+            .as_ref()
+            .map(|s| s.ip.clone())
+            .filter(|ip| !ip.is_empty()),
     };
-    let what = match &o.cloud {
-        Some(t) => format!(
-            "create a {t} cloud server {} in {} and provision it as {name} in block {} slot {}?",
-            o.server, o.location, block.name, o.slot
+    let what = match &created {
+        Some((t, at)) => format!(
+            "create a {t} virtual server {} at {} in {at} and provision it as {name} in block {} slot {}?",
+            o.server, provider.name, block.name, o.slot
         ),
         None => format!(
-            "provision server #{} as {name} in block {} slot {} (wipes its disks)?",
-            o.server, block.name, o.slot
+            "provision {planned} as {name} in block {} slot {} (wipes its disks)?",
+            block.name, o.slot
         ),
     };
     let mut a = Action::new(
         "node provision",
         o.dry_run,
-        match &o.cloud {
-            Some(t) => format!(
-                "Create a {t} Hetzner Cloud server {} in {} and provision it as {name} into block {} slot {}",
-                o.server, o.location, block.name, o.slot
+        match &created {
+            Some((t, at)) => format!(
+                "Create a {t} virtual server {} at {} in {at} and provision it as {name} into block {} slot {}",
+                o.server, provider.name, block.name, o.slot
             ),
             None => format!(
-                "Provision Robot server #{} as {name} into block {} slot {} (wipes its disks)",
-                o.server, block.name, o.slot
+                "Provision {planned} as {name} into block {} slot {} (wipes its disks)",
+                block.name, o.slot
             ),
         },
     );
     a.destructive = true;
-    a.costs_money = o.cloud.is_some();
-    if let Some(t) = &o.cloud {
+    a.costs_money = created.is_some();
+    if let Some((t, at)) = &created {
         a.steps.push(format!(
-            "POST /servers at Hetzner Cloud: {t} named {} in {}",
-            o.server, o.location
+            "create the virtual server {} ({t}) at {} in {at}",
+            o.server, provider.name
         ));
     }
     a.steps.push(format!(
         "register node {name} in block {} slot {} (seed, node.toml, sealed block key, admin token in the keychain)",
         block.name, o.slot
     ));
-    match &o.cloud {
-        Some(_) => {
-            a.steps.push(
-                "POST /servers/<id>/actions/enable_rescue and /reset: the rescue system".into(),
-            );
-        }
-        None => {
-            a.steps.push(format!(
-                "POST /boot/{}/rescue and /reset/{}: the rescue system, a hardware reset into it",
-                o.server, o.server
-            ));
-        }
-    }
+    a.steps.push(format!(
+        "boot {planned} into {}'s rescue system (a reset into it)",
+        provider.name
+    ));
     let boot_text = match &boot {
         Ok(b) if b.data => format!("{} (its rest: the data partition azlin-data0)", b.device),
         Ok(b) => b.device.clone(),
@@ -1109,24 +1153,24 @@ async fn provision_steps(
             "a node named {name} exists already: the run refuses"
         ));
     }
-    if ip.is_none() && o.cloud.is_none() {
+    if ip.is_none() && o.create.is_none() {
         a.warnings.push(format!(
-            "Robot does not list server #{}: pass --ip, or wait until it is delivered",
-            o.server
+            "{} lists no server {}: pass --ip, or wait until it is delivered",
+            provider.name, o.server
         ));
     }
-    if o.cloud.is_some() {
+    if created.is_some() {
         a.warnings
-            .push("a Cloud server is billed by the hour from its creation".into());
+            .push("a virtual server is billed by the hour from its creation".into());
     }
     a.details = json!({
         "block": block.name,
         "slot": o.slot,
         "name": name,
         "hostname": hostname,
-        "server": match &o.cloud {
-            Some(t) => json!({"provider": "hetzner-cloud", "name": o.server, "type": t, "location": o.location, "ip": ip}),
-            None => json!({"provider": "hetzner-robot", "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip}),
+        "server": match &created {
+            Some((t, at)) => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": "virtual", "name": o.server, "type": t, "location": at, "ip": ip}),
+            None => json!({"provider": provider.name, "provider_type": provider.kind.id, "kind": planned.kind, "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip}),
         },
         "site": o.site,
         "profile": target,
@@ -1179,10 +1223,10 @@ async fn provision_steps(
     if !image.found {
         refuses.push(no_image(&target));
     }
-    if ip.is_none() && o.cloud.is_none() {
+    if ip.is_none() && o.create.is_none() {
         refuses.push(format!(
-            "Robot does not list server #{}: pass --ip, or wait until it is delivered",
-            o.server
+            "{} lists no server {}: pass --ip, or wait until it is delivered",
+            provider.name, o.server
         ));
     }
     a.details["refuses"] = json!(refuses);
@@ -1215,20 +1259,21 @@ async fn provision_steps(
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
     let (server, ip) = resolve_server(
         api,
+        &provider,
         &o.server,
-        o.cloud.as_deref(),
-        &o.location,
+        o.create.as_deref(),
+        o.location.as_deref(),
         o.ip.clone(),
     )
     .await?;
-    if let (Some(t), Server::Cloud(id)) = (&o.cloud, &server) {
+    if let Some((t, _)) = &created {
         p.did(format!(
-            "created the Hetzner Cloud server {} ({t}, id {id}, IP {ip}; billed by the hour until it is deleted)",
+            "created {server} ({}, {t}, IP {ip}; billed by the hour until it is deleted)",
             o.server
         ));
     }
     let box_key = ctl.block_key(&block.name)?;
-    let net = server_net(api, &server, &ip, o.ipv6.as_deref()).await;
+    let net = server_net(api, &provider, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
     let platform = super::secrets::turso_platform(cfg, env);
     let local = local_sqld(cfg.turso_url(env).as_deref()) || super::dev::is_dev(env);
@@ -1262,9 +1307,14 @@ async fn provision_steps(
         "registered node {name} (id {}) in block {} slot {}",
         node.id, block.name, o.slot
     ));
-    if let Server::Robot(_) = &server {
+    if server.kind == ServerKind::Dedicated {
         p.next(finish_provision_command(
-            &name, &o.server, &ip, &boot, &disks,
+            &name,
+            &provider.name,
+            &o.server,
+            &ip,
+            &boot,
+            &disks,
         ));
     }
     toml.net = vec![net];
@@ -1293,9 +1343,14 @@ async fn provision_steps(
     toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
-    let robot = providers::robot_servers(api).await.unwrap_or_default();
-    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
-    let datacenter = datacenter_of(&robot, &cloud, &ip);
+    let datacenter = adapter
+        .servers(api, &provider)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s.ip == ip)
+        .and_then(|s| s.datacenter)
+        .filter(|d| !d.is_empty());
     if datacenter.is_none() {
         say!("  {name}: no datacenter known for {ip} yet: `azctl node sync-datacenters` later");
     }
@@ -1316,7 +1371,7 @@ async fn provision_steps(
         node.id,
         toml_path.display()
     );
-    let password = boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
+    let password = boot_rescue(api, &provider, &server, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {server} rescue + reset");
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
@@ -1353,7 +1408,7 @@ async fn provision_steps(
 }
 
 fn gateway_of(ip: &str) -> String {
-    // the old guess, when Robot does not answer: the first address of the /26 the IP sits in
+    // the guess when the provider names no gateway: the first address of the /26 the IP sits in
     let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse().ok()).collect();
     if parts.len() == 4 {
         return format!(
@@ -1383,14 +1438,15 @@ fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
     anyhow::bail!("no SSH on {ip} after {secs} s")
 }
 
-/// `node reset <node> [--hard]`: Robot or Cloud reset (software, then hardware) by the node's IP.
+/// `node reset <node> [--hard]`: a reset (software, or hardware) at the provider whose server has
+/// the node's IP.
 pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> anyhow::Result<()> {
     let n = ctl.node_by_name(node).await?;
     let ip = n
         .ipv4
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
-    let server = find_server(api, &ip).await?;
+    let (provider, server) = find_server(api, &ip).await?;
     anyhow::ensure!(
         confirm(
             &format!(
@@ -1401,10 +1457,9 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
         )?,
         "cancelled"
     );
-    match &server {
-        Server::Robot(s) => providers::reset(api, s, hard).await?,
-        Server::Cloud(id) => providers::cloud_reset(api, *id, hard).await?,
-    }
+    providers::adapter_of(&provider)?
+        .reset(api, &provider, &server.rented(), hard)
+        .await?;
     ctl.log_done(
         "ctl",
         "node-reset",
@@ -1427,9 +1482,9 @@ pub async fn rescue(
         .ipv4
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
-    let server = find_server(api, &ip).await?;
+    let (provider, server) = find_server(api, &ip).await?;
     anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
-    let pw = boot_rescue(api, &server, ssh_key).await?;
+    let pw = boot_rescue(api, &provider, &server, ssh_key).await?;
     ctl.log_done("ctl", "node-rescue", Some(node)).await;
     let how = if pw.is_empty() {
         " (your SSH key)".to_string()
@@ -1445,6 +1500,7 @@ pub async fn rescue(
 /// server is cancelled only with `--cancel-old`. The plan comes first (the provisioning's, with the
 /// old slot counted free) and the old node leaves only when nothing in it refuses; it leaves in one
 /// transaction, and a stop after that names the provisioning that finishes the replace.
+#[allow(clippy::too_many_arguments)]
 pub async fn replace(
     cfg: &CtlConfig,
     env: &str,
@@ -1452,6 +1508,7 @@ pub async fn replace(
     api: &Api,
     old: &str,
     new_server: &str,
+    provider: Option<&str>,
     boot: Option<String>,
     data_disks: Vec<String>,
     cancel_old: bool,
@@ -1465,13 +1522,16 @@ pub async fn replace(
         .into_iter()
         .find(|b| b.id == o.block_id)
         .ok_or_else(|| anyhow::anyhow!("block of {old}"))?;
-    let boot = boot_disk(&Server::Robot(new_server.into()), boot.as_deref(), false)?;
+    let provider = providers::configured::pick(&api.cfg, &api.env, provider, Capability::Servers)?;
+    let new = Server::dedicated(&provider.name, new_server);
+    let boot = boot_disk(&new, boot.as_deref(), false)?;
     let cert = has_cert(ctl, &block).await;
     let new_name = format!("{old}r");
     let opts = |dry_run: bool| ProvisionOpts {
         server: new_server.into(),
-        cloud: None,
-        location: "fsn1".into(),
+        provider: Some(provider.name.clone()),
+        create: None,
+        location: None,
         block: block.name.clone(),
         slot: o.slot,
         name: Some(new_name.clone()),
@@ -1495,7 +1555,7 @@ pub async fn replace(
     let planned = provision(cfg, env, ctl, api, opts(true)).await?;
     let refuses = refusals(&planned);
     if dry_run {
-        let mut a = replace_plan(planned, old, &block.name, o.slot, new_server, cancel_old);
+        let mut a = replace_plan(planned, old, &block.name, o.slot, &new, cancel_old);
         for r in &refuses {
             a.warnings.push(format!("{r}: the run refuses"));
         }
@@ -1507,7 +1567,7 @@ pub async fn replace(
             format!("{old} stays in its slot: {}", refuses.join("; ")),
         ));
     }
-    anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
+    anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with {new}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
     let mut p = Progress::new();
     // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
     // does not answer, which is fine
@@ -1532,6 +1592,7 @@ pub async fn replace(
         block.name, r.nodes
     ));
     p.next(finish_replace_command(
+        &provider.name,
         new_server,
         &block.name,
         o.slot,
@@ -1558,36 +1619,18 @@ pub async fn replace(
         "provision": provisioned.result.clone(),
         "old_server_cancelled": cancelled,
     });
-    let mut a = replace_plan(
-        provisioned,
-        old,
-        &block.name,
-        o.slot,
-        new_server,
-        cancel_old,
-    );
+    let mut a = replace_plan(provisioned, old, &block.name, o.slot, &new, cancel_old);
     a.warnings.extend(logged);
     a.finish(result);
     Ok(a)
 }
 
-/// The datacenter of the server at `ip`: Robot's `dc` (`FSN1-DC14`), a Cloud server's datacenter
-/// name (`hel1-dc2`); `None` for an address that is no server of ours.
-pub fn datacenter_of(robot: &[Value], cloud: &[Value], ip: &str) -> Option<String> {
-    let robot_dc = robot
-        .iter()
-        .find(|s| s["server_ip"].as_str() == Some(ip))
-        .and_then(|s| s["dc"].as_str());
-    let cloud_dc = || {
-        cloud
-            .iter()
-            .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip))
-            .and_then(|s| s["datacenter"]["name"].as_str())
-    };
-    robot_dc
-        .or_else(cloud_dc)
+/// The datacenter of the server at `ip` as its provider names the building; `None` for an
+/// address that is no provider's server, or one whose provider names none.
+pub fn datacenter_of(listed: &[providers::Listed], ip: &str) -> Option<String> {
+    providers::server_at(listed, ip)
+        .and_then(|(_, s)| s.datacenter.clone())
         .filter(|d| !d.is_empty())
-        .map(String::from)
 }
 
 /// `node sync-datacenters`: every node's datacenter from the providers' server lists, by its IPv4.
@@ -1597,14 +1640,27 @@ pub async fn sync_datacenters(
     api: &Api,
     dry_run: bool,
 ) -> anyhow::Result<Vec<(String, Option<String>, Option<String>)>> {
-    let robot = providers::robot_servers(api).await?;
-    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let listed = providers::servers_by_provider(api).await;
+    if listed.is_empty() {
+        return Err(out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "no server provider with an API in {} (`azctl providers list`)",
+                api.env
+            ),
+        ));
+    }
+    for (p, r) in &listed {
+        if let Err(e) = r {
+            say!("{}: not read ({e})", p.name);
+        }
+    }
     let mut changed = Vec::new();
     for n in ctl.nodes(None).await? {
         let Some(ip) = n.ipv4.as_deref() else {
             continue;
         };
-        let Some(dc) = datacenter_of(&robot, &cloud, ip) else {
+        let Some(dc) = datacenter_of(&listed, ip) else {
             continue;
         };
         if n.datacenter.as_deref() == Some(dc.as_str()) {
@@ -1621,7 +1677,7 @@ pub async fn sync_datacenters(
 }
 
 /// The production placement (DECISIONS-2026-10-10): 4+2 over 3 datacenters, 2 pieces each.
-pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)";
+pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each";
 
 /// `block placement <block>`'s document: where the block's pieces live and the loud warnings
 /// (it does not survive the loss of a datacenter; live off the production rule).
@@ -2577,19 +2633,40 @@ mod move_tests {
 
     #[test]
     fn a_server_s_datacenter_comes_from_the_provider_by_its_address() {
-        let robot = vec![
-            json!({"server_ip": "203.0.113.10", "dc": "FSN1-DC14"}),
-            json!({"server_ip": "203.0.113.11", "dc": "NBG1-DC3"}),
+        let mut cfg = CtlConfig::default();
+        cfg.envs
+            .entry("trial".into())
+            .or_default()
+            .providers
+            .insert(
+                "dc1".into(),
+                providers::ProviderConfig {
+                    kind: "manual".into(),
+                    fields: Default::default(),
+                },
+            );
+        let p = providers::configured::named(&cfg, "trial", "dc1").unwrap();
+        let s = |ip: &str, dc: Option<&str>| RentedServer {
+            ip: ip.into(),
+            datacenter: dc.map(String::from),
+            ..RentedServer::default()
+        };
+        let listed: Vec<providers::Listed> = vec![
+            (
+                p.clone(),
+                Ok(vec![
+                    s("203.0.113.10", Some("dc-a-1")),
+                    s("203.0.113.11", Some("dc-b-3")),
+                    s("203.0.113.12", Some("")),
+                ]),
+            ),
+            (p, Ok(vec![s("198.51.100.7", Some("dc-c-2"))])),
         ];
-        let cloud = vec![
-            json!({"public_net": {"ipv4": {"ip": "198.51.100.7"}}, "datacenter": {"name": "hel1-dc2"}}),
-        ];
-        let dc = |ip| datacenter_of(&robot, &cloud, ip);
-        assert_eq!(dc("203.0.113.11").as_deref(), Some("NBG1-DC3"));
-        assert_eq!(dc("198.51.100.7").as_deref(), Some("hel1-dc2"));
+        let dc = |ip| datacenter_of(&listed, ip);
+        assert_eq!(dc("203.0.113.11").as_deref(), Some("dc-b-3"));
+        assert_eq!(dc("198.51.100.7").as_deref(), Some("dc-c-2"));
         assert_eq!(dc("192.0.2.1"), None, "not a server of ours");
-        let empty = vec![json!({"server_ip": "203.0.113.12", "dc": ""})];
-        assert_eq!(datacenter_of(&empty, &[], "203.0.113.12"), None);
+        assert_eq!(dc("203.0.113.12"), None, "an empty name is none");
     }
 
     fn obj(key: &str, etag: &str, at: i64) -> Listed {

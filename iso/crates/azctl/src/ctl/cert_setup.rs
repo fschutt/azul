@@ -10,7 +10,8 @@
 //!
 //! Nothing in DNS is changed from here: each record is looked up over DNS over HTTPS, and the
 //! renewal is switched on (the signed node_config `tls_domains`) only with `--enable` once every
-//! check passed.
+//! check passed. `azctl lb sync` creates the challenge CNAMEs (in the main zone, and in the
+//! failover domain's zone at its DNS provider); the CAA records are entered by hand.
 
 use serde::{Deserialize, Serialize};
 
@@ -200,7 +201,7 @@ pub fn setup_text(d: &SetupDoc) -> String {
     } else if d.all_ok {
         out.push_str("renewal        off: everything is in place, switch it on with `azctl cert setup --enable`\n");
     } else {
-        out.push_str("renewal        off: create what is MISSING, then run `azctl cert setup --enable` again\n");
+        out.push_str("renewal        off: create what is MISSING (`azctl lb sync` makes the challenge CNAMEs), then run `azctl cert setup --enable` again\n");
     }
     out
 }

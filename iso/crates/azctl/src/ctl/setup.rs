@@ -22,8 +22,9 @@ pub const SECRET_VAR: &str = "AZLIN_SETUP_SECRET";
 /// The secrets the Setup page asks for, as `file.key` of the environment's folder in the secrets
 /// store: the DNS provider, the off-site copy, the node tokens' Turso Platform API, the Workers'
 /// access to the control database (the token server's and the watcher's address and token), the
-/// alert channels, the provider's API.
-pub const KNOWN_SECRETS: [&str; 20] = [
+/// alert channels. The secret fields of the environment's providers come on top
+/// ([`provider_secrets`]).
+pub const KNOWN_SECRETS: [&str; 16] = [
     "cloudflare.token",
     "cloudflare.zone_id",
     "cloudflare.account_id",
@@ -40,11 +41,29 @@ pub const KNOWN_SECRETS: [&str; 20] = [
     "watcher.discord_webhook",
     "watcher.alert_webhook",
     "watcher.healthchecks_ping",
-    "hetzner.robot_user",
-    "hetzner.robot_password",
-    "hetzner.cloud_token",
-    "hetzner.dns_token",
 ];
+
+/// The secret fields of `env`'s providers as `file.key` of its folder in the secrets store
+/// (`provider-<name>.<field>`).
+pub fn provider_secrets(cfg: &CtlConfig, env: &str) -> Vec<String> {
+    super::providers::configured::of_env(cfg, env)
+        .iter()
+        .flat_map(|p| {
+            p.kind
+                .fields
+                .iter()
+                .filter(|f| f.kind == super::providers::schema::FieldKind::Secret)
+                .map(|f| {
+                    format!(
+                        "{}.{}",
+                        super::providers::configured::secrets_file(&p.name),
+                        f.name
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 /// The workflow that builds the release images, when the configuration names none.
 pub const DEFAULT_WORKFLOW: &str = "iso-image.yml";
@@ -96,7 +115,8 @@ pub struct SecretsState {
     pub identity: bool,
     /// How many keys its files are encrypted to.
     pub recipients: usize,
-    /// The [`KNOWN_SECRETS`] that have a value for the environment.
+    /// The [`KNOWN_SECRETS`] and the providers' secrets ([`provider_secrets`]) that have a value
+    /// for the environment.
     pub set: Vec<String>,
     /// Why it could not be read.
     pub problem: Option<String>,
@@ -272,7 +292,12 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
         .unwrap_or(0);
     // each file opened once: the keys asked for are few files' fields
     let mut opened: Vec<(String, Option<String>)> = Vec::new();
-    for known in KNOWN_SECRETS {
+    let known: Vec<String> = KNOWN_SECRETS
+        .iter()
+        .map(|k| k.to_string())
+        .chain(provider_secrets(cfg, env))
+        .collect();
+    for known in &known {
         let Some((file, key)) = known.split_once('.') else {
             continue;
         };
@@ -291,7 +316,7 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
             .and_then(|text| super::secrets::yaml_get(text, key))
             .is_some_and(|v| !v.trim().is_empty());
         if has {
-            s.set.push((*known).to_string());
+            s.set.push(known.clone());
         }
     }
     s

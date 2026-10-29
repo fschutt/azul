@@ -26,7 +26,7 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     let password = crate::ctx::var("AZLIN_OFFSITE_PASSWORD")
         .ok()
         .or_else(|| from_repo("password"));
-    // a target under another CA than the Storage Box's DigiCert names its roots here (PEM)
+    // a target under another CA than DigiCert names its roots here (PEM)
     let roots = from_repo("roots").map(|pem| vec![pem]).unwrap_or_default();
     Ok(OffsiteToml {
         url: Some(url),
@@ -71,7 +71,10 @@ pub fn complete_for_node(
     }
     if t.key.is_none() {
         let path = format!("{env}/offsite.key");
-        let key = match secrets::get(cfg, &path).ok().filter(|k| !k.trim().is_empty()) {
+        let key = match secrets::get(cfg, &path)
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+        {
             Some(k) => k,
             None => {
                 let k = azlin_proto::b64(&azlin_proto::random_vec(32));
@@ -459,9 +462,9 @@ mod tests {
         assert_eq!(run.result["chunks_repaired"], 1);
     }
 
-    fn storage_box() -> OffsiteToml {
+    fn webdav_target() -> OffsiteToml {
         OffsiteToml {
-            url: Some("https://u123.your-storagebox.de/azlin/".into()),
+            url: Some("https://dav.example/azlin/".into()),
             user: Some("u123".into()),
             password: Some("pw".into()),
             roots: Vec::new(),
@@ -473,7 +476,10 @@ mod tests {
     /// node.toml, exactly as the secrets repo names it.
     #[test]
     fn a_new_node_gets_the_environment_s_off_site_target() {
-        assert_eq!(for_new_node(Some(storage_box()), false), Ok(storage_box()));
+        assert_eq!(
+            for_new_node(Some(webdav_target()), false),
+            Ok(webdav_target())
+        );
     }
 
     /// With no target in the secrets repo the command refuses, naming the secrets to set and the
@@ -488,7 +494,7 @@ mod tests {
         );
         assert_eq!(for_new_node(None, true), Ok(OffsiteToml::default()));
         assert_eq!(
-            for_new_node(Some(storage_box()), true),
+            for_new_node(Some(webdav_target()), true),
             Ok(OffsiteToml::default())
         );
     }
@@ -500,11 +506,11 @@ mod tests {
         for t in [
             OffsiteToml {
                 user: None,
-                ..storage_box()
+                ..webdav_target()
             },
             OffsiteToml {
                 password: None,
-                ..storage_box()
+                ..webdav_target()
             },
         ] {
             let e = for_new_node(Some(t), false).unwrap_err();

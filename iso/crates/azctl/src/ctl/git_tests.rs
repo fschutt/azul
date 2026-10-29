@@ -51,10 +51,14 @@ fn a_commit_takes_the_store_files_and_nothing_a_desktop_leaves_beside_them() {
     init(dir.path()).unwrap();
     write(dir.path(), ".age-recipients", "age1example\n");
     write(dir.path(), "README.md", "# azlin secrets\n");
-    write(dir.path(), "trial/hetzner.yaml.age", "x");
+    write(dir.path(), "trial/provider-dc1.yaml.age", "x");
     write(dir.path(), "live/cloudflare.yaml.age", "y");
     write(dir.path(), ".DS_Store", "finder");
-    write(dir.path(), "trial/hetzner.yaml.age~", "an editor's backup");
+    write(
+        dir.path(),
+        "trial/provider-dc1.yaml.age~",
+        "an editor's backup",
+    );
     assert!(commit_at(dir.path(), "secrets: init", &store_file, at(1_000)).unwrap());
     assert_eq!(
         committed(dir.path()),
@@ -62,7 +66,7 @@ fn a_commit_takes_the_store_files_and_nothing_a_desktop_leaves_beside_them() {
             ".age-recipients",
             "README.md",
             "live/cloudflare.yaml.age",
-            "trial/hetzner.yaml.age"
+            "trial/provider-dc1.yaml.age"
         ])
     );
 }

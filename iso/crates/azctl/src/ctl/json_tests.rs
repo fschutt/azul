@@ -209,7 +209,7 @@ fn an_error_says_who_did_not_answer_and_where() {
 
 #[test]
 fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
-    let e = out::needs_confirmation("order 3 x EX-HDD in fsn1 (costs money)?");
+    let e = out::needs_confirmation("order 3 x EX-HDD in dc-a (costs money)?");
     assert_eq!(out::kind_of(&e), "needs_confirmation");
     let m = e.to_string();
     assert!(m.contains("order 3 x EX-HDD"), "{m}");

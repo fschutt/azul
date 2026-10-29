@@ -636,7 +636,8 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
     let domain = cfg.domain(env);
     let nodes = current_nodes(ctl).await?;
     let own = own_domains(ctl).await?;
-    let failover = match super::providers::failover_zone(cfg, env) {
+    // a status shows what it can: a DNS provider that cannot be picked counts as not configured
+    let failover = match super::providers::failover_zone(cfg, env).ok().flatten() {
         Some(_) => {
             let fdomain = super::providers::failover_domain(cfg, env);
             let rows = current_domain(ctl, &fdomain).await?;
@@ -733,8 +734,8 @@ pub struct IssueOpts {
     /// `renew`: only when a block's certificate is due (or missing).
     pub only_when_due: bool,
     pub dry_run: bool,
-    /// The failover domain's certificate (D36: DNS-01 at Hetzner DNS, `tls_domain_certs`) instead
-    /// of the main one.
+    /// The failover domain's certificate (D36: DNS-01 at the failover domain's DNS provider,
+    /// `tls_domain_certs`) instead of the main one.
     pub failover: bool,
 }
 
@@ -950,10 +951,11 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
 }
 
 /// `cert issue --failover` and `cert renew --failover` (D36, §7.12): `*.<failover domain>` and the
-/// domain, DNS-01 at Hetzner DNS (`hetzner.failover_zone_id`), sealed into `tls_domain_certs` for
-/// every block; the nodes serve it to a handshake for `n<ID>.<failover domain>`. One certificate per
-/// domain: the failover domain's renews when Cloudflare is down, and the main one when Hetzner DNS
-/// is. Not configured: nothing to do (not an error, so a scheduled renew runs it everywhere).
+/// domain, DNS-01 in its zone at its DNS provider (the provider's `zone_id`), sealed into
+/// `tls_domain_certs` for every block; the nodes serve it to a handshake for `n<ID>.<failover
+/// domain>`. One certificate per domain: the failover domain's renews when Cloudflare is down, and
+/// the main one when the failover domain's DNS provider is. Not configured: nothing to do (not an
+/// error, so a scheduled renew runs it everywhere).
 async fn issue_failover(
     cfg: &CtlConfig,
     env: &str,
@@ -975,9 +977,9 @@ async fn issue_failover(
             names.join(", ")
         ),
     );
-    let Some(zone_id) = super::providers::failover_zone(cfg, env) else {
+    let Some((provider, zone_id)) = super::providers::failover_zone(cfg, env)? else {
         a.summary = format!(
-            "The failover domain is not configured ({env}/hetzner.failover_zone_id is empty): \
+            "The failover domain is not configured (no DNS provider in {env} with a zone_id): \
              nothing to issue"
         );
         a.details = json!({ "names": names, "configured": false });
@@ -1013,9 +1015,10 @@ async fn issue_failover(
         secret_name(env, "acme-account")
     ));
     a.steps.push(format!(
-        "new order for {}; two TXT records {} at Hetzner DNS zone {zone_id}",
+        "new order for {}; two TXT records {} at {} zone {zone_id}",
         names.join(", "),
-        acme::challenge_name(&fdomain)
+        acme::challenge_name(&fdomain),
+        provider.name
     ));
     a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
     a.steps.push(format!(
@@ -1040,9 +1043,8 @@ async fn issue_failover(
     }
     let account = account(env)?;
     let api = Api::new(cfg.clone(), env.to_string(), false);
-    let dns = acme::HetznerDns {
-        api: &api,
-        zone_id,
+    let dns = acme::ZoneDns {
+        zone: super::providers::zone_of(&api, &provider, &zone_id)?,
         zone_name: fdomain.clone(),
     };
     for b in &blocks {

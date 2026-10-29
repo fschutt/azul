@@ -537,7 +537,7 @@ pub struct VswitchOpts {
     pub node: Option<String>,
     /// The node's address with its prefix, with `node`.
     pub address: Option<String>,
-    /// The VLAN id Robot gave the vSwitch (needed unless `off`).
+    /// The VLAN id the provider gave the private network (needed unless `off`).
     pub vlan: Option<u16>,
     /// A private subnet: each node gets the subnet plus its id.
     pub subnet: Option<String>,
@@ -551,12 +551,12 @@ pub struct VswitchOpts {
     pub yes: bool,
 }
 
-/// The manual Hetzner steps `vswitch set` cannot do (Robot has no API call for them that this
-/// tool uses): the plan's warnings.
+/// The steps at the provider that `vswitch set` cannot do (no provider API this tool calls makes
+/// a private network): the plan's warnings.
 pub const MANUAL_STEPS: [&str; 3] = [
-    "Robot -> Server -> vSwitches: order a vSwitch (it gets a VLAN id 4000-4091); it is free for dedicated servers in one location group",
-    "Robot -> the vSwitch -> add every server of the block to it (a server can be in up to 5 vSwitches); the VLAN is usable a few minutes later",
-    "the vSwitch carries MTU 1400 and no DHCP: the addresses come from this command, a private subnet nobody else uses in the block",
+    "at the provider: order a private network (a VLAN) between the block's servers and note its VLAN id",
+    "at the provider: add every server of the block to it; the VLAN is usable once the provider says so",
+    "it has no DHCP: the addresses come from this command, a private subnet nobody else uses in the block; some providers carry no more than MTU 1400 on it",
 ];
 
 /// `azctl vswitch set`: the plan (`--dry-run`), else the steps one by one, stopping at the first
@@ -574,7 +574,7 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
         let vlan_id = o.vlan.ok_or_else(|| {
             out::err(
                 out::USAGE,
-                "--vlan <id> (Robot shows it for the vSwitch), or --off",
+                "--vlan <id> (the provider shows it for the private network), or --off",
             )
         })?;
         let mut addresses = Vec::new();
@@ -627,14 +627,9 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
         for m in MANUAL_STEPS {
             a.warnings.push(format!("by hand, before: {m}"));
         }
-        if let Some((id, _)) = vlan {
-            if !azlin_proto::netops::HETZNER_VLAN_IDS.contains(&id) {
-                a.warnings.push(format!("VLAN {id} is outside Robot's 4000-4091: fine for your own switch, not for a Hetzner vSwitch"));
-            }
-        }
         if o.mtu != azlin_proto::node_toml::DEFAULT_VSWITCH_MTU {
             a.warnings.push(format!(
-                "MTU {} instead of the vSwitch's 1400: larger frames are dropped there",
+                "MTU {} instead of 1400: a private network that carries no more drops larger frames",
                 o.mtu
             ));
         }

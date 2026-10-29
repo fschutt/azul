@@ -2,8 +2,8 @@
 //! certificate of the migration (the token server's cron renews the nodes' own certificates). The
 //! protocol is [`azlin_proto::acme`], the one the token server runs too; this module gives it its
 //! native seams: reqwest ([`LiveHttp`]), the account key on aws-lc-rs ([`AccountKey`]), and the
-//! TXT records at Cloudflare ([`CloudflareDns`]) or Hetzner DNS ([`HetznerDns`], the failover
-//! domain's zone). [`issue`] runs the order's steps in a loop and sleeps in between.
+//! TXT records at Cloudflare ([`CloudflareDns`]) or in the failover domain's zone at its DNS provider
+//! ([`ZoneDns`]). [`issue`] runs the order's steps in a loop and sleeps in between.
 
 use std::time::Duration;
 
@@ -13,14 +13,14 @@ use azlin_proto::acme::order::{Ctx, OrderState, Phase, Timing};
 use azlin_proto::acme::{BoxFut, HttpRequest, MAX_REPLY_BYTES};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub use azlin_proto::acme::{
     challenge_name, jwk_of_point, relative_name, renewal_due, AcmeHttp, Dns, Es256, Reply,
     LETS_ENCRYPT, LETS_ENCRYPT_STAGING,
 };
 
-use super::providers::{Api, Provider};
+use super::providers::{cloudflare, Api};
 
 /// RSA as the native token server and azctl do it (aws-lc, constant-time with private keys):
 /// EBANX's JWS signatures and the check of its notifications' signatures.
@@ -167,7 +167,7 @@ impl Dns for CloudflareDns<'_> {
             let path = format!("/zones/{}/dns_records", self.zone);
             let r = self
                 .api
-                .call(Provider::Cloudflare, "POST", &path, Some(body))
+                .call(&cloudflare(), "POST", &path, Some(body))
                 .await
                 .map_err(|e| format!("{e:#}"))?;
             r["result"]["id"]
@@ -181,7 +181,7 @@ impl Dns for CloudflareDns<'_> {
         Box::pin(async move {
             let path = format!("/zones/{}/dns_records/{id}", self.zone);
             self.api
-                .call(Provider::Cloudflare, "DELETE", &path, None)
+                .call(&cloudflare(), "DELETE", &path, None)
                 .await
                 .map(|_| ())
                 .map_err(|e| format!("{e:#}"))
@@ -189,28 +189,21 @@ impl Dns for CloudflareDns<'_> {
     }
 }
 
-/// A TXT record at Hetzner DNS (`POST /records`): the name relative to the zone, the value as it
-/// is (Hetzner quotes TXT values itself), a minute's TTL.
-pub fn hetzner_txt_record(zone_id: &str, name: &str, value: &str) -> Value {
-    json!({"zone_id": zone_id, "type": "TXT", "name": name, "value": value, "ttl": 60})
-}
-
-/// TXT records at Hetzner DNS: DNS-01 for the failover domain's certificate, whose zone
-/// lives there, through the API `hetzner.dns_api` names (the DNS Console's `/records` or the Cloud
-/// API's RRSets, [`super::hetzner_dns`]; the `hetzner.dns_token` needs the zone).
-pub struct HetznerDns<'a> {
-    pub api: &'a Api,
-    pub zone_id: String,
+/// TXT records in a zone at a DNS provider: DNS-01 for the failover domain's certificate, whose
+/// zone lives at the failover domain's DNS provider (through its type's adapter,
+/// [`super::providers::zone_of`]).
+pub struct ZoneDns<'z> {
+    pub zone: Box<dyn super::providers::adapter::Zone + 'z>,
     /// The zone's domain: record names are relative to it.
     pub zone_name: String,
 }
 
-impl Dns for HetznerDns<'_> {
+impl Dns for ZoneDns<'_> {
     fn add_txt<'a>(&'a self, name: &'a str, value: &'a str) -> BoxFut<'a, Result<String, String>> {
         Box::pin(async move {
             let relative = relative_name(name, &self.zone_name)
                 .ok_or_else(|| format!("{name} is not in the zone {}", self.zone_name))?;
-            super::hetzner_dns::zone(self.api, &self.zone_id)
+            self.zone
                 .add_txt(&relative, value, 60)
                 .await
                 .map_err(|e| format!("{e:#}"))
@@ -218,12 +211,7 @@ impl Dns for HetznerDns<'_> {
     }
 
     fn remove_txt<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move {
-            super::hetzner_dns::zone(self.api, &self.zone_id)
-                .remove_txt(id)
-                .await
-                .map_err(|e| format!("{e:#}"))
-        })
+        Box::pin(async move { self.zone.remove_txt(id).await.map_err(|e| format!("{e:#}")) })
     }
 }
 
@@ -717,15 +705,5 @@ mod tests {
             !ca.log().iter().any(|l| l.contains("finalize")),
             "no CSR for a failed order"
         );
-    }
-
-    #[test]
-    fn a_txt_record_at_hetzner_dns_is_the_name_relative_to_its_zone_and_the_value() {
-        let body = hetzner_txt_record("fz1", "_acme-challenge", "abc");
-        assert_eq!(body["zone_id"], "fz1");
-        assert_eq!(body["type"], "TXT");
-        assert_eq!(body["name"], "_acme-challenge");
-        assert_eq!(body["value"], "abc");
-        assert_eq!(body["ttl"], 60);
     }
 }

@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::ops::Ops;
-use super::providers::{Api, Provider};
+use super::providers::{cloudflare, Api};
 use super::{dev, secrets};
 
 /// One probe: whether it answered and in how many ms.
@@ -431,7 +431,7 @@ async fn cloudflare_records(
     let api = Api::new(ops.cfg.clone(), ops.env.clone(), true);
     let answer = api
         .call(
-            Provider::Cloudflare,
+            &cloudflare(),
             "GET",
             &format!("/zones/{zone}/dns_records?per_page=500"),
             None,

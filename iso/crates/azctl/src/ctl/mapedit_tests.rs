@@ -698,7 +698,7 @@ fn a_datacenter_needs_a_name_and_one_the_map_has_not() {
         Err(EditError::DcExists { name: "DC1".into() })
     );
     assert_eq!(
-        apply_edit(&mut d, Some(&published), &edit("fsn1-dc14"), "f", T0),
+        apply_edit(&mut d, Some(&published), &edit("dc-a-14"), "f", T0),
         Ok(true)
     );
 }

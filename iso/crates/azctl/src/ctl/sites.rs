@@ -1,4 +1,4 @@
-//! Sites, placement and migrations (§7.14): where servers stand (a Hetzner location, our own rack),
+//! Sites, placement and migrations (§7.14): where servers stand (a provider's location, our own rack),
 //! which image each site boots, which site new buckets prefer, and how a site is emptied without
 //! downtime (`site drain --move`). Also the runtime disk operations of a node (`azctl disk ...`) and
 //! the planned move of a node to another server with its disks (`azctl node move --keep-data`).
@@ -46,8 +46,8 @@ pub async fn create(
     notes: Option<&str>,
 ) -> anyhow::Result<Site> {
     anyhow::ensure!(
-        ["hetzner-robot", "hetzner-cloud", "own"].contains(&provider),
-        "provider must be hetzner-robot, hetzner-cloud or own"
+        super::providers::configured::valid_name(provider),
+        "--provider {provider:?}: the name of the site's provider (`azctl providers list`), or own for our own rack"
     );
     super::profiles::require_registered(ctl, profile).await?;
     ctl.client
@@ -298,7 +298,7 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
     let moves = pending_moves(&ops.ctl).await?;
     let mut out = String::new();
     if sites.is_empty() {
-        out.push_str("no sites (`azctl site create --name hel1 --provider hetzner-cloud --location hel1 --profile hcloud-x86-v3-virtio`)\n");
+        out.push_str("no sites (`azctl site create --name dc-a --provider <provider> --location <where> --profile <profile>`)\n");
     }
     for s in &sites {
         let snodes: Vec<&Node> = nodes
@@ -875,15 +875,19 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
 pub struct MoveOpts {
     pub node: String,
     pub new_server: String,
-    pub cloud: Option<String>,
-    pub location: String,
+    /// The new server's provider (its name in the environment); none: the only one that can.
+    pub provider: Option<String>,
+    /// A server type: the provider creates a virtual server of it first.
+    pub create: Option<String>,
+    /// Where a created server goes; none: the provider's own `location`.
+    pub location: Option<String>,
     pub site: Option<String>,
     /// The new server's hardware profile (default: the site's, else the node's).
     pub profile: Option<String>,
     pub ip: Option<String>,
     pub ipv6: Option<String>,
     pub data_disks: Vec<String>,
-    /// The new server's boot disk (`node provision --boot-disk`; required for a Robot server).
+    /// The new server's boot disk (`node provision --boot-disk`; required for a dedicated server).
     pub boot_disk: Option<String>,
     pub no_boot_disk_data: bool,
     pub keep_data: bool,
@@ -922,9 +926,22 @@ pub async fn node_move(
     if !o.dry_run {
         super::profiles::require_registered(ctl, &profile).await?;
     }
-    let planned = match &o.cloud {
-        Some(_) => fleet::Server::Cloud(0),
-        None => fleet::Server::Robot(o.new_server.clone()),
+    let need = if o.create.is_some() {
+        providers::Capability::Create
+    } else {
+        providers::Capability::Servers
+    };
+    let provider = providers::configured::pick(&api.cfg, &api.env, o.provider.as_deref(), need)?;
+    let planned = match &o.create {
+        Some(_) => fleet::Server::vm(&provider.name, &o.new_server),
+        None => providers::adapter_of(&provider)?
+            .servers(api, &provider)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.id == o.new_server)
+            .map(|s| fleet::Server::of(&provider, s))
+            .unwrap_or_else(|| fleet::Server::dedicated(&provider.name, &o.new_server)),
     };
     let boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
     if o.data_disks.is_empty() {
@@ -938,6 +955,7 @@ pub async fn node_move(
     let has_toml = toml_path.exists();
     let mut a = move_plan(
         &o,
+        &planned,
         &block.name,
         n.slot,
         &profile,
@@ -968,7 +986,7 @@ pub async fn node_move(
     // 2.-3. the new server and its image: until the nodes row changes, the old server is the
     // node, so a stop here undrains it again (the exact undo)
     let ready = match move_to_server(
-        cfg, env, ctl, api, &o, &block, &profile, &boot, &toml_path, &mut p,
+        cfg, env, ctl, api, &provider, &o, &block, &profile, &boot, &toml_path, &mut p,
     )
     .await
     {
@@ -1061,6 +1079,7 @@ pub async fn node_move(
 /// `node move`'s document: every step in order, and whether the run refuses (no node.toml).
 pub fn move_plan(
     o: &MoveOpts,
+    server: &fleet::Server,
     block: &str,
     slot: u32,
     profile: &str,
@@ -1079,19 +1098,23 @@ pub fn move_plan(
     );
     let mut a = Action::new("node move", o.dry_run, summary);
     a.destructive = true;
-    a.costs_money = o.cloud.is_some();
+    a.costs_money = o.create.is_some();
     a.steps.push(format!(
         "drain {}: new requests go elsewhere (a stop before the nodes row changes undrains it)",
         o.node
     ));
-    match &o.cloud {
+    match &o.create {
         Some(t) => a.steps.push(format!(
-            "POST /servers at Hetzner Cloud: {t} named {} in {}",
-            o.new_server, o.location
+            "create the virtual server {} ({t}) at {}{}",
+            o.new_server,
+            server.provider,
+            o.location
+                .as_ref()
+                .map(|l| format!(" in {l}"))
+                .unwrap_or_default()
         )),
         None => a.steps.push(format!(
-            "find Robot server #{} (its IP{})",
-            o.new_server,
+            "find {server} (its IP{})",
             o.ip.as_ref().map(|i| format!(": {i}")).unwrap_or_default()
         )),
     }
@@ -1120,7 +1143,7 @@ pub fn move_plan(
     );
     if o.cancel_old {
         a.steps
-            .push("cancel the old server at Hetzner (asks first)".to_string());
+            .push("cancel the old server at its provider (asks first)".to_string());
     }
     if node_toml.is_none() {
         a.warnings.push(format!(
@@ -1133,7 +1156,8 @@ pub fn move_plan(
         "block": block,
         "slot": slot,
         "new_server": o.new_server,
-        "cloud": o.cloud,
+        "provider": server.provider,
+        "create": o.create,
         "location": o.location,
         "profile": profile,
         "target": profile,
@@ -1161,6 +1185,7 @@ async fn move_to_server(
     env: &str,
     ctl: &Ctl,
     api: &providers::Api,
+    provider: &providers::Configured,
     o: &MoveOpts,
     block: &Block,
     profile: &str,
@@ -1170,24 +1195,25 @@ async fn move_to_server(
 ) -> anyhow::Result<MoveReady> {
     let (server, ip) = fleet::resolve_server(
         api,
+        provider,
         &o.new_server,
-        o.cloud.as_deref(),
-        &o.location,
+        o.create.as_deref(),
+        o.location.as_deref(),
         o.ip.clone(),
     )
     .await?;
-    if let (Some(t), fleet::Server::Cloud(id)) = (&o.cloud, &server) {
+    if let Some(t) = &o.create {
         p.did(format!(
-            "created the Hetzner Cloud server {} ({t}, id {id}, IP {ip}; billed by the hour until it is deleted)",
+            "created {server} ({}, {t}, IP {ip}; billed by the hour until it is deleted)",
             o.new_server
         ));
     }
-    let password = fleet::boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
+    let password = fleet::boot_rescue(api, provider, &server, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
     // 3. the node's own node.toml with the new addresses
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(toml_path)?)
         .map_err(|e| anyhow::anyhow!("{}: {e}", toml_path.display()))?;
-    toml.net = vec![fleet::server_net(api, &server, &ip, o.ipv6.as_deref()).await];
+    toml.net = vec![fleet::server_net(api, provider, &server, &ip, o.ipv6.as_deref()).await];
     // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
     // answers) and the keychain's token-master generation as the node's anchor
     let fresh = super::node_admin::new_token();

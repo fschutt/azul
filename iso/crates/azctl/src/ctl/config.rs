@@ -112,9 +112,6 @@ pub struct CtlConfig {
     pub secrets: SecretsConfig,
     #[serde(default)]
     pub build: BuildConfig,
-    /// Hetzner settings that are not secrets (`[hetzner]`): which DNS API holds the zones.
-    #[serde(default)]
-    pub hetzner: HetznerConfig,
     /// Where the release images are built (`[ci]`): the Setup page's "build in CI".
     #[serde(default)]
     pub ci: CiConfig,
@@ -131,50 +128,6 @@ pub struct CiConfig {
     pub workflow: Option<String>,
 }
 
-/// Which of Hetzner's two DNS APIs holds the zones (`hetzner.dns_api`): the DNS Console's
-/// API (`dns.hetzner.com/api/v1`, an `Auth-API-Token`) or the Cloud API's zones
-/// (`api.hetzner.cloud/v1/zones/{zone}/rrsets`, a project token). Hetzner moved DNS into the Console
-/// and announced the end of the old API; until a live server confirms which one the account's
-/// zone answers on, `legacy` stays the default. `azctl dns check` asks both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HetznerDnsApi {
-    #[default]
-    Legacy,
-    Cloud,
-}
-
-impl HetznerDnsApi {
-    /// `legacy` or `cloud` (any case, blanks trimmed).
-    pub fn parse(s: &str) -> Result<HetznerDnsApi, String> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "legacy" => Ok(HetznerDnsApi::Legacy),
-            "cloud" => Ok(HetznerDnsApi::Cloud),
-            other => Err(format!(
-                "hetzner.dns_api is legacy (dns.hetzner.com) or cloud (the Cloud API's zones), not {other:?}"
-            )),
-        }
-    }
-
-    /// The name `config set hetzner.dns_api` takes.
-    pub fn name(self) -> &'static str {
-        match self {
-            HetznerDnsApi::Legacy => "legacy",
-            HetznerDnsApi::Cloud => "cloud",
-        }
-    }
-}
-
-/// `[hetzner]` in ctl.toml: Hetzner settings that are not secrets (the tokens live in the secrets
-/// repo, `hetzner.yaml`).
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct HetznerConfig {
-    /// Which DNS API holds the failover zone ([`HetznerDnsApi`]); `lb sync`'s failover records and
-    /// `cert issue --failover`'s DNS-01 go through it.
-    #[serde(default)]
-    pub dns_api: HetznerDnsApi,
-}
-
 fn default_env() -> String {
     "trial".into()
 }
@@ -187,11 +140,13 @@ pub struct EnvConfig {
     /// Public domain for blocks and nodes (`s3.azlin.io`).
     #[serde(default)]
     pub domain: Option<String>,
-    /// The optional second domain at Hetzner DNS (§7.12); empty = skipped.
+    /// The optional second domain at a DNS provider of its own (§7.12); empty = skipped.
     #[serde(default)]
     pub failover_domain: Option<String>,
+    /// The provider that keeps the failover domain's zone (none: the environment's only provider
+    /// that keeps DNS records).
     #[serde(default)]
-    pub hetzner_project: Option<String>,
+    pub failover_dns: Option<String>,
     #[serde(default)]
     pub cloudflare_zone: Option<String>,
     /// Where the token server runs (for `ctl` calls and tests).
@@ -233,6 +188,11 @@ pub struct EnvConfig {
     /// (the certificates' challenge zone, the payment providers); never a secret.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub worker_vars: BTreeMap<String, BTreeMap<String, String>>,
+    /// The environment's providers by the name the operator gave each: a provider type and that
+    /// type's fields that are no secrets (`azctl providers add|set|remove`; the secret fields live
+    /// in the secrets repo).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, super::providers::ProviderConfig>,
 }
 
 impl EnvConfig {
@@ -252,10 +212,10 @@ pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 30;
 /// When the daily export runs by default.
 pub const DEFAULT_BACKUP_AT: (u8, u8) = (3, 30);
 
-/// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
-/// network), Quad9 and Cloudflare - three operators, so one operator's outage leaves two (PLAN §4.8
-/// "DNS"; s3d adds DoT/DoH fallbacks and a serve-stale cache on top).
-pub const DEFAULT_NODE_DNS: [&str; 3] = ["185.12.64.1", "9.9.9.9", "1.1.1.1"];
+/// What a provisioned node asks unless `dns` says otherwise: Quad9, Cloudflare and Google - three
+/// operators, so one operator's outage leaves two (PLAN §4.8 "DNS"; s3d adds DoT/DoH fallbacks and
+/// a serve-stale cache on top). A provider's own resolver goes in `envs.<env>.dns`.
+pub const DEFAULT_NODE_DNS: [&str; 3] = ["9.9.9.9", "1.1.1.1", "8.8.8.8"];
 
 impl EnvConfig {
     /// The resolvers for a provisioned node's node.toml: `dns`, else [`DEFAULT_NODE_DNS`].
@@ -355,7 +315,7 @@ impl CtlConfig {
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
-    /// `build.<field>`, `hetzner.dns_api`.
+    /// `build.<field>`, `ci.<field>` (providers: `azctl providers`).
     pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
         let parts: Vec<&str> = key.split('.').collect();
         match parts.as_slice() {
@@ -368,9 +328,6 @@ impl CtlConfig {
             ["build", "container_runtime"] => self.build.container_runtime = some(value),
             ["ci", "repo"] => self.ci.repo = some(value),
             ["ci", "workflow"] => self.ci.workflow = some(value),
-            ["hetzner", "dns_api"] => {
-                self.hetzner.dns_api = HetznerDnsApi::parse(value).map_err(anyhow::Error::msg)?
-            }
             ["envs", env, "worker_vars", worker, name] => {
                 anyhow::ensure!(
                     super::workers::Worker::parse(worker).is_some(),
@@ -398,7 +355,7 @@ impl CtlConfig {
                     "turso_url" => e.turso_url = some(value),
                     "domain" => e.domain = some(value),
                     "failover_domain" => e.failover_domain = some(value),
-                    "hetzner_project" => e.hetzner_project = some(value),
+                    "failover_dns" => e.failover_dns = some(value),
                     "cloudflare_zone" => e.cloudflare_zone = some(value),
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
@@ -602,7 +559,7 @@ pub async fn init_interactive(
             e.domain.as_deref().or(Some(default_domain(&env))),
         )?);
         e.failover_domain = some(&prompt(
-            "Failover domain at Hetzner DNS (empty = off)",
+            "Failover domain, at a DNS provider of its own (empty = off)",
             e.failover_domain.as_deref(),
         )?);
         e.token_server = some(&prompt("Token server URL", e.token_server.as_deref())?);
@@ -647,8 +604,6 @@ pub struct ConfigDoc {
     pub keychain: String,
     pub envs: BTreeMap<String, EnvConfig>,
     pub secrets: SecretsConfig,
-    /// `[hetzner]`: which DNS API holds the zones (`legacy` | `cloud`).
-    pub hetzner: HetznerConfig,
     pub effective: Effective,
     pub dev: Option<DevInfo>,
 }
@@ -690,7 +645,6 @@ pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
         keychain: keychain::describe(),
         envs: cfg.envs.clone(),
         secrets: cfg.secrets.clone(),
-        hetzner: cfg.hetzner.clone(),
         effective: Effective {
             env: env.to_string(),
             turso_url,
@@ -818,12 +772,12 @@ mod tests {
         assert_eq!(
             EnvConfig::default().node_dns(),
             vec![
-                "185.12.64.1".to_string(),
                 "9.9.9.9".to_string(),
-                "1.1.1.1".to_string()
+                "1.1.1.1".to_string(),
+                "8.8.8.8".to_string()
             ],
-            "Hetzner's resolver, Quad9 and Cloudflare unless the environment names others: one \
-             operator's outage leaves two (PLAN §4.8 DNS)"
+            "Quad9, Cloudflare and Google unless the environment names others: one operator's \
+             outage leaves two (PLAN §4.8 DNS)"
         );
         cfg.set("envs.trial.ntp", "").unwrap();
         assert!(

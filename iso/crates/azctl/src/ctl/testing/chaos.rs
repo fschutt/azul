@@ -2280,14 +2280,14 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let sites_mod = super::super::sites::sites;
             suite
                 .run(
-                    "sites hetzner (the first block) and own (a second block) exist",
+                    "sites rented (the first block) and own (a second block) exist",
                     || async {
                         super::super::sites::create(
                             &ctl,
-                            "hetzner",
-                            "hetzner-robot",
-                            Some("hel1"),
-                            "hcloud-x86-v3-virtio",
+                            "rented",
+                            "dc1",
+                            Some("dc-a"),
+                            "kvm-x86-v3-virtio",
                             100,
                             None,
                         )
@@ -2305,14 +2305,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .await
                         .map_err(|e| e.to_string())?;
                         for n in &dev.nodes {
-                            super::super::sites::node_set_site(
-                                &ctl,
-                                &n.name,
-                                Some("hetzner"),
-                                None,
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
+                            super::super::sites::node_set_site(&ctl, &n.name, Some("rented"), None)
+                                .await
+                                .map_err(|e| e.to_string())?;
                         }
                         let added = dev::add_block("b2", &layout, "local", None)
                             .await
@@ -2350,10 +2345,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             suite
                 .run(
-                    "`site drain hetzner --move` moves the test bucket while writes continue",
+                    "`site drain rented --move` moves the test bucket while writes continue",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
-                        super::super::sites::drain(ops, "hetzner", true, false, true)
+                        super::super::sites::drain(ops, "rented", true, false, true)
                             .await
                             .map_err(|e| e.to_string())?;
                         let b = ctl
@@ -2408,7 +2403,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             suite
                 .run(
-                    "`site status` shows hetzner draining with no bucket left",
+                    "`site status` shows rented draining with no bucket left",
                     || async {
                         let ops = ops.as_ref().ok_or("ops")?;
                         let t = super::super::sites::status_text(ops)

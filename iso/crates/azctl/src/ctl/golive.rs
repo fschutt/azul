@@ -228,7 +228,7 @@ pub async fn cert_zone_set(cfg: &mut CtlConfig, env: &str, zone: &str) -> anyhow
         let api = super::providers::Api::new(cfg.clone(), env.to_string(), false);
         let found = api
             .call(
-                super::providers::Provider::Cloudflare,
+                &super::providers::cloudflare(),
                 "GET",
                 &format!("/zones?name={zone}"),
                 None,
@@ -388,7 +388,10 @@ pub async fn dns_rdns(
     let mut a = Action::new(
         "dns rdns",
         dry_run,
-        format!("Set {} PTR records at Hetzner", records.len()),
+        format!(
+            "Set {} PTR records at the servers' providers",
+            records.len()
+        ),
     );
     for (ip, ptr) in &records {
         a.steps.push(format!("PTR {ip} -> {ptr}"));

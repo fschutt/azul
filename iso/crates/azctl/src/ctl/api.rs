@@ -38,6 +38,14 @@ pub use super::ops::{
 };
 pub use super::out::Action;
 pub use super::profiles::ProfileView;
+/// The providers: their types' schemas (what AzCtl renders a provider's form from), the
+/// environment's providers, their servers, and the failover domain's DNS check.
+pub use super::providers::adapter::{Answer, ApiCheck, DnsCheckDoc, RentedServer, ServerKind};
+pub use super::providers::configured::{ListDoc as ProvidersListDoc, ProviderView};
+pub use super::providers::schema::{Capability, FieldKind, FieldSpec, ProviderType, TypesDoc};
+pub use super::providers::{
+    ProviderServers, ServerRow, StatusDoc as ProvidersStatusDoc, ZONE_FIELD,
+};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{ListDoc as SecretsListDoc, RecoveryKey, RepoFile, SecretsInit};
 pub use super::setup::{
@@ -391,6 +399,98 @@ pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, 
         secrets_env(&env);
         let value = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         super::setup::secret_set(&cfg, &env, &key, &value)
+    })
+}
+
+/// Every provider type with its fields: what a provider's form shows (no run: the schemas are
+/// azctl's own).
+pub fn provider_types() -> Vec<&'static ProviderType> {
+    super::providers::schema::types()
+}
+
+/// `providers list`: the environment's providers (ctl.toml only, never the keychain).
+pub fn providers_list(io: Io, env: Option<&str>) -> Result<ProvidersListDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        Ok(super::providers::configured::list_doc(&cfg, &env))
+    })
+}
+
+/// The secret fields of a provider form, from the run's [`SECRET_VAR`]: a JSON object of field
+/// to value (none: no secret).
+fn secret_fields() -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let raw = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(Default::default());
+    }
+    let map: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&raw).map_err(|_| {
+            super::out::err(
+                super::out::USAGE,
+                "the secret fields come as an object of field names and values",
+            )
+        })?;
+    Ok(map
+        .into_iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .collect())
+}
+
+/// `providers add <name> --type <kind>`: `fields` are the fields that are no secrets; the secret
+/// ones come in the run's [`SECRET_VAR`] as a JSON object of field to value. `dry_run`: the plan.
+pub fn provider_add(
+    io: Io,
+    env: Option<&str>,
+    name: &str,
+    kind: &str,
+    fields: std::collections::BTreeMap<String, String>,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (name, kind) = (name.to_string(), kind.to_string());
+    call(io, env, move |mut cfg, env| async move {
+        secrets_env(&env);
+        let mut values = fields;
+        values.extend(secret_fields()?);
+        super::providers::configured::add(&mut cfg, &env, &name, &kind, &values, dry_run)
+    })
+}
+
+/// `providers set <name>`: fields changed (an empty one cleared), the secret ones (in
+/// [`SECRET_VAR`]) stored anew.
+pub fn provider_set(
+    io: Io,
+    env: Option<&str>,
+    name: &str,
+    fields: std::collections::BTreeMap<String, String>,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let name = name.to_string();
+    call(io, env, move |mut cfg, env| async move {
+        secrets_env(&env);
+        let mut values = fields;
+        values.extend(secret_fields()?);
+        super::providers::configured::set(&mut cfg, &env, &name, &values, dry_run)
+    })
+}
+
+/// `providers remove <name>`: out of this computer's configuration; its secrets stay.
+pub fn provider_remove(
+    io: Io,
+    env: Option<&str>,
+    name: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let name = name.to_string();
+    call(io, env, move |mut cfg, env| async move {
+        super::providers::configured::remove(&mut cfg, &env, &name, dry_run)
+    })
+}
+
+/// `providers status`: every server provider's servers next to ours.
+pub fn providers_status(io: Io, env: Option<&str>) -> Result<ProvidersStatusDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env).await?;
+        let api = super::providers::Api::new(cfg.clone(), env.clone(), false);
+        super::providers::status_doc(&api, &ctl).await
     })
 }
 

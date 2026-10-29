@@ -334,32 +334,31 @@ fn the_deadlines_carry_the_amount_to_pay_and_whether_they_were_filed() {
 }
 
 #[test]
-fn the_hetzner_servers_cost_their_products_price() {
-    let robot = vec![
-        json!({"server_number": 2345001, "server_name": "n1", "product": "EX-HDD12"}),
-        json!({"server_number": 2345002, "server_name": "n2", "product": "EX-HDD12"}),
-        json!({"server_number": 2345003, "server_name": "x", "product": "EX101"}),
+fn the_providers_servers_are_costs_beside_finance_toml_s_items() {
+    let line = |name: &str, cents: Cents| CostLine {
+        name: name.to_string(),
+        source: "dc1".to_string(),
+        monthly_cents: cents,
+        note: None,
+    };
+    let lines = vec![
+        line("n1 (big)", 10_400),
+        line("n2 (big)", 10_400),
+        line("vm (small)", 399),
     ];
-    let products = vec![json!({"id": "EX-HDD", "name": "EX-HDD12", "price": {"net": "104.00"}})];
-    let cloud = vec![json!({"id": 42, "name": "watch", "server_type": {"name": "cx22"}})];
-    let types: BTreeMap<String, Cents> = [("cx22".to_string(), 399)].into_iter().collect();
-    let lines = hetzner_lines(&robot, &products, &cloud, &types);
-    let cents: Vec<Cents> = lines.iter().map(|l| l.monthly_cents).collect();
-    assert_eq!(cents, vec![10_400, 10_400, 0, 399]);
-    let note = lines[2].note.clone().unwrap_or_default();
-    assert!(note.contains("EX101"), "{note}");
-    assert_eq!(lines[3].source, "hetzner-cloud");
     let mut cfg = FinanceConfig::default();
     cfg.costs.items[0].monthly_cents = 500;
     cfg.costs.compliance_yearly_cents = 150_000;
     let doc = costs_doc(&cfg, Ok(lines));
     assert_eq!(doc.monthly_cents, 10_400 * 2 + 399 + 500);
     assert_eq!(doc.compliance_yearly_cents, 150_000);
-    let offline = costs_doc(&cfg, Err("no Robot credentials".into()));
+    assert!(doc.items.iter().any(|i| i.source == "dc1"));
+    assert!(doc.items.iter().any(|i| i.source == "finance.toml"));
+    let offline = costs_doc(&cfg, Err("provider dc1: no credentials".into()));
     assert_eq!(offline.monthly_cents, 500);
     assert_eq!(
-        offline.hetzner_error.as_deref(),
-        Some("no Robot credentials")
+        offline.provider_error.as_deref(),
+        Some("provider dc1: no credentials")
     );
 }
 

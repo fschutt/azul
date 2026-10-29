@@ -50,7 +50,6 @@ pub mod git;
 pub mod github;
 pub mod golive;
 pub mod health;
-pub mod hetzner_dns;
 pub mod http;
 pub mod image;
 pub mod incident;
@@ -454,10 +453,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: SecretsCmd,
     },
-    /// Hetzner's view next to ours.
-    Hetzner {
+    /// The environment's providers: each a name you pick, a provider type (`providers types`)
+    /// and that type's fields; secret fields go to the secrets repo. `providers status` lists
+    /// their servers next to ours.
+    Providers {
         #[command(subcommand)]
-        cmd: HetznerCmd,
+        cmd: ProvidersCmd,
     },
     /// The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso).
     Lb {
@@ -476,7 +477,7 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: VswitchCmd,
     },
-    /// Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
+    /// The providers' firewalls in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
     /// the operator (`firewall sync --admin-from <cidr>`).
     Firewall {
         #[command(subcommand)]
@@ -766,7 +767,40 @@ pub enum SecretsCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum HetznerCmd {
+pub enum ProvidersCmd {
+    /// Every provider type with what azctl does through it and its fields.
+    Types,
+    /// The environment's providers: their types and fields (secret fields by name only).
+    List,
+    /// Add a provider: a name you pick, its type, the type's fields (`--set field=value`, once per
+    /// field; `--set field=-` reads a secret from stdin).
+    Add {
+        name: String,
+        /// The provider type (`azctl providers types`).
+        #[arg(long = "type")]
+        kind: String,
+        #[arg(long = "set", value_name = "FIELD=VALUE")]
+        set: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Change fields of a provider (`--set field=value`; an empty value clears a field that is
+    /// no secret, `--set field=-` reads a secret from stdin).
+    Set {
+        name: String,
+        #[arg(long = "set", value_name = "FIELD=VALUE")]
+        set: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a provider from this computer's configuration (its secrets stay in the secrets
+    /// repo).
+    Remove {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every server provider's servers next to ours (the providers with an API).
     Status {
         #[arg(long)]
         dry_run: bool,
@@ -792,8 +826,8 @@ pub enum DnsCmd {
         #[command(subcommand)]
         cmd: FailoverCmd,
     },
-    /// Which Hetzner DNS API answers the configured token (`GET /zones` at the DNS Console's API
-    /// and at the Cloud API's zones, read-only) and whether `hetzner.dns_api` should change.
+    /// Which of the failover domain's DNS provider's APIs answers its token (read-only), and
+    /// whether the provider's choice of API should change.
     Check,
     /// The names each node serves from a stale answer (its resolver's `dns.stale_names`, through
     /// the admin port), with the NXDOMAINs among them.
@@ -819,7 +853,7 @@ pub enum DnsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum FailoverCmd {
-    /// The node records at Hetzner DNS, the failover certificate, then the signed node_config row:
+    /// The node records at the failover domain's DNS provider, the failover certificate, then the signed node_config row:
     /// every credential refresh names n<ID>.<failover domain> too.
     Enable {
         #[arg(long)]
@@ -854,7 +888,8 @@ pub enum NodeTokenCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum FirewallCmd {
-    /// Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers.
+    /// The server providers' firewalls in front of the nodes, as each provider's type lays them out
+    /// (rules per server, or one firewall per block).
     Sync {
         /// Only this block's nodes.
         #[arg(long)]
@@ -865,7 +900,7 @@ pub enum FirewallCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Per node: Robot's (or the Cloud) firewall, the node firewall (node.toml `[firewall]`), and
+    /// Per node: its provider's firewall, the node firewall (node.toml `[firewall]`), and
     /// what stands in front of it; a warning for a block with a node that has neither. Read-only.
     Status {
         /// Only this block's nodes.
@@ -898,9 +933,9 @@ pub enum FirewallCmd {
 #[derive(Subcommand, Debug)]
 pub enum VswitchCmd {
     /// Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order
-    /// the vSwitch in Robot and attach the servers first (the plan says how).
+    /// the private network at the provider and attach the servers first (the plan says how).
     Set {
-        /// The VLAN id Robot shows for the vSwitch (4000-4091).
+        /// The VLAN id the provider shows for the private network.
         #[arg(long)]
         vlan: Option<u16>,
         /// A private subnet: each node gets the subnet plus its id (10.42.0.0/24: n3 is 10.42.0.3).
@@ -942,7 +977,7 @@ pub enum CertCmd {
         /// Another ACME directory URL.
         #[arg(long)]
         directory: Option<String>,
-        /// The failover domain's certificate (D36): DNS-01 at Hetzner DNS, into tls_domain_certs.
+        /// The failover domain's certificate (D36): DNS-01 at its DNS provider, into tls_domain_certs.
         #[arg(long)]
         failover: bool,
         #[arg(long)]
@@ -1353,24 +1388,32 @@ pub enum OverflowCmd {
         name: String,
         #[arg(long, default_value = "2+1")]
         layout: String,
-        /// The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com); default: the
-        /// secrets repo's <env>/backblaze.endpoint.
+        /// The external S3 endpoint; default: the object-storage provider's `endpoint`.
         #[arg(long)]
         endpoint: Option<String>,
-        /// Default: <env>/backblaze.bucket.
+        /// Default: the object-storage provider's `bucket`.
         #[arg(long)]
         bucket: Option<String>,
-        /// Default: <env>/backblaze.key_id.
+        /// Default: the object-storage provider's `access_key`.
         #[arg(long)]
         access_key: Option<String>,
-        /// Default: <env>/backblaze.application_key (keeps the secret off the command line); `-`
-        /// reads it from stdin.
+        /// Default: the object-storage provider's `secret_key` from the secrets repo (keeps the
+        /// secret off the command line); `-` reads it from stdin.
         #[arg(long)]
         secret_key: Option<String>,
-        #[arg(long, default_value = "cx32")]
-        server_type: String,
-        #[arg(long, default_value = "fsn1")]
-        location: String,
+        /// The provider of type s3-compatible the flags fall back to (default: the environment's
+        /// only object-storage provider).
+        #[arg(long)]
+        storage: Option<String>,
+        /// The provider that creates the block's virtual servers (default: the only one that can).
+        #[arg(long)]
+        provider: Option<String>,
+        /// The servers' type (default: the provider's `server_type`).
+        #[arg(long)]
+        server_type: Option<String>,
+        /// Where they go (default: the provider's `location`).
+        #[arg(long)]
+        location: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2059,7 +2102,7 @@ pub enum FinanceCmd {
     },
     /// The filing calendar with the amounts to pay.
     Deadlines,
-    /// The monthly costs: the Hetzner servers, finance.toml's items, the month's actual costs from
+    /// The monthly costs: the providers' servers, finance.toml's items, the month's actual costs from
     /// the books per stored TB and per customer; with --model the cost model's break-even and runway.
     Costs {
         /// The month (YYYY-MM; default: this one).
@@ -2325,12 +2368,12 @@ pub enum SchemaCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SiteCmd {
-    /// Register a site: a Hetzner location or our own rack, with the image its servers boot.
+    /// Register a site: a provider's location or our own rack, with the image its servers boot.
     Create {
         #[arg(long)]
         name: String,
-        /// hetzner-robot | hetzner-cloud | own
-        #[arg(long, default_value = "hetzner-robot")]
+        /// The provider of the site's servers (`azctl providers list`), or own for our own rack.
+        #[arg(long)]
         provider: String,
         #[arg(long)]
         location: Option<String>,
@@ -2648,8 +2691,8 @@ pub enum ServerCmd {
         dc: String,
         #[arg(long, default_value = "")]
         metro: String,
-        /// rackrental, leaseweb, hetzner, colo, other.
-        #[arg(long, default_value = "rackrental")]
+        /// The server's provider (its name in `azctl providers list`); empty: not recorded.
+        #[arg(long, default_value = "")]
         provider: String,
         #[arg(long, default_value = "")]
         provider_ref: String,
@@ -2824,9 +2867,13 @@ pub enum BlockCmd {
         #[arg(long)]
         secret_key: String,
     },
-    /// Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits.
+    /// Order servers at a provider that sells them through its API (§7.9): lists matching
+    /// products, asks, orders.
     Order {
-        /// The provider's server type (Robot product, e.g. what `block order --dry-run` lists).
+        /// The provider (default: the environment's only one that orders servers).
+        #[arg(long)]
+        provider: Option<String>,
+        /// The provider's server type (its product, e.g. what `block order --dry-run` lists).
         #[arg(long = "type")]
         server_type: String,
         #[arg(long, value_delimiter = ',')]
@@ -2872,16 +2919,19 @@ pub enum NodeCmd {
         #[command(subcommand)]
         cmd: NodeTokenCmd,
     },
-    /// Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health.
+    /// Provision a provider's server into a block slot: node add, rescue, reset, the script, /health.
     Provision {
-        /// Robot server number; with --cloud, the name of the Cloud server to create.
+        /// The provider's id of the server; with --create, the name of the virtual server to create.
         server: String,
-        /// Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server.
+        /// The server's provider (default: the environment's only server provider).
         #[arg(long)]
-        cloud: Option<String>,
-        /// Cloud location for --cloud.
-        #[arg(long, default_value = "fsn1")]
-        location: String,
+        provider: Option<String>,
+        /// Create a virtual server of this type at the provider instead of using a server it has.
+        #[arg(long)]
+        create: Option<String>,
+        /// Where --create puts it (default: the provider's `location`).
+        #[arg(long)]
+        location: Option<String>,
         #[arg(long)]
         block: String,
         #[arg(long)]
@@ -2903,11 +2953,11 @@ pub enum NodeCmd {
         /// its arch is written. A Cloud server's, or a server without a site, is named here.
         #[arg(long, value_parser = profiles::slug_parser())]
         profile: Option<String>,
-        /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
+        /// The disk the image goes to (required for a dedicated server: `lsblk` in the rescue system;
         /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
         #[arg(long)]
         boot_disk: Option<String>,
-        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        /// The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0).
         #[arg(long)]
         no_boot_disk_data: bool,
         /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
@@ -2923,12 +2973,17 @@ pub enum NodeCmd {
     /// Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents.
     Move {
         node: String,
-        /// Robot server number; with --cloud, the name of the Cloud server to create.
+        /// The provider's id of the new server; with --create, the name of the virtual server to create.
         new_server: String,
+        /// The new server's provider (default: the environment's only server provider).
         #[arg(long)]
-        cloud: Option<String>,
-        #[arg(long, default_value = "fsn1")]
-        location: String,
+        provider: Option<String>,
+        /// Create a virtual server of this type at the provider.
+        #[arg(long)]
+        create: Option<String>,
+        /// Where --create puts it (default: the provider's `location`).
+        #[arg(long)]
+        location: Option<String>,
         #[arg(long)]
         site: Option<String>,
         #[arg(long, value_parser = profiles::slug_parser())]
@@ -2939,10 +2994,10 @@ pub enum NodeCmd {
         ipv6: Option<String>,
         #[arg(long)]
         data_disk: Vec<String>,
-        /// The new server's boot disk (required for a Robot server, as for `node provision`).
+        /// The new server's boot disk (required for a dedicated server, as for `node provision`).
         #[arg(long)]
         boot_disk: Option<String>,
-        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        /// The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0).
         #[arg(long)]
         no_boot_disk_data: bool,
         /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
@@ -2956,7 +3011,7 @@ pub enum NodeCmd {
         dry_run: bool,
     },
     /// Record which site a node stands at, which image it boots and which datacenter (building) it
-    /// stands in (Hetzner's `dc`, e.g. FSN1-DC14; the failure domain of `block placement`).
+    /// stands in (as the provider names the building; the failure domain of `block placement`).
     SetSite {
         node: String,
         #[arg(long)]
@@ -2966,12 +3021,12 @@ pub enum NodeCmd {
         #[arg(long)]
         datacenter: Option<String>,
     },
-    /// Every node's datacenter from Hetzner's server lists (Robot `dc`, Cloud datacenter), by IPv4.
+    /// Every node's datacenter from the server providers' lists, by IPv4.
     SyncDatacenters {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Robot reset by node name (software, `--hard` for hardware).
+    /// A reset at the node's provider, by node name (software, `--hard` for hardware).
     Reset {
         node: String,
         #[arg(long)]
@@ -2991,10 +3046,13 @@ pub enum NodeCmd {
     Replace {
         old: String,
         new_server: String,
+        /// The new server's provider (default: the environment's only server provider).
+        #[arg(long)]
+        provider: Option<String>,
         /// The new server's boot disk (`node provision --boot-disk`).
         #[arg(long)]
         boot_disk: Option<String>,
-        /// The new server's data disks, once per disk (`node provision --data-disk`; a Robot
+        /// The new server's data disks, once per disk (`node provision --data-disk`; a dedicated
         /// server has no default).
         #[arg(long)]
         data_disk: Vec<String>,
@@ -3431,7 +3489,7 @@ pub enum TestCmd {
         #[arg(long)]
         no_up: bool,
     },
-    /// The Hetzner / Cloudflare commands against the recorded fixtures (no live API).
+    /// The commands that call a provider's API, against the recorded fixtures (no live API).
     Providers {
         #[arg(long)]
         no_up: bool,
@@ -4164,6 +4222,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BlockCmd::Order {
+                    provider,
                     server_type,
                     locations,
                     count,
@@ -4173,8 +4232,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let p = providers::configured::pick(
+                        &cfg,
+                        &e,
+                        provider.as_deref(),
+                        providers::Capability::Order,
+                    )?;
                     let mut a = providers::block_order_plan(
                         &api,
+                        &p,
                         &server_type,
                         &locations,
                         count,
@@ -4185,6 +4251,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     if !dry_run {
                         let tx = providers::block_order_tx(
                             &api,
+                            &p,
                             &server_type,
                             &locations,
                             count,
@@ -4277,7 +4344,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 NodeCmd::Provision {
                     server,
-                    cloud,
+                    provider,
+                    create,
                     location,
                     block,
                     slot,
@@ -4303,7 +4371,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &api,
                         fleet::ProvisionOpts {
                             server,
-                            cloud,
+                            provider,
+                            create,
                             location,
                             block,
                             slot,
@@ -4329,7 +4398,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::Move {
                     node,
                     new_server,
-                    cloud,
+                    provider,
+                    create,
                     location,
                     site,
                     profile,
@@ -4354,7 +4424,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         sites::MoveOpts {
                             node,
                             new_server,
-                            cloud,
+                            provider,
+                            create,
                             location,
                             site,
                             profile,
@@ -4440,6 +4511,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::Replace {
                     old,
                     new_server,
+                    provider,
                     boot_disk,
                     data_disk,
                     cancel_old,
@@ -4454,6 +4526,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &api,
                         &old,
                         &new_server,
+                        provider.as_deref(),
                         boot_disk,
                         data_disk,
                         cancel_old,
@@ -5207,7 +5280,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .await?;
                 }
                 let ctl = dev::dev_ctl(&dev::load_dev()?);
-                let suite = testing::providers::run(&ctl).await;
+                let suite = providers::adapters::suite::run(&ctl).await;
                 let code = testing::summary(&[suite]);
                 if started_here {
                     dev::down(true).await?;
@@ -5566,11 +5639,43 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
             }
         }
-        Cmd::Hetzner { cmd } => {
+        Cmd::Providers { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = ctl_for(&cfg, &e).await?;
             match cmd {
-                HetznerCmd::Status { dry_run } => {
+                ProvidersCmd::Types => {
+                    let d = providers::schema::types_doc();
+                    out::emit(&d, providers::schema::types_text)?;
+                }
+                ProvidersCmd::List => {
+                    let d = providers::configured::list_doc(&cfg, &e);
+                    out::emit(&d, providers::configured::list_text)?;
+                }
+                ProvidersCmd::Add {
+                    name,
+                    kind,
+                    set,
+                    dry_run,
+                } => {
+                    let values = providers::configured::read_values(&kind, &set)?;
+                    let mut c = cfg;
+                    let a =
+                        providers::configured::add(&mut c, &e, &name, &kind, &values, dry_run)?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                ProvidersCmd::Set { name, set, dry_run } => {
+                    let kind = providers::configured::named(&cfg, &e, &name)?.kind.id;
+                    let values = providers::configured::read_values(kind, &set)?;
+                    let mut c = cfg;
+                    let a = providers::configured::set(&mut c, &e, &name, &values, dry_run)?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                ProvidersCmd::Remove { name, dry_run } => {
+                    let mut c = cfg;
+                    let a = providers::configured::remove(&mut c, &e, &name, dry_run)?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                ProvidersCmd::Status { dry_run } => {
+                    let ctl = ctl_for(&cfg, &e).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let d = providers::status_doc(&api, &ctl).await?;
                     out::emit(&d, providers::status_text)?;
@@ -5622,12 +5727,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Dns { cmd } => {
             let e = env_of(&cfg, &env);
             if let DnsCmd::Check = cmd {
-                // no Turso: the secrets repo's token and ctl.toml's `hetzner.dns_api` only
+                // no Turso: ctl.toml's DNS provider and its token in the secrets repo only
                 let api = providers::Api::new(cfg.clone(), e.clone(), false);
-                let zone_id = providers::failover_zone(&cfg, &e);
+                let Some(p) = providers::failover_dns(&cfg, &e)? else {
+                    return Err(out::err(
+                        out::NOT_CONFIGURED,
+                        format!("no provider of {e} keeps DNS records: the failover domain has no DNS provider (`azctl providers types`)"),
+                    ));
+                };
+                let zone_id = p.field(providers::ZONE_FIELD);
                 let domain = providers::failover_domain(&cfg, &e);
-                let doc = hetzner_dns::check(&api, zone_id, domain).await;
-                out::emit(&doc, hetzner_dns::check_text)?;
+                let doc = providers::adapter_of(&p)?
+                    .dns_check(&api, &p, zone_id.as_deref(), &domain)
+                    .await
+                    .ok_or_else(|| {
+                        out::err(
+                            out::REFUSED,
+                            format!("provider {} ({}) has nothing to check", p.name, p.kind.id),
+                        )
+                    })?;
+                out::emit(&doc, providers::adapter::check_text)?;
                 return Ok(finding(doc.ok));
             }
             if let DnsCmd::Stale { node } = &cmd {
@@ -5789,7 +5908,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e).await?;
             if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
-                let q = "firewall sync changes Hetzner's firewalls";
+                let q = "firewall sync changes the providers' firewalls";
                 return Err(out::needs_confirmation(q));
             }
             live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -6657,6 +6776,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     bucket,
                     access_key,
                     secret_key,
+                    storage,
+                    provider,
                     server_type,
                     location,
                     dry_run,
@@ -6673,6 +6794,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             bucket,
                             access_key,
                             secret_key,
+                            storage,
+                            provider,
                             server_type,
                             location,
                             dry_run,

@@ -58,7 +58,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
-    // the building a node stands in (Hetzner's `dc`): the failure domain of `block placement`
+    // the building a node stands in (as its provider names it): the failure domain of `block placement`
     ("nodes", "datacenter", "text"),
     // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
     ("node_status", "token_until", "integer"),

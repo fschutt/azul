@@ -8,40 +8,40 @@ use azlin_proto::node_toml::Tls;
 use super::fleet::{self, BootDisk, Server};
 use super::{providers, secrets};
 
-fn robot() -> Server {
-    Server::Robot("2345003".into())
+fn dedicated() -> Server {
+    Server::dedicated("dc1", "2345003")
 }
 
-fn cloud() -> Server {
-    Server::Cloud(42)
+fn vm() -> Server {
+    Server::vm("vm1", "42")
 }
 
 // ---- the boot disk ------------------------------------------------------------------------------
 
 #[test]
-fn a_robot_server_needs_its_boot_disk_named_and_never_gets_sda_by_default() {
-    let err = fleet::boot_disk(&robot(), None, false)
+fn a_dedicated_server_needs_its_boot_disk_named_and_never_gets_sda_by_default() {
+    let err = fleet::boot_disk(&dedicated(), None, false)
         .unwrap_err()
         .to_string();
     assert!(err.contains("--boot-disk"), "{err}");
-    let b = fleet::boot_disk(&robot(), Some("/dev/sdb"), false).unwrap();
+    let b = fleet::boot_disk(&dedicated(), Some("/dev/sdb"), false).unwrap();
     assert_eq!(b.device, "/dev/sdb");
     assert!(
         b.data,
         "a boot disk that is a 16 TB HDD: the rest of it holds data"
     );
     let by_id = "/dev/disk/by-id/ata-TOSHIBA_MG08ACA16TE_X0A0A0A0A";
-    let b = fleet::boot_disk(&robot(), Some(by_id), true).unwrap();
+    let b = fleet::boot_disk(&dedicated(), Some(by_id), true).unwrap();
     assert_eq!((b.device.as_str(), b.data), (by_id, false));
     assert!(
-        fleet::boot_disk(&robot(), Some("sdb"), false).is_err(),
+        fleet::boot_disk(&dedicated(), Some("sdb"), false).is_err(),
         "a /dev path"
     );
 }
 
 #[test]
 fn a_cloud_server_boots_from_its_one_disk_without_a_data_partition() {
-    let b = fleet::boot_disk(&cloud(), None, false).unwrap();
+    let b = fleet::boot_disk(&vm(), None, false).unwrap();
     assert_eq!(
         b,
         BootDisk {
@@ -50,19 +50,22 @@ fn a_cloud_server_boots_from_its_one_disk_without_a_data_partition() {
         }
     );
     assert_eq!(
-        fleet::default_data_disks(&cloud(), &b).unwrap(),
+        fleet::default_data_disks(&vm(), &b).unwrap(),
         vec!["/dev/sdb"]
     );
 }
 
 #[test]
-fn a_robot_server_without_data_disk_is_refused_never_given_four_sata_disks() {
+fn a_dedicated_server_without_data_disk_is_refused_never_given_four_sata_disks() {
     // M59: a 12-disk box got /dev/sda..sdd silently; the disks are named or the run refuses
-    let b = fleet::boot_disk(&robot(), Some("/dev/sdb"), false).unwrap();
-    let err = fleet::default_data_disks(&robot(), &b)
+    let b = fleet::boot_disk(&dedicated(), Some("/dev/sdb"), false).unwrap();
+    let err = fleet::default_data_disks(&dedicated(), &b)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("--data-disk") && err.contains("2345003"), "{err}");
+    assert!(
+        err.contains("--data-disk") && err.contains("2345003"),
+        "{err}"
+    );
     let named: Vec<String> = vec!["/dev/sda".into(), "/dev/sdb".into()];
     let err = fleet::check_disks(&b, &named).unwrap_err().to_string();
     assert!(
@@ -395,34 +398,17 @@ fn a_local_jwt_seed_counts_only_for_a_local_sqld() {
 // ---- the node's network ------------------------------------------------------------------------------
 
 #[test]
-fn the_gateway_is_robots_for_the_main_ip_not_a_guess() {
-    let doc = serde_json::json!({"ip": {"ip": "123.123.123.123", "gateway": "123.123.123.97",
-        "mask": 27, "broadcast": "123.123.123.127", "server_number": 321}});
-    assert_eq!(
-        fleet::gateway_from(&doc, "123.123.123.123"),
-        "123.123.123.97"
+fn a_dedicated_node_gets_a_static_32_and_a_virtual_node_dhcp() {
+    let n = fleet::node_net(
+        &dedicated(),
+        "203.0.113.12",
+        Some("2001:db8::2"),
+        "203.0.113.1",
     );
-    let mask_only = serde_json::json!({"ip": {"mask": 27}});
-    assert_eq!(
-        fleet::gateway_from(&mask_only, "123.123.123.123"),
-        "123.123.123.97"
-    );
-    let mask_29 = serde_json::json!({"ip": {"mask": 29}});
-    assert_eq!(fleet::gateway_from(&mask_29, "10.0.0.13"), "10.0.0.9");
-    assert_eq!(
-        fleet::gateway_from(&serde_json::Value::Null, "123.123.123.123"),
-        "123.123.123.65",
-        "no answer: the /26 guess as before"
-    );
-}
-
-#[test]
-fn a_robot_node_gets_a_static_32_and_a_cloud_node_dhcp() {
-    let n = fleet::node_net(&robot(), "203.0.113.12", Some("2001:db8::2"), "203.0.113.1");
     assert!(!n.dhcp);
     assert_eq!(n.addr, vec!["203.0.113.12/32", "2001:db8::2/64"]);
     assert_eq!(n.gateway4.as_deref(), Some("203.0.113.1"));
     assert_eq!(n.gateway6.as_deref(), Some("fe80::1"));
-    let c = fleet::node_net(&cloud(), "203.0.113.50", None, "ignored");
+    let c = fleet::node_net(&vm(), "203.0.113.50", None, "ignored");
     assert!(c.dhcp && c.addr.is_empty() && c.gateway4.is_none());
 }
