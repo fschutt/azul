@@ -2428,21 +2428,40 @@ mod tests {
         // knob is gone, so they would stay for ever.
         let day = 86_400;
         assert!(
-            purge_moved_allowed(false, Some(0), 30 * day, true).is_err(),
+            purge_moved_allowed(false, Some(0), 30 * day, true, false).is_err(),
             "a bucket of this block"
         );
         assert!(
-            purge_moved_allowed(true, Some(0), day, false).is_err(),
+            purge_moved_allowed(true, Some(0), day, false, false).is_err(),
             "one day after the switch"
         );
         assert!(
-            purge_moved_allowed(true, Some(0), day, true).is_ok(),
+            purge_moved_allowed(true, Some(0), day, true, false).is_ok(),
             "--finish --yes"
         );
-        assert!(purge_moved_allowed(true, Some(0), 8 * day, false).is_ok());
+        assert!(purge_moved_allowed(true, Some(0), 8 * day, false, false).is_ok());
         assert!(
-            purge_moved_allowed(true, None, 8 * day, false).is_err(),
+            purge_moved_allowed(true, None, 8 * day, false, false).is_err(),
             "no switch time"
+        );
+        // the move's sweep is pending (its freeze knob is still there): the old copy is what the
+        // sweep reads, and an empty one would make it delete every copy on the new block
+        let pending = purge_moved_allowed(true, Some(0), 30 * day, true, true).unwrap_err();
+        assert!(pending.contains("sweep"), "{pending}");
+    }
+
+    /// The heartbeat says which Raft protocol the node speaks, so `azctl bucket move` waits
+    /// until every node of both blocks reads DeleteMoved and PutIfMoved (OD21) before its freeze.
+    #[test]
+    fn the_heartbeat_names_the_raft_protocol_the_node_speaks() {
+        let s = raft_protocol_stmt(7);
+        assert_eq!(
+            s.sql,
+            "update node_status set raft_protocol = ?1 where node_id = ?2"
+        );
+        assert_eq!(
+            s.args,
+            azlin_proto::args![i64::from(azlin_proto::raft::PROTOCOL), 7i64]
         );
     }
 

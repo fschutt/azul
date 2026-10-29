@@ -1541,6 +1541,10 @@ mod schema_tests {
         let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
         assert!(has("buckets", "retention_days") && has("public_links", "revoked_at"));
         assert!(has("node_status", "failed_disks") && has("vouchers", "voided"));
+        assert!(
+            has("node_status", "raft_protocol"),
+            "the heartbeat's Raft protocol (bucket move, OD21)"
+        );
         assert!(has("tax_journal", "prev_hash"), "tax.sql too");
     }
 }

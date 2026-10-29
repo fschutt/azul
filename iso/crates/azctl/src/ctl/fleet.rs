@@ -3143,6 +3143,45 @@ mod move_tests {
         assert!(locked.is_archived());
     }
 
+    /// A move starts its freeze, its switch and its sweep only once every node of both blocks
+    /// speaks the Raft protocol DeleteMoved and PutIfMoved need (META27's gate, fed by the
+    /// heartbeats): a node behind, one that says nothing or one whose heartbeat is old holds it,
+    /// and the message names it.
+    #[test]
+    fn a_move_waits_until_every_node_of_both_blocks_reads_its_entries() {
+        let now = 10_000;
+        let said = std::collections::BTreeMap::from([
+            (1, (Some(azlin_proto::raft::MOVE_PROTOCOL), now - 30)),
+            (2, (Some(azlin_proto::raft::MOVE_PROTOCOL), now - 30)),
+            (3, (Some(4), now - 30)),
+            (4, (Some(azlin_proto::raft::MOVE_PROTOCOL), now - 3_600)),
+            (5, (None, now - 30)),
+        ]);
+        assert!(blocks_speak(&[1, 2], &said, now).is_ok());
+        let behind = blocks_speak(&[1, 2, 3], &said, now).unwrap_err();
+        assert!(behind.contains("node 3 speaks 4"), "{behind}");
+        assert!(
+            blocks_speak(&[1, 4], &said, now).is_err(),
+            "an old heartbeat"
+        );
+        assert!(blocks_speak(&[1, 5], &said, now).is_err(), "says nothing");
+        assert!(blocks_speak(&[1, 6], &said, now).is_err(), "no heartbeat");
+    }
+
+    /// A sweep that did not finish stays pending in the move's freeze knob, never dropped: a
+    /// knob that names another block than the bucket's row is a switched move whose sweep is
+    /// still to run; one that names the row's own block is a move in its freeze.
+    #[test]
+    fn a_sweep_not_done_stays_pending_in_its_knob() {
+        assert_eq!(sweep_pending(Some((1, 500)), 2), Some((1, 500)));
+        assert_eq!(
+            sweep_pending(Some((2, 500)), 2),
+            None,
+            "frozen, not switched"
+        );
+        assert_eq!(sweep_pending(None, 2), None);
+    }
+
     #[test]
     fn a_moved_object_keeps_its_type_and_metadata() {
         let got = vec![
