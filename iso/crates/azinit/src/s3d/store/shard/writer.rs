@@ -26,7 +26,7 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
-use super::volume::{header_at, void_needle, volume_path, Found, Volume};
+use super::volume::{header_at, sync_file, void_needle_unsynced, volume_path, Found, Volume};
 use super::PutError;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
@@ -251,6 +251,9 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     let mut failure: Option<String> = None;
     // a needle was appended, so the batch must be synced before any answer goes out
     let mut wrote = false;
+    // the needles this batch voided (forgotten shards): each volume is synced once, before the
+    // index drops their rows with the batch's changes
+    let mut voided: Vec<Voided> = Vec::new();
     for job in batch {
         if let Some(why) = &failure {
             refuse(job, why);
@@ -336,8 +339,12 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 permit,
                 reply,
             } => {
-                let r = forget(st, &live, &killed, &key, blake3, moved);
-                answers.push(Answer::Delete(reply, r, permit));
+                let r = forget(st, &live, &killed, &key, blake3, moved, &mut voided);
+                if let Ok(Some(change)) = &r {
+                    changes.push(change.clone());
+                    killed.insert(key);
+                }
+                answers.push(Answer::Delete(reply, r.map(|c| c.is_some()), permit));
             }
             Job::ForgetVolume {
                 volume,
@@ -421,6 +428,14 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             failure = Some(e.to_string());
         }
     }
+    if failure.is_none() && !voided.is_empty() {
+        let mut paths: Vec<&PathBuf> = voided.iter().map(|v| &v.path).collect();
+        paths.sort();
+        paths.dedup();
+        if let Err(e) = paths.into_iter().try_for_each(|p| sync_file(p.as_path())) {
+            failure = Some(format!("fdatasync of a voided needle: {e}"));
+        }
+    }
     if let Some(why) = &failure {
         st.status.fail(&st.label, why);
         let why = format!("the disk failed: {why}");
@@ -447,8 +462,47 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             }
         }
     }
+    for v in &voided {
+        v.report(&st.label);
+    }
     for a in answers {
         a.send();
+    }
+}
+
+/// A needle a batch voided, and what to say about it once the batch is synced.
+struct Voided {
+    path: PathBuf,
+    key: ShardKey,
+    volume: u32,
+    offset: u64,
+    /// A stray copy its home holds now (the end of a move), not a bad shard.
+    moved: bool,
+}
+
+impl Voided {
+    fn report(&self, label: &str) {
+        let key = &self.key;
+        if self.moved {
+            // a copy moved home is the drain's or the map change's normal work, no event
+            log::debug!(
+                "{label}: shard {} of chunk {} in group {} moved home: the copy here is void",
+                key.pos,
+                azlin_proto::hex(&key.chunk),
+                key.pg
+            );
+            return;
+        }
+        crate::event!(
+            log::Level::Warn,
+            "shard_forgotten",
+            "{label}: shard {} of chunk {} in group {} (v{:08x}@{}) is bad: marked void, to be rebuilt",
+            key.pos,
+            azlin_proto::hex(&key.chunk),
+            key.pg,
+            self.volume,
+            self.offset
+        );
     }
 }
 
@@ -632,8 +686,10 @@ fn forget_volume(st: &mut WriterState, volume: u32) -> io::Result<u64> {
     Ok(gone)
 }
 
-/// Voids the needle of the live shard under `key` and drops its row ([`Change::Forget`]). A
-/// shard this batch put or deleted is left alone (the caller saw an older state).
+/// Voids the needle of the live shard under `key` (not synced yet: the batch syncs each voided
+/// volume once, [`Voided`]) and returns the change that drops its row with the batch's changes
+/// ([`Change::Forget`]); none when no such shard is live. A shard this batch put or deleted is
+/// left alone (the caller saw an older state).
 fn forget(
     st: &mut WriterState,
     live: &HashMap<ShardKey, Entry>,
@@ -641,52 +697,37 @@ fn forget(
     key: &ShardKey,
     blake3: Option<[u8; 32]>,
     moved: bool,
-) -> io::Result<bool> {
+    voided: &mut Vec<Voided>,
+) -> io::Result<Option<Change>> {
     if live.contains_key(key) || killed.contains(key) {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(e) = st.index.live(key)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if blake3.is_some_and(|b| b != e.blake3) {
-        return Ok(false);
+        return Ok(None);
     }
     let path = volume_path(&st.dir, e.volume);
     if let Some(h) = header_at(&path, e.offset)? {
         if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
-            void_needle(&path, e.offset, &h)?;
+            void_needle_unsynced(&path, e.offset, &h)?;
         }
     }
-    st.index.apply(&[Change::Forget {
+    voided.push(Voided {
+        path,
+        key: *key,
+        volume: e.volume,
+        offset: e.offset,
+        moved,
+    });
+    Ok(Some(Change::Forget {
         key: *key,
         blake3: e.blake3,
         volume: e.volume,
         offset: e.offset,
         len: e.len,
-    }])?;
-    if moved {
-        // a copy moved home is the drain's or the map change's normal work, no event
-        log::debug!(
-            "{}: shard {} of chunk {} in group {} moved home: the copy here is void",
-            st.label,
-            key.pos,
-            azlin_proto::hex(&key.chunk),
-            key.pg
-        );
-        return Ok(true);
-    }
-    crate::event!(
-        log::Level::Warn,
-        "shard_forgotten",
-        "{}: shard {} of chunk {} in group {} (v{:08x}@{}) is bad: marked void, to be rebuilt",
-        st.label,
-        key.pos,
-        azlin_proto::hex(&key.chunk),
-        key.pg,
-        e.volume,
-        e.offset
-    );
-    Ok(true)
+    }))
 }
 
 #[cfg(test)]

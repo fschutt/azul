@@ -435,13 +435,24 @@ pub fn header_at(path: &Path, offset: u64) -> io::Result<Option<ShardHeader>> {
 /// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
 /// scan of the volume reach the same decision.
 pub fn void_needle(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
+    void_needle_unsynced(path, offset, header)?;
+    sync_file(path)
+}
+
+/// [`void_needle`] without its `fdatasync`: the writer voids a batch's needles and then syncs
+/// each volume once ([`sync_file`]) before the index drops their rows.
+pub fn void_needle_unsynced(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
     let file = open_with(path, OpenOptions::new().write(true))?;
     let void = ShardHeader {
         flags: header.flags | FLAG_VOID,
         ..header.clone()
     };
-    write_at(&file, &void.encode(), offset)?;
-    fdatasync(&file)
+    write_at(&file, &void.encode(), offset)
+}
+
+/// `fdatasync` of the file at `path`.
+pub fn sync_file(path: &Path) -> io::Result<()> {
+    fdatasync(&open_with(path, OpenOptions::new().write(true))?)
 }
 
 /// Opens a volume to read (never following a symlink).
