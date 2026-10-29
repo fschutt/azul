@@ -36,18 +36,47 @@ struct Logger {
     prefix: String,
     /// The recent lines and their total bytes, at most [`RING_BYTES`]. Read by [`ring`].
     ring: Mutex<(VecDeque<String>, usize)>,
-    /// Warnings and errors not yet taken by [`take_events`]. At most 10 000, so a flood while
-    /// Turso is unreachable cannot grow it without bound.
-    events: Mutex<Vec<Event>>,
+    /// Warnings and errors not yet taken by [`take_events`], at most [`EVENTS_MAX`].
+    events: Mutex<EventBuf>,
     /// Whether lines also go to stderr.
     to_stderr: bool,
 }
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
+/// The most warnings and errors waiting for [`take_events`], so a flood while Turso is unreachable
+/// cannot grow the buffer without bound.
+pub const EVENTS_MAX: usize = 10_000;
+
+/// The warnings and errors waiting for the Turso reporter.
+#[derive(Debug, Default)]
+pub struct EventBuf {
+    items: Vec<Event>,
+}
+
+impl EventBuf {
+    /// Keeps `e` while fewer than [`EVENTS_MAX`] wait.
+    pub fn push(&mut self, e: Event) {
+        if self.items.len() < EVENTS_MAX {
+            self.items.push(e);
+        }
+    }
+
+    /// Takes every waiting event.
+    pub fn take(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.items)
+    }
+}
+
+/// Whether a line of `target` at `level` is logged under the level filter `max`.
+pub fn keeps(target: &str, level: Level, max: LevelFilter) -> bool {
+    let _ = target;
+    level <= max
+}
+
 impl Log for Logger {
     fn enabled(&self, m: &Metadata) -> bool {
-        m.level() <= log::max_level()
+        keeps(m.target(), m.level(), log::max_level())
     }
 
     fn log(&self, record: &Record) {
@@ -82,14 +111,12 @@ impl Log for Logger {
                 .unwrap_or("log")
                 .to_string();
             if let Ok(mut ev) = self.events.lock() {
-                if ev.len() < 10_000 {
-                    ev.push(Event {
-                        at: now,
-                        level: record.level(),
-                        kind,
-                        message: record.args().to_string(),
-                    });
-                }
+                ev.push(Event {
+                    at: now,
+                    level: record.level(),
+                    kind,
+                    message: record.args().to_string(),
+                });
             }
         }
     }
@@ -168,7 +195,7 @@ pub fn init(prefix: &str, level: LevelFilter, to_stderr: bool) {
     let logger = Logger {
         prefix: prefix.to_string(),
         ring: Mutex::new((VecDeque::new(), 0)),
-        events: Mutex::new(Vec::new()),
+        events: Mutex::new(EventBuf::default()),
         to_stderr,
     };
     if LOGGER.set(logger).is_ok() {
@@ -244,14 +271,12 @@ fn tail_kmsg_linux() {
                 if level <= Level::Warn && rec.from_kernel() {
                     if let Some(l) = LOGGER.get() {
                         if let Ok(mut ev) = l.events.lock() {
-                            if ev.len() < 10_000 {
-                                ev.push(Event {
-                                    at: crate::util::now(),
-                                    level,
-                                    kind: "kernel".into(),
-                                    message: msg.to_string(),
-                                });
-                            }
+                            ev.push(Event {
+                                at: crate::util::now(),
+                                level,
+                                kind: "kernel".into(),
+                                message: msg.to_string(),
+                            });
                         }
                     }
                 }
@@ -274,7 +299,7 @@ pub fn ring() -> String {
 pub fn take_events() -> Vec<Event> {
     LOGGER
         .get()
-        .and_then(|l| l.events.lock().ok().map(|mut e| std::mem::take(&mut *e)))
+        .and_then(|l| l.events.lock().ok().map(|mut e| e.take()))
         .unwrap_or_default()
 }
 
@@ -333,6 +358,44 @@ mod tests {
         assert!(!line.contains("93.184.216.34"), "{line}");
         assert!(!line.contains("passport.jpg"), "{line}");
         assert!(!line.contains("abcdefghij0123"), "{line}");
+    }
+
+    /// A flood past the buffer's bound is counted, and the count reaches Turso with the next
+    /// events, as the status events' does (LEDGER ST-17).
+    #[test]
+    fn events_past_the_bound_are_counted_and_reported() {
+        let mut b = EventBuf::default();
+        let ev = |i: usize| Event {
+            at: 1,
+            level: Level::Warn,
+            kind: "log".into(),
+            message: format!("w{i}"),
+        };
+        for i in 0..EVENTS_MAX + 7 {
+            b.push(ev(i));
+        }
+        let taken = b.take();
+        assert_eq!(taken.len(), EVENTS_MAX + 1, "the events and one count");
+        let last = taken.last().unwrap();
+        assert_eq!(last.kind, "events_dropped");
+        assert!(last.message.starts_with("7 "), "{}", last.message);
+        assert!(b.take().is_empty(), "the count is reported once");
+    }
+
+    /// A dependency's info lines (iroh's and quinn's spans) stay out of the ring and the log
+    /// unless the operator asks for debug; its warnings and errors still count (LEDGER ST-07).
+    #[test]
+    fn a_dependency_logs_warnings_only_unless_debug_is_asked_for() {
+        let info = LevelFilter::Info;
+        assert!(keeps("azlin::upgrade", Level::Info, info));
+        assert!(keeps("azinit::s3d::raft", Level::Info, info));
+        assert!(keeps("azctl::lb", Level::Info, info));
+        assert!(!keeps("iroh::magicsock", Level::Info, info));
+        assert!(!keeps("quinn_proto::connection", Level::Info, info));
+        assert!(keeps("quinn_proto::connection", Level::Warn, info));
+        assert!(keeps("openraft::core", Level::Error, info));
+        assert!(keeps("iroh::magicsock", Level::Debug, LevelFilter::Debug));
+        assert!(!keeps("azlin::upgrade", Level::Debug, info));
     }
 
     /// init's logship writes the allow file where s3d's event scrubber reads it.

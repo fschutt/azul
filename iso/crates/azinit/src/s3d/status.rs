@@ -279,12 +279,51 @@ fn role_of(m: &super::raft::Metrics) -> &'static str {
 
 /// The bearer is the admin token (its hash is node.toml's, rotated through `/admin/admin-token`).
 fn authorized(node: &Node, req: &Request<Incoming>) -> bool {
-    let bearer = req
-        .headers()
+    node.admin.allows(bearer_of(req))
+}
+
+/// The request's `Authorization: Bearer` token.
+fn bearer_of(req: &Request<Incoming>) -> Option<&str> {
+    req.headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    node.admin.allows(bearer)
+        .and_then(|v| v.strip_prefix("Bearer "))
+}
+
+/// The admin requests refused for their token, for `node_events` (kind `admin_login`): the first
+/// one at once, the next ones counted and logged at most once a minute, so a guessed or stolen
+/// token shows and a scan does not flood the events.
+pub struct LoginRefusals {
+    /// (refusals not logged yet, when the last line was logged, the latest refusal's peer and why)
+    state: Mutex<(u64, i64, String)>,
+}
+
+impl LoginRefusals {
+    pub const fn new() -> LoginRefusals {
+        LoginRefusals {
+            state: Mutex::new((0, i64::MIN, String::new())),
+        }
+    }
+
+    /// A request from `peer` was refused (`why`: no token, a wrong one); the line to log, when one
+    /// is due.
+    pub fn refused(&self, now: i64, peer: &str, why: &str) -> Option<String> {
+        let _ = (now, peer, why);
+        None
+    }
+
+    /// The count not logged yet, once a minute has passed since the last line (the heartbeat
+    /// asks).
+    pub fn due(&self, now: i64) -> Option<String> {
+        let _ = now;
+        None
+    }
+}
+
+impl Default for LoginRefusals {
+    fn default() -> LoginRefusals {
+        LoginRefusals::new()
+    }
 }
 
 /// An admin change that did not happen: 400 for a bad request, 409 when node.toml stayed as it was.
@@ -1631,7 +1670,7 @@ pub const EVENT_QUEUE_MAX: usize = 2000;
 const EVENT_SEND_TRIES: u32 = 3;
 
 /// One folded event on its way to `node_events`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedEvent {
     /// `warn`, `error` or `info`.
     pub level: String,
@@ -1660,9 +1699,30 @@ pub struct EventQueue {
     last_picks: Vec<usize>,
 }
 
+/// The file on the first data disk where a node that re-executes or stops leaves the events it
+/// has not sent; the next start queues them again (LEDGER ST-18).
+pub const UNSENT_FILE: &str = "events-unsent.json";
+
+/// The largest unsent-events file a start reads back: a full queue of 500-character events.
+const UNSENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
 impl EventQueue {
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Writes every queued event and the dropped count to `path`, emptying the queue; how many
+    /// events it wrote.
+    pub fn save(&mut self, path: &std::path::Path) -> std::io::Result<usize> {
+        let _ = path;
+        Ok(0)
+    }
+
+    /// Queues again the events a previous run saved at `path` (behind those queued now), and
+    /// removes the file; how many came back.
+    pub fn restore(&mut self, path: &std::path::Path) -> usize {
+        let _ = (path, UNSENT_MAX_BYTES);
+        0
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1897,6 +1957,59 @@ mod tests {
         assert!(cols
             .iter()
             .any(|(t, c, _)| t == "node_status" && c == "conditions"));
+    }
+
+    /// The events a node has not sent when it re-executes as a new release (process mode) or
+    /// stops come back with its next start, folded counts and the dropped count kept (LEDGER
+    /// ST-18: the "re-executing as release" event itself was lost).
+    #[test]
+    fn unsent_events_survive_a_re_exec_through_the_first_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UNSENT_FILE);
+        let mut q = EventQueue::default();
+        q.push(err("piece_lost", "3 chunks have fewer than 4 shards"));
+        q.push(ev("disk", "disk 2 is slow"));
+        q.push(ev("disk", "disk 2 is slow"));
+        let mut upgrade = ev("upgrade", "re-executing as release 2026.10.29 (process mode)");
+        upgrade.level = log::Level::Info;
+        q.push(upgrade);
+        q.dropped = 4;
+        let before = q.batch(60);
+        assert_eq!(q.save(&path).unwrap(), 3);
+        assert!(q.is_empty(), "saved, not kept twice");
+        let mut next = EventQueue::default();
+        next.push(ev("started", "started: release 2026.10.29"));
+        assert_eq!(next.restore(&path), 3);
+        assert!(!path.exists(), "read once");
+        let after = next.batch(60);
+        for e in before.iter().filter(|e| e.kind != "events_dropped") {
+            assert!(after.contains(e), "{e:?} came back: {after:?}");
+        }
+        let dropped = after.iter().find(|e| e.kind == "events_dropped").unwrap();
+        assert!(dropped.message.starts_with("4 "), "{}", dropped.message);
+        assert_eq!(next.restore(&path), 0, "no file: nothing");
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(next.restore(&path), 0, "a damaged file is dropped");
+        assert!(!path.exists());
+    }
+
+    /// A refused admin request is an event (ENTERPRISE27 n26): the first at once, then one line a
+    /// minute with the count, the heartbeat logging what a burst left.
+    #[test]
+    fn refused_admin_logins_are_logged_at_once_then_counted_once_a_minute() {
+        let r = LoginRefusals::new();
+        let first = r.refused(1000, "198.51.100.7:50000", "a wrong token");
+        let first = first.expect("the first refusal is logged at once");
+        assert!(first.contains("198.51.100.7") && first.contains("a wrong token"), "{first}");
+        assert_eq!(r.refused(1010, "198.51.100.7:50001", "no token"), None);
+        assert_eq!(r.refused(1020, "198.51.100.7:50002", "no token"), None);
+        assert_eq!(r.due(1030), None, "within the minute");
+        let later = r.due(1061).expect("the burst's count after a minute");
+        assert!(later.starts_with("2 admin request(s) refused"), "{later}");
+        assert!(later.contains("no token"), "{later}");
+        assert_eq!(r.due(1200), None, "nothing left");
+        let again = r.refused(1300, "203.0.113.9:4000", "no token").expect("a minute later: at once");
+        assert!(again.starts_with("1 admin request(s) refused"), "{again}");
     }
 
     fn ev(kind: &str, msg: &str) -> crate::util::logging::Event {
