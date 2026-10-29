@@ -96,11 +96,12 @@ pub enum Class {
     CanaryFailed,
     CanaryStalled,
     CertUnknown,
+    BackupStale,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 45] = [
+    pub const ALL: [Class; 46] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -146,6 +147,7 @@ impl Class {
         Class::CanaryFailed,
         Class::CanaryStalled,
         Class::CertUnknown,
+        Class::BackupStale,
     ];
 
     /// The class's entry in the text table.
@@ -237,6 +239,9 @@ pub const SERVER_ERRORS_SECS: i64 = 3600;
 pub const TOKEN_SERVER_STALLED_SECS: i64 = 3 * 3600;
 /// A canary without a finished round for this long has stopped (`canary-stalled`).
 pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
+/// The control database's last off-site export this old is stale (`backup-stale`): the export
+/// runs daily, so two hours of retries pass before it pages.
+pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
 /// A node's Turso token notifies this long before it ends (the upkeep renews 10 days ahead).
 pub const NODE_TOKEN_WARN_SECS: i64 = 5 * 86_400;
 /// The token server's and the watcher's own Turso tokens notify this long before they end.
@@ -258,7 +263,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 45] = [
+pub static RULES: [Rule; 46] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -844,6 +849,19 @@ pub static RULES: [Rule; 45] = [
         clear_secs: 0,
         event: false,
     },
+    Rule {
+        class: Class::BackupStale,
+        id: "backup-stale",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the control database has had no off-site export for over a day",
+        cleared: "the control database was exported off site again",
+        todo: "Accounts, payments, the tax journal and the cluster maps have no fresh copy outside Turso. The server that leads its metadata group exports them every day; its warnings say why it failed (`azctl logs --level warn`, kind backup_export): no `env` or `recipients` in node.toml's [offsite], the WebDAV target, or Turso. Make one by hand now (`azctl backup export --offsite`), then fix the server's export.",
+        when: "the server's last successful export of the control database to the off-site target (service_status turso-export) is more than 26 hours old, or its export never succeeded",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1159,6 +1177,9 @@ pub struct ServiceFacts {
     /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
     /// (`payment_events` without an action).
     pub open_reversals: i64,
+    /// When the server last exported the control database off site (its `service_status` row
+    /// `turso-export`); 0 when its export never succeeded, none before any server tried.
+    pub turso_export_at: Option<i64>,
 }
 
 /// How far back an undecided SEPA return or chargeback pages the operator.
@@ -1535,6 +1556,11 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS)
     {
         out.push(Alert::plain(Class::CanaryStalled));
+    }
+    if s.turso_export_at
+        .is_some_and(|t| now.saturating_sub(t) >= BACKUP_STALE_SECS)
+    {
+        out.push(Alert::plain(Class::BackupStale));
     }
     let fresh = s
         .capacity

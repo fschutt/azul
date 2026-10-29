@@ -382,6 +382,10 @@ pub fn facts_from(
         .service
         .iter()
         .find(|r| r.str("service") == SERVICE_TOKEN_SERVER);
+    let turso_export = t
+        .service
+        .iter()
+        .find(|r| r.str("service") == SERVICE_TURSO_EXPORT);
     alerts::Facts {
         now,
         down_secs,
@@ -402,6 +406,7 @@ pub fn facts_from(
             }),
             ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
             open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
+            turso_export_at: turso_export.and_then(|r| r.opt_i64("reported_at")),
         },
     }
 }
@@ -410,6 +415,9 @@ pub fn facts_from(
 pub const SERVICE_TOKEN_SERVER: &str = "token-server";
 /// The watcher's own `service_status` row (AzCtl shows when it last ran).
 pub const SERVICE_WATCHER: &str = "watcher";
+/// The server's daily off-site export of the control database: when it last succeeded, 0 while
+/// it never did (`backup-stale`).
+pub const SERVICE_TURSO_EXPORT: &str = "turso-export";
 
 /// The `service_status` row of `service` at `now`, with when its Turso token ends.
 pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {

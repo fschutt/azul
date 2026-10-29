@@ -3936,6 +3936,7 @@ azctl-setup-alert-class-daily-report = The daily report
 azctl-setup-alert-class-canary-failed = The self-check failed
 azctl-setup-alert-class-canary-stalled = The self-check stopped
 azctl-setup-alert-class-cert-unknown = An unknown certificate was issued for your names
+azctl-setup-alert-class-backup-stale = The control database has no fresh off-site export
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)
 

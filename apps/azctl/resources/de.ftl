@@ -3934,6 +3934,7 @@ azctl-setup-alert-class-daily-report = Der Tagesbericht
 azctl-setup-alert-class-canary-failed = Die Selbstprüfung ist fehlgeschlagen
 azctl-setup-alert-class-canary-stalled = Die Selbstprüfung ist stehen geblieben
 azctl-setup-alert-class-cert-unknown = Für Ihre Namen wurde ein unbekanntes Zertifikat ausgestellt
+azctl-setup-alert-class-backup-stale = Die Kontrolldatenbank hat keine frische externe Sicherung
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

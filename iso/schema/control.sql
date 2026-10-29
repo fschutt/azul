@@ -284,7 +284,7 @@ create table if not exists alert_marks (         -- the watcher's memory between
   tag text not null default '',                  -- the boot a dropped-lines count belongs to
   value integer not null, at integer not null);  -- the count, and when it last moved as the rule cares
 create table if not exists service_status (      -- the control plane's own heartbeat: the token server's upkeep, the watcher's run
-  service text primary key,                      -- token-server | watcher
+  service text primary key,                      -- token-server | watcher | turso-export (the server's daily export; 0: never succeeded)
   reported_at integer not null,
   token_until integer);                          -- when its Turso token ends
 create table if not exists canary_runs (         -- azctl canary: one row per round; kept 30 days
