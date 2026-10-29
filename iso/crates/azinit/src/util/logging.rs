@@ -319,6 +319,22 @@ mod tests {
         assert_eq!(tags[0], tags[1], "one client, one tag within a process");
     }
 
+    /// `/admin/logs` serves the ring: it leaves the node, so it carries no customer address, object
+    /// key or secret, as `node_events` and init's shipped lines do not (ENTERPRISE27 M27).
+    #[test]
+    fn the_ring_admin_logs_serves_is_scrubbed() {
+        init("", LevelFilter::Info, false);
+        log::warn!(target: "azlin::m27", "m27-marker GET d-7f3a/holiday/passport.jpg from 93.184.216.34 authorization: Bearer abcdefghij0123");
+        let ring = ring();
+        let line = ring
+            .lines()
+            .find(|l| l.contains("m27-marker"))
+            .expect("the line is in the ring");
+        assert!(!line.contains("93.184.216.34"), "{line}");
+        assert!(!line.contains("passport.jpg"), "{line}");
+        assert!(!line.contains("abcdefghij0123"), "{line}");
+    }
+
     /// init's logship writes the allow file where s3d's event scrubber reads it.
     #[cfg(target_os = "linux")]
     #[test]
