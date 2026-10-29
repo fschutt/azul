@@ -134,6 +134,45 @@ pub fn entry_fits(req: &RaftRequest) -> bool {
     entry_chunks(req) <= MAX_CHUNKS_PER_ENTRY
 }
 
+/// The file every data disk of a node gets once the node is in a metadata group: its log may be
+/// lost (the disk that held it did not mount, died, or was pulled), but the other disks still
+/// say the group existed (R01).
+pub const GROUP_MARK: &str = "azlin-meta-group";
+
+/// What says this node was in a metadata group before, when its Raft log is empty: a data disk
+/// with the group's mark, or one with shard volumes (only a running group writes shards). None
+/// for a node that never was.
+pub fn earlier_group(data_dirs: &[std::path::PathBuf]) -> Option<String> {
+    for d in data_dirs {
+        if d.join(GROUP_MARK).exists() {
+            return Some(format!("{} carries {GROUP_MARK}", d.display()));
+        }
+        let shards = d.join(crate::s3d::store::shard::volume::SHARD_DIR);
+        if crate::s3d::store::shard::volume::volume_numbers(&shards).is_ok_and(|v| !v.is_empty()) {
+            return Some(format!("{} holds shard volumes", shards.display()));
+        }
+    }
+    None
+}
+
+/// Marks every data disk as one of a node in a metadata group ([`GROUP_MARK`]). A disk that
+/// cannot take the mark is logged; the others still carry it.
+pub fn mark_group(data_dirs: &[std::path::PathBuf], node: u64) {
+    for d in data_dirs {
+        let p = d.join(GROUP_MARK);
+        if p.exists() {
+            continue;
+        }
+        let body = format!(
+            "node {node} is in a metadata group since {}\n",
+            crate::util::now()
+        );
+        if let Err(e) = crate::util::safe_fs::write_atomic(&p, body.as_bytes()) {
+            log::warn!(target: "azlin::bootstrap", "{}: {e}", p.display());
+        }
+    }
+}
+
 /// What a node whose Raft log is empty does at start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
@@ -145,6 +184,11 @@ pub enum Bootstrap {
     Join,
     /// A member did not answer: it may hold the block's history, so wait for it.
     Wait,
+    /// Every member is pristine, but this node was in a group before ([`earlier_group`]): its
+    /// log is missing, not new. Forming a group would take writes into an empty one that vanish
+    /// when the old log comes back; the node refuses and says so until the log is back or
+    /// restored.
+    Refuse,
 }
 
 /// A peer's Raft state from `/rpc/ping`, for [`bootstrap_decision`].
@@ -174,10 +218,13 @@ impl PeerRaft {
 /// answer may be the one that runs it (a block that grows from one server: its founder busy with
 /// the membership change), so a majority of pristine answers is not enough: two newcomers would
 /// form a second history with the founder as a voter.
+///
+/// `earlier` is [`earlier_group`]: a node that was in a group never forms a new one.
 pub fn bootstrap_decision(
     members: usize,
     me_in_members: bool,
     answers: &[Option<PeerRaft>],
+    earlier: bool,
 ) -> Bootstrap {
     if !me_in_members {
         return Bootstrap::Join;
@@ -186,10 +233,12 @@ pub fn bootstrap_decision(
         return Bootstrap::Join;
     }
     let answered = 1 + answers.iter().flatten().count();
-    if answered >= members {
-        Bootstrap::Initialize
-    } else {
+    if answered < members {
         Bootstrap::Wait
+    } else if earlier {
+        Bootstrap::Refuse
+    } else {
+        Bootstrap::Initialize
     }
 }
 
@@ -735,21 +784,27 @@ mod tests {
     fn a_fresh_node_forms_a_new_block_only_when_every_member_answers_pristine() {
         // a new 2+1 block: both peers answer and have no log yet
         assert_eq!(
-            bootstrap_decision(3, true, &[pristine(), pristine()]),
+            bootstrap_decision(3, true, &[pristine(), pristine()], false),
             Bootstrap::Initialize
         );
         // one peer still boots: the block waits for it (it might run the block already)
         assert_eq!(
-            bootstrap_decision(3, true, &[pristine(), None]),
+            bootstrap_decision(3, true, &[pristine(), None], false),
             Bootstrap::Wait
         );
         // alone it waits: a single node of three never forms a block
-        assert_eq!(bootstrap_decision(3, true, &[None, None]), Bootstrap::Wait);
+        assert_eq!(
+            bootstrap_decision(3, true, &[None, None], false),
+            Bootstrap::Wait
+        );
         // a one-node block (1+0) forms at once
-        assert_eq!(bootstrap_decision(1, true, &[]), Bootstrap::Initialize);
+        assert_eq!(
+            bootstrap_decision(1, true, &[], false),
+            Bootstrap::Initialize
+        );
         // nor with two of four
         assert_eq!(
-            bootstrap_decision(4, true, &[pristine(), None, None]),
+            bootstrap_decision(4, true, &[pristine(), None, None], false),
             Bootstrap::Wait
         );
     }
@@ -763,18 +818,58 @@ mod tests {
     #[test]
     fn a_member_that_did_not_answer_may_hold_the_history_so_nobody_forms_a_block() {
         assert_eq!(
-            bootstrap_decision(3, true, &[None, pristine()]),
+            bootstrap_decision(3, true, &[None, pristine()], false),
             Bootstrap::Wait
         );
         assert_eq!(
-            bootstrap_decision(5, true, &[pristine(), pristine(), pristine(), None]),
+            bootstrap_decision(5, true, &[pristine(), pristine(), pristine(), None], false),
             Bootstrap::Wait
         );
         // every member answered without a log: a new block
         assert_eq!(
-            bootstrap_decision(3, true, &[pristine(), pristine()]),
+            bootstrap_decision(3, true, &[pristine(), pristine()], false),
             Bootstrap::Initialize
         );
+    }
+
+    /// R01: a stage-0 node boots without the disk that held its Raft log (it did not mount, it
+    /// died, it was pulled). Its only member is "pristine", so it formed a new, empty group that
+    /// took writes, and those vanished when the old log came back. The other disks say the node
+    /// was in a group: it refuses instead, and only a node that never was forms one.
+    #[test]
+    fn a_node_whose_log_is_missing_never_forms_a_new_group() {
+        assert_eq!(bootstrap_decision(1, true, &[], true), Bootstrap::Refuse);
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()], true),
+            Bootstrap::Refuse
+        );
+        // joining a running group stays allowed: the leader sends the log
+        assert_eq!(
+            bootstrap_decision(3, true, &[running(4), pristine()], true),
+            Bootstrap::Join
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let disks: Vec<std::path::PathBuf> = (0..3)
+            .map(|i| dir.path().join(format!("azlin-data{i}")))
+            .collect();
+        for d in &disks {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        assert_eq!(earlier_group(&disks), None, "a new node");
+        mark_group(&disks, 1);
+        // data0 (with the log) is gone: the others still say it
+        let rest = disks.get(1..).unwrap().to_vec();
+        assert!(earlier_group(&rest).is_some());
+        // a disk with shard volumes from before the marks says it too
+        let old = dir.path().join("old");
+        let shards = old.join(crate::s3d::store::shard::volume::SHARD_DIR);
+        std::fs::create_dir_all(&shards).unwrap();
+        std::fs::write(
+            crate::s3d::store::shard::volume::volume_path(&shards, 1),
+            b"x",
+        )
+        .unwrap();
+        assert!(earlier_group(&[old]).unwrap().contains("shard volumes"));
     }
 
     #[test]
@@ -782,18 +877,18 @@ mod tests {
         // a replacement (or a node whose meta disk was wiped): the others run the block, so its
         // own `initialize` would write a second history at log id 0 and start an election
         assert_eq!(
-            bootstrap_decision(3, true, &[running(7), running(7)]),
+            bootstrap_decision(3, true, &[running(7), running(7)], false),
             Bootstrap::Join
         );
         // one running peer is enough to know, even with the other one down
         assert_eq!(
-            bootstrap_decision(3, true, &[running(7), None]),
+            bootstrap_decision(3, true, &[running(7), None], false),
             Bootstrap::Join
         );
         // two fresh nodes next to one that runs (two replacements at once): never a new block,
         // whose leader would truncate the survivor's log back to index 0
         assert_eq!(
-            bootstrap_decision(3, true, &[pristine(), running(3)]),
+            bootstrap_decision(3, true, &[pristine(), running(3)], false),
             Bootstrap::Join
         );
         // a peer that initialized a moment ago (term 1, no leader yet) runs the block too
@@ -803,12 +898,12 @@ mod tests {
             has_leader: false,
         });
         assert_eq!(
-            bootstrap_decision(3, true, &[electing, pristine()]),
+            bootstrap_decision(3, true, &[electing, pristine()], false),
             Bootstrap::Join
         );
         // a node that is not among the block's rows never initializes
         assert_eq!(
-            bootstrap_decision(3, false, &[pristine(), pristine()]),
+            bootstrap_decision(3, false, &[pristine(), pristine()], false),
             Bootstrap::Join
         );
     }

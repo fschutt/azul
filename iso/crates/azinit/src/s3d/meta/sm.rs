@@ -404,6 +404,23 @@ impl StateMachine {
             return Vec::new();
         };
         let mut out = Vec::new();
+        // a mirror that holds no snapshot yet (new: the files moved to another disk, or a
+        // second data disk came, R01) gets the newest verified one now, not with the next
+        // snapshot 50 000 entries later
+        if read_info(&mirror.join(CURRENT)).is_none() {
+            if let Some((info, v)) = verify_info(&self.snap_dir, CURRENT) {
+                mirror_snapshot(Some(mirror), &v.path, &info);
+                if read_info(&mirror.join(CURRENT)).is_some() {
+                    let what = format!(
+                        "snapshot {} copied to the new mirror {}",
+                        info.file,
+                        mirror.display()
+                    );
+                    crate::event!(log::Level::Warn, "meta_restored", "{what}");
+                    out.push(what);
+                }
+            }
+        }
         for (to, from) in [
             (self.snap_dir.as_path(), mirror),
             (mirror, self.snap_dir.as_path()),

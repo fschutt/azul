@@ -1441,7 +1441,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving).
     // The log and meta.db live on the SSD when node.toml names one, the log mirrored on a data
     // disk; a broken meta.db comes back from the newest verified snapshot.
-    let meta_paths = placed::meta_paths(&cfg.meta, &first_dir);
+    let meta_paths = placed::meta_paths(&cfg.meta, &dirs);
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     let fresh_log =
@@ -1597,7 +1597,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only when every member answers without a log, else the running block's leader adds
     // it
-    tokio::spawn(bootstrap_loop(node.clone()));
+    tokio::spawn(bootstrap_loop(node.clone(), dirs.clone()));
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
@@ -1764,11 +1764,18 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
 /// A node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
 /// before it initializes: only when every member answered and none has a log does it form the
 /// block; when one runs it already, the leader adds this node and its log fills.
-async fn bootstrap_loop(node: Arc<Node>) {
+///
+/// A node whose data disks say it was in a group before ([`raft::earlier_group`]) never forms a
+/// new one: its log is missing, not new (R01). Once the node is in a group, its disks say so.
+async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
     let mut said: Option<raft::Bootstrap> = None;
+    let earlier = raft::earlier_group(&data_dirs);
     loop {
         match node.raft.is_initialized().await {
-            Ok(true) => return,
+            Ok(true) => {
+                raft::mark_group(&data_dirs, node.node_id);
+                return;
+            }
             Ok(false) => {}
             Err(e) => {
                 crate::event!(log::Level::Error, "bootstrap", "raft state unreadable: {e}");
@@ -1803,11 +1810,12 @@ async fn bootstrap_loop(node: Arc<Node>) {
         let decision = if members.is_empty() {
             raft::Bootstrap::Wait
         } else {
-            raft::bootstrap_decision(members.len(), me_in, &answers)
+            raft::bootstrap_decision(members.len(), me_in, &answers, earlier.is_some())
         };
         match decision {
             raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
                 Ok(()) => {
+                    raft::mark_group(&data_dirs, node.node_id);
                     // the new group's founding entry: its id keeps its off-site copy apart
                     // from every other group's
                     tokio::spawn(offsite::found_group(node.clone()));
@@ -1828,6 +1836,14 @@ async fn bootstrap_loop(node: Arc<Node>) {
                 "bootstrap",
                 "node {} has no Raft log and the block runs: waiting for its leader to add this node",
                 node.node_id
+            ),
+            raft::Bootstrap::Refuse if said != Some(decision) => crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "node {} has no Raft log at {}, but it was in a metadata group ({}): its log is missing, not new, so it forms no new group and takes no writes. Mount the disk that holds meta/ or meta-mirror/ again, or restore meta from the off-site copy",
+                node.node_id,
+                node.meta_paths.dir.display(),
+                earlier.as_deref().unwrap_or_default()
             ),
             raft::Bootstrap::Wait if said != Some(decision) => crate::event!(
                 log::Level::Warn,

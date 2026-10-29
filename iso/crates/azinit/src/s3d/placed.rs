@@ -66,37 +66,53 @@ const PROCESS_VOLUME_BYTES: u64 = 64 << 20;
 pub struct MetaPaths {
     /// raft.db, meta.db and the snapshots.
     pub dir: PathBuf,
-    /// The Raft log's second copy, on another device; none without an SSD.
+    /// The Raft log's and the snapshots' second copy, on another device; none on a node with one
+    /// data disk and no SSD.
     pub mirror: Option<PathBuf>,
     /// Where the data disks' indexes go: the SSD; none for each index on its own disk.
     pub indexes: Option<PathBuf>,
 }
 
-/// The metadata group's files for node.toml's `[meta]`: on the SSD with the log mirrored on a data
-/// disk, or all on the first data disk when there is no SSD.
-pub fn meta_paths(meta: &MetaToml, first_data: &Path) -> MetaPaths {
+/// The metadata group's files for node.toml's `[meta]` and the mounted data disks (`data`, in
+/// label order): on the SSD with the log mirrored on a data disk, or, without an SSD, on one data
+/// disk with the mirror on another. Files a disk already holds (`meta/raft.db`,
+/// `meta-mirror/raft.db`) stay where they are, whichever disk mounted first: a boot without the
+/// disk that held `meta/` opens the mirror (the log comes back from it), never an empty group on
+/// the next disk (R01).
+pub fn meta_paths(meta: &MetaToml, data: &[PathBuf]) -> MetaPaths {
+    let holds = |d: &Path, sub: &str| d.join(sub).join("raft.db").exists();
+    let first = data.first().cloned().unwrap_or_default();
+    let named_mirror = meta.mirror.as_deref().map(PathBuf::from);
     match meta.dir.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(ssd) => {
             let ssd = Path::new(ssd);
-            let mirror_root = meta
-                .mirror
-                .as_deref()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| first_data.to_path_buf());
+            let mirror_root = named_mirror
+                .or_else(|| data.iter().find(|d| holds(d, "meta-mirror")).cloned())
+                .unwrap_or(first);
             MetaPaths {
                 dir: ssd.join("meta"),
                 mirror: Some(mirror_root.join("meta-mirror")),
                 indexes: Some(ssd.join("index")),
             }
         }
-        None => MetaPaths {
-            dir: first_data.join("meta"),
-            mirror: meta
-                .mirror
-                .as_deref()
-                .map(|m| Path::new(m).join("meta-mirror")),
-            indexes: None,
-        },
+        None => {
+            let held = data.iter().find(|d| holds(d, "meta"));
+            let mirror = named_mirror.or_else(|| {
+                data.iter()
+                    .find(|d| Some(*d) != held && holds(d, "meta-mirror"))
+                    .cloned()
+            });
+            let primary = held
+                .cloned()
+                .or_else(|| data.iter().find(|d| Some(*d) != mirror.as_ref()).cloned())
+                .unwrap_or(first);
+            let mirror = mirror.or_else(|| data.iter().find(|d| **d != primary).cloned());
+            MetaPaths {
+                dir: primary.join("meta"),
+                mirror: mirror.map(|m| m.join("meta-mirror")),
+                indexes: None,
+            }
+        }
     }
 }
 
