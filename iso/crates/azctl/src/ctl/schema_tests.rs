@@ -14,15 +14,24 @@ fn control_sql_is_pinned_to_the_schema_version() {
     assert_eq!(
         now,
         SCHEMA_SHA256,
-        "control.sql changed: bump schema::VERSION to {}, add schema/migrations/{:03}.sql (what a database of version {} needs beyond control.sql's additive apply; a comment when nothing) and pin SCHEMA_SHA256 = \"{now}\"",
+        "control.sql's statements changed: bump schema::VERSION to {}, add schema/migrations/{:03}.sql (what a database of version {} needs beyond control.sql's additive apply; a comment when nothing) and pin SCHEMA_SHA256 = \"{now}\"",
         VERSION + 1,
         VERSION + 1,
         VERSION
     );
     assert_eq!(
-        schema_hash("a\r\nb\n"),
-        schema_hash("a\nb\n"),
+        schema_hash("create table t (x);\r\ncreate table u (y);\n"),
+        schema_hash("create table t (x);\ncreate table u (y);\n"),
         "a checkout's line ends do not count"
+    );
+    assert_eq!(
+        schema_hash("create table t (x);   -- what x is\n"),
+        schema_hash("create table t (x);\n"),
+        "nor a comment"
+    );
+    assert_ne!(
+        schema_hash("create table t (x);\n"),
+        schema_hash("create table t (x, y);\n")
     );
 }
 

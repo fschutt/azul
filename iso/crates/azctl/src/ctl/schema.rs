@@ -32,8 +32,8 @@ use super::control::{Ctl, SCHEMA_SQL};
 /// beyond control.sql's additive apply; a comment alone when nothing) and pin [`SCHEMA_SHA256`].
 pub const VERSION: i64 = 2;
 
-/// SHA-256 of control.sql (its `\r\n` read as `\n`) at [`VERSION`].
-pub const SCHEMA_SHA256: &str = "82129ca4e5a5b6dcb392be6b7c6878f8b9f30807723555bde1baa0b4928efad8";
+/// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
+pub const SCHEMA_SHA256: &str = "332bdf0bfc851f7d9d07efc79046a846c532af93c34d7014e89c267ab2ce7285";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
@@ -97,9 +97,10 @@ pub fn record_version(now: i64) -> Stmt {
     )
 }
 
-/// SHA-256 of a schema's text, its line ends as `\n`.
+/// SHA-256 of a schema's statements as `schema apply` runs them ([`split_sql`]: `--` comments,
+/// line ends and the space around statements left out), hex: a comment changes no version.
 pub fn schema_hash(sql: &str) -> String {
-    azlin_proto::hex(&azlin_proto::sha256(sql.replace("\r\n", "\n").as_bytes()))
+    azlin_proto::hex(&azlin_proto::sha256(split_sql(sql).join(";\n").as_bytes()))
 }
 
 /// The refusal of a database this build must not touch: an error the CLI and AzCtl show as the
