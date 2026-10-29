@@ -50,30 +50,81 @@ pub enum Page {
 }
 
 impl Page {
-    /// Every page, in the sidebar's order.
+    /// Every page, in the sidebar's order: a page the sidebar lists as a part of another one
+    /// ([`Page::host`]) right after it, the Local environment page (the light opens it) before
+    /// the last group.
     pub const ALL: [Page; 21] = [
         Page::Overview,
+        Page::Servers,
+        Page::Disks,
+        Page::Network,
         Page::Connections,
         Page::Capacity,
-        Page::Logs,
-        Page::Disks,
-        Page::Servers,
-        Page::Health,
-        Page::Network,
-        Page::SelfTest,
-        Page::Keys,
         Page::Customers,
-        Page::Releases,
-        Page::Images,
-        Page::Alerts,
-        Page::Local,
-        Page::Finance,
         Page::Prices,
+        Page::Finance,
+        Page::Images,
+        Page::Releases,
+        Page::Keys,
+        Page::Health,
+        Page::SelfTest,
+        Page::Alerts,
+        Page::Logs,
+        Page::Runbooks,
+        Page::Local,
         Page::Setup,
         Page::Settings,
-        Page::Runbooks,
         Page::Help,
     ];
+
+    /// The pages the sidebar lists, in its order ([`NAV`]): Mod+1 .. Mod+0 open the first ten.
+    #[must_use]
+    pub fn listed() -> Vec<Page> {
+        NAV.iter().flat_map(|g| g.pages.iter().copied()).collect()
+    }
+
+    /// The listed page this one is a part of in the sidebar: Disks of Servers & disks,
+    /// Connections of Network, Self-test of Health. None for a listed page and for the Local
+    /// environment page, which the light in the sidebar's head opens.
+    #[must_use]
+    pub fn host(self) -> Option<Page> {
+        match self {
+            Page::Disks => Some(Page::Servers),
+            Page::Connections => Some(Page::Network),
+            Page::SelfTest => Some(Page::Health),
+            _ => None,
+        }
+    }
+
+    /// The pages the sidebar lists as parts of this one, after its own sub-pages: the page, and
+    /// the one sub-page of it the row opens (none: the page itself). Disks lists only Locate:
+    /// its list of disks is this page's own Disks ([`Page::alias`]).
+    #[must_use]
+    pub fn guests(self) -> &'static [(Page, Option<usize>)] {
+        match self {
+            Page::Servers => &[(Page::Disks, Some(1))],
+            Page::Network => &[(Page::Connections, None)],
+            Page::Health => &[(Page::SelfTest, None)],
+            _ => &[],
+        }
+    }
+
+    /// Where a page's sub-page `section` really shows when another page shows the same: the
+    /// Disks page's list of disks is Servers & disks' Disks, with the disks' tests, health and
+    /// removals beside it.
+    #[must_use]
+    pub fn alias(self, section: usize) -> Option<(Page, usize)> {
+        match (self, section) {
+            (Page::Disks, 0) => Some((Page::Servers, 1)),
+            _ => None,
+        }
+    }
+
+    /// The row of the sidebar that is marked while this page shows: its own, or its host's.
+    #[must_use]
+    pub fn row(self) -> Page {
+        self.host().unwrap_or(self)
+    }
 
     /// The name `--screen` takes and the scripts read (`AZCTL_PAGE <name>`).
     #[must_use]
@@ -320,6 +371,28 @@ impl Page {
         }
     }
 }
+
+/// A group of the sidebar: its heading (a key of the resources; none: no heading) and its
+/// pages.
+#[derive(Debug, Clone, Copy)]
+pub struct NavGroup {
+    pub title: Option<&'static str>,
+    pub pages: &'static [Page],
+}
+
+/// The sidebar, in the usual order of an admin console: the overview, the infrastructure, the
+/// customers and their money, the software, security, operations, then setup, settings and help
+/// at the bottom. Disks, Connections and Self-test are parts of the page they belong to
+/// ([`Page::guests`]); the Local environment page opens from the light in the sidebar's head.
+pub const NAV: [NavGroup; 7] = [
+    NavGroup { title: None, pages: &[Page::Overview] },
+    NavGroup { title: Some("azctl-nav-infrastructure"), pages: &[Page::Servers, Page::Network, Page::Capacity] },
+    NavGroup { title: Some("azctl-nav-money"), pages: &[Page::Customers, Page::Prices, Page::Finance] },
+    NavGroup { title: Some("azctl-nav-software"), pages: &[Page::Images, Page::Releases] },
+    NavGroup { title: Some("azctl-nav-security"), pages: &[Page::Keys] },
+    NavGroup { title: Some("azctl-nav-operations"), pages: &[Page::Health, Page::Alerts, Page::Logs, Page::Runbooks] },
+    NavGroup { title: None, pages: &[Page::Setup, Page::Settings, Page::Help] },
+];
 
 /// The Logs page's fetch: `logs --since S [--node N] [--level L]`.
 fn logs_fetch(f: &Filters) -> Fetch {

@@ -301,8 +301,6 @@ pub enum Toggle {
     AuthorityAll,
     /// `authority add --gag-order`.
     GagOrder,
-    /// `dev down --wipe` (Teardown deletes the data too).
-    LocalWipe,
     /// `disk replace --dead`: the disk to replace has died, its data is rebuilt from the others.
     ReplaceDead,
     /// `dev keys --show-secrets` (the test drives' secrets shown).
@@ -331,8 +329,6 @@ pub struct Forms {
     pub local_vms: bool,
     /// The Start's choice: its index in `local::StartChoice::ALL` (a preset, or Custom).
     pub local_preset: usize,
-    /// Teardown wipes the data (`dev down --wipe`).
-    pub local_wipe: bool,
     /// Cash by post: activate although less arrived than the price.
     pub cash_accept_short: bool,
     /// The node log follows (fetched on every poll).
@@ -362,7 +358,6 @@ impl Default for Forms {
             gag_order: false,
             local_vms: false,
             local_preset: 0,
-            local_wipe: false,
             cash_accept_short: false,
             node_log_follow: false,
             replace_dead: false,
@@ -445,7 +440,6 @@ impl Forms {
             Toggle::SelftestNodes => self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block,
             Toggle::GagOrder => self.gag_order,
-            Toggle::LocalWipe => self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow,
             Toggle::ReplaceDead => self.replace_dead,
@@ -466,7 +460,6 @@ impl Forms {
             Toggle::SelftestNodes => self.selftest_nodes = !self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block = !self.decide_block,
             Toggle::GagOrder => self.gag_order = !self.gag_order,
-            Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short = !self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow = !self.node_log_follow,
             Toggle::ReplaceDead => self.replace_dead = !self.replace_dead,

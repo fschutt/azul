@@ -157,25 +157,25 @@ use crate::{
 /// The screens `--screen` opens: the pages' names.
 pub const SCREENS: [&str; 21] = [
     "overview",
+    "servers",
+    "disks",
+    "network",
     "connections",
     "capacity",
-    "logs",
-    "disks",
-    "servers",
-    "health",
-    "network",
-    "selftest",
-    "keys",
     "customers",
-    "releases",
-    "images",
-    "alerts",
-    "local",
-    "finance",
     "prices",
+    "finance",
+    "images",
+    "releases",
+    "keys",
+    "health",
+    "selftest",
+    "alerts",
+    "logs",
+    "runbooks",
+    "local",
     "setup",
     "settings",
-    "runbooks",
     "help",
 ];
 
@@ -811,15 +811,11 @@ pub enum Act {
     /// Start of a kept environment that does not run, and Restart of a half-running one: `dev
     /// up` on it starts what is down and keeps its data.
     LocalResume,
-    /// Delete…: the plan of `dev down --wipe`, then its confirm.
-    LocalDelete,
     /// Rebuild (a local database from an older version): the plan of `dev down --wipe`, its
     /// confirm, then the Start as the Local page chooses.
     LocalRebuild,
     /// An error banner's Details: shown or hidden (the banner's key).
     Details(String),
-    /// Teardown: Stop, or with "wipe data" the plan of `dev down --wipe`.
-    LocalTeardown,
     /// `dev drive create` with the page's tier and name.
     CreateDrive,
     /// `dev drive delete <id>`, planned.
@@ -1208,6 +1204,14 @@ fn shown_drive(s: &AzCtl) -> String {
 
 /// Shows `page` and fetches what it needs.
 fn show_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page) {
+    // a sub-page another page shows (the Disks page's list is Servers & disks' Disks): that one
+    let page = match page.alias(s.filters.section(page)) {
+        Some((host, i)) => {
+            s.filters.set_section(host, i);
+            host
+        }
+        None => page,
+    };
     if s.page != page {
         s.page = page;
     }
@@ -2733,8 +2737,8 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Toggle(t) => s.forms.flip(t),
         Act::LocalUp => {
             let f = &s.forms;
-            // a typed call: the runner reads its command line back into the library's call
-            let call = local::start_call(
+            // the shape must fit this machine: the library says why not
+            let fits = local::start_call(
                 &s.local_cfg,
                 local::StartChoice::of_index(f.local_preset),
                 f.local_vms,
@@ -2742,15 +2746,12 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 f.get(Field::LocalLayout),
                 s.host_mb,
             );
-            match call {
-                Ok(call) => {
-                    show_page(app, s, info, Page::Local);
-                    submit(app, s, info, call.args(), "dev up", true);
-                }
-                Err(why) => {
-                    show_page(app, s, info, Page::Local);
-                    form_error(s, Page::Local, &why);
-                }
+            show_page(app, s, info, Page::Local);
+            match fits {
+                // the whole stack (`dev stack up`): the storage and its services, the payment
+                // sandbox, the Workers, the operator's first steps, as the Local page chooses
+                Ok(_) => stackview::act(app, s, info, stackcard::StackAct::Start),
+                Err(why) => form_error(s, Page::Local, &why),
             }
         }
         Act::Stack(a) => stackview::act(app, s, info, a),
@@ -2771,8 +2772,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, actions::dev_disk_evacuate(&node, &disk));
         }
         Act::LocalDown => submit(app, s, info, local::down_args(), "dev down", true),
-        Act::LocalResume => submit(app, s, info, local::resume_args(), "dev up", true),
-        Act::LocalDelete => plan(app, s, info, Ok(actions::dev_down_wipe())),
+        Act::LocalResume => submit(app, s, info, local::resume_args(), "dev stack up", true),
         Act::LocalRebuild => {
             s.start_after_wipe = true;
             plan(app, s, info, Ok(actions::dev_down_wipe()));
@@ -2780,13 +2780,6 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Details(key) => {
             if !s.details.remove(&key) {
                 s.details.insert(key);
-            }
-        }
-        Act::LocalTeardown => {
-            if s.forms.local_wipe {
-                plan(app, s, info, Ok(actions::dev_down_wipe()));
-            } else {
-                submit(app, s, info, local::down_args(), "dev down", true);
             }
         }
         Act::CreateDrive => {
@@ -3236,9 +3229,9 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 None => Update::DoNothing,
             }
         }
-        Some(k) if primary => match digit(k) {
-            Some(i) => {
-                show_page(&handle, s, &mut info, Page::at(i));
+        Some(k) if primary => match digit(k).and_then(|i| Page::listed().get(i).copied()) {
+            Some(page) => {
+                show_page(&handle, s, &mut info, page);
                 info.prevent_default();
                 Update::RefreshDom
             }
@@ -3466,7 +3459,7 @@ mod tests {
         assert_eq!(digit(VirtualKeyCode::Key1), Some(0));
         assert_eq!(digit(VirtualKeyCode::Key0), Some(9));
         assert_eq!(digit(VirtualKeyCode::A), None);
-        assert_eq!(Page::at(9), Page::Keys);
+        assert_eq!(Page::listed()[9], Page::Keys, "the tenth row of the sidebar");
     }
 
     #[test]

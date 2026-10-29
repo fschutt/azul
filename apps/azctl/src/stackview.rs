@@ -81,9 +81,10 @@ fn act_or(
     }
 }
 
-/// The Local stack card: the stack's state, the parts to start (checkboxes), Start all, Stop,
-/// Wipe (after the typed word), "Check it works", AzDrive as test profile A or B, then each
-/// part's state, address, log and restart, and the last check in plain words.
+/// The Local stack card: the stack's state, the parts the sidebar's Start starts (checkboxes,
+/// while nothing runs), "Check it works", AzDrive as test profile A or B, Wipe (after the typed
+/// word), then each part's state, address, log and restart, and the last check in plain words.
+/// Start and Stop are the sidebar's light alone.
 pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
     let st = status(s);
     let state = st.map_or(StackState::Stopped, |x| x.state);
@@ -94,13 +95,7 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
 
     body.add_child(hrow(
         "gap: 8px; padding-bottom: 6px;",
-        vec![
-            badge(stackcard::stack_state_words(state), state_tone(state)),
-            text(t_args(
-                "azctl-stack-state-line",
-                &[("state", Arg::from(stackcard::stack_state_words(state)))],
-            )),
-        ],
+        vec![badge(stackcard::stack_state_words(state), state_tone(state))],
     ));
     if let Some(f) = st.and_then(|x| x.failure.as_deref()) {
         body.add_child(ui::note(
@@ -109,8 +104,7 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
         ));
     }
 
-    // the parts to start: Local testing's choice until the person changes one
-    body.add_child(para(t("azctl-stack-parts"), look::FIELD_LABEL));
+    // the parts to start, while nothing runs: Local testing's choice until the person changes one
     let mut boxes = Vec::new();
     for c in Component::ALL {
         let name = stackcard::part_name(c);
@@ -132,8 +126,11 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
         };
         boxes.push(ui::tip_words(dom, stackcard::part_tip(c)));
     }
-    body.add_child(hrow("gap: 6px; flex-wrap: wrap;", boxes));
-    body.add_child(quiet(t("azctl-stack-parts-note")));
+    if running.is_none() {
+        body.add_child(para(t("azctl-stack-parts"), look::FIELD_LABEL));
+        body.add_child(hrow("gap: 6px; flex-wrap: wrap;", boxes));
+        body.add_child(quiet(t("azctl-stack-parts-note")));
+    }
 
     // the buttons
     // without QEMU the servers run as processes only
@@ -149,30 +146,6 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
     }
     .or(vm_why);
     body.add_child(form_row(vec![
-        act_or(
-            "azctl-stack-start",
-            "stack-start",
-            app,
-            StackAct::Start,
-            stackcard::start_blocked(state, problems.as_deref()),
-            true,
-        ),
-        act_or(
-            "azctl-stack-stop",
-            "stack-stop",
-            app,
-            StackAct::Stop,
-            stackcard::stop_blocked(state),
-            false,
-        ),
-        act_or(
-            "azctl-stack-wipe",
-            "stack-wipe",
-            app,
-            StackAct::WipeAsk,
-            None,
-            false,
-        ),
         act_or(
             "azctl-stack-check",
             "stack-check",
@@ -195,6 +168,14 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
             app,
             StackAct::OpenAzdrive(TestProfile::B),
             stackcard::open_blocked(state),
+            false,
+        ),
+        act_or(
+            "azctl-stack-wipe",
+            "stack-wipe",
+            app,
+            StackAct::WipeAsk,
+            None,
             false,
         ),
     ]));

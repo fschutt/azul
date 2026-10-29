@@ -436,6 +436,10 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
         // the wizard's hardware profiles (the Images page shows the same list)
         Fetch::new(PROFILES_KEY, &["profile", "list"]),
     ]);
+    // Disks: every disk beside their life (the Disks page's list shows here)
+    if f.servers_tab == 1 {
+        v.push(Fetch::new("disks", &["disks"]));
+    }
     let id = f.servers_server.trim();
     if !id.is_empty() {
         v.push(Fetch::new(SERVER_KEY, &["server", "status", id]));
@@ -1283,6 +1287,8 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Servers) {
         1 => {
+            // every disk (the Disks page's list), then their tests, health and removals
+            crate::view::disks_list(&mut col, s, app);
             if let Some(Body::Servers(b)) = slot(s, app, LIFE_KEY, "azctl-servers-life-slot", &mut col).map(|d| &d.body) {
                 if let ServersBody::Life(d) = &**b {
                     life_card(&mut col, s, d, app);

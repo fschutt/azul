@@ -280,11 +280,8 @@ pub const ROLLBACK_PLAN: &str = "rollback-plan";
 pub const LOCAL_LIGHT: &str = "local-light";
 pub const LOCAL_START: &str = "local-start";
 pub const LOCAL_STOP: &str = "local-stop";
-/// The light's Restart (a half-running environment) and Delete… (a kept or failed one).
+/// The light's Restart (a half-running environment).
 pub const LOCAL_RESTART: &str = "local-restart";
-pub const LOCAL_DELETE: &str = "local-delete";
-pub const LOCAL_EVERYWHERE: &str = "local-everywhere";
-pub const LOCAL_DEFAULT: &str = "local-default";
 
 // ---- the Local environment page ----
 pub const LOCAL: &str = "local";
@@ -299,9 +296,6 @@ pub const LOCAL_STORAGE: &str = "local-storage";
 pub const LOCAL_MOVES: &str = "local-moves";
 pub const LOCAL_ADD_NODE: &str = "local-add-node";
 pub const LOCAL_DISK_SIZE: &str = "local-disk-size";
-pub const LOCAL_CREATE: &str = "local-create";
-pub const LOCAL_WIPE: &str = "local-wipe";
-pub const LOCAL_TEARDOWN: &str = "local-teardown";
 pub const LOCAL_PROCESSES: &str = "local-processes";
 pub const LOCAL_LOGS: &str = "local-logs";
 pub const LOCAL_KEYS: &str = "local-keys";

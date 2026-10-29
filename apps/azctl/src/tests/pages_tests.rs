@@ -39,6 +39,41 @@ fn every_page_has_a_name_a_title_an_icon_and_a_place() {
 }
 
 #[test]
+fn the_sidebar_lists_every_page_once_in_groups_or_as_a_part_of_its_host() {
+    let listed = Page::listed();
+    for page in Page::ALL {
+        let rows = listed.iter().filter(|p| **p == page).count();
+        match (page.host(), page) {
+            (Some(host), _) => {
+                assert_eq!(rows, 0, "{page:?} shows under {host:?}");
+                assert!(host.guests().iter().any(|(p, _)| *p == page), "{host:?} lists {page:?}");
+                assert!(listed.contains(&host), "{host:?} is listed");
+                assert_eq!(page.row(), host);
+            }
+            // the light in the sidebar's head opens it: no second row for the same page
+            (None, Page::Local) => assert_eq!(rows, 0),
+            (None, _) => {
+                assert_eq!(rows, 1, "{page:?}");
+                assert_eq!(page.row(), page);
+            }
+        }
+    }
+    assert_eq!(listed.len(), 17);
+    assert_eq!(listed[0], Page::Overview);
+    assert_eq!(
+        &listed[listed.len() - 3..],
+        &[Page::Setup, Page::Settings, Page::Help],
+        "Setup, Settings and Help at the bottom"
+    );
+    let headings: Vec<&str> = NAV.iter().filter_map(|g| g.title).collect();
+    assert_eq!(headings.len(), 5, "a few groups: {headings:?}");
+    // the Disks page's list of disks is Servers & disks' Disks: one place for it
+    assert_eq!(Page::Disks.alias(0), Some((Page::Servers, 1)));
+    assert_eq!(Page::Disks.alias(1), None, "Locate is its own");
+    assert_eq!(SERVERS_SECTIONS[1].name, "disks");
+}
+
+#[test]
 fn each_page_fetches_its_commands() {
     let f = Filters::default();
     assert_eq!(keys(&Page::Overview.fetches(&f)), ["status", "placement"]);

@@ -106,19 +106,20 @@ fn a_kept_environment_that_does_not_run_is_down_and_offers_start_and_delete() {
     assert!(!l.state.runs() && !l.state.busy());
     assert_eq!(
         light_buttons(LocalState::Down),
-        [LightButton::Resume, LightButton::Delete]
+        [LightButton::Resume],
+        "wiping it is the Local page's"
     );
-    assert_eq!(resume_args(), v(&["dev", "up"]));
-    assert!(is_start("dev up"), "a resume counts as a start");
+    assert_eq!(resume_args(), v(&["dev", "stack", "up"]), "the whole stack, not only the storage");
+    assert!(is_start("dev stack up") && is_start("dev up"), "a resume counts as a start");
 }
 
 /// Each state offers what it can do, the main button first: never Stop while nothing runs.
 #[test]
 fn each_state_offers_its_own_buttons() {
-    use LightButton::{Delete, Restart, Resume, Start, Stop};
+    use LightButton::{Restart, Resume, Start, Stop};
     assert_eq!(light_buttons(LocalState::Degraded), [Restart, Stop]);
     assert_eq!(light_buttons(LocalState::Running), [Stop]);
-    assert_eq!(light_buttons(LocalState::Failed), [Start, Delete]);
+    assert_eq!(light_buttons(LocalState::Failed), [Start]);
     assert_eq!(light_buttons(LocalState::Stopped), [Start]);
     assert!(light_buttons(LocalState::Starting).is_empty());
     assert!(light_buttons(LocalState::Stopping).is_empty());

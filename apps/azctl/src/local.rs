@@ -208,7 +208,8 @@ pub fn service_title(name: &str) -> String {
     }
 }
 
-/// A button the light offers (the sidebar's, the Overview's environment card).
+/// A button the light offers (the sidebar's head: the one Start and Stop of the local
+/// environment; wiping it is the Local page's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightButton {
     /// A new environment, as last chosen on the Local page.
@@ -218,8 +219,6 @@ pub enum LightButton {
     /// What of the running environment is down, again.
     Restart,
     Stop,
-    /// The plan of deleting the environment and its data, then its confirm.
-    Delete,
 }
 
 impl LightButton {
@@ -231,7 +230,6 @@ impl LightButton {
             LightButton::Resume => "azctl-light-resume",
             LightButton::Restart => "azctl-light-restart",
             LightButton::Stop => "azctl-light-stop",
-            LightButton::Delete => "azctl-light-delete",
         }
     }
 
@@ -242,32 +240,30 @@ impl LightButton {
             LightButton::Start | LightButton::Resume => crate::ids::LOCAL_START,
             LightButton::Restart => crate::ids::LOCAL_RESTART,
             LightButton::Stop => crate::ids::LOCAL_STOP,
-            LightButton::Delete => crate::ids::LOCAL_DELETE,
         }
     }
 }
 
 /// The buttons the light offers in `state`, the main one first: a kept environment that does
-/// not run starts again (or goes with its data), one that runs half restarts what is down or
-/// stops, one that runs stops, a failed start starts anew (or its leftovers go). None while a
-/// start or a stop runs.
+/// not run starts again, one that runs half restarts what is down or stops, one that runs stops,
+/// a failed start starts anew. None while a start or a stop runs.
 #[must_use]
 pub fn light_buttons(state: LocalState) -> Vec<LightButton> {
     match state {
-        LocalState::Down => vec![LightButton::Resume, LightButton::Delete],
+        LocalState::Down => vec![LightButton::Resume],
         LocalState::Degraded => vec![LightButton::Restart, LightButton::Stop],
         LocalState::Running => vec![LightButton::Stop],
-        LocalState::Failed => vec![LightButton::Start, LightButton::Delete],
+        LocalState::Failed => vec![LightButton::Start],
         LocalState::Stopped | LocalState::Unknown => vec![LightButton::Start],
         LocalState::Starting | LocalState::Stopping => Vec::new(),
     }
 }
 
-/// Start again of a kept environment (and Restart of a half-running one): `dev up` on it
-/// starts what does not run and keeps its data.
+/// Start again of a kept environment (and Restart of a half-running one): `dev stack up` on it
+/// starts what of the whole stack does not run and keeps its data.
 #[must_use]
 pub fn resume_args() -> Vec<String> {
-    vec!["dev".to_string(), "up".to_string()]
+    vec!["dev".to_string(), "stack".to_string(), "up".to_string()]
 }
 
 /// The most nodes a local environment takes.

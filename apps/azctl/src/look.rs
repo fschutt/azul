@@ -120,6 +120,13 @@ pub const NAV_SUBROW_CURRENT: &str = themed!(
 /// A row's icon.
 pub const NAV_ICON: &str = "font-size: 17px; width: 20px; flex-shrink: 0; margin-right: 8px;";
 
+/// A group's heading in the sidebar ("Infrastructure"): small capitals over its rows.
+pub const NAV_GROUP: &str = "font-size: 10px; letter-spacing: 1px; text-transform: uppercase; \
+     opacity: 0.65; padding: 12px 14px 3px 14px; flex-shrink: 0;";
+
+/// The room before the last group (Setup, Settings, Help), which has no heading.
+pub const NAV_GROUP_GAP: &str = "height: 14px; flex-shrink: 0;";
+
 /// A row's label.
 pub const NAV_LABEL: &str =
     "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;";

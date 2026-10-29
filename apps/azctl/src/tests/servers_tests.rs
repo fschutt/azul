@@ -393,3 +393,16 @@ fn a_disks_smart_counters_are_named_not_numbered() {
         "Replaced sectors 0, waiting 2, unreadable 0 (in the offline scan: 1), 34 °C, 812 h in use"
     );
 }
+
+/// Disks is one place: every disk (the Disks page's list) beside their tests, health and
+/// removals.
+#[test]
+fn the_disks_sub_page_fetches_every_disk_beside_their_life() {
+    let f = Filters {
+        servers_tab: 1,
+        ..Filters::default()
+    };
+    let keys: Vec<String> = fetches(&f).into_iter().map(|x| x.key).collect();
+    assert!(keys.iter().any(|k| k == "disks"), "{keys:?}");
+    assert!(keys.iter().any(|k| k == LIFE_KEY), "{keys:?}");
+}

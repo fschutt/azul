@@ -12,7 +12,7 @@ use crate::{
     forms::{Field, Toggle},
     ids,
     l10n::{span, t, t_args, t_label, tr, Arg},
-    local::{self, LocalState},
+    local,
     look,
     model::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
@@ -982,8 +982,12 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
 fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::BLOCKS));
     let Some(Body::Status(st)) = slot(s, app, "status", "azctl-overview-status", &mut col).map(|d| &d.body) else {
-        // no data: what this environment is and what gets it going, never a bare hourglass
-        col.add_child(overview_env(s, app));
+        // no data: on dev the sidebar's light says why and starts it; elsewhere how far Setup is
+        if s.env_or_dev() == "dev" {
+            col.add_child(pending(s, "status", "azctl-overview-status"));
+        } else {
+            col.add_child(overview_env(s, app));
+        }
         return col;
     };
     if !st.open_pages.is_empty() {
@@ -1032,42 +1036,26 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The Overview without its status: the environment, when its data last came, and what gets it
-/// going - on dev the local environment's light with its buttons, elsewhere how far Setup is.
+/// The Overview of a trial or live environment without its status: when its data last came,
+/// how far Setup is, and Open Setup unless the page's banner offers it already.
 fn overview_env(s: &AzCtl, app: &RefAny) -> Dom {
     let env = s.env_or_dev().to_string();
     let fetched = s.slots.get("status").and_then(|x| x.fetched_at);
     let last = fetched.map_or_else(|| t("azctl-overview-never"), |at| when(Some(at)));
     let mut body = vcol("min-width: 0px;", Vec::new());
-    if s.fetching("status") {
-        body.add_child(quiet(t_args(
-            "azctl-frame-fetching-what",
-            &[("what", Arg::from(t_label("azctl-overview-status")))],
-        )));
-    }
-    body.add_child(facts(vec![("azctl-overview-env-name", env.clone()), ("azctl-overview-last-data", last)]));
-    if env == "dev" {
-        let light = s.light();
-        body.add_child(hrow(
-            "gap: 8px; padding: 6px 0px; align-items: center;",
-            vec![light_badge(light.state), text(light.text.clone())],
-        ));
-        if let Some(d) = &light.detail {
-            body.add_child(quiet(d.clone()));
-        }
-        body.add_child(form_row(ui::light_buttons(app, light.state)));
+    body.add_child(facts(vec![("azctl-overview-env-name", env), ("azctl-overview-last-data", last)]));
+    let steps = crate::setup::steps();
+    let words = if crate::setup::status_doc(s).is_some() {
+        let (done, total) = crate::setup::progress(&steps, &crate::setup::states(s, &steps));
+        t_args(
+            "azctl-overview-setup-progress",
+            &[("done", Arg::from(done)), ("total", Arg::from(total))],
+        )
     } else {
-        let steps = crate::setup::steps();
-        let words = if crate::setup::status_doc(s).is_some() {
-            let (done, total) = crate::setup::progress(&steps, &crate::setup::states(s, &steps));
-            t_args(
-                "azctl-overview-setup-progress",
-                &[("done", Arg::from(done)), ("total", Arg::from(total))],
-            )
-        } else {
-            t("azctl-overview-setup-unknown")
-        };
-        body.add_child(quiet(words));
+        t("azctl-overview-setup-unknown")
+    };
+    body.add_child(quiet(words));
+    if page_trouble(s).is_none() {
         body.add_child(form_row(vec![button(
             "azctl-trouble-open-setup",
             "overview-open-setup",
@@ -1963,7 +1951,14 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         locate_page(&mut col, s, app);
         return col;
     }
-    let doc = slot(s, app, "disks", "azctl-disks-slot", &mut col);
+    disks_list(&mut col, s, app);
+    col
+}
+
+/// Every disk as boxes or a table (all, the problems, the burn-ins, the drains), and a node's
+/// disks: Servers & disks' Disks, with the disks' tests, health and removals under it.
+pub(crate) fn disks_list(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let doc = slot(s, app, "disks", "azctl-disks-slot", col);
     let boxes = s.filters.disks_view == 0;
     let mut controls = Vec::new();
     if boxes {
@@ -1985,8 +1980,8 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     controls.push(ui::info("azctl-disks-filters-tip"));
     col.add_child(form_row(controls));
     match doc.map(|d| &d.body) {
-        Some(Body::Disks(d)) if boxes => disk_boxes(&mut col, s, app, d),
-        Some(Body::Disks(d)) => disks_table(&mut col, s, app, d),
+        Some(Body::Disks(d)) if boxes => disk_boxes(col, s, app, d),
+        Some(Body::Disks(d)) => disks_table(col, s, app, d),
         _ => col.add_child(pending(s, "disks", "azctl-disks-slot")),
     }
     let picked = s.picked_disk();
@@ -2028,7 +2023,6 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     } else if s.slots.contains_key("disk-status") {
         col.add_child(nd);
     }
-    col
 }
 
 /// The tone of a shard's state as a node found it.
@@ -4841,30 +4835,10 @@ pub(crate) fn copyable(what: &str, value: &str, app: &RefAny) -> Dom {
     )
 }
 
-/// The light's badge.
-fn light_badge(state: LocalState) -> Dom {
-    let tone = match state {
-        LocalState::Running => Tone::Ok,
-        LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
-        LocalState::Failed => Tone::Bad,
-        LocalState::Stopped | LocalState::Down | LocalState::Unknown => Tone::Muted,
-    };
-    let words = match state {
-        LocalState::Unknown => "azctl-light-checking",
-        LocalState::Stopped => "azctl-light-stopped",
-        LocalState::Starting => "azctl-light-starting",
-        LocalState::Stopping => "azctl-light-stopping",
-        LocalState::Running => "azctl-local-running",
-        LocalState::Degraded => "azctl-overview-degraded",
-        LocalState::Down => "azctl-light-down",
-        LocalState::Failed => "azctl-light-failed",
-    };
-    badge(tr(words), tone)
-}
-
-/// The Local environment page: its state with Start (a preset or Custom) and Teardown, the
-/// storage and its moves while it runs, its processes and their logs, its access keys and test
-/// drives, the apps on this computer pointed at it.
+/// The Local environment page: what it is and how the sidebar's Start starts it (a preset or
+/// Custom, processes or VMs), its parts with their logs, the check and Wipe, the storage and its
+/// moves while it runs, its access keys and test drives, AzDrive on this computer connected to it.
+/// Start and Stop are the sidebar's light alone.
 fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     let light = s.light();
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
@@ -4873,9 +4847,6 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     col.add_child(crate::stackview::card(s, app));
     if light.state.runs() {
         col.add_child(local_storage(s, app));
-    }
-    if s.quick().is_some_and(|q| !q.nodes.is_empty()) {
-        col.add_child(local_processes(s, app));
     }
     col.add_child(local_keys(s, app, &light));
     col.add_child(local_apps(s, app, &light));
@@ -4899,16 +4870,10 @@ fn store_words(store: &str) -> String {
     })
 }
 
-/// The state, Start (a preset or Custom, processes or VMs) and Teardown (wipe data or not).
+/// What the environment is (while it has a shape: its nodes, how they run, its preset, block,
+/// layout, state folder and age) and, while it can start, how the sidebar's Start starts it.
 fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    body.add_child(hrow(
-        "gap: 8px; padding-bottom: 6px;",
-        vec![light_badge(light.state), text(light.text.clone())],
-    ));
-    if let Some(d) = &light.detail {
-        body.add_child(quiet(d.clone()));
-    }
     if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
         body.add_child(facts(vec![
             ("azctl-local-nodes", q.nodes_total.to_string()),
@@ -4924,23 +4889,15 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
             ("azctl-local-since", when(q.started_at)),
         ]));
     }
-    body.add_child(local_start(s, app, light));
-    let teardown = if light.state.runs() || matches!(light.state, LocalState::Failed | LocalState::Down) {
-        button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown)
-    } else {
-        unable("azctl-local-teardown", "azctl-local-nothing-runs", ids::LOCAL_TEARDOWN)
-    };
-    body.add_child(form_row(vec![
-        toggle("azctl-local-wipe", s.forms.local_wipe, ids::LOCAL_WIPE, app, Toggle::LocalWipe),
-        teardown,
-    ]));
-    body.add_child(quiet(tr("azctl-local-wipe-note")));
+    if light.state.startable() {
+        body.add_child(local_start(s, app));
+    }
     ui::card_help("azctl-local-card", "azctl-local-card-tip", Vec::new(), body)
 }
 
-/// Start: the presets and Custom (one this machine cannot hold greyed out, with why), what the
-/// picked one starts, the mode, Custom's nodes and layout, and Create.
-fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+/// How the sidebar's Start starts it: the presets and Custom (one this machine cannot hold
+/// greyed out, with why), what the picked one starts, the mode, Custom's nodes and layout.
+fn local_start(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_PRESETS));
     let options = local::start_options(&s.local_cfg, s.forms.local_vms, s.host_mb);
     let picked = local::StartChoice::of_index(s.forms.local_preset);
@@ -4992,25 +4949,6 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if let Some(why) = &vm_block {
         col.add_child(ui::note(why.clone(), Tone::Warn));
     }
-    let create = match picked_option {
-        _ if light.state == LocalState::Down => {
-            unable("azctl-local-create", "azctl-local-kept", ids::LOCAL_CREATE)
-        }
-        _ if !light.state.startable() => {
-            unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
-        }
-        _ if vm_block.is_some() => unable(
-            "azctl-local-create",
-            vm_block.as_deref().unwrap_or_default(),
-            ids::LOCAL_CREATE,
-        ),
-        Some(o) if !o.fits => unable(
-            "azctl-local-create",
-            o.why.as_deref().unwrap_or_default(),
-            ids::LOCAL_CREATE,
-        ),
-        _ => primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp),
-    };
     let mut row = vec![div(look::FIELD)
         .with_child(para(tr("azctl-local-nodes-run-as"), look::FIELD_LABEL))
         .with_child(segmented(
@@ -5025,7 +4963,6 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         row.push(field("azctl-local-layout", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0));
         row.push(ui::info("azctl-local-layout-tip"));
     }
-    row.push(create);
     col.add_child(form_row(row));
     if picked == local::StartChoice::Custom {
         if let Some(words) = local::custom_preview(s.forms.get(Field::LocalNodes), s.forms.get(Field::LocalLayout)) {
@@ -5202,80 +5139,6 @@ fn node_storage(n: &azctl::api::NodeFill, disk_blocked: Option<&'static str>, ap
         app,
     ));
     col
-}
-
-/// One process: its name, pid, state, address, log file.
-fn process_row(name: &str, pid: Option<i64>, alive: bool, url: &str, log: &str) -> Row {
-    Row {
-        label: format!("{name} {}", if alive { "up" } else { "down" }),
-        cells: vec![
-            text(name.to_string()),
-            text(pid.map_or_else(|| "-".to_string(), |p| p.to_string())),
-            if alive {
-                badge(tr("azctl-word-up"), Tone::Ok)
-            } else {
-                badge(tr("azctl-local-down"), Tone::Bad)
-            },
-            para(url.to_string(), look::MONO),
-            para(log.to_string(), look::MONO),
-        ],
-        pick: None,
-        picked: false,
-        values: vec![
-            name.to_string(),
-            pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
-            String::new(),
-            url.to_string(),
-            log.to_string(),
-        ],
-        menu: Vec::new(),
-    }
-}
-
-/// Every process with its state, and the last lines of each one's log.
-fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
-    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_PROCESSES));
-    if let Some(q) = s.quick() {
-        let mut rows = Vec::new();
-        for n in &q.nodes {
-            rows.push(process_row(&n.name, n.pid, n.alive, &n.url, &n.log));
-        }
-        for x in q.services.iter().filter(|x| x.pid.is_some()) {
-            let url = x.url.as_deref().unwrap_or("-");
-            rows.push(process_row(&local::service_title(&x.name), x.pid, x.alive, url, &x.log));
-        }
-        body.add_child(table(
-            "local-processes-table",
-            &[
-                ("azctl-local-col-process", 22.0),
-                ("azctl-local-col-pid", 9.0),
-                ("azctl-overview-col-state", 9.0),
-                ("azctl-network-col-address", 28.0),
-                ("azctl-local-col-log", 32.0),
-            ],
-            rows,
-            app,
-        ));
-    }
-    let mut tails = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_LOGS));
-    match s.doc("dev-logs").map(|d| &d.body) {
-        Some(Body::DevLogs(l)) => {
-            for f in l.files.iter().filter(|f| !f.lines.is_empty()) {
-                tails.add_child(para(f.name.clone(), "font-weight: 600; padding-top: 6px;"));
-                for line in &f.lines {
-                    tails.add_child(para(line.clone(), look::MONO));
-                }
-            }
-        }
-        _ => {
-            let failed = s.slots.get("dev-logs").and_then(|x| x.error.as_ref());
-            if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-                tails.add_child(ui::error_banner(s, app, "azctl-local-logs-slot", "azctl-local-logs-slot", f));
-            }
-        }
-    }
-    body.add_child(tails);
-    card("azctl-local-processes-card", body)
 }
 
 /// The access keys (every endpoint with a copy button) and the test drives.

@@ -922,8 +922,9 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
 /// critical), on Customers the overdue authority requests (an alert) or else the open reports;
 /// `true` = alert.
 fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
-    // a stopped local environment is no error: the light says it
-    let failed = page.fetches(&s.filters).iter().any(|f| {
+    // a stopped local environment is no error: the light says it, and nothing of it can load
+    let resting = s.env_or_dev() == "dev" && !s.light().state.runs();
+    let failed = !resting && page.fetches(&s.filters).iter().any(|f| {
         s.slots
             .get(&f.key)
             .and_then(|slot| slot.error.as_ref())
@@ -1001,14 +1002,8 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let row = hrow(look::LIGHT_ROW, vec![dot, words])
         .with_id(ids::id(ids::LOCAL_LIGHT))
         .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Page(Page::Local)), on_act);
-    let mut buttons = light_buttons(app, light.state);
-    if light.state.runs() {
-        buttons.push(if s.local_everywhere() {
-            button("azctl-light-default", ids::LOCAL_DEFAULT, app, Act::PlanUseDefault)
-        } else {
-            button("azctl-light-use-local", ids::LOCAL_EVERYWHERE, app, Act::PlanUseLocal)
-        });
-    }
+    // Start and Stop are here alone; connecting the apps to it is the Local page's
+    let buttons = light_buttons(app, light.state);
     let mut col = vcol(look::LIGHT, vec![row]);
     if let Some(d) = &light.detail {
         col.add_child(para(d.clone(), look::LIGHT_DETAIL));
@@ -1032,22 +1027,15 @@ pub fn light_buttons(app: &RefAny, state: LocalState) -> Vec<Dom> {
                 LightButton::Start => Act::LocalUp,
                 LightButton::Resume | LightButton::Restart => Act::LocalResume,
                 LightButton::Stop => Act::LocalDown,
-                LightButton::Delete => Act::LocalDelete,
             };
             button(b.label(), b.id(), app, act)
         })
         .collect()
 }
 
-/// Whether the sidebar lists the Local environment page: on dev, while the environment runs or
-/// starts, or while it is the page shown (the light opens it from anywhere).
-#[must_use]
-pub fn local_listed(s: &AzCtl, light: &local::Light) -> bool {
-    s.env_or_dev() == "dev" || s.page == Page::Local || light.state.runs() || light.state.busy()
-}
-
-/// The sidebar: AzCtl, the environment (LIVE marked), the azctl it drives, the local
-/// environment's light, the pages.
+/// The sidebar: AzCtl, the environment (LIVE marked), the local environment's light (its one
+/// Start and Stop; it opens the Local environment page), the pages in a few groups
+/// ([`crate::pages::NAV`]).
 #[must_use]
 pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     // the environment every command runs against: the switch itself, LIVE marked
@@ -1072,76 +1060,107 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     let mut list = div(look::SIDEBAR_LIST)
         .with_id(ids::id(ids::SIDEBAR))
         .with_accessibility_assign(AccessibilityInfo::named(t("azctl-sidebar-pages"), AccessibilityRole::Grouping));
-    for page in Page::ALL {
-        if page == Page::Local && !local_listed(s, &light) {
-            continue;
+    let marked = s.page.row();
+    for (g, group) in crate::pages::NAV.iter().enumerate() {
+        match group.title {
+            Some(title) => list.add_child(para(tr(title), look::NAV_GROUP)),
+            // the last group (Setup, Settings, Help) stands apart from the pages above it
+            None if g > 0 => list.add_child(div(look::NAV_GROUP_GAP)),
+            None => {}
         }
-        let current = page == s.page;
-        let css = if current {
-            format!("{} {}", look::NAV_ROW, look::NAV_ROW_CURRENT)
-        } else {
-            look::NAV_ROW.to_string()
-        };
-        let name = if current {
-            t_args("azctl-sidebar-shown", &[("page", Arg::from(t(page.title())))])
-        } else {
-            t(page.title())
-        };
-        // a row of the sidebar goes to its page: a link; its icon only decorates the words
-        let mut row = Dom::create_div()
-            .with_css(css)
-            .with_id(ids::nav(page.name()))
-            .with_child(decorative(Dom::create_icon(page.icon()).with_css(look::NAV_ICON)))
-            .with_child(div(look::NAV_LABEL).with_child(text(tr(page.title()))))
-            .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Page(page)), on_act);
-        if let Some((count, alert)) = nav_badge(s, page) {
-            row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
-        }
-        list.add_child(row);
-        if current {
-            if let Some(group) = section_rows(s, app, page) {
-                list.add_child(group);
+        for &page in group.pages {
+            let current = page == marked;
+            let css = if current {
+                format!("{} {}", look::NAV_ROW, look::NAV_ROW_CURRENT)
+            } else {
+                look::NAV_ROW.to_string()
+            };
+            let name = if current {
+                t_args("azctl-sidebar-shown", &[("page", Arg::from(t(page.title())))])
+            } else {
+                t(page.title())
+            };
+            // a row of the sidebar goes to its page: a link; its icon only decorates the words
+            let mut row = Dom::create_div()
+                .with_css(css)
+                .with_id(ids::nav(page.name()))
+                .with_child(decorative(Dom::create_icon(page.icon()).with_css(look::NAV_ICON)))
+                .with_child(div(look::NAV_LABEL).with_child(text(tr(page.title()))))
+                .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Page(page)), on_act);
+            if let Some((count, alert)) = nav_badge(s, page) {
+                row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
+            }
+            list.add_child(row);
+            if current {
+                if let Some(rows) = section_rows(s, app, page) {
+                    list.add_child(rows);
+                }
             }
         }
     }
     div(look::SIDEBAR).with_child(head).with_child(list)
 }
 
-/// The sub-pages of `page` as rows under its own (the shown one marked); `None` for a page
-/// that is one piece. The group carries the page's tab id: a script clicks a sub-page by its
-/// words inside it.
+/// The sub-pages of `page` as rows under its own (the shown one marked), then the pages the
+/// sidebar lists as its parts ([`Page::guests`]); `None` for a page that is one piece. The group
+/// carries the page's tab id: a script clicks a sub-page by its words inside it.
 fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
     let sections = page.sections();
-    if sections.is_empty() {
+    let guests = page.guests();
+    if sections.is_empty() && guests.is_empty() {
         return None;
     }
-    let shown = s.filters.section(page);
+    // the sub-page shown: this page's own, or the one another page's alias shows here
+    let shown = match s.page {
+        p if p == page => Some(s.filters.section(page)),
+        p => p.alias(s.filters.section(p)).filter(|(host, _)| *host == page).map(|(_, i)| i),
+    };
     let mut group = div(look::NAV_SUBLIST).with_id(ids::id(&page.tab_id()));
     for (i, section) in sections.iter().enumerate() {
         // a setup screen of a provider this environment does not use is not listed
         if page == Page::Setup && !crate::setup::section_shown(s, i) {
             continue;
         }
-        let css = if i == shown {
-            format!("{} {}", look::NAV_SUBROW, look::NAV_SUBROW_CURRENT)
-        } else {
-            look::NAV_SUBROW.to_string()
+        let id = format!("nav-{}-{}", page.name(), section.name);
+        group.add_child(sub_row(app, &id, section.title, shown == Some(i), Act::Section(page, i)));
+    }
+    for &(guest, section) in guests {
+        let (id, title, act, current) = match section.and_then(|i| guest.sections().get(i).map(|x| (i, x))) {
+            Some((i, x)) => (
+                format!("nav-{}-{}", guest.name(), x.name),
+                x.title,
+                Act::Section(guest, i),
+                s.page == guest && s.filters.section(guest) == i,
+            ),
+            None => (
+                format!("nav-{}-{}", page.name(), guest.name()),
+                guest.title(),
+                Act::Page(guest),
+                s.page == guest,
+            ),
         };
-        let name = t(section.title);
-        let name = if i == shown {
-            t_args("azctl-sidebar-shown", &[("page", Arg::from(name))])
-        } else {
-            name
-        };
-        group.add_child(
-            Dom::create_div()
-                .with_css(css)
-                .with_id(ids::id(&format!("nav-{}-{}", page.name(), section.name)))
-                .with_child(div(look::NAV_LABEL).with_child(text(tr(section.title))))
-                .clickable_as(&name, AccessibilityRole::Link, act_ref(app, Act::Section(page, i)), on_act),
-        );
+        group.add_child(sub_row(app, &id, title, current, act));
     }
     Some(group)
+}
+
+/// One row under a page's own: its words (a key of the resources), marked when it shows.
+fn sub_row(app: &RefAny, id: &str, title: &str, current: bool, act: Act) -> Dom {
+    let css = if current {
+        format!("{} {}", look::NAV_SUBROW, look::NAV_SUBROW_CURRENT)
+    } else {
+        look::NAV_SUBROW.to_string()
+    };
+    let name = if current {
+        t_args("azctl-sidebar-shown", &[("page", Arg::from(t(title)))])
+    } else {
+        t(title)
+    };
+    Dom::create_div()
+        .with_css(css)
+        .with_id(ids::id(id))
+        .with_child(div(look::NAV_LABEL).with_child(text(tr(title))))
+        .clickable_as(&name, AccessibilityRole::Link, act_ref(app, act), on_act)
 }
 
 // ==== What a job is called ====
