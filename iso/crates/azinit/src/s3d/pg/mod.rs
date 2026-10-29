@@ -1099,6 +1099,10 @@ pub(crate) async fn view_of(
     }
 }
 
+/// How often a server repeats its drain advice although it did not change: a leader that lost
+/// the entry with a snapshot it did not take, or a group that did not read it then, gets it again.
+const DRAIN_ADVICE_AGAIN_SECS: i64 = 600;
+
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
 /// when kicked. It waits until the shard disks are open and a map names them.
 pub async fn run(node: Arc<Node>) {
@@ -1107,6 +1111,8 @@ pub async fn run(node: Arc<Node>) {
     let mut last_requests = node.stats.requests.load(Ordering::Relaxed);
     let mut last_active_at = 0i64;
     let mut wait = Duration::from_secs(30);
+    // the drain advice this server's report last committed, and when
+    let mut advice_sent: Option<(BTreeSet<DiskId>, i64)> = None;
     loop {
         // a read that took out a bad shard wakes the engine too
         let damaged = async {
@@ -1143,10 +1149,29 @@ pub async fn run(node: Arc<Node>) {
             .budgets
             .set_active(t.saturating_sub(last_active_at) < 60);
         // the disk monitor's drain advice acts at once: the engine and the writers treat those
-        // disks as draining, the signed map follows at the operator's next session
+        // disks as draining, the signed map follows at the operator's next session. Every
+        // server's advice goes through the metadata group (R07), so the groups another server
+        // acts for move off an advised disk too; a group not reading the entry yet (protocol 3:
+        // a release before it) keeps the advice local until every member runs one.
         let advised = node.disklife.drain_advised();
-        node.pg.set_drain_advised(advised.clone());
-        node.maps.set_draining(advised);
+        let due = advice_sent.as_ref().is_none_or(|(sent, at)| {
+            *sent != advised || t.saturating_sub(*at) >= DRAIN_ADVICE_AGAIN_SECS
+        });
+        if due {
+            let req = azlin_proto::raft::RaftRequest::DrainAdvice {
+                reporter: me,
+                at: 0,
+                disks: advised.iter().copied().collect(),
+            };
+            match node.propose(req).await {
+                Ok(_) => advice_sent = Some((advised.clone(), t)),
+                Err(e) => log::debug!(target: "azlin::liveness", "drain advice: {e}"),
+            }
+        }
+        let shared = node.sm.lock().drain_advice().unwrap_or_default();
+        let draining: BTreeSet<DiskId> = advised.union(&shared).copied().collect();
+        node.pg.set_drain_advised(draining.clone());
+        node.maps.set_draining(draining);
         // what the other servers' disks, the servers and the datacenters are, as committed
         node.pg.set_committed_liveness(node.maps.overlay());
         let map = node.pg.map_arc(&current.map);

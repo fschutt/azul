@@ -96,6 +96,8 @@ create table if not exists purges(seq integer primary key autoincrement, bucket 
 create index if not exists purges_at on purges(at);
 create table if not exists liveness(kind integer not null, id integer not null, state blob not null,
   reporter integer not null, at integer not null, primary key(kind, id));
+create table if not exists drain_advice(disk integer primary key, reporter integer not null,
+  at integer not null);
 create table if not exists chunk_shards(chunk blob primary key, shards blob not null);
 create table if not exists share_usage(bucket text not null, share text not null, bytes integer not null,
   objects integer not null, primary key(bucket, share));
@@ -983,6 +985,24 @@ impl MetaDb {
                 tx.execute("delete from orphans where at < ?1", params![before])?;
                 RaftResponse::Ok
             }
+            RaftRequest::DrainAdvice {
+                reporter,
+                at,
+                disks,
+            } => {
+                // a report replaces what its reporter advised before (R07)
+                tx.execute(
+                    "delete from drain_advice where reporter=?1",
+                    params![reporter],
+                )?;
+                for d in disks {
+                    tx.execute(
+                        "insert or replace into drain_advice(disk, reporter, at) values(?1,?2,?3)",
+                        params![d, reporter, at],
+                    )?;
+                }
+                RaftResponse::Ok
+            }
         })
     }
 
@@ -1346,6 +1366,19 @@ impl MetaDb {
                 |r| r.get::<_, Option<i64>>(0),
             )
             .optional()?)
+    }
+
+    /// The disks the servers' disk monitors advise draining, as their reports committed them
+    /// ([`RaftRequest::DrainAdvice`], R07).
+    pub fn drain_advice(&self) -> Result<std::collections::BTreeSet<u32>> {
+        let mut st = self.conn.prepare("select disk from drain_advice")?;
+        let disks = st
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<i64>, _>>()?;
+        Ok(disks
+            .into_iter()
+            .filter_map(|d| u32::try_from(d).ok())
+            .collect())
     }
 
     /// The liveness overlay as the servers and the leader reported it.

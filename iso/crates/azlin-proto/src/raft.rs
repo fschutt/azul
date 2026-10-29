@@ -344,6 +344,16 @@ pub enum RaftRequest {
     GcDone {
         before: i64,
     },
+    /// The disks a server's disk monitor advises draining (REVIEW27 R07): every server's PG
+    /// engine and writers treat them as draining, so the groups another server acts for move
+    /// their positions off them too, before the signed map marks them. A report replaces what
+    /// its reporter said before; an empty one withdraws it. Only the reporter's own disks.
+    /// Protocol 3.
+    DrainAdvice {
+        reporter: u32,
+        at: i64,
+        disks: Vec<u32>,
+    },
 }
 
 /// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,
@@ -408,7 +418,8 @@ impl LiveFact {
 /// variant given the new number in [`RaftRequest::protocol`] (OD20, M48).
 ///
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
-pub const PROTOCOL: u32 = 2;
+/// 3: [`RaftRequest::DrainAdvice`].
+pub const PROTOCOL: u32 = 3;
 
 /// The protocol of a node that does not say which one it speaks: every release before the
 /// version gate reads the variants up to [`RaftRequest::Charged`].
@@ -485,6 +496,7 @@ impl RaftRequest {
             | RaftRequest::FoundGroup { .. } => PROTOCOL_BASE,
             RaftRequest::Charged { inner, .. } => inner.protocol().max(PROTOCOL_BASE),
             RaftRequest::GcDone { .. } => 2,
+            RaftRequest::DrainAdvice { .. } => 3,
         }
     }
 
@@ -510,7 +522,8 @@ impl RaftRequest {
             | RaftRequest::Restore { at, .. }
             | RaftRequest::SessionOpen { at, .. }
             | RaftRequest::SessionAbort { at, .. }
-            | RaftRequest::Liveness { at, .. } => *at = now,
+            | RaftRequest::Liveness { at, .. }
+            | RaftRequest::DrainAdvice { at, .. } => *at = now,
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }

@@ -270,6 +270,14 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 before: 1_699_913_600,
             },
         ),
+        (
+            "drain_advice",
+            RaftRequest::DrainAdvice {
+                reporter: 2,
+                at: AT,
+                disks: vec![4, 7],
+            },
+        ),
     ]
 }
 

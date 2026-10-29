@@ -506,6 +506,29 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
     );
 }
 
+/// R07: a server's drain advice reaches every server through the group. A report replaces
+/// what its reporter advised before (an empty one withdraws it) and leaves the other servers'.
+#[test]
+fn drain_advice_is_kept_per_reporter_and_replaced_by_its_next_report() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let advice = |reporter: u32, disks: Vec<u32>| RaftRequest::DrainAdvice {
+        reporter,
+        at: 60,
+        disks,
+    };
+    assert!(db.drain_advice().unwrap().is_empty());
+    apply(&mut db, 1, advice(2, vec![4, 7]));
+    apply(&mut db, 2, advice(3, vec![9]));
+    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    assert_eq!(all, [4, 7, 9]);
+    apply(&mut db, 3, advice(2, vec![7]));
+    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    assert_eq!(all, [7, 9], "server 2 no longer advises disk 4");
+    apply(&mut db, 4, advice(3, vec![]));
+    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    assert_eq!(all, [7], "server 3 withdrew its advice");
+}
+
 #[test]
 fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
     let mut db = MetaDb::open_memory().unwrap();

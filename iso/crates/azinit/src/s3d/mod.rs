@@ -459,6 +459,29 @@ impl Node {
                 }
             }
         }
+        // a server's drain advice names only its own disks (R07)
+        if let RaftRequest::DrainAdvice {
+            reporter, disks, ..
+        } = &req
+        {
+            let pairs: Vec<_> = disks
+                .iter()
+                .map(|d| {
+                    use azlin_proto::placement::liveness::{Liveness, Subject};
+                    (Subject::Disk(*d), Liveness::Up)
+                })
+                .collect();
+            let ok = self
+                .control
+                .map()
+                .and_then(|m| m.current())
+                .is_some_and(|c| placed::own_report_ok(&c.map, *reporter, &pairs));
+            if !ok {
+                return Err(ProposeError::Throttled(
+                    "drain advice about another server's disks".into(),
+                ));
+            }
+        }
         // a write through a share fits the cap its signed grant names; a share revoked or
         // read-only meanwhile writes nothing (S14)
         if let RaftRequest::Charged {
@@ -1022,6 +1045,9 @@ impl Node {
                 }
                 if let RaftRequest::Liveness { reporter, .. } = &p.request {
                     self.speaks_for_itself(peer, "liveness", Some(u64::from(*reporter)))?;
+                }
+                if let RaftRequest::DrainAdvice { reporter, .. } = &p.request {
+                    self.speaks_for_itself(peer, "drain advice", Some(u64::from(*reporter)))?;
                 }
                 let reply = if self.raft.leader().await != Some(self.node_id) {
                     ProposeReply::NotLeader {
