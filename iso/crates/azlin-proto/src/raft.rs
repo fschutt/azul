@@ -393,6 +393,44 @@ impl LiveFact {
     }
 }
 
+/// The Raft protocol this build speaks: every [`RaftRequest`] variant it reads, as its number.
+/// A variant's encoding never changes (the golden fixtures in `tests/raft_golden_tests.rs` pin
+/// each one); a new shape is a new variant, appended last, with this raised by one and the
+/// variant given the new number in [`RaftRequest::protocol`] (OD20, M48).
+pub const PROTOCOL: u32 = 1;
+
+/// The protocol of a node that does not say which one it speaks: every release before the
+/// version gate reads the variants up to [`RaftRequest::Charged`].
+pub const PROTOCOL_BASE: u32 = 1;
+
+/// Whether a leader may propose an entry that needs protocol `need`: every node of the group
+/// (`members`, voters and learners: each one applies it) must speak at least that much.
+/// `speaks` says what a member said (none: it did not say yet, [`PROTOCOL_BASE`]). Why not,
+/// otherwise.
+pub fn protocol_gate(
+    need: u32,
+    members: impl IntoIterator<Item = u64>,
+    speaks: impl Fn(u64) -> Option<u32>,
+) -> Result<(), String> {
+    if need <= PROTOCOL_BASE {
+        return Ok(());
+    }
+    let behind: Vec<String> = members
+        .into_iter()
+        .filter_map(|m| {
+            let p = speaks(m).unwrap_or(PROTOCOL_BASE);
+            (p < need).then(|| format!("node {m} speaks {p}"))
+        })
+        .collect();
+    if behind.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "this entry needs Raft protocol {need} and not every node of the group runs a release that reads it ({}): it is refused until every one does (upgrade them all first)",
+        behind.join(", ")
+    ))
+}
+
 impl RaftRequest {
     pub fn bucket(&self) -> Option<&str> {
         match self {
@@ -409,6 +447,32 @@ impl RaftRequest {
             | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
             RaftRequest::Charged { inner, .. } => inner.bucket(),
             _ => None,
+        }
+    }
+
+    /// The Raft protocol a node must speak to read this entry ([`PROTOCOL`]). Every variant is
+    /// named here: a new one does not compile until it has its number (and its fixture).
+    pub fn protocol(&self) -> u32 {
+        match self {
+            RaftRequest::Put { .. }
+            | RaftRequest::Delete { .. }
+            | RaftRequest::MultipartCreate { .. }
+            | RaftRequest::PartPut { .. }
+            | RaftRequest::MultipartComplete { .. }
+            | RaftRequest::MultipartAbort { .. }
+            | RaftRequest::PieceRelocated { .. }
+            | RaftRequest::BucketPurge { .. }
+            | RaftRequest::Restore { .. }
+            | RaftRequest::Retention { .. }
+            | RaftRequest::ColdMoved { .. }
+            | RaftRequest::Noop
+            | RaftRequest::SessionOpen { .. }
+            | RaftRequest::SessionAbort { .. }
+            | RaftRequest::Commit { .. }
+            | RaftRequest::PartCommit { .. }
+            | RaftRequest::Liveness { .. }
+            | RaftRequest::FoundGroup { .. } => PROTOCOL_BASE,
+            RaftRequest::Charged { inner, .. } => inner.protocol().max(PROTOCOL_BASE),
         }
     }
 
@@ -594,6 +658,31 @@ mod tests {
                 postcard::from_bytes(&postcard::to_allocvec(&req).unwrap()).unwrap();
             assert_eq!(back, req);
         }
+    }
+
+    /// M48 (OD20): an entry that needs a newer protocol is proposed only once every node of the
+    /// group says it speaks it; a node that says nothing speaks the base protocol.
+    #[test]
+    fn an_entry_waits_until_every_node_of_the_group_reads_it() {
+        let speaks = |m: u64| match m {
+            1 => Some(3),
+            2 => Some(2),
+            _ => None,
+        };
+        assert!(protocol_gate(PROTOCOL_BASE, [1, 2, 3], speaks).is_ok());
+        let why = protocol_gate(2, [1, 2, 3], speaks).unwrap_err();
+        assert!(why.contains("node 3 speaks 1"), "{why}");
+        assert!(!why.contains("node 2"), "{why}");
+        assert!(protocol_gate(2, [1, 2], speaks).is_ok());
+        assert!(protocol_gate(3, [1, 2], speaks).is_err());
+        // a charged write needs what its inner write needs
+        let inner = RaftRequest::Noop;
+        let charged = RaftRequest::Charged {
+            share: "s".into(),
+            cap_bytes: 1,
+            inner: Box::new(inner.clone()),
+        };
+        assert_eq!(charged.protocol(), inner.protocol());
     }
 
     #[test]

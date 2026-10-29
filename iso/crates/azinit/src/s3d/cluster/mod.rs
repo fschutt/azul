@@ -314,7 +314,8 @@ impl Client {
         let body = self
             .send(self.http.get(url), Duration::from_secs(3))
             .await?;
-        rpc::decode(&body).map_err(ClusterError::Decode)
+        // any release's answer: one from before the protocol field speaks the base protocol
+        rpc::Ping::decode(&body).map_err(ClusterError::Decode)
     }
 
     pub async fn put_piece(

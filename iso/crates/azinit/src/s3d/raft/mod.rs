@@ -64,7 +64,13 @@ pub struct RaftNode {
     sm: StateMachine,
     /// Set by [`RaftNode::shutdown`]: a core that stops then stays stopped.
     stopping: AtomicBool,
+    /// The Raft protocol each member of the group said it speaks (its ping), and when
+    /// ([`RaftNode::gate`]).
+    spoke: std::sync::Mutex<BTreeMap<u64, (u32, tokio::time::Instant)>>,
 }
+
+/// How long a member's word on its Raft protocol counts before it is asked again.
+const SPOKE_FOR: Duration = Duration::from_secs(60);
 
 /// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
 /// the core keeps stopping.
@@ -214,6 +220,7 @@ impl RaftNode {
             log,
             sm,
             stopping: AtomicBool::new(false),
+            spoke: Default::default(),
         });
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
         Ok(node)
@@ -285,8 +292,10 @@ impl RaftNode {
         self.handle().is_leader().await.is_ok()
     }
 
-    /// Proposes at this node (must be the leader) and waits for the apply result.
+    /// Proposes at this node (must be the leader) and waits for the apply result. An entry that
+    /// needs a newer Raft protocol than every member speaks is refused for now ([`Self::gate`]).
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        self.gate(&req).await.map_err(ProposeError::Throttled)?;
         match self.handle().client_write(req).await {
             Ok(r) => Ok(r.data),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
@@ -295,6 +304,51 @@ impl RaftNode {
             Err(RaftError::APIError(e)) => Err(ProposeError::Fatal(e.to_string())),
             Err(RaftError::Fatal(e)) => Err(ProposeError::Fatal(e.to_string())),
         }
+    }
+
+    /// OD20, M48: an entry that needs a newer Raft protocol than the base one is logged only
+    /// once every node of the group (voters and learners: each one applies it) says it speaks
+    /// it, asked by ping at most once a minute. Until then the write is refused for now (503
+    /// SlowDown); it never reaches a log a member could not read. Entries of the base protocol
+    /// (every one today) pass without asking.
+    async fn gate(&self, req: &RaftRequest) -> Result<(), String> {
+        let need = req.protocol();
+        if need <= azlin_proto::raft::PROTOCOL_BASE {
+            return Ok(());
+        }
+        let members: Vec<u64> = self
+            .metrics()
+            .membership_config
+            .nodes()
+            .map(|(id, _)| *id)
+            .collect();
+        for id in members.iter().copied().filter(|id| *id != self.id) {
+            let fresh = self
+                .spoke
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&id)
+                .is_some_and(|(_, at)| at.elapsed() < SPOKE_FOR);
+            if fresh {
+                continue;
+            }
+            if let Ok(p) = self.net.client.ping(id).await {
+                self.spoke
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(id, (p.protocol, tokio::time::Instant::now()));
+            }
+        }
+        let spoke = self.spoke.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        azlin_proto::raft::protocol_gate(need, members, |id| {
+            if id == self.id {
+                return Some(azlin_proto::raft::PROTOCOL);
+            }
+            spoke
+                .get(&id)
+                .filter(|(_, at)| at.elapsed() < SPOKE_FOR)
+                .map(|(p, _)| *p)
+        })
     }
 
     /// A read-index check at the leader (openraft's `ensure_linearizable`). A read after it sees

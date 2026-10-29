@@ -78,6 +78,46 @@ pub struct Ping {
     pub applied: u64,
     pub ready: bool,
     pub draining: bool,
+    /// The Raft protocol the node speaks (`raft::PROTOCOL`), last: a release from before it
+    /// stops reading after `draining` and never sees it, and one that sent none reads as
+    /// `raft::PROTOCOL_BASE` ([`Ping::decode`]).
+    pub protocol: u32,
+}
+
+/// [`Ping`] as releases before the protocol field send it.
+#[derive(Deserialize)]
+struct PingBase {
+    node_id: u64,
+    release: String,
+    leader: Option<u64>,
+    term: u64,
+    applied: u64,
+    ready: bool,
+    draining: bool,
+}
+
+impl Ping {
+    /// A ping's answer from any release: one without the protocol speaks
+    /// `raft::PROTOCOL_BASE`.
+    pub fn decode(b: &[u8]) -> Result<Ping, String> {
+        let (base, rest): (PingBase, &[u8]) =
+            postcard::take_from_bytes(b).map_err(|e| format!("decode: {e}"))?;
+        let protocol = if rest.is_empty() {
+            crate::raft::PROTOCOL_BASE
+        } else {
+            postcard::from_bytes(rest).map_err(|e| format!("decode: {e}"))?
+        };
+        Ok(Ping {
+            node_id: base.node_id,
+            release: base.release,
+            leader: base.leader,
+            term: base.term,
+            applied: base.applied,
+            ready: base.ready,
+            draining: base.draining,
+            protocol,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,4 +139,56 @@ pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {
 
 pub fn decode<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<T, String> {
     postcard::from_bytes(b).map_err(|e| format!("decode: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ping as releases before the protocol field encode it.
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct OldPing {
+        node_id: u64,
+        release: String,
+        leader: Option<u64>,
+        term: u64,
+        applied: u64,
+        ready: bool,
+        draining: bool,
+    }
+
+    /// M48: a ping carries the Raft protocol its node speaks, and nodes of either release read
+    /// each other's pings: an old node's says nothing and reads as the base protocol, a new
+    /// node's carries the field last, which an old node never reads.
+    #[test]
+    fn pings_of_old_and_new_releases_read_both_ways() {
+        let old = OldPing {
+            node_id: 3,
+            release: "1.4.0".into(),
+            leader: Some(1),
+            term: 7,
+            applied: 99,
+            ready: true,
+            draining: false,
+        };
+        let p = Ping::decode(&encode(&old)).unwrap();
+        assert_eq!((p.node_id, p.term, p.applied), (3, 7, 99));
+        assert_eq!(p.protocol, crate::raft::PROTOCOL_BASE);
+        let new = Ping {
+            node_id: 2,
+            release: "1.5.0".into(),
+            leader: None,
+            term: 8,
+            applied: 120,
+            ready: false,
+            draining: true,
+            protocol: 7,
+        };
+        let back = Ping::decode(&encode(&new)).unwrap();
+        assert_eq!(back.protocol, 7);
+        assert_eq!((back.node_id, back.draining), (2, true));
+        let seen_by_old: OldPing = decode(&encode(&new)).unwrap();
+        assert_eq!(seen_by_old.applied, 120);
+        assert!(Ping::decode(&[1, 2]).is_err(), "a cut-off ping");
+    }
 }

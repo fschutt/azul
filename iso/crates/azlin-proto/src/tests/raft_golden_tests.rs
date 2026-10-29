@@ -1,6 +1,8 @@
 //! M48: every Raft entry variant's encoding, pinned in `raft_golden.txt`. An entry a node logged
 //! is read back by every member of its group, and by the node itself after an upgrade or a
-//! rollback, so the bytes of a variant never change. A new shape is a new variant, appended last.
+//! rollback, so the bytes of a variant never change. A new shape is a new variant, appended last,
+//! with a higher [`PROTOCOL`] ([`RaftRequest::protocol`]): leaders propose it only once every
+//! node of the group speaks it ([`protocol_gate`]).
 
 use crate::placement::liveness::{Liveness, Subject};
 use crate::raft::*;
@@ -280,10 +282,10 @@ fn golden() -> Vec<(String, u32, Vec<u8>)> {
         .collect()
 }
 
-/// Every variant still encodes to its pinned bytes, and the pinned bytes still read back as the
-/// example.
+/// Every variant still encodes to its pinned bytes, the pinned bytes still read back as the
+/// example, and each variant keeps its protocol.
 #[test]
-fn every_raft_entry_variant_keeps_its_encoding() {
+fn every_raft_entry_variant_keeps_its_encoding_and_its_protocol() {
     let golden = golden();
     let mut changed = Vec::new();
     for (name, req) in examples() {
@@ -297,6 +299,8 @@ fn every_raft_entry_variant_keeps_its_encoding() {
         }
         let back: RaftRequest = postcard::from_bytes(bytes).unwrap();
         assert_eq!(back, req, "{name}");
+        assert_eq!(req.protocol(), *protocol, "{name}");
+        assert!(req.protocol() <= PROTOCOL, "{name}");
     }
     assert!(
         changed.is_empty(),
@@ -325,4 +329,9 @@ fn every_raft_entry_variant_has_a_fixture() {
             last + 1
         ),
     }
+    // the newest protocol is one an example speaks
+    assert_eq!(
+        examples().iter().map(|(_, r)| r.protocol()).max(),
+        Some(PROTOCOL)
+    );
 }

@@ -1042,6 +1042,7 @@ impl Node {
                     applied: m.last_applied.map(|l| l.index).unwrap_or(0),
                     ready: upgrade::ping_ready(ready, preparing),
                     draining: self.draining.load(Ordering::Relaxed),
+                    protocol: azlin_proto::raft::PROTOCOL,
                 };
                 Ok(Bytes::from(rpc::encode(&p)))
             }
