@@ -237,7 +237,7 @@ impl PgEngine {
             .and_then(|p| crate::util::safe_fs::read_regular(p, MAPS_FILE_MAX).ok())
             .and_then(|b| serde_json::from_slice::<MapsFile>(&b).ok())
             .unwrap_or_default();
-        let maps = (
+        let maps: (Option<Arc<ClusterMap>>, Vec<Arc<ClusterMap>>) = (
             kept.last.map(Arc::new),
             kept.earlier
                 .into_iter()
