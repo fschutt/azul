@@ -21,17 +21,19 @@ and moves the row below to fixed.
 
 Many findings were fixed while their tests were written (2026-10-29, the fix lanes worked from REVIEW27 at the same
 time); their tests run as normal tests and guard the fix. Their RED could not be shown on a build without the fix
-any more. Nothing here was compiled when it landed (the owner's compile freeze); the coordinator's compile at the
-end runs them.
+any more. Nothing here was compiled when it landed (the owner's compile freeze). The final compile (INTEGRATE27,
+2026-10-29) ran them: every Rust test here passes (R02's compaction half needed d4cd390c; R10, R22 and R26's
+tests asked for what the code never did and were corrected in e99e677a); the chaos rows run on its release
+build with `tests/chaos-catalogue.sh review27 0 1`.
 
 | R | level | test | status |
 |---|---|---|---|
-| R01 | chaos | `r01-meta-disk-unmounted` (stage 0 without the metadata SSD: 20 objects, a restart with azlin-data0 unmounted, writes, a restart with it back) | fixed by d8f30fa8 (the group stays on the disks that hold it, mirrored, and a node never founds a second one) and 178f26fb (the disklife guard); provisioning an SSD by tag is not done |
+| R01 | chaos | `r01-meta-disk-unmounted` (stage 0 without the metadata SSD: 20 objects, a restart with azlin-data0 unmounted, writes, a restart with it back) | fixed by d8f30fa8 (the group stays on the disks that hold it, mirrored, and a node never founds a second one) and 178f26fb (the disklife guard); the SSD is provisioned and mounted by its label since c4e1db75 (NODEFRONT27: `node provision` / `node move` / `node replace --meta-disk`, init mounts `azlin-meta`, s3d uses `[meta] dir` only when something is mounted there) |
 | R02 | integration | `store::shard::review27::r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_every_shard` | shard index half fixed by 4658fff4 |
-| R02 | integration | `pg::compact::review27::r02_after_a_compaction_the_index_copy_names_no_deleted_volume` | compaction half fixed by 706747fe |
+| R02 | integration | `pg::compact::review27::r02_after_a_compaction_the_index_copy_names_no_deleted_volume` | compaction half fixed by 706747fe and d4cd390c (the final compile found the copy still naming the old volumes: it is refreshed again once they are gone) |
 | R03 | chaos + azctl | `r03-later-server-leads` (stage 1': a PUT and a multipart upload through every server, while n1 leads and with the leadership moved to a later server); `ctl::control::cluster_keys_tests` (a cluster in two blocks, the control database faked by the stand-in: each server holds and opens both blocks' buckets, keys and block secrets, stamps their quota and sees a lockdown) | fixed by 78fdf443 (`server add` puts a cluster's later servers into its block; `dev add-server` since 897dc7c9), and at the root since: the control poll loads every block of the cluster |
 | R04 | integration | `raft::review27::r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_space` | fixed by abd59771, 54951a79 (the `/health` half needs a whole node: `meta-ssd-full`) |
-| R05 | chaos | `r05-fd-shortage` (soft NOFILE 256, 400 idle clients) | fixed: the disks' half 6d1761e9, d495deb9; the limit raised at start by init and s3d (NODEFRONT27) |
+| R05 | chaos | `r05-fd-shortage` (soft NOFILE 256, 400 idle clients) | fixed: the disks' half 6d1761e9, d495deb9; the limit raised at start by init and s3d (e3110c62) |
 | R06 | integration | `store::shard::review27::r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_is_synced` | fixed by 4408de9b |
 | R07 | chaos | `r07-disk-fails-elsewhere` (stage 1', a disk of n2 fails, no `map apply`) | fixed by e83f6168 |
 | R08 | integration | `pg::review27::r08_orphan_shards_of_a_failed_write_are_not_counted_lost` | fixed by 680aeddb |
@@ -51,12 +53,12 @@ end runs them.
 | R21 | integration | `ingest::review27::r21_a_stale_map_answer_refreshes_the_map_instead_of_failing_the_write` | fixed by d81de066, 6a918077 |
 | R22 | unit | `meta::db::review27::r22_an_uploads_head_is_read_without_its_parts_chunk_lists` | fixed by a74e7967 |
 | R23 | chaos | `r23-isolated-leader-holds-puts` (stage 1', every cluster call blackholed, a PUT to the leader) | fixed by 5e03a18b |
-| R24 | chaos | `r24-stalled-readers` (32 GETs of 32 MiB that stop reading for 150 s) | fixed: a 60 s write deadline per connection and per GET piece, a node-wide read bound (NODEFRONT27) |
+| R24 | chaos | `r24-stalled-readers` (32 GETs of 32 MiB that stop reading for 150 s) | fixed: a 60 s write deadline per connection and per GET piece, a node-wide read bound (d090dc2d) |
 | R25 | integration | `pg::review27::r25_no_compaction_while_another_servers_disk_of_its_groups_is_down` | fixed by 706747fe |
-| R26 | chaos | `r26-restart-mid-backfill`; engine companion `pg::review27::r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost` | fixed by 56e32614 |
+| R26 | chaos | `r26-restart-mid-backfill`; engine companion `pg::review27::r26_a_restart_mid_rebalance_does_not_count_moved_chunks_as_lost` (its old disks draining, e99e677a: an `Out` disk is gone) | fixed by 56e32614 |
 | R27 | integration | `store::shard::review27::r27_one_disk_slow_to_open_does_not_keep_the_others_closed` | fixed by 42493f5d |
 | R28 | integration | `meta::logstore::review27::r28_a_copy_that_failed_one_write_catches_up_without_a_restart` | fixed by ae9ac489 |
-| R29 | unit (source) | `review27::r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer` | fixed: the propose arm refuses them from a peer (NODEFRONT27) |
+| R29 | unit (source) | `review27::r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer` | fixed: the propose arm refuses them from a peer (0718b99c) |
 | R30 | unit | `store::shard::writer::review27::r30_a_batch_of_tiny_shards_never_writes_more_than_the_tail_clear_between_two_syncs` | fixed by 8e67d528 |
 | R31 | integration | `store::shard::review27::r31_an_index_that_cannot_be_opened_for_a_passing_reason_is_not_moved_aside` | fixed by 19dee1fa |
 | R32 | integration | `store::shard::review27::r32_a_failed_disk_that_hangs_does_not_hold_up_reads_the_other_disks_answer` | fixed by 29b5f80b |
