@@ -308,17 +308,38 @@ impl LoginRefusals {
     /// A request from `peer` was refused (`why`: no token, a wrong one); the line to log, when one
     /// is due.
     pub fn refused(&self, now: i64, peer: &str, why: &str) -> Option<String> {
-        let _ = (now, peer, why);
-        None
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.0 = st.0.saturating_add(1);
+        st.2 = format!("from {peer} with {why}");
+        Self::line(&mut st, now)
     }
 
     /// The count not logged yet, once a minute has passed since the last line (the heartbeat
     /// asks).
     pub fn due(&self, now: i64) -> Option<String> {
-        let _ = now;
-        None
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.0 == 0 {
+            return None;
+        }
+        Self::line(&mut st, now)
+    }
+
+    fn line(st: &mut (u64, i64, String), now: i64) -> Option<String> {
+        if now.saturating_sub(st.1) < 60 {
+            return None;
+        }
+        let line = format!(
+            "{} admin request(s) refused for their token since the last report, the latest {}",
+            st.0, st.2
+        );
+        st.0 = 0;
+        st.1 = now;
+        Some(line)
     }
 }
+
+/// The admin port's refused logins.
+pub static LOGIN_REFUSALS: LoginRefusals = LoginRefusals::new();
 
 impl Default for LoginRefusals {
     fn default() -> LoginRefusals {
@@ -1334,7 +1355,6 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;
     let mut events_this_minute = (0i64, 0u32);
-    let mut queue = EventQueue::default();
     let mut failing_since: Option<i64> = None;
     let mut token_column_warned = false;
     let mut conditions_column_warned = false;
@@ -1428,11 +1448,18 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 crate::util::logging::LOGSHIP_ALLOW_FILE,
             ));
         }
-        for e in crate::util::logging::take_events()
-            .into_iter()
-            .chain(take_status_events())
+        // a burst of refused admin logins: its count, once a minute (n26)
+        if let Some(line) = LOGIN_REFUSALS.due(t) {
+            log::warn!(target: "azlin::admin_login", "{line}");
+        }
         {
-            queue.push(e);
+            let mut queue = pending();
+            for e in crate::util::logging::take_events()
+                .into_iter()
+                .chain(take_status_events())
+            {
+                queue.push(e);
+            }
         }
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
@@ -1542,7 +1569,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
-        let batch = queue.batch(budget);
+        let batch = pending().batch(budget);
         if batch.is_empty() {
             continue;
         }
@@ -1561,12 +1588,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             .collect();
         match client.execute_many(&rows).await {
             Ok(_) => {
-                let n = queue.last_batch();
-                queue.sent(n);
+                {
+                    let mut queue = pending();
+                    let n = queue.last_batch();
+                    queue.sent(n);
+                }
                 events_this_minute.1 = events_this_minute.1.saturating_add(batch.len() as u32);
             }
             Err(e) => {
-                if queue.failed() {
+                let dropped = pending().failed();
+                if dropped {
                     log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
                 }
             }
@@ -1700,6 +1731,50 @@ pub struct EventQueue {
 /// has not sent; the next start queues them again (LEDGER ST-18).
 pub const UNSENT_FILE: &str = "events-unsent.json";
 
+/// [`UNSENT_FILE`]'s content.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Unsent {
+    dropped: u64,
+    events: Vec<QueuedEvent>,
+}
+
+/// The events the heartbeat has not sent yet: a static, so a re-exec or a stop can leave them on
+/// the first disk ([`save_unsent`]).
+static PENDING: Mutex<EventQueue> = Mutex::new(EventQueue::new());
+
+fn pending() -> std::sync::MutexGuard<'static, EventQueue> {
+    PENDING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Where `node` leaves its unsent events: beside the release floor on its first data disk.
+pub fn unsent_path(node: &Node) -> std::path::PathBuf {
+    node.floor_path.with_file_name(UNSENT_FILE)
+}
+
+/// Moves every event not sent yet (queued for the heartbeat, and still in the log's and the status
+/// events' buffers) into `path`: the node re-executes as a new release or stops. How many.
+pub fn save_unsent(path: &std::path::Path) -> usize {
+    let mut q = pending();
+    for e in crate::util::logging::take_events()
+        .into_iter()
+        .chain(take_status_events())
+    {
+        q.push(e);
+    }
+    match q.save(path) {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!(target: "azlin::heartbeat", "{}: {e}; the unsent events are lost", path.display());
+            0
+        }
+    }
+}
+
+/// Queues again what the previous run left in `path` (the start).
+pub fn load_unsent(path: &std::path::Path) -> usize {
+    pending().restore(path)
+}
+
 /// The largest unsent-events file a start reads back: a full queue of 500-character events.
 const UNSENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -1708,18 +1783,62 @@ impl EventQueue {
         self.items.len()
     }
 
+    /// An empty queue (the heartbeat's is a static).
+    pub const fn new() -> EventQueue {
+        EventQueue {
+            items: VecDeque::new(),
+            dropped: 0,
+            failures: 0,
+            last_picks: Vec::new(),
+        }
+    }
+
     /// Writes every queued event and the dropped count to `path`, emptying the queue; how many
-    /// events it wrote.
+    /// events it wrote. An empty queue writes nothing.
     pub fn save(&mut self, path: &std::path::Path) -> std::io::Result<usize> {
-        let _ = path;
-        Ok(0)
+        let n = self.items.len();
+        if n == 0 && self.dropped == 0 {
+            return Ok(0);
+        }
+        let unsent = Unsent {
+            dropped: self.dropped,
+            events: self.items.iter().cloned().collect(),
+        };
+        let body = serde_json::to_vec(&unsent).map_err(std::io::Error::other)?;
+        crate::util::safe_fs::write_atomic_mode(path, &body, 0o600)?;
+        self.items.clear();
+        self.dropped = 0;
+        self.failures = 0;
+        self.last_picks.clear();
+        Ok(n)
     }
 
     /// Queues again the events a previous run saved at `path` (behind those queued now), and
-    /// removes the file; how many came back.
+    /// removes the file; how many came back. A file that does not read is dropped.
     pub fn restore(&mut self, path: &std::path::Path) -> usize {
-        let _ = (path, UNSENT_MAX_BYTES);
-        0
+        let Ok(bytes) = crate::util::safe_fs::read_regular(path, UNSENT_MAX_BYTES) else {
+            return 0;
+        };
+        if let Err(e) = std::fs::remove_file(path) {
+            log::warn!(target: "azlin::heartbeat", "{}: {e}", path.display());
+        }
+        let unsent: Unsent = match serde_json::from_slice(&bytes) {
+            Ok(u) => u,
+            Err(e) => {
+                log::warn!(target: "azlin::heartbeat", "{}: {e}; the previous run's unsent events are lost", path.display());
+                return 0;
+            }
+        };
+        self.dropped = self.dropped.saturating_add(unsent.dropped);
+        let n = unsent.events.len();
+        for e in unsent.events {
+            if self.items.len() >= EVENT_QUEUE_MAX {
+                self.dropped = self.dropped.saturating_add(1);
+            } else {
+                self.items.push_back(e);
+            }
+        }
+        n
     }
 
     pub fn is_empty(&self) -> bool {

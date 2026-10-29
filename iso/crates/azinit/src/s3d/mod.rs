@@ -1178,6 +1178,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         );
     }
     node.raft.shutdown().await;
+    // what the heartbeat has not sent waits on the first disk for the next start (ST-18)
+    status::save_unsent(&status::unsent_path(&node));
     Ok(0)
 }
 
@@ -1541,6 +1543,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::probe_loop(node.clone()));
     tokio::spawn(pg::scrub_loop(node.clone()));
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
+    // what the previous run could not send (an upgrade's re-exec, a stop): queued again first
+    let carried = status::load_unsent(&status::unsent_path(&node));
+    if carried > 0 {
+        log::info!(target: "azlin::heartbeat", "{carried} event(s) the previous run did not send are queued again");
+    }
     tokio::spawn(status::heartbeat_loop(node.clone()));
     // the object cache gives memory back before the machine runs short
     tokio::spawn(memory::pressure::run(node.clone()));

@@ -48,30 +48,53 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 /// cannot grow the buffer without bound.
 pub const EVENTS_MAX: usize = 10_000;
 
-/// The warnings and errors waiting for the Turso reporter.
+/// The warnings and errors waiting for the Turso reporter, and how many did not fit.
 #[derive(Debug, Default)]
 pub struct EventBuf {
     items: Vec<Event>,
+    /// Events past [`EVENTS_MAX`] since the last [`EventBuf::take`] (LEDGER ST-17).
+    dropped: u64,
 }
 
 impl EventBuf {
-    /// Keeps `e` while fewer than [`EVENTS_MAX`] wait.
+    /// Keeps `e` while fewer than [`EVENTS_MAX`] wait; counts it otherwise.
     pub fn push(&mut self, e: Event) {
         if self.items.len() < EVENTS_MAX {
             self.items.push(e);
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
         }
     }
 
-    /// Takes every waiting event.
+    /// Takes every waiting event, and one `events_dropped` warning when some did not fit.
     pub fn take(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.items)
+        let mut v = std::mem::take(&mut self.items);
+        let dropped = std::mem::take(&mut self.dropped);
+        if dropped > 0 {
+            v.push(Event {
+                at: crate::util::now(),
+                level: Level::Warn,
+                kind: "events_dropped".into(),
+                message: format!(
+                    "{dropped} log event(s) dropped: the buffer holds {EVENTS_MAX} while Turso does not take them"
+                ),
+            });
+        }
+        v
     }
 }
 
-/// Whether a line of `target` at `level` is logged under the level filter `max`.
+/// Whether a line of `target` at `level` is logged under the level filter `max`. Our own lines
+/// (`azlin::<kind>` and the crates `azinit`, `azctl`, `azlin_*`) at the filter's level; every
+/// other crate's (a dependency: iroh's and quinn's spans, hyper, rustls, openraft) its warnings
+/// and errors only, unless the operator asks for debug (`AZLIN_LOG`, LEDGER ST-07).
 pub fn keeps(target: &str, level: Level, max: LevelFilter) -> bool {
-    let _ = target;
-    level <= max
+    if level > max {
+        return false;
+    }
+    let krate = target.split("::").next().unwrap_or(target);
+    let own = krate.starts_with("azlin") || krate == "azinit" || krate == "azctl";
+    own || level <= Level::Warn || max >= LevelFilter::Debug
 }
 
 impl Log for Logger {
@@ -393,6 +416,7 @@ mod tests {
         assert!(keeps("azlin::upgrade", Level::Info, info));
         assert!(keeps("azinit::s3d::raft", Level::Info, info));
         assert!(keeps("azctl::lb", Level::Info, info));
+        assert!(keeps("azlin_token::upkeep", Level::Info, info));
         assert!(!keeps("iroh::magicsock", Level::Info, info));
         assert!(!keeps("quinn_proto::connection", Level::Info, info));
         assert!(keeps("quinn_proto::connection", Level::Warn, info));

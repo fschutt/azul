@@ -537,7 +537,6 @@ pub(crate) async fn drain(node: &Node) {
 
 /// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
-    let _ = node;
     if under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
         std::fs::write(&ready, &plan.version).map_err(|e| format!("{}: {e}", ready.display()))?;
@@ -566,6 +565,9 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
             "upgrade",
             format!("re-executing as release {} (process mode)", plan.version),
         );
+        // the events not sent yet, this one included, wait on the first disk for the new
+        // release's start (LEDGER ST-18); exec keeps nothing of this process's memory
+        super::status::save_unsent(&super::status::unsent_path(node));
         let err = std::process::Command::new(exe)
             .args(std::env::args().skip(1))
             .env("AZLIN_RELEASE_OVERRIDE", &plan.version)
@@ -574,6 +576,7 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
+        let _ = node;
         Err("in-place re-exec needs a Unix host".into())
     }
 }
