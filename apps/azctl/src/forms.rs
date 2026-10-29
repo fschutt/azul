@@ -15,9 +15,9 @@ pub enum Field {
     ProvCloud,
     ProvLocation,
     ProvIp,
-    /// The disk the image goes to (a Robot server: `lsblk` in its rescue system).
+    /// The disk the image goes to (a dedicated server: `lsblk` in its rescue system).
     ProvBootDisk,
-    /// The data disks, comma-separated (a Robot server needs at least one).
+    /// The data disks, comma-separated (a dedicated server needs at least one).
     ProvDataDisks,
     OvfEndpoint,
     OvfBucket,
@@ -250,9 +250,6 @@ pub enum Field {
     MuteFor,
     /// How long Pause holds the repairs (`repair pause --for`).
     PauseFor,
-    /// The environment's Hetzner Cloud project (`config set envs.<env>.hetzner_project`): named,
-    /// the provider's cards show.
-    ProviderProject,
     /// The port every port keeps its distance to (blank: the default).
     LtPortBase,
     /// A service's own port (blank: its default on the base).

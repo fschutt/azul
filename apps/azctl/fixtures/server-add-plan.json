@@ -5,7 +5,7 @@
  "at": 1760500000,
  "action": "server add",
  "dry_run": true,
- "summary": "add server ams1-s2 in ams1 (rackrental)",
+ "summary": "add server ams1-s2 in ams1 (dc1)",
  "steps": [
   "create the staging block stage-ams1-s2 (1+0) and register node ams1-s2 in it",
   "write /Users/op/.config/azlin/dev/servers/ams1-s2/node.toml with the map key anchor and cluster eu1",

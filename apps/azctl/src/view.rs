@@ -17,7 +17,7 @@ use crate::{
     model::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
         CashShowDoc,
-        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, ImageRow, ImagesDoc,
+        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, ImageRow, ImagesDoc,
         IncidentDriveDoc, LocateDiskDoc, LocateDoc,
         IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
@@ -968,7 +968,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
         )
     };
     let mut head = vec![health_badge(&b.health)];
-    // a node with neither Hetzner's firewall nor its own, once the Network page checked
+    // a node with neither the provider's firewall nor its own, once the Network page checked
     head.extend(crate::netops::block_badge(s, &b.name));
     head.push(live_button);
     ui::card_help(
@@ -1206,7 +1206,7 @@ fn level_tone(level: &str) -> Tone {
 }
 
 /// The Capacity & orders page: Fill (the blocks against the thresholds, what to do), Orders
-/// (order servers, provision one, an overflow block), Hetzner (its servers next to ours) or
+/// (order servers, provision one, an overflow block), Providers (their servers next to ours) or
 /// Buckets (the buckets and the cold archive).
 fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CAPACITY));
@@ -1214,16 +1214,16 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
         1 => capacity_orders(&mut col, s, app),
         2 if !s.filters.providers => col.add_child(provider_setup_card(s, app)),
         2 => {
-            let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
-            match slot(s, app, "hetzner", "azctl-capacity-hetzner-slot", &mut hz).map(|d| &d.body) {
-                Some(Body::Hetzner(h)) => hetzner_tables(&mut hz, h, app),
-                _ => hz.add_child(pending(s, "hetzner", "azctl-capacity-hetzner-slot")),
+            let mut pv = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PROVIDERS));
+            match slot(s, app, "providers", "azctl-capacity-providers-slot", &mut pv).map(|d| &d.body) {
+                Some(Body::Providers(d)) => provider_tables(&mut pv, d, app),
+                _ => pv.add_child(pending(s, "providers", "azctl-capacity-providers-slot")),
             }
             col.add_child(ui::card_help(
-                "azctl-capacity-hetzner",
-                "azctl-capacity-hetzner-tip",
+                "azctl-capacity-providers",
+                "azctl-capacity-providers-tip",
                 Vec::new(),
-                hz,
+                pv,
             ));
         }
         3 => {
@@ -1341,9 +1341,10 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
 }
 
-/// Where the environment has no provider set up: what that means, and the provider's project
-/// to name (azctl's configuration) for its servers and its forms to show.
-fn provider_setup_card(s: &AzCtl, app: &RefAny) -> Dom {
+/// Where the environment has no server provider with an API: what that means, and the way to
+/// the providers screen, where one is added (a type, its fields) for its servers and forms to show.
+fn provider_setup_card(_s: &AzCtl, app: &RefAny) -> Dom {
+    let providers = crate::setup::section_of(crate::setup::providers::ID).unwrap_or(0);
     ui::card_help(
         "azctl-capacity-no-provider",
         "azctl-capacity-no-provider-tip",
@@ -1352,18 +1353,12 @@ fn provider_setup_card(s: &AzCtl, app: &RefAny) -> Dom {
             "",
             vec![
                 quiet(tr("azctl-capacity-no-provider-text")),
-                form_row(vec![
-                    field(
-                        "azctl-capacity-provider-project",
-                        Field::ProviderProject,
-                        s,
-                        app,
-                        "provider-project",
-                        "",
-                        220.0,
-                    ),
-                    button("azctl-capacity-provider-save", "provider-project-save", app, Act::SaveProviderProject),
-                ]),
+                form_row(vec![button(
+                    "azctl-capacity-provider-open",
+                    "provider-open",
+                    app,
+                    Act::Section(Page::Setup, providers),
+                )]),
             ],
         ),
     )
@@ -1548,73 +1543,46 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
     }
 }
 
-/// Hetzner's dedicated (Robot) and cloud servers, each marked when it is one of ours.
-fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
-    if let Some(e) = &h.robot_error {
-        col.add_child(quiet(t_args("azctl-capacity-robot-error", &[("error", Arg::from(e))])));
+/// Each server provider's servers, each marked when it is one of ours.
+fn provider_tables(col: &mut Dom, d: &azctl::api::ProvidersStatusDoc, app: &RefAny) {
+    for (i, p) in d.providers.iter().enumerate() {
+        let pad = if i == 0 { "font-weight: 600;" } else { "font-weight: 600; padding-top: 8px;" };
+        col.add_child(para(format!("{} ({})", p.name, p.label), pad));
+        if let Some(e) = &p.error {
+            col.add_child(quiet(t_args("azctl-capacity-provider-error", &[("error", Arg::from(e))])));
+        }
+        let rows = p
+            .servers
+            .iter()
+            .map(|r| {
+                let x = &r.server;
+                Row::texts(vec![
+                    format!("#{}", x.id),
+                    x.ip.clone(),
+                    x.product.clone(),
+                    x.datacenter.clone().unwrap_or_else(|| x.location.clone()),
+                    x.status.clone(),
+                    yes_no(x.cancelled),
+                    or_dash(r.ours.as_deref()),
+                ])
+            })
+            .collect();
+        col.add_child(table(
+            &format!("provider-{}", p.name),
+            &[
+                ("azctl-capacity-col-server", 13.0),
+                ("azctl-capacity-col-ip", 17.0),
+                ("azctl-capacity-col-product", 15.0),
+                ("azctl-capacity-col-dc", 13.0),
+                ("azctl-capacity-col-status", 14.0),
+                ("azctl-capacity-col-cancelled", 12.0),
+                ("azctl-capacity-col-ours", 16.0),
+            ],
+            rows,
+            app,
+        ));
     }
-    let robot = h
-        .robot
-        .iter()
-        .map(|r| {
-            Row::texts(vec![
-                format!("#{}", r.server_number),
-                r.ip.clone(),
-                r.product.clone(),
-                r.dc.clone(),
-                r.status.clone(),
-                yes_no(r.cancelled),
-                or_dash(r.ours.as_deref()),
-            ])
-        })
-        .collect();
-    col.add_child(para(tr("azctl-capacity-robot"), "font-weight: 600;"));
-    col.add_child(table(
-        "hetzner-robot",
-        &[
-            ("azctl-capacity-col-server", 13.0),
-            ("azctl-capacity-col-ip", 17.0),
-            ("azctl-capacity-col-product", 15.0),
-            ("azctl-capacity-col-dc", 13.0),
-            ("azctl-capacity-col-status", 14.0),
-            ("azctl-capacity-col-cancelled", 12.0),
-            ("azctl-capacity-col-ours", 16.0),
-        ],
-        robot,
-        app,
-    ));
-    if let Some(e) = &h.cloud_error {
-        col.add_child(quiet(t_args("azctl-capacity-cloud-error", &[("error", Arg::from(e))])));
-    }
-    let cloud = h
-        .cloud
-        .iter()
-        .map(|c| {
-            Row::texts(vec![
-                format!("#{}", c.id),
-                c.ip.clone(),
-                c.server_type.clone(),
-                c.location.clone(),
-                c.status.clone(),
-                or_dash(c.ours.as_deref()),
-            ])
-        })
-        .collect();
-    col.add_child(para(tr("azctl-capacity-cloud"), "font-weight: 600; padding-top: 8px;"));
-    col.add_child(table(
-        "hetzner-cloud",
-        &[
-            ("azctl-capacity-col-server", 14.0),
-            ("azctl-capacity-col-ip", 20.0),
-            ("azctl-capacity-col-type", 14.0),
-            ("azctl-capacity-col-location", 14.0),
-            ("azctl-capacity-col-status", 18.0),
-            ("azctl-capacity-col-ours", 20.0),
-        ],
-        cloud,
-        app,
-    ));
-    col.add_child(quiet(t_args("azctl-capacity-api-calls", &[("n", Arg::from(h.calls))])));
+    col.add_child(quiet(t_args("azctl-capacity-api-calls", &[("n", Arg::from(d.calls))])));
 }
 
 // ==== Logs ====
@@ -5352,7 +5320,7 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
 // ==== Settings ====
 
 /// The Settings page: azctl (its configuration), Environment (the one AzCtl works
-/// on, the dev environment), DNS (Hetzner's API), Node config (the runtime knobs) or
+/// on, the dev environment), DNS (the failover domain's DNS provider), Node config (the runtime knobs) or
 /// Appearance (the language, the kit's settings page).
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());

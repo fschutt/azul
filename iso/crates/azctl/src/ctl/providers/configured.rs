@@ -209,7 +209,8 @@ pub fn pick(
 // ---- providers list -----------------------------------------------------------------------------
 
 /// One provider as `providers list` shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderView {
     pub name: String,
     /// Its type's id (as configured, when azctl does not know it).
@@ -222,6 +223,9 @@ pub struct ProviderView {
     pub fields: BTreeMap<String, String>,
     /// The names of its secret fields (their values stay in the secrets repo).
     pub secrets: Vec<String>,
+    /// The values each of its choice fields takes (a field that picks one of the provider's
+    /// APIs, say), by field.
+    pub choices: BTreeMap<String, Vec<String>>,
     /// The required fields it lacks (secrets are not looked at: that needs the keychain).
     pub missing: Vec<String>,
     /// The type is not one this azctl knows.
@@ -229,7 +233,8 @@ pub struct ProviderView {
 }
 
 /// `azctl providers list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ListDoc {
     pub env: String,
     pub providers: Vec<ProviderView>,
@@ -244,17 +249,25 @@ pub fn view(name: &str, c: &ProviderConfig) -> ProviderView {
             capabilities: Vec::new(),
             fields: c.fields.clone(),
             secrets: Vec::new(),
+            choices: BTreeMap::new(),
             missing: Vec::new(),
             unknown_type: true,
         };
     };
     let mut fields = BTreeMap::new();
     let mut secrets = Vec::new();
+    let mut choices = BTreeMap::new();
     let mut missing = Vec::new();
     for f in t.fields {
         if f.kind == FieldKind::Secret {
             secrets.push(f.name.to_string());
             continue;
+        }
+        if f.kind == FieldKind::Choice {
+            choices.insert(
+                f.name.to_string(),
+                f.choices.iter().map(|c| c.to_string()).collect(),
+            );
         }
         let v = c
             .fields
@@ -277,6 +290,7 @@ pub fn view(name: &str, c: &ProviderConfig) -> ProviderView {
         capabilities: t.capabilities.to_vec(),
         fields,
         secrets,
+        choices,
         missing,
         unknown_type: false,
     }

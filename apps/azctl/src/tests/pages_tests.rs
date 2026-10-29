@@ -83,8 +83,8 @@ fn each_page_fetches_its_commands() {
     assert_eq!(keys(&capacity), ["capacity-map", "capacity", "buckets"], "Growth reads the map; no provider set up");
     let with_provider = Filters { providers: true, ..Filters::default() };
     let capacity = Page::Capacity.fetches(&with_provider);
-    assert_eq!(keys(&capacity), ["capacity-map", "capacity", "hetzner", "buckets"]);
-    assert_eq!(args(&capacity, "hetzner"), v(&["hetzner", "status"]));
+    assert_eq!(keys(&capacity), ["capacity-map", "capacity", "providers", "buckets"]);
+    assert_eq!(args(&capacity, "providers"), v(&["providers", "status"]));
     assert_eq!(args(&Page::Logs.fetches(&f), "logs"), v(&["logs", "--since", "24h"]));
     assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks", "disk-life"], "the SMART rows and the lifecycle");
     assert_eq!(

@@ -4,7 +4,7 @@
 //! provider); a type without one (servers installed by hand, an S3-compatible bucket) has fields
 //! only. AzCtl renders a provider's form from the schema; `azctl providers types` prints it.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// How a field is entered and kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -121,7 +121,7 @@ impl FieldSpec {
 }
 
 /// What azctl does through a provider of a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Capability {
     /// Its servers are listed next to the nodes (`providers status`, the firewalls, the

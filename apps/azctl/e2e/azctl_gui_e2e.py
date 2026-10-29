@@ -493,12 +493,12 @@ def coverage(app, fake_log, out):
     """Step 7b, the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage"): every table an
     operator needs has its view, and the new actions plan first."""
     # Overview: the placement per datacenter; on the local environment (this run's dev) every
-    # server stands on this computer, so b1's two pieces in FSN1-DC8 are no warning there (the
+    # server stands on this computer, so b1's two pieces in DC-A-8 are no warning there (the
     # warning itself: model_tests' placement_warnings)
     page(app, "overview", "LOADED status")
     app.until("the placement", lambda: count(app, "LOADED placement", "overview") > 0)
-    must_show(app, "Placement", "NBG1-DC3", "all on this computer")
-    if app.shows("would lose data if FSN1-DC8"):
+    must_show(app, "Placement", "DC-B-3", "all on this computer")
+    if app.shows("would lose data if DC-A-8"):
         raise Failure("the local environment's placement warns")
     app.screenshot(os.path.join(out, "16a-placement.png"))
     # Logs: the operator's actions, then n1's own log and its boots; Follow fetches it again
@@ -779,10 +779,10 @@ def fake_body(args, logs, out):
         page(app, "connections", "LOADED connections")
         must_show(app, "connection refused", "dev-lb", "3 of 4")
         app.screenshot(os.path.join(out, "02-connections.png"))
-        page(app, "capacity", "LOADED capacity", "LOADED hetzner")
+        page(app, "capacity", "LOADED capacity", "LOADED providers")
         must_show(app, "ORDER THE NEXT BLOCK (50 %)")
         sub(app, "capacity", "providers", "Providers")
-        must_show(app, "#2345003", "cx32")
+        must_show(app, "#2345003", "small-2")
         app.screenshot(os.path.join(out, "03-capacity.png"))
         page(app, "logs", "LOADED logs")
         must_show(app, "repair_started", "s3_error")
@@ -1222,7 +1222,7 @@ def real_body(args, logs, out):
         for name, markers in [
             ("connections", ["LOADED connections"]),
             # the coverage views read from the real control database too (REVIEW-AZCTL Coverage)
-            ("capacity", ["LOADED capacity", "LOADED hetzner", "LOADED buckets"]),
+            ("capacity", ["LOADED capacity", "LOADED providers", "LOADED buckets"]),
             ("logs", ["LOADED logs", "LOADED audit"]),
             ("disks", ["LOADED disks"]),
             # the cluster map: an empty draft has nothing to place, so its plan is a finding

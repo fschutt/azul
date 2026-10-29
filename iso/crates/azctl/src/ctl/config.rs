@@ -605,6 +605,9 @@ pub struct ConfigDoc {
     pub envs: BTreeMap<String, EnvConfig>,
     pub secrets: SecretsConfig,
     pub effective: Effective,
+    /// The effective environment's providers with their types' capabilities and choices (what
+    /// AzCtl decides its provider cards from, no keychain needed).
+    pub providers: Vec<super::providers::configured::ProviderView>,
     pub dev: Option<DevInfo>,
 }
 
@@ -650,6 +653,7 @@ pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
             turso_url,
             domain: cfg.domain(env),
         },
+        providers: super::providers::configured::list_doc(cfg, env).providers,
         dev,
     }
 }

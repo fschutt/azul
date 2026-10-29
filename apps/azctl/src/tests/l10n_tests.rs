@@ -52,10 +52,10 @@ fn no_word_of_azctl_tells_the_operator_to_type_a_command() {
     // azctl's commands, as they would follow its name in a terminal
     const COMMANDS: &[&str] = &[
         "alert", "alerts", "authority", "backup", "block", "build", "cert", "check", "config",
-        "dev", "disk", "dns", "drives", "finance", "firewall", "hetzner", "image", "init", "logs",
-        "map", "net", "node", "offsite", "overflow", "payments", "prices", "release", "repair",
-        "reports", "rollout", "schema", "scrub", "secrets", "selftest", "server", "speed",
-        "status", "test", "trial", "vswitch",
+        "dev", "disk", "dns", "drives", "finance", "firewall", "image", "init", "logs", "map",
+        "net", "node", "offsite", "overflow", "payments", "prices", "providers", "release",
+        "repair", "reports", "rollout", "schema", "scrub", "secrets", "selftest", "server",
+        "speed", "status", "test", "trial", "vswitch",
     ];
     for (lang, source) in [("en", EN), ("de", DE)] {
         for line in source.lines().filter(|l| l.starts_with("azctl-")) {

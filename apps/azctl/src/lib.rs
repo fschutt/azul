@@ -4,7 +4,7 @@
 //! bar under both), in flora (`kit::pin_theme`): Overview (blocks, nodes, health, Raft roles,
 //! releases, fill), Connections (drives, devices, open S3 connections), Capacity & orders (fill
 //! against the 40 / 50 / 85 % thresholds, the order date, "Order servers", "Provision a server",
-//! "Overflow to Backblaze": the block store's), Logs (recent events, one node's live ring, follow,
+//! "Overflow to object storage": the block store's), Logs (recent events, one node's live ring, follow,
 //! trace), Disks (SMART worst first, a node's disks, evacuate, rebalance), Servers & disks (the
 //! cluster map as a tree, the map draft's pending changes with their plan and Confirm, the
 //! Add-server wizard; [`servers`]), Health ("is everything OK?": `azctl check`, the placement
@@ -892,11 +892,12 @@ pub enum Act {
     PlanFailover(bool),
     /// `cert schedule`, planned.
     PlanCertSchedule,
-    /// `dns check`: which Hetzner DNS API answers the configured token (Settings).
+    /// `dns check`: which of the failover domain's DNS provider's APIs answers its token
+    /// (Settings).
     DnsCheck,
-    /// `config set hetzner.dns_api <api>` (Settings).
-    SetDnsApi(&'static str),
-    /// `firewall status` (Network): it asks Robot per server, so on a button.
+    /// `providers set <provider> --set <field>=<value>` (Settings: the DNS provider's API).
+    SetProviderField { provider: String, field: String, value: String },
+    /// `firewall status` (Network): it asks the providers per server, so on a button.
     FirewallCheck,
     /// `vswitch set` with the Network page's fields, planned; `true`: off the vSwitch.
     PlanVswitch(bool),
@@ -980,9 +981,6 @@ pub enum Act {
     LocalSettingsReset,
     /// Browse...: the system's dialog picks a file (or a folder) for a path field.
     Browse { field: Field, folder: bool },
-    /// Capacity: the provider project typed becomes the environment's (`config set
-    /// envs.<env>.hetzner_project`), and the provider's cards show.
-    SaveProviderProject,
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
     /// A button of the Go-live page's screens ([`golive::GAct`]).
@@ -2140,7 +2138,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 server: f.get(Field::ProvServer),
                 block: f.get(Field::ProvBlock),
                 slot: f.get(Field::ProvSlot),
-                cloud: f.get(Field::ProvCloud),
+                create: f.get(Field::ProvCloud),
                 location: f.get(Field::ProvLocation),
                 ip: f.get(Field::ProvIp),
                 boot_disk: f.get(Field::ProvBootDisk),
@@ -2221,15 +2219,6 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanTokenGive(node) => plan(app, s, info, actions::node_token_give(&node)),
         Act::PlanAnchorAll => plan(app, s, info, Ok(actions::secrets_anchor_all())),
         Act::PlanSecretsInit => plan(app, s, info, Ok(actions::secrets_init_local())),
-        Act::SaveProviderProject => {
-            let project = s.forms.get(Field::ProviderProject).trim().to_string();
-            if project.is_empty() {
-                form_error(s, Page::Capacity, &t("azctl-form-provider-project"));
-            } else {
-                let key = format!("envs.{}.hetzner_project", s.env_or_dev());
-                submit_on(app, s, info, actions::config_set(&key, &project), "config set", Page::Capacity);
-            }
-        }
         Act::SetSecretsRepo => {
             let repo = s.forms.get(Field::SecretsRepo).trim().to_string();
             if repo.is_empty() {
@@ -2582,8 +2571,8 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             let args = vec!["dns".to_string(), "check".to_string()];
             run_check(app, s, info, "dns-check", Ok(args), Page::Settings);
         }
-        Act::SetDnsApi(api) => {
-            let args = netops::dns_api_args(api);
+        Act::SetProviderField { provider, field, value } => {
+            let args = netops::provider_set_args(&provider, &field, &value);
             run_check(app, s, info, "dns-api-set", Ok(args), Page::Settings);
             // the configuration is read again at the next poll, with the API just set
             if let Some(sl) = s.slots.get_mut("config") {

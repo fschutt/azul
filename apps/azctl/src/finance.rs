@@ -305,7 +305,7 @@ pub struct CostsDoc {
     pub monthly_cents: i64,
     pub per_tb_month_cents: i64,
     pub compliance_yearly_cents: i64,
-    pub hetzner_error: Option<String>,
+    pub provider_error: Option<String>,
     pub config_path: String,
     /// `--month`: what the month really cost, from the books.
     pub month: Option<MonthCosts>,
@@ -1785,8 +1785,8 @@ fn projection(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ("azctl-finance-vat-ourselves", format::eur(c.compliance_yearly_cents)),
                 ("azctl-finance-edit-in", c.config_path.clone()),
             ]));
-            if let Some(e) = &c.hetzner_error {
-                costs.add_child(note(t_args("azctl-finance-hetzner-not-read", &[("error", Arg::from(e))]), Tone::Warn));
+            if let Some(e) = &c.provider_error {
+                costs.add_child(note(t_args("azctl-finance-providers-not-read", &[("error", Arg::from(e))]), Tone::Warn));
             }
         }
         _ => costs.add_child(pending(s, "finance-costs", "azctl-finance-costs-slot")),

@@ -127,7 +127,7 @@ READS = [
     (("config", "show"), "config-show.json"),
     (("connections",), "connections.json"),
     (("capacity",), "capacity.json"),
-    (("hetzner", "status"), "hetzner-status.json"),
+    (("providers", "status"), "providers-status.json"),
     (("trace",), "trace.json"),
     (("disk", "status"), "disk-status.json"),
     (("disks",), "disks.json"),
@@ -191,6 +191,7 @@ READS = [
     (("locate", "chunk"), "locate-chunk.json"),
     (("locate", "disk"), "locate-disk.json"),
     (("config", "set"), "config-set-done.json"),
+    (("providers", "set"), "providers-set-done.json"),
     # the watcher's alerts
     (("alerts", "silence", "list"), "alerts-silence-list.json"),
     (("alerts", "silence", "expire"), "alerts-silence-expire-done.json"),

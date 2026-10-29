@@ -1,6 +1,7 @@
 //! The network views' documents, read from the fixtures the fake azctl answers with, and what the
 //! views decide from them: the warning for the nodes with neither firewall, the vSwitch form's
-//! plan, the Forget of a stale name, the Hetzner DNS API's `config set`. No azul types.
+//! plan, the Forget of a stale name, the DNS provider's choice of API (`providers set`), which
+//! provider is the failover domain's. No azul types.
 
 use super::*;
 use crate::actions::ActionKind;
@@ -26,6 +27,7 @@ fn the_dns_check_reads_which_api_holds_the_zone_and_what_to_set() {
         panic!("dns check reads into its own view");
     };
     assert_eq!((d.configured.as_str(), d.recommended.as_deref(), d.ok), ("legacy", Some("cloud"), false));
+    assert_eq!((d.provider.as_str(), d.field.as_str()), ("dns1", "api"));
     assert_eq!(d.apis.len(), 2);
     assert_eq!(answer_words(&d.apis[0].answer), "gone (410)");
     assert_eq!(answer_words(&d.apis[1].answer), "answers: 1 zone(s), the failover zone among them");
@@ -34,13 +36,19 @@ fn the_dns_check_reads_which_api_holds_the_zone_and_what_to_set() {
         "refuses the token"
     );
     assert_eq!(
-        dns_api_args("cloud"),
-        vec!["config", "set", "hetzner.dns_api", "cloud"]
+        provider_set_args("dns1", "api", "cloud"),
+        vec!["providers", "set", "dns1", "--set", "api=cloud"]
     );
     let Body::Config(c) = body(fixture!("config-show.json")) else {
         panic!("config show");
     };
-    assert_eq!(c.hetzner.dns_api, "legacy", "Settings shows the API in use");
+    let p = dns_provider(Some(&c), "dev").expect("the failover domain's DNS provider");
+    assert_eq!(p.name, "dns1");
+    assert_eq!(p.fields.get("api").map(String::as_str), Some("legacy"), "Settings shows the API in use");
+    let (field, choices) = api_choice(p).expect("its type picks one of its APIs");
+    assert_eq!(field, "api");
+    assert!(choices.iter().any(|c| c == "cloud"), "{choices:?}");
+    assert!(dns_provider(Some(&c), "trial").is_none(), "the configuration read is dev's");
 }
 
 #[test]
@@ -49,7 +57,7 @@ fn a_node_with_neither_firewall_is_named_and_its_block_warned() {
         panic!("firewall status reads into its own view");
     };
     assert_eq!(d.nodes.len(), 3);
-    assert_eq!(bare_nodes(&d, "b1"), vec!["n3"], "n1 has Robot's, n2 its own");
+    assert_eq!(bare_nodes(&d, "b1"), vec!["n3"], "n1 has the provider's, n2 its own");
     assert!(bare_nodes(&d, "b2").is_empty());
     assert!(d.blocks[0].warning.as_deref().unwrap().contains("mutual TLS"));
     assert!(!d.ok);
@@ -122,7 +130,7 @@ fn the_network_page_fetches_the_vswitch_and_the_stale_names_and_checks_the_firew
     assert!(keys.contains(&"vswitch".to_string()) && keys.contains(&"dns-stale".to_string()), "{keys:?}");
     assert!(
         !keys.contains(&"firewall".to_string()),
-        "firewall status asks Robot per server: on a button, not every 30 s"
+        "firewall status asks the providers per server: on a button, not every 30 s"
     );
 }
 
@@ -147,25 +155,28 @@ fn the_node_firewall_is_always_on_so_a_node_saying_otherwise_is_a_fault() {
     assert_eq!(admin_from_words(&silent), "anyone", "an empty admin_from opens the admin port to anyone");
 }
 
-/// A provider's cards show, and its servers are asked for, only where the environment names
-/// a provider project in azctl's configuration.
+/// The providers' cards show, and their servers are asked for, only where the environment has a
+/// provider whose type lists servers in azctl's configuration.
 #[test]
-fn the_providers_cards_show_only_where_a_provider_is_set_up() {
+fn the_providers_cards_show_only_where_a_server_provider_is_set_up() {
+    let view = |name: &str, caps: Vec<azctl::api::Capability>| azctl::api::ProviderView {
+        name: name.to_string(),
+        kind: format!("example-{name}"),
+        capabilities: caps,
+        ..azctl::api::ProviderView::default()
+    };
     let mut c = crate::model::ConfigDoc::default();
+    c.effective.env = "trial".to_string();
     assert!(!providers_set_up(Some(&c), "trial"), "nothing set up");
     assert!(!providers_set_up(None, "trial"), "no configuration read yet");
-    c.envs.insert(
-        "trial".to_string(),
-        crate::model::EnvConfig {
-            hetzner_project: Some("azlin-trial".to_string()),
-            ..crate::model::EnvConfig::default()
-        },
-    );
+    c.providers.push(view("bucket1", vec![azctl::api::Capability::ObjectStorage]));
+    assert!(!providers_set_up(Some(&c), "trial"), "a bucket lists no servers");
+    c.providers.push(view("dc1", vec![azctl::api::Capability::Servers, azctl::api::Capability::Order]));
     assert!(providers_set_up(Some(&c), "trial"));
-    assert!(!providers_set_up(Some(&c), "live"), "per environment");
+    assert!(!providers_set_up(Some(&c), "live"), "per environment: the configuration read is trial's");
     let mut f = Filters::default();
     let keys = |f: &Filters| Page::Capacity.fetches(f).into_iter().map(|x| x.key).collect::<Vec<_>>();
-    assert!(!keys(&f).contains(&"hetzner".to_string()));
+    assert!(!keys(&f).contains(&"providers".to_string()));
     f.providers = true;
-    assert!(keys(&f).contains(&"hetzner".to_string()));
+    assert!(keys(&f).contains(&"providers".to_string()));
 }

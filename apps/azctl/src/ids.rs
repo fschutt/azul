@@ -160,7 +160,7 @@ pub const OVF_BUCKET: &str = "ovf-bucket";
 pub const OVF_NAME: &str = "ovf-name";
 pub const OVF_LAYOUT: &str = "ovf-layout";
 pub const OVF_PLAN: &str = "ovf-plan";
-pub const HETZNER: &str = "hetzner";
+pub const PROVIDERS: &str = "providers";
 
 // ---- Logs ----
 pub const LOGS_TABLE: &str = "logs-table";

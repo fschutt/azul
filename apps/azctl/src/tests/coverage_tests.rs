@@ -102,7 +102,7 @@ fn every_coverage_document_reads_into_its_own_view() {
     }
     match body(fixture!("block-placement.json")) {
         Body::Placement(p) => {
-            assert_eq!(p.blocks[0].slots[2].datacenter.as_deref(), Some("NBG1-DC3"));
+            assert_eq!(p.blocks[0].slots[2].datacenter.as_deref(), Some("DC-B-3"));
             assert_eq!(p.blocks[0].block, "b1");
         }
         other => panic!("{other:?}"),
@@ -197,7 +197,7 @@ fn a_block_that_cannot_lose_a_datacenter_is_warned_about() {
     let w = placement_warnings(&status, &placement);
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(
-        w[0].contains("b1") && w[0].contains("FSN1-DC8") && w[0].contains("2 of its 3"),
+        w[0].contains("b1") && w[0].contains("DC-A-8") && w[0].contains("2 of its 3"),
         "{w:?}"
     );
     // the production layout: 4+2 over three datacenters, two pieces each: it survives one loss
@@ -209,12 +209,12 @@ fn a_block_that_cannot_lose_a_datacenter_is_warned_about() {
         blocks: vec![placed(
             "b2",
             &[
-                ("n1", "FSN1-DC8"),
-                ("n2", "FSN1-DC8"),
-                ("n3", "NBG1-DC3"),
-                ("n4", "NBG1-DC3"),
-                ("n5", "HEL1-DC2"),
-                ("n6", "HEL1-DC2"),
+                ("n1", "DC-A-8"),
+                ("n2", "DC-A-8"),
+                ("n3", "DC-B-3"),
+                ("n4", "DC-B-3"),
+                ("n5", "DC-C-2"),
+                ("n6", "DC-C-2"),
             ],
         )],
     };
@@ -223,19 +223,19 @@ fn a_block_that_cannot_lose_a_datacenter_is_warned_about() {
         blocks: vec![placed(
             "b2",
             &[
-                ("n1", "FSN1-DC8"),
-                ("n2", "FSN1-DC8"),
-                ("n3", "FSN1-DC8"),
-                ("n4", "NBG1-DC3"),
-                ("n5", "HEL1-DC2"),
-                ("n6", "HEL1-DC2"),
+                ("n1", "DC-A-8"),
+                ("n2", "DC-A-8"),
+                ("n3", "DC-A-8"),
+                ("n4", "DC-B-3"),
+                ("n5", "DC-C-2"),
+                ("n6", "DC-C-2"),
             ],
         )],
     };
     let w = placement_warnings(&prod, &three_in_one);
     assert!(w.len() == 1 && w[0].contains("3 of its 6"), "{w:?}");
     let unknown = PlacementDoc {
-        blocks: vec![placed("b2", &[("n1", ""), ("n2", "FSN1-DC8")])],
+        blocks: vec![placed("b2", &[("n1", ""), ("n2", "DC-A-8")])],
     };
     let w = placement_warnings(&prod, &unknown);
     assert!(w.iter().any(|x| x.contains("not known")), "{w:?}");

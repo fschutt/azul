@@ -368,28 +368,29 @@ pub fn block_order(
 /// The provisioning form's fields.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProvisionForm<'a> {
-    /// A Robot server number, or with `cloud` the name of the Cloud server to create.
+    /// The provider's id of a server it has, or with `create` the name of the virtual server to
+    /// create.
     pub server: &'a str,
     pub block: &'a str,
     pub slot: &'a str,
-    /// A Hetzner Cloud server type (empty: a Robot server).
-    pub cloud: &'a str,
-    /// The Cloud location (only with `cloud`).
+    /// A server type the provider creates a virtual server of (empty: a server it has).
+    pub create: &'a str,
+    /// Where the created server goes (only with `create`; empty: the provider's own).
     pub location: &'a str,
     /// The server's IPv4 when the provider does not tell (optional).
     pub ip: &'a str,
-    /// The disk the image goes to (a dedicated server's; a Cloud server's is its first disk).
+    /// The disk the image goes to (a dedicated server's; a virtual server's is its first disk).
     pub boot_disk: &'a str,
     /// The data disks, comma- or space-separated (a dedicated server needs at least one).
     pub data_disks: &'a str,
 }
 
-/// `node provision <server> --block B --slot S [--cloud T --location L] [--ip IP]
+/// `node provision <server> --block B --slot S [--create T --location L] [--ip IP]
 /// [--boot-disk D] [--data-disk D]...`.
 ///
 /// # Errors
-/// A missing server or block, a slot that is not a number, a dedicated server (no Cloud type)
-/// without its boot disk or a data disk (azctl refuses one without).
+/// A missing server or block, a slot that is not a number, a dedicated server (no type to
+/// create) without its boot disk or a data disk (azctl refuses one without).
 pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String> {
     let server = required(form.server, "azctl-what-server")?;
     let block = required(form.block, "azctl-what-block")?;
@@ -400,8 +401,8 @@ pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String>
         .map_err(|_| not_number("azctl-what-slot", form.slot))?;
     let mut args = words(&["node", "provision", server, "--block", block, "--slot"]);
     args.push(slot.to_string());
-    if !form.cloud.trim().is_empty() {
-        optional(&mut args, "--cloud", form.cloud);
+    if !form.create.trim().is_empty() {
+        optional(&mut args, "--create", form.create);
         optional(&mut args, "--location", form.location);
     }
     optional(&mut args, "--ip", form.ip);
@@ -410,7 +411,7 @@ pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String>
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|d| !d.is_empty())
         .collect();
-    if form.cloud.trim().is_empty() {
+    if form.create.trim().is_empty() {
         required(form.boot_disk, "azctl-what-boot-disk")?;
         if data.is_empty() {
             return Err(t_args("azctl-form-missing", &[("what", Arg::from(t("azctl-what-data-disks")))]));
@@ -433,14 +434,15 @@ pub struct OverflowForm<'a> {
     pub name: &'a str,
     /// `k+m` (empty: azctl's `2+1`).
     pub layout: &'a str,
-    /// The Cloud server type of its nodes (empty: azctl's `cx32`).
+    /// The type of its nodes' virtual servers (empty: the provider's own `server_type`).
     pub server_type: &'a str,
-    /// Their location (empty: azctl's `fsn1`).
+    /// Their location (empty: the provider's own `location`).
     pub location: &'a str,
 }
 
 /// `overflow up [--endpoint E] [--bucket B] [--name N] [--layout k+m] [--server-type T]
-/// [--location L]` - the B2 key comes from azctl's secrets, never from the form.
+/// [--location L]` - the bucket's secret key comes from the object-storage provider's secrets,
+/// never from the form.
 ///
 /// # Errors
 /// A layout that is not `k+m`.

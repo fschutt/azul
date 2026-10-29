@@ -64,7 +64,7 @@ fn a_groups_file_says_when_it_last_changed() {
     assert_eq!(changed_at(&list, "trial", "cloudflare"), Some(86_400));
     assert_eq!(changed_at(&list, "live", "cloudflare"), Some(7));
     assert_eq!(changed_at(&list, "trial", "offsite"), None, "no commit holds it yet");
-    assert_eq!(changed_at(&list, "trial", "hetzner"), None);
+    assert_eq!(changed_at(&list, "trial", "provider-dc1"), None);
     let words = crate::setup::calls::SetupCall::SecretsList.args();
     assert_eq!(words, ["setup", "secrets-list"]);
 }

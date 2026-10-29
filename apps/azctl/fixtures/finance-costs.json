@@ -1,8 +1,8 @@
 {"contract":1,"command":"finance costs","env":"dev","at":1791590400,
  "items":[
-  {"name":"n1 (AX102)","source":"hetzner-robot","monthly_cents":10400,"note":null},
-  {"name":"n2 (AX102)","source":"hetzner-robot","monthly_cents":10400,"note":null},
-  {"name":"n3 (AX102)","source":"hetzner-robot","monthly_cents":10400,"note":null},
+  {"name":"n1 (BIG-12)","source":"dc1","monthly_cents":10400,"note":null},
+  {"name":"n2 (BIG-12)","source":"dc1","monthly_cents":10400,"note":null},
+  {"name":"n3 (BIG-12)","source":"dc1","monthly_cents":10400,"note":null},
   {"name":"Cloudflare","source":"finance.toml","monthly_cents":500,"note":null}],
- "monthly_cents":31700,"per_tb_month_cents":0,"compliance_yearly_cents":200000,"hetzner_error":null,
+ "monthly_cents":31700,"per_tb_month_cents":0,"compliance_yearly_cents":200000,"provider_error":null,
  "config_path":"/Users/me/.config/azlin/finance.toml"}

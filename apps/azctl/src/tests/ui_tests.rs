@@ -19,7 +19,7 @@ fn a_paid_plan_says_it_costs_money_and_its_red_confirm_tells_a_screen_reader_why
     let order = plan_of(include_str!("../../fixtures/block-order-plan.json"));
     assert_eq!(
         confirm_text(&order, false),
-        "It costs money.\n\nBefore you confirm: Hetzner bills from the order on: 3 x EUR 104.00 \
+        "It costs money.\n\nBefore you confirm: dc1 bills from the order on: 3 x EUR 104.00 \
          a month and the setup fee\n\nWhat happens:"
     );
     assert_eq!(confirm_warning(&order, false).as_deref(), Some("This costs money."));

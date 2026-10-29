@@ -1,6 +1,6 @@
 //! The passwords and keys screen: the secrets the system needs from other services, grouped by
-//! what they are for (the DNS provider and cloud services, the off-site copy, and the server
-//! provider's API once that provider is configured). Each shows only whether it is stored; Change
+//! what they are for (the DNS provider and cloud services, the off-site copy; a provider's own
+//! secrets are on the providers screen with the provider). Each shows only whether it is stored; Change
 //! opens a field for a new value, which goes straight into the secrets store, encrypted, and is
 //! never shown back. The alert channels, the servers' database access and the payment keys have
 //! screens of their own.
@@ -76,19 +76,6 @@ static OFFSITE: [Secret; 3] = [
     secret("offsite.password", "azctl-setup-secret-offsite-password", "azctl-setup-secret-offsite-password-tip", true, true, Shape::Text),
 ];
 
-static SERVERS: [Secret; 4] = [
-    secret("hetzner.robot_user", "azctl-setup-secret-robot-user", "azctl-setup-secret-robot-user-tip", false, true, Shape::Text),
-    secret("hetzner.robot_password", "azctl-setup-secret-robot-password", "azctl-setup-secret-robot-password-tip", true, true, Shape::Text),
-    secret("hetzner.cloud_token", "azctl-setup-secret-cloud-token", "azctl-setup-secret-cloud-token-tip", true, false, Shape::Text),
-    secret("hetzner.dns_token", "azctl-setup-secret-dns-token", "azctl-setup-secret-dns-token-tip", true, false, Shape::Text),
-];
-
-/// The server provider's group: shown once the provider is configured for the environment (its
-/// project is set) or one of its secrets is stored already.
-fn provider_used(s: &AzCtl) -> bool {
-    s.filters.providers || SERVERS.iter().any(|x| secret_set(s, x.key) == Some(true))
-}
-
 /// The DNS provider and cloud services are a real environment's: the local one uses none.
 fn real_env(s: &AzCtl) -> bool {
     !super::sets_itself_up(s.env_or_dev())
@@ -96,7 +83,7 @@ fn real_env(s: &AzCtl) -> bool {
 
 /// The groups, in the screen's order.
 #[must_use]
-pub fn groups() -> [Group; 3] {
+pub fn groups() -> [Group; 2] {
     [
         Group {
             id: "dns",
@@ -111,13 +98,6 @@ pub fn groups() -> [Group; 3] {
             tip: "azctl-setup-secrets-offsite-tip",
             shown: super::always,
             secrets: &OFFSITE,
-        },
-        Group {
-            id: "servers",
-            title: "azctl-setup-secrets-servers",
-            tip: "azctl-setup-secrets-servers-tip",
-            shown: provider_used,
-            secrets: &SERVERS,
         },
     ]
 }
@@ -221,6 +201,7 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             screen_button("azctl-setup-secrets-to-control", "setup-secrets-to-control", app, SetupAct::with(ID, "open", "control")),
             screen_button("azctl-setup-secrets-to-alerts", "setup-secrets-to-alerts", app, SetupAct::with(ID, "open", "alerts")),
             screen_button("azctl-setup-secrets-to-payments", "setup-secrets-to-payments", app, SetupAct::with(ID, "open", "payments")),
+            screen_button("azctl-setup-secrets-to-providers", "setup-secrets-to-providers", app, SetupAct::with(ID, "open", "providers")),
         ]),
     ));
 }

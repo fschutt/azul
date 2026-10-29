@@ -5,20 +5,20 @@
  "at": 1791590400,
  "items": [
   {
-   "name": "n1 (AX102)",
-   "source": "hetzner-robot",
+   "name": "n1 (BIG-12)",
+   "source": "dc1",
    "monthly_cents": 10400,
    "note": null
   },
   {
-   "name": "n2 (AX102)",
-   "source": "hetzner-robot",
+   "name": "n2 (BIG-12)",
+   "source": "dc1",
    "monthly_cents": 10400,
    "note": null
   },
   {
-   "name": "n3 (AX102)",
-   "source": "hetzner-robot",
+   "name": "n3 (BIG-12)",
+   "source": "dc1",
    "monthly_cents": 10400,
    "note": null
   },
@@ -32,7 +32,7 @@
  "monthly_cents": 31700,
  "per_tb_month_cents": 0,
  "compliance_yearly_cents": 200000,
- "hetzner_error": null,
+ "provider_error": null,
  "config_path": "/Users/me/.config/azlin/finance.toml",
  "month": {
   "month": "2026-09",
@@ -174,7 +174,7 @@
    ],
    "per_server": [
     {
-     "name": "Rack Rental T640 (12 x 16 TB, 10 Gbit/s)",
+     "name": "Rented T640 (12 x 16 TB, 10 Gbit/s)",
      "cents": 51400,
      "note": "an example price"
     }

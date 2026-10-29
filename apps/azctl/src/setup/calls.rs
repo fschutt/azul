@@ -84,6 +84,11 @@ pub enum SetupCall {
     /// A change of the approver list (the development key's passphrase in the secret);
     /// `ask_phone`: a current approver confirms on its phone.
     ApproverChange { op: api::ApproverOp, ask_phone: bool, dry_run: bool },
+    /// A provider added: its name, its type, the fields that are no secrets (the secret ones in
+    /// the secret, a JSON object of field to value).
+    ProviderAdd { name: String, kind: String, fields: Vec<(String, String)> },
+    /// A provider removed from azctl's configuration (its secrets stay in the store).
+    ProviderRemove { name: String, dry_run: bool },
 }
 
 /// Where a pairing stands, as its calls answer it.
@@ -272,6 +277,23 @@ impl SetupCall {
                 };
                 SetupCall::ApproverChange { op, ask_phone: f.has("--ask-phone"), dry_run: f.dry_run()? }
             }
+            "provider-add" => {
+                let f = f(&["--name", "--type", "--set"], &[])?;
+                let mut fields = Vec::new();
+                for set in f.all("--set") {
+                    let (k, v) = set.split_once('=')?;
+                    fields.push((k.to_string(), v.to_string()));
+                }
+                SetupCall::ProviderAdd {
+                    name: f.value("--name")?.to_string(),
+                    kind: f.value("--type")?.to_string(),
+                    fields,
+                }
+            }
+            "provider-remove" => {
+                let f = f(&["--name"], &PLANNED)?;
+                SetupCall::ProviderRemove { name: f.value("--name")?.to_string(), dry_run: f.dry_run()? }
+            }
             "release-key-new" => {
                 let f = f(&["--share-b", "--share-c"], &PLANNED)?;
                 SetupCall::ReleaseKeyNew {
@@ -371,6 +393,17 @@ impl SetupCall {
                 }
                 return planned(w, *dry_run);
             }
+            SetupCall::ProviderAdd { name, kind, fields } => {
+                add(&mut w, "--name", name);
+                add(&mut w, "--type", kind);
+                for (k, v) in fields {
+                    add(&mut w, "--set", &format!("{k}={v}"));
+                }
+            }
+            SetupCall::ProviderRemove { name, dry_run } => {
+                add(&mut w, "--name", name);
+                return planned(w, *dry_run);
+            }
             SetupCall::Status
             | SetupCall::SecretsSet
             | SetupCall::Encryption
@@ -415,6 +448,8 @@ impl SetupCall {
             SetupCall::PairWait => "pair-wait",
             SetupCall::PairConfirm { .. } => "pair-confirm",
             SetupCall::ApproverChange { .. } => "approver-change",
+            SetupCall::ProviderAdd { .. } => "provider-add",
+            SetupCall::ProviderRemove { .. } => "provider-remove",
         }
     }
 
@@ -449,6 +484,8 @@ impl SetupCall {
             SetupCall::PairWait => "setup pair-wait",
             SetupCall::PairConfirm { .. } => "setup pair-confirm",
             SetupCall::ApproverChange { .. } => "setup approver-change",
+            SetupCall::ProviderAdd { .. } => "setup provider-add",
+            SetupCall::ProviderRemove { .. } => "setup provider-remove",
         }
     }
 
@@ -513,6 +550,13 @@ impl SetupCall {
             }
             SetupCall::ApproverChange { op, ask_phone, dry_run } => {
                 api::setup_approver_change(io, env, op, *ask_phone, *dry_run).map(Answer::Action)
+            }
+            SetupCall::ProviderAdd { name, kind, fields } => {
+                let fields = fields.iter().cloned().collect();
+                api::provider_add(io, env, name, kind, fields, false).map(Answer::Action)
+            }
+            SetupCall::ProviderRemove { name, dry_run } => {
+                api::provider_remove(io, env, name, *dry_run).map(Answer::Action)
             }
         }
     }

@@ -8,11 +8,11 @@ fn v(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_plan_is_the_arguments_with_dry_run_and_the_run_the_same_with_yes() {
-    let r = block_order("ax102", "3", "fsn1", false).expect("valid");
+    let r = block_order("big-12", "3", "dc-a", false).expect("valid");
     assert_eq!(r.kind, ActionKind::BlockOrder);
     assert_eq!(
         r.args,
-        v(&["block", "order", "--type", "ax102", "--count", "3", "--locations", "fsn1"])
+        v(&["block", "order", "--type", "big-12", "--count", "3", "--locations", "dc-a"])
     );
     assert_eq!(r.plan_args().last().map(String::as_str), Some("--dry-run"));
     assert_eq!(r.run_args().last().map(String::as_str), Some("--yes"));
@@ -31,48 +31,48 @@ fn every_command_runs_with_json_and_its_environment_first() {
 fn the_server_order_checks_its_fields() {
     let untyped = block_order("", "3", "", false).expect("the product is the provider's choice");
     assert_eq!(untyped.args, v(&["block", "order", "--count", "3"]), "no --type without a product");
-    assert!(block_order("ax102", "three", "", false).is_err());
-    assert!(block_order("ax102", "0", "", false).is_err());
-    assert!(block_order("ax102", "21", "", false).is_err());
-    let r = block_order(" AX102 ", "6", " fsn1, hel1 ", true).expect("valid");
+    assert!(block_order("big-12", "three", "", false).is_err());
+    assert!(block_order("big-12", "0", "", false).is_err());
+    assert!(block_order("big-12", "21", "", false).is_err());
+    let r = block_order(" BIG-12 ", "6", " dc-a, dc-c ", true).expect("valid");
     assert_eq!(
         r.args,
         v(&[
             "block",
             "order",
             "--type",
-            "AX102",
+            "BIG-12",
             "--count",
             "6",
             "--locations",
-            "fsn1,hel1",
+            "dc-a,dc-c",
             "--uplink-10g"
         ])
     );
-    let r = block_order("ax102", "3", "", false).expect("valid");
+    let r = block_order("big-12", "3", "", false).expect("valid");
     assert!(!r.args.iter().any(|a| a == "--locations"), "no locations: azctl's choice");
 }
 
 #[test]
-fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
-    let robot = node_provision(&ProvisionForm {
+fn provisioning_takes_a_server_the_provider_has_or_creates_a_virtual_one() {
+    let dedicated = node_provision(&ProvisionForm {
         server: "2345003",
         block: "b1",
         slot: "2",
-        location: "fsn1",
+        location: "dc-a",
         boot_disk: "/dev/disk/by-id/nvme-a",
         data_disks: "/dev/sdb, /dev/sdc",
         ..ProvisionForm::default()
     })
     .expect("valid");
     assert_eq!(
-        robot.args,
+        dedicated.args,
         v(&[
             "node", "provision", "2345003", "--block", "b1", "--slot", "2", "--boot-disk",
             "/dev/disk/by-id/nvme-a", "--data-disk", "/dev/sdb", "--data-disk", "/dev/sdc"
         ])
     );
-    assert!(robot.long_running());
+    assert!(dedicated.long_running());
     // azctl refuses a dedicated server without its disks: the form says so before
     let no_data = ProvisionForm {
         server: "2345003",
@@ -83,18 +83,18 @@ fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
     };
     assert!(node_provision(&no_data).is_err(), "no data disk");
     assert!(node_provision(&ProvisionForm { boot_disk: "", data_disks: "/dev/sdb", ..no_data }).is_err(), "no boot disk");
-    let cloud = node_provision(&ProvisionForm {
+    let created = node_provision(&ProvisionForm {
         server: "test-1",
         block: "b2",
         slot: "0",
-        cloud: "cx32",
-        location: "nbg1",
+        create: "small",
+        location: "dc-b",
         ip: "203.0.113.9",
         ..ProvisionForm::default()
     })
     .expect("valid");
     assert_eq!(
-        cloud.args,
+        created.args,
         v(&[
             "node",
             "provision",
@@ -103,10 +103,10 @@ fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
             "b2",
             "--slot",
             "0",
-            "--cloud",
-            "cx32",
+            "--create",
+            "small",
             "--location",
-            "nbg1",
+            "dc-b",
             "--ip",
             "203.0.113.9"
         ])
@@ -119,21 +119,14 @@ fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
 #[test]
 fn the_overflow_names_no_key_only_where_and_how() {
     let r = overflow_up(&OverflowForm {
-        endpoint: "https://s3.eu-central-003.backblazeb2.com",
+        endpoint: "https://s3.example.com",
         bucket: "azlin-overflow",
         ..OverflowForm::default()
     })
     .expect("valid");
     assert_eq!(
         r.args,
-        v(&[
-            "overflow",
-            "up",
-            "--endpoint",
-            "https://s3.eu-central-003.backblazeb2.com",
-            "--bucket",
-            "azlin-overflow"
-        ])
+        v(&["overflow", "up", "--endpoint", "https://s3.example.com", "--bucket", "azlin-overflow"])
     );
     assert!(!r.args.iter().any(|a| a.contains("key")), "keys come from azctl's secrets");
     let all = overflow_up(&OverflowForm {
@@ -141,13 +134,13 @@ fn the_overflow_names_no_key_only_where_and_how() {
         bucket: "",
         name: "b-ovf",
         layout: "4+2",
-        server_type: "cx42",
-        location: "hel1",
+        server_type: "medium",
+        location: "dc-c",
     })
     .expect("valid");
     assert_eq!(
         all.args,
-        v(&["overflow", "up", "--name", "b-ovf", "--layout", "4+2", "--server-type", "cx42", "--location", "hel1"])
+        v(&["overflow", "up", "--name", "b-ovf", "--layout", "4+2", "--server-type", "medium", "--location", "dc-c"])
     );
     assert!(overflow_up(&OverflowForm { layout: "two", ..OverflowForm::default() }).is_err());
 }

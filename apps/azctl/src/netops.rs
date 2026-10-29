@@ -1,6 +1,7 @@
-//! The nodes' network on AzCtl's pages: which Hetzner DNS API holds the zones and the check that
-//! says so (Settings); what stands in front of every node, with a warning badge on a node and its
-//! block when neither Hetzner's firewall nor the node's own does (Network, and the Overview's
+//! The nodes' network on AzCtl's pages: which of the failover domain's DNS provider's APIs holds
+//! the zone and the check that says so (Settings); what stands in front of every node, with a
+//! warning badge on a node and its block when neither the provider's firewall nor the node's own
+//! does (Network, and the Overview's
 //! blocks once checked); the vSwitch's fields, its plan and every node's state; the names the
 //! nodes serve from a stale answer, each with a Forget that asks in the operator's words.
 
@@ -22,28 +23,65 @@ use crate::{
     Act, AzCtl,
 };
 
-/// Whether the environment `env` has a provider with an API set up: azctl's configuration names
-/// its Hetzner project. Only then are the provider's servers asked for and its cards (ordering,
-/// provisioning, the private network, its DNS service) shown; an operator who rents elsewhere
-/// does not see a provider's controls that can only fail.
+/// Whether the environment `env` has a server provider with an API set up (a provider in azctl's
+/// configuration whose type lists servers). Only then are the providers' servers asked for and
+/// their cards (ordering, provisioning, the private network) shown; an operator who installs
+/// servers by hand does not see a provider's controls that can only fail.
 #[must_use]
 pub fn providers_set_up(config: Option<&crate::model::ConfigDoc>, env: &str) -> bool {
-    config
-        .and_then(|c| c.envs.get(env))
-        .and_then(|e| e.hetzner_project.as_deref())
-        .is_some_and(|p| !p.trim().is_empty())
+    env_providers(config, env).iter().any(|p| p.capabilities.contains(&azctl::api::Capability::Servers))
 }
 
-/// The two Hetzner DNS APIs `config set hetzner.dns_api` takes.
-pub const DNS_APIS: [&str; 2] = ["legacy", "cloud"];
+/// The providers of `env` as `config show` lists them with their types' capabilities (empty
+/// while the configuration read is another environment's).
+#[must_use]
+pub fn env_providers<'a>(config: Option<&'a crate::model::ConfigDoc>, env: &str) -> &'a [azctl::api::ProviderView] {
+    match config {
+        Some(c) if c.effective.env == env => &c.providers,
+        _ => &[],
+    }
+}
+
+/// The failover domain's DNS provider of `env`: the one `failover_dns` names, else the only
+/// provider whose type keeps DNS records.
+#[must_use]
+pub fn dns_provider<'a>(config: Option<&'a crate::model::ConfigDoc>, env: &str) -> Option<&'a azctl::api::ProviderView> {
+    let list = env_providers(config, env);
+    let named = config
+        .and_then(|c| c.envs.get(env))
+        .and_then(|e| e.failover_dns.as_deref())
+        .filter(|n| !n.trim().is_empty());
+    if let Some(name) = named {
+        return list.iter().find(|p| p.name == name);
+    }
+    let mut able = list.iter().filter(|p| p.capabilities.contains(&azctl::api::Capability::Dns));
+    match (able.next(), able.next()) {
+        (Some(p), None) => Some(p),
+        _ => None,
+    }
+}
+
+/// The field of a provider's type that picks one of its APIs (its first choice field), with the
+/// choices; none when its type has none.
+#[must_use]
+pub fn api_choice(p: &azctl::api::ProviderView) -> Option<(&str, &[String])> {
+    p.choices.iter().next().map(|(k, v)| (k.as_str(), v.as_slice()))
+}
 
 // ==== the documents ====
 
-/// `dns check`: which API answers the configured token.
+/// `dns check`: which of the DNS provider's APIs answers its token.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DnsCheckDoc {
-    /// The API in use (`legacy` or `cloud`).
+    /// The DNS provider (its name in the environment).
+    pub provider: String,
+    /// Its type.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The provider's field that picks the API (empty: one API).
+    pub field: String,
+    /// The API the field picks now.
     pub configured: String,
     /// The failover zone asked for (none: not configured).
     pub zone_id: Option<String>,
@@ -92,12 +130,12 @@ pub struct NodeFirewall {
     pub block: String,
     /// Its public IPv4.
     pub ip: Option<String>,
-    /// `robot`, `cloud` or `none`.
-    pub hetzner_kind: String,
-    /// Robot's or the Cloud Firewall's state in words.
-    pub hetzner_state: String,
-    /// Hetzner's firewall is in front of it (none: not known).
-    pub hetzner_active: Option<bool>,
+    /// The provider whose server it is (its name), or `none`.
+    pub provider: String,
+    /// The provider's firewall's state in words.
+    pub provider_state: String,
+    /// The provider's firewall is in front of it (none: not known).
+    pub provider_active: Option<bool>,
     /// What the node says: `on` (always, since the firewall has no switch), else `off` or
     /// `failed` on an image from before.
     pub node_state: Option<String>,
@@ -105,7 +143,7 @@ pub struct NodeFirewall {
     pub admin_from: Vec<String>,
     /// Why it is not on, or why the node did not answer.
     pub node_error: Option<String>,
-    /// `both`, `hetzner`, `node`, `neither` or `unknown`.
+    /// `both`, `provider`, `node`, `neither` or `unknown`.
     pub protection: String,
 }
 
@@ -257,7 +295,7 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
             "" => 1400,
             m => m
                 .parse()
-                .map_err(|_| "the MTU is a number (the vSwitch carries 1400)".to_string())?,
+                .map_err(|_| "the MTU is a number (1400 fits most private networks)".to_string())?,
         };
         args.extend([
             "--vlan".to_string(),
@@ -322,14 +360,15 @@ pub fn forget_request(name: &str, node: &str) -> Result<ActionRequest, String> {
     })
 }
 
-/// `config set hetzner.dns_api <api>`.
+/// `providers set <provider> --set <field>=<value>`: one field of a provider that is no secret.
 #[must_use]
-pub fn dns_api_args(api: &str) -> Vec<String> {
+pub fn provider_set_args(provider: &str, field: &str, value: &str) -> Vec<String> {
     vec![
-        "config".into(),
+        "providers".into(),
         "set".into(),
-        "hetzner.dns_api".into(),
-        api.to_string(),
+        provider.to_string(),
+        "--set".into(),
+        format!("{field}={value}"),
     ]
 }
 
@@ -352,16 +391,14 @@ pub mod id {
     pub const STALE: &str = "dns-stale";
 }
 
-fn the_api_in_use(s: &AzCtl) -> String {
-    match s.doc("config").map(|d| &d.body) {
-        Some(Body::Config(c)) if !c.hetzner.dns_api.is_empty() => c.hetzner.dns_api.clone(),
-        _ => "legacy".to_string(),
-    }
-}
-
-/// Settings: the Hetzner DNS API in use, the buttons that set it, and `dns check`.
+/// Settings: the failover domain's DNS provider, the API its type's choice field picks, the
+/// buttons that set it, and `dns check`.
 pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    if !s.filters.providers {
+    let config = match s.doc("config").map(|d| &d.body) {
+        Some(Body::Config(c)) => Some(c),
+        _ => None,
+    };
+    let Some(provider) = dns_provider(config, s.env_or_dev()) else {
         col.add_child(card_help(
             "azctl-network-dns-api",
             "azctl-network-dns-api-tip",
@@ -369,22 +406,41 @@ pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             quiet(tr("azctl-network-dns-no-provider")),
         ));
         return;
-    }
+    };
     let mut body = vcol("min-width: 0px;", Vec::new());
-    let current = the_api_in_use(s);
+    let name = provider.name.as_str();
+    let choice = api_choice(provider);
+    let current = choice
+        .map(|(field, choices)| {
+            provider
+                .fields
+                .get(field)
+                .cloned()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| choices.first().cloned().unwrap_or_default())
+        })
+        .unwrap_or_default();
     body.add_child(facts(vec![
-        ("azctl-network-in-use", current.clone()),
+        ("azctl-network-dns-provider", format!("{name} ({})", provider.label)),
+        ("azctl-network-in-use", if current.is_empty() { "-".to_string() } else { current.clone() }),
         ("azctl-network-it-carries", t("azctl-network-carries-value")),
     ]));
     let mut row = Vec::new();
-    for api in DNS_APIS {
-        let stem = format!("{}-{api}", id::DNS_API_SET);
-        let label = t_args("azctl-network-use-api", &[("api", Arg::from(api))]);
-        row.push(if current == api {
-            unable(&label, "azctl-network-api-in-use", &stem)
-        } else {
-            crate::ui::button_with_tip(&label, &stem, app, Act::SetDnsApi(api), t("azctl-network-use-api-tip"))
-        });
+    if let Some((field, choices)) = choice {
+        for api in choices {
+            let stem = format!("{}-{api}", id::DNS_API_SET);
+            let label = t_args("azctl-network-use-api", &[("api", Arg::from(api.as_str()))]);
+            row.push(if current == *api {
+                unable(&label, "azctl-network-api-in-use", &stem)
+            } else {
+                let act = Act::SetProviderField {
+                    provider: name.to_string(),
+                    field: field.to_string(),
+                    value: api.clone(),
+                };
+                crate::ui::button_with_tip(&label, &stem, app, act, t("azctl-network-use-api-tip"))
+            });
+        }
     }
     row.push(if s.fetching("dns-check") {
         unable("azctl-network-check-api", "azctl-network-check-runs", id::DNS_CHECK_RUN)
@@ -432,7 +488,7 @@ pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 fn protection_badge(p: &str) -> Dom {
     match p {
         "both" => badge(tr("azctl-network-both"), Tone::Ok),
-        "hetzner" => badge(tr("azctl-network-hetzners"), Tone::Ok),
+        "provider" => badge(tr("azctl-network-providers"), Tone::Ok),
         "node" => badge(tr("azctl-network-the-nodes"), Tone::Ok),
         "neither" => badge(tr("azctl-network-neither"), Tone::Bad),
         _ => badge(tr("azctl-word-unknown"), Tone::Warn),
@@ -467,10 +523,10 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 } else {
                     text(admin_from_words(n))
                 };
-                let provider = if n.hetzner_kind == "none" || n.hetzner_kind.is_empty() {
+                let provider = if n.provider == "none" || n.provider.is_empty() {
                     quiet(tr("azctl-network-provider-none"))
                 } else {
-                    text(format!("{} {}", n.hetzner_kind, n.hetzner_state))
+                    text(format!("{} {}", n.provider, n.provider_state))
                 };
                 Row {
                     label: format!("{} {}", n.node, n.protection),
@@ -489,7 +545,7 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         n.block.clone(),
                         n.node_state.clone().unwrap_or_default(),
                         n.admin_from.join(", "),
-                        format!("{} {}", n.hetzner_kind, n.hetzner_state),
+                        format!("{} {}", n.provider, n.provider_state),
                         n.protection.clone(),
                     ],
                     menu: crate::ui::node_menu(&n.node),
@@ -503,7 +559,7 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ("azctl-overview-col-block", 8.0),
                 ("azctl-network-col-node-firewall", 24.0),
                 ("azctl-network-col-admin-from", 22.0),
-                ("azctl-network-col-hetzner", 24.0),
+                ("azctl-network-col-provider", 24.0),
                 ("azctl-network-col-in-front", 12.0),
             ],
             rows,
@@ -673,7 +729,7 @@ fn stale_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// Network, Firewalls & vSwitch: the firewalls and the vSwitch.
 pub fn firewalls(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     firewall_card(col, s, app);
-    // the private network between the servers is a provider's (Hetzner Robot's vSwitch)
+    // the private network between the servers is a provider's
     if s.filters.providers {
         vswitch_card(col, s, app);
     }

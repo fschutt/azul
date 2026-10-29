@@ -275,7 +275,7 @@ impl Page {
                     Fetch::new("capacity", &["capacity"]),
                 ];
                 if f.providers {
-                    v.push(Fetch::new("hetzner", &["hetzner", "status"]));
+                    v.push(Fetch::new("providers", &["providers", "status"]));
                 }
                 v.push(Fetch::new("buckets", &["bucket", "list"]));
                 v
@@ -481,7 +481,7 @@ const fn section(name: &'static str, title: &'static str) -> Section {
 pub const CAPACITY_SECTIONS: [Section; 4] = [
     section("fill", "azctl-capacity-section-fill"),
     section("growth", "azctl-capacity-section-orders"),
-    section("providers", "azctl-capacity-section-hetzner"),
+    section("providers", "azctl-capacity-section-providers"),
     section("buckets", "azctl-capacity-section-buckets"),
 ];
 

@@ -1468,7 +1468,7 @@ pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
 // ---- providers status: every server provider's view next to ours --------------------------------
 
 /// One server of a provider, with the node it is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerRow {
     #[serde(flatten)]
     pub server: RentedServer,
@@ -1477,7 +1477,7 @@ pub struct ServerRow {
 }
 
 /// One server provider's servers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderServers {
     /// Its name in the environment.
     pub name: String,
@@ -1491,7 +1491,7 @@ pub struct ProviderServers {
 }
 
 /// `azctl providers status`: every server provider's servers next to ours.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusDoc {
     pub providers: Vec<ProviderServers>,
     /// How many API calls it took.

@@ -21,6 +21,7 @@ pub mod encryption;
 pub mod hardware;
 pub mod mapkey;
 pub mod pairing;
+pub mod providers;
 pub mod relkeys;
 pub mod secrets;
 pub mod store;
@@ -208,7 +209,7 @@ pub struct SetupState {
 }
 
 /// The Setup page's sub-pages: the checklist, then one per screen, in [`screens`]' order.
-pub const SECTIONS: [Section; 18] = [
+pub const SECTIONS: [Section; 19] = [
     Section { name: "checklist", title: "azctl-setup-section-checklist" },
     Section { name: "control", title: "azctl-setup-section-control" },
     Section { name: "tables", title: "azctl-setup-section-tables" },
@@ -227,6 +228,7 @@ pub const SECTIONS: [Section; 18] = [
     Section { name: "dns", title: "azctl-setup-section-dns" },
     Section { name: "payments", title: "azctl-setup-section-payments" },
     Section { name: "vouchers", title: "azctl-setup-section-vouchers" },
+    Section { name: "providers", title: "azctl-setup-section-providers" },
 ];
 
 /// The screens, in [`SECTIONS`]' order after the checklist.
@@ -250,6 +252,7 @@ pub fn screens() -> Vec<SetupScreen> {
         crate::golive::setup_screen(crate::golive::Screen::Dns),
         crate::golive::setup_screen(crate::golive::Screen::Payments),
         crate::golive::setup_screen(crate::golive::Screen::Vouchers),
+        providers::screen(),
     ]
 }
 
@@ -519,6 +522,7 @@ pub fn step_title(id: &str) -> &'static str {
         "dns" => "azctl-setup-step-dns",
         "payments" => "azctl-setup-step-payments",
         "vouchers" => "azctl-setup-step-vouchers",
+        "providers" => "azctl-setup-step-providers",
         _ => "azctl-setup-step-unknown",
     }
 }
@@ -544,6 +548,7 @@ pub fn step_help(id: &str) -> &'static str {
         "dns" => "azctl-setup-step-dns-tip",
         "payments" => "azctl-setup-step-payments-tip",
         "vouchers" => "azctl-setup-step-vouchers-tip",
+        "providers" => "azctl-setup-step-providers-tip",
         _ => "azctl-setup-step-unknown-tip",
     }
 }

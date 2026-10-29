@@ -92,7 +92,8 @@ pub enum Body {
     RolloutStatus(RolloutStatusDoc),
     SecretsStatus(SecretsStatusDoc),
     SecretsList(SecretsListDoc),
-    Hetzner(HetznerDoc),
+    /// `providers status`: every server provider's servers next to ours (the library's struct).
+    Providers(azctl::api::ProvidersStatusDoc),
     Config(ConfigDoc),
     DevStatus(DevStatusDoc),
     /// `dev stack status`: each part of the local stack (the library's struct, azctl::api).
@@ -124,7 +125,7 @@ pub enum Body {
     NodeLogs(NodeLogsDoc),
     /// `block placement` (RCLUSTER17): where each block's nodes stand.
     Placement(PlacementDoc),
-    /// `dns check`: which Hetzner DNS API answers the configured token.
+    /// `dns check`: which of the failover domain's DNS provider's APIs answers its token.
     DnsCheck(crate::netops::DnsCheckDoc),
     /// `firewall status`: what stands in front of every node.
     Firewall(crate::netops::FirewallDoc),
@@ -1239,42 +1240,6 @@ pub struct SecretsListDoc {
     pub history_error: Option<String>,
 }
 
-// ==== providers ====
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct HetznerDoc {
-    pub robot: Vec<RobotServer>,
-    pub cloud: Vec<CloudServer>,
-    pub robot_error: Option<String>,
-    pub cloud_error: Option<String>,
-    pub calls: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct RobotServer {
-    pub server_number: i64,
-    pub ip: String,
-    pub product: String,
-    pub dc: String,
-    pub status: String,
-    pub cancelled: bool,
-    pub ours: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct CloudServer {
-    pub id: i64,
-    pub ip: String,
-    #[serde(rename = "type")]
-    pub server_type: String,
-    pub location: String,
-    pub status: String,
-    pub ours: Option<String>,
-}
-
 // ==== settings: config show, dev status ====
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1285,18 +1250,10 @@ pub struct ConfigDoc {
     pub keychain: String,
     pub envs: std::collections::BTreeMap<String, EnvConfig>,
     pub secrets: SecretsConfig,
-    /// `[hetzner]`: which DNS API holds the zones.
-    pub hetzner: HetznerSettings,
     pub effective: Effective,
+    /// The effective environment's providers with their types' capabilities and choices.
+    pub providers: Vec<azctl::api::ProviderView>,
     pub dev: Option<DevSummary>,
-}
-
-/// `config show`'s `hetzner`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct HetznerSettings {
-    /// `legacy` or `cloud`.
-    pub dns_api: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1305,13 +1262,43 @@ pub struct EnvConfig {
     pub turso_url: Option<String>,
     pub domain: Option<String>,
     pub failover_domain: Option<String>,
-    pub hetzner_project: Option<String>,
+    /// The provider that keeps the failover domain's zone (none: the only one that keeps DNS
+    /// records).
+    pub failover_dns: Option<String>,
     pub cloudflare_zone: Option<String>,
     pub token_server: Option<String>,
     pub healthchecks_ping: Option<String>,
     pub admin_port: Option<i64>,
     pub dns: Vec<String>,
     pub ntp: Vec<String>,
+    /// The environment's providers by name: a type and its fields that are no secrets.
+    pub providers: std::collections::BTreeMap<String, ProviderEntry>,
+}
+
+/// A provider as `config show` lists it (ctl.toml's `[envs.<env>.providers.<name>]`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProviderEntry {
+    /// The provider type's id.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Its fields that are no secrets.
+    #[serde(flatten)]
+    pub fields: std::collections::BTreeMap<String, String>,
+}
+
+impl ProviderEntry {
+    /// Its type's schema (none: a type this AzCtl does not know).
+    #[must_use]
+    pub fn schema(&self) -> Option<&'static azctl::api::ProviderType> {
+        azctl::api::provider_types().into_iter().find(|t| t.id == self.kind)
+    }
+
+    /// Whether its type can do `c`.
+    #[must_use]
+    pub fn can(&self, c: azctl::api::Capability) -> bool {
+        self.schema().is_some_and(|t| t.capabilities.contains(&c))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1930,7 +1917,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "locate disk" => Body::LocateDisk(read(v)?),
         "secrets status" => Body::SecretsStatus(read(v)?),
         "secrets list" => Body::SecretsList(read(v)?),
-        "hetzner status" => Body::Hetzner(read(v)?),
+        "providers status" => Body::Providers(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
         "dev stack status" => Body::StackStatus(read(v)?),
@@ -2493,8 +2480,8 @@ fn command_name(quoted: &str) -> String {
 /// command to type, `azctl prepares ...` is a sentence about azctl.
 pub const AZCTL_COMMANDS: [&str; 40] = [
     "alert", "alerts", "authority", "backup", "block", "build", "cert", "check", "config", "dev",
-    "disk", "dns", "drives", "finance", "firewall", "hetzner", "image", "init", "logs", "map",
-    "net", "node", "offsite", "overflow", "payments", "prices", "release", "repair", "reports",
+    "disk", "dns", "drives", "finance", "firewall", "image", "init", "logs", "map", "net", "node",
+    "offsite", "overflow", "payments", "prices", "providers", "release", "repair", "reports",
     "rollout", "schema", "scrub", "secrets", "selftest", "server", "speed", "status", "test",
     "trial", "vswitch",
 ];

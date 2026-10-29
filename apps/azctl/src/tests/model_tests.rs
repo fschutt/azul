@@ -21,7 +21,7 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("status-b1", fixture!("status-b1.json"), 0),
     ("connections", fixture!("connections.json"), 0),
     ("capacity", fixture!("capacity.json"), 0),
-    ("hetzner-status", fixture!("hetzner-status.json"), 0),
+    ("providers-status", fixture!("providers-status.json"), 0),
     ("logs", fixture!("logs.json"), 0),
     ("trace", fixture!("trace.json"), 0),
     ("disks", fixture!("disks.json"), 0),
@@ -628,11 +628,12 @@ fn releases_settings_and_providers() {
     assert_eq!(d.nodes[0].admin.as_ref().and_then(|a| a.role.as_deref()), Some("leader"));
     assert!(d.nodes[1].admin.is_none());
     assert_eq!(d.services.len(), 4);
-    let Body::Hetzner(h) = doc(fixture!("hetzner-status.json")).body else {
-        panic!("not a hetzner document")
+    let Body::Providers(p) = doc(fixture!("providers-status.json")).body else {
+        panic!("not a providers document")
     };
-    assert_eq!(h.robot[0].ours.as_deref(), Some("n1"));
-    assert_eq!(h.cloud[0].server_type, "cx32");
+    assert_eq!(p.providers[0].servers[0].ours.as_deref(), Some("n1"));
+    assert_eq!(p.providers[1].servers[0].server.product, "small-2");
+    assert_eq!(p.providers[1].servers[0].server.kind, azctl::api::ServerKind::Virtual);
 }
 
 #[test]
@@ -862,7 +863,7 @@ fn every_way_azctl_quotes_a_command_reads_without_it() {
             "test alert recorded: the watcher sends it on its next run (within 5 minutes)",
         ),
         (
-            "the cloud API holds the failover zone and the configured legacy API does not: `azctl config set hetzner.dns_api cloud`",
+            "the cloud API holds the failover zone and the configured legacy API does not: `azctl providers set dns1 --set api=cloud`",
             "the cloud API holds the failover zone and the configured legacy API does not",
         ),
         // other quoted words stay; only the command and its separator go
@@ -875,8 +876,8 @@ fn every_way_azctl_quotes_a_command_reads_without_it() {
             "only the token stands in front of them (node.toml [firewall] enabled = true)",
         ),
         (
-            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall.",
-            "Turn on the node firewall or configure the provider's (Robot) firewall.",
+            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's firewall.",
+            "Turn on the node firewall or configure the provider's firewall.",
         ),
         // a lead word that only introduced the command goes with it
         (

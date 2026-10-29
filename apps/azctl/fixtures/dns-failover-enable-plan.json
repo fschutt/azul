@@ -1,5 +1,5 @@
 {"contract":1,"command":"dns failover enable","env":"dev","at":1759900000,"action":"dns failover enable","dry_run":true,
  "summary":"Switch the failover domain azlin-dns-failover.com on (D36)",
- "steps":["lb sync: the node records n1, n2, n3 at Hetzner DNS","cert issue --failover: the certificate for *.azlin-dns-failover.com, azlin-dns-failover.com","node_config failover_domain = azlin-dns-failover.com, signed: the token server lists failover URLs"],
+ "steps":["dns1 zone fz1: an A record n<ID>.azlin-dns-failover.com per node, TTL 1 day (3 wanted, 0 there)","cert issue --failover: the certificate for *.azlin-dns-failover.com, azlin-dns-failover.com","node_config failover_domain = azlin-dns-failover.com, signed: the token server lists failover URLs"],
  "warnings":["Let's Encrypt issues at most 5 certificates for the same names per week"],"costs_money":false,"destructive":false,"done":false,
  "details":{"domain":"azlin-dns-failover.com","on":false},"result":null}
