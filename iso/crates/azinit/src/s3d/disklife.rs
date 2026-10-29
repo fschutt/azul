@@ -717,7 +717,9 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 
 /// Bytes of live data on the disk: v1 pieces, plus the shards the shard store holds there when it
 /// has the disk open. A disk the map does not place (out, or not listed) holds no shard the
-/// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty.
+/// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty, and
+/// so does a disk with shard volumes while the node holds no map yet to say whether they count
+/// (a fresh start, a map cache that was refused).
 async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
     let v1 = blocking(move || {
@@ -735,9 +737,24 @@ async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) ->
                 1
             })
         }
+        (_, None) if node.control.map().and_then(|m| m.current()).is_none() => {
+            uncounted_volumes(d).await
+        }
         _ => 0,
     };
     v1.saturating_add(v2)
+}
+
+/// 1 when the disk's shard directory holds volumes (or cannot be listed), else 0: shards the
+/// store does not count right now, which a wipe must not take.
+async fn uncounted_volumes(d: &DataDisk) -> u64 {
+    let shards = super::store::shard::volume::shard_dir(&d.dir);
+    blocking(move || super::store::shard::volume::volume_numbers(&shards))
+        .await
+        .map_or(1, |v| match v {
+            Ok(numbers) => u64::from(!numbers.is_empty()),
+            Err(_) => 1,
+        })
 }
 
 /// `POST /admin/disks/burnin`: the checks, the wipe, the start. Errors are (HTTP status, why).
