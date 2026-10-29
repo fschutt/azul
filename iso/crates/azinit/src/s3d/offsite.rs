@@ -2838,6 +2838,10 @@ fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
 #[path = "offsite_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "review27/offsite.rs"]
+mod review27;
+
 #[path = "offsite_audit.rs"]
 pub mod audit;
 
