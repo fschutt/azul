@@ -105,6 +105,13 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
                 Err(why) => golive::refuse(s, &why),
             }
         }
+        GAct::PlanBackupRestore => golive::plan(
+            app,
+            s,
+            info,
+            Plan::BackupRestore,
+            &Call::BackupRestore { dry_run: true },
+        ),
         _ => {}
     }
 }
@@ -230,6 +237,12 @@ fn drill_card(s: &AzCtl, app: &RefAny, d: Option<&BackupsDoc>) -> Dom {
     if let Some(Reply::BackupDrill(rep)) = golive::reply(s, golive::BACKUP_DRILL_KEY) {
         body.add_child(drill_tables(rep));
     }
+    // the real restore, after a lost control database: planned (opened, proven, the target
+    // checked empty) and confirmed
+    body.add_child(form_row(vec![
+        golive::button("azctl-golive-backups-restore", "golive-backup-restore", app, GAct::PlanBackupRestore),
+        info("azctl-golive-backups-restore-why"),
+    ]));
     card_help("azctl-golive-backups-drill-title", "azctl-golive-backups-drill-help", Vec::new(), body)
 }
 

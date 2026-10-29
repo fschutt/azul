@@ -290,6 +290,87 @@ pub fn golive_backup_drill(io: Io, env: Option<&str>) -> Result<DrillReport, Fai
     })
 }
 
+/// The newest export here restored into the environment's control database (DOCS27 #3): the
+/// plan opens it, proves it loads (as the drill does) and names what it holds and where it goes;
+/// the run writes it. Only into a database that holds no rows: a database that lost its tables
+/// (a new one under the old name, OFFSITE.md "Restore"), never over one in use.
+pub fn golive_backup_restore(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        let file = super::backup::newest_here(&env).ok_or_else(|| {
+            super::out::err(
+                super::out::NOT_FOUND,
+                "no export on this computer yet: back up first, or put one into the backups folder",
+            )
+        })?;
+        let data = std::fs::read(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+        let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
+        let drill = super::backup::drill(&ex)?;
+        let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
+        let mut a = Action::new(
+            "golive backup-restore",
+            dry_run,
+            format!(
+                "Restore the control database of {env} from the export of {}",
+                azlin_proto::time::ymd(ex.made_at)
+            ),
+        );
+        a.destructive = true;
+        a.steps.push(format!(
+            "open {} (made {} in {}): {} tables, {rows} rows, every table loads and matches its digest",
+            file.display(),
+            azlin_proto::time::rfc3339(ex.made_at),
+            ex.env,
+            ex.tables.len()
+        ));
+        a.steps.push(format!(
+            "write every table into {env}'s control database, the indexes and triggers after the rows"
+        ));
+        a.steps.push("then new database tokens for the token server, the watcher and the nodes (OFFSITE.md, Restore)".to_string());
+        anyhow::ensure!(
+            drill.ok,
+            "the export does not load as it was made: {} tables do not match their digest",
+            drill.tables.iter().filter(|t| !t.matches).count()
+        );
+        if ex.env != env {
+            a.warnings.push(format!(
+                "the export was made in {}, not {env}",
+                ex.env
+            ));
+        }
+        let ctl = super::ctl_for(&cfg, &env).await?;
+        let mut existing = 0u64;
+        for t in &ex.tables {
+            let q = format!(
+                "select count(*) as n from {}",
+                super::backup::quote_ident(&t.name)
+            );
+            if let Ok(r) = ctl.client.query(&q, vec![]).await {
+                existing = existing.saturating_add(r.first().map_or(0, |r| r.i64("n").max(0) as u64));
+            }
+        }
+        if existing > 0 {
+            return Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "{env}'s control database holds {existing} rows: a restore goes into a new, empty database under the same name (OFFSITE.md, Restore), never over one in use"
+                ),
+            ));
+        }
+        if dry_run {
+            return Ok(a);
+        }
+        let written = super::backup::restore_into(&ctl.client, &ex, false).await?;
+        a.finish(serde_json::json!({
+            "file": file.display().to_string(),
+            "made_at": ex.made_at,
+            "tables": ex.tables.len(),
+            "rows": written,
+        }));
+        Ok(a)
+    })
+}
+
 /// The daily export at `at` (`HH:MM`) keeping `keep_days` days, written and started on this
 /// computer; the plan changes nothing.
 pub fn golive_backup_schedule(

@@ -576,6 +576,8 @@ pub enum Call {
     BackupNow,
     BackupDrill,
     BackupSchedule { at: String, keep_days: u32, dry_run: bool },
+    /// The newest export here restored into the environment's control database (only an empty one).
+    BackupRestore { dry_run: bool },
     Drill,
     DrillStep { step: DrillStep, node: Option<String>, dry_run: bool },
     Vouchers { request: azctl::api::VoucherRequest, pdf: String, dry_run: bool },
@@ -684,6 +686,7 @@ impl Call {
                 keep_days: days.parse().ok()?,
                 dry_run: d,
             },
+            (["backup-restore"], Some(d)) => Call::BackupRestore { dry_run: d },
             (["drill"], None) => Call::Drill,
             (["drill-step", step, node @ ..], d) if node.len() <= 1 => Call::DrillStep {
                 step: drill_step(step)?,
@@ -745,6 +748,7 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 push(&["backup-schedule", at, &keep_days.to_string(), flag(*dry_run)]);
             }
+            Call::BackupRestore { dry_run } => push(&["backup-restore", flag(*dry_run)]),
             Call::Drill => push(&["drill"]),
             Call::DrillStep { step, node, dry_run } => {
                 push(&["drill-step", drill_word(*step), node.as_deref().unwrap_or("-")]);
@@ -792,6 +796,7 @@ impl Call {
             Call::BackupNow => "golive backup-now",
             Call::BackupDrill => "golive backup-drill",
             Call::BackupSchedule { .. } => "golive backup-schedule",
+            Call::BackupRestore { .. } => "golive backup-restore",
             Call::Drill => "golive drill",
             Call::DrillStep { .. } => "golive drill-step",
             Call::Vouchers { .. } => "golive vouchers",
@@ -841,6 +846,7 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 Reply::Action(api::golive_backup_schedule(io, env, at, *keep_days, *dry_run)?)
             }
+            Call::BackupRestore { dry_run } => Reply::Action(api::golive_backup_restore(io, env, *dry_run)?),
             Call::Drill => Reply::Drill(api::golive_drill(io, env)?),
             Call::DrillStep { step, node, dry_run } => {
                 Reply::Action(api::golive_drill_step(io, env, *step, node.as_deref(), *dry_run)?)
@@ -881,6 +887,7 @@ pub enum Plan {
     DnsSync,
     DnsRdns,
     BackupSchedule,
+    BackupRestore,
     DrillRestore,
     DrillCleanup,
     Vouchers,
@@ -897,6 +904,7 @@ impl Plan {
             Plan::DnsSync => "golive dns-sync",
             Plan::DnsRdns => "golive dns-rdns",
             Plan::BackupSchedule => "golive backup-schedule",
+            Plan::BackupRestore => "golive backup-restore",
             Plan::DrillRestore => "golive drill-restore",
             Plan::DrillCleanup => "golive drill-cleanup",
             Plan::Vouchers => "golive vouchers",
@@ -906,7 +914,10 @@ impl Plan {
     /// Whether the run waits on servers or Cloudflare: its progress shows and it can be cancelled.
     #[must_use]
     pub fn long_running(self) -> bool {
-        matches!(self, Plan::WorkerDeploy | Plan::DrillRestore | Plan::DnsSync)
+        matches!(
+            self,
+            Plan::WorkerDeploy | Plan::DrillRestore | Plan::DnsSync | Plan::BackupRestore
+        )
     }
 }
 
@@ -938,6 +949,7 @@ pub fn action_words(label: &str) -> Option<String> {
         "golive payments-public" => "azctl-golive-job-payments-public",
         "golive secret-set" => "azctl-golive-job-secret-set",
         "golive backup-schedule" => "azctl-golive-job-backup-schedule",
+        "golive backup-restore" => "azctl-golive-job-backup-restore",
         "golive drill-step" => "azctl-golive-job-drill-step",
         "golive drill-restore" => "azctl-golive-job-drill-restore",
         "golive drill-cleanup" => "azctl-golive-job-drill-cleanup",
@@ -1122,6 +1134,7 @@ pub enum GAct {
     BackupNow,
     BackupDrill,
     PlanBackupSchedule,
+    PlanBackupRestore,
     // the restore drill
     DrillStep(DrillStep),
     /// The Add-server wizard, filled in to put a server in the drill's server's place.
@@ -1148,7 +1161,9 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: GAct)
         GAct::PaymentsMode { .. } | GAct::PaymentsSecret { .. } | GAct::PaymentsPublic | GAct::WebhookTest(_) => {
             crate::golive_payments::act(app, s, info, &a);
         }
-        GAct::BackupNow | GAct::BackupDrill | GAct::PlanBackupSchedule => crate::golive_backups::act(app, s, info, &a),
+        GAct::BackupNow | GAct::BackupDrill | GAct::PlanBackupSchedule | GAct::PlanBackupRestore => {
+            crate::golive_backups::act(app, s, info, &a)
+        }
         GAct::DrillStep(_) | GAct::DrillReplaceWizard => crate::golive_drill::act(app, s, info, &a),
         GAct::VoucherSheet | GAct::CashKey | GAct::CashAddress => crate::golive_vouchers::act(app, s, info, &a),
         GAct::Screen(sc) => crate::act_on(app, s, info, sc.act()),
