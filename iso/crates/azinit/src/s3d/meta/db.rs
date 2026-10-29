@@ -1250,6 +1250,20 @@ impl MetaDb {
         load_version(&tx, bucket, key, version)
     }
 
+    /// The share a version's bytes are charged to (S14), none for the bucket's owner or a
+    /// version that is not there: what the off-site copy's sidecar keeps (n34).
+    pub fn writer(&self, bucket: &str, key: &str, version: u64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "select writer from objects where bucket=?1 and key=?2 and version=?3",
+                params![bucket, key, sql_u64(version)],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// When a version was deleted: `Some(None)` while it is current, `Some(Some(t))` for a
     /// tombstone, None when the version is not there (purged). Reads only the objects table, so
     /// it works on any snapshot.

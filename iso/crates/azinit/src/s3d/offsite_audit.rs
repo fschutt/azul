@@ -232,10 +232,12 @@ async fn read_back(
     meta: &ObjectMeta,
     path: &str,
 ) -> Result<Result<u64, GapKind>, String> {
-    let side = dav
-        .get(&sidecar_path(path), None, SMALL_MAX)
-        .await
-        .map_err(dav_err)?;
+    let side = match dav.get_meta(&sidecar_path(path), SMALL_MAX).await {
+        Ok(side) => side,
+        // a sidecar that does not open under the key is damaged as one that does not parse
+        Err(DavError::Sealed(e)) => return Ok(Err(GapKind::Damaged(e))),
+        Err(e) => return Err(dav_err(e)),
+    };
     let Some(side) = side else {
         return Ok(Err(GapKind::NoSidecar));
     };

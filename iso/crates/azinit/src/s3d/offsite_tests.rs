@@ -453,6 +453,14 @@ impl Source for Mem {
         self.group.lock().unwrap().clone()
     }
 
+    fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
+        self.db
+            .lock()
+            .unwrap()
+            .writer(&row.bucket, &row.key, row.version)
+            .map_err(|e| e.to_string())
+    }
+
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
         if self.broken.lock().unwrap().contains(&meta.version) {
             let half = Ok(Bytes::from_static(b"p"));
@@ -580,6 +588,140 @@ async fn the_newest_verified_snapshot_goes_off_site_with_its_hash() {
     );
 }
 
+/// The key node.toml's `[offsite] key` names in the sealed tests.
+const SEAL_KEY: [u8; 32] = [0x42; 32];
+
+fn sealed_client(url: &str) -> DavClient {
+    crate::util::install_crypto_provider();
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url.into()),
+        user: Some("u1".into()),
+        password: Some("pw".into()),
+        key: Some(azlin_proto::b64(&SEAL_KEY)),
+        ..Default::default()
+    };
+    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+}
+
+/// M28: with `[offsite] key` nothing but the objects' own bytes (the client's ciphertext) reaches
+/// the provider in the clear: the sidecars (bucket, key, headers, writer), the cursor (the last
+/// key copied) and the metadata snapshots are sealed. The server opens them again, a client
+/// without the key cannot, and the audit reads the sealed sidecars back and finds the copy whole.
+/// n34: a share's write keeps its writer in its sidecar.
+#[tokio::test]
+async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
+    let (url, dav) = dav_server().await;
+    let c = sealed_client(&url);
+    let src = Mem::new();
+    let own = src.put_md5("photos/secret name.jpg", b"the client's ciphertext", 100);
+    let r = src.apply(RaftRequest::Charged {
+        share: "s1".into(),
+        cap_bytes: 1 << 30,
+        inner: Box::new(RaftRequest::Put {
+            bucket: "b".into(),
+            key: "shared/written by s1.txt".into(),
+            meta: ObjectMeta {
+                size: 3,
+                etag: "e".into(),
+                created_at: 101,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        }),
+    });
+    let RaftResponse::Written { version: shared, .. } = r else {
+        panic!("{r:?}")
+    };
+    src.bytes.lock().unwrap().insert(shared, b"s1!".to_vec());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("snap-7.db");
+    std::fs::write(&file, b"sqlite bytes naming photos/secret name.jpg").unwrap();
+    *src.snapshot.lock().unwrap() = Some(crate::s3d::meta::sm::VerifiedSnapshot {
+        path: file.clone(),
+        index: Some(7),
+        blake3: "ab".into(),
+    });
+    let mut st = CopyState::default();
+    let done = round(&src, &c, &mut st, 5000).await.unwrap();
+    assert_eq!(done.objects, 2);
+    assert!(
+        !dir.path().join(SEALING_FILE).exists(),
+        "the sealed snapshot's file beside the snapshot is gone"
+    );
+    let files = dav.lock().unwrap().files.clone();
+    assert!(files.len() >= 6, "{:?}", files.keys());
+    for (path, bytes) in &files {
+        if path.ends_with(".obj") {
+            continue;
+        }
+        assert!(seal::is_sealed(bytes), "{path} is not sealed");
+        let text = String::from_utf8_lossy(bytes);
+        for clear in ["secret name", "written by", "\"s1\"", "\"bucket\""] {
+            assert!(!text.contains(clear), "{path} carries {clear} in the clear");
+        }
+    }
+    // the server opens them: the cursor, the sidecars with the writer, the snapshot
+    let back = load_remote_state(&c).await.unwrap().expect("the cursor");
+    assert_eq!(back.cursor, st.cursor);
+    let side = |v: u64, key: &str| sidecar_path(&object_path("b", key, v));
+    let own_side: Sidecar = serde_json::from_slice(
+        &c.get_meta(&side(own, "photos/secret name.jpg"), 1 << 20)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(own_side.key, "photos/secret name.jpg");
+    assert_eq!(own_side.writer, None, "the owner's");
+    let shared_side: Sidecar = serde_json::from_slice(
+        &c.get_meta(&side(shared, "shared/written by s1.txt"), 1 << 20)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(shared_side.writer.as_deref(), Some("s1"), "n34");
+    let snap = c.get(&snapshot_path(7), None, 1 << 20).await.unwrap().unwrap();
+    assert_eq!(
+        seal::open(Some(&SEAL_KEY), &snapshot_path(7), &snap).unwrap(),
+        b"sqlite bytes naming photos/secret name.jpg"
+    );
+    // a client without the key reads nothing of it
+    let e = client(&url).get_meta(CURSOR, 1 << 20).await.unwrap_err();
+    assert!(matches!(e, DavError::Sealed(_)), "{e:?}");
+    // the audit opens the sealed sidecars and finds the copy whole
+    let s = audit_pass(&src, &c, &mut st, 6000, &audit_all()).await;
+    assert_eq!((s.checked, s.found), (2, 0), "{s:?}");
+    // a sidecar swapped into another object's place does not open there: a gap, written again
+    let (a, b) = (
+        format!("/copy/{}", side(own, "photos/secret name.jpg")),
+        format!("/copy/{}", side(shared, "shared/written by s1.txt")),
+    );
+    {
+        let mut d = dav.lock().unwrap();
+        let other = d.files.get(&b).cloned().unwrap();
+        d.files.insert(a.clone(), other);
+    }
+    let s = audit_pass(&src, &c, &mut st, 7000, &audit_all()).await;
+    assert_eq!(s.found, 1, "{s:?}");
+    assert!(matches!(s.gaps[0].kind, audit::GapKind::Damaged(_)), "{s:?}");
+}
+
+/// Sidecars written before n34 have no writer: they read as the owner's.
+#[test]
+fn a_sidecar_from_before_the_writer_reads_as_the_owners() {
+    let old = r#"{"bucket":"b","key":"k","version":3,"size":1,"etag":"e","content_type":null,"user_meta":[],"created_at":0,"deleted_at":null,"cache_control":null,"content_disposition":null,"content_encoding":null}"#;
+    let s: Sidecar = serde_json::from_str(old).unwrap();
+    assert_eq!(s.writer, None);
+    let mut with = s.clone();
+    with.writer = Some("s1".into());
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(text.contains(r#""writer":"s1""#), "{text}");
+    assert!(!serde_json::to_string(&s).unwrap().contains("writer"));
+}
+
 #[test]
 fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
     let side = |key: &str, version: u64, deleted: Option<i64>| Sidecar {
@@ -595,6 +737,7 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
         cache_control: None,
         content_disposition: None,
         content_encoding: None,
+        writer: None,
     };
     let all = vec![
         side("a", 1, Some(5)),
@@ -979,6 +1122,7 @@ fn gen_side(key: &str, version: u64, deleted: Option<i64>) -> Sidecar {
         cache_control: None,
         content_disposition: None,
         content_encoding: None,
+        writer: None,
     }
 }
 

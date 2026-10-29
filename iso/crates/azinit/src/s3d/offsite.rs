@@ -66,6 +66,8 @@ const KEEP_SNAPSHOTS: usize = 48;
 const CURSOR: &str = "cursor.json";
 /// The copier's state on this server, in the metadata group's directory.
 pub const STATE_FILE: &str = "offsite.json";
+/// A snapshot on its way into the copy, sealed, beside the snapshots (M28).
+const SEALING_FILE: &str = "offsite-sealing.tmp";
 /// Time limit of a small request (a sidecar, a listing, a delete).
 const SMALL_SECS: u64 = 30;
 /// The slowest upload rate an object's time limit allows for, bytes per second.
@@ -117,6 +119,10 @@ pub enum DavError {
     /// The target is not a WebDAV server the copy can use.
     #[error("the off-site target {0}")]
     Unusable(String),
+    /// A sealed file of the copy did not open (M28): another key, damage, or another file's
+    /// place.
+    #[error("{0}")]
+    Sealed(String),
 }
 
 /// What [`DavClient::probe`] found: the target's WebDAV compliance classes (OPTIONS' DAV header)
@@ -192,6 +198,8 @@ pub struct DavClient {
     ready: AtomicBool,
     /// What the last probe found.
     caps: Mutex<Option<Capabilities>>,
+    /// `[offsite] key`: the copy's metadata is sealed under it (M28, [`seal`]).
+    seal: Option<[u8; 32]>,
 }
 
 impl DavClient {
@@ -232,6 +240,7 @@ impl DavClient {
             dirs: Mutex::new(HashSet::new()),
             ready: AtomicBool::new(false),
             caps: Mutex::new(None),
+            seal: seal::key_of(cfg)?,
         })
     }
 
@@ -251,7 +260,34 @@ impl DavClient {
             dirs: Mutex::new(HashSet::new()),
             ready: AtomicBool::new(false),
             caps: Mutex::new(None),
+            seal: self.seal,
         }
+    }
+
+    /// The key the copy's metadata is sealed under, when node.toml names one.
+    pub fn seal_key(&self) -> Option<&[u8; 32]> {
+        self.seal.as_ref()
+    }
+
+    /// Puts a metadata file (a sidecar, the cursor), sealed for `path` when there is a key.
+    pub async fn put_meta(&self, path: &str, plain: &[u8]) -> Result<(), DavError> {
+        let bytes = match &self.seal {
+            Some(k) => seal::seal(k, path, plain),
+            None => plain.to_vec(),
+        };
+        self.put_bytes(path, Bytes::from(bytes)).await
+    }
+
+    /// Reads a metadata file: opened when sealed, as it is when written before the key. None
+    /// when the copy does not have it.
+    pub async fn get_meta(&self, path: &str, max: usize) -> Result<Option<Bytes>, DavError> {
+        let room = usize::try_from(seal::sealed_len(max as u64)).unwrap_or(usize::MAX);
+        let Some(data) = self.get(path, None, room).await? else {
+            return Ok(None);
+        };
+        seal::open(self.seal.as_ref(), path, &data)
+            .map(|b| Some(Bytes::from(b)))
+            .map_err(DavError::Sealed)
     }
 
     fn method(method: &str) -> Result<reqwest::Method, DavError> {
@@ -715,10 +751,14 @@ pub struct Sidecar {
     pub cache_control: Option<String>,
     pub content_disposition: Option<String>,
     pub content_encoding: Option<String>,
+    /// The share that wrote the version and whose cap its bytes count against (S14); none for
+    /// the bucket's owner. A restore charges the share again (n34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
 }
 
 impl Sidecar {
-    fn of(row: &VersionRow, m: &ObjectMeta) -> Sidecar {
+    fn of(row: &VersionRow, m: &ObjectMeta, writer: Option<String>) -> Sidecar {
         Sidecar {
             bucket: row.bucket.clone(),
             key: row.key.clone(),
@@ -732,6 +772,7 @@ impl Sidecar {
             cache_control: m.cache_control.clone(),
             content_disposition: m.content_disposition.clone(),
             content_encoding: m.content_encoding.clone(),
+            writer,
         }
     }
 }
@@ -1042,9 +1083,10 @@ async fn copy_version<S: Source + ?Sized>(
     dav.rename(&part, &path)
         .await
         .map_err(|e| CopyFailure::Target(dav_err(e)))?;
-    let side = serde_json::to_vec(&Sidecar::of(row, meta))
+    let writer = src.writer(row).map_err(CopyFailure::Source)?;
+    let side = serde_json::to_vec(&Sidecar::of(row, meta, writer))
         .map_err(|e| CopyFailure::Target(e.to_string()))?;
-    dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
+    dav.put_meta(&sidecar_path(&path), &side)
         .await
         .map_err(|e| CopyFailure::Target(dav_err(e)))
 }
@@ -1118,6 +1160,10 @@ pub trait Source: Send + Sync {
     fn group_id(&self) -> Option<String> {
         None
     }
+    /// The share that wrote the version (S14); none for the bucket's owner.
+    fn writer(&self, _row: &VersionRow) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 impl Source for Node {
@@ -1156,6 +1202,13 @@ impl Source for Node {
 
     fn group_id(&self) -> Option<String> {
         self.sm.lock().group_id()
+    }
+
+    fn writer(&self, row: &VersionRow) -> Result<Option<String>, String> {
+        self.sm
+            .lock()
+            .writer(&row.bucket, &row.key, row.version)
+            .map_err(|e| e.to_string())
     }
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
@@ -1339,7 +1392,7 @@ pub async fn round_within<S: Source + ?Sized>(
         || before.last_error.is_some();
     if changed {
         let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
-        dav.put_bytes(CURSOR, Bytes::from(cursor))
+        dav.put_meta(CURSOR, &cursor)
             .await
             .map_err(dav_err)?;
     }
@@ -1352,16 +1405,44 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
     let Some(index) = s.index else {
         return Ok(());
     };
-    let file = tokio::fs::File::open(&s.path)
-        .await
-        .map_err(|e| format!("{}: {e}", s.path.display()))?;
-    let size = file.metadata().await.map_err(|e| e.to_string())?.len();
     let path = snapshot_path(index);
-    dav.put_stream(&path, file_stream(file), size)
+    let plain_size = tokio::fs::metadata(&s.path)
         .await
-        .map_err(dav_err)?;
-    let info = json!({ "index": index, "blake3": s.blake3, "size": size, "at": now });
-    dav.put_bytes(&sidecar_path(&path), Bytes::from(info.to_string()))
+        .map_err(|e| format!("{}: {e}", s.path.display()))?
+        .len();
+    // sealed (M28) into a file beside the snapshot first: a snapshot can be larger than memory.
+    // Its name does not start with `snap-`, so the snapshots' own pruning leaves it alone
+    let sealed = match dav.seal_key() {
+        Some(key) => {
+            let (key, from, to) = (*key, s.path.clone(), s.path.with_file_name(SEALING_FILE));
+            let p = path.clone();
+            let sealed_to = to.clone();
+            tokio::task::spawn_blocking(move || seal::seal_file(&key, &p, &from, &sealed_to))
+                .await
+                .map_err(|e| e.to_string())??;
+            Some(to)
+        }
+        None => None,
+    };
+    let source = sealed.clone().unwrap_or_else(|| s.path.clone());
+    let sent = async {
+        let file = tokio::fs::File::open(&source)
+            .await
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        let size = file.metadata().await.map_err(|e| e.to_string())?.len();
+        dav.put_stream(&path, file_stream(file), size)
+            .await
+            .map_err(dav_err)
+    }
+    .await;
+    if let Some(t) = &sealed {
+        if let Err(e) = std::fs::remove_file(t) {
+            log::warn!(target: "azlin::offsite", "{}: {e}", t.display());
+        }
+    }
+    sent?;
+    let info = json!({ "index": index, "blake3": s.blake3, "size": plain_size, "at": now });
+    dav.put_meta(&sidecar_path(&path), info.to_string().as_bytes())
         .await
         .map_err(dav_err)?;
     let mut snaps: Vec<String> = dav
@@ -1400,7 +1481,7 @@ fn file_stream(f: tokio::fs::File) -> BodyStream {
 
 /// The cursor the copy holds, for a copier without local state.
 pub async fn load_remote_state(dav: &DavClient) -> Result<Option<CopyState>, String> {
-    match dav.get(CURSOR, None, SMALL_MAX).await.map_err(dav_err)? {
+    match dav.get_meta(CURSOR, SMALL_MAX).await.map_err(dav_err)? {
         Some(b) => serde_json::from_slice(&b)
             .map(Some)
             .map_err(|e| format!("{CURSOR}: {e}")),
@@ -1933,12 +2014,23 @@ async fn snapshot_tombstones(
         .parse()
         .map_err(|_| format!("{newest}: no index"))?;
     let local = node.meta_paths.dir.join("restore-snapshot.db");
+    let at = format!("meta/{newest}");
     let body = dav
-        .get_stream(&format!("meta/{newest}"), 1 << 40)
+        .get_stream(&at, 1 << 40)
         .await
         .map_err(dav_err)?
         .ok_or("the snapshot vanished")?;
     write_stream(&local, body).await?;
+    // a sealed snapshot (M28) opens into a file of its own, which takes the download's place
+    let opened = node.meta_paths.dir.join("restore-snapshot.open");
+    let (key, from, to) = (dav.seal_key().copied(), local.clone(), opened.clone());
+    let was_sealed =
+        tokio::task::spawn_blocking(move || seal::open_file(key.as_ref(), &at, &from, &to))
+            .await
+            .map_err(|e| e.to_string())??;
+    if was_sealed {
+        std::fs::rename(&opened, &local).map_err(|e| format!("{}: {e}", local.display()))?;
+    }
     let path = local.clone();
     let keys: Vec<(String, String, u64)> = sides
         .iter()
@@ -1986,7 +2078,7 @@ async fn group_sidecars(node: &Node, dav: &DavClient) -> Result<Vec<Sidecar>, St
                     continue;
                 }
                 let Some(raw) = dav
-                    .get(&format!("{dir}{name}"), None, SMALL_MAX)
+                    .get_meta(&format!("{dir}{name}"), SMALL_MAX)
                     .await
                     .map_err(dav_err)?
                 else {
@@ -2144,7 +2236,11 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
         content_encoding: s.content_encoding.clone(),
         deleted_at: None,
     };
-    let commit = written.put_request(s.bucket.clone(), s.key.clone(), meta, None, false);
+    let share = restore_charge(node, s);
+    let commit = super::s3::charged(
+        share.as_deref(),
+        written.put_request(s.bucket.clone(), s.key.clone(), meta, None, false),
+    );
     match node.propose(commit).await {
         Ok(RaftResponse::Written { .. }) => Ok(()),
         Ok(other) => Err(format!("commit: {other:?}")),
@@ -2155,12 +2251,28 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
     }
 }
 
+/// The share a restored version is charged to (n34): the share that wrote it, while that share's
+/// grant is live and writable and the version fits in its cap; else none, and it is the bucket
+/// owner's, as the bytes of a share that is no longer live are. A restore must bring every
+/// object back, so it never lets a cap refuse one.
+fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
+    let share = s.writer.as_deref()?;
+    let st = node.control.get();
+    let grant = st.share_grant(share).filter(|g| g.writable())?;
+    let held = node.sm.lock().share_held(&s.bucket, share).ok()?;
+    let cap = u64::try_from(grant.cap_bytes).unwrap_or(0);
+    (held.saturating_add(s.size) <= cap).then(|| share.to_string())
+}
+
 #[cfg(test)]
 #[path = "offsite_tests.rs"]
 mod tests;
 
 #[path = "offsite_audit.rs"]
 pub mod audit;
+
+#[path = "offsite_seal.rs"]
+pub mod seal;
 
 /// Whether the copy holds the newest version of `bucket`/`key`: one byte of its file is asked
 /// for, in this server's group directory (versions number within a group). `path` is the file

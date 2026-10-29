@@ -114,6 +114,29 @@ azctl config set envs.trial.backup_at 04:15         # when the scheduled export 
 azctl --env trial backup schedule                   # written again with the new hour
 ```
 
+## What the provider sees
+
+The objects' bytes go as the server holds them: the ciphertext the app made. Everything else the
+copy writes would name buckets and keys, so with node.toml's `[offsite] key` (the secrets repo's
+`<env>/offsite.key`, 32 bytes in base64, made by `azctl node provision` or `server add` the first
+time a node needs it) it is sealed before it leaves (`s3d/offsite_seal.rs`):
+
+- the objects' `.json` sidecars (bucket, key, headers, and the share that wrote it, n34);
+- `cursor.json` (the last key copied, the versions set aside);
+- the metadata snapshots `meta/snap-<index>.db` and their `.json`.
+
+A sealed file starts with `azlin-sealed-v1`, then age's payload stream (ChaCha20-Poly1305 in 64 KiB
+chunks) under a key derived from `[offsite] key` and the file's path in its group directory, so a
+sealed file put in another file's place does not open. The audit and a restore run on a server with
+the same key and open them; a server without it says so (`sealed, and node.toml's [offsite] has no
+key to open it`) instead of reading anything. A copy started before the key keeps its older plain
+files, and both are read; to have them sealed too, start the copy anew in another directory of the
+target.
+
+A share's write keeps its writer in its sidecar, and a restore charges it to that share again while
+the share's grant is live and writable and the version fits its cap; otherwise it is the bucket
+owner's, as the bytes of a share that is no longer live are.
+
 ## Layout of the copy
 
 One directory per metadata group, `groups/<generation>-<group id>/`, and the base URL itself for
