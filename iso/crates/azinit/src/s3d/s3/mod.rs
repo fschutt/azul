@@ -735,6 +735,28 @@ fn own_meta(meta: Vec<(String, String)>, operator: bool) -> Vec<(String, String)
         .collect()
 }
 
+/// Why a request with `x-azlin-if-moved` from anyone but the operator's credential is refused.
+const MOVED_ONLY_REFUSED: &str =
+    "x-azlin-if-moved is a bucket move's, the operator's credential alone sends it";
+
+/// The entry a write proposes: as it is, or, for a request with `x-azlin-if-moved`
+/// (`moved_only`), a bucket move's late write ([`RaftRequest::PutIfMoved`], OD21) that
+/// replaces the key only while its current version is the mover's copy. Only the operator's
+/// credential sends that header; anyone else is refused with [`MOVED_ONLY_REFUSED`].
+fn moved_write(
+    req: RaftRequest,
+    moved_only: bool,
+    operator: bool,
+) -> Result<RaftRequest, &'static str> {
+    match (moved_only, operator) {
+        (false, _) => Ok(req),
+        (true, true) => Ok(RaftRequest::PutIfMoved {
+            inner: Box::new(req),
+        }),
+        (true, false) => Err(MOVED_ONLY_REFUSED),
+    }
+}
+
 fn meta_map(v: &[(String, String)]) -> Option<Metadata> {
     if v.is_empty() {
         return None;
@@ -842,8 +864,17 @@ impl S3 for AzlinS3 {
         req: S3Request<PutObjectInput>,
     ) -> S3Result<S3Response<PutObjectOutput>> {
         let cx = self.ctx(&req, "PutObject")?;
+        let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
         let r = async {
             let input = req.input;
+            if moved_only && !cx.caller.operator() {
+                Self::drain(input.body, 16 << 20).await;
+                return Err(errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    MOVED_ONLY_REFUSED,
+                    &cx.rid,
+                ));
+            }
             let declared = input.content_length.unwrap_or(0).max(0) as u64;
             if too_large_for_one_put(declared) {
                 return Err(self.azlin(
@@ -912,6 +943,14 @@ impl S3 for AzlinS3 {
                 if_match_value(input.if_match.as_ref()),
                 none_match_any(input.if_none_match.as_ref()),
             );
+            // a bucket move's late write replaces only the mover's copy (OD21)
+            let commit = match moved_write(commit, moved_only, cx.caller.operator()) {
+                Ok(c) => c,
+                Err(why) => {
+                    written.abort(&self.node).await;
+                    return Err(errors::plain(S3ErrorCode::AccessDenied, why, &cx.rid));
+                }
+            };
             self.crash_point(&cx, "before_commit", Some(&written))
                 .await?;
             let r = match self.propose(&cx, commit).await {
@@ -1071,7 +1110,7 @@ impl S3 for AzlinS3 {
             if moved_only && !cx.caller.operator() {
                 return Err(errors::plain(
                     S3ErrorCode::AccessDenied,
-                    "x-azlin-if-moved is a bucket move's, the operator's credential alone sends it",
+                    MOVED_ONLY_REFUSED,
                     &cx.rid,
                 ));
             }
@@ -1653,6 +1692,7 @@ impl S3 for AzlinS3 {
         req: S3Request<CompleteMultipartUploadInput>,
     ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
+        let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
         let r = async {
             let input = req.input;
             let up = self
@@ -1692,21 +1732,20 @@ impl S3 for AzlinS3 {
                 ));
             }
             let quota = self.quota_of(&input.bucket);
-            let r = self
-                .propose(
-                    &cx,
-                    RaftRequest::MultipartComplete {
-                        bucket: input.bucket.clone(),
-                        key: input.key.clone(),
-                        upload_id: input.upload_id,
-                        parts,
-                        at: now(),
-                        if_match: if_match_value(input.if_match.as_ref()),
-                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota,
-                    },
-                )
-                .await?;
+            let complete = RaftRequest::MultipartComplete {
+                bucket: input.bucket.clone(),
+                key: input.key.clone(),
+                upload_id: input.upload_id,
+                parts,
+                at: now(),
+                if_match: if_match_value(input.if_match.as_ref()),
+                if_none_match_any: none_match_any(input.if_none_match.as_ref()),
+                quota,
+            };
+            // a bucket move's late write replaces only the mover's copy (OD21)
+            let complete = moved_write(complete, moved_only, cx.caller.operator())
+                .map_err(|why| errors::plain(S3ErrorCode::AccessDenied, why, &cx.rid))?;
+            let r = self.propose(&cx, complete).await?;
             let (_, etag, _, _) = self.written(&cx, r)?;
             let location = format!(
                 "{}/{}/{}",

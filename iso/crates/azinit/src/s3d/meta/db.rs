@@ -521,6 +521,26 @@ impl MetaDb {
                     }
                 }
             }
+            RaftRequest::PutIfMoved { inner } => {
+                // a bucket move's late write (OD21): only over the mover's copy, checked here
+                let target = match inner.uncharged() {
+                    RaftRequest::Put { bucket, key, .. }
+                    | RaftRequest::Commit { bucket, key, .. }
+                    | RaftRequest::MultipartComplete { bucket, key, .. } => Some((bucket, key)),
+                    _ => None,
+                };
+                let Some((bucket, key)) = target else {
+                    return Ok(RaftResponse::Error(
+                        "PutIfMoved carries a write of one key".into(),
+                    ));
+                };
+                match current(tx, bucket, key)? {
+                    Some(cur) if azlin_proto::raft::moved_copy(&cur.user_meta) => {
+                        Self::apply_as(tx, index, inner, charge)?
+                    }
+                    _ => RaftResponse::PreconditionFailed,
+                }
+            }
             RaftRequest::DeleteMoved { bucket, key, at } => {
                 // a bucket move's sweep (OD21): only the mover's copy, known by its mark
                 match current(tx, bucket, key)? {

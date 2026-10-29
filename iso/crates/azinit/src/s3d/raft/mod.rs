@@ -123,7 +123,9 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
             part.chunks.len()
         }
-        RaftRequest::Charged { inner, .. } => entry_chunks(inner),
+        RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+            entry_chunks(inner)
+        }
         _ => 0,
     }
 }

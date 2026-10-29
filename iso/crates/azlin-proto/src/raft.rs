@@ -364,6 +364,14 @@ pub enum RaftRequest {
         key: String,
         at: i64,
     },
+    /// A bucket move's late write after its switch (OD21): `inner` (a Put, Commit or
+    /// MultipartComplete of one key) is applied only while the key's current version is the
+    /// mover's copy ([`moved_copy`]), checked in this same entry, else `PreconditionFailed`: a
+    /// client's write in between, whatever its bytes, is never overwritten, and a key deleted
+    /// since stays deleted. Protocol 5.
+    PutIfMoved {
+        inner: Box<RaftRequest>,
+    },
 }
 
 /// The user metadata name (`x-amz-meta-azlin-moved`) of a bucket move's copy, its value the
@@ -445,8 +453,13 @@ impl LiveFact {
 /// variant given the new number in [`RaftRequest::protocol`] (OD20, M48).
 ///
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
-/// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`].
-pub const PROTOCOL: u32 = 4;
+/// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
+/// [`RaftRequest::PutIfMoved`].
+pub const PROTOCOL: u32 = 5;
+
+/// The protocol a bucket move's switch and sweep need on every node of both blocks: DeleteMoved
+/// and PutIfMoved (OD21). A move waits for it before its freeze.
+pub const MOVE_PROTOCOL: u32 = 5;
 
 /// The protocol of a node that does not say which one it speaks: every release before the
 /// version gate reads the variants up to [`RaftRequest::Charged`].
@@ -495,7 +508,9 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { bucket, .. }
             | RaftRequest::Commit { bucket, .. }
             | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
-            RaftRequest::Charged { inner, .. } => inner.bucket(),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.bucket()
+            }
             _ => None,
         }
     }
@@ -526,13 +541,17 @@ impl RaftRequest {
             RaftRequest::GcDone { .. } => 2,
             RaftRequest::DrainAdvice { .. } => 3,
             RaftRequest::DeleteMoved { .. } => 4,
+            RaftRequest::PutIfMoved { inner } => inner.protocol().max(5),
         }
     }
 
-    /// The write inside a [`RaftRequest::Charged`], or the entry itself.
+    /// The write inside a [`RaftRequest::Charged`] or a [`RaftRequest::PutIfMoved`], or the
+    /// entry itself.
     pub fn uncharged(&self) -> &RaftRequest {
         match self {
-            RaftRequest::Charged { inner, .. } => inner.uncharged(),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.uncharged()
+            }
             other => other,
         }
     }
@@ -557,7 +576,9 @@ impl RaftRequest {
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }
-            RaftRequest::Charged { inner, .. } => inner.stamp(now),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.stamp(now)
+            }
             _ => {}
         }
     }
@@ -576,7 +597,11 @@ impl RaftRequest {
                 | RaftRequest::SessionOpen { .. }
                 | RaftRequest::Commit { .. }
                 | RaftRequest::PartCommit { .. }
-        ) || matches!(self, RaftRequest::Charged { inner, .. } if inner.is_user_write())
+        ) || matches!(
+            self,
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner }
+                if inner.is_user_write()
+        )
     }
 
     /// The bucket and the quota check of a write that adds bytes, for the leader's stamp.
@@ -588,7 +613,9 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { bucket, quota, .. }
             | RaftRequest::Commit { bucket, quota, .. }
             | RaftRequest::PartCommit { bucket, quota, .. } => Some((bucket.as_str(), quota)),
-            RaftRequest::Charged { inner, .. } => inner.quota_mut(),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.quota_mut()
+            }
             _ => None,
         }
     }
@@ -608,7 +635,9 @@ impl RaftRequest {
                 proof,
                 ..
             } => Some((bucket.as_str(), part.chunks.as_slice(), proof)),
-            RaftRequest::Charged { inner, .. } => inner.proof_mut(),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.proof_mut()
+            }
             _ => None,
         }
     }

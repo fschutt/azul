@@ -1993,7 +1993,8 @@ pub enum MoveStep {
     /// object there at the switch is one (OD21).
     Mark,
     /// After the switch, a late write of the source over the destination's object: only while
-    /// that is the mover's copy (HEAD: its mark, then `If-Match` its ETag).
+    /// that is the mover's copy, which the destination checks in the write's own entry
+    /// (PutIfMoved, [`azlin_proto::raft::IF_MOVED_HEADER`]).
     CopyOverMoved,
     /// After the switch, a key the source no longer has: the destination's DeleteMoved deletes
     /// its current version only while it is the mover's copy ([`azlin_proto::raft::IF_MOVED_HEADER`]).
@@ -2035,8 +2036,8 @@ pub fn move_step(
 
 /// What the sweep after the switch does with one key: `frozen` = the freeze on the source's
 /// clock. A write the source committed after the freeze is carried over, only over the mover's
-/// copy ([`MoveStep::CopyOverMoved`]) or where the destination has nothing (`If-None-Match:
-/// *`). A key the source no longer has was deleted there after the final pass copied it (an
+/// copy (PutIfMoved, [`MoveStep::CopyOverMoved`]) or where the destination has nothing
+/// (`If-None-Match: *`). A key the source no longer has was deleted there after the final pass copied it (an
 /// operator's freeze takes its owner's deletes, RODEL25, OD21): the destination's DeleteMoved
 /// deletes it there too, only while its current version is the mover's copy. The mover's copy is
 /// known by its mark, never by the destination's clock: a client's write there always stays.
@@ -2050,19 +2051,22 @@ pub fn sweep_step(
             MoveStep::Copy,
             vec![("if-none-match".to_string(), "*".to_string())],
         )),
-        (Some(x), Some(y)) if x.last_modified >= frozen => Some((
-            MoveStep::CopyOverMoved,
-            vec![("if-match".to_string(), format!("\"{}\"", y.etag))],
-        )),
-        (None, Some(_)) => Some((
-            MoveStep::DeleteMoved,
-            vec![(
-                azlin_proto::raft::IF_MOVED_HEADER.to_string(),
-                "1".to_string(),
-            )],
-        )),
+        (Some(x), Some(_)) if x.last_modified >= frozen => {
+            Some((MoveStep::CopyOverMoved, if_moved()))
+        }
+        (None, Some(_)) => Some((MoveStep::DeleteMoved, if_moved())),
         _ => None,
     }
+}
+
+/// The header that makes a PUT, a CompleteMultipartUpload or a DELETE on the destination a
+/// move's own (PutIfMoved, DeleteMoved): applied only while the key's current version is the
+/// mover's copy, else 412.
+fn if_moved() -> Vec<(String, String)> {
+    vec![(
+        azlin_proto::raft::IF_MOVED_HEADER.to_string(),
+        "1".to_string(),
+    )]
 }
 
 /// The headers a moved object keeps (RC4): its content type (returned apart), and
@@ -2434,12 +2438,11 @@ async fn copy_pass(
                             Some(true) => Ok(Copied::Same),
                             _ => copy_object(http, src, dst, &o, vec![], mark).await,
                         },
-                        // a late write over the mover's copy only: a client's write or delete
-                        // on the destination since the switch stays
-                        MoveStep::CopyOverMoved => match mover_copy_on(http, dst, &o.key).await? {
-                            Some(true) => copy_object(http, src, dst, &o, cond, mark).await,
-                            _ => Ok(Copied::Conflict),
-                        },
+                        // a late write over the mover's copy only (PutIfMoved): a client's
+                        // write or delete on the destination since the switch stays (412)
+                        MoveStep::CopyOverMoved => {
+                            copy_object(http, src, dst, &o, cond, mark).await
+                        }
                         // before the switch a plain delete; the sweep's names the mover's copy
                         // (DeleteMoved): a client's write there stays (412)
                         MoveStep::Delete | MoveStep::DeleteMoved => {
