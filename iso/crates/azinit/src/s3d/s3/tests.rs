@@ -695,6 +695,142 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
     ));
 }
 
+/// On an encrypted drive a delete is a commit of the drive's index, which the node cannot read. A
+/// drive that keeps its owner's deletes but takes no writes (unpaid, the operator's hold, a
+/// bucket move's freeze) lets its owner rewrite an index object at its own key - the encrypted
+/// index's manifest, a synced folder's index - only as large as the object it replaces or
+/// smaller: entries go, nothing is stored. A data object, a grown index, a new index object, a
+/// part, and anyone but the owner's devices are refused as before.
+#[test]
+fn an_unpaid_drive_s_owner_rewrites_its_index_no_larger_and_writes_nothing_else() {
+    use auth::WriteGate;
+    use azlin_proto::control::ReadOnlyWhy;
+    let now = 1_791_255_600;
+    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+        principal: Some(azlin_proto::creds::new_principal(
+            1,
+            now,
+            "d_x",
+            "d-x",
+            azlin_proto::creds::Perms::Ro,
+            prefix.map(String::from),
+            member.map(String::from),
+        )),
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    let owner = caller(None, Some("owner"));
+    let unpaid = Some(ReadOnlyWhy::Unpaid);
+    let manifest = ".azlin/meta/manifest";
+    let indexes = [
+        manifest,
+        ".azlin/index.json",
+        "azlin/data/.azlin/index.json",
+    ];
+    // the owner's rewrite of an index passes the gate, to be taken only no larger
+    for key in indexes {
+        for op in ["PutObject", "CompleteMultipartUpload"] {
+            assert!(
+                auth::shrink_only(op, Some(key), unpaid, false, &owner),
+                "{op} {key}"
+            );
+        }
+    }
+    // shrinks -> taken; grows -> refused; nothing there to shrink -> refused
+    assert!(auth::shrinks(Some(4_096), 3_000), "smaller");
+    assert!(auth::shrinks(Some(4_096), 4_096), "the same size");
+    assert!(!auth::shrinks(Some(4_096), 4_097), "larger");
+    assert!(!auth::shrinks(None, 1), "a new object");
+    // a data object, a new object of the index (a log entry, a pack), a look-alike name: no pass,
+    // the write gate refuses them with the drive's reason
+    for key in [
+        "data/ab/0123456789abcdef0123456789abcdef",
+        ".azlin/meta/log/0000000000000007-a1b2",
+        ".azlin/meta/wal/k1.pack",
+        "photos.azlin/index.json",
+        ".azlin/index.json.bak",
+    ] {
+        assert!(
+            !auth::shrink_only("PutObject", Some(key), unpaid, false, &owner),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        auth::write_gate("PutObject", unpaid, None, now),
+        WriteGate::ReadOnly(ReadOnlyWhy::Unpaid)
+    );
+    // every other write to the index stays refused: a part stores bytes, a copy names other ones
+    for op in [
+        "CreateMultipartUpload",
+        "UploadPart",
+        "UploadPartCopy",
+        "CopyObject",
+        "PostObject",
+        "PutObjectTagging",
+    ] {
+        assert!(
+            !auth::shrink_only(op, Some(manifest), unpaid, false, &owner),
+            "{op}"
+        );
+    }
+    // the operator's hold and a bucket move's freeze keep it too; a lockdown, a locked drive or
+    // a reason this build does not know do not
+    assert!(auth::shrink_only(
+        "PutObject",
+        Some(manifest),
+        Some(ReadOnlyWhy::Operator),
+        false,
+        &owner
+    ));
+    assert!(auth::shrink_only(
+        "PutObject",
+        Some(manifest),
+        None,
+        true,
+        &owner
+    ));
+    for why in [
+        ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Archived,
+        ReadOnlyWhy::Unknown,
+    ] {
+        for frozen in [false, true] {
+            assert!(
+                !auth::shrink_only("PutObject", Some(manifest), Some(why), frozen, &owner),
+                "{why:?} frozen={frozen}"
+            );
+        }
+    }
+    // a writable drive needs no pass: its writes are open
+    assert!(!auth::shrink_only(
+        "PutObject",
+        Some(manifest),
+        None,
+        false,
+        &owner
+    ));
+    // only the owner's devices: no access link, share, operator or long-lived key
+    let link = caller(Some("shared/"), Some("owner"));
+    let share = caller(None, Some("share:s_1"));
+    let operator = caller(None, Some("ctl:ops"));
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    for (who, c) in [
+        ("link", &link),
+        ("share", &share),
+        ("operator", &operator),
+        ("key", &long_lived),
+    ] {
+        assert!(
+            !auth::shrink_only("PutObject", Some(manifest), unpaid, false, c),
+            "{who}"
+        );
+    }
+}
+
 /// Only the operator's credential (a bucket move's `ctl:move`) writes the mover's mark
 /// (`x-amz-meta-azlin-moved`, any case): a client's PUT, copy or multipart upload that names it,
 /// or copies it from a moved object, loses it, so the move's sweep never takes a client's write
