@@ -54,7 +54,7 @@ const KEPT: [&str; 5] = [
 
 /// The files that still name providers, until PROVIDERS27 has made each of them provider-neutral:
 /// the list only shrinks, and goes when it is empty.
-const PENDING: [&str; 38] = [
+const PENDING: [&str; 37] = [
     "README.md",
     "apps/azctl/docs/UI.md",
     "iso/NEXT.md",
@@ -78,7 +78,6 @@ const PENDING: [&str; 38] = [
     "iso/docs/GETTING-STARTED.md",
     "iso/docs/HARDCODED.md",
     "iso/docs/OFFSITE.md",
-    "iso/docs/RELEASES.md",
     "iso/docs/REVIEW-2026-10.md",
     "iso/docs/REVIEW-AZCTL-2026-10.md",
     "iso/docs/REVIEW-CONTROL-2026-10.md",
