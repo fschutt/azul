@@ -33,7 +33,7 @@ fn payments_need_a_provider_with_its_keys_and_live_mode_on_live() {
         local: true,
         ..PaymentsDoc::default()
     };
-    assert_eq!(status(Some(&local), false).state, StepState::NotNeeded);
+    assert_eq!(status(Some(&local), false).state, StepState::Done, "its sandbox is set up as it starts");
     let mut d = PaymentsDoc {
         env: "trial".into(),
         providers: vec![provider("stripe", None, true), provider("gocardless", None, true)],

@@ -66,9 +66,14 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         );
         return;
     };
-    let warnings = placement_warnings(st, p);
+    // the local environment's servers all stand on this computer: there is no datacenter to
+    // spread over, so its placement is no warning
+    let local = s.env_or_dev() == "dev";
+    let warnings = if local { Vec::new() } else { placement_warnings(st, p) };
     let mut head = Vec::new();
-    if warnings.is_empty() {
+    if local {
+        head.push(badge(tr("azctl-overview-placement-local"), Tone::Ok));
+    } else if warnings.is_empty() {
         head.push(badge(tr("azctl-overview-placement-ok"), Tone::Ok));
     } else {
         head.push(badge(

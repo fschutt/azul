@@ -58,8 +58,9 @@ pub fn status(doc: Option<&PaymentsDoc>, live: bool) -> StepStatus {
     let Some(d) = doc else {
         return golive::unread();
     };
+    // the local environment sells through its own payment sandbox: set up as it starts
     if d.local {
-        return StepStatus::not_needed(t("azctl-golive-pay-status-local"));
+        return StepStatus::done(t("azctl-golive-pay-status-local"));
     }
     let offered: Vec<&ProviderSetup> = d.offered().collect();
     if offered.is_empty() {

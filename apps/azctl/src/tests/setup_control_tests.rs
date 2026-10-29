@@ -17,6 +17,23 @@ fn the_servers_access_needs_all_three_facts_and_hands_them_over_as_one_object() 
     assert_eq!(suggested_database("live"), "azlin-live");
 }
 
+/// The Workers' access: one address and one token for both Workers, as names the status reports.
+#[test]
+fn the_workers_access_is_the_address_and_the_token_for_both_workers() {
+    crate::l10n::in_english();
+    assert!(workers_values("azlin-trial", "tok").is_err(), "no database address");
+    assert!(workers_values("libsql://db-acme.turso.io", " ").is_err(), "no token");
+    let json = workers_values(" libsql://db-acme.turso.io ", " tok ").expect("both");
+    let v: serde_json::Value = serde_json::from_str(&json).expect("an object");
+    for worker in ["token-server", "watcher"] {
+        assert_eq!(v[format!("{worker}.control_url")], "libsql://db-acme.turso.io");
+        assert_eq!(v[format!("{worker}.control_token")], "tok");
+    }
+    for k in WORKERS {
+        assert!(azctl::api::KNOWN_SECRETS.contains(&k), "{k} is reported by the setup status");
+    }
+}
+
 #[test]
 fn connecting_and_making_are_planned_and_their_tokens_never_are_words() {
     let connect = SetupCall::Connect { url: "libsql://db-acme.turso.io".to_string(), dry_run: true };

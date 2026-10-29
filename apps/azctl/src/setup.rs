@@ -282,11 +282,28 @@ pub fn steps() -> Vec<SetupStep> {
     ]
 }
 
-/// The environment `env` needs no setup: the local test environment sets itself up when it
-/// starts.
+/// The steps the local test environment sets up by itself when it starts (`dev stack up`): its
+/// database and tables, its own secrets store with test values, what is encrypted, the map key,
+/// the alert channels at its test webhook, the price list and the payment sandbox. The others
+/// are for real servers: on dev neither the checklist nor the sidebar lists them.
+pub const LOCAL_STEPS: [&str; 9] =
+    ["control", "tables", "store", "secrets", "encryption", "map-key", "alerts", "prices", "payments"];
+
+/// The environment `env` is the local test environment, which sets itself up when it starts.
 #[must_use]
-pub fn no_setup(env: &str) -> bool {
+pub fn sets_itself_up(env: &str) -> bool {
     env == "dev"
+}
+
+/// The checklist's lines on `env`: on the local test environment the ones it sets up itself.
+#[must_use]
+pub fn steps_of(env: &str) -> Vec<SetupStep> {
+    let all = steps();
+    if sets_itself_up(env) {
+        all.into_iter().filter(|st| LOCAL_STEPS.contains(&st.id)).collect()
+    } else {
+        all
+    }
 }
 
 /// The change that makes the secrets store's key on this computer: its run opens the recovery
@@ -422,6 +439,10 @@ pub fn store_status(d: Option<&azctl::api::SetupDoc>, kept: Option<&str>) -> Ste
     }
     if !st.identity || st.recipients == 0 {
         return StepStatus::to_do(t("azctl-setup-store-no-key"));
+    }
+    // the local environment's store opens with its own test identity: no recovery key to keep
+    if sets_itself_up(&d.env) {
+        return StepStatus::done(t("azctl-setup-store-done-local"));
     }
     match kept {
         Some(day) => StepStatus::done(t_args("azctl-setup-store-done", &[("day", Arg::from(day))])),
@@ -714,7 +735,11 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
 /// Whether the sub-page `index` is listed (the checklist always is).
 #[must_use]
 pub fn section_shown(s: &AzCtl, index: usize) -> bool {
-    index == 0 || screens().get(index - 1).is_none_or(|sc| (sc.shown)(s))
+    let local = sets_itself_up(s.env_or_dev());
+    index == 0
+        || screens()
+            .get(index - 1)
+            .is_none_or(|sc| (sc.shown)(s) && (!local || LOCAL_STEPS.contains(&sc.id)))
 }
 
 /// A step's state as a badge: ✔ done, ✘ to do, – not needed or later.
@@ -759,10 +784,12 @@ pub fn states(s: &AzCtl, steps: &[SetupStep]) -> Vec<StepStatus> {
 /// environment and before the status was read.
 #[must_use]
 pub fn nav_count(s: &AzCtl) -> Option<(String, bool)> {
-    if no_setup(s.env_or_dev()) || status_doc(s).is_none() {
+    let env = s.env_or_dev();
+    // the local environment sets itself up when it starts: nothing to count while it rests
+    if status_doc(s).is_none() || (sets_itself_up(env) && !s.light().state.runs()) {
         return None;
     }
-    let steps = steps();
+    let steps = steps_of(env);
     let open = states(s, &steps)
         .iter()
         .zip(&steps)
@@ -775,29 +802,15 @@ pub fn nav_count(s: &AzCtl) -> Option<(String, bool)> {
 /// screen it is done on.
 pub fn checklist(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let env = s.env_or_dev().to_string();
-    if no_setup(&env) {
-        col.add_child(card_help(
-            "azctl-setup-checklist",
-            "azctl-setup-checklist-tip",
-            Vec::new(),
-            vcol(
-                "min-width: 0px;",
-                vec![
-                    note(tr("azctl-setup-dev-note"), Tone::Muted),
-                    crate::ui::form_row(vec![
-                        button("azctl-setup-go-local", "setup-go-local", app, Act::Page(Page::Local)),
-                        button("azctl-setup-go-env", "setup-go-env", app, Act::Section(Page::Settings, 1)),
-                    ]),
-                ],
-            ),
-        ));
-        return;
-    }
-    let steps = steps();
+    let steps = steps_of(&env);
     let states = states(s, &steps);
     let (done, required) = progress(&steps, &states);
     let mut body = vcol("min-width: 0px;", Vec::new());
-    body.add_child(quiet(t_args("azctl-setup-intro", &[("env", Arg::from(env.as_str()))])));
+    body.add_child(quiet(if sets_itself_up(&env) {
+        t("azctl-setup-intro-local")
+    } else {
+        t_args("azctl-setup-intro", &[("env", Arg::from(env.as_str()))])
+    }));
     if let Some(f) = s.slots.get(STATUS_KEY).and_then(|slot| slot.error.as_ref()) {
         body.add_child(crate::ui::error_banner(s, app, "azctl-setup-status-slot", "azctl-setup-status-slot", f));
     }

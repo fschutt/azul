@@ -201,11 +201,40 @@ fn the_setup_status_is_a_typed_call_and_its_arguments_read_back() {
 }
 
 #[test]
-fn the_local_test_environment_needs_no_setup() {
-    assert!(no_setup("dev"));
-    assert!(!no_setup("trial"));
-    assert!(!no_setup("live"));
-    assert!(!no_setup("staging"));
+fn the_local_test_environment_lists_only_the_steps_it_sets_up_itself() {
+    assert!(sets_itself_up("dev"));
+    for env in ["trial", "live", "staging"] {
+        assert!(!sets_itself_up(env));
+        assert_eq!(steps_of(env).len(), steps().len(), "{env}: every line");
+    }
+    let local: Vec<&str> = steps_of("dev").iter().map(|st| st.id).collect();
+    assert_eq!(local.len(), LOCAL_STEPS.len());
+    for id in LOCAL_STEPS {
+        assert!(local.contains(&id), "{id}");
+        assert!(steps().iter().any(|st| st.id == id), "{id} is a line of the checklist");
+    }
+    for real in ["hardware", "image", "boot-media", "certificates", "cloud", "dns", "release-keys"] {
+        assert!(!local.contains(&real), "{real} is for real servers");
+    }
+}
+
+#[test]
+fn the_local_environments_store_needs_no_recovery_key_kept() {
+    // its own test identity opens it: there is nothing for a person to keep
+    let local = azctl::api::SetupDoc {
+        env: "dev".to_string(),
+        ..status(|d| {
+            d.secrets.repo = Some("/tmp/stack/secrets".to_string());
+            d.secrets.identity = true;
+            d.secrets.recipients = 1;
+        })
+    };
+    assert_eq!(store_status(Some(&local), None).state, StepState::Done);
+    let empty = azctl::api::SetupDoc {
+        env: "dev".to_string(),
+        ..status(|_| {})
+    };
+    assert_eq!(store_status(Some(&empty), None).state, StepState::ToDo, "before the stack made it");
 }
 
 /// A key store in memory that counts how often its owner is asked to unlock the signing keys.

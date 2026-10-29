@@ -89,6 +89,11 @@ fn provider_used(s: &AzCtl) -> bool {
     s.filters.providers || SERVERS.iter().any(|x| secret_set(s, x.key) == Some(true))
 }
 
+/// The DNS provider and cloud services are a real environment's: the local one uses none.
+fn real_env(s: &AzCtl) -> bool {
+    !super::sets_itself_up(s.env_or_dev())
+}
+
 /// The groups, in the screen's order.
 #[must_use]
 pub fn groups() -> [Group; 3] {
@@ -97,7 +102,7 @@ pub fn groups() -> [Group; 3] {
             id: "dns",
             title: "azctl-setup-secrets-dns",
             tip: "azctl-setup-secrets-dns-tip",
-            shown: super::always,
+            shown: real_env,
             secrets: &DNS,
         },
         Group {

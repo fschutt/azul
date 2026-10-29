@@ -190,8 +190,19 @@ fn seal_badge(state: Seal) -> Dom {
 /// What a check found, in words: its count when it counts.
 #[must_use]
 pub fn found(c: &EncryptionCheck) -> String {
+    found_on(c, false)
+}
+
+/// [`found`] on the local environment (`local`) or a real one: the local environment's database
+/// token and its servers' database access are sealed by design (its database takes tokens from
+/// the stack's own seed, its servers get none), and say so.
+#[must_use]
+pub fn found_on(c: &EncryptionCheck, local: bool) -> String {
     let Some(w) = words(&c.id) else { return String::new() };
     let key = match c.state {
+        Seal::ByDesign if local && matches!(c.id.as_str(), "control-token" | "node-tokens") => {
+            "azctl-setup-enc-local"
+        }
         Seal::Encrypted | Seal::ByDesign => w.ok,
         Seal::Open => w.open,
         Seal::NoneYet => "azctl-setup-enc-none-yet",
@@ -213,6 +224,7 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     if let Some(f) = s.slots.get(KEY).and_then(|slot| slot.error.as_ref()) {
         body.add_child(crate::ui::error_banner(s, app, "azctl-setup-enc-slot", "azctl-setup-enc-slot", f));
     }
+    let local = super::sets_itself_up(s.env_or_dev());
     match checks(s) {
         Some(checks) => {
             body.add_child(super::state_note(&summary(checks)));
@@ -233,7 +245,7 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     };
                     Row {
                         label: format!("{} {:?}", c.id, c.state),
-                        cells: vec![seal_badge(c.state), tip_words(text(name), tip), quiet(found(c)), fix],
+                        cells: vec![seal_badge(c.state), tip_words(text(name), tip), quiet(found_on(c, local)), fix],
                         pick: None,
                         picked: false,
                         values: Vec::new(),

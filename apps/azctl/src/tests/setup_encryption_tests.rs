@@ -57,3 +57,15 @@ fn a_counted_check_says_how_many_of_how_many() {
     assert!(line.contains('2') && line.contains('3'), "{line}");
     assert_eq!(encryption_fetch().args, ["setup", "encryption"]);
 }
+
+/// The local environment's database token and its servers' database access are sealed by design
+/// and say why in its own words, never "kept in this computer's key store".
+#[test]
+fn the_local_environments_database_access_says_it_needs_no_seal() {
+    crate::l10n::in_english();
+    let token = check("control-token", Seal::ByDesign, 0, 0);
+    assert_eq!(found_on(&token, true), crate::l10n::t("azctl-setup-enc-local"));
+    assert_ne!(found_on(&token, false), found_on(&token, true), "a real one keeps its own words");
+    let keys = check("block-keys", Seal::Encrypted, 1, 1);
+    assert_eq!(found_on(&keys, true), found(&keys), "what the local environment seals says so");
+}
