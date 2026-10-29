@@ -332,6 +332,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: None,
             admin_token_sha256: None,
+            admin_token_set_at: None,
             master_keys: vec![],
             net: net
                 .iter()

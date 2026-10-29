@@ -677,6 +677,7 @@ impl Ctl {
             control_token,
             control_url: control_url_override,
             admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
+            admin_token_set_at: Some(azinit::util::now()),
             // the token-master generation the node trusts from the start (§4.9): no trust on first use
             master_keys: self
                 .token_master()

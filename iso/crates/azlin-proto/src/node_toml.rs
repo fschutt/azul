@@ -17,6 +17,11 @@ pub struct NodeToml {
     /// with the current token, never through Turso.
     #[serde(default)]
     pub admin_token_sha256: Option<String>,
+    /// When the node took that hash (unix seconds): the token lives
+    /// [`crate::admin_token::LIFETIME_SECS`] from then. Written with every rotation; a node.toml
+    /// without it gets the node's first start with this release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_token_set_at: Option<i64>,
     /// The token-master generations this node trusts from the start (§4.9 "Generations"):
     /// `g<N>:<base64 Ed25519 public key>`. Empty: the node pins what it first sees.
     #[serde(default)]
@@ -408,6 +413,11 @@ pub struct Dev {
     /// directories: admitted as they are, burned in with a sample and no self-tests.
     #[serde(default)]
     pub virtual_disks: bool,
+    /// How long an admin token lives (default [`crate::admin_token::LIFETIME_SECS`]); the chaos
+    /// scenario of an expired token shortens it. Dev builds only, at least
+    /// [`crate::admin_token::MIN_LIFETIME_SECS`].
+    #[serde(default)]
+    pub admin_token_lifetime_secs: Option<i64>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
@@ -530,6 +540,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: Some("libsql://127.0.0.1:8080?tls=0".into()),
             admin_token_sha256: None,
+            admin_token_set_at: None,
             master_keys: vec!["g0:AAAA".into()],
             net: vec![Net {
                 iface: "eth0".into(),
@@ -579,6 +590,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: None,
             admin_token_sha256: Some("aa".repeat(32)),
+            admin_token_set_at: None,
             master_keys: vec![],
             net: vec![Net {
                 iface: "eth0".into(),
@@ -646,6 +658,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: None,
             admin_token_sha256: None,
+            admin_token_set_at: None,
             master_keys: vec![],
             net: vec![],
             dns: vec![],
@@ -719,6 +732,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: None,
             admin_token_sha256: None,
+            admin_token_set_at: None,
             master_keys: vec![],
             net: vec![],
             dns: vec![],

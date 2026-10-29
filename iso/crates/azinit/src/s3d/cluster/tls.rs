@@ -318,10 +318,140 @@ pub fn client_config(
     Ok(Arc::new(cfg))
 }
 
+/// Who may open a TLS connection to the admin port (ENTERPRISE27 B01, OD6). Today anyone who
+/// reaches it through the firewall's `admin_from`: the bearer token decides. Per-operator mutual
+/// TLS is the next step: a variant with the operators' keys (signed rows, as the cluster port's
+/// peers are), checked by a [`ClientCertVerifier`] in [`admin_server_config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminClients {
+    /// No client certificate asked for.
+    Anyone,
+}
+
+/// The admin port's TLS: the node's own certificate (its Ed25519 identity, as on the cluster
+/// port), which azctl pins to the key of the node's signed `nodes` row ([`admin_client_config`]).
+/// HTTP/1.1 only, as the admin server speaks.
+pub fn admin_server_config(
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+    clients: AdminClients,
+) -> Result<Arc<rustls::ServerConfig>, String> {
+    let builder = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?;
+    let builder = match clients {
+        AdminClients::Anyone => builder.with_no_client_auth(),
+    };
+    let mut cfg = builder
+        .with_single_cert(vec![cert], key)
+        .map_err(|e| e.to_string())?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+/// azctl's TLS to a node's admin port: it takes only a certificate that carries `key`, the
+/// node's identity from its signed `nodes` row. There is no CA, so no name or chain is checked:
+/// the key is the node's identity.
+pub fn admin_client_config(key: [u8; 32]) -> Result<rustls::ClientConfig, String> {
+    let verifier: Arc<dyn ServerCertVerifier> = Arc::new(KeyPin {
+        key,
+        provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    });
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .dangerous()
+    .with_custom_certificate_verifier(verifier)
+    .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(cfg)
+}
+
+/// [`admin_client_config`]'s verifier: the server's certificate must carry the pinned key.
+#[derive(Debug)]
+struct KeyPin {
+    key: [u8; 32],
+    /// Checks the handshake signatures (aws-lc-rs).
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for KeyPin {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        let _ = (end_entity, self.key);
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use azlin_proto::keys::Seed;
+
+    /// The admin port speaks TLS with the node's own certificate, and azctl's client takes it only
+    /// when it carries the key of the node's signed row: a node with another key (an address
+    /// taken over, a Turso writer's redirect) never sees the admin token (ENTERPRISE27 B01).
+    #[test]
+    fn the_admin_port_is_tls_with_the_node_key_and_azctl_pins_that_key() {
+        let (node, impostor) = (Seed::generate().identity(), Seed::generate().identity());
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let server = admin_server_config(cert, key, AdminClients::Anyone).unwrap();
+        let (fake_cert, fake_key) = node_identity(&impostor, "n1").unwrap();
+        let fake = admin_server_config(fake_cert, fake_key, AdminClients::Anyone).unwrap();
+        let dial = |pinned: [u8; 32], server: &Arc<rustls::ServerConfig>| {
+            let cfg = Arc::new(admin_client_config(pinned).unwrap());
+            let name = ServerName::try_from("node.example").unwrap();
+            let mut c = rustls::ClientConnection::new(cfg, name).unwrap();
+            let mut s = rustls::ServerConnection::new(server.clone()).unwrap();
+            handshake(&mut c, &mut s)
+        };
+        let pinned = node.verifying_key().to_bytes();
+        assert!(dial(pinned, &server).is_ok(), "the node's own key");
+        assert!(dial(pinned, &fake).is_err(), "another key at its address");
+        let other = impostor.verifying_key().to_bytes();
+        assert!(dial(other, &server).is_err(), "a pin of another node");
+    }
 
     #[test]
     fn cert_carries_the_identity_key() {

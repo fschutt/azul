@@ -24,6 +24,7 @@
 )]
 
 pub mod acme;
+pub mod admin_token;
 pub mod alerts;
 pub mod announce;
 #[cfg(feature = "approvals")]

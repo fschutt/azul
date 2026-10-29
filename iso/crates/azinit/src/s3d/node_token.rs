@@ -220,6 +220,7 @@ mod tests {
             control_token: "eyJold".into(),
             control_url: None,
             admin_token_sha256: Some("ab".repeat(32)),
+            admin_token_set_at: None,
             master_keys: vec!["g0:AAAA".into()],
             net: vec![],
             dns: vec![],

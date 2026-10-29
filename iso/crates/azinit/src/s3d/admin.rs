@@ -33,6 +33,10 @@ pub struct ConfigRequest {
     /// The new admin token's hash (`POST /admin/admin-token`).
     #[serde(default)]
     pub admin_token_sha256: Option<String>,
+    /// When the node took it (unix seconds): with every new hash, and alone when node.toml had
+    /// none ([`AdminToken::stamp`]).
+    #[serde(default)]
+    pub admin_token_set_at: Option<i64>,
     /// The new token-master anchors (`POST /admin/master-keys`).
     #[serde(default)]
     pub master_keys: Option<Vec<String>>,
@@ -76,6 +80,9 @@ impl ConfigRequest {
         if let Some(h) = &self.admin_token_sha256 {
             let value = toml::Value::String(h.to_ascii_lowercase());
             out = set_key(&out, "admin_token_sha256", value)?;
+        }
+        if let Some(t) = self.admin_token_set_at {
+            out = set_key(&out, "admin_token_set_at", toml::Value::Integer(t))?;
         }
         if let Some(keys) = &self.master_keys {
             let values = keys.iter().map(|k| toml::Value::String(k.clone()));
@@ -263,11 +270,30 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
     requests.len()
 }
 
-/// The admin token's hash, and how a new one is persisted.
+/// What the node makes of a request's admin token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The token, in effect from `set_at` until `expires_at` (unix seconds).
+    Allowed { set_at: i64, expires_at: i64 },
+    /// The token, past its lifetime ([`azlin_proto::admin_token::LIFETIME_SECS`]).
+    Expired,
+    /// No token, or another one.
+    Refused,
+    /// The node has no token configured: every request is refused.
+    NotConfigured,
+}
+
+/// The admin token's hash, when the node took it, and how a new one is persisted.
 pub struct AdminToken {
     /// The current token's SHA-256, lower-case hex. None: no token, and the admin port refuses
     /// every request.
     sha256: RwLock<Option<String>>,
+    /// When the node took the current hash, and whether node.toml says so (false: this run's
+    /// start stands in until [`AdminToken::stamp`] wrote it).
+    set_at: RwLock<(i64, bool)>,
+    /// How long a token lives ([`azlin_proto::admin_token::LIFETIME_SECS`]; a dev build's node.toml
+    /// may shorten it).
+    lifetime: i64,
     /// Where a new hash is stored before it takes effect.
     pub persist: Persist,
     /// Held during a rotation, so two rotations cannot interleave their store and switch.
@@ -275,9 +301,25 @@ pub struct AdminToken {
 }
 
 impl AdminToken {
+    /// A token taken at an unknown time (counted from now), with the default lifetime.
     pub fn new(sha256: Option<String>, persist: Persist) -> AdminToken {
+        let life = azlin_proto::admin_token::LIFETIME_SECS;
+        AdminToken::with_lifetime(sha256, None, life, crate::util::now(), persist)
+    }
+
+    /// A token node.toml says was taken at `set_at` (none: counted from `now` until stamped),
+    /// living `lifetime` seconds.
+    pub fn with_lifetime(
+        sha256: Option<String>,
+        set_at: Option<i64>,
+        lifetime: i64,
+        now: i64,
+        persist: Persist,
+    ) -> AdminToken {
         AdminToken {
             sha256: RwLock::new(sha256.map(|h| h.to_ascii_lowercase())),
+            set_at: RwLock::new((set_at.unwrap_or(now), set_at.is_some())),
+            lifetime,
             persist,
             rotating: tokio::sync::Mutex::new(()),
         }
@@ -293,23 +335,48 @@ impl AdminToken {
         held.clone()
     }
 
-    /// Whether `bearer` is the admin token (constant time). With none configured no request
-    /// passes: a node.toml without `admin_token_sha256` leaves the admin port shut, not open. The
-    /// hard reset writes one.
-    pub fn allows(&self, bearer: Option<&str>) -> bool {
+    /// When the current token started and ends (`/admin/status`).
+    pub fn lifetime_of_current(&self) -> (i64, i64) {
+        let (set_at, _) = *self.set_at.read().unwrap_or_else(|p| p.into_inner());
+        (set_at, set_at.saturating_add(self.lifetime))
+    }
+
+    /// What `bearer` is at `now` (the hash compared in constant time). With no token configured
+    /// nothing passes: a node.toml without `admin_token_sha256` leaves the admin port shut, not
+    /// open. The hard reset writes one.
+    pub fn check(&self, bearer: Option<&str>, now: i64) -> Check {
+        let _ = now;
         let Some(want) = self.current() else {
-            return false;
+            return Check::NotConfigured;
         };
         let Some(got) = bearer else {
-            return false;
+            return Check::Refused;
         };
         let got = crate::util::sha256_hex(got.as_bytes());
-        azlin_proto::ct_eq(got.as_bytes(), want.as_bytes())
+        if !azlin_proto::ct_eq(got.as_bytes(), want.as_bytes()) {
+            return Check::Refused;
+        }
+        let (set_at, expires_at) = self.lifetime_of_current();
+        Check::Allowed { set_at, expires_at }
+    }
+
+    /// Whether `bearer` is the admin token and in its lifetime now.
+    pub fn allows(&self, bearer: Option<&str>) -> bool {
+        matches!(
+            self.check(bearer, crate::util::now()),
+            Check::Allowed { .. }
+        )
     }
 
     /// Makes `new_sha256` the admin token's hash: persisted first, in effect only then. On any error
     /// the current token stays.
     pub async fn rotate(&self, new_sha256: &str) -> Result<(), AdminError> {
+        self.rotate_at(new_sha256, crate::util::now()).await
+    }
+
+    /// [`AdminToken::rotate`], the new token's life starting at `now`.
+    pub async fn rotate_at(&self, new_sha256: &str, now: i64) -> Result<(), AdminError> {
+        let _ = now;
         let _one_at_a_time = self.rotating.lock().await;
         let new = new_sha256.trim().to_ascii_lowercase();
         if !valid_sha256_hex(&new) {
@@ -319,6 +386,7 @@ impl AdminToken {
         let req = ConfigRequest {
             id: request_id(),
             admin_token_sha256: Some(new.clone()),
+            admin_token_set_at: None,
             master_keys: None,
             control_token: None,
             vswitch: None,
@@ -327,6 +395,29 @@ impl AdminToken {
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
         Ok(())
+    }
+
+    /// Makes `new_sha256` the admin token without the current one: `renewal` must carry a
+    /// signature of a token-master generation `trust` accepts over this node, the hash and a time
+    /// within [`azlin_proto::admin_token::RENEWAL_SKEW_SECS`] of `now`. An expired (or lost) token
+    /// is renewed this way; a legacy node trusts no generation and renews nothing.
+    pub async fn renew(
+        &self,
+        new_sha256: &str,
+        renewal: &azlin_proto::admin_token::Renewal,
+        node_id: u64,
+        trust: &azlin_proto::master::Trust,
+        overlap: i64,
+        now: i64,
+    ) -> Result<(), AdminError> {
+        let _ = (new_sha256, renewal, node_id, trust, overlap, now);
+        Err(AdminError::BadRequest("not yet".into()))
+    }
+
+    /// Writes this run's start as the token's into node.toml when node.toml had none (a node.toml
+    /// from before lifetimes), so a restart does not start the life again. Whether it wrote one.
+    pub async fn stamp(&self) -> Result<bool, AdminError> {
+        Ok(false)
     }
 }
 
@@ -374,6 +465,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: None,
             admin_token_sha256: Some(hash(old)),
+            admin_token_set_at: None,
             master_keys: vec![],
             net: vec![],
             dns: vec![],
@@ -492,6 +584,7 @@ mod tests {
         let req = ConfigRequest {
             id: "r1".into(),
             admin_token_sha256: Some(hash("new")),
+            admin_token_set_at: Some(1234),
             master_keys: Some(vec!["g1:AAAA".into()]),
             control_token: None,
             vswitch: None,
@@ -500,6 +593,7 @@ mod tests {
         let text = req.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();
         assert_eq!(after.admin_token_sha256, Some(hash("new")));
+        assert_eq!(after.admin_token_set_at, Some(1234));
         assert_eq!(after.master_keys, vec!["g1:AAAA".to_string()]);
         assert_eq!((after.node_id, after.seed.0), (3, before.seed.0));
     }
@@ -517,6 +611,94 @@ mod tests {
         assert!(admin.allows(Some("new")));
         assert!(!admin.allows(Some("old")), "the old token is gone");
         assert_eq!(read(&p).admin_token_sha256, Some(hash("new")));
+    }
+
+    /// A token lives its lifetime from when the node took it; a rotation starts a new life,
+    /// written to node.toml with the hash (ENTERPRISE27 B01: the token never expired).
+    #[tokio::test]
+    async fn a_token_expires_after_its_lifetime_and_a_rotation_starts_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let admin =
+            AdminToken::with_lifetime(Some(hash("old")), Some(1000), 100, 1000, Persist::File(p.clone()));
+        let allowed = Check::Allowed {
+            set_at: 1000,
+            expires_at: 1100,
+        };
+        assert_eq!(admin.check(Some("old"), 1050), allowed);
+        assert_eq!(admin.check(Some("old"), 1099), allowed);
+        assert_eq!(admin.check(Some("old"), 1100), Check::Expired);
+        assert_eq!(admin.check(Some("other"), 1050), Check::Refused);
+        assert_eq!(admin.check(None, 1050), Check::Refused);
+        assert_eq!(admin.check(Some("other"), 5000), Check::Refused, "not 'expired'");
+        admin.rotate_at(&hash("new"), 1200).await.unwrap();
+        let renewed = Check::Allowed {
+            set_at: 1200,
+            expires_at: 1300,
+        };
+        assert_eq!(admin.check(Some("new"), 1250), renewed);
+        assert_eq!(admin.check(Some("old"), 1050), Check::Refused);
+        let after = read(&p);
+        assert_eq!(after.admin_token_set_at, Some(1200));
+        assert_eq!(after.admin_token_sha256, Some(hash("new")));
+    }
+
+    /// A node.toml from before lifetimes: the token's life counts from this start, and the start
+    /// is written once, so a restart does not begin it again.
+    #[tokio::test]
+    async fn a_token_without_a_start_gets_this_run_s_written_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        assert_eq!(read(&p).admin_token_set_at, None);
+        let admin =
+            AdminToken::with_lifetime(Some(hash("old")), None, 100, 500, Persist::File(p.clone()));
+        let allowed = Check::Allowed {
+            set_at: 500,
+            expires_at: 600,
+        };
+        assert_eq!(admin.check(Some("old"), 510), allowed);
+        assert!(admin.stamp().await.unwrap(), "written");
+        assert_eq!(read(&p).admin_token_set_at, Some(500));
+        assert!(!admin.stamp().await.unwrap(), "once");
+        let none = AdminToken::with_lifetime(None, None, 100, 500, Persist::File(p.clone()));
+        assert!(!none.stamp().await.unwrap(), "no token, nothing to stamp");
+    }
+
+    /// An expired token comes back only through the token master: a renewal signed by a
+    /// generation the node trusts, for this node and this hash, made just now. A legacy node
+    /// (no generation trusted) renews nothing.
+    #[tokio::test]
+    async fn an_expired_token_is_renewed_only_by_a_fresh_master_signed_renewal_for_this_node() {
+        use azlin_proto::admin_token::{renewal_message, Renewal};
+        use azlin_proto::master::{evaluate, MasterKey, Pin};
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let admin =
+            AdminToken::with_lifetime(Some(hash("old")), Some(0), 100, 0, Persist::File(p.clone()));
+        assert_eq!(admin.check(Some("old"), 5000), Check::Expired);
+        let master = MasterKey::generate(1);
+        let trust = evaluate(&[Pin::parse_anchor(&master.anchor()).unwrap()], &[], &[]);
+        let sign = |m: &MasterKey, node: u64, h: &str, at: i64| Renewal {
+            at,
+            sig: m.sign_row(&renewal_message(node, h, at)),
+        };
+        let new = hash("new");
+        let now = 5000;
+        let other_node = sign(&master, 4, &new, now);
+        assert!(admin.renew(&new, &other_node, 3, &trust, 0, now).await.is_err());
+        let other_hash = sign(&master, 3, &hash("x"), now);
+        assert!(admin.renew(&new, &other_hash, 3, &trust, 0, now).await.is_err());
+        let stale = sign(&master, 3, &new, now - 3600);
+        assert!(admin.renew(&new, &stale, 3, &trust, 0, now).await.is_err());
+        let stranger = sign(&MasterKey::generate(1), 3, &new, now);
+        assert!(admin.renew(&new, &stranger, 3, &trust, 0, now).await.is_err());
+        let legacy = evaluate(&[], &[], &[]);
+        let good = sign(&master, 3, &new, now);
+        assert!(admin.renew(&new, &good, 3, &legacy, 0, now).await.is_err());
+        assert_eq!(admin.check(Some("new"), now), Check::Refused, "nothing changed yet");
+        admin.renew(&new, &good, 3, &trust, 0, now).await.unwrap();
+        assert!(matches!(admin.check(Some("new"), now + 1), Check::Allowed { set_at: 5000, .. }));
+        assert_eq!(read(&p).admin_token_sha256, Some(new));
     }
 
     #[test]
