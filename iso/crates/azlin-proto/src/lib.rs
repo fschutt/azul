@@ -96,6 +96,9 @@ mod md5_tests;
 #[path = "tests/prices_tests.rs"]
 mod prices_tests;
 #[cfg(test)]
+#[path = "tests/raft_golden_tests.rs"]
+mod raft_golden_tests;
+#[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
 #[cfg(test)]
