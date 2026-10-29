@@ -120,7 +120,7 @@ fn rebuild_broken(
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| "raft.db".into());
     let aside = path.with_file_name(format!("{file}.broken-{}", crate::util::now()));
-    std::fs::rename(path, &aside)?;
+    crate::s3d::meta::sm::rename_synced(path, &aside)?;
     for ext in ["-wal", "-shm"] {
         let side = path.with_file_name(format!("{file}{ext}"));
         match std::fs::remove_file(&side) {

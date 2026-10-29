@@ -56,6 +56,26 @@ pub struct StateMachine {
     epoch: u64,
 }
 
+/// Renames `from` to `to`, then syncs `to`'s directory: a power cut after it can neither bring
+/// the old name back nor lose the new file, while the node went on as if it were there (R36).
+pub(crate) fn rename_synced(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)?;
+    sync_dir(to.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+/// Syncs a directory's entries to the disk.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
@@ -215,7 +235,7 @@ fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
         let tmp = m.join("incoming-copy.db");
         std::fs::copy(file, &tmp)?;
         std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, m.join(&info.file))?;
+        rename_synced(&tmp, &m.join(&info.file))?;
         rotate_snapshots(m, info)
     })();
     if let Err(e) = res {
@@ -418,7 +438,7 @@ impl StateMachine {
                     let tmp = to.join("healing-copy.db");
                     std::fs::copy(&source, &tmp)?;
                     std::fs::File::open(&tmp)?.sync_all()?;
-                    std::fs::rename(&tmp, &target)
+                    rename_synced(&tmp, &target)
                 })();
                 match copied {
                     Ok(()) => {
@@ -543,12 +563,12 @@ impl StateMachine {
         // put the broken file and its WAL aside: never replayed onto the restored file
         let kept_aside = if db_path.exists() {
             let aside = dir.join(format!("meta.db.broken-{}", crate::util::now()));
-            std::fs::rename(db_path, &aside)?;
+            rename_synced(db_path, &aside)?;
             for suffix in ["-wal", "-shm"] {
                 let from = PathBuf::from(format!("{}{suffix}", db_path.display()));
                 if from.exists() {
                     let to = PathBuf::from(format!("{}{suffix}", aside.display()));
-                    std::fs::rename(&from, &to)?;
+                    rename_synced(&from, &to)?;
                 }
             }
             Some(aside)
@@ -561,7 +581,7 @@ impl StateMachine {
                 let tmp = dir.join("meta.db.restoring");
                 std::fs::copy(&v.path, &tmp)?;
                 std::fs::File::open(&tmp)?.sync_all()?;
-                std::fs::rename(&tmp, db_path)?;
+                rename_synced(&tmp, db_path)?;
                 crate::event!(
                     log::Level::Warn,
                     "meta_restored",
@@ -643,7 +663,7 @@ fn build_snapshot_file(me: &StateMachine) -> std::io::Result<SnapInfo> {
         return Err(io_err("the snapshot fails its quick check"));
     }
     let target = me.snap_dir.join(&file);
-    std::fs::rename(&building, &target)?;
+    rename_synced(&building, &target)?;
     let info = SnapInfo {
         meta,
         file,
@@ -824,7 +844,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                         Err(e) => return Err(e),
                     }
                 }
-                std::fs::rename(&incoming, &me.db_path)?;
+                rename_synced(&incoming, &me.db_path)?;
                 let db = MetaDb::open(&me.db_path).map_err(io_err)?;
                 db.meta_set("last_applied", &enc(&meta.last_log_id)?)
                     .map_err(io_err)?;
