@@ -153,8 +153,11 @@ pub enum MetaError {
 
 type Result<T> = std::result::Result<T, MetaError>;
 
-fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("postcard")
+/// postcard of `v`. An encoding failure is the entry's error (the state machine stops at it,
+/// B02), never a panic on the apply path, where `panic = "abort"` would take the node down
+/// (R38).
+fn enc<T: serde::Serialize>(v: &T) -> Result<Vec<u8>> {
+    postcard::to_allocvec(v).map_err(|e| MetaError::Encoding(e.to_string()))
 }
 
 fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> Result<T> {
@@ -667,7 +670,7 @@ impl MetaDb {
                 pieces[s] = locator.clone();
                 tx.execute(
                     "update chunks set pieces=?1 where id=?2",
-                    params![enc(&pieces), &chunk_id[..]],
+                    params![enc(&pieces)?, &chunk_id[..]],
                 )?;
                 if locator.is_some() {
                     tx.execute(
@@ -859,7 +862,7 @@ impl MetaDb {
                     let (kind, id) = live_key(&f.subject);
                     tx.execute(
                         "insert or replace into liveness(kind, id, state, reporter, at) values(?1,?2,?3,?4,?5)",
-                        params![kind, id, enc(&f.state), reporter, at],
+                        params![kind, id, enc(&f.state)?, reporter, at],
                     )?;
                 }
                 RaftResponse::Ok
@@ -927,7 +930,7 @@ impl MetaDb {
                         }
                         tx.execute(
                             "update chunks set pieces=?1 where id=?2",
-                            params![enc(&pieces), &id[..]],
+                            params![enc(&pieces)?, &id[..]],
                         )?;
                     }
                 }
@@ -1926,12 +1929,12 @@ fn close_session(
     }
     tx.execute(
         "update sessions set state=?1, result=?2 where id=?3",
-        params![SESSION_COMMITTED, enc(resp), &s.id[..]],
+        params![SESSION_COMMITTED, enc(resp)?, &s.id[..]],
     )?;
     for (chunk, list) in shards {
         tx.execute(
             "insert or replace into chunk_shards(chunk, shards) values(?1, ?2)",
-            params![&chunk[..], enc(list)],
+            params![&chunk[..], enc(list)?],
         )?;
     }
     for (chunk, bits) in missing {
@@ -2008,7 +2011,7 @@ fn part_put(
     let ids = insert_chunks(tx, &part.chunks)?;
     tx.execute(
         "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at, writer) values(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids), part.at, account],
+        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids)?, part.at, account],
     )?;
     Ok(RaftResponse::Written {
         version: index,
@@ -2088,7 +2091,7 @@ fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 1
             let blake3: Option<&[u8]> = c.is_placed().then_some(&c.blake3[..]);
             tx.execute(
                 "insert into chunks(id, len, piece_len, rot, pieces, refs, blake3, epoch) values(?1,?2,?3,?4,?5,1,?6,?7)",
-                params![&c.id[..], c.len as i64, c.piece_len as i64, c.rot as i64, enc(&c.pieces), blake3, sql_u64(c.epoch)],
+                params![&c.id[..], c.len as i64, c.piece_len as i64, c.rot as i64, enc(&c.pieces)?, blake3, sql_u64(c.epoch)],
             )?;
             for slot in c.missing_slots() {
                 tx.execute(
@@ -2186,7 +2189,7 @@ fn insert_object(
             json_meta(&meta.user_meta),
             meta.created_at,
             serde_json::to_string(&extra).unwrap_or_default(),
-            enc(&ids)
+            enc(&ids)?
         ],
     )?;
     Ok(())
