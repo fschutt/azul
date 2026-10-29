@@ -280,6 +280,18 @@ impl DavClient {
         self.put_bytes(path, Bytes::from(bytes)).await
     }
 
+    /// Puts a metadata file whole or not at all: to a part first, moved into place once it is
+    /// there, so a reader never finds it torn. Sealed for its final `path`.
+    pub async fn put_meta_whole(&self, path: &str, plain: &[u8]) -> Result<(), DavError> {
+        let bytes = match &self.seal {
+            Some(k) => seal::seal(k, path, plain),
+            None => plain.to_vec(),
+        };
+        let part = format!("{path}.part");
+        self.put_bytes(&part, Bytes::from(bytes)).await?;
+        self.rename(&part, path).await
+    }
+
     /// Reads a metadata file: opened when sealed, as it is when written before the key. None
     /// when the copy does not have it.
     pub async fn get_meta(&self, path: &str, max: usize) -> Result<Option<Bytes>, DavError> {
@@ -1400,7 +1412,7 @@ pub async fn round_within<S: Source + ?Sized>(
         || before.last_error.is_some();
     if changed {
         let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
-        dav.put_meta(CURSOR, &cursor)
+        dav.put_meta_whole(CURSOR, &cursor)
             .await
             .map_err(dav_err)?;
     }
@@ -1487,12 +1499,24 @@ fn file_stream(f: tokio::fs::File) -> BodyStream {
     }))
 }
 
-/// The cursor the copy holds, for a copier without local state.
+/// The cursor the copy holds, for a copier without local state. One that does not parse (torn
+/// by a release that wrote it in place, or damaged at the provider) is none: the copy starts again
+/// from the first version, writing again what is there already, rather than standing still for
+/// good. One that does not open under the key stays an error: a wrong key is the operator's to
+/// fix, and starting again would not help.
 pub async fn load_remote_state(dav: &DavClient) -> Result<Option<CopyState>, String> {
     match dav.get_meta(CURSOR, SMALL_MAX).await.map_err(dav_err)? {
-        Some(b) => serde_json::from_slice(&b)
-            .map(Some)
-            .map_err(|e| format!("{CURSOR}: {e}")),
+        Some(b) => match serde_json::from_slice(&b) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "the copy's {CURSOR} does not read ({e}): the copy starts again from the first version"
+                );
+                Ok(None)
+            }
+        },
         None => Ok(None),
     }
 }
