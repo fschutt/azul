@@ -34,7 +34,7 @@ pub const VERSION: i64 = 6;
 
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count) at [`VERSION`].
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "4b8b962aa481d28a7820faf5b132c3a1fdeeb3b202a4304fdbe42577b71a7a1e";
+pub const SCHEMA_SHA256: &str = "d46538e69daaff71ea6cee098b7bf5959327f5a6297b673d37b954228758d033";
 
 /// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
@@ -316,11 +316,13 @@ pub async fn rebuild(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
         })
         .collect();
     drops.sort();
-    let stmts: Vec<Stmt> = drops
-        .into_iter()
-        .map(|(_, s)| Stmt::new(s, vec![]))
+    // the foreign keys are checked at the commit, when every table is gone: dropped one by one
+    // (by name), a table that rows of another reference refuses to go (SQLite holds the keys)
+    let stmts: Vec<Stmt> = std::iter::once("pragma defer_foreign_keys = on".to_string())
+        .chain(drops.into_iter().map(|(_, s)| s))
+        .map(|s| Stmt::new(s, vec![]))
         .collect();
-    if !stmts.is_empty() {
+    if stmts.len() > 1 {
         ctl.client.transaction(&stmts).await?;
     }
     ctl.apply_schema().await?;

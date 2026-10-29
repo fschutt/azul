@@ -115,6 +115,9 @@ where
     });
 }
 
+/// The drive the tests' recovery keys and archive rows belong to.
+const D1: &str = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) values('d1', 'd-1', 1, 'personal', 1, 1)";
+
 /// A database as a build from before versions left it: control.sql's tables, no schema_meta, a
 /// recovery key held twice (no unique index yet), and the nodes' old `target` column.
 async fn old_database(ctl: &Ctl) {
@@ -122,9 +125,12 @@ async fn old_database(ctl: &Ctl) {
     for sql in [
         "drop table schema_meta",
         "drop index recovery_keys_drive_pubkey",
+        // the keys' drive: the stand-in's SQLite holds the foreign keys, as Turso does
+        D1,
         "insert into recovery_keys(id, drive, pubkey, label, created_at) values('rk_a', 'd1', 'PK', '', 1)",
         "insert into recovery_keys(id, drive, pubkey, label, created_at) values('rk_b', 'd1', 'PK', '', 2)",
         "alter table nodes add column target text",
+        "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)",
         "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, target) values(1, 0, 'n1', 's', 'b', 'a:1', 'http://n1', 1, 'storage-x86-v1')",
     ] {
         ctl.client.execute(sql, vec![]).await.unwrap();
@@ -187,6 +193,7 @@ fn a_version_3_database_keeps_its_archive_rows_and_takes_one_without_a_date() {
         for sql in [
             "drop table drive_archives",
             V3_DRIVE_ARCHIVES,
+            D1,
             "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, objects) values('d1', 'd-1', 100, 10, 'locked', 999, 'AZ-COLD-07', 3)",
             "update schema_meta set version = 3",
         ] {

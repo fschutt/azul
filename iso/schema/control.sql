@@ -209,10 +209,6 @@ create trigger if not exists release_blobs_pinned before delete on release_blobs
 create trigger if not exists approver_sets_append_only before update on approver_sets begin select raise(abort, 'an approver list never changes: append the next one'); end;
 create trigger if not exists approver_sets_never_deleted before delete on approver_sets begin select raise(abort, 'approver lists are never deleted'); end;
 create trigger if not exists image_approvals_never_deleted before delete on image_approvals begin select raise(abort, 'approvals are never deleted'); end;
-create trigger if not exists rollout_log_no_update before update on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
-create trigger if not exists rollout_log_no_delete before delete on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
-create trigger if not exists operator_keys_never_deleted before delete on operator_keys begin select raise(abort, 'an operator key stays: the rows it signed are checked with it'); end;
-create unique index if not exists rollout_log_prev on rollout_log(prev_hash) where prev_hash is not null;   -- one successor per row: two writers at once, one goes again
 create table if not exists public_links (
   id text primary key, bucket text not null, object_key text not null,
   expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,
@@ -334,6 +330,10 @@ create table if not exists operator_keys (     -- M13: each operator's audit key
   pubkey text not null,                 -- Ed25519, base64
   name text not null,                   -- the operator's login on that machine
   added_at integer not null);
+create trigger if not exists rollout_log_no_update before update on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
+create trigger if not exists rollout_log_no_delete before delete on rollout_log begin select raise(abort, 'rollout_log is append-only: the audit trail is never changed'); end;
+create trigger if not exists operator_keys_never_deleted before delete on operator_keys begin select raise(abort, 'an operator key stays: the rows it signed are checked with it'); end;
+create unique index if not exists rollout_log_prev on rollout_log(prev_hash) where prev_hash is not null;   -- one successor per row: two writers at once, one goes again
 create table if not exists node_status (       -- the heartbeat, every 30 s
   node_id integer primary key, release text, role text, term integer,
   applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,
