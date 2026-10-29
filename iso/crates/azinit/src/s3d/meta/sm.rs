@@ -1221,6 +1221,118 @@ mod tests {
         assert_eq!(snapshot_file(&meta(None, "empty")), "snap-empty.db");
     }
 
+    /// Every row of every table of a meta.db, sorted: two replicas that applied the same entries
+    /// hold the same rows.
+    fn dump(sm: &StateMachine) -> Vec<String> {
+        let db = sm.lock();
+        let tables: Vec<String> = db
+            .conn
+            .prepare("select name from sqlite_master where type = 'table' order by name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let mut out = Vec::new();
+        for t in tables {
+            let mut st = db.conn.prepare(&format!("select * from {t}")).unwrap();
+            let n = st.column_count();
+            let mut rows: Vec<String> = st
+                .query_map([], |r| {
+                    let vals = (0..n)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(format!("{t}: {vals:?}"))
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            rows.sort();
+            out.extend(rows);
+        }
+        out
+    }
+
+    fn delete(index: u64, key: &str) -> Entry {
+        Entry {
+            log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(RaftRequest::Delete {
+                bucket: "b".into(),
+                key: key.into(),
+                at: 5,
+                if_match: None,
+            }),
+        }
+    }
+
+    /// Makes every write to `bucket_usage` fail on this replica alone: a Delete then fails after
+    /// it wrote its tombstone, in the middle of its apply (a node-local IOERR, a full disk, a bug
+    /// in one release).
+    fn inject_usage_failure(sm: &StateMachine) {
+        sm.lock()
+            .conn
+            .execute_batch(
+                "create temp trigger inject_ins before insert on main.bucket_usage
+                   begin select raise(abort, 'injected: the write failed'); end;
+                 create temp trigger inject_upd before update on main.bucket_usage
+                   begin select raise(abort, 'injected: the write failed'); end;",
+            )
+            .unwrap();
+    }
+
+    fn clear_injected(sm: &StateMachine) {
+        sm.lock()
+            .conn
+            .execute_batch("drop trigger temp.inject_ins; drop trigger temp.inject_upd;")
+            .unwrap();
+    }
+
+    /// B02: an entry whose apply failed half-way was committed anyway, with `last_applied`, and
+    /// the replica went on with the next entries: its tombstone stood while its usage still
+    /// counted the object, and no other replica held that state. Now the entry is all or
+    /// nothing: the replica stops at it with nothing of it kept and `applied` where it was, and
+    /// once the fault is gone it applies the same entries again and ends where the others are.
+    #[tokio::test]
+    async fn two_replicas_fed_the_same_log_with_a_failure_mid_apply_never_diverge() {
+        let log = vec![
+            entry(1, "k1"),
+            entry(2, "k2"),
+            delete(3, "k1"),
+            entry(4, "k3"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = open(&dir.path().join("a"));
+        a.apply(log.clone()).await.unwrap();
+        // b holds what a held after entry 2, and fails in the middle of entry 3
+        let mut b = open(&dir.path().join("b"));
+        b.apply(log[..2].to_vec()).await.unwrap();
+        let mut at_two = open(&dir.path().join("c"));
+        at_two.apply(log[..2].to_vec()).await.unwrap();
+        inject_usage_failure(&b);
+        let stopped = b.apply(log[2..].to_vec()).await;
+        let err = stopped.expect_err("the replica stops at the entry it could not apply");
+        assert!(err.to_string().contains("injected"), "{err}");
+        let (applied, _) = b.applied_state().await.unwrap();
+        assert_eq!(applied.map(|l| l.index), Some(2), "applied never moves past it");
+        assert_eq!(dump(&b), dump(&at_two), "nothing of entry 3 was kept");
+        // the fault is gone (space freed, a restart): openraft applies from applied + 1 again
+        clear_injected(&b);
+        b.apply(log[2..].to_vec()).await.unwrap();
+        assert_eq!(dump(&b), dump(&a), "identical, never divergent");
+
+        // a failure every replica meets (a bug in the entry's apply) stops them all at the
+        // same entry: identical again, and stopped
+        let mut d = open(&dir.path().join("d"));
+        let mut e = open(&dir.path().join("e"));
+        for r in [&mut d, &mut e] {
+            r.apply(log[..2].to_vec()).await.unwrap();
+            inject_usage_failure(r);
+            assert!(r.apply(log[2..].to_vec()).await.is_err());
+        }
+        assert_eq!(dump(&d), dump(&e));
+        assert_eq!(dump(&d), dump(&at_two));
+    }
+
     /// A snapshot damaged or lost on one device comes back from the other device's copy and
     /// says so (`meta_restored`). Before, the node only refused it (`meta_corrupt`) and kept
     /// one good copy fewer until the next hourly snapshot.
