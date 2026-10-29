@@ -68,6 +68,12 @@ const READ_CANDIDATES: usize = 4;
 /// position: a server that is powered off or black-holed (no reset) answers only at the cluster
 /// client's timeouts (5 s to connect, 30 s for a shard), long before the overlay says it is down.
 const HEDGE_AFTER: Duration = Duration::from_millis(500);
+/// How long a range read from the data shards that hold it may take before it reads the whole
+/// chunk instead (any 4 of 6): one slow or hung disk must not hold every ranged GET of its bytes.
+const RANGE_FAST: Duration = Duration::from_secs(1);
+/// The most a read of this server's own disk may take, as a shard read from another server may
+/// (the cluster client's bound on a shard GET): a hung disk fails the position instead.
+const LOCAL_GET: Duration = Duration::from_secs(30);
 
 /// Where shards go and come from. The node's [`StoreShards`] puts on its own disks directly and
 /// on other servers over the shard RPCs; tests wrap it to inject failures.
@@ -123,7 +129,14 @@ impl Shards for StoreShards {
 
     async fn get(&self, server: ServerId, req: GetShard) -> Result<(GetReply, Bytes), String> {
         if server == self.me {
-            return get_reply(self.store.get(req.disk, &req.key, req.range).await);
+            let read = self.store.get(req.disk, &req.key, req.range);
+            return match tokio::time::timeout(LOCAL_GET, read).await {
+                Ok(r) => get_reply(r),
+                Err(_) => Err(format!(
+                    "no answer from this server's disk in {} s",
+                    LOCAL_GET.as_secs()
+                )),
+            };
         }
         let c = self
             .cluster
@@ -190,25 +203,32 @@ impl Placed {
     /// last, and before them those whose shard still lies on a draining disk, so a down server
     /// or a slow disk the monitor drains is read only when another position fails.
     fn read_order(&self, pg: u32) -> Vec<u8> {
+        let marks = self.position_marks(pg);
         let mut order: Vec<u8> = (0..SHARDS as u8).collect();
+        order.sort_by_key(|pos| marks.get(usize::from(*pos)).copied().unwrap_or_default());
+        order
+    }
+
+    /// For each position of group `pg`: whether the overlay skips its home, and whether its
+    /// shard still lies on a draining disk. A read asks such a position only when another fails.
+    fn position_marks(&self, pg: u32) -> Vec<(bool, bool)> {
         let homes = self.check.placer().place(pg).ok();
         let held = self
             .draining
             .as_ref()
             .and_then(|(held, leaving)| Some((held.place(pg).ok()?, leaving)));
-        order.sort_by_key(|pos| {
-            let skipped = homes
-                .as_ref()
-                .and_then(|p| p.disks.get(usize::from(*pos)))
-                .is_some_and(|d| self.skips(*d));
-            let draining = held.as_ref().is_some_and(|(p, leaving)| {
-                p.disks
-                    .get(usize::from(*pos))
-                    .is_some_and(|d| leaving.contains(d))
-            });
-            (skipped, draining)
-        });
-        order
+        (0..SHARDS)
+            .map(|pos| {
+                let skipped = homes
+                    .as_ref()
+                    .and_then(|p| p.disks.get(pos))
+                    .is_some_and(|d| self.skips(*d));
+                let draining = held.as_ref().is_some_and(|(p, leaving)| {
+                    p.disks.get(pos).is_some_and(|d| leaving.contains(d))
+                });
+                (skipped, draining)
+            })
+            .collect()
     }
 
     /// Whether the overlay skips `disk`: the disk itself, its server or its datacenter.
@@ -740,6 +760,14 @@ pub async fn read_part<T: Shards>(
     };
     let (pg, placement) = view.placement(&chunk.id)?;
     let ranges = data_ranges(chunk.len, DATA_SHARDS as u8, off, n);
+    // a range on a position that is down or drains (a slow disk) is read from the other shards
+    let marks = view.position_marks(pg);
+    if ranges
+        .iter()
+        .any(|r| marks.get(usize::from(r.pos)).is_some_and(|(s, d)| *s || *d))
+    {
+        return whole_then_slice(t, view, chunk, from, end).await;
+    }
     let mut parts = FuturesUnordered::new();
     for (i, r) in ranges.iter().enumerate() {
         let get = get_position(
@@ -755,7 +783,19 @@ pub async fn read_part<T: Shards>(
     }
     let mut got: Vec<Option<Bytes>> = vec![None; ranges.len()];
     let mut ok = true;
-    while let Some((i, (_, res))) = parts.next().await {
+    let until = tokio::time::Instant::now() + RANGE_FAST;
+    loop {
+        let answered = match tokio::time::timeout_at(until, parts.next()).await {
+            Ok(a) => a,
+            // a disk that holds the range is slow or hung: any 4 shards instead
+            Err(_) => {
+                ok = false;
+                break;
+            }
+        };
+        let Some((i, (_, res))) = answered else {
+            break;
+        };
         match (res, got.get_mut(i)) {
             (Ok(b), Some(slot)) if Some(b.len()) == ranges.get(i).map(|r| r.len as usize) => {
                 *slot = Some(b)
@@ -774,6 +814,17 @@ pub async fn read_part<T: Shards>(
         }
         return Ok(Bytes::from(out));
     }
+    whole_then_slice(t, view, chunk, from, end).await
+}
+
+/// Bytes `from .. end` of a chunk read whole (any 4 of its 6 shards).
+async fn whole_then_slice<T: Shards>(
+    t: &Arc<T>,
+    view: &Placed,
+    chunk: &ChunkRef,
+    from: usize,
+    end: usize,
+) -> Result<Bytes, NodeError> {
     let all = read_chunk(t, view, chunk).await?;
     if end > all.len() {
         return Err(NodeError::Integrity);
