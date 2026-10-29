@@ -940,7 +940,7 @@ pub static RULES: [Rule; 51] = [
         subject: SubjectKind::Block,
         title: "a bucket move stopped in its write freeze on block {block}",
         cleared: "no bucket move holds writes on block {block} any more",
-        todo: "A bucket move froze a bucket of this block for its final pass (writes wait with 503, deletes and reads go on) and has not switched for over an hour: azctl stopped while it ran. Its writes wait until the move goes on: `azctl bucket move <bucket> --to <the block it was moving to>` resumes it (`azctl node-config` lists the knob bucket_move_freeze:<bucket> and bucket_move:<bucket>, which names both blocks).",
+        todo: "A bucket move froze a bucket of this block for its final pass (writes are refused read_only_moving, the owner's deletes and reads go on) and has not switched for over an hour: azctl stopped while it ran. Its writes wait until the move goes on: `azctl bucket move <bucket> --to <the block it was moving to>` resumes it (`azctl node-config` lists the knob bucket_move_freeze:<bucket> and bucket_move:<bucket>, which names both blocks).",
         when: "a bucket's bucket_move_freeze knob names its row's own block for over an hour",
         dedup_secs: HOUR,
         clear_secs: 0,

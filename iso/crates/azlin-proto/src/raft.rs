@@ -374,10 +374,16 @@ pub enum RaftRequest {
     },
 }
 
-/// The user metadata name (`x-amz-meta-azlin-moved`) of a bucket move's copy, its value the
-/// move's knob (`<src>:<time>:<dst>`, for whoever reads it). Only the operator's credential
-/// writes it: the S3 front drops it from everyone else's PUT, copy and multipart upload, so an
-/// object that carries it was written by a mover ([`RaftRequest::DeleteMoved`]).
+/// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
+/// the operator's credential writes ([`is_service_metadata`]), among them the mark a bucket
+/// move's copy carries ([`MOVED_HEADER`]).
+pub use azlin_contract::{is_service_metadata, MOVED_HEADER, SERVICE_METADATA_PREFIX};
+
+/// The user metadata name of a bucket move's copy as the store keeps it: [`MOVED_HEADER`]
+/// without its `x-amz-meta-`, its value the move's knob (`<src>:<time>:<dst>`, for whoever reads
+/// it). Only the operator's credential writes it: the S3 front drops the service's metadata from
+/// everyone else's PUT, copy and multipart upload, so an object that carries it was written by a
+/// mover ([`RaftRequest::DeleteMoved`]).
 pub const MOVED_META: &str = "azlin-moved";
 
 /// The header of a DeleteObject that is a move's sweep: the front proposes

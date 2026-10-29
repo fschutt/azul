@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
-use azlin_proto::control::LinkBlock;
+use azlin_proto::control::{BucketOp, CredentialKind, DriveAccess, LinkBlock};
 use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
 use azlin_proto::errors::AzlinError;
 use azlin_proto::raft::{QuotaCheck, StoredBytes};
@@ -256,7 +256,7 @@ pub fn archived_refusal(
     operator: bool,
 ) -> Option<&'static str> {
     let why = read_only?;
-    (why.blocks_reads() && !operator).then_some(ARCHIVED)
+    (!DriveAccess::ReadOnly(why).permits(BucketOp::Read) && !operator).then_some(ARCHIVED)
 }
 
 /// The read-only reason the write gate weighs: none for the operator's credential on a locked
@@ -265,7 +265,7 @@ pub fn gate_reason(
     read_only: Option<azlin_proto::control::ReadOnlyWhy>,
     operator: bool,
 ) -> Option<azlin_proto::control::ReadOnlyWhy> {
-    read_only.filter(|why| !(why.blocks_reads() && operator))
+    read_only.filter(|why| !(operator && !DriveAccess::ReadOnly(*why).permits(BucketOp::Read)))
 }
 
 /// What the members of an operator's credential start with (`azctl` issues them, e.g. for
@@ -287,16 +287,47 @@ pub fn ban_refusal(
     if operator {
         return None;
     }
-    if now >= until {
+    // the contract's table: banned within its grace, closed after it
+    let access = if now >= until {
+        DriveAccess::Closed
+    } else {
+        DriveAccess::Banned
+    };
+    if !access.permits(BucketOp::Read) {
         return Some("this drive is banned and its grace is over");
     }
-    if presigned {
+    if presigned && !access.permits(BucketOp::Link) {
         return Some("this drive is banned: its links are disabled");
     }
-    if is_write(op) {
-        return Some("this drive is banned: it takes no writes");
+    (!access.permits(bucket_op(op))).then_some("this drive is banned: it takes no writes")
+}
+
+/// What `op` does to a bucket, as the contract's table of drive states tells requests apart
+/// ([`DriveAccess::permits`]): a delete, another write, or a read. An index commit is a write
+/// here; a frozen drive takes it by [`index_commit`].
+pub fn bucket_op(op: &str) -> BucketOp {
+    if is_delete(op) {
+        BucketOp::Delete
+    } else if is_write(op) {
+        BucketOp::Write
+    } else {
+        BucketOp::Read
     }
-    None
+}
+
+/// Whose credential `caller` is, as the contract tells them apart: one of the owner's devices
+/// (read-write, or read-only as one minted while the drive took no writes), a share's or an
+/// access link's, or anything else (the operator, a long-lived key).
+pub fn credential_kind(caller: &Caller) -> CredentialKind {
+    if caller.share().is_some() || caller.prefix().is_some() {
+        CredentialKind::Share
+    } else if drive_member(caller) && caller.perms.can_write() {
+        CredentialKind::MemberReadWrite
+    } else if drive_member(caller) {
+        CredentialKind::MemberReadOnly
+    } else {
+        CredentialKind::Unknown
+    }
 }
 
 /// Whether a credential is a drive member's (one of the owner's devices): read-only only while
@@ -359,16 +390,15 @@ pub fn write_gate(
     lockdown_until: Option<i64>,
     now: i64,
 ) -> WriteGate {
-    use azlin_proto::control::ReadOnlyWhy;
     if op.starts_with("Delete") {
         if let Some(left) = delete_pause_left(lockdown_until, now) {
             return WriteGate::DeletePaused(left);
         }
     }
+    // the contract's table decides what each read-only reason takes
     match read_only {
-        None => WriteGate::Open,
-        Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator) if is_delete(op) => WriteGate::Open,
-        Some(why) => WriteGate::ReadOnly(why),
+        Some(why) if !DriveAccess::ReadOnly(why).permits(bucket_op(op)) => WriteGate::ReadOnly(why),
+        _ => WriteGate::Open,
     }
 }
 
@@ -381,43 +411,24 @@ pub fn read_only_owner_deletes(
     read_only: Option<azlin_proto::control::ReadOnlyWhy>,
     caller: &Caller,
 ) -> bool {
-    use azlin_proto::control::ReadOnlyWhy;
-    is_delete(op)
-        && matches!(read_only, Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator))
+    bucket_op(op) == BucketOp::Delete
+        && read_only.is_some_and(|why| DriveAccess::ReadOnly(why).permits(BucketOp::Delete))
         && drive_member(caller)
 }
 
-/// Everything of an encrypted drive's index (azul-storage `meta::keys::ROOT`): its manifest (a
-/// compare-and-swap), its log entries, packs and their idx, checkpoints and leases. Not the
-/// drive's keys, drops, shares or period state, and not a file's bytes (`data/`).
-pub const INDEX_PREFIX: &str = ".azlin/meta/";
-
-/// How far an owner's index commits may take a read-only drive's stored bytes past what it stored
-/// when it turned read-only: deletes go on, files do not come in.
-pub const INDEX_ALLOWANCE: u64 = 64 << 20;
-
-/// The largest object an owner's index commit on a read-only drive may write.
-pub const INDEX_OBJECT_MAX: u64 = 64 << 20;
-
-/// Whether `key` is an object of the drive's index ([`INDEX_PREFIX`]).
-pub fn is_index_key(key: &str) -> bool {
-    key.len() > INDEX_PREFIX.len() && key.starts_with(INDEX_PREFIX)
-}
-
-/// Whether a credential is one of the drive owner's devices: not an access link, a share's
-/// grantee, a long-lived key or the operator. Read-only or not: a device's credential is minted
-/// read-only while its drive is unpaid.
-fn drive_owner(caller: &Caller) -> bool {
-    drive_member(caller) && caller.share().is_none()
-}
+/// An encrypted drive's index and the allowance a frozen drive's owner commits it within (the
+/// contract's): everything under `.azlin/meta/`, 64 MiB past the bytes at the freeze, objects of
+/// at most 64 MiB.
+pub use azlin_proto::control::{is_index_key, INDEX_ALLOWANCE, INDEX_OBJECT_MAX, INDEX_PREFIX};
 
 /// Whether a write the drive's state refuses passes as its owner's index commit - on an
 /// encrypted drive a delete is one (a pack and its idx, a log entry, a larger manifest), then
-/// the deletes of the file's `data/` objects: a PutObject or a multipart upload's completion
-/// under [`INDEX_PREFIX`] from the owner's devices, on an unpaid drive or one the operator holds.
-/// Not in a bucket move's freeze (`frozen`), a lockdown or a locked drive. The operation takes it
-/// only within the drive's allowance ([`index_put_fits`], [`IndexCommit`]); a part or a copy
-/// stores bytes no commit names and is refused.
+/// the deletes of the file's `data/` objects: a PutObject or a multipart upload's completion of
+/// an index key ([`is_index_key`]) from the owner's devices ([`CredentialKind::is_owner`]), on a
+/// drive whose read-only reason takes index commits ([`BucketOp::IndexCommit`]: unpaid, the
+/// operator's hold) and not in a bucket move's freeze (`frozen`). The operation takes it only
+/// within the drive's allowance ([`index_put_fits`], [`IndexCommit`]); a part or a copy stores
+/// bytes no commit names and is refused.
 pub fn index_commit(
     op: &str,
     key: Option<&str>,
@@ -425,32 +436,36 @@ pub fn index_commit(
     frozen: bool,
     caller: &Caller,
 ) -> bool {
-    use azlin_proto::control::ReadOnlyWhy;
     matches!(op, "PutObject" | "CompleteMultipartUpload")
         && key.is_some_and(is_index_key)
         && !frozen
-        && matches!(read_only, Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator))
-        && drive_owner(caller)
+        && read_only.is_some_and(|why| DriveAccess::ReadOnly(why).permits(BucketOp::IndexCommit))
+        && credential_kind(caller).is_owner()
 }
 
-/// Whether an index object of `new_len` bytes, replacing one of `replaced_len` (0: none), fits a
-/// read-only drive that stores `stored_now` bytes and stored `frozen_at` when it turned
-/// read-only (`None`: not recorded yet, so nothing fits): the drive stays within
-/// [`INDEX_ALLOWANCE`] of that, and the object is at most [`INDEX_OBJECT_MAX`].
+/// Whether an owner's index commit of `new_len` bytes at `key`, replacing `replaced_len` (0:
+/// none), fits a drive in `access` that stores `stored_now` bytes and stored `frozen_at` when it
+/// turned read-only (`None`: not recorded yet, so nothing fits): the contract's
+/// [`DriveAccess::takes_index_commit`].
 pub fn index_put_fits(
+    access: DriveAccess,
+    credential: CredentialKind,
+    key: &str,
     stored_now: u64,
     frozen_at: Option<u64>,
     replaced_len: u64,
     new_len: u64,
 ) -> bool {
-    let Some(frozen_at) = frozen_at else {
-        return false;
-    };
-    new_len <= INDEX_OBJECT_MAX
-        && stored_now
-            .saturating_sub(replaced_len)
-            .saturating_add(new_len)
-            <= frozen_at.saturating_add(INDEX_ALLOWANCE)
+    frozen_at.is_some_and(|frozen_at| {
+        access.takes_index_commit(
+            credential,
+            key,
+            stored_now,
+            frozen_at,
+            replaced_len,
+            new_len,
+        )
+    })
 }
 
 /// A write the gate let through only as the owner's index commit ([`index_commit`]): the
@@ -460,6 +475,10 @@ pub fn index_put_fits(
 pub struct IndexCommit {
     pub code: AzlinError,
     pub why: &'static str,
+    /// The drive's state, as the contract's table names it.
+    pub access: DriveAccess,
+    /// Whose credential commits.
+    pub credential: CredentialKind,
     /// What the drive stored when it turned read-only, as its block's leader recorded it.
     pub frozen_at: u64,
 }
@@ -483,13 +502,10 @@ pub fn moved_copy_refuses(op: &str, operator: bool) -> bool {
     is_write(op) && !(operator && is_delete(op))
 }
 
-/// What a write to a bucket in a move's write freeze is told (503 `maintenance`).
+/// What a write to a bucket in a move's write freeze is told (403 `read_only_moving`, the
+/// contract's [`azlin_proto::control::ReadOnlyWhy::Moving`]): a move can take long.
 pub const MOVE_FROZEN: &str =
-    "this drive is moving to other servers: writes wait a few seconds, then go on";
-
-/// The `Retry-After` of a write held by a move's freeze: the freeze lasts its two control polls
-/// and the move's final pass, well under a minute.
-pub const MOVE_FREEZE_RETRY_SECS: u64 = 10;
+    "this drive is moving to other servers: its owner's deletes go on, other writes wait until the move is done";
 
 /// Whether a bucket move's write freeze (`frozen`: its own knob on this bucket's block,
 /// [`azlin_proto::control::bucket_freeze_key`]) holds `op`: every write but a delete (the
@@ -497,7 +513,8 @@ pub const MOVE_FREEZE_RETRY_SECS: u64 = 10;
 /// operator's credential (the mover). The bucket row's read-only state is not the freeze's: an
 /// operator's own freeze, a lockdown or an unpaid period stays what it is (OD21).
 pub fn move_freeze_refuses(op: &str, operator: bool, frozen: bool) -> bool {
-    frozen && is_write(op) && !operator && !is_delete(op)
+    use azlin_proto::control::ReadOnlyWhy;
+    frozen && !operator && !DriveAccess::ReadOnly(ReadOnlyWhy::Moving).permits(bucket_op(op))
 }
 
 /// What a request that names a key or prefix outside its credential's prefix is told.
@@ -760,6 +777,8 @@ impl S3Access for Auth {
                         held = Some(IndexCommit {
                             code,
                             why,
+                            access: DriveAccess::ReadOnly(reason),
+                            credential: credential_kind(&caller),
                             frozen_at,
                         });
                     }
@@ -787,15 +806,11 @@ impl S3Access for Auth {
                         &rid,
                     ));
                 }
-                // a bucket move's write freeze, its own knob (OD21): the client waits a moment
+                // a bucket move's write freeze, its own knob (OD21): read_only_moving, the owner's
+                // deletes go on
                 if move_freeze_refuses(&op, operator, frozen) {
-                    return Err(errors::azlin_after(
-                        AzlinError::Maintenance,
-                        MOVE_FROZEN,
-                        MOVE_FREEZE_RETRY_SECS,
-                        &alt,
-                        &rid,
-                    ));
+                    let (code, why) = read_only_refusal(azlin_proto::control::ReadOnlyWhy::Moving);
+                    return Err(errors::azlin(code, why, &alt, &rid));
                 }
                 if let Some(held) = held {
                     cx.extensions_mut().insert(held);

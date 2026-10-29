@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
+/// What each state of a drive takes (the contract's one table, [`DriveAccess::permits`], which
+/// the nodes refuse by and the apps offer by), whose credential a request carries, and an
+/// encrypted drive's index with the allowance a frozen drive's owner commits it within
+/// ([`DriveAccess::takes_index_commit`]).
+pub use azlin_contract::{
+    is_index_key, BucketOp, CredentialKind, DriveAccess, INDEX_ALLOWANCE, INDEX_OBJECT_MAX,
+    INDEX_PREFIX,
+};
 /// An unpaid drive's times (the contract's): writable for the grace after its period, read-only
 /// for the read-only time, then locked (its files moved to one offline copy, kept with no
 /// promised time); paid through `pay_through` (three months after its old period end) before it

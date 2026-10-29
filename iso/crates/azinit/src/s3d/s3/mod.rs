@@ -227,7 +227,16 @@ impl AzlinS3 {
         // as the state machine counts the owner's bytes for the quota; unread: nothing fits
         let stored_now = self.node.sm.lock().held(bucket).unwrap_or(u64::MAX);
         let replaced = self.node.charged_size(bucket, key, None);
-        if !auth::index_put_fits(stored_now, Some(held.frozen_at), replaced, new_len) {
+        let fits = auth::index_put_fits(
+            held.access,
+            held.credential,
+            key,
+            stored_now,
+            Some(held.frozen_at),
+            replaced,
+            new_len,
+        );
+        if !fits {
             return Err(self.held(cx, held));
         }
         Ok(Some(held.quota(self.quota_of(bucket))))
@@ -757,15 +766,16 @@ fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The user metadata a write by `operator` (or not) stores: a bucket move's mark
-/// ([`azlin_proto::raft::MOVED_META`]) only from the operator's credential, so no client's
-/// write, copy or upload is ever taken for a mover's copy (OD21).
+/// The user metadata a write by `operator` (or not) stores: the service's own
+/// (`x-amz-meta-azlin-...`, the contract's [`azlin_proto::raft::is_service_metadata`]: a bucket
+/// move's mark [`azlin_proto::raft::MOVED_HEADER`] among them) only from the operator's
+/// credential, so no client's write, copy or upload is ever taken for a mover's copy (OD21).
 fn own_meta(meta: Vec<(String, String)>, operator: bool) -> Vec<(String, String)> {
     if operator {
         return meta;
     }
     meta.into_iter()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case(azlin_proto::raft::MOVED_META))
+        .filter(|(k, _)| !azlin_proto::raft::is_service_metadata(&format!("x-amz-meta-{k}")))
         .collect()
 }
 

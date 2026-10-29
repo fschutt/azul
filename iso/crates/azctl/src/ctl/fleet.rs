@@ -2004,13 +2004,14 @@ pub enum MoveStep {
     DeleteMoved,
 }
 
-/// The mark every copy of the mover carries (`x-amz-meta-azlin-moved: <the move's knob>`), as a
-/// header of its PUT or multipart upload. Only the operator's credential writes it (the S3 front
-/// drops it from anyone else's write), so the destination knows the mover's copies exactly:
-/// [`azlin_proto::raft::RaftRequest::DeleteMoved`] deletes nothing else (OD21).
+/// The mark every copy of the mover carries (the contract's
+/// [`azlin_proto::raft::MOVED_HEADER`]: `x-amz-meta-azlin-moved: <the move's knob>`), as a header
+/// of its PUT or multipart upload. Only the operator's credential writes it (the S3 front drops
+/// the service's metadata from anyone else's write), so the destination knows the mover's copies
+/// exactly: [`azlin_proto::raft::RaftRequest::DeleteMoved`] deletes nothing else (OD21).
 pub fn moved_mark(knob: &str) -> (String, String) {
     (
-        format!("x-amz-meta-{}", azlin_proto::raft::MOVED_META),
+        azlin_proto::raft::MOVED_HEADER.to_string(),
         knob.to_string(),
     )
 }
@@ -3402,6 +3403,7 @@ mod move_tests {
     #[test]
     fn the_mover_marks_its_copies_and_never_copies_an_old_mark() {
         let (name, value) = moved_mark("1:1700000000:2");
+        assert_eq!(name, azlin_proto::raft::MOVED_HEADER);
         assert_eq!(
             name,
             format!("x-amz-meta-{}", azlin_proto::raft::MOVED_META)
