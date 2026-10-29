@@ -2406,13 +2406,13 @@ pub fn provision_firewall(
     admin_from: &[String],
     peers: Vec<String>,
 ) -> Result<azlin_proto::node_toml::Firewall, String> {
-    // an empty admin_from opens the admin port to everyone: never written for a firewalled node
-    if enabled && admin_from.is_empty() {
+    // an empty admin_from opens the admin port to everyone in a dev build, to nobody in a release
+    // build (which also keeps the firewall on, OD6): never written outside the local stack
+    if admin_from.is_empty() && (enabled || !super::dev::is_dev(env)) {
         return Err(format!(
-            "no envs.{env}.admin_from: the node firewall would open the admin port to everyone. \
-             Name where the operator works from (`azctl config set envs.{env}.admin_from <cidr>`), \
-             or turn the node firewall off for this environment on purpose \
-             (`envs.{env}.node_firewall = false`)"
+            "no envs.{env}.admin_from: a node's admin port is open only to the operator's ranges, \
+             and a release build keeps its firewall on. Name where the operator works from \
+             (`azctl config set envs.{env}.admin_from <cidr>`)"
         ));
     }
     Ok(azlin_proto::node_toml::Firewall {
@@ -2484,9 +2484,12 @@ mod move_tests {
         assert!(fw.enabled);
         assert_eq!(fw.admin_from, ["198.51.100.7/32"]);
         assert_eq!(fw.peers, peers);
-        // turned off on purpose: nothing to open, nothing to refuse
-        let off = provision_firewall("trial", false, &[], vec![]).unwrap();
-        assert!(!off.enabled);
+        // turned off: a release build keeps it on and its admin port shut without a range (OD6),
+        // so only the local stack provisions a node without one
+        let off = provision_firewall("trial", false, &[], vec![]).unwrap_err();
+        assert!(off.contains("admin_from"), "{off}");
+        let local = provision_firewall(super::super::dev::DEV_ENV, false, &[], vec![]).unwrap();
+        assert!(!local.enabled);
     }
 
     #[test]

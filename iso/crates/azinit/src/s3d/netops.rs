@@ -244,7 +244,17 @@ pub fn firewall_change(v: &serde_json::Value) -> Result<FirewallChange, String> 
 /// Why a release build refuses `change` (OD6, ENTERPRISE27 n10): the firewall stays on, and the
 /// admin port is never opened to everyone; none when it may be made.
 pub fn release_refusal(change: &FirewallChange) -> Option<String> {
-    let _ = change;
+    if !change.enabled {
+        return Some(
+            "a release build keeps the node firewall on: it cannot be turned off".to_string(),
+        );
+    }
+    if change.admin_from.as_ref().is_some_and(|l| l.is_empty()) {
+        return Some(
+            "a release build opens the admin port only to admin_from ranges: an empty list is refused"
+                .to_string(),
+        );
+    }
     None
 }
 
@@ -255,6 +265,11 @@ pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value,
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
     let change = firewall_change(&v).map_err(AdminError::BadRequest)?;
+    if !super::dev_build() {
+        if let Some(why) = release_refusal(&change) {
+            return Err(AdminError::BadRequest(why));
+        }
+    }
     let req = ConfigRequest {
         id: admin::request_id(),
         firewall: Some(change.clone()),

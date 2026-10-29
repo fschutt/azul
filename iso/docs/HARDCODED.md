@@ -138,7 +138,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | Where | Value | What | Change it with |
 |---|---|---|---|
 | init/firewall.rs | table `inet azlin`, set `peers4`, `RETRY_SECS` 60, `MAX_PEERS` 256, `MAX_ADMIN_FROM` 16 | the node firewall | node.toml `[firewall]` (`enabled`, `admin_from`, `peers`) |
-| azlin-proto/node_toml.rs | `Firewall.enabled` has a serde default of `false` | **decided otherwise** (D62): the firewall is on by default and the local stack turns it off explicitly. There is no provider firewall on a 10 Gbit/s uplink, so this is the only network filter, and `admin_from` left empty means the admin port is open to anyone. Tracked as N-20 in `notes/audits/iso-security-2026-10.md` | the code still defaults it off |
+| azlin-proto/node_toml.rs | `Firewall.enabled` defaults to `true`; `Firewall::policy` | **decided otherwise** (D62, OD6): the firewall is on by default and the local stack turns it off explicitly. There is no provider firewall on a 10 Gbit/s uplink, so this is the only network filter. A release build keeps it on whatever `enabled` says and opens the admin port only to `admin_from` (to nobody when empty); `POST /admin/firewall` refuses both there, and `node provision` writes no empty `admin_from` outside dev (ENTERPRISE27 n10). The listeners bind 0.0.0.0 behind it | dev builds only: `enabled = false`, an empty `admin_from` (anyone) |
 | init/firewall.rs | UDP 67 -> 68 accepted, ICMP and ICMPv6 accepted | DHCP replies, path MTU, IPv6 neighbour discovery | code |
 | s3d/netops.rs | `/run/azlin/firewall/peers.json`, `/run/azlin/netx.json` | s3d -> init peers, init -> s3d status | code |
 | init/vlan.rs | `vlan<id>`, `RETRY_SECS` 60 | the vSwitch link | node.toml `[vswitch]` |

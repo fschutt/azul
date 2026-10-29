@@ -245,11 +245,24 @@ impl Firewall {
     /// says, and an empty `admin_from` opens the admin port to nobody instead of everyone: the
     /// firewall is the only filter in front of the node (OD6, ENTERPRISE27 n10).
     pub fn policy(&self, release: bool) -> FirewallPolicy {
-        let _ = release;
+        let mut warnings = Vec::new();
+        if release && !self.enabled {
+            warnings.push(
+                "node.toml [firewall] enabled = false is for the local stack only: a release build keeps the firewall on"
+                    .to_string(),
+            );
+        }
+        let empty = self.admin_from.is_empty();
+        if release && empty {
+            warnings.push(
+                "node.toml [firewall] admin_from is empty: a release build opens the admin port to nobody (`azctl firewall` names the operator's ranges; RUNBOOKS.md \"Hard reset of a node\" when none can reach it)"
+                    .to_string(),
+            );
+        }
         FirewallPolicy {
-            enabled: self.enabled,
-            admin_anyone: self.admin_from.is_empty(),
-            warnings: Vec::new(),
+            enabled: self.enabled || release,
+            admin_anyone: empty && !release,
+            warnings,
         }
     }
 }

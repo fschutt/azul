@@ -1,20 +1,24 @@
-//! The optional node firewall (node.toml `[firewall] enabled`, off by default): one
+//! The node firewall (node.toml `[firewall]`, on unless the local stack turns it off): one
 //! nf_tables table `inet azlin` that init applies through netlink ([`super::nl`]) right after the
-//! network is up, before s3d starts. For servers without a Hetzner firewall in front (Robot's is
-//! not available with the 10G uplink).
+//! network is up, before s3d starts. The servers have no provider firewall in front (Robot's is
+//! not available with the 10G uplink), so this is the only filter. A release build keeps it on
+//! whatever `enabled` says, and opens the admin port only to `admin_from` (none when it is
+//! empty); the local stack's switches (`enabled = false`, an empty `admin_from` meaning anyone)
+//! work in a dev build only (OD6, `azlin_proto::node_toml::Firewall::policy`).
 //!
 //! The input chain drops by default and accepts: loopback; established and related traffic (the
 //! replies to the node's own HTTPS, DNS and NTP); ICMP and ICMPv6 (path MTU discovery, IPv6
 //! neighbour discovery); DHCP replies (UDP 67 -> 68, before the lease there is no connection to
 //! relate to); the S3 port(s) and the iroh UDP port from anyone; the cluster port from the block's
-//! peers only (the set `peers4`, which s3d keeps current from Turso through
-//! [`PEERS_FILE`]); the admin port from `admin_from` (anyone when empty: the admin token guards
-//! it). Output is not filtered.
+//! peers only (the set `peers4`, which s3d keeps current from Turso through [`PEERS_FILE`]); the
+//! admin port from `admin_from` (IPv4 ranges: an operator on IPv6 alone does not reach it).
+//! Output is not filtered. The listeners bind 0.0.0.0 behind it (OD6).
 //!
 //! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
 //! stops the boot. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
-//! event that reaches Turso) and retried every [`RETRY_SECS`]. The cluster port stays mutual TLS
-//! with pinned keys either way, and the admin port needs its token either way.
+//! event that reaches Turso, and the watcher pages on it) and retried every [`RETRY_SECS`]. The
+//! cluster port stays mutual TLS with pinned keys either way, and the admin port TLS with its
+//! token either way.
 
 use std::net::Ipv4Addr;
 
@@ -49,18 +53,29 @@ pub struct Plan {
     pub udp_any: Vec<u16>,
     /// The cluster port, open to [`Plan::peers`] only.
     pub cluster_port: u16,
-    /// The admin port, open to [`Plan::admin_from`] (everyone when empty).
+    /// The admin port, open to [`Plan::admin_from`], or to anyone with [`Plan::admin_anyone`].
     pub admin_port: u16,
-    /// The ranges the admin port is open to (network, prefix length); empty: anyone.
+    /// The ranges the admin port is open to (network, prefix length).
     pub admin_from: Vec<(Ipv4Addr, u8)>,
+    /// The admin port is open to anyone: node.toml names no range, in a dev build only.
+    pub admin_anyone: bool,
     /// The cluster port's set: node.toml's boot peers, then what s3d names.
     pub peers: Vec<Ipv4Addr>,
     /// What node.toml said that the plan could not take (a bad CIDR, a peer that is no IPv4).
     pub warnings: Vec<String>,
 }
 
-/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port` and `[firewall]`.
+/// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port` and `[firewall]`, as a
+/// dev build takes it ([`plan_for`]).
 pub fn plan(node: &NodeToml) -> Plan {
+    plan_for(node, false)
+}
+
+/// [`plan`] in a `release` build or not: a release build opens the admin port to `admin_from`
+/// only, none when it is empty (OD6). A list whose every entry is refused opens it to nobody
+/// in either build.
+pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
+    let policy = node.firewall.policy(release);
     let mut warnings = Vec::new();
     let mut tcp_any = vec![node.ports.s3];
     if let Some(p) = node
@@ -108,11 +123,13 @@ pub fn plan(node: &NodeToml) -> Plan {
         }
     }
     peers.sort();
+    warnings.extend(policy.warnings);
     Plan {
         tcp_any,
         udp_any,
         cluster_port: node.ports.cluster,
         admin_port: node.ports.admin,
+        admin_anyone: policy.admin_anyone && admin_from.is_empty(),
         admin_from,
         peers,
         warnings,
@@ -375,8 +392,8 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
         ]
         .concat(),
     );
-    // the admin port: from admin_from, else from anyone
-    if p.admin_from.is_empty() {
+    // the admin port: from admin_from; from anyone only when a dev build's node.toml names none
+    if p.admin_anyone {
         out.push(
             [
                 l4(IPPROTO_TCP).to_vec(),
@@ -623,8 +640,11 @@ impl Firewall {
     /// The firewall of `node` at boot: applied when enabled (a left-over table removed when not).
     /// Never fails: what went wrong is in [`Firewall::error`].
     pub fn boot(node: Option<&NodeToml>, nf: &mut dyn Netfilter, now: u64) -> Firewall {
+        // a release build keeps the firewall on whatever node.toml says (OD6)
+        let release = !crate::s3d::dev_build();
+        let on = |n: &NodeToml| n.firewall.policy(release).enabled;
         let mut fw = Firewall {
-            enabled: node.is_some_and(|n| n.firewall.enabled),
+            enabled: node.is_some_and(on),
             plan: None,
             applied: false,
             error: None,
@@ -633,9 +653,9 @@ impl Firewall {
             peers_seen: None,
             seq: 1,
         };
-        match node.filter(|n| n.firewall.enabled) {
+        match node.filter(|n| on(n)) {
             Some(n) => {
-                let p = plan(n);
+                let p = plan_for(n, release);
                 for w in &p.warnings {
                     crate::initwarn!("firewall: {w}");
                 }
@@ -681,7 +701,7 @@ impl Firewall {
                         p.cluster_port,
                         p.peers.len(),
                         p.admin_port,
-                        if p.admin_from.is_empty() {
+                        if p.admin_anyone {
                             "anyone".to_string()
                         } else {
                             format!("{} range(s)", p.admin_from.len())
