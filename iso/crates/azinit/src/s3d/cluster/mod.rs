@@ -137,29 +137,12 @@ pub async fn serve(
         // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
         tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
-            // `who` is what the connection proved about the client: the handler checks every node
-            // a request names against it
-            let service = move |who: Peer| crate::util::panics::CatchPanic {
+            let service = |who: Peer| crate::util::panics::CatchPanic {
                 on_panic: rpc_panicked,
-                inner: hyper::service::service_fn(move |req: Request<Incoming>| {
-                    let handler = handler.clone();
-                    async move {
-                        let method = req.method().to_string();
-                        let path = req.uri().path().to_string();
-                        let headers = req.headers().clone();
-                        let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
-                            Ok(b) => b,
-                            Err(e) => {
-                                return Ok::<_, std::convert::Infallible>(reply(
-                                    StatusCode::PAYLOAD_TOO_LARGE,
-                                    Bytes::from(e),
-                                ))
-                            }
-                        };
-                        let (status, body) = handler.handle(who, method, path, headers, body).await;
-                        Ok(reply(status, body))
-                    }
-                }),
+                inner: RpcService {
+                    handler: handler.clone(),
+                    who,
+                },
             };
             let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
@@ -200,6 +183,43 @@ pub async fn serve(
         }));
     }
 }
+
+/// The cluster port's service on one connection. A named type, not a closure: inside the guarded
+/// connection future the compiler cannot prove a closure's future Send through
+/// [`crate::util::panics::CatchPanic`]'s bounds (a higher-ranked lifetime error).
+#[derive(Clone)]
+struct RpcService {
+    handler: Arc<dyn RpcHandler>,
+    /// What the connection proved about the client: the handler checks every node a request
+    /// names against it.
+    who: Peer,
+}
+
+impl hyper::service::Service<Request<Incoming>> for RpcService {
+    type Response = Response<Full<Bytes>>;
+    type Error = std::convert::Infallible;
+    type Future = RpcFuture;
+
+    fn call(&self, req: Request<Incoming>) -> RpcFuture {
+        let handler = self.handler.clone();
+        let who = self.who;
+        Box::pin(async move {
+            let method = req.method().to_string();
+            let path = req.uri().path().to_string();
+            let headers = req.headers().clone();
+            let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
+                Ok(b) => b,
+                Err(e) => return Ok(reply(StatusCode::PAYLOAD_TOO_LARGE, Bytes::from(e))),
+            };
+            let (status, body) = handler.handle(who, method, path, headers, body).await;
+            Ok(reply(status, body))
+        })
+    }
+}
+
+/// One RPC's answer, as the cluster port's service makes it.
+type RpcFuture =
+    Pin<Box<dyn Future<Output = Result<Response<Full<Bytes>>, std::convert::Infallible>> + Send>>;
 
 /// The answer to an RPC that panicked inside this node (M05).
 fn rpc_panicked() -> Response<Full<Bytes>> {
