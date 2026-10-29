@@ -1108,9 +1108,14 @@ impl MetaDb {
         Ok(page)
     }
 
+    /// Upload `upload_id`'s head: its key, type, metadata and each part's number, size, ETag and
+    /// time, never the parts' chunk lists (R22). UploadPart, Complete, Abort and ListParts need
+    /// none of them, and loading every part's chunks (one chunk row each) under the state
+    /// machine's mutex was O(parts x chunks) per request while the apply waited. Each part's
+    /// `chunks` is empty here; the completion's apply reads them itself.
     pub fn upload(&self, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
         let tx = self.conn.unchecked_transaction()?;
-        load_upload(&tx, bucket, upload_id)
+        read_upload(&tx, bucket, upload_id, false)
     }
 
     pub fn uploads(
@@ -2469,24 +2474,37 @@ fn charged_size(conn: &Connection, bucket: &str, key: &str, account: Option<&str
 }
 
 fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
-    let row: Option<(String, Option<String>, String, i64)> = tx
+    read_upload(tx, bucket, upload_id, true)
+}
+
+/// Upload `upload_id` of `bucket`: its key, type, metadata and each part's number, size, ETag and
+/// time, and with `chunks` each part's chunk list (one chunk row per chunk: what a completion
+/// stitches into the object).
+fn read_upload(
+    conn: &Connection,
+    bucket: &str,
+    upload_id: &str,
+    chunks: bool,
+) -> Result<Option<UploadMeta>> {
+    let row: Option<(String, Option<String>, String, i64)> = conn
         .query_row("select key, content_type, user_meta, created_at from uploads where bucket=?1 and upload_id=?2", params![bucket, upload_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .optional()?;
     let Some((key, content_type, user_meta, created_at)) = row else {
         return Ok(None);
     };
-    let mut st = tx.prepare("select part, size, etag, chunks, at from parts where bucket=?1 and upload_id=?2 order by part")?;
+    let mut st = conn.prepare("select part, size, etag, chunks, at from parts where bucket=?1 and upload_id=?2 order by part")?;
     let rows: Vec<(i64, i64, String, Vec<u8>, i64)> = st
         .query_map(params![bucket, upload_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
     let mut parts = Vec::new();
-    for (number, size, etag, chunks, at) in rows {
-        let ids: Vec<[u8; 16]> = dec(&chunks)?;
-        let mut refs = Vec::with_capacity(ids.len());
-        for id in ids {
-            refs.push(must_chunk(tx, &id)?);
+    for (number, size, etag, list, at) in rows {
+        let mut refs = Vec::new();
+        if chunks {
+            for id in dec::<Vec<[u8; 16]>>(&list)? {
+                refs.push(must_chunk(conn, &id)?);
+            }
         }
         parts.push(PartMeta {
             number: number as u32,
