@@ -1445,14 +1445,18 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
         None => None,
     };
     let source = sealed.clone().unwrap_or_else(|| s.path.clone());
+    // to a part first, moved into place once whole: a server that dies mid-upload leaves no
+    // torn snapshot under the snapshot's name
+    let part = format!("{path}.part");
     let sent = async {
         let file = tokio::fs::File::open(&source)
             .await
             .map_err(|e| format!("{}: {e}", source.display()))?;
         let size = file.metadata().await.map_err(|e| e.to_string())?.len();
-        dav.put_stream(&path, file_stream(file), size)
+        dav.put_stream(&part, file_stream(file), size)
             .await
-            .map_err(dav_err)
+            .map_err(dav_err)?;
+        dav.rename(&part, &path).await.map_err(dav_err)
     }
     .await;
     if let Some(t) = &sealed {
@@ -1465,10 +1469,15 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
     dav.put_meta(&sidecar_path(&path), info.to_string().as_bytes())
         .await
         .map_err(dav_err)?;
-    let mut snaps: Vec<String> = dav
-        .list("meta/")
-        .await
-        .map_err(dav_err)?
+    let listed = dav.list("meta/").await.map_err(dav_err)?;
+    // the parts an upload that broke off left (another index's): they never become snapshots
+    for stale in listed
+        .iter()
+        .filter(|n| n.starts_with("snap-") && n.ends_with(".db.part") && **n != format!("snap-{index:020}.db.part"))
+    {
+        dav.delete(&format!("meta/{stale}")).await.map_err(dav_err)?;
+    }
+    let mut snaps: Vec<String> = listed
         .into_iter()
         .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
         .collect();
@@ -2022,13 +2031,14 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
     back
 }
 
-/// The tombstones of the newest snapshot in the copy: versions deleted (or purged: absent) as of
-/// that snapshot. None when the copy has no snapshot.
-async fn snapshot_tombstones(
-    node: &Node,
+/// The newest snapshot in the copy that checks, downloaded to `local` (opened when sealed): its
+/// `.json` is there and the bytes give the BLAKE3 it names. A snapshot without it, torn (a server
+/// that died mid-upload before the parts) or damaged is passed over for the next older one, each
+/// said. None when no snapshot checks.
+async fn newest_good_snapshot(
     dav: &DavClient,
-    sides: &[Sidecar],
-) -> Result<Option<(u64, BTreeMap<(String, String, u64), Option<i64>>)>, String> {
+    local: &std::path::Path,
+) -> Result<Option<u64>, String> {
     let mut snaps: Vec<String> = dav
         .list("meta/")
         .await
@@ -2037,32 +2047,89 @@ async fn snapshot_tombstones(
         .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
         .collect();
     snaps.sort();
-    let Some(newest) = snaps.pop() else {
-        return Ok(None);
-    };
-    let index: u64 = newest
-        .trim_start_matches("snap-")
-        .trim_end_matches(".db")
-        .parse()
-        .map_err(|_| format!("{newest}: no index"))?;
-    let local = node.meta_paths.dir.join("restore-snapshot.db");
-    let at = format!("meta/{newest}");
-    let body = dav
-        .get_stream(&at, 1 << 40)
+    while let Some(name) = snaps.pop() {
+        let at = format!("meta/{name}");
+        match good_snapshot(dav, &at, local).await {
+            Ok(true) => {
+                let index = name
+                    .trim_start_matches("snap-")
+                    .trim_end_matches(".db")
+                    .parse()
+                    .map_err(|_| format!("{name}: no index"))?;
+                return Ok(Some(index));
+            }
+            Ok(false) => {}
+            Err(e) => crate::event!(
+                log::Level::Warn,
+                "offsite_error",
+                "the restore passes over snapshot {at}: {e}"
+            ),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the snapshot at `at` checks; downloaded (and opened) to `local` when it does.
+async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Result<bool, String> {
+    let Some(info) = dav
+        .get_meta(&sidecar_path(at), SMALL_MAX)
         .await
         .map_err(dav_err)?
-        .ok_or("the snapshot vanished")?;
-    write_stream(&local, body).await?;
+    else {
+        return Err("no .json beside it: its upload did not finish".into());
+    };
+    let info: serde_json::Value =
+        serde_json::from_slice(&info).map_err(|e| format!("its .json: {e}"))?;
+    let want = info["blake3"]
+        .as_str()
+        .ok_or("its .json names no BLAKE3")?
+        .to_string();
+    let body = dav
+        .get_stream(at, 1 << 40)
+        .await
+        .map_err(dav_err)?
+        .ok_or("it vanished")?;
+    write_stream(local, body).await?;
     // a sealed snapshot (M28) opens into a file of its own, which takes the download's place
-    let opened = node.meta_paths.dir.join("restore-snapshot.open");
-    let (key, from, to) = (dav.seal_key().copied(), local.clone(), opened.clone());
-    let was_sealed =
-        tokio::task::spawn_blocking(move || seal::open_file(key.as_ref(), &at, &from, &to))
-            .await
-            .map_err(|e| e.to_string())??;
-    if was_sealed {
-        std::fs::rename(&opened, &local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let opened = local.with_extension("open");
+    let (key, from, to, path) = (
+        dav.seal_key().copied(),
+        local.to_path_buf(),
+        opened.clone(),
+        at.to_string(),
+    );
+    let hashed = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        if seal::open_file(key.as_ref(), &path, &from, &to)? {
+            std::fs::rename(&to, &from).map_err(|e| format!("{}: {e}", from.display()))?;
+        }
+        super::meta::sm::file_blake3(&from).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if hashed != want {
+        return Err(format!("its bytes give BLAKE3 {hashed}, its .json says {want}"));
     }
+    Ok(true)
+}
+
+/// The tombstones of the newest snapshot in the copy that checks ([`newest_good_snapshot`]):
+/// versions deleted (or purged: absent) as of that snapshot. None when no snapshot checks.
+async fn snapshot_tombstones(
+    node: &Node,
+    dav: &DavClient,
+    sides: &[Sidecar],
+) -> Result<Option<(u64, BTreeMap<(String, String, u64), Option<i64>>)>, String> {
+    let local = node.meta_paths.dir.join("restore-snapshot.db");
+    let Some(index) = newest_good_snapshot(dav, &local).await? else {
+        if !sides.is_empty() {
+            crate::event!(
+                log::Level::Warn,
+                "offsite_error",
+                "no snapshot of the copy checks: the restore takes deletions from the sidecars alone"
+            );
+        }
+        return Ok(None);
+    };
     let path = local.clone();
     let keys: Vec<(String, String, u64)> = sides
         .iter()
