@@ -1069,3 +1069,7 @@ pub async fn schedule_loop(node: Arc<Node>) {
 #[cfg(test)]
 #[path = "compact_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../review27/pg_compact.rs"]
+mod review27;

@@ -688,3 +688,7 @@ fn forget(
     );
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "../../review27/shard_writer.rs"]
+mod review27;

@@ -1900,3 +1900,7 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../review27/shard.rs"]
+mod review27;
