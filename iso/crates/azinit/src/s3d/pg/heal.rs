@@ -9,8 +9,9 @@
 //! - else, when at least 4 positions exist, any 4 are read, decoded, checked against the chunk's
 //!   BLAKE3, and the missing shards are encoded again and written to their homes;
 //! - fewer than 4: the chunk is lost here (an event; the off-site copy has it), unless a home
-//!   holds its tombstone (it is being deleted) or it was written moments ago (its writer is
-//!   still sending shards).
+//!   holds its tombstone (it is being deleted), it was written moments ago (its writer is still
+//!   sending shards), or no object or part references it (the shards a failed write left: an
+//!   orphan for the garbage collection, never a loss).
 //!
 //! Before anything is rebuilt the homes are asked what they hold: a shard that was deleted
 //! there must not come back, and a chunk written moments ago is still on its way from its writer.
@@ -24,6 +25,7 @@ use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIS
 use bytes::Bytes;
 
 use super::budget::Budgets;
+use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
 use crate::s3d::ec::{self, Layout};
@@ -69,6 +71,10 @@ pub struct Healed {
     pub wrong: u64,
     /// Chunks left alone because a home holds a deleted shard of them.
     pub deleted: u64,
+    /// Chunks short of 4 shards that no committed object or part references: what a write that
+    /// failed (or a crash mid-chunk) left behind. Not lost, not in `worst`, never asked of the
+    /// off-site copy; the garbage collection takes them.
+    pub orphans: u64,
     /// Of `waiting`, the shards whose writer is still sending them.
     pub young: u64,
     pub errors: Vec<String>,
@@ -105,6 +111,9 @@ pub struct Ctx<'a> {
     /// their positions are rebuilt at home from the other shards instead of waiting for a push
     /// that cannot happen.
     pub unreadable: &'a HashSet<(DiskId, ShardKey)>,
+    /// The metadata's chunk lists: a chunk short of 4 shards that none of them holds is an
+    /// orphan, not a loss. None (tests of the engine alone): every such chunk counts lost.
+    pub catalog: Option<&'a dyn Catalog>,
 }
 
 /// One holder's listing, a page at a time.
@@ -341,6 +350,11 @@ async fn run_batch(
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
             out.young = out.young.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);
+            continue;
+        }
+        if n.short && cx.catalog.is_some_and(|c| c.chunk(&n.chunk).is_none()) {
+            // no commit references it: the leftovers of a write that failed
+            out.orphans = out.orphans.saturating_add(1);
             continue;
         }
         out.worst = out.worst.min(n.have);

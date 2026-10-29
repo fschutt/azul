@@ -191,6 +191,9 @@ pub struct PgEngine {
     settled_epoch: Mutex<Option<u64>>,
     /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
     unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
+    /// The metadata's chunk lists ([`PgEngine::set_catalog`]): a short chunk none of them holds
+    /// is an orphan of a failed write, not a loss.
+    catalog: Mutex<Option<Arc<dyn check::Catalog>>>,
     /// The metadata group's committed liveness table as last handed in
     /// ([`PgEngine::set_committed_liveness`]): what it says about the other servers' disks, the
     /// servers and the datacenters goes into every view.
@@ -234,7 +237,22 @@ impl PgEngine {
             settled_epoch: Mutex::new(None),
             unreadable: Mutex::new(HashSet::new()),
             committed: Mutex::new(Vec::new()),
+            catalog: Mutex::new(None),
         }
+    }
+
+    /// The metadata's chunk lists, which tell a lost chunk (committed, short of 4 shards) from the
+    /// leftovers of a write that failed (referenced by no object or part): only the first is a
+    /// `piece_lost` and worth asking the off-site copy for.
+    pub fn set_catalog(&self, catalog: Arc<dyn check::Catalog>) {
+        *self.catalog.lock().unwrap_or_else(|p| p.into_inner()) = Some(catalog);
+    }
+
+    fn catalog(&self) -> Option<Arc<dyn check::Catalog>> {
+        self.catalog
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The metadata group's committed liveness table (the node's loop hands it in before each
@@ -508,6 +526,7 @@ impl PgEngine {
         groups: &mut [GroupState],
     ) -> Counted {
         let unreadable = self.unreadable();
+        let catalog = self.catalog();
         let cx = Ctx {
             members,
             view,
@@ -516,6 +535,7 @@ impl PgEngine {
             stop: &self.stop,
             repair: false,
             unreadable: &unreadable,
+            catalog: catalog.as_deref(),
         };
         let cx = &cx;
         let short: Vec<u32> = groups
@@ -618,6 +638,7 @@ impl PgEngine {
         let disks_at_start = disks_now();
         if !paused {
             let unreadable = self.unreadable();
+            let catalog = self.catalog();
             let cx = Ctx {
                 members,
                 view: &view,
@@ -626,6 +647,7 @@ impl PgEngine {
                 stop: &self.stop,
                 repair: true,
                 unreadable: &unreadable,
+                catalog: catalog.as_deref(),
             };
             let cx = &cx;
             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
@@ -989,6 +1011,8 @@ pub(crate) async fn view_of(
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
 /// when kicked. It waits until the shard disks are open and a map names them.
 pub async fn run(node: Arc<Node>) {
+    node.pg
+        .set_catalog(Arc::new(crate::s3d::placed::MetaCatalog::new(&node)));
     let mut last_requests = node.stats.requests.load(Ordering::Relaxed);
     let mut last_active_at = 0i64;
     let mut wait = Duration::from_secs(30);
