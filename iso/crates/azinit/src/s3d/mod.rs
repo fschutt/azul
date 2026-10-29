@@ -1120,7 +1120,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let mut cfg = NodeToml::parse(
         &std::fs::read_to_string(&a.node_toml)
             .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
-    )?;
+    )
+    .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?;
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
         &format!("[{name}] "),

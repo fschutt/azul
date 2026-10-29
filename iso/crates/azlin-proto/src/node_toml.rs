@@ -482,9 +482,52 @@ pub fn ntp_servers(configured: &[String]) -> Vec<String> {
     servers
 }
 
+/// Why a node.toml does not parse: where, and what is wrong, never the text. A line of node.toml
+/// may hold the node's seed or its Turso token, and init and s3d log this error to places that
+/// leave the machine; toml's own error prints the line (and its Debug the whole file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    /// 1-based; 0 when toml named no place (a value of the wrong type).
+    pub line: usize,
+    pub column: usize,
+    /// toml's description of the fault (no line of the file).
+    pub message: String,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            write!(f, "line unknown: {}", self.message)
+        } else {
+            write!(f, "line {}, column {}: {}", self.line, self.column, self.message)
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// The 1-based line and column of byte `at` of `text`.
+fn line_column(text: &str, at: usize) -> (usize, usize) {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = text.get(..at).unwrap_or_default();
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, column)
+}
+
 impl NodeToml {
-    pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(s)
+    pub fn parse(s: &str) -> Result<Self, ParseError> {
+        toml::from_str(s).map_err(|e: toml::de::Error| {
+            let (line, column) = e.span().map_or((0, 0), |at| line_column(s, at.start));
+            ParseError {
+                line,
+                column,
+                message: e.message().trim().to_string(),
+            }
+        })
     }
 
     // NodeToml derives Serialize with plain fields (no maps with non-string keys): it serializes
