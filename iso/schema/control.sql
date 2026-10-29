@@ -342,7 +342,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   token_until integer,                  -- when the node's Turso token in use ends
   conditions text,                      -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
   map_epoch integer,                    -- the cluster-map epoch the node holds (`azctl map progress`)
-  pg_health text);                      -- JSON (azlin_proto::pghealth::PgHealth): its placement groups, backlog, scrubs, compaction
+  pg_health text,                       -- JSON (azlin_proto::pghealth::PgHealth): its placement groups, backlog, scrubs, compaction
+  raft_protocol integer);               -- the Raft protocol the node speaks (azlin_proto::raft::PROTOCOL): a bucket move waits for every node to read its entries
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)

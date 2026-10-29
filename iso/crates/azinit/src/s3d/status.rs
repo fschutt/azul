@@ -916,9 +916,14 @@ async fn route(
                 .config(&format!("bucket_move:{bucket}"))
                 .and_then(azlin_proto::control::parse_bucket_move)
                 .map(|(_, at, _)| at);
-            if let Err(why) =
-                purge_moved_allowed(st.snap.moved_away(&bucket), switched, now(), early)
-            {
+            let sweep_pending = st.snap.move_freeze(&bucket).is_some();
+            if let Err(why) = purge_moved_allowed(
+                st.snap.moved_away(&bucket),
+                switched,
+                now(),
+                early,
+                sweep_pending,
+            ) {
                 return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
             }
             let purge = azlin_proto::raft::RaftRequest::BucketPurge {
@@ -1520,6 +1525,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut token_column_warned = false;
     let mut conditions_column_warned = false;
     let mut map_column_warned = false;
+    let mut protocol_column_warned = false;
     let mut pg_column_warned = false;
     let mut last_role = "";
     // the first report goes out as soon as the control plane answers, not an interval after the
@@ -1699,6 +1705,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     conditions_column_warned = true;
                 }
             }
+            // the Raft protocol this node speaks: what a bucket move waits for (OD21)
+            if let Err(e) = client
+                .execute_many(&[raft_protocol_stmt(node.node_id as i64)])
+                .await
+            {
+                if !protocol_column_warned {
+                    log::warn!(target: "azlin::heartbeat", "node_status.raft_protocol not written: {e} (`azctl schema apply`)");
+                    protocol_column_warned = true;
+                }
+            }
             // the cluster-map epoch this node holds: how `azctl map progress` sees a new epoch
             // spread
             if let Some(mem) = node.control.map().and_then(|m| m.memory()) {
@@ -1768,6 +1784,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
 
 /// What the node knows about itself for the watcher's alerts (`node_status.conditions`): its own
 /// statement, so a database without the column keeps the heartbeat whole.
+/// The heartbeat's Raft protocol of this build (`azlin_proto::raft::PROTOCOL`): `azctl bucket
+/// move` waits until every node of both blocks reads DeleteMoved and PutIfMoved (OD21).
+pub fn raft_protocol_stmt(node_id: i64) -> Stmt {
+    Stmt::new(
+        "update node_status set raft_protocol = ?1 where node_id = ?2",
+        args![i64::from(azlin_proto::raft::PROTOCOL), node_id],
+    )
+}
+
 pub fn conditions_stmt(node_id: i64, c: &azlin_proto::alerts::NodeConditions) -> Stmt {
     Stmt::new(
         "update node_status set conditions = ?1 where node_id = ?2",
@@ -1797,16 +1822,21 @@ pub fn token_until(token: Option<&str>) -> Option<i64> {
 
 /// Whether `/admin/purge-moved` may purge a bucket's copy here. Only a copy this block holds as
 /// moved away (a signed `bucket_move` knob, the row on another block) qualifies, seven days after
-/// the switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on
-/// the new block, so this is not an early purge of live data.
+/// the switch, or earlier when the operator asked (`bucket move --finish --yes`), and never while
+/// the move's sweep is pending (`sweep_pending`: its freeze knob is still there; the sweep reads
+/// this copy, OD21). The data lives on the new block, so this is not an early purge of live data.
 pub fn purge_moved_allowed(
     moved_away: bool,
     switched_at: Option<i64>,
     now: i64,
     early: bool,
+    sweep_pending: bool,
 ) -> Result<(), String> {
     if !moved_away {
         return Err("not a moved-away copy on this block".into());
+    }
+    if sweep_pending {
+        return Err("the move's sweep is pending (its freeze knob is still there): it reads this copy; `azctl bucket move` runs it".into());
     }
     let Some(at) = switched_at else {
         return Err("the move's knob names no switch time".into());

@@ -1934,6 +1934,9 @@ pub async fn bucket_move_finish(
     yes: bool,
 ) -> anyhow::Result<()> {
     let ctl = &ops.ctl;
+    // the old copy is what a pending sweep reads: it runs first, and the old copy stays while it
+    // is still pending (the old block refuses the purge then too)
+    run_pending_sweep(ctl, bucket).await?;
     let knob = format!("bucket_move:{bucket}");
     let pending = ctl
         .rows("select value from node_config where key = ?", args![knob])
@@ -2533,6 +2536,196 @@ pub fn switch_row(x: &mut azlin_proto::control::Bucket, block_id: i64) {
     x.block_id = block_id;
 }
 
+/// How long a move waits for every node of both blocks to speak
+/// [`azlin_proto::raft::MOVE_PROTOCOL`] before it gives up, nothing changed.
+const MOVE_PROTOCOL_WAIT_SECS: u64 = 30 * 60;
+/// A heartbeat older than this says nothing about its node's protocol (they come every 30 s).
+const HEARTBEAT_FRESH_SECS: i64 = 300;
+/// The sweep's tries after a switch, this far apart; one not done after them stays pending.
+const SWEEP_TRIES: u32 = 10;
+const SWEEP_RETRY_SECS: u64 = 30;
+
+/// Whether every node of `members` speaks what a move needs ([`azlin_proto::raft::MOVE_PROTOCOL`]:
+/// DeleteMoved and PutIfMoved), by META27's [`azlin_proto::raft::protocol_gate`] over what their
+/// heartbeats said (`said`: node -> its protocol, when it said it): a node behind, one whose
+/// heartbeat names none or is older than [`HEARTBEAT_FRESH_SECS`], and one without a heartbeat
+/// count as the base protocol and hold the move. Why not, naming the nodes, otherwise.
+pub fn blocks_speak(
+    members: &[i64],
+    said: &std::collections::BTreeMap<i64, (Option<u32>, i64)>,
+    now: i64,
+) -> Result<(), String> {
+    let members = members.iter().map(|m| u64::try_from(*m).unwrap_or(0));
+    azlin_proto::raft::protocol_gate(azlin_proto::raft::MOVE_PROTOCOL, members, |id| {
+        let id = i64::try_from(id).ok()?;
+        said.get(&id)
+            .filter(|(_, at)| now.saturating_sub(*at) <= HEARTBEAT_FRESH_SECS)
+            .and_then(|(p, _)| *p)
+    })
+}
+
+/// [`blocks_speak`] for the nodes of `blocks` now, from the control database.
+async fn move_protocol_ready(ctl: &Ctl, blocks: &[i64]) -> Result<(), String> {
+    let mut members = Vec::new();
+    for b in blocks {
+        let nodes = ctl.nodes(Some(*b)).await.map_err(|e| format!("{e:#}"))?;
+        members.extend(nodes.iter().map(|n| n.id));
+    }
+    let sql = "select node_id, raft_protocol, reported_at from node_status";
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| format!("the nodes' heartbeats: {e}"))?;
+    let said = rows
+        .iter()
+        .map(|r| {
+            let p = r
+                .opt_i64("raft_protocol")
+                .and_then(|p| u32::try_from(p).ok());
+            (r.i64("node_id"), (p, r.opt_i64("reported_at").unwrap_or(0)))
+        })
+        .collect();
+    blocks_speak(&members, &said, azinit::util::now())
+}
+
+/// Waits until every node of `blocks` speaks what a move needs ([`move_protocol_ready`]),
+/// saying why every half minute, at most [`MOVE_PROTOCOL_WAIT_SECS`].
+async fn wait_move_protocol(ctl: &Ctl, blocks: &[i64], names: &str) -> anyhow::Result<()> {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(MOVE_PROTOCOL_WAIT_SECS);
+    loop {
+        let why = match move_protocol_ready(ctl, blocks).await {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        };
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "the nodes of {names} do not all run a release that reads a move's DeleteMoved and PutIfMoved yet ({why}); upgrade them all and move again"
+        );
+        say!("  waiting for every node of {names} to read a move's entries (Raft protocol {}): {why}", azlin_proto::raft::MOVE_PROTOCOL);
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+}
+
+/// The source block and the freeze time of a switched move whose sweep is not done, from its
+/// freeze knob (`freeze`, [`azlin_proto::control::parse_bucket_freeze`]) and the block the
+/// bucket's row names now: a knob naming another block is such a move (OD21). A knob naming the
+/// row's own block is a move in its freeze, not switched.
+pub fn sweep_pending(freeze: Option<(i64, i64)>, row_block: i64) -> Option<(i64, i64)> {
+    freeze.filter(|(src, _)| *src != row_block)
+}
+
+/// The sweep after a move's switch, tried until it is done ([`SWEEP_TRIES`], [`SWEEP_RETRY_SECS`]
+/// apart), each try only once every node of both blocks reads its entries. Done, the move's
+/// freeze knob goes; not done, it stays: the sweep is pending, never dropped, and the next
+/// `bucket move` of the bucket (its `--finish` too) runs it again. Why it is not done, otherwise.
+#[allow(clippy::too_many_arguments)]
+async fn sweep_until_done(
+    ctl: &Ctl,
+    http: &reqwest::Client,
+    sc: &S3Client,
+    dc: &S3Client,
+    freeze_at: i64,
+    mark: &(String, String),
+    blocks: [i64; 2],
+    freeze_knob: &str,
+) -> Result<PassStats, String> {
+    let mut why = String::new();
+    for attempt in 1..=SWEEP_TRIES {
+        if attempt > 1 {
+            say!(
+                "  sweep pending (try {} of {SWEEP_TRIES}): {why}",
+                attempt - 1
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(SWEEP_RETRY_SECS)).await;
+        }
+        if let Err(e) = move_protocol_ready(ctl, &blocks).await {
+            why = e;
+            continue;
+        }
+        match copy_pass(http, sc, dc, None, Some(freeze_at), mark).await {
+            Ok(p) => {
+                let end = "delete from node_config where key = ?";
+                if let Err(e) = ctl.client.execute(end, args![freeze_knob]).await {
+                    // the knob runs the (done) sweep once more next time, nothing worse
+                    say!("  the knob {freeze_knob} stays ({e}): the sweep is done");
+                }
+                return Ok(p);
+            }
+            Err(e) => why = format!("{e:#}"),
+        }
+    }
+    Err(why)
+}
+
+/// Runs the sweep of a switched move of `bucket` that is not done ([`sweep_pending`]): `false`
+/// when there is none, `true` once it is done; an error while it stays pending.
+pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> {
+    let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
+    let freeze = ctl
+        .rows(
+            "select value from node_config where key = ?",
+            args![freeze_knob.clone()],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("value"))
+        .and_then(|v| azlin_proto::control::parse_bucket_freeze(v));
+    let row = ctl
+        .buckets(None)
+        .await?
+        .into_iter()
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+    let Some((old_id, freeze_at)) = sweep_pending(freeze, row.block_id) else {
+        return Ok(false);
+    };
+    let blocks = ctl.blocks().await?;
+    let find = |id: i64| {
+        blocks
+            .iter()
+            .find(|x| x.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("block {id} of {bucket}'s move"))
+    };
+    let (old, new) = (find(old_id)?, find(row.block_id)?);
+    say!(
+        "the sweep of {bucket}'s move from {} to {} is pending: running it",
+        old.name,
+        new.name
+    );
+    let master = ctl.token_master()?;
+    let http = super::testing::http_client();
+    let sc = move_client(ctl, &master, &old, bucket);
+    let dc = move_client(ctl, &master, &new, bucket);
+    let mark = moved_mark(&azlin_proto::control::bucket_move_value(
+        old.id, freeze_at, new.id,
+    ));
+    let blocks = [old.id, new.id];
+    match sweep_until_done(ctl, &http, &sc, &dc, freeze_at, &mark, blocks, &freeze_knob).await {
+        Ok(p) => {
+            say!(
+                "the sweep of {bucket}'s move is done: {} late write(s) carried over, {} delete(s) made on {}",
+                p.copied,
+                p.deleted,
+                new.name
+            );
+            let detail = format!("{bucket}: {} -> {}, the pending sweep", old.name, new.name);
+            if let Some(w) = ctl.log_done("ctl", "bucket-move-sweep", Some(&detail)).await {
+                say!("  {w}");
+            }
+            Ok(true)
+        }
+        Err(why) => anyhow::bail!(
+            "the sweep of {bucket}'s move from {} to {} is still pending ({why}): the old copy stays until it is done; run `azctl bucket move {bucket} --to {}` again",
+            old.name,
+            new.name,
+            new.name
+        ),
+    }
+}
+
 /// `bucket move <bucket> --to b3` (§7.10, §7.14, RC4). The source stays authoritative while copy
 /// passes fill the destination (its nodes take the incoming bucket from the signed knob
 /// `bucket_move:<b>` = `<src>:<time>:<dst>`); then a short write freeze on the source (its own
@@ -2576,6 +2769,12 @@ pub async fn bucket_move(
         .first()
         .and_then(|r| r.get("value"))
         .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+    // a switched move whose sweep is not done runs it first: never dropped, and its old copy
+    // (what the sweep reads) is not deleted before (OD21)
+    let swept = run_pending_sweep(ctl, bucket).await?;
+    if swept && !finish && to == src.name {
+        return Ok(());
+    }
     if finish {
         // the old copy, 7 days after the switch
         let (old_block_id, moved_at) = match pending {
@@ -2632,6 +2831,11 @@ pub async fn bucket_move(
     anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h)", src.name, dst.name, freeze_secs(&ctl.env)), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
     let dc = move_client(ctl, &master, &dst, bucket);
+    // 0. every node of both blocks reads the entries the switch and the sweep need, and honours
+    // the freeze's knob (DeleteMoved, PutIfMoved: protocol 5), before anything changes
+    let both = [src.id, dst.id];
+    let names = format!("{} and {}", src.name, dst.name);
+    wait_move_protocol(ctl, &both, &names).await?;
     // 1. the destination takes the bucket for the mover only (its nodes read the signed knob);
     // every copy carries the move's mark, which tells the sweep the mover's copies (OD21)
     let started = now();
@@ -2669,6 +2873,8 @@ pub async fn bucket_move(
         // pass copies it is gone, not a change, and one deleted after it is deleted on the
         // destination by the sweep after the switch. The row's read-only state is not touched.
         // The freeze's time is the source's, read before it begins (a late write counts from it).
+        // A node replaced by an older release meanwhile holds it (nothing switched yet).
+        wait_move_protocol(ctl, &both, &names).await?;
         let freeze_at = server_time(&http, &sc).await;
         let value = azlin_proto::control::bucket_freeze_value(src.id, freeze_at);
         frozen = true;
@@ -2745,9 +2951,12 @@ pub async fn bucket_move(
         &azlin_proto::control::bucket_move_value(src.id, switched, dst.id),
     )
     .await?;
-    // 5. writes the source committed after the freeze began (they started before it)
+    // 5. writes the source committed after the freeze began (they started before it), and its
+    // deletes since the final pass: tried until done; not done, it stays pending in the freeze's
+    // knob and the next `bucket move` of the bucket runs it (never dropped, OD21)
     tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-    match copy_pass(&http, &sc, &dc, None, Some(freeze_at), &mark).await {
+    let swept = sweep_until_done(ctl, &http, &sc, &dc, freeze_at, &mark, both, &freeze_knob).await;
+    match &swept {
         Ok(p) => {
             total.copied += p.copied;
             total.bytes += p.bytes;
@@ -2769,26 +2978,33 @@ pub async fn bucket_move(
                 );
             }
         }
-        Err(e) => say!("  the sweep for late writes failed: {e:#}; writes the old block took in the last seconds before the switch may be missing on {}, and its deletes undone there", dst.name),
-    }
-    // the freeze's knob goes with the sweep (the old block's nodes refuse writes as moved away)
-    let end = "delete from node_config where key = ?";
-    if let Err(e) = ctl.client.execute(end, args![freeze_knob.clone()]).await {
-        say!("  the knob {freeze_knob} stays ({e}): delete it from node_config");
+        Err(why) => say!("  SWEEP PENDING: {why}; the late writes and deletes {} took before the switch are not all on {} yet. `azctl bucket move {bucket} --to {}` runs it again; the old copy stays until it is done", src.name, dst.name, dst.name),
     }
     let detail = format!(
-        "{bucket}: {} -> {} ({} objects, {}; {} deleted on the way; {} s since the start)",
+        "{bucket}: {} -> {} ({} objects, {}; {} deleted on the way; {} s since the start){}",
         src.name,
         dst.name,
         total.copied,
         azinit::util::human_bytes(total.bytes),
         total.deleted,
-        switched - started
+        switched - started,
+        if swept.is_err() {
+            "; sweep pending"
+        } else {
+            ""
+        }
     );
     if let Some(w) = ctl.log_done("ctl", "bucket-move", Some(&detail)).await {
         say!("  {w}");
     }
     say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, dst.name);
+    if let Err(why) = swept {
+        anyhow::bail!(
+            "{bucket} switched to {}, but its sweep is pending ({why}): `azctl bucket move {bucket} --to {}` runs it again",
+            dst.name,
+            dst.name
+        );
+    }
     Ok(())
 }
 

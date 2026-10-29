@@ -1,0 +1,3 @@
+-- Schema version 5: node_status.raft_protocol, the Raft protocol a node's heartbeat says it
+-- speaks (a bucket move waits until every node of both blocks reads DeleteMoved and PutIfMoved,
+-- OD21). Additive: control.sql's apply adds the column. Nothing to run.

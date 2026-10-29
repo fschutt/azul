@@ -699,6 +699,15 @@ Options:
   -h, --help       Print help
 ```
 
+A move waits, saying why, until every node of both blocks runs a release that reads its Raft entries
+(`node_status.raft_protocol` at least 5: DeleteMoved, PutIfMoved), before anything changes and again before its
+write freeze. The freeze is its own knob `bucket_move_freeze:<bucket>` (writes wait with 503 `maintenance`, the
+owner's deletes go on, the bucket row's read-only state is untouched). After the switch the sweep carries the
+old block's late writes and deletes over, only onto the mover's own copies; one that is not done after its tries
+stays pending in that knob: the command ends with an error naming it, and the next `bucket move <bucket>` (with
+`--to` the new block, or `--finish`) runs it again before anything else. The old copy is not purged while it is
+pending.
+
 #### `azctl bucket create`
 
 ```
