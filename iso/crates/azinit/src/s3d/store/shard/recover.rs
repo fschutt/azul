@@ -14,7 +14,10 @@
 //!
 //! A volume is synced before it is scanned: a crash between a batch's append and its sync leaves
 //! needles that are only in the page cache, and once they are indexed a repeat of the put is
-//! answered from the index (with a receipt) without another sync.
+//! answered from the index (with a receipt) without another sync. A volume the index names but
+//! the disk does not hold (an index taken back from its copy after a compaction removed volumes)
+//! has its rows forgotten first, so its shards read as missing and get rebuilt, and the copies a
+//! compaction wrote elsewhere are indexed as the live ones.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -67,17 +70,24 @@ pub fn recover(
         index.clear()?;
     }
     let numbers = volume_numbers(dir)?;
-    let known: BTreeMap<u32, _> = index.volumes()?.into_iter().map(|v| (v.id, v)).collect();
-    for id in known.keys() {
-        if numbers.binary_search(id).is_err() {
-            crate::event!(
-                log::Level::Error,
-                "shard_missing",
-                "{label}: the index names volume v{id:08x}, which is not on the disk: its shards \
-                 read as missing"
-            );
+    let mut forgotten = 0u64;
+    for v in index.volumes()? {
+        if numbers.binary_search(&v.id).is_ok() {
+            continue;
         }
+        // its rows would read as present but unreadable, so nothing rebuilds them, and a needle
+        // a compaction moved elsewhere would count as a dead repeat of them
+        let id = v.id;
+        let gone = index.forget_volumes(id, id)?;
+        forgotten = forgotten.saturating_add(gone);
+        crate::event!(
+            log::Level::Error,
+            "shard_missing",
+            "{label}: the index names volume v{id:08x}, which is not on the disk: its rows are \
+             forgotten ({gone} live shards were there; they read as missing and are rebuilt)"
+        );
     }
+    let known: BTreeMap<u32, _> = index.volumes()?.into_iter().map(|v| (v.id, v)).collect();
     let newest = numbers.last().copied();
     let second = numbers.iter().rev().nth(1).copied();
     let next = match newest {
@@ -88,6 +98,7 @@ pub fn recover(
     };
     let mut out = Recovered {
         next,
+        forgotten,
         ..Default::default()
     };
     for &n in &numbers {

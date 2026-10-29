@@ -57,13 +57,20 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
+    /// Volume `volume` is gone from the disk while the index still names it: its rows go, so its
+    /// shards read as missing and get rebuilt. The answer is how many live shards were there.
+    ForgetVolume {
+        volume: u32,
+        permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<io::Result<u64>>,
+    },
 }
 
 impl Job {
     fn bytes(&self) -> usize {
         match self {
             Job::Put { payload, .. } => payload.len(),
-            Job::Delete { .. } | Job::Forget { .. } => 0,
+            Job::Delete { .. } | Job::Forget { .. } | Job::ForgetVolume { .. } => 0,
         }
     }
 }
@@ -322,6 +329,15 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 let r = forget(st, &live, &killed, &key, blake3, moved);
                 answers.push(Answer::Delete(reply, r, permit));
             }
+            Job::ForgetVolume {
+                volume,
+                permit,
+                reply,
+            } => {
+                // nothing is appended, so nothing waits for the batch's sync
+                let _ = reply.send(forget_volume(st, volume));
+                drop(permit);
+            }
             Job::Delete { key, permit, reply } => {
                 let target = match held(st, &live, &killed, &key) {
                     Ok(Some(e)) => e,
@@ -563,7 +579,37 @@ fn refuse(job: Job, why: &str) {
         Job::Delete { reply, permit, .. } | Job::Forget { reply, permit, .. } => {
             Answer::Delete(reply, Err(io::Error::other(why.to_string())), permit).send()
         }
+        Job::ForgetVolume { reply, permit, .. } => {
+            let _ = reply.send(Err(io::Error::other(why.to_string())));
+            drop(permit);
+        }
     }
+}
+
+/// Drops the rows of `volume` when its file is gone from the disk ([`Job::ForgetVolume`]). Only
+/// with the disk itself there (its id file is), so a disk that vanished from under its mount
+/// point keeps its index for when it is back; never the volume that takes the appends.
+fn forget_volume(st: &mut WriterState, volume: u32) -> io::Result<u64> {
+    if st.current.as_ref().is_some_and(|v| v.number == volume) {
+        return Err(io::Error::other(format!(
+            "v{volume:08x} takes the disk's appends"
+        )));
+    }
+    match std::fs::symlink_metadata(volume_path(&st.dir, volume)) {
+        Ok(_) => return Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::symlink_metadata(st.dir.join(super::DISK_ID_FILE))?;
+    let gone = st.index.forget_volumes(volume, volume)?;
+    crate::event!(
+        log::Level::Error,
+        "shard_missing",
+        "{}: the index named volume v{volume:08x}, which is not on the disk: its rows are \
+         forgotten ({gone} live shards were there; they read as missing and are rebuilt)",
+        st.label
+    );
+    Ok(gone)
 }
 
 /// Voids the needle of the live shard under `key` and drops its row ([`Change::Forget`]). A

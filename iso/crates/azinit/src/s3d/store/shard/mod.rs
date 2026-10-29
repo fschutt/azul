@@ -1094,6 +1094,29 @@ impl ShardStore {
             .map_err(|_| io::Error::other("the disk's writer stopped"))?
     }
 
+    /// Forgets the rows of volume `volume` of disk `disk` when its file is gone from the disk, so
+    /// its shards read as missing and their groups rebuild them; returns how many live shards
+    /// were there (0 when the file is there after all).
+    pub async fn forget_volume(&self, disk: u32, volume: u32) -> io::Result<u64> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let permit = d
+            .take_budget(1, self.cfg.queue_wait)
+            .await
+            .map_err(io::Error::other)?;
+        let (reply, answer) = oneshot::channel();
+        d.send(Job::ForgetVolume {
+            volume,
+            permit,
+            reply,
+        })
+        .map_err(io::Error::other)?;
+        answer
+            .await
+            .map_err(|_| io::Error::other("the disk's writer stopped"))?
+    }
+
     /// Asks the kernel to read the shard under `key` into the page cache now: an object read
     /// that streams calls it for the chunks after the one it reads.
     pub async fn prefetch(&self, disk: u32, key: &ShardKey) {

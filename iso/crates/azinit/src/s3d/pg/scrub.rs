@@ -360,6 +360,18 @@ pub async fn step(
         return Ok(out);
     };
     out.volume = Some(volume);
+    if volume_gone(&volume_path(&shard_dir, volume))? {
+        // the index names a volume the disk does not hold: its rows go (their shards read as
+        // missing and get rebuilt) and the round goes on, instead of failing here every step
+        out.forgotten = store.forget_volume(disk, volume).await?;
+        if deep {
+            s.deep_volume = volume;
+        } else {
+            s.light_volume = volume;
+        }
+        state.put(disk, &shard_dir, s);
+        return Ok(out);
+    }
     let icfg = IndexConfig {
         ..store.config().index
     };
@@ -410,6 +422,15 @@ pub async fn step(
     }
     state.put(disk, &shard_dir, s);
     Ok(out)
+}
+
+/// Whether the volume file at `path` is not there.
+fn volume_gone(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
