@@ -3141,7 +3141,7 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         .block_secrets
         .iter()
         .map(|b| {
-            Row::texts(vec![
+            let mut row = Row::texts(vec![
                 b.block.clone(),
                 b.epochs
                     .iter()
@@ -3150,7 +3150,15 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                     .join(", "),
                 generations_words(&b.generations),
                 when(b.valid_until),
-            ])
+            ]);
+            // a new key for the block's sealed secrets (every fence does it too)
+            row.cells.push(button(
+                "azctl-keys-rekey",
+                &format!("{}-{}", ids::BLOCK_REKEY, b.block),
+                app,
+                Act::PlanBlockRekey(b.block.clone()),
+            ));
+            row
         })
         .collect();
     col.add_child(card_row(vec![
@@ -3162,10 +3170,11 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             table(
                 "block-secrets",
                 &[
-                    ("azctl-overview-col-block", 16.0),
-                    ("azctl-keys-col-sealed-epochs", 26.0),
-                    ("azctl-keys-col-generations", 22.0),
-                    ("azctl-keys-col-valid-until", 36.0),
+                    ("azctl-overview-col-block", 14.0),
+                    ("azctl-keys-col-sealed-epochs", 22.0),
+                    ("azctl-keys-col-generations", 18.0),
+                    ("azctl-keys-col-valid-until", 30.0),
+                    ("", 16.0),
                 ],
                 blocks,
                 app,

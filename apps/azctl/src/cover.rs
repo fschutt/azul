@@ -142,6 +142,15 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     match slot(s, app, "audit", "azctl-logs-audit-slot", &mut body).map(|d| &d.body) {
         Some(Body::Audit(a)) => {
+            // the signed chain of the window: intact, or where it breaks
+            if a.chain_broken() {
+                body.add_child(crate::ui::note(
+                    t_args("azctl-logs-audit-chain-broken", &[("where", Arg::from(&a.chain))]),
+                    Tone::Bad,
+                ));
+            } else if a.chain == "ok" {
+                body.add_child(badge(tr("azctl-logs-audit-chain-ok"), Tone::Ok));
+            }
             let rows = a
                 .entries
                 .iter()
@@ -149,6 +158,7 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     Row::texts(vec![
                         format::utc(e.at),
                         e.actor.clone(),
+                        e.key_id.clone().unwrap_or_else(|| "-".to_string()),
                         e.action.clone(),
                         e.detail.clone().unwrap_or_default(),
                     ])
@@ -157,10 +167,11 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(table(
                 "audit-table",
                 &[
-                    ("azctl-logs-col-when", 24.0),
+                    ("azctl-logs-col-when", 20.0),
                     ("azctl-logs-col-actor", 10.0),
-                    ("azctl-logs-col-action", 22.0),
-                    ("azctl-logs-col-detail", 44.0),
+                    ("azctl-logs-col-key", 14.0),
+                    ("azctl-logs-col-action", 20.0),
+                    ("azctl-logs-col-detail", 36.0),
                 ],
                 rows,
                 app,
@@ -559,12 +570,20 @@ fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
         .node_tokens
         .iter()
         .map(|n| {
-            Row::texts(vec![
+            let mut row = Row::texts(vec![
                 n.node.clone(),
                 at(n.in_use_until),
                 at(n.next_until),
                 n.days_left.map_or_else(|| t("azctl-keys-not-reported"), |d| t_args("azctl-finance-days", &[("n", Arg::from(d))])),
-            ])
+            ]);
+            // a server whose token the database refuses (it was made again): a fresh one now
+            row.cells.push(button(
+                "azctl-keys-token-give",
+                &format!("{}-{}", ids::TOKEN_GIVE, n.node),
+                app,
+                Act::PlanTokenGive(n.node.clone()),
+            ));
+            row
         })
         .collect();
     let soon = st.node_tokens.iter().filter(|n| n.days_left.is_some_and(|d| d < 7)).count();
@@ -581,10 +600,11 @@ fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
             table(
                 "node-tokens-table",
                 &[
-                    ("azctl-overview-col-node", 16.0),
-                    ("azctl-keys-col-in-use-until", 30.0),
-                    ("azctl-keys-col-renewal-until", 30.0),
-                    ("azctl-keys-col-left", 24.0),
+                    ("azctl-overview-col-node", 14.0),
+                    ("azctl-keys-col-in-use-until", 26.0),
+                    ("azctl-keys-col-renewal-until", 26.0),
+                    ("azctl-keys-col-left", 16.0),
+                    ("", 18.0),
                 ],
                 rows,
                 app,

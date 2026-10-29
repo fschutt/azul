@@ -1188,6 +1188,8 @@ pub fn action_words(label: &str) -> String {
         "payments stop-mandate" => "azctl-job-payments-stop-mandate",
         "authority respond" => "azctl-job-authority-respond",
         "secrets anchor" => "azctl-job-secrets-anchor",
+        "block rekey" => "azctl-job-block-rekey",
+        "node token give" => "azctl-job-node-token-give",
         "dev down" => "azctl-job-dev-down",
         "dev drive delete" => "azctl-job-dev-drive-delete",
         "dev use-local" => "azctl-job-dev-use-local",

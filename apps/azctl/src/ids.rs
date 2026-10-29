@@ -201,6 +201,10 @@ pub const ADMIN_TOKENS: &str = "admin-tokens";
 /// A node's Rotate button: `admin-rotate-<node>`.
 pub const ADMIN_ROTATE: &str = "admin-rotate";
 pub const ADMIN_ROTATE_ALL: &str = "admin-rotate-all";
+/// A block's Re-key button: `block-rekey-<block>`.
+pub const BLOCK_REKEY: &str = "block-rekey";
+/// A node's New database token button: `token-give-<node>`.
+pub const TOKEN_GIVE: &str = "token-give";
 pub const ANCHOR_ALL: &str = "anchor-all";
 pub const ISSUER_YEAR: &str = "issuer-year";
 pub const ISSUER_PLAN: &str = "issuer-plan";

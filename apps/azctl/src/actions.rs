@@ -30,6 +30,12 @@ pub enum ActionKind {
     AuthorityRespond,
     NodeAdminRotate,
     SecretsAnchor,
+    /// `block rekey <block>` (M11): a new key for the block's sealed secrets, sealed to each of
+    /// its servers; everything sealed to the old key sealed again.
+    BlockRekey,
+    /// `node token give <node>`: a fresh database token handed to one server over its admin API
+    /// (after the control database was made again).
+    NodeTokenGive,
     /// `dev down --wipe`: the local environment stopped and its data deleted.
     DevDownWipe,
     /// `dev drive delete <id>`: a test drive, its key and its bucket.
@@ -140,6 +146,8 @@ impl ActionKind {
             ActionKind::AuthorityRespond => "authority respond",
             ActionKind::NodeAdminRotate => "secrets rotate",
             ActionKind::SecretsAnchor => "secrets anchor",
+            ActionKind::BlockRekey => "block rekey",
+            ActionKind::NodeTokenGive => "node token give",
             ActionKind::DevDownWipe => "dev down",
             ActionKind::DevDriveDelete => "dev drive delete",
             ActionKind::DevUseLocal => "dev use-local",
@@ -874,6 +882,24 @@ pub fn node_admin_rotate(node: &str) -> Result<ActionRequest, String> {
         ActionKind::NodeAdminRotate,
         words(&["secrets", "rotate", "node-admin", node]),
     ))
+}
+
+/// `block rekey <block>`: the block's new key, after its plan.
+///
+/// # Errors
+/// A missing block.
+pub fn block_rekey(block: &str) -> Result<ActionRequest, String> {
+    let block = required(block, "azctl-what-block")?;
+    Ok(ActionRequest::new(ActionKind::BlockRekey, words(&["block", "rekey", block])))
+}
+
+/// `node token give <node>`: one server's fresh database token, after its plan.
+///
+/// # Errors
+/// A missing node.
+pub fn node_token_give(node: &str) -> Result<ActionRequest, String> {
+    let node = required(node, "azctl-what-node")?;
+    Ok(ActionRequest::new(ActionKind::NodeTokenGive, words(&["node", "token", "give", node])))
 }
 
 /// `secrets rotate node-admin --all`.

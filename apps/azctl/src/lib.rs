@@ -731,6 +731,10 @@ pub enum Act {
     /// `secrets rotate node-admin <node>`.
     PlanAdminRotate(String),
     PlanAdminRotateAll,
+    /// Re-key: the plan of a block's new key, then its confirm.
+    PlanBlockRekey(String),
+    /// New database token: the plan of one server's fresh database token, then its confirm.
+    PlanTokenGive(String),
     PlanAnchorAll,
     ShowReport(i64),
     PlanDecide,
@@ -2211,6 +2215,8 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanRotate => plan(app, s, info, actions::secrets_rotate("token-master")),
         Act::PlanAdminRotate(node) => plan(app, s, info, actions::node_admin_rotate(&node)),
         Act::PlanAdminRotateAll => plan(app, s, info, Ok(actions::node_admin_rotate_all())),
+        Act::PlanBlockRekey(block) => plan(app, s, info, actions::block_rekey(&block)),
+        Act::PlanTokenGive(node) => plan(app, s, info, actions::node_token_give(&node)),
         Act::PlanAnchorAll => plan(app, s, info, Ok(actions::secrets_anchor_all())),
         Act::PlanSecretsInit => plan(app, s, info, Ok(actions::secrets_init_local())),
         Act::SaveProviderProject => {

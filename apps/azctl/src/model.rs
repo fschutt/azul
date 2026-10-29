@@ -1543,6 +1543,17 @@ pub struct AuditDoc {
     pub action: Option<String>,
     pub entries: Vec<AuditEntry>,
     pub truncated: bool,
+    /// The window's chain of signed rows (M13): `ok`, else where it breaks; empty from an azctl
+    /// before signed rows.
+    pub chain: String,
+}
+
+impl AuditDoc {
+    /// Whether the chain was checked and breaks somewhere.
+    #[must_use]
+    pub fn chain_broken(&self) -> bool {
+        !self.chain.is_empty() && self.chain != "ok"
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1552,6 +1563,8 @@ pub struct AuditEntry {
     pub actor: String,
     pub action: String,
     pub detail: Option<String>,
+    /// The operator's key that signed the row; none: a row from before signed rows.
+    pub key_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

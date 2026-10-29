@@ -1020,3 +1020,19 @@ fn the_quick_status_names_the_preset_the_store_and_the_disks() {
     assert!(!q.hotplug);
     assert_eq!((q.disks_per_node, q.vm_memory_mb), (2, 1024));
 }
+
+/// The operator actions name the key that signed each row, and say where the signed chain
+/// breaks (M13); an azctl from before signed rows says nothing of a chain.
+#[test]
+fn the_audit_names_each_rows_key_and_where_its_chain_breaks() {
+    let json = r#"{"contract":1,"command":"audit","env":"live","at":1,"days":30,"action":null,"entries":[{"at":1,"actor":"felix","action":"block rekey","detail":"b1","key_id":"op-1a2b"}],"truncated":false,"chain":"row 7 was changed after it was written"}"#;
+    let Body::Audit(a) = doc(json).body else {
+        panic!("not an audit")
+    };
+    assert_eq!(a.entries[0].key_id.as_deref(), Some("op-1a2b"));
+    assert!(a.chain_broken());
+    let Body::Audit(old) = doc(fixture!("audit.json")).body else {
+        panic!("not an audit")
+    };
+    assert!(!old.chain_broken());
+}

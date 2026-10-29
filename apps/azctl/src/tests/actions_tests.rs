@@ -197,6 +197,20 @@ fn a_capacity_suggestion_becomes_the_action_it_names() {
     assert!(from_suggestion(&[]).is_none());
 }
 
+/// Re-key and a server's new database token are planned, then confirmed, never typed.
+#[test]
+fn a_block_rekey_and_a_servers_new_database_token_are_planned_then_run() {
+    let rekey = block_rekey(" b1 ").expect("a block");
+    assert_eq!(rekey.args, v(&["block", "rekey", "b1"]));
+    assert_eq!(rekey.plan_args(), v(&["block", "rekey", "b1", "--dry-run"]));
+    assert_eq!(rekey.run_args(), v(&["block", "rekey", "b1", "--yes"]));
+    assert!(block_rekey(" ").is_err());
+    let give = node_token_give("n2").expect("a node");
+    assert_eq!(give.args, v(&["node", "token", "give", "n2"]));
+    assert_eq!(give.kind, ActionKind::NodeTokenGive);
+    assert!(node_token_give("").is_err());
+}
+
 #[test]
 fn every_action_has_its_command_path() {
     let kinds = [
@@ -232,6 +246,8 @@ fn every_action_has_its_command_path() {
         (ActionKind::DrivesBan, "drives ban"),
         (ActionKind::DrivesUnban, "drives unban"),
         (ActionKind::DrivesDeleteObjects, "drives delete-objects"),
+        (ActionKind::BlockRekey, "block rekey"),
+        (ActionKind::NodeTokenGive, "node token give"),
     ];
     for (kind, label) in kinds {
         assert_eq!(kind.label(), label);
