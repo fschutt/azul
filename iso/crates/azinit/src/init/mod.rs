@@ -432,6 +432,12 @@ pub fn main(args: &[String]) {
     for p in &mount_problems {
         initwarn!("{p}");
     }
+    // R05: PID 1 raises the open-file limit, the hard one too, before s3d and logship start:
+    // they inherit it (s3d's shard store and S3 connections ran out at the kernel's 1024)
+    match crate::util::raise_nofile(crate::util::NOFILE) {
+        Ok(n) => initlog!("open files: up to {n} for init and its children"),
+        Err(e) => initwarn!("{e}"),
+    }
     // An earlier run of this boot may have left its panic in the tmpfs ring.
     ring::report_panics(std::path::Path::new(ring::TMP_ROOT));
     // The watchdog starts before anything that can hang: config, DHCP, the metadata service,

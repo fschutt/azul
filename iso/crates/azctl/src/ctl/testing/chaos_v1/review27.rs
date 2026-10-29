@@ -167,10 +167,6 @@ pub const CATALOGUE: &[StoreScenario] = &[
 /// of the fix.
 pub const OPEN: &[(&str, &str)] = &[
     (
-        "r05-fd-shortage",
-        "R05 open: s3d keeps the inherited soft NOFILE limit, so a few hundred connections run it out of descriptors (the disks no longer fail on EMFILE: 6d1761e9)",
-    ),
-    (
         "r24-stalled-readers",
         "R24 open: a GET body has no send deadline, a stalled reader holds its response for ever",
     ),

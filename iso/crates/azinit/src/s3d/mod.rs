@@ -1187,6 +1187,12 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         true,
     );
     crate::util::logging::tail_kmsg();
+    // R05: the shard store's volume and index files and every S3 connection need more than the
+    // inherited 1024 (under init, PID 1 raised the hard limit already)
+    match crate::util::raise_nofile(crate::util::NOFILE) {
+        Ok(n) => log::info!(target: "azlin::limits", "open files: up to {n}"),
+        Err(e) => log::warn!(target: "azlin::limits", "{e}: under many connections the server may run short of files (its disks are not failed for it)"),
+    }
     // A release build takes none of `[dev]`: no extra release keys, no short
     // retention, overlap or intervals, no clock offset
     let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), dev_build());

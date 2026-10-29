@@ -31,7 +31,7 @@ end runs them.
 | R02 | integration | `pg::compact::review27::r02_after_a_compaction_the_index_copy_names_no_deleted_volume` | compaction half fixed by 706747fe |
 | R03 | chaos | `r03-later-server-leads` (stage 1': a PUT and a multipart upload through every server, while n1 leads and with the leadership moved to a later server) | fixed by 78fdf443 (`server add` puts a cluster's later servers into its block; `dev add-server` since 897dc7c9) |
 | R04 | integration | `raft::review27::r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_space` | fixed by abd59771, 54951a79 (the `/health` half needs a whole node: `meta-ssd-full`) |
-| R05 | chaos | `r05-fd-shortage` (soft NOFILE 256, 400 idle clients) | open (the soft limit); the disks' half fixed by 6d1761e9, d495deb9 |
+| R05 | chaos | `r05-fd-shortage` (soft NOFILE 256, 400 idle clients) | fixed: the disks' half 6d1761e9, d495deb9; the limit raised at start by init and s3d (NODEFRONT27) |
 | R06 | integration | `store::shard::review27::r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_is_synced` | fixed by 4408de9b |
 | R07 | chaos | `r07-disk-fails-elsewhere` (stage 1', a disk of n2 fails, no `map apply`) | fixed by e83f6168 |
 | R08 | integration | `pg::review27::r08_orphan_shards_of_a_failed_write_are_not_counted_lost` | fixed by 680aeddb |

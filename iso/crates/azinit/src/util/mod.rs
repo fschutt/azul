@@ -34,6 +34,46 @@ pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+/// The open files a node process may hold (REVIEW27 R05): the shard store keeps up to 64 volume
+/// fds and about 3 index fds per disk, and every S3 connection one; the inherited 1024 ran out at
+/// about 150 connections.
+pub const NOFILE: u64 = 65_536;
+
+/// Raises this process's open-file limit toward `want`: as root (init, before its children start)
+/// the hard limit too, else the soft limit up to the hard one. macOS refuses a soft limit above
+/// its OPEN_MAX (10240), which is tried next. The soft limit now, or why it stayed.
+pub fn raise_nofile(want: u64) -> Result<u64, String> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let had = getrlimit(Resource::Nofile);
+    // None is "unlimited"
+    if had.current.is_none_or(|c| c >= want) {
+        return Ok(had.current.unwrap_or(u64::MAX));
+    }
+    // root may raise the hard limit too; an unlimited one stays unlimited
+    let maximum = match had.maximum {
+        None => None,
+        Some(h) => Some(h.max(want)),
+    };
+    if setrlimit(Resource::Nofile, Rlimit { current: Some(want), maximum }).is_ok() {
+        return Ok(want);
+    }
+    let soft = had.maximum.map_or(want, |h| h.min(want));
+    let mut last = String::new();
+    for s in [soft, soft.min(10_240)] {
+        if had.current.is_some_and(|c| c >= s) {
+            break;
+        }
+        match setrlimit(Resource::Nofile, Rlimit { current: Some(s), maximum: had.maximum }) {
+            Ok(()) => return Ok(s),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!(
+        "the open-file limit stays at {} ({last})",
+        had.current.map_or("unlimited".to_string(), |c| c.to_string())
+    ))
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     azlin_proto::hex(&azlin_proto::sha256(data))
 }
