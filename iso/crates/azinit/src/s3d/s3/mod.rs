@@ -723,6 +723,18 @@ fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// The user metadata a write by `operator` (or not) stores: a bucket move's mark
+/// ([`azlin_proto::raft::MOVED_META`]) only from the operator's credential, so no client's
+/// write, copy or upload is ever taken for a mover's copy (OD21).
+fn own_meta(meta: Vec<(String, String)>, operator: bool) -> Vec<(String, String)> {
+    if operator {
+        return meta;
+    }
+    meta.into_iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case(azlin_proto::raft::MOVED_META))
+        .collect()
+}
+
 fn meta_map(v: &[(String, String)]) -> Option<Metadata> {
     if v.is_empty() {
         return None;
@@ -885,7 +897,7 @@ impl S3 for AzlinS3 {
                 size: written.size,
                 etag: written.md5.clone(),
                 content_type: input.content_type.map(|c| c.to_string()),
-                user_meta: user_meta(&input.metadata),
+                user_meta: own_meta(user_meta(&input.metadata), cx.caller.operator()),
                 created_at: now(),
                 chunks: written.chunks.clone(),
                 cache_control: input.cache_control,
@@ -1053,19 +1065,32 @@ impl S3 for AzlinS3 {
         req: S3Request<DeleteObjectInput>,
     ) -> S3Result<S3Response<DeleteObjectOutput>> {
         let cx = self.ctx(&req, "DeleteObject")?;
+        // a bucket move's sweep deletes only the mover's copy (OD21): the operator's alone
+        let moved_only = req.headers.contains_key(azlin_proto::raft::IF_MOVED_HEADER);
         let r = async {
+            if moved_only && !cx.caller.operator() {
+                return Err(errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    "x-azlin-if-moved is a bucket move's, the operator's credential alone sends it",
+                    &cx.rid,
+                ));
+            }
             let input = req.input;
-            let r = self
-                .propose(
-                    &cx,
-                    RaftRequest::Delete {
-                        bucket: input.bucket,
-                        key: input.key,
-                        at: now(),
-                        if_match: if_match_value(input.if_match.as_ref()),
-                    },
-                )
-                .await?;
+            let request = if moved_only {
+                RaftRequest::DeleteMoved {
+                    bucket: input.bucket,
+                    key: input.key,
+                    at: now(),
+                }
+            } else {
+                RaftRequest::Delete {
+                    bucket: input.bucket,
+                    key: input.key,
+                    at: now(),
+                    if_match: if_match_value(input.if_match.as_ref()),
+                }
+            };
+            let r = self.propose(&cx, request).await?;
             match r {
                 RaftResponse::Deleted { .. } => {
                     let mut resp = S3Response::new(DeleteObjectOutput::default());
@@ -1074,7 +1099,11 @@ impl S3 for AzlinS3 {
                 }
                 RaftResponse::PreconditionFailed => Err(errors::plain(
                     S3ErrorCode::PreconditionFailed,
-                    "If-Match failed",
+                    if moved_only {
+                        "the current version is not the mover's copy"
+                    } else {
+                        "If-Match failed"
+                    },
                     &cx.rid,
                 )),
                 other => Err(self.azlin(&cx, AzlinError::Internal, &format!("{other:?}"))),
@@ -1241,11 +1270,14 @@ impl S3 for AzlinS3 {
                 } else {
                     src.content_type.clone()
                 },
-                user_meta: if replace {
-                    user_meta(&input.metadata)
-                } else {
-                    src.user_meta.clone()
-                },
+                user_meta: own_meta(
+                    if replace {
+                        user_meta(&input.metadata)
+                    } else {
+                        src.user_meta.clone()
+                    },
+                    cx.caller.operator(),
+                ),
                 created_at: now(),
                 chunks: src.chunks.clone(),
                 cache_control: if replace {
@@ -1501,7 +1533,7 @@ impl S3 for AzlinS3 {
                         key: input.key.clone(),
                         upload_id: upload_id.clone(),
                         content_type: input.content_type.map(|c| c.to_string()),
-                        user_meta: user_meta(&input.metadata),
+                        user_meta: own_meta(user_meta(&input.metadata), cx.caller.operator()),
                         at: now(),
                     },
                 )

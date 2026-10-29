@@ -1983,14 +1983,38 @@ pub struct Listed {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveStep {
+    /// The source's object to the destination, as the mover's copy (its mark, [`moved_mark`]).
     Copy,
+    /// Gone from the source: deleted on the destination (before the switch only the mover
+    /// writes there).
     Delete,
+    /// The destination holds the same bytes (a resumed move, a bucket moving back onto its old
+    /// copy): kept when it is a mover's copy (HEAD: its mark), else copied again, so every
+    /// object there at the switch is one (OD21).
+    Mark,
+    /// After the switch, a late write of the source over the destination's object: only while
+    /// that is the mover's copy (HEAD: its mark, then `If-Match` its ETag).
+    CopyOverMoved,
+    /// After the switch, a key the source no longer has: the destination's DeleteMoved deletes
+    /// its current version only while it is the mover's copy ([`azlin_proto::raft::IF_MOVED_HEADER`]).
+    DeleteMoved,
+}
+
+/// The mark every copy of the mover carries (`x-amz-meta-azlin-moved: <the move's knob>`), as a
+/// header of its PUT or multipart upload. Only the operator's credential writes it (the S3 front
+/// drops it from anyone else's write), so the destination knows the mover's copies exactly:
+/// [`azlin_proto::raft::RaftRequest::DeleteMoved`] deletes nothing else (OD21).
+pub fn moved_mark(knob: &str) -> (String, String) {
+    (
+        format!("x-amz-meta-{}", azlin_proto::raft::MOVED_META),
+        knob.to_string(),
+    )
 }
 
 /// What a copy pass does with one key (RC4): `src` / `dst` = the key in each block's listing,
 /// `since` = the source's time when the previous pass began (`None` on the first pass). Before the
 /// switch only the mover writes to the destination, so it follows the source: a key the source
-/// lost is deleted there.
+/// lost is deleted there, and the same bytes already there are checked for the mover's mark.
 pub fn move_step(
     src: Option<&Listed>,
     dst: Option<&Listed>,
@@ -2003,49 +2027,57 @@ pub fn move_step(
         (Some(s), Some(d)) => match since {
             Some(t) if s.last_modified >= t => Some(MoveStep::Copy),
             Some(_) => None,
-            None if s.etag == d.etag => None,
+            None if s.etag == d.etag => Some(MoveStep::Mark),
             None => Some(MoveStep::Copy),
         },
     }
 }
 
 /// What the sweep after the switch does with one key: `frozen` = the freeze on the source's
-/// clock, `switched` = the switch on the destination's. A write the source committed after the
-/// freeze is carried over, only over the mover's own copy (`If-Match`) or where the destination
-/// has nothing (`If-None-Match: *`). A mover's copy (older than the switch) whose key the source
-/// no longer has was deleted there after the final pass copied it: an operator's freeze takes
-/// its owner's deletes (RODEL25, OD21), so it is deleted here too, only while it is still the
-/// mover's copy (`If-Match`). A client's write on the destination always stays.
+/// clock. A write the source committed after the freeze is carried over, only over the mover's
+/// copy ([`MoveStep::CopyOverMoved`]) or where the destination has nothing (`If-None-Match:
+/// *`). A key the source no longer has was deleted there after the final pass copied it (an
+/// operator's freeze takes its owner's deletes, RODEL25, OD21): the destination's DeleteMoved
+/// deletes it there too, only while its current version is the mover's copy. The mover's copy is
+/// known by its mark, never by the destination's clock: a client's write there always stays.
 pub fn sweep_step(
     src: Option<&Listed>,
     dst: Option<&Listed>,
     frozen: i64,
-    switched: i64,
 ) -> Option<(MoveStep, Vec<(String, String)>)> {
-    let mover_copy = |y: &Listed| vec![("if-match".to_string(), format!("\"{}\"", y.etag))];
     match (src, dst) {
         (Some(x), None) if x.last_modified >= frozen => Some((
             MoveStep::Copy,
             vec![("if-none-match".to_string(), "*".to_string())],
         )),
-        (Some(x), Some(y)) if x.last_modified >= frozen && y.last_modified < switched => {
-            Some((MoveStep::Copy, mover_copy(y)))
-        }
-        (None, Some(y)) if y.last_modified < switched => Some((MoveStep::Delete, mover_copy(y))),
+        (Some(x), Some(y)) if x.last_modified >= frozen => Some((
+            MoveStep::CopyOverMoved,
+            vec![("if-match".to_string(), format!("\"{}\"", y.etag))],
+        )),
+        (None, Some(_)) => Some((
+            MoveStep::DeleteMoved,
+            vec![(
+                azlin_proto::raft::IF_MOVED_HEADER.to_string(),
+                "1".to_string(),
+            )],
+        )),
         _ => None,
     }
 }
 
 /// The headers a moved object keeps (RC4): its content type (returned apart), and
 /// `x-amz-meta-*`, `cache-control`, `content-disposition`, `content-encoding` as extra `PUT`
-/// headers, lower case.
+/// headers, lower case. An earlier move's mark is not one: the copy gets this move's.
 pub fn copied_headers(got: &[(String, String)]) -> (String, Vec<(String, String)>) {
     let mut ct = String::new();
     let mut extra = Vec::new();
+    let old_mark = moved_mark("").0;
     for (k, v) in got {
         let k = k.to_ascii_lowercase();
         if k == "content-type" {
             ct = v.clone();
+        } else if k == old_mark {
+            continue;
         } else if k.starts_with("x-amz-meta-")
             || k == "cache-control"
             || k == "content-disposition"
@@ -2164,20 +2196,24 @@ enum Copied {
     Gone,
     /// The destination refused a conditional write: it holds a newer one.
     Conflict,
+    /// The destination already holds the mover's copy of the same bytes.
+    Same,
 }
 
 fn snippet(b: &[u8]) -> String {
     String::from_utf8_lossy(b).chars().take(200).collect()
 }
 
-/// Copies one object from `src` to `dst` with its headers; `cond` are the destination's
-/// conditions (`If-None-Match: *` / `If-Match`), empty before the switch. Memory: one part.
+/// Copies one object from `src` to `dst` with its headers and the move's `mark`
+/// ([`moved_mark`]); `cond` are the destination's conditions (`If-None-Match: *` / `If-Match`),
+/// empty before the switch. Memory: one part.
 async fn copy_object(
     http: &reqwest::Client,
     src: &S3Client,
     dst: &S3Client,
     o: &Listed,
     cond: Vec<(String, String)>,
+    mark: &(String, String),
 ) -> anyhow::Result<Copied> {
     use super::testing::{header, send};
     let now = azinit::util::now;
@@ -2196,6 +2232,7 @@ async fn copy_object(
         if data.is_empty() && !ct.is_empty() {
             extra.push(("content-type".into(), ct.clone()));
         }
+        extra.push(mark.clone());
         extra.extend(cond);
         let len = data.len() as u64;
         let (pst, _, body) = send(http, dst.put_object(now(), &o.key, data, &ct, extra)).await?;
@@ -2221,6 +2258,7 @@ async fn copy_object(
     if !ct.is_empty() {
         extra.push(("content-type".into(), ct));
     }
+    extra.push(mark.clone());
     let create = dst.build(
         now(),
         "POST",
@@ -2322,17 +2360,36 @@ async fn copy_object(
     }
 }
 
+/// Whether the destination's current object `key` is a mover's copy (its mark,
+/// [`moved_mark`]); `None` when the destination has none.
+async fn mover_copy_on(
+    http: &reqwest::Client,
+    dst: &S3Client,
+    key: &str,
+) -> anyhow::Result<Option<bool>> {
+    let req = dst.head_object(azinit::util::now(), key);
+    let (st, h, _) = super::testing::send(http, req).await?;
+    if st == 404 {
+        return Ok(None);
+    }
+    anyhow::ensure!(st == 200, "{key}: HEAD on the destination answered {st}");
+    Ok(Some(
+        super::testing::header(&h, &moved_mark("").0).is_some(),
+    ))
+}
+
 /// One merge of both listings (key order on both sides). Before the switch (`sweep` none) the
-/// destination follows the source per [`move_step`]. After it, `sweep` = (the freeze on the
-/// source's clock, the switch on the destination's), per [`sweep_step`]: writes the source
-/// committed after the freeze are carried over and its deletes since the final pass are made
-/// here, each only over the mover's own copy; a client's write on the destination always stays.
+/// destination follows the source per [`move_step`]. After it, `sweep` = the freeze on the
+/// source's clock, per [`sweep_step`]: writes the source committed after the freeze are carried
+/// over and its deletes since the final pass are made here, each only over the mover's copy (its
+/// mark); a client's write on the destination always stays. Every copy carries `mark`.
 async fn copy_pass(
     http: &reqwest::Client,
     src: &S3Client,
     dst: &S3Client,
     since: Option<i64>,
-    sweep: Option<(i64, i64)>,
+    sweep: Option<i64>,
+    mark: &(String, String),
 ) -> anyhow::Result<PassStats> {
     use futures::StreamExt;
     let mut a = Lister::new(http, src);
@@ -2356,7 +2413,7 @@ async fn copy_pass(
             };
             let step = match sweep {
                 None => move_step(s.as_ref(), d.as_ref(), since).map(|st| (st, vec![])),
-                Some((frozen, switched)) => sweep_step(s.as_ref(), d.as_ref(), frozen, switched),
+                Some(frozen) => sweep_step(s.as_ref(), d.as_ref(), frozen),
             };
             if let Some((st, cond)) = step {
                 let o = match (s, d) {
@@ -2371,10 +2428,21 @@ async fn copy_pass(
             let results = futures::stream::iter(work)
                 .map(|(st, o, cond)| async move {
                     match st {
-                        MoveStep::Copy => copy_object(http, src, dst, &o, cond).await,
-                        MoveStep::Delete => {
-                            // the sweep's delete names the mover's copy (If-Match): a client's
-                            // write over it since stays (412)
+                        MoveStep::Copy => copy_object(http, src, dst, &o, cond, mark).await,
+                        // the same bytes are there: kept if they are a mover's copy
+                        MoveStep::Mark => match mover_copy_on(http, dst, &o.key).await? {
+                            Some(true) => Ok(Copied::Same),
+                            _ => copy_object(http, src, dst, &o, vec![], mark).await,
+                        },
+                        // a late write over the mover's copy only: a client's write or delete
+                        // on the destination since the switch stays
+                        MoveStep::CopyOverMoved => match mover_copy_on(http, dst, &o.key).await? {
+                            Some(true) => copy_object(http, src, dst, &o, cond, mark).await,
+                            _ => Ok(Copied::Conflict),
+                        },
+                        // before the switch a plain delete; the sweep's names the mover's copy
+                        // (DeleteMoved): a client's write there stays (412)
+                        MoveStep::Delete | MoveStep::DeleteMoved => {
                             let path = dst.object_path(&o.key);
                             let now = azinit::util::now();
                             let req = dst.build(now, "DELETE", path, vec![], cond, vec![], "");
@@ -2405,6 +2473,7 @@ async fn copy_pass(
                     Copied::Changed => stats.skipped += 1,
                     Copied::Gone => stats.gone += 1,
                     Copied::Conflict => stats.conflicts += 1,
+                    Copied::Same => {}
                 }
             }
         }
@@ -2457,8 +2526,8 @@ async fn wait_incoming(http: &reqwest::Client, dst: &S3Client, secs: u64) -> any
 /// passes fill the destination (its nodes take the incoming bucket from the signed knob
 /// `bucket_move:<b>` = `<src>:<time>:<dst>`); then a short write freeze on the source (`read_only`
 /// for [`freeze_secs`]; the owner still deletes), the final pass, the switch (`block_id`, the flag
-/// restored), and a sweep for writes and deletes the source took late (conditional: never over a
-/// newer write, [`sweep_step`]). Clients learn
+/// restored), and a sweep for writes and deletes the source took late (only over the mover's
+/// copy, which every copy's mark names, never over a client's write: [`sweep_step`]). Clients learn
 /// the new endpoint at their next refresh; the old block serves reads for 7 days and answers
 /// writes with `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch
 /// leaves the source as it was and deletes the partial copy.
@@ -2550,13 +2619,12 @@ pub async fn bucket_move(
     anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h)", src.name, dst.name, freeze_secs(&ctl.env)), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
     let dc = move_client(ctl, &master, &dst, bucket);
-    // 1. the destination takes the bucket for the mover only (its nodes read the signed knob)
+    // 1. the destination takes the bucket for the mover only (its nodes read the signed knob);
+    // every copy carries the move's mark, which tells the sweep the mover's copies (OD21)
     let started = now();
-    ctl.node_config_set(
-        &knob,
-        &azlin_proto::control::bucket_move_value(src.id, started, dst.id),
-    )
-    .await?;
+    let started_knob = azlin_proto::control::bucket_move_value(src.id, started, dst.id);
+    let mark = moved_mark(&started_knob);
+    ctl.node_config_set(&knob, &started_knob).await?;
     let orig_read_only = b.read_only;
     let orig_reason = b.read_only_reason;
     let mut frozen = false;
@@ -2567,7 +2635,7 @@ pub async fn bucket_move(
         let mut since: Option<i64> = None;
         for pass in 1..=MOVE_MAX_PASSES {
             let began = server_time(&http, &sc).await;
-            let p = copy_pass(&http, &sc, &dc, since, None).await?;
+            let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
             say!(
                 "  pass {pass}: {} copied ({}), {} deleted, {} changed meanwhile",
                 p.copied,
@@ -2594,7 +2662,7 @@ pub async fn bucket_move(
         frozen = true;
         let freeze_at = server_time(&http, &sc).await;
         tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-        let p = copy_pass(&http, &sc, &dc, since, None).await?;
+        let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
         say!(
             "  final pass (writes paused): {} copied, {} deleted, {} deleted on {} meanwhile",
             p.copied,
@@ -2664,7 +2732,6 @@ pub async fn bucket_move(
     let drive = "update drives set block_id = ? where bucket = ?";
     ctl.client.execute(drive, args![dst.id, bucket]).await?;
     let switched = now();
-    let switched_dst = server_time(&http, &dc).await;
     ctl.node_config_set(
         &knob,
         &azlin_proto::control::bucket_move_value(src.id, switched, dst.id),
@@ -2672,7 +2739,7 @@ pub async fn bucket_move(
     .await?;
     // 5. writes the source committed after the freeze began (they started before it)
     tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
-    match copy_pass(&http, &sc, &dc, None, Some((freeze_at, switched_dst))).await {
+    match copy_pass(&http, &sc, &dc, None, Some(freeze_at), &mark).await {
         Ok(p) => {
             total.copied += p.copied;
             total.bytes += p.bytes;

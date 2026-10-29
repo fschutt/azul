@@ -517,12 +517,18 @@ impl MetaDb {
                                 return Ok(RaftResponse::PreconditionFailed);
                             }
                         }
-                        tombstone(tx, bucket, key, cur.version, *at)?;
-                        adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
-                        let writer = writer_of(tx, bucket, key, cur.version)?;
-                        adjust_share(tx, bucket, writer.as_deref(), -(cur.size as i64), -1)?;
-                        RaftResponse::Deleted { existed: true }
+                        delete_current(tx, bucket, key, &cur, *at)?
                     }
+                }
+            }
+            RaftRequest::DeleteMoved { bucket, key, at } => {
+                // a bucket move's sweep (OD21): only the mover's copy, known by its mark
+                match current(tx, bucket, key)? {
+                    None => RaftResponse::Deleted { existed: false },
+                    Some(cur) if !azlin_proto::raft::moved_copy(&cur.user_meta) => {
+                        RaftResponse::PreconditionFailed
+                    }
+                    Some(cur) => delete_current(tx, bucket, key, &cur, *at)?,
                 }
             }
             RaftRequest::MultipartCreate {
@@ -2318,6 +2324,22 @@ fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) ->
 }
 
 /// The share a version's bytes are charged to (S14), none for the bucket's owner.
+/// Deletes `cur`, the key's current version: its tombstone, the bucket's usage and the share
+/// that wrote it.
+fn delete_current(
+    tx: &Transaction<'_>,
+    bucket: &str,
+    key: &str,
+    cur: &ObjectMeta,
+    at: i64,
+) -> Result<RaftResponse> {
+    tombstone(tx, bucket, key, cur.version, at)?;
+    adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+    let writer = writer_of(tx, bucket, key, cur.version)?;
+    adjust_share(tx, bucket, writer.as_deref(), -(cur.size as i64), -1)?;
+    Ok(RaftResponse::Deleted { existed: true })
+}
+
 fn writer_of(
     tx: &Transaction<'_>,
     bucket: &str,

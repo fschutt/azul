@@ -414,7 +414,8 @@ impl Node {
         }
         // the delete throttle counts at the leader, so the limit holds per bucket across the block;
         // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
-        if let RaftRequest::Delete { bucket, .. } = &req {
+        // (a move's sweep deletes as a client's delete does)
+        if let RaftRequest::Delete { bucket, .. } | RaftRequest::DeleteMoved { bucket, .. } = &req {
             let until = self
                 .control
                 .get()

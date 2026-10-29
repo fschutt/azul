@@ -437,6 +437,7 @@ impl ObjectCache {
             RaftRequest::Put { bucket, key, .. }
             | RaftRequest::Commit { bucket, key, .. }
             | RaftRequest::Delete { bucket, key, .. }
+            | RaftRequest::DeleteMoved { bucket, key, .. }
             | RaftRequest::MultipartComplete { bucket, key, .. } => {
                 self.invalidate_name(bucket, key)
             }

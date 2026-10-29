@@ -354,6 +354,33 @@ pub enum RaftRequest {
         at: i64,
         disks: Vec<u32>,
     },
+    /// A bucket move's sweep after its switch (OD21): the key's current version is deleted, as
+    /// [`RaftRequest::Delete`] deletes it, only while it is the mover's copy - its user metadata
+    /// names [`MOVED_META`], which only the operator's credential writes ([`moved_copy`]). A
+    /// client's write on the new block is never taken for it, whatever its time: answered
+    /// `PreconditionFailed` and kept. Protocol 4.
+    DeleteMoved {
+        bucket: String,
+        key: String,
+        at: i64,
+    },
+}
+
+/// The user metadata name (`x-amz-meta-azlin-moved`) of a bucket move's copy, its value the
+/// move's knob (`<src>:<time>:<dst>`, for whoever reads it). Only the operator's credential
+/// writes it: the S3 front drops it from everyone else's PUT, copy and multipart upload, so an
+/// object that carries it was written by a mover ([`RaftRequest::DeleteMoved`]).
+pub const MOVED_META: &str = "azlin-moved";
+
+/// The header of a DeleteObject that is a move's sweep: the front proposes
+/// [`RaftRequest::DeleteMoved`] for it, and only from the operator's credential.
+pub const IF_MOVED_HEADER: &str = "x-azlin-if-moved";
+
+/// Whether user metadata marks a mover's copy ([`MOVED_META`], in any case).
+pub fn moved_copy(user_meta: &[(String, String)]) -> bool {
+    user_meta
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case(MOVED_META))
 }
 
 /// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,
@@ -418,8 +445,8 @@ impl LiveFact {
 /// variant given the new number in [`RaftRequest::protocol`] (OD20, M48).
 ///
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
-/// 3: [`RaftRequest::DrainAdvice`].
-pub const PROTOCOL: u32 = 3;
+/// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`].
+pub const PROTOCOL: u32 = 4;
 
 /// The protocol of a node that does not say which one it speaks: every release before the
 /// version gate reads the variants up to [`RaftRequest::Charged`].
@@ -458,6 +485,7 @@ impl RaftRequest {
         match self {
             RaftRequest::Put { bucket, .. }
             | RaftRequest::Delete { bucket, .. }
+            | RaftRequest::DeleteMoved { bucket, .. }
             | RaftRequest::MultipartCreate { bucket, .. }
             | RaftRequest::PartPut { bucket, .. }
             | RaftRequest::MultipartComplete { bucket, .. }
@@ -497,6 +525,7 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. } => inner.protocol().max(PROTOCOL_BASE),
             RaftRequest::GcDone { .. } => 2,
             RaftRequest::DrainAdvice { .. } => 3,
+            RaftRequest::DeleteMoved { .. } => 4,
         }
     }
 
@@ -515,6 +544,7 @@ impl RaftRequest {
                 meta.created_at = now
             }
             RaftRequest::Delete { at, .. }
+            | RaftRequest::DeleteMoved { at, .. }
             | RaftRequest::MultipartCreate { at, .. }
             | RaftRequest::MultipartComplete { at, .. }
             | RaftRequest::MultipartAbort { at, .. }
@@ -538,6 +568,7 @@ impl RaftRequest {
             self,
             RaftRequest::Put { .. }
                 | RaftRequest::Delete { .. }
+                | RaftRequest::DeleteMoved { .. }
                 | RaftRequest::MultipartCreate { .. }
                 | RaftRequest::PartPut { .. }
                 | RaftRequest::MultipartComplete { .. }
