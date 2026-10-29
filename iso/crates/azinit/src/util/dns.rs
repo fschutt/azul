@@ -384,7 +384,8 @@ pub(crate) fn tls_client_config(trust: &TrustPolicy) -> Option<rustls::ClientCon
     if !matches!(trust, TrustPolicy::Pinned(_)) {
         return Some(builder.with_root_certificates(roots).with_no_client_auth());
     }
-    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider).build();
+    let webpki =
+        rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider).build();
     match webpki {
         Ok(inner) => {
             let verifier = Arc::new(super::trust::PinReporting {

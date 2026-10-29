@@ -216,7 +216,9 @@ pub async fn renew_expired(ops: &Ops, n: &Node) -> anyhow::Result<()> {
         }
     }
     if takes(ops, n, &new).await != Some(true) {
-        anyhow::bail!("{name} confirmed the renewal but does not take the new token; both stay stored");
+        anyhow::bail!(
+            "{name} confirmed the renewal but does not take the new token; both stay stored"
+        );
     }
     promote(&ops.env, name, &new)
 }
@@ -356,10 +358,7 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let new = new_token();
     set_pending(env, name, Some(&new))?;
     let hash = azinit::util::sha256_hex(new.as_bytes());
-    let ep = ops
-        .checked_admin(n)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let ep = ops.checked_admin(n).await.map_err(|e| anyhow::anyhow!(e))?;
     let answer = ep
         .post("/admin/admin-token")
         .bearer_auth(&current)
@@ -537,10 +536,7 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let ep = ops
-        .checked_admin(n)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let ep = ops.checked_admin(n).await.map_err(|e| anyhow::anyhow!(e))?;
     let r = ep
         .post("/admin/master-keys")
         .bearer_auth(token)

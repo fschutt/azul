@@ -1206,7 +1206,9 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     // inherited 1024 (under init, PID 1 raised the hard limit already)
     match crate::util::raise_nofile(crate::util::NOFILE) {
         Ok(n) => log::info!(target: "azlin::limits", "open files: up to {n}"),
-        Err(e) => log::warn!(target: "azlin::limits", "{e}: under many connections the server may run short of files (its disks are not failed for it)"),
+        Err(e) => {
+            log::warn!(target: "azlin::limits", "{e}: under many connections the server may run short of files (its disks are not failed for it)")
+        }
     }
     // A release build takes none of `[dev]`: no extra release keys, no short
     // retention, overlap or intervals, no clock offset
@@ -1634,9 +1636,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         let node = node.clone();
         async move {
             match node.admin.stamp().await {
-                Ok(true) => log::info!(target: "azlin::admin_token", "node.toml had no admin_token_set_at: the token's life counts from this start"),
+                Ok(true) => {
+                    log::info!(target: "azlin::admin_token", "node.toml had no admin_token_set_at: the token's life counts from this start")
+                }
                 Ok(false) => {}
-                Err(e) => log::warn!(target: "azlin::admin_token", "admin_token_set_at not written ({e}): the token's life counts from each start"),
+                Err(e) => {
+                    log::warn!(target: "azlin::admin_token", "admin_token_set_at not written ({e}): the token's life counts from each start")
+                }
             }
         }
     });
@@ -1842,8 +1848,12 @@ fn move_state_home(home: &std::path::Path, dirs: &[PathBuf]) {
             crate::util::safe_fs::write_atomic_mode(&to, &b, 0o600)
         });
         match copied {
-            Ok(()) => log::warn!(target: "azlin::meta", "{} carried over to {} (the node's state lives beside its metadata now)", from.display(), to.display()),
-            Err(e) => log::warn!(target: "azlin::meta", "{} not carried over to {}: {e}", from.display(), to.display()),
+            Ok(()) => {
+                log::warn!(target: "azlin::meta", "{} carried over to {} (the node's state lives beside its metadata now)", from.display(), to.display())
+            }
+            Err(e) => {
+                log::warn!(target: "azlin::meta", "{} not carried over to {}: {e}", from.display(), to.display())
+            }
         }
     }
 }
@@ -1861,7 +1871,11 @@ fn raise_floor_from(floor: &mut release_floor::Floor, path: &std::path::Path, di
             continue;
         }
         let other = release_floor::Floor::load(&other_path);
-        let Some(h) = other.highest.as_deref().filter(|_| other.unreadable.is_none()) else {
+        let Some(h) = other
+            .highest
+            .as_deref()
+            .filter(|_| other.unreadable.is_none())
+        else {
             continue;
         };
         let higher = match floor.highest.as_deref() {
@@ -2295,10 +2309,11 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                 };
                 tokio::spawn(crate::util::panics::guard(async move {
                     // as on TCP: a client that stops reading loses its stream (R24)
-                    let io = hyper_util::rt::TokioIo::new(crate::util::deadline_io::WriteDeadline::new(
-                        tokio::io::join(recv, send),
-                        datapath::GET_SEND_DEADLINE,
-                    ));
+                    let io =
+                        hyper_util::rt::TokioIo::new(crate::util::deadline_io::WriteDeadline::new(
+                            tokio::io::join(recv, send),
+                            datapath::GET_SEND_DEADLINE,
+                        ));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(Duration::from_secs(HEADER_READ_SECS))

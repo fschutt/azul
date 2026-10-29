@@ -328,8 +328,16 @@ impl Ops {
         if answer.status == 401 && answer.expired {
             super::node_admin::renew_expired(self, n)
                 .await
-                .map_err(|e| format!("{}: the admin token expired and was not renewed: {e:#}", n.name))?;
-            say!("{}: the expired admin token was renewed through the token master", n.name);
+                .map_err(|e| {
+                    format!(
+                        "{}: the admin token expired and was not renewed: {e:#}",
+                        n.name
+                    )
+                })?;
+            say!(
+                "{}: the expired admin token was renewed through the token master",
+                n.name
+            );
             answer = send(self.admin_token(n)).await?;
         } else if answer.status == 401 {
             // an interrupted `secrets rotate node-admin`: the node may take the pending token already

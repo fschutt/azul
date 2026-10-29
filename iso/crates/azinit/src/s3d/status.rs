@@ -712,7 +712,9 @@ async fn renewal(
             reply(StatusCode::OK, body, "application/json")
         }
         Err(AdminError::BadRequest(why)) => {
-            if let Some(line) = LOGIN_REFUSALS.refused(now(), &peer.to_string(), "a renewal the node refused") {
+            if let Some(line) =
+                LOGIN_REFUSALS.refused(now(), &peer.to_string(), "a renewal the node refused")
+            {
                 log::warn!(target: "azlin::admin_login", "{line}");
             }
             let body = json!({ "error": why }).to_string();
@@ -2228,7 +2230,10 @@ mod tests {
         q.push(err("piece_lost", "3 chunks have fewer than 4 shards"));
         q.push(ev("disk", "disk 2 is slow"));
         q.push(ev("disk", "disk 2 is slow"));
-        let mut upgrade = ev("upgrade", "re-executing as release 2026.10.29 (process mode)");
+        let mut upgrade = ev(
+            "upgrade",
+            "re-executing as release 2026.10.29 (process mode)",
+        );
         upgrade.level = log::Level::Info;
         q.push(upgrade);
         q.dropped = 4;
@@ -2258,7 +2263,10 @@ mod tests {
         let r = LoginRefusals::new();
         let first = r.refused(1000, "198.51.100.7:50000", "a wrong token");
         let first = first.expect("the first refusal is logged at once");
-        assert!(first.contains("198.51.100.7") && first.contains("a wrong token"), "{first}");
+        assert!(
+            first.contains("198.51.100.7") && first.contains("a wrong token"),
+            "{first}"
+        );
         assert_eq!(r.refused(1010, "198.51.100.7:50001", "no token"), None);
         assert_eq!(r.refused(1020, "198.51.100.7:50002", "no token"), None);
         assert_eq!(r.due(1030), None, "within the minute");
@@ -2266,7 +2274,9 @@ mod tests {
         assert!(later.starts_with("2 admin request(s) refused"), "{later}");
         assert!(later.contains("no token"), "{later}");
         assert_eq!(r.due(1200), None, "nothing left");
-        let again = r.refused(1300, "203.0.113.9:4000", "no token").expect("a minute later: at once");
+        let again = r
+            .refused(1300, "203.0.113.9:4000", "no token")
+            .expect("a minute later: at once");
         assert!(again.starts_with("1 admin request(s) refused"), "{again}");
     }
 

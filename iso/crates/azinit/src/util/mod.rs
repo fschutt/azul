@@ -55,7 +55,15 @@ pub fn raise_nofile(want: u64) -> Result<u64, String> {
         None => None,
         Some(h) => Some(h.max(want)),
     };
-    if setrlimit(Resource::Nofile, Rlimit { current: Some(want), maximum }).is_ok() {
+    if setrlimit(
+        Resource::Nofile,
+        Rlimit {
+            current: Some(want),
+            maximum,
+        },
+    )
+    .is_ok()
+    {
         return Ok(want);
     }
     let soft = had.maximum.map_or(want, |h| h.min(want));
@@ -64,14 +72,21 @@ pub fn raise_nofile(want: u64) -> Result<u64, String> {
         if had.current.is_some_and(|c| c >= s) {
             break;
         }
-        match setrlimit(Resource::Nofile, Rlimit { current: Some(s), maximum: had.maximum }) {
+        match setrlimit(
+            Resource::Nofile,
+            Rlimit {
+                current: Some(s),
+                maximum: had.maximum,
+            },
+        ) {
             Ok(()) => return Ok(s),
             Err(e) => last = e.to_string(),
         }
     }
     Err(format!(
         "the open-file limit stays at {} ({last})",
-        had.current.map_or("unlimited".to_string(), |c| c.to_string())
+        had.current
+            .map_or("unlimited".to_string(), |c| c.to_string())
     ))
 }
 

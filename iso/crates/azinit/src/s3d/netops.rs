@@ -145,7 +145,10 @@ pub fn my_private(snap: &ControlSnapshot, me: i64) -> Option<Ipv4Addr> {
     let row = azlin_proto::netops::private_addr(&snap.node_config, me)?;
     let st = status_json();
     let v = st.get("vswitch");
-    let up = v.and_then(|v| v.get("state")).and_then(serde_json::Value::as_str) == Some("up");
+    let up = v
+        .and_then(|v| v.get("state"))
+        .and_then(serde_json::Value::as_str)
+        == Some("up");
     let ip = v
         .and_then(|v| v.get("address"))
         .and_then(serde_json::Value::as_str)

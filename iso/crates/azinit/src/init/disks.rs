@@ -246,7 +246,11 @@ pub fn mount_meta(uid: u32) -> Option<String> {
         .collect();
     let dev = found.first()?.clone();
     if found.len() > 1 {
-        initwarn!("{} devices carry the label {META_LABEL} ({}): /dev/{dev} is mounted", found.len(), found.join(", "));
+        initwarn!(
+            "{} devices carry the label {META_LABEL} ({}): /dev/{dev} is mounted",
+            found.len(),
+            found.join(", ")
+        );
     }
     if let Err(e) = std::fs::create_dir_all(&target) {
         initwarn!("{target}: {e}");

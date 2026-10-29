@@ -420,7 +420,9 @@ impl AdminToken {
         }
         // legacy trust takes every row unsigned: it must not take every renewal too
         if trust.is_legacy() || trust.trusted.is_empty() {
-            return refused("this node trusts no token-master generation (POST /admin/master-keys)");
+            return refused(
+                "this node trusts no token-master generation (POST /admin/master-keys)",
+            );
         }
         if !renewal_fresh(renewal.at, now) {
             return refused("signed too long ago (or ahead of this node's clock)");
@@ -649,8 +651,13 @@ mod tests {
     async fn a_token_expires_after_its_lifetime_and_a_rotation_starts_a_new_one() {
         let dir = tempfile::tempdir().unwrap();
         let p = node_toml(dir.path(), "old");
-        let admin =
-            AdminToken::with_lifetime(Some(hash("old")), Some(1000), 100, 1000, Persist::File(p.clone()));
+        let admin = AdminToken::with_lifetime(
+            Some(hash("old")),
+            Some(1000),
+            100,
+            1000,
+            Persist::File(p.clone()),
+        );
         let allowed = Check::Allowed {
             set_at: 1000,
             expires_at: 1100,
@@ -660,7 +667,11 @@ mod tests {
         assert_eq!(admin.check(Some("old"), 1100), Check::Expired);
         assert_eq!(admin.check(Some("other"), 1050), Check::Refused);
         assert_eq!(admin.check(None, 1050), Check::Refused);
-        assert_eq!(admin.check(Some("other"), 5000), Check::Refused, "not 'expired'");
+        assert_eq!(
+            admin.check(Some("other"), 5000),
+            Check::Refused,
+            "not 'expired'"
+        );
         admin.rotate_at(&hash("new"), 1200).await.unwrap();
         let renewed = Check::Allowed {
             set_at: 1200,
@@ -715,19 +726,35 @@ mod tests {
         let new = hash("new");
         let now = 5000;
         let other_node = sign(&master, 4, &new, now);
-        assert!(admin.renew(&new, &other_node, 3, &trust, 0, now).await.is_err());
+        assert!(admin
+            .renew(&new, &other_node, 3, &trust, 0, now)
+            .await
+            .is_err());
         let other_hash = sign(&master, 3, &hash("x"), now);
-        assert!(admin.renew(&new, &other_hash, 3, &trust, 0, now).await.is_err());
+        assert!(admin
+            .renew(&new, &other_hash, 3, &trust, 0, now)
+            .await
+            .is_err());
         let stale = sign(&master, 3, &new, now - 3600);
         assert!(admin.renew(&new, &stale, 3, &trust, 0, now).await.is_err());
         let stranger = sign(&MasterKey::generate(1), 3, &new, now);
-        assert!(admin.renew(&new, &stranger, 3, &trust, 0, now).await.is_err());
+        assert!(admin
+            .renew(&new, &stranger, 3, &trust, 0, now)
+            .await
+            .is_err());
         let legacy = evaluate(&[], &[], &[]);
         let good = sign(&master, 3, &new, now);
         assert!(admin.renew(&new, &good, 3, &legacy, 0, now).await.is_err());
-        assert_eq!(admin.check(Some("new"), now), Check::Refused, "nothing changed yet");
+        assert_eq!(
+            admin.check(Some("new"), now),
+            Check::Refused,
+            "nothing changed yet"
+        );
         admin.renew(&new, &good, 3, &trust, 0, now).await.unwrap();
-        assert!(matches!(admin.check(Some("new"), now + 1), Check::Allowed { set_at: 5000, .. }));
+        assert!(matches!(
+            admin.check(Some("new"), now + 1),
+            Check::Allowed { set_at: 5000, .. }
+        ));
         assert_eq!(read(&p).admin_token_sha256, Some(new));
     }
 

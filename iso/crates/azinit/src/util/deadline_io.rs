@@ -32,7 +32,11 @@ impl<IO> WriteDeadline<IO> {
 
     /// What a write that returned `polled` means: progress disarms the timer; a wait arms it
     /// and fails once it has run out.
-    fn watch<T>(&mut self, cx: &mut Context<'_>, polled: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    fn watch<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
         match polled {
             Poll::Ready(r) => {
                 self.timer = None;

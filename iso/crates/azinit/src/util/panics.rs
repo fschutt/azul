@@ -53,7 +53,8 @@ impl<F: Future> Future for Guarded<F> {
         GUARDED.with(|g| g.set(g.get().saturating_add(1)));
         // the future is dropped right after a panic and never polled again, so what it held in
         // the middle of its work is not seen in a broken state
-        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx)));
+        let polled =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx)));
         GUARDED.with(|g| g.set(g.get().saturating_sub(1)));
         match polled {
             Ok(Poll::Ready(v)) => {

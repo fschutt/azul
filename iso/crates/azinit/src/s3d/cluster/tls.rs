@@ -388,8 +388,9 @@ impl ServerCertVerifier for KeyPin {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let key = ed25519_pubkey_of(end_entity)
-            .ok_or(Error::General("the admin port's certificate has no Ed25519 key".into()))?;
+        let key = ed25519_pubkey_of(end_entity).ok_or(Error::General(
+            "the admin port's certificate has no Ed25519 key".into(),
+        ))?;
         if azlin_proto::ct_eq(&key, &self.key) {
             Ok(ServerCertVerified::assertion())
         } else {

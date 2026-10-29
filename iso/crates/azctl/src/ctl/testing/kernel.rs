@@ -221,9 +221,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
     // the admin port speaks TLS with the node's key, the throwaway node.toml's seed
     let admin = std::fs::read_to_string(&spec.node_toml)
         .map_err(|e| e.to_string())
-        .and_then(|t| {
-            azlin_proto::node_toml::NodeToml::parse(&t).map_err(|e| e.to_string())
-        })
+        .and_then(|t| azlin_proto::node_toml::NodeToml::parse(&t).map_err(|e| e.to_string()))
         .map(|t| t.seed.identity().verifying_key().to_bytes())
         .and_then(|key| {
             crate::ctl::ops::AdminEndpoint::for_key(format!("https://127.0.0.1:{ADMIN_PORT}"), key)
