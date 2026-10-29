@@ -159,6 +159,28 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
   run it again when the node answers. Without the current token only the hard reset below helps.
 - **Turso may have leaked:** after a master rotation, `secrets anchor --all`, so no node follows a
   generation someone else vouched for with the old master (§18.9).
+- **The admin tokens expire** after 90 days (ENTERPRISE27 B01). Every command that reaches a node
+  rotates its token once a third of its life has passed; one that expired anyway (a node nobody
+  looked at for two months) is renewed through the token master the next time azctl or AzCtl reaches
+  it, so the keychain may ask. The admin port speaks TLS only, with the node's own key, which azctl
+  takes from the node's signed `nodes` row: a node with another key never sees the token. Failed
+  logins show as `admin_login` events.
+
+## The control plane's certificate is refused
+
+The nodes trust Turso only under the roots compiled in (Amazon Root CA 1-4, Starfield G2). When Turso
+moves to another CA, every node refuses it: a `tls_pin` event (sent once the node reaches Turso
+again), `control_error` in `/admin/status` naming `[tls] control_roots`, then `turso-stale` and
+`node-down`. Nodes keep serving from `control-cache.json` for 24 h.
+
+- Check the new chain (`openssl s_client -connect <db>.turso.io:443 -showcerts`) against what Turso
+  announced.
+- Fast: give each node the new root in node.toml `[tls] control_roots` (PEM): `node move <node>
+  <its server> --keep-data` after adding it to `~/.config/azlin/nodes/<node>.toml`.
+- Lasting: add the root to `iso/crates/azinit/roots/`, release, and `azctl image push <slug> <version>
+  --node <node>` through the admin port while the nodes cannot read Turso.
+- The encrypted DNS fallback (Quad9, Cloudflare) has its own `tls_pin` events; the plain fallback still
+  answers, and node.toml `dns_fallback` names other servers.
 
 ## The first server (stage 0)
 
