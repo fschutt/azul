@@ -149,7 +149,7 @@ pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result
         if ed::verify_b64(pubkey, hash.as_bytes(), sig).is_err() {
             return Err(format!("row {}: the signature of key {key_id} does not verify", r.id));
         }
-        before = Some(hash);
+        before = Some(hash.as_str());
     }
     Ok(())
 }
