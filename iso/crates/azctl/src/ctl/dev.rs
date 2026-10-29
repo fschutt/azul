@@ -2082,10 +2082,13 @@ pub fn sandbox_url() -> String {
     format!("http://127.0.0.1:{}", sandbox_port())
 }
 
-/// `azctl pay-sandbox` for `dev`: its webhooks go to the token server's provider routes.
+/// `azctl pay-sandbox` for `dev`: its webhooks go to the token server's provider routes. It is
+/// the local test stack's, which opts in (`--local-test-stack`): a release azctl or AzCtl starts
+/// it too.
 pub fn sandbox_command(dev: &DevJson) -> Command {
     let mut cmd = crate::ctx::self_command();
     cmd.arg("pay-sandbox")
+        .arg("--local-test-stack")
         .arg("--port")
         .arg(sandbox_port().to_string())
         .arg("--webhook-url")

@@ -96,7 +96,9 @@ mod davmock;
 #[cfg(any(test, feature = "dev"))]
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod mocks;
-#[cfg(feature = "dev")]
+// the tests read its arguments too (devenv_tests)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod pay_sandbox;
 #[cfg(feature = "dev")]
 mod proxy;

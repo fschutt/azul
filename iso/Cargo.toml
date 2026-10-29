@@ -118,13 +118,6 @@ panic = "unwind"
 strip = true
 opt-level = 3
 
-# The payment sandbox refuses to start without debug assertions (its guard reads its own
-# cfg!(debug_assertions)); `azctl dev stack up` from a release azctl starts it as part of the local
-# test environment (loopback only, test cards only), so its crate keeps them. Only azctl links it:
-# the image (azinit) has no sandbox. The same in ../Cargo.toml for AzCtl (notes/LEDGER.md AZCTLUX27).
-[profile.release.package.azul-pay-sandbox]
-debug-assertions = true
-
 # The image binary (`azctl build` builds azinit with it): release, optimised for size, because the
 # boot file every upgrade transfers is mostly azinit. The crates whose loops set the node's
 # throughput stay at full speed: s3d itself, hashing, erasure coding, the TLS/AEAD provider, the
