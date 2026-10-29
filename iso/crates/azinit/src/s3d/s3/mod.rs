@@ -1246,19 +1246,37 @@ impl S3 for AzlinS3 {
                 deleted_at: None,
             };
             let quota = self.quota_of(&input.bucket);
-            let r = self
-                .propose(
+            let if_match = if_match_value(input.if_match.as_ref());
+            let if_none_match_any = none_match_any(input.if_none_match.as_ref());
+            let r = if meta.chunks.len() > placed::ONE_ENTRY_CHUNKS {
+                // a multipart object over 8 GiB has more chunk refs than one entry carries: the
+                // copy is built in parts, as a multipart upload is
+                placed::put_in_parts(
+                    &self.node,
+                    cx.caller.share(),
+                    &input.bucket,
+                    &input.key,
+                    &meta,
+                    if_match,
+                    if_none_match_any,
+                    quota,
+                )
+                .await
+                .map_err(|e| self.node_err(&cx, e))?
+            } else {
+                self.propose(
                     &cx,
                     RaftRequest::Put {
                         bucket: input.bucket,
                         key: input.key,
                         meta,
-                        if_match: if_match_value(input.if_match.as_ref()),
-                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
+                        if_match,
+                        if_none_match_any,
                         quota,
                     },
                 )
-                .await?;
+                .await?
+            };
             let (_, etag, lm, _) = self.written(&cx, r)?;
             Ok(S3Response::new(CopyObjectOutput {
                 copy_object_result: Some(CopyObjectResult {

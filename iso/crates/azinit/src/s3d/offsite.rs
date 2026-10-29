@@ -2781,6 +2781,31 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<Restor
     };
     // the operator's restore brings back what the drive held, whatever its quota is now
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    if s.size > super::placed::ONE_ENTRY_BYTES {
+        // more chunks than one Commit entry carries: written and committed in parts, as a
+        // multipart upload is (the object gets the multipart ETag of these parts)
+        let mut body = body;
+        let share = restore_charge(node, s);
+        let r = super::placed::write_in_parts(
+            node,
+            share.as_deref(),
+            &s.bucket,
+            &s.key,
+            s.size,
+            s.content_type.clone(),
+            s.user_meta.clone(),
+            quota,
+            &mut body,
+            true,
+        )
+        .await
+        .map_err(|e| format!("{path}: {e}"))?;
+        return match r {
+            RaftResponse::Written { .. } => Ok(Restored::Written),
+            RaftResponse::PreconditionFailed => Ok(Restored::Newer),
+            other => Err(format!("{path}: commit: {other:?}")),
+        };
+    }
     let written = super::placed::write_body(
         node,
         &s.bucket,

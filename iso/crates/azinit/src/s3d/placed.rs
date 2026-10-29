@@ -600,6 +600,284 @@ where
     }
 }
 
+/// The most chunk refs one Put or Commit entry carries ([`super::raft::MAX_CHUNKS_PER_ENTRY`]):
+/// a bigger object (an off-site restore or a copy of a multipart object over 8 GiB) is built as a
+/// multipart upload is, its chunks in parts of their own entries, then one small Complete.
+pub const ONE_ENTRY_CHUNKS: usize = super::raft::MAX_CHUNKS_PER_ENTRY;
+/// The bytes of an object one Commit entry holds when it is written in whole chunks.
+pub const ONE_ENTRY_BYTES: u64 = ONE_ENTRY_CHUNKS as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
+/// The parts [`write_in_parts`] writes a body in: 1024 chunks, well within an entry and a PUT.
+const BUILD_PART_BYTES: u64 = 4 << 30;
+
+/// Builds object `key` of `bucket` from `meta`'s chunks, committed already (a copy's: they are the
+/// source's), when they are more than one entry carries: MultipartCreate, one PartPut per
+/// [`ONE_ENTRY_CHUNKS`] chunks, then the small MultipartComplete, whose answer comes back. The
+/// object gets the multipart ETag of those parts, as S3 gives an object copied in parts, and the
+/// upload's content type and user metadata. An upload that does not end in a Written is aborted.
+#[allow(clippy::too_many_arguments)]
+pub async fn put_in_parts(
+    node: &Node,
+    share: Option<&str>,
+    bucket: &str,
+    key: &str,
+    meta: &ObjectMeta,
+    if_match: Option<String>,
+    if_none_match_any: bool,
+    quota: QuotaCheck,
+) -> Result<RaftResponse, NodeError> {
+    let upload_id = create_upload(
+        node,
+        bucket,
+        key,
+        meta.content_type.clone(),
+        meta.user_meta.clone(),
+    )
+    .await?;
+    let mut parts = Vec::new();
+    for (i, chunks) in meta.chunks.chunks(ONE_ENTRY_CHUNKS).enumerate() {
+        let number = u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX);
+        let etag = chunks_etag(chunks);
+        let part = PartMeta {
+            number,
+            size: chunks.iter().map(|c| u64::from(c.len)).sum(),
+            etag: etag.clone(),
+            chunks: chunks.to_vec(),
+            at: now(),
+        };
+        let put = RaftRequest::PartPut {
+            bucket: bucket.to_string(),
+            upload_id: upload_id.clone(),
+            part,
+            quota,
+        };
+        match node.propose(super::s3::charged(share, put)).await {
+            Ok(RaftResponse::Written { .. }) => parts.push((number, etag)),
+            other => {
+                abort_upload(node, bucket, &upload_id).await;
+                return other;
+            }
+        }
+    }
+    complete_upload(
+        node,
+        share,
+        bucket,
+        key,
+        &upload_id,
+        parts,
+        if_match,
+        if_none_match_any,
+        quota,
+    )
+    .await
+}
+
+/// Writes a body of `size` bytes as object `key` of `bucket` in parts of their own entries, as
+/// [`put_in_parts`] builds a copy: each part of [`BUILD_PART_BYTES`] written in its own session
+/// and committed (PartCommit), then the small MultipartComplete, whose answer comes back. For a
+/// body too big for one Commit entry ([`ONE_ENTRY_BYTES`]): an off-site restore of an object over
+/// 8 GiB. The sessions are not charged to `share`; the parts and the object are. The object gets
+/// the multipart ETag of these parts. An upload that does not end in a Written is aborted.
+#[allow(clippy::too_many_arguments)]
+pub async fn write_in_parts<S>(
+    node: &Node,
+    share: Option<&str>,
+    bucket: &str,
+    key: &str,
+    size: u64,
+    content_type: Option<String>,
+    user_meta: Vec<(String, String)>,
+    quota: QuotaCheck,
+    body: &mut S,
+    if_none_match_any: bool,
+) -> Result<RaftResponse, NodeError>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+{
+    let upload_id = create_upload(node, bucket, key, content_type, user_meta).await?;
+    let mut parts = Vec::new();
+    let mut carry: Option<Bytes> = None;
+    let mut left = size;
+    let mut number = 0u32;
+    while left > 0 {
+        number = number.saturating_add(1);
+        let want = left.min(BUILD_PART_BYTES);
+        let part_body = TakeBytes {
+            inner: &mut *body,
+            carry: &mut carry,
+            left: want,
+        };
+        let written = match write_body(node, bucket, None, want, quota, part_body, want, None).await
+        {
+            Ok(w) => w,
+            Err(e) => {
+                abort_upload(node, bucket, &upload_id).await;
+                return Err(e);
+            }
+        };
+        if written.size != want {
+            written.abort(node).await;
+            abort_upload(node, bucket, &upload_id).await;
+            return Err(NodeError::Body(format!(
+                "part {number}: {} bytes, {want} expected",
+                written.size
+            )));
+        }
+        let part = PartMeta {
+            number,
+            size: written.size,
+            etag: written.md5.clone(),
+            chunks: written.chunks.clone(),
+            at: now(),
+        };
+        let commit = written.part_request(bucket.to_string(), upload_id.clone(), part);
+        match node.propose(super::s3::charged(share, commit)).await {
+            Ok(RaftResponse::Written { .. }) => parts.push((number, written.md5.clone())),
+            // the commit closed the part's session either way
+            Ok(other) => {
+                abort_upload(node, bucket, &upload_id).await;
+                return Ok(other);
+            }
+            Err(e) => {
+                written.abort(node).await;
+                abort_upload(node, bucket, &upload_id).await;
+                return Err(e);
+            }
+        }
+        left = left.saturating_sub(want);
+    }
+    complete_upload(
+        node,
+        share,
+        bucket,
+        key,
+        &upload_id,
+        parts,
+        None,
+        if_none_match_any,
+        quota,
+    )
+    .await
+}
+
+/// Opens the multipart upload an object built in parts goes through; its id.
+async fn create_upload(
+    node: &Node,
+    bucket: &str,
+    key: &str,
+    content_type: Option<String>,
+    user_meta: Vec<(String, String)>,
+) -> Result<String, NodeError> {
+    let upload_id = azlin_proto::random_id("u_");
+    let create = RaftRequest::MultipartCreate {
+        bucket: bucket.to_string(),
+        key: key.to_string(),
+        upload_id: upload_id.clone(),
+        content_type,
+        user_meta,
+        at: now(),
+    };
+    match node.propose(create).await? {
+        RaftResponse::Ok => Ok(upload_id),
+        other => Err(NodeError::Internal(format!("opening an upload: {other:?}"))),
+    }
+}
+
+/// Completes an upload of `parts`; anything but a Written aborts it.
+#[allow(clippy::too_many_arguments)]
+async fn complete_upload(
+    node: &Node,
+    share: Option<&str>,
+    bucket: &str,
+    key: &str,
+    upload_id: &str,
+    parts: Vec<(u32, String)>,
+    if_match: Option<String>,
+    if_none_match_any: bool,
+    quota: QuotaCheck,
+) -> Result<RaftResponse, NodeError> {
+    let complete = RaftRequest::MultipartComplete {
+        bucket: bucket.to_string(),
+        key: key.to_string(),
+        upload_id: upload_id.to_string(),
+        parts,
+        at: now(),
+        if_match,
+        if_none_match_any,
+        quota,
+    };
+    let r = node.propose(super::s3::charged(share, complete)).await;
+    if !matches!(r, Ok(RaftResponse::Written { .. })) {
+        abort_upload(node, bucket, upload_id).await;
+    }
+    r
+}
+
+/// Ends an upload an object built in parts did not complete; its parts' chunks go as garbage.
+async fn abort_upload(node: &Node, bucket: &str, upload_id: &str) {
+    let req = RaftRequest::MultipartAbort {
+        bucket: bucket.to_string(),
+        upload_id: upload_id.to_string(),
+        at: now(),
+    };
+    match node.propose(req).await {
+        Ok(RaftResponse::Ok) | Ok(RaftResponse::NoSuchUpload) => {}
+        // the retention tick aborts what is left of it after its window
+        other => log::warn!(target: "azlin::ingest", "upload {upload_id} abort: {other:?}"),
+    }
+}
+
+/// An ETag for a part of committed chunks, which has no bytes of its own to hash: the MD5 of
+/// its chunks' ids and hashes.
+fn chunks_etag(chunks: &[ChunkRef]) -> String {
+    let mut b = Vec::with_capacity(chunks.len().saturating_mul(48));
+    for c in chunks {
+        b.extend_from_slice(&c.id);
+        b.extend_from_slice(&c.blake3);
+    }
+    azlin_proto::hex(&azlin_proto::s3req::md5_digest(&b))
+}
+
+/// The next `left` bytes of `inner` as a stream of their own: what a piece of `inner` holds past
+/// them waits in `carry` for the next part.
+struct TakeBytes<'a, S> {
+    inner: &'a mut S,
+    carry: &'a mut Option<Bytes>,
+    left: u64,
+}
+
+impl<S> futures::Stream for TakeBytes<'_, S>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+{
+    type Item = Result<Bytes, NodeError>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        let this = self.get_mut();
+        if this.left == 0 {
+            return Poll::Ready(None);
+        }
+        let mut piece = match this.carry.take() {
+            Some(b) => b,
+            None => match futures::Stream::poll_next(std::pin::Pin::new(&mut *this.inner), cx) {
+                Poll::Ready(Some(Ok(b))) => b,
+                other => return other,
+            },
+        };
+        // at most `left`, which then fits a usize
+        let take = usize::try_from(this.left).map_or(piece.len(), |l| l.min(piece.len()));
+        if piece.len() > take {
+            *this.carry = Some(piece.split_off(take));
+        }
+        this.left = this.left.saturating_sub(take as u64);
+        Poll::Ready(Some(Ok(piece)))
+    }
+}
+
 /// Bytes `from .. from + len` of a placed chunk.
 pub async fn read_part(
     node: &Node,
