@@ -1042,6 +1042,21 @@ pub async fn probe_loop(node: Arc<Node>) {
 
 /// How often the scrub takes its next step on each disk.
 const SCRUB_PACE: Duration = Duration::from_secs(10);
+/// The scrub waits for a repair only while the repair gets somewhere: once it has rebuilt or
+/// moved nothing for this long, its groups no longer hold the scrub and the audit back.
+const SCRUB_YIELDS_SECS: i64 = 15 * 60;
+
+/// Whether the scrub waits for the repair at `now`: groups at 4 or 5 of 6 wait for their rebuild
+/// (`backlog`), and the repair rebuilt or moved a shard at `progress_at` (none since start: not
+/// yet), within [`SCRUB_YIELDS_SECS`]. Lost groups (only the off-site copy can help) never hold
+/// the scrub, and neither do groups whose repair is stuck (a full home, a home that cannot be
+/// listed): bit rot on the server's other disks would go unseen meanwhile.
+pub fn scrub_waits(backlog: &BTreeMap<Priority, u64>, progress_at: Option<i64>, now: i64) -> bool {
+    let repairing = backlog
+        .iter()
+        .any(|(p, n)| *n > 0 && matches!(p, Priority::Critical | Priority::Degraded));
+    repairing && progress_at.is_some_and(|t| now.saturating_sub(t) < SCRUB_YIELDS_SECS)
+}
 /// The codeword audit checks this many sampled chunks an hour (node_config `pg_audit_per_hour`).
 const AUDIT_PER_HOUR: u32 = 32;
 
@@ -1105,10 +1120,14 @@ async fn audit(node: &Arc<Node>, svc: &crate::s3d::cluster::shards::ShardService
 }
 
 /// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
-/// its own disk's budget, and none while groups are short of shards (repair goes first). Once an
-/// hour it also audits a sample of codewords (all 6 shards of a chunk against each other).
+/// its own disk's budget, and none while groups short of shards are being rebuilt (repair goes
+/// first; [`scrub_waits`]). Once an hour it also audits a sample of codewords (all 6 shards of a
+/// chunk against each other).
 pub async fn scrub_loop(node: Arc<Node>) {
     let mut audited_at = now();
+    // the repair's count of shards rebuilt or moved, and when it last grew
+    let mut repaired = node.pg.repaired.load(Ordering::Relaxed);
+    let mut progress_at: Option<i64> = None;
     loop {
         tokio::time::sleep(SCRUB_PACE).await;
         if node.draining.load(Ordering::Relaxed) {
@@ -1118,14 +1137,15 @@ pub async fn scrub_loop(node: Arc<Node>) {
             continue;
         };
         let h = node.pg.health();
-        let repairing = h
-            .backlog
-            .iter()
-            .any(|(p, n)| *n > 0 && *p <= Priority::Degraded);
-        if repairing && !node.pg.paused(now()) {
+        let t = now();
+        let repaired_now = node.pg.repaired.load(Ordering::Relaxed);
+        if repaired_now != repaired {
+            repaired = repaired_now;
+            progress_at = Some(t);
+        }
+        if scrub_waits(&h.backlog, progress_at, t) && !node.pg.paused(t) {
             continue;
         }
-        let t = now();
         if t.saturating_sub(audited_at) >= 3600 {
             audited_at = t;
             audit(&node, svc).await;
