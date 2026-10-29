@@ -2482,46 +2482,51 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
     Ok(true)
 }
 
-/// The tombstones of the newest snapshot in the copy that checks ([`newest_good_snapshot`]):
-/// versions deleted (or purged: absent) as of that snapshot. None when no snapshot checks.
-async fn snapshot_tombstones(
-    node: &Node,
-    dav: &DavClient,
-    sides: &[Sidecar],
-) -> Result<Option<(u64, BTreeMap<(String, String, u64), Option<i64>>)>, String> {
-    let local = node.meta_paths.dir.join("restore-snapshot.db");
-    let Some(index) = newest_good_snapshot(dav, &local).await? else {
-        if !sides.is_empty() {
-            crate::event!(
-                log::Level::Warn,
-                "offsite_error",
-                "no snapshot of the copy checks: the restore takes deletions from the sidecars alone"
-            );
-        }
-        return Ok(None);
+/// A group of the copy as a restore reads it: its client, its generation, and its newest
+/// snapshot that checks ([`newest_good_snapshot`]), downloaded to this server once: its index and
+/// file.
+struct RestoreGroup {
+    generation: u64,
+    dav: DavClient,
+    snapshot: Option<(u64, std::path::PathBuf)>,
+}
+
+/// The deletions of a group's snapshot applied to `sides`: a version the snapshot has as deleted
+/// is deleted, one it lacks was purged by then and stays out (`Some(0)`). Versions after the
+/// snapshot keep what their sidecar says.
+async fn apply_tombstones(
+    snapshot: &Option<(u64, std::path::PathBuf)>,
+    sides: &mut [Sidecar],
+) -> Result<(), String> {
+    let Some((index, path)) = snapshot else {
+        return Ok(());
     };
-    let path = local.clone();
+    let (index, path) = (*index, path.clone());
     let keys: Vec<(String, String, u64)> = sides
         .iter()
         .filter(|s| s.version <= index)
         .map(|s| (s.bucket.clone(), s.key.clone(), s.version))
         .collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
     let found = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let db = super::meta::db::MetaDb::open_reader(&path).map_err(|e| e.to_string())?;
-        let mut out = BTreeMap::new();
+        let mut out: BTreeMap<(String, String, u64), Option<i64>> = BTreeMap::new();
         for k in keys {
             let deleted = db.deleted_at(&k.0, &k.1, k.2).map_err(|e| e.to_string())?;
-            // a version missing from the snapshot was purged by then: it stays out
             out.insert(k, deleted.unwrap_or(Some(0)));
         }
         Ok(out)
     })
     .await
     .map_err(|e| e.to_string())??;
-    if let Err(e) = std::fs::remove_file(&local) {
-        log::warn!(target: "azlin::offsite", "{}: {e}", local.display());
+    for s in sides.iter_mut().filter(|s| s.version <= index) {
+        if let Some(d) = found.get(&(s.bucket.clone(), s.key.clone(), s.version)) {
+            s.deleted_at = *d;
+        }
     }
-    Ok(Some((index, found)))
+    Ok(())
 }
 
 async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<(), String> {
@@ -2536,48 +2541,45 @@ async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<()
     f.sync_all().await.map_err(|e| e.to_string())
 }
 
-/// The sidecars of one group's directory, with that group's tombstones from its newest snapshot.
-async fn group_sidecars(node: &Node, dav: &DavClient) -> Result<Vec<Sidecar>, String> {
+/// The sidecars of the bucket directory `b` in one group's copy.
+async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<Vec<Sidecar>, String> {
     let mut sides = Vec::new();
-    for b in dav.list("objects/").await.map_err(dav_err)? {
-        for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
-            let dir = format!("objects/{b}/{group}/");
-            for name in dav.list(&dir).await.map_err(dav_err)? {
-                if !name.ends_with(".json") {
+    for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
+        let dir = format!("objects/{b}/{group}/");
+        for name in dav.list(&dir).await.map_err(dav_err)? {
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let raw = match dav.get_meta(&format!("{dir}{name}"), SMALL_MAX).await {
+                Ok(Some(raw)) => raw,
+                Ok(None) => continue,
+                // one damaged sidecar costs its object, not the restore (it is in the log)
+                Err(DavError::Damaged(e)) => {
+                    crate::event!(log::Level::Error, "offsite_error", "the restore passes over {dir}{name}: {e}");
                     continue;
                 }
-                let raw = match dav.get_meta(&format!("{dir}{name}"), SMALL_MAX).await {
-                    Ok(Some(raw)) => raw,
-                    Ok(None) => continue,
-                    // one damaged sidecar costs its object, not the restore (it is in the log)
-                    Err(DavError::Damaged(e)) => {
-                        crate::event!(log::Level::Error, "offsite_error", "the restore passes over {dir}{name}: {e}");
-                        continue;
-                    }
-                    Err(e) => return Err(dav_err(e)),
-                };
-                match serde_json::from_slice::<Sidecar>(&raw) {
-                    Ok(s) => sides.push(s),
-                    Err(e) => log::warn!(target: "azlin::offsite", "{dir}{name}: {e}"),
-                }
-            }
-        }
-    }
-    if let Some((index, tombs)) = snapshot_tombstones(node, dav, &sides).await? {
-        for s in sides.iter_mut().filter(|s| s.version <= index) {
-            if let Some(d) = tombs.get(&(s.bucket.clone(), s.key.clone(), s.version)) {
-                s.deleted_at = *d;
+                Err(e) => return Err(dav_err(e)),
+            };
+            match serde_json::from_slice::<Sidecar>(&raw) {
+                Ok(s) => sides.push(s),
+                Err(e) => log::warn!(target: "azlin::offsite", "{dir}{name}: {e}"),
             }
         }
     }
     Ok(sides)
 }
 
+/// Objects a restore writes at once (R44): the round trips to the provider and the writes here
+/// overlap, a small server is not flooded.
+const RESTORE_PARALLEL: usize = 8;
+
 /// Writes every live object of the copy into this server through the normal write path (a new
 /// server after the old one was lost): each key's newest version over the copy's groups (the
 /// newer generation first, then the version within it; [`newest_live_across`]), tombstones taken
-/// from each group's newest snapshot. `[offsite] restore_from` starts it at a named group.
-/// Progress goes into `/admin/offsite`; returns the totals.
+/// from each group's newest snapshot that checks. `[offsite] restore_from` starts it at a named
+/// group. It goes one bucket directory at a time, holding only that bucket's sidecars, and writes
+/// [`RESTORE_PARALLEL`] objects at once (R44). Progress goes into `/admin/offsite`; returns the
+/// totals.
 pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     let root = client(&node).ok_or("no [offsite] url")?;
     root.ready().await.map_err(dav_err)?;
@@ -2593,54 +2595,101 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         &copy_groups(&root).await?,
         node.cfg.offsite.restore_from.as_deref(),
     )?;
-    let mut all = Vec::new();
-    let mut clients = BTreeMap::new();
-    for g in &groups {
+    // each group's newest snapshot that checks, downloaded once, and the bucket directories over
+    // all the groups
+    let mut gs: Vec<RestoreGroup> = Vec::with_capacity(groups.len());
+    let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
-        for s in group_sidecars(&node, &dav).await? {
-            all.push((g.generation, s));
+        let local = node.meta_paths.dir.join(format!("restore-snapshot-{i}.db"));
+        let snapshot = newest_good_snapshot(&dav, &local)
+            .await?
+            .map(|index| (index, local));
+        let listed = dav.list("objects/").await.map_err(dav_err)?;
+        if snapshot.is_none() && !listed.is_empty() {
+            crate::event!(
+                log::Level::Warn,
+                "offsite_error",
+                "no snapshot of the copy's {} checks: the restore takes its deletions from the sidecars alone",
+                if g.dir.is_empty() { "root" } else { g.dir.as_str() }
+            );
         }
-        clients.insert(g.generation, dav);
+        dirs.extend(listed);
+        gs.push(RestoreGroup {
+            generation: g.generation,
+            dav,
+            snapshot,
+        });
     }
+    let of_dirs = dirs.len();
+    let (mut done, mut bytes, mut kept, mut total) = (0usize, 0u64, 0usize, 0usize);
+    let mut failed: Vec<String> = Vec::new();
     // each bucket's newest write in the copy: the moment its restored data is from, which the
     // restore's announcement names to the clients
     let mut newest: BTreeMap<String, i64> = BTreeMap::new();
-    for (_, s) in &all {
-        let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
-        *at = (*at).max(s.created_at);
+    for (di, b) in dirs.iter().enumerate() {
+        let mut all = Vec::new();
+        for g in &gs {
+            let mut sides = bucket_sidecars(&g.dav, b).await?;
+            apply_tombstones(&g.snapshot, &mut sides).await?;
+            all.extend(sides.into_iter().map(|s| (g.generation, s)));
+        }
+        for (_, s) in &all {
+            let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
+            *at = (*at).max(s.created_at);
+        }
+        let live = newest_live_across(all);
+        total += live.len();
+        let (node_ref, gs_ref) = (&node, &gs);
+        let mut writes = futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
+            let r = match gs_ref.iter().find(|g| g.generation == generation) {
+                Some(g) => restore_one(node_ref, &g.dav, &s).await,
+                None => Err("its group of the copy is not in the restore".to_string()),
+            };
+            (s, r)
+        }))
+        .buffer_unordered(RESTORE_PARALLEL);
+        while let Some((s, r)) = writes.next().await {
+            match r {
+                Ok(Restored::Written) => {
+                    done += 1;
+                    bytes = bytes.saturating_add(s.size);
+                }
+                Ok(Restored::Newer) => kept += 1,
+                Err(e) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "offsite_error",
+                        "restore of {}/{}: {e}",
+                        s.bucket,
+                        s.key
+                    );
+                    failed.push(format!("{}/{}: {e}", s.bucket, s.key));
+                }
+            }
+            if (done + kept + failed.len()).is_multiple_of(100) {
+                progress(json!({
+                    "state": "writing", "dirs": di, "of_dirs": of_dirs, "done": done,
+                    "total": total, "bytes": bytes, "kept": kept, "failed": failed.len(),
+                }));
+            }
+        }
+        progress(json!({
+            "state": "writing", "dirs": di + 1, "of_dirs": of_dirs, "done": done,
+            "total": total, "bytes": bytes, "kept": kept, "failed": failed.len(),
+        }));
+    }
+    for g in &gs {
+        if let Some((_, p)) = &g.snapshot {
+            if let Err(e) = std::fs::remove_file(p) {
+                log::warn!(target: "azlin::offsite", "{}: {e}", p.display());
+            }
+        }
     }
     let buckets: Vec<serde_json::Value> = newest
         .iter()
         .map(|(b, at)| json!({ "bucket": b, "as_of": at }))
         .collect();
-    let live = newest_live_across(all);
-    let total = live.len();
-    let (mut done, mut bytes, mut kept, mut failed) = (0usize, 0u64, 0usize, Vec::new());
-    for (generation, s) in live {
-        progress(
-            json!({ "state": "writing", "done": done, "total": total, "bytes": bytes, "kept": kept, "failed": failed.len() }),
-        );
-        let Some(dav) = clients.get(&generation) else {
-            continue;
-        };
-        match restore_one(&node, dav, &s).await {
-            Ok(Restored::Written) => {
-                done += 1;
-                bytes = bytes.saturating_add(s.size);
-            }
-            Ok(Restored::Newer) => kept += 1,
-            Err(e) => {
-                crate::event!(
-                    log::Level::Error,
-                    "offsite_error",
-                    "restore of {}/{}: {e}",
-                    s.bucket,
-                    s.key
-                );
-                failed.push(format!("{}/{}: {e}", s.bucket, s.key));
-            }
-        }
-    }
     let report = json!({
         "state": "done",
         "done": done,
