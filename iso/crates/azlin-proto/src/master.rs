@@ -257,6 +257,16 @@ pub fn access_key_message(row: &AccessKeyFields<'_>) -> Vec<u8> {
     m
 }
 
+/// What the operator signs when it hands a node a Turso token over the admin API (M10,
+/// `azctl node token give`): the node and SHA-256 of the token. The node takes it only with the
+/// signature of a token-master generation it trusts.
+pub fn control_token_message(node_id: i64, token: &str) -> Vec<u8> {
+    let mut m = b"azlin-control-token-v1".to_vec();
+    m.extend_from_slice(&node_id.to_be_bytes());
+    m.extend_from_slice(&sha256(token.as_bytes()));
+    m
+}
+
 /// The vouch domain of the token-master generations. Another chain of keys (the operator's map
 /// keys) signs its vouches under its own domain, so a vouch of one chain never counts in the other.
 pub const MASTER_VOUCH: &[u8] = b"azlin-master-vouch-v1";

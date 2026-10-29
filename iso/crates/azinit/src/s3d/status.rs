@@ -809,6 +809,15 @@ async fn route(
             }
             Err(e) => admin_error(&e),
         },
+        // M10: a Turso token the operator signed, for a node whose own is refused
+        ("POST", "/admin/control-token") => match super::node_token::give(&node, &body).await {
+            Ok(exp) => reply(
+                StatusCode::OK,
+                json!({ "in_use": true, "until": exp }).to_string(),
+                "application/json",
+            ),
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/allow-downgrade") => match allow_downgrade(&node, &body) {
             Ok(v) => {
                 let body = json!({ "allowed": v }).to_string();

@@ -352,6 +352,86 @@ pub async fn token_renew(
     Ok(a)
 }
 
+/// `node token give <node>` (M10): a fresh token for one node, handed to it over its admin API
+/// and signed with the token master, for a node whose own token is refused (a database made
+/// again, its tokens rotated) and that can no longer read `node_tokens`: no config disk, no
+/// hand-edited node.toml. The token is also sealed into `node_tokens`, and never printed.
+pub async fn token_give(
+    cfg: &CtlConfig,
+    env: &str,
+    ops: &super::ops::Ops,
+    node: &str,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    use azlin_token::upkeep;
+    let ctl = &ops.ctl;
+    let n = ctl.node_by_name(node).await?;
+    let local = local_sqld(Some(&ctl.url));
+    let mut a = Action::new(
+        "node token give",
+        dry_run,
+        format!("Give {} a fresh Turso token over its admin API", n.name),
+    );
+    a.steps = vec![
+        if local {
+            format!("a {}-day token from the environment's JWT seed", upkeep::NODE_TOKEN_DAYS)
+        } else {
+            format!(
+                "a {}-day token of the nodes' tables from Turso's Platform API",
+                upkeep::NODE_TOKEN_DAYS
+            )
+        },
+        format!("sealed to {} into node_tokens", n.name),
+        format!(
+            "POST /admin/control-token to {}, signed with the token master: it takes the token once it answers and keeps it in node.toml",
+            n.name
+        ),
+    ];
+    if dry_run {
+        return Ok(a);
+    }
+    let master = ctl.token_master()?;
+    let token = if local {
+        let seed = super::control::jwt_seed(env).ok_or_else(|| {
+            out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}"))
+        })?;
+        let ends = azinit::util::now() + i64::from(upkeep::NODE_TOKEN_DAYS) * 86_400;
+        super::control::mint_jwt(&seed, "rw", ends, Some(&n.name))?
+    } else {
+        let platform = super::secrets::turso_platform(cfg, env).ok_or_else(|| {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!(
+                    "no Turso platform: `azctl secrets set {env}/token-server.turso_api_token`, \
+                     turso_org and turso_database"
+                ),
+            )
+        })?;
+        mint_node_token(&platform).await?
+    };
+    let mut p = Progress::new();
+    let row = upkeep::node_token_row(n.id, &n.box_pubkey, &token, azinit::util::now())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    match ctl.client.execute_many(&[row]).await {
+        Ok(_) => p.did(format!("sealed a fresh token to {} into node_tokens", n.name)),
+        Err(e) => a
+            .warnings
+            .push(format!("node_tokens did not take it ({e}); the node gets it directly")),
+    }
+    let msg = azlin_proto::master::control_token_message(n.id, &token);
+    let body = json!({ "token": token, "gen": master.gen, "sig": master.sign_row(&msg) });
+    let answer = p.check(super::sites::admin_post(ops, &n, "/admin/control-token", body).await)?;
+    p.did(format!("{} took the token", n.name));
+    let logged = ctl.log_done("ctl", "node-token-give", Some(&n.name)).await;
+    a.warnings.extend(logged);
+    let until: Value = serde_json::from_str::<Value>(&answer)
+        .ok()
+        .and_then(|v| v.get("until").cloned())
+        .unwrap_or(Value::Null);
+    a.finish(json!({ "node": n.name, "until": until }));
+    Ok(a)
+}
+
 /// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
 pub async fn resolve_server(
     api: &Api,

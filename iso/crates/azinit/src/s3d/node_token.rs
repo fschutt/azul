@@ -119,6 +119,97 @@ async fn look(node: &Node) -> Result<Option<i64>, String> {
     Ok(exp)
 }
 
+/// Whether a token the operator hands this node directly ([`give`]) checks: `sig` (base64) is a
+/// signature of trusted, unretired generation `gen` over [`control_token_message`] of this node
+/// and `token`. A node that trusts no generation takes none (nothing to check it with).
+///
+/// [`control_token_message`]: azlin_proto::master::control_token_message
+pub fn given_ok(
+    trust: &azlin_proto::master::Trust,
+    node_id: i64,
+    token: &str,
+    gen: u32,
+    sig: &str,
+    now: i64,
+    overlap: i64,
+) -> Result<(), String> {
+    if trust.is_legacy() {
+        return Err("this node trusts no token-master generation: a given token cannot be checked".into());
+    }
+    if !trust.accepts(gen, now, overlap) {
+        return Err(format!("generation {gen} is not trusted here (or retired)"));
+    }
+    let pin = trust
+        .pin(gen)
+        .ok_or_else(|| format!("generation {gen} is not trusted here"))?;
+    let msg = azlin_proto::master::control_token_message(node_id, token);
+    azlin_proto::keys::ed::verify_b64(&pin.pubkey, &msg, sig)
+        .map_err(|_| format!("the signature of generation {gen} does not verify"))
+}
+
+/// The string `k` of `v`; empty when it is not there.
+fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or_default()
+}
+
+/// `POST /admin/control-token {"token": .., "gen": .., "sig": ..}` (M10, `azctl node token
+/// give`): a Turso token the operator hands the node over the admin API, for when the one it holds
+/// is refused (a database made again, its tokens rotated) and it can no longer read
+/// `node_tokens`. Signed by a token-master generation the node trusts ([`given_ok`]); it must
+/// answer before it replaces the one in use (unless that one still answers and lasts longer); it
+/// goes into node.toml as a renewal does. When it ends, if it has an end.
+pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin::AdminError> {
+    use super::admin::AdminError;
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let token = str_field(&v, "token").trim().to_string();
+    let sig = str_field(&v, "sig");
+    let gen = v
+        .get("gen")
+        .and_then(|g| g.as_u64())
+        .and_then(|g| u32::try_from(g).ok());
+    let (Some(gen), false, false) = (gen, token.is_empty(), sig.is_empty()) else {
+        return Err(AdminError::BadRequest("token, gen and sig are needed".into()));
+    };
+    let Some(client) = node.control.client() else {
+        return Err(AdminError::BadRequest("this node has no control plane".into()));
+    };
+    let u = node.control.get();
+    given_ok(
+        &u.trust,
+        node.node_id as i64,
+        &token,
+        gen,
+        sig,
+        crate::util::now(),
+        u.overlap,
+    )
+    .map_err(AdminError::BadRequest)?;
+    let probe = |t: &str| {
+        azlin_proto::hrana::Client::new(client.http().clone(), client.base_url(), Some(t.to_string()))
+    };
+    probe(&token)
+        .query("select 1", vec![])
+        .await
+        .map_err(|e| AdminError::BadRequest(format!("the given token does not answer: {e}")))?;
+    let exp = azlin_proto::hrana::jwt_exp(&token);
+    let current = client.token().unwrap_or_default();
+    // an older token, replayed, does not push out a newer one that still works
+    if !current.is_empty()
+        && current != token
+        && !takes(&current, exp)
+        && probe(&current).query("select 1", vec![]).await.is_ok()
+    {
+        return Err(AdminError::BadRequest(
+            "the token in use still answers and lasts as long or longer".into(),
+        ));
+    }
+    super::admin::persist(&node.admin.persist, &persist_request(&token)).await?;
+    client.set_token(Some(token));
+    log::warn!(target: "azlin::control_token", "a Turso token given by the operator is in use");
+    Ok(exp)
+}
+
 /// The node's loop (spawned by `s3d::start` when it has a control plane).
 pub async fn token_loop(node: Arc<Node>) {
     let mut warned_day = -1;
@@ -183,6 +274,37 @@ mod tests {
         assert_eq!(expiry_level(6 * day, 0), Some(log::Level::Warn));
         assert_eq!(expiry_level(day - 1, 0), Some(log::Level::Error));
         assert_eq!(expiry_level(-5, 0), Some(log::Level::Error), "ended");
+    }
+
+    #[test]
+    fn a_given_token_needs_the_signature_of_a_trusted_generation_over_this_node_and_token() {
+        use azlin_proto::master::{control_token_message, MasterKey, Pin, Trust, TrustMode};
+        let master = MasterKey::new(1, [5; 32]);
+        let trust = Trust {
+            mode: TrustMode::Anchored,
+            trusted: vec![Pin {
+                gen: 1,
+                pubkey: master.public_b64(),
+                activated_at: 0,
+            }],
+            refused: Vec::new(),
+        };
+        let token = jwt(Some(2_000));
+        let sig = master.sign_row(&control_token_message(7, &token));
+        assert_eq!(given_ok(&trust, 7, &token, 1, &sig, 100, 3_600), Ok(()));
+        assert!(given_ok(&trust, 8, &token, 1, &sig, 100, 3_600).is_err(), "another node's");
+        let other = jwt(Some(3_000));
+        assert!(given_ok(&trust, 7, &other, 1, &sig, 100, 3_600).is_err(), "another token");
+        assert!(given_ok(&trust, 7, &token, 2, &sig, 100, 3_600).is_err(), "an unknown generation");
+        let stranger = MasterKey::new(1, [6; 32]);
+        let forged = stranger.sign_row(&control_token_message(7, &token));
+        assert!(given_ok(&trust, 7, &token, 1, &forged, 100, 3_600).is_err(), "another key");
+        let legacy = Trust {
+            mode: TrustMode::Legacy,
+            trusted: Vec::new(),
+            refused: Vec::new(),
+        };
+        assert!(given_ok(&legacy, 7, &token, 1, &sig, 100, 3_600).is_err());
     }
 
     #[test]

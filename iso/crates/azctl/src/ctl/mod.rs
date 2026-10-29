@@ -843,6 +843,13 @@ pub enum NodeTokenCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// A fresh token for one node, handed to it over its admin API and signed with the token
+    /// master: for a node whose own token is refused (a database made again, tokens rotated).
+    Give {
+        node: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4467,6 +4474,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             format!("{n} node token(s) renewed\n")
                         })
                     })?;
+                }
+                NodeCmd::Token {
+                    cmd: NodeTokenCmd::Give { node, dry_run },
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let ops = ops_for(&cfg, &e).await?;
+                    let a = fleet::token_give(&cfg, &e, &ops, &node, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::Logs {
                     node,
