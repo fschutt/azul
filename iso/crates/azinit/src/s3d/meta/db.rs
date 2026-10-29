@@ -554,7 +554,12 @@ impl MetaDb {
             } => {
                 let up = load_upload(tx, bucket, upload_id)?;
                 let Some(up) = up else {
-                    return Ok(RaftResponse::NoSuchUpload);
+                    // the same Complete again (a forward retried after the leader applied it,
+                    // R10): the object these parts made is there, so it gets the first answer,
+                    // as S3 gives it; nothing changes
+                    return Ok(
+                        completed(tx, bucket, key, parts)?.unwrap_or(RaftResponse::NoSuchUpload)
+                    );
                 };
                 // Parts must be ascending and each must exist with the given ETag.
                 if parts.windows(2).any(|w| w[1].0 <= w[0].0) {
@@ -804,6 +809,26 @@ impl MetaDb {
                 quota,
                 replaces,
             } => {
+                // the same open again (a forward retried after the leader applied it, R10): the
+                // first answer, nothing held twice; another write under this id is refused, and
+                // so is one whose session ended (its chunk ids are queued for the GC, M31)
+                if let Some(s) = session_row(tx, session)? {
+                    return Ok(if s.bucket == *bucket && s.nonce == *nonce {
+                        RaftResponse::Ok
+                    } else {
+                        RaftResponse::Error("the session exists already".into())
+                    });
+                }
+                let ended: Option<i64> = tx
+                    .query_row(
+                        "select 1 from orphans where session=?1",
+                        params![&session[..]],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if ended.is_some() {
+                    return Ok(RaftResponse::Error("the session has ended".into()));
+                }
                 // a share's upload is held against its cap, the owner's against its quota
                 let (account, check) = account_of(charge, *quota);
                 // an overwrite holds only its growth: the version it replaces goes at its
@@ -2019,6 +2044,40 @@ fn part_put(
         last_modified: part.at,
         size: part.size,
     })
+}
+
+/// The answer a CompleteMultipartUpload of `parts` got when it applied, if the object it made is
+/// still `key`'s current version: the ETag S3 gives a multipart object (the MD5 of the parts'
+/// MD5s, then the count) names it. None when it is not there (R10).
+fn completed(
+    tx: &Transaction<'_>,
+    bucket: &str,
+    key: &str,
+    parts: &[(u32, String)],
+) -> Result<Option<RaftResponse>> {
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let mut md5s = Vec::new();
+    for (_, etag) in parts {
+        match azlin_proto::hex_decode(etag.trim().trim_matches('"')) {
+            Some(b) => md5s.extend(b),
+            None => return Ok(None),
+        }
+    }
+    let etag = format!(
+        "{}-{}",
+        azlin_proto::hex(&azlin_proto::s3req::md5_digest(&md5s)),
+        parts.len()
+    );
+    Ok(current(tx, bucket, key)?
+        .filter(|cur| cur.etag == etag)
+        .map(|cur| RaftResponse::Written {
+            version: cur.version,
+            etag: cur.etag,
+            last_modified: cur.created_at,
+            size: cur.size,
+        }))
 }
 
 fn etag_matches(cond: &str, etag: &str) -> bool {
