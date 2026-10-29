@@ -2,4 +2,5 @@
  "buckets":[{"name":"d-devtest","block_id":1,"quota_bytes":100000000000,"read_only":false,"canary":false,
    "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null,"ban_until":null},
    {"name":"d-7f3a","block_id":1,"quota_bytes":1000000000000,"read_only":false,"canary":true,
-   "retention_days":60,"created_at":1759100000,"deleted_at":null,"lockdown_until":1759990000,"ban_until":null}]}
+   "retention_days":60,"created_at":1759100000,"deleted_at":null,"lockdown_until":1759990000,"ban_until":null}],
+ "sweeps_pending":["d-7f3a"]}

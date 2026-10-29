@@ -49,6 +49,7 @@ fn block(id: i64, k: u32, m: u32) -> BlockFacts {
         cert_not_after: Some(NOW + 60 * DAY),
         sealed_epochs: vec![cur, cur + 1],
         survives_dc_loss: Some(true),
+        ..Default::default()
     }
 }
 
@@ -1308,6 +1309,38 @@ fn a_refused_pin_a_full_metadata_disk_and_an_operators_grant_reach_the_operator(
     f.nodes[1].meta_disk_full_at = Some(NOW - 25 * HOUR);
     f.service.operator_credential_at = Some(NOW - OPERATOR_CREDENTIAL_WINDOW_SECS);
     assert!(keys(&f).is_empty(), "events: they close after their window");
+}
+
+/// A bucket move whose sweep is pending onto a block (its freeze knob names another block than the
+/// bucket's row) pages that block once the move's own tries are over, so it is finished without
+/// waiting for the operator to remember (AzCtl: Buckets, Finish move); one that stopped in its
+/// write freeze pages the source block after an hour, as the bucket's writes wait there meanwhile.
+#[test]
+fn an_unfinished_bucket_move_reaches_the_operator() {
+    let mut f = healthy(2, 1);
+    f.blocks[0].move_sweep_pending_since = Some(NOW - MOVE_SWEEP_GRACE_SECS - 60);
+    assert_eq!(keys(&f), strings(&["move-sweep-pending:b1"]));
+    let r = Class::MoveSweepPending.rule();
+    assert_eq!(
+        (r.severity, r.subject, r.event),
+        (Severity::Warning, SubjectKind::Block, false)
+    );
+    assert!(r.todo.contains("Finish move"), "{}", r.todo);
+    assert!(r.todo.contains("azctl bucket sweep"), "{}", r.todo);
+    f.blocks[0].move_sweep_pending_since = Some(NOW - 60);
+    assert!(keys(&f).is_empty(), "the move's own tries come first");
+    f.blocks[0].move_sweep_pending_since = None;
+    f.blocks[0].move_frozen_since = Some(NOW - MOVE_FROZEN_SECS - 60);
+    assert_eq!(keys(&f), strings(&["move-frozen:b1"]));
+    let r = Class::MoveFrozen.rule();
+    assert_eq!(
+        (r.severity, r.subject, r.event),
+        (Severity::Critical, SubjectKind::Block, false)
+    );
+    assert!(r.todo.contains("azctl bucket move"), "{}", r.todo);
+    f.blocks[0].move_frozen_since = Some(NOW - 60);
+    assert!(keys(&f).is_empty(), "a move's freeze lasts seconds");
+    assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
 }
 
 /// A failed disk of the v1 store is swapped and replaced in the map (`azctl disk replace`, which

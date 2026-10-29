@@ -199,6 +199,7 @@ fn fixture() -> Tables {
         exported: rows(&["at"], vec![]),
         export_nodes: rows(&["value"], vec![]),
         credentials: rows(&["at"], vec![]),
+        moves: rows(&["bucket", "value", "block_id"], vec![]),
         missing: vec![],
     }
 }
@@ -239,6 +240,36 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
         f.service.operator_credential_at, None,
         "max(at) of no event"
     );
+}
+
+/// The bucket moves' freeze knobs reach their blocks' facts: one that names another block than its
+/// bucket's row is a sweep pending onto the row's block (the oldest counts), one that names the
+/// row's own block a move in its freeze there; a knob that does not parse says nothing.
+#[test]
+fn the_bucket_moves_freeze_knobs_reach_their_blocks() {
+    let mut t = fixture();
+    t.moves = rows(
+        &["bucket", "value", "block_id"],
+        vec![
+            args!["d-a", "1:1000", 2i64],
+            args!["d-b", "1:2000", 1i64],
+            args!["d-c", "1:500", 2i64],
+            args!["d-d", "not a knob", 2i64],
+        ],
+    );
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let b = |id: i64| {
+        f.blocks
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(b(2).move_sweep_pending_since, Some(500));
+    assert_eq!(b(2).move_frozen_since, None);
+    assert_eq!(b(1).move_frozen_since, Some(2000));
+    assert_eq!(b(1).move_sweep_pending_since, None);
+    assert!(MOVES_SQL.contains("bucket_move_freeze:"), "{MOVES_SQL}");
 }
 
 #[test]

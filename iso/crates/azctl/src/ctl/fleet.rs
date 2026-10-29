@@ -3398,6 +3398,71 @@ mod move_tests {
         assert_eq!(sweep_pending(None, 2), None);
     }
 
+    /// The buckets whose move's sweep is pending, for `bucket list` (AzCtl's Finish move button)
+    /// and the watcher's page: a freeze knob that names another block than the bucket's row.
+    #[test]
+    fn the_buckets_whose_move_sweep_is_pending_are_named() {
+        let knob = |b: &str, v: &str| (b.to_string(), v.to_string());
+        let knobs = vec![
+            knob("d-a", "1:1000"),
+            knob("d-b", "2:1000"),
+            knob("d-c", "not a knob"),
+            knob("d-gone", "1:1000"),
+        ];
+        let rows = vec![
+            ("d-a".to_string(), 2),
+            ("d-b".to_string(), 2),
+            ("d-c".to_string(), 3),
+        ];
+        assert_eq!(pending_sweeps(&knobs, &rows), vec!["d-a".to_string()]);
+    }
+
+    /// The protocol a move needs is waited for on every node of the metadata groups its entries
+    /// go through: each published cluster map that lists a node of either block brings its voters
+    /// and every server it lists (a retired one aside), not only the two blocks' nodes; a block no
+    /// map lists brings its own nodes.
+    #[test]
+    fn a_move_waits_for_every_voter_of_the_clusters_of_both_blocks() {
+        use azlin_proto::placement::map::{Disk, DiskState, Server};
+        let server = |id: u32| Server {
+            id,
+            dc: 0,
+            name: format!("s{id}"),
+            sign_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+        };
+        let map = |cluster: &str, ids: &[u32]| {
+            let mut m = crate::ctl::map::Draft::on(None, cluster, 0).map;
+            m.servers = ids.iter().map(|i| server(*i)).collect();
+            m
+        };
+        let mut a = map("eu1", &[1, 2, 3]);
+        a.meta_voters = vec![1, 2, 3, 4];
+        let mut b = map("eu2", &[10, 11, 12, 13]);
+        // 13 is retired: every one of its disks is out
+        b.disks = vec![Disk {
+            id: 1,
+            server: 13,
+            tag: "t".into(),
+            capacity_gb: 1,
+            state: DiskState::Out,
+            weight_milli: 0,
+        }];
+        let c = map("eu3", &[20]);
+        let maps = [a, b, c];
+        assert_eq!(
+            move_members(&maps, &[1, 10]),
+            vec![1, 2, 3, 4, 10, 11, 12],
+            "both clusters' voters and servers, nothing of eu3"
+        );
+        assert_eq!(
+            move_members(&maps, &[30, 31]),
+            vec![30, 31],
+            "no map lists them"
+        );
+    }
+
     #[test]
     fn a_moved_object_keeps_its_type_and_metadata() {
         let got = vec![

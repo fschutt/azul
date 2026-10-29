@@ -82,6 +82,17 @@ fn every_coverage_document_reads_into_its_own_view() {
         Body::Buckets(b) => {
             assert!(b.buckets[1].canary);
             assert_eq!(b.buckets[1].lockdown_until, Some(1_759_990_000));
+            // a bucket move whose sweep is pending: its row shows it with a Finish move button
+            assert_eq!(b.sweeps_pending, vec!["d-7f3a".to_string()]);
+            assert!(b.sweep_pending("d-7f3a") && !b.sweep_pending("d-devtest"));
+            assert_eq!(
+                crate::actions::bucket_sweep("d-7f3a").args,
+                vec![
+                    "bucket".to_string(),
+                    "sweep".to_string(),
+                    "d-7f3a".to_string()
+                ]
+            );
         }
         other => panic!("{other:?}"),
     }
