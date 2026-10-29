@@ -744,6 +744,55 @@ fn a_move_s_late_write_is_a_put_if_moved_and_the_operator_s_alone() {
     assert_eq!(moved_write(put.clone(), false, true), Ok(put));
 }
 
+/// A bucket move's write freeze (its own knob, never the row's read-only reason) answers a write
+/// 503 `maintenance` with a Retry-After, so apps wait without a word (ST-21); the owner's
+/// deletes go on (RODEL25), reads go on, and the mover's operator credential is never held.
+#[test]
+fn a_move_s_freeze_holds_writes_but_not_deletes_reads_or_the_mover() {
+    for op in [
+        "PutObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "CompleteMultipartUpload",
+        "PutObjectTagging",
+    ] {
+        assert!(auth::move_freeze_refuses(op, false, true), "{op}");
+        assert!(
+            !auth::move_freeze_refuses(op, true, true),
+            "{op}: the mover"
+        );
+        assert!(
+            !auth::move_freeze_refuses(op, false, false),
+            "{op}: no freeze"
+        );
+    }
+    for op in [
+        "DeleteObject",
+        "DeleteObjects",
+        "AbortMultipartUpload",
+        "GetObject",
+        "HeadObject",
+        "ListObjectsV2",
+    ] {
+        assert!(!auth::move_freeze_refuses(op, false, true), "{op}");
+    }
+    let e = errors::azlin_after(
+        AzlinError::Maintenance,
+        auth::MOVE_FROZEN,
+        auth::MOVE_FREEZE_RETRY_SECS,
+        &[],
+        "n1-1",
+    );
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "maintenance");
+    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(503));
+    assert_eq!(
+        h.get("retry-after").unwrap(),
+        auth::MOVE_FREEZE_RETRY_SECS.to_string().as_str()
+    );
+}
+
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
 /// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
 /// it was a plain AccessDenied the client could not tell from any other.

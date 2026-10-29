@@ -1149,6 +1149,32 @@ mod tests {
         assert!(snap.moving_in("d-in") && !snap.moving_in("d-other"));
     }
 
+    /// A bucket move's write freeze is a knob of its own (`bucket_move_freeze:<b>` = `<source
+    /// block>:<freeze time>`), never the bucket row's read-only reason, so an operator's freeze
+    /// or a lockdown in the row stays what it is (OD21). It holds on the source block only;
+    /// after the switch it says the move's sweep is still pending.
+    #[test]
+    fn a_move_s_freeze_is_its_own_knob_on_the_source_block() {
+        assert_eq!(bucket_freeze_key("d-x"), "bucket_move_freeze:d-x");
+        let v = bucket_freeze_value(3, 1_800_000_000);
+        assert_eq!(v, "3:1800000000");
+        assert_eq!(parse_bucket_freeze(&v), Some((3, 1_800_000_000)));
+        assert_eq!(parse_bucket_freeze("3"), None);
+        assert_eq!(parse_bucket_freeze("3:x"), None);
+        assert_eq!(parse_bucket_freeze("3:1:2"), None);
+        let snap = ControlSnapshot {
+            node_config: [(bucket_freeze_key("d-x"), v)].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(snap.move_freeze("d-x"), Some((3, 1_800_000_000)));
+        assert!(snap.move_frozen("d-x", 3), "on the source block");
+        assert!(
+            !snap.move_frozen("d-x", 4),
+            "not on the destination after the switch"
+        );
+        assert!(!snap.move_frozen("d-y", 3));
+    }
+
     #[test]
     fn a_cache_from_before_generations_still_loads() {
         let old = r#"{"fetched_at":1,"block":null,"nodes":[],"block_key_sealed":null,

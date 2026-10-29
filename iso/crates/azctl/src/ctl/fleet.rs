@@ -3185,103 +3185,47 @@ mod move_tests {
         );
     }
 
-    /// When a move ends (its switch, or its failure after the freeze) the bucket keeps the
-    /// read-only state of that moment, not the one from before the move: the move's own freeze
-    /// gives way, anything set since stays - a recovery lockdown that began during the move keeps
-    /// its freeze - and the drive's own state now counts where the row lags it (the token server
-    /// leaves a frozen row as it is when the drive goes unpaid), the strictest of them kept. The
-    /// lockdown's delete pause and a ban are never the move's to change.
+    /// The move's write freeze is its own knob (`bucket_move_freeze`), never the bucket row's
+    /// read-only state: the switch changes the row's block alone, so whatever the row says at
+    /// that moment stays - an operator's own freeze (`bucket set --read-only true`) set during
+    /// the move, a recovery lockdown and its delete pause, an unpaid drive's reason, a ban.
     #[test]
-    fn a_move_ends_with_the_read_only_state_of_that_moment_the_strictest_kept() {
-        use azlin_proto::control::ReadOnlyWhy::*;
-        // the move froze a writable bucket and nothing else happened: writable again
-        assert_eq!(read_only_after_move(true, Some(Operator), None), None);
-        // a recovery lockdown began during the move: its freeze stays
-        assert_eq!(
-            read_only_after_move(true, Some(LockdownPending), Some(LockdownPending)),
-            Some(LockdownPending)
-        );
-        // the drive went unpaid during the freeze, which the token server left as it was
-        assert_eq!(
-            read_only_after_move(true, Some(Operator), Some(Unpaid)),
-            Some(Unpaid)
-        );
-        // the drive's own state where the row lags it, the stricter one kept
-        assert_eq!(
-            read_only_after_move(false, Some(Unpaid), Some(LockdownPending)),
-            Some(LockdownPending)
-        );
-        assert_eq!(
-            read_only_after_move(false, Some(LockdownPending), Some(Unpaid)),
-            Some(LockdownPending)
-        );
-        // a payment came during the move of an unpaid drive: writable
-        assert_eq!(read_only_after_move(false, None, None), None);
-        // locked during the move: locked
-        assert_eq!(
-            read_only_after_move(true, Some(Archived), Some(Archived)),
-            Some(Archived)
-        );
-        assert_eq!(
-            read_only_after_move(false, Some(Unpaid), Some(Archived)),
-            Some(Archived)
-        );
-        // an operator's freeze from before the move, and a reason this build does not know, stay
-        assert_eq!(
-            read_only_after_move(false, Some(Operator), None),
-            Some(Operator)
-        );
-        assert_eq!(
-            read_only_after_move(false, Some(Unknown), Some(Unpaid)),
-            Some(Unknown)
-        );
-        // the drive's state from its row at that moment
-        assert_eq!(drive_wants("active", None, 100), None);
-        assert_eq!(drive_wants("read_only", None, 100), Some(Unpaid));
-        assert_eq!(drive_wants("active", Some(200), 100), Some(LockdownPending));
-        assert_eq!(
-            drive_wants("read_only", Some(200), 100),
-            Some(LockdownPending)
-        );
-        assert_eq!(
-            drive_wants("active", Some(50), 100),
-            None,
-            "its notice is over"
-        );
-        assert_eq!(drive_wants("archived", None, 100), Some(Archived));
-        assert_eq!(
-            drive_wants("restore_pending", Some(200), 100),
-            Some(Archived)
-        );
-
-        // the row at the switch: a lockdown that began during the move keeps its freeze and its
-        // delete pause; before, the switch wrote back the writable state from before the move
-        let mut row = azlin_proto::control::Bucket {
-            name: "d-x".into(),
-            block_id: 2,
-            quota_bytes: 1 << 30,
-            read_only: true,
-            canary: false,
-            created_at: 0,
-            deleted_at: None,
-            retention_days: 14,
-            lockdown_until: Some(5_000),
-            ban_until: None,
-            read_only_reason: LockdownPending,
+    fn the_switch_changes_the_block_alone_and_keeps_every_read_only_state() {
+        use azlin_proto::control::ReadOnlyWhy;
+        let row = |read_only: Option<ReadOnlyWhy>| {
+            let mut b = azlin_proto::control::Bucket {
+                name: "d-x".into(),
+                block_id: 1,
+                quota_bytes: 1 << 30,
+                read_only: false,
+                canary: false,
+                created_at: 0,
+                deleted_at: None,
+                retention_days: 14,
+                lockdown_until: Some(5_000),
+                ban_until: Some(9_000),
+                read_only_reason: ReadOnlyWhy::default(),
+            };
+            b.set_read_only(read_only);
+            b
         };
-        settle_read_only(&mut row, true, Some(LockdownPending));
-        assert!(row.read_only);
-        assert_eq!(row.read_only_reason, LockdownPending);
-        assert_eq!(row.lockdown_until, Some(5_000), "the delete pause stays");
-        // the move's own freeze, nothing else: writable, no reason left behind
-        row.read_only_reason = Operator;
-        row.lockdown_until = None;
-        settle_read_only(&mut row, true, None);
-        assert!(!row.read_only);
-        // locked meanwhile: locked
-        row.lock_archived();
-        settle_read_only(&mut row, false, Some(Archived));
-        assert!(row.is_archived());
+        for why in [
+            None,
+            Some(ReadOnlyWhy::Operator),
+            Some(ReadOnlyWhy::LockdownPending),
+            Some(ReadOnlyWhy::Unpaid),
+        ] {
+            let before = row(why);
+            let mut after = before.clone();
+            switch_row(&mut after, 2);
+            assert_eq!(after.block_id, 2);
+            after.block_id = before.block_id;
+            assert_eq!(after, before, "{why:?}: nothing else changes");
+        }
+        let mut locked = row(None);
+        locked.lock_archived();
+        switch_row(&mut locked, 2);
+        assert!(locked.is_archived());
     }
 
     #[test]
