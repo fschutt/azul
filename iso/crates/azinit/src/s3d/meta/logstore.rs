@@ -60,7 +60,14 @@ struct LogCopy {
 /// The copies, the first one read first.
 struct Copies {
     list: Vec<LogCopy>,
+    /// When a copy left out is tried again ([`Copies::readmit`]), and the pause after that.
+    retry: Option<(std::time::Instant, std::time::Duration)>,
 }
+
+/// The first pause before a copy left out is rebuilt and taken back; it doubles to
+/// [`READMIT_MAX`] while the rebuild keeps failing.
+const READMIT_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
+const READMIT_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// openraft's log store in `raft.db`, on one or two devices.
 #[derive(Clone)]
@@ -467,7 +474,7 @@ impl Copies {
                 }
             }
         }
-        Ok(Copies { list })
+        Ok(Copies { list, retry: None })
     }
 
     /// The truth copy's rows that are still bad after the repairs.
@@ -490,26 +497,78 @@ impl Copies {
         self.list.iter().filter(|c| !c.failed)
     }
 
-    /// One write to every healthy copy. A copy that fails is left out with an event; the write
-    /// fails only when no copy took it.
+    /// Takes back a copy left out after a failed write once its device works again (R28): it
+    /// is rebuilt from a healthy copy (rows, keys, write count) and written to again. Tried
+    /// [`READMIT_FIRST`] after the failure, then at doubling pauses; until then the log goes on
+    /// with the other copy, and a start would take the copy with the higher write count.
+    fn readmit(&mut self) {
+        let now = std::time::Instant::now();
+        let pause = match self.retry {
+            Some((at, _)) if now < at => return,
+            Some((_, pause)) => pause,
+            None => return,
+        };
+        let Some(truth) = self.list.iter().position(|c| !c.failed) else {
+            return;
+        };
+        let mut left = false;
+        for i in 0..self.list.len() {
+            let (Some(c), Some(t)) = (self.list.get(i), self.list.get(truth)) else {
+                continue;
+            };
+            if !c.failed {
+                continue;
+            }
+            match c.rebuild_from(t, &[]) {
+                Ok(()) => {
+                    crate::event!(
+                        log::Level::Warn,
+                        "meta_restored",
+                        "the Raft log copy {} at {} works again: rebuilt from {} and written to again",
+                        c.name,
+                        c.path.display(),
+                        t.name
+                    );
+                    if let Some(c) = self.list.get_mut(i) {
+                        c.failed = false;
+                    }
+                }
+                Err(e) => {
+                    log::warn!(target: "azlin::raft", "the Raft log copy {} at {} is still left out: {e}", c.name, c.path.display());
+                    left = true;
+                }
+            }
+        }
+        self.retry = left.then(|| (now + pause, (pause * 2).min(READMIT_MAX)));
+    }
+
+    /// One write to every healthy copy. A copy that fails is left out with an event, and taken
+    /// back once its device works again ([`Copies::readmit`]); the write fails only when no copy
+    /// took it.
     fn write(&mut self, op: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<()> {
+        self.readmit();
         let mut took = 0usize;
         let mut last = None;
+        let mut left_out = false;
         for c in self.list.iter_mut().filter(|c| !c.failed) {
             match c.write(op) {
                 Ok(()) => took += 1,
                 Err(e) => {
                     c.failed = true;
+                    left_out = true;
                     crate::event!(
                         log::Level::Error,
                         "meta_corrupt",
-                        "the Raft log copy {} at {} failed a write: {e}; it is left out until the next start",
+                        "the Raft log copy {} at {} failed a write: {e}; it is left out until it can be rebuilt from the other copy",
                         c.name,
                         c.path.display()
                     );
                     last = Some(e);
                 }
             }
+        }
+        if left_out && self.retry.is_none() {
+            self.retry = Some((std::time::Instant::now() + READMIT_FIRST, READMIT_FIRST));
         }
         if took == 0 {
             return Err(last.unwrap_or_else(|| io_err("no Raft log copy is left")));
