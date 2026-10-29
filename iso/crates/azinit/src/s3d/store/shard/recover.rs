@@ -11,6 +11,10 @@
 //! The newest volume takes the next appends unless an intact needle lies past its end (then a
 //! needle in its middle is broken, and appending would overwrite synced shards). Every other
 //! volume is sealed. What a crash left after the newest volume's end is cleared.
+//!
+//! A volume is synced before it is scanned: a crash between a batch's append and its sync leaves
+//! needles that are only in the page cache, and once they are indexed a repeat of the put is
+//! answered from the index (with a receipt) without another sync.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -18,6 +22,8 @@ use std::path::Path;
 
 use super::index::{Change, Index};
 use super::volume::{scan, void_needle, volume_numbers, volume_path, Volume};
+use crate::s3d::store::faults::Faults;
+use crate::s3d::store::volume::open_with;
 
 /// Needles applied to the index per transaction during a scan, so a rebuild of millions of
 /// needles holds only this many in memory.
@@ -46,7 +52,8 @@ pub struct Recovered {
 /// Brings `index` in line with the volumes in `dir` (a disk's shard directory). `rebuild` empties
 /// the index first and scans every volume. `clear_tail` clears what lies after the newest
 /// volume's end (when the disk opens; not while its writer runs). `capacity` is the configured
-/// volume size; `label` names the disk in the log.
+/// volume size; `label` names the disk in the log and its faults, through which each scanned
+/// volume is synced.
 pub fn recover(
     index: &mut Index,
     dir: &Path,
@@ -54,6 +61,7 @@ pub fn recover(
     clear_tail: bool,
     capacity: u64,
     label: &str,
+    faults: &Faults,
 ) -> io::Result<Recovered> {
     if rebuild {
         index.clear()?;
@@ -115,6 +123,10 @@ pub fn recover(
             from = 0;
             verify_from = 0;
         }
+        // what a crash left unsynced is made durable before anything of it is indexed
+        let file = open_with(&path, std::fs::OpenOptions::new().read(true).write(true))?;
+        faults.sync(label, &path, &file)?;
+        drop(file);
         let mut changes = vec![Change::Volume(n)];
         let mut voided = 0u64;
         let end = scan(&path, from, verify_from, |found| {

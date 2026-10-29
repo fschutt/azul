@@ -208,7 +208,16 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
         return;
     }
     if st.behind {
-        match recover(&mut st.index, &st.dir, false, false, st.capacity, &st.label) {
+        let caught_up = recover(
+            &mut st.index,
+            &st.dir,
+            false,
+            false,
+            st.capacity,
+            &st.label,
+            &st.faults,
+        );
+        match caught_up {
             Ok(_) => st.behind = false,
             Err(e) => {
                 crate::event!(log::Level::Error, "shard_index", "{}: the index cannot catch up with the volumes: {e}; refusing writes until it does", st.label);

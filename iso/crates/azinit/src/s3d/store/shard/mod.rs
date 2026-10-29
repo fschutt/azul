@@ -316,7 +316,15 @@ impl ShardDisk {
                 opened = Opened::FromCopy;
             }
         }
-        let found = recover::recover(&mut ix, &shard_dir, rebuild, true, cfg.volume_bytes, &label)?;
+        let found = recover::recover(
+            &mut ix,
+            &shard_dir,
+            rebuild,
+            true,
+            cfg.volume_bytes,
+            &label,
+            &faults,
+        )?;
         if rebuild {
             log::info!(target: "azlin::shard_index", "{label}: index rebuilt from {} needles ({} marked void)", found.needles, found.voided);
         }
