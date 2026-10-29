@@ -1927,6 +1927,13 @@ pub fn node_program() -> anyhow::Result<Option<PathBuf>> {
 }
 
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
+    spawn_node_with(dev, nd, None)
+}
+
+/// [`spawn_node`] with the node's soft limit of open files set to `nofile` (a chaos test's fd
+/// shortage, REVIEW27 R05): the node starts through `sh -c 'ulimit -S -n N; exec ...'`, so its
+/// hard limit stays the one it inherits. Process mode on Unix only.
+pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
@@ -1952,6 +1959,24 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
     cmd.env("AZLIN_DISK_TOTAL", total.to_string());
+    if let Some(n) = nofile {
+        anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
+        let mut sh = crate::ctx::command("/bin/sh");
+        sh.arg("-c")
+            .arg(format!("ulimit -S -n {n} && exec \"$0\" \"$@\""))
+            .arg(cmd.get_program())
+            .args(cmd.get_args());
+        for (k, v) in cmd.get_envs() {
+            match v {
+                Some(v) => sh.env(k, v),
+                None => sh.env_remove(k),
+            };
+        }
+        if let Some(d) = cmd.get_current_dir() {
+            sh.current_dir(d);
+        }
+        return spawn(&ndir, "s3d", sh).map(|_| ());
+    }
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 

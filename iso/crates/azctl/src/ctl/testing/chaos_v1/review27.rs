@@ -1,0 +1,1816 @@
+//! REVIEW27's regression scenarios (REGRESS27): one per finding that a real stack shows, each
+//! reproducing the failure REVIEW27 describes end to end on a process-mode stack. The findings
+//! below the stack's reach have their tests in azinit (`src/s3d/review27/`); the index of all 46 is
+//! `docs/REVIEW27-TESTS.md`.
+//!
+//! A scenario of a finding that is still open is listed in [`OPEN`]: `--scenario` reports it as
+//! pending ("pending: needs the RNN fix (RNN open: ...)") without bringing an environment up, and
+//! the catalogue counts it apart from the failures. `AZLIN_CHAOS_RUN_OPEN` runs it anyway: `all`,
+//! or scenario names / R-ids separated by spaces or commas. A fix lane runs its scenario that way
+//! to see it fail before the fix and pass after it, and deletes its row from [`OPEN`] in the
+//! commit of the fix.
+
+use super::*;
+
+use azlin_proto::s3req::S3Client;
+
+/// Names the open scenarios to run anyway (`all`, names, R-ids).
+pub const RUN_OPEN_ENV: &str = "AZLIN_CHAOS_RUN_OPEN";
+
+pub const CATALOGUE: &[StoreScenario] = &[
+    StoreScenario {
+        name: "r01-meta-disk-unmounted",
+        injects: "stage 0 as production lays it out (no metadata SSD: the group on the first data disk); 20 objects; the node restarts with azlin-data0 not mounted, then again with it back",
+        expect: "no seeded object reads 404 and no new, empty metadata group serves while azlin-data0 is out (the node may refuse to serve instead); every object acknowledged at any time reads back once it is back (I1)",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r03-later-server-leads",
+        injects: "stage 1' (servers added as `server add` adds them: into the cluster's block since 78fdf443); a PUT and a multipart upload through every server, first while n1 leads the metadata group, then with the leadership moved to n2 or n3",
+        expect: "every server takes S3 for the bucket and every write is acknowledged, whoever leads (design §8.3: any server takes an S3 request for any bucket); before the fix a later server in a staging block of its own refused the bucket (WrongBlock) and, as the leader, every write for it (\"not in this leader's control state\")",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r05-fd-shortage",
+        injects: "the node starts with a soft limit of 256 open files (production's soft limit is 1024 against thousands of connections); 400 idle S3 connections hold its descriptors for 40 s, then go",
+        expect: "the node raises its soft limit at start, so it takes a write while 400 idle clients hold connections; no disk is failed for EMFILE; writes resume within a minute of the clients going, without an operator",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r07-disk-fails-elsewhere",
+        injects: "stage 1': 300 objects; one disk of n2 fails (pulled and marked failed); no `map apply`",
+        expect: "every PG of every server returns to 6 of 6 by itself: the servers acting for the disk's groups see it out through the committed liveness overlay and rebuild its shards on substitutes",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r09-scrub-with-a-lost-chunk",
+        injects: "the off-site copy is down; one chunk loses 3 of its 6 shards (it cannot come back); then a needle of another group rots on a healthy disk and a deep scrub of that disk is asked for",
+        expect: "the scrub finds the rotten needle within 5 minutes (a scrub_finding): one group that cannot be repaired does not stop scrubbing and auditing on the whole server",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::REPAIR, f::SCRUB],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r12-dense-drain-rate",
+        injects: "1800 one-chunk objects (about 900 shards on each disk, about one per group); one disk answers every I/O 200 ms late and is drained",
+        expect: "the drain settles at least 5 shards a second (strays across groups at once, one fdatasync per batch of drops; one stray at a time with a synced drop each takes over 0.4 s a shard), and a dropped stray is not logged as a bad shard (no shard_forgotten WARN)",
+        events: &[],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r14-three-disks-die-with-uncopied",
+        injects: "800 one-chunk objects the copy holds, then 800 written while the copy's target refuses (versions inside the copier's lag); 3 disks die (well over 64 chunks lost, about half of them never copied, so they cannot come back and their versions are set aside)",
+        expect: "every object the copy holds reads back within 10 minutes: lost chunks the copy lacks are not asked of it again and again, ahead of the ones it has",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::REPAIR, f::OFFSITE],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r19-blackholed-server-reads",
+        injects: "stage 1': a 64 MiB object; a server that holds 2 of every chunk's 6 positions is frozen (SIGSTOP: connections hang, no RST), then the object is read through n1",
+        expect: "once the leader counts the server down (about 13 s) the read skips it: the whole object reads back within 30 s, not 5-30 s per chunk",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r23-isolated-leader-holds-puts",
+        injects: "stage 1' with n1 leading: every server's cluster calls are blackholed (the leader is cut off from its majority), and a PUT goes straight to the leader",
+        expect: "the PUT is answered (a 503 to retry elsewhere) within 15 s, not held for as long as the partition lasts",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r24-stalled-readers",
+        injects: "32 clients GET a 32 MiB object, read the response head and then stop reading for 150 s",
+        expect: "the node ends each stalled response within 2 minutes (a send deadline), so a stalled reader does not hold its chunks, its read task and its slot for ever; other GETs keep working",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r26-restart-mid-backfill",
+        injects: "300 objects; repair paused; 5 disks join in one signed epoch (about 5/17 of the positions move); the node restarts before any shard moved",
+        expect: "no group and no chunk is counted lost after the restart (no piece_lost): the shards at their old homes count as long as the earlier epoch is unsettled; the backfill then settles and every object reads back",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::PLACEMENT, f::REPAIR],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r34-burnin-before-the-map",
+        injects: "20 objects; the node restarts with its map cache removed and the control database down (no map loads), and a burn-in with wipe is asked, confirmed by the tag, for a disk that holds shards",
+        expect: "the burn-in is refused (409) while shards/ holds volumes the store cannot count, and the disk keeps its shards",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "r45-disk-changes-while-turso-down",
+        injects: "a disk's row is in Turso; the control database stops; the disk's SMART 5 climbs until the monitor advises draining it (the row's upload fails); the control database comes back",
+        expect: "the changed row (drain-advised) reaches Turso within 2 minutes of its return, not up to an hour later",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+];
+
+/// The open findings' scenarios and why each is pending. A fix lane deletes its row in the commit
+/// of the fix.
+pub const OPEN: &[(&str, &str)] = &[
+    (
+        "r05-fd-shortage",
+        "R05 open: s3d keeps the inherited soft NOFILE limit, so a few hundred connections run it out of descriptors (the disks no longer fail on EMFILE: 6d1761e9)",
+    ),
+    (
+        "r24-stalled-readers",
+        "R24 open: a GET body has no send deadline, a stalled reader holds its response for ever",
+    ),
+];
+
+/// Scenarios that run as production lays a server out: no metadata SSD, the group on the first
+/// data disk (`azctl test chaos` leaves `AZLIN_DEV_META_SSD` unset for them).
+pub const WITHOUT_META_SSD: &[&str] = &["r01-meta-disk-unmounted"];
+
+/// Scenarios that edit a node's files, signal or start its process themselves: process mode only.
+const LOCAL: &[&str] = &[
+    "r15-offsite-restore-under-writes",
+    "r44-offsite-restore-in-parallel",
+    "r01-meta-disk-unmounted",
+    "r05-fd-shortage",
+    "r09-scrub-with-a-lost-chunk",
+    "r19-blackholed-server-reads",
+    "r26-restart-mid-backfill",
+    "r34-burnin-before-the-map",
+    "r45-disk-changes-while-turso-down",
+];
+
+/// Every regression scenario: this file's and the off-site restore's ([`super::review27_offsite`]).
+pub fn all() -> impl Iterator<Item = &'static StoreScenario> {
+    CATALOGUE
+        .iter()
+        .chain(super::review27_offsite::SCENARIOS.iter())
+}
+
+pub fn find(name: &str) -> Option<&'static StoreScenario> {
+    all().find(|s| s.name == name)
+}
+
+pub fn without_meta_ssd(name: &str) -> bool {
+    WITHOUT_META_SSD.contains(&name)
+}
+
+/// Why the scenario `name` is pending: its finding is open and [`RUN_OPEN_ENV`] does not name it.
+/// None for a fixed finding's scenario, or one of another catalogue.
+pub fn open(name: &str) -> Option<String> {
+    let (_, why) = OPEN
+        .iter()
+        .chain(super::review27_offsite::OPEN.iter())
+        .find(|(n, _)| *n == name)?;
+    let id = name.split('-').next().unwrap_or(name);
+    let asked = crate::ctx::var(RUN_OPEN_ENV).unwrap_or_default();
+    let forced = asked
+        .split([',', ' '])
+        .map(str::trim)
+        .any(|w| w == "all" || w == "1" || w == name || w.eq_ignore_ascii_case(id));
+    if forced {
+        None
+    } else {
+        Some(format!("the {} fix ({why})", id.to_ascii_uppercase()))
+    }
+}
+
+pub(super) async fn own(r: &Run<'_>, suite: &mut Suite) {
+    if r.cx.dev.dev.mode == "vms" && LOCAL.contains(&r.sc.name) {
+        suite.add(
+            "skipped in VM mode (the scenario edits the node's files or starts its process)",
+            Instant::now(),
+            Ok("skipped".into()),
+        );
+        return;
+    }
+    if super::review27_offsite::run_own(r, suite).await {
+        return;
+    }
+    match r.sc.name {
+        "r01-meta-disk-unmounted" => r01(r, suite).await,
+        "r03-later-server-leads" => r03(r, suite).await,
+        "r05-fd-shortage" => r05(r, suite).await,
+        "r07-disk-fails-elsewhere" => r07(r, suite).await,
+        "r09-scrub-with-a-lost-chunk" => r09(r, suite).await,
+        "r12-dense-drain-rate" => r12(r, suite).await,
+        "r14-three-disks-die-with-uncopied" => r14(r, suite).await,
+        "r19-blackholed-server-reads" => r19(r, suite).await,
+        "r23-isolated-leader-holds-puts" => r23(r, suite).await,
+        "r24-stalled-readers" => r24(r, suite).await,
+        "r26-restart-mid-backfill" => r26(r, suite).await,
+        "r34-burnin-before-the-map" => r34(r, suite).await,
+        "r45-disk-changes-while-turso-down" => r45(r, suite).await,
+        other => suite.add(
+            "a body for the scenario",
+            Instant::now(),
+            Err(format!("{other} has no body in review27")),
+        ),
+    }
+}
+
+// ---- helpers ------------------------------------------------------------------------------------
+
+/// An S3 client that talks to one server directly, past the balancer.
+fn client_of(r: &Run<'_>, n: &DevNode) -> S3Client {
+    r.cx.target.for_node(&format!("http://127.0.0.1:{}", n.s3))
+}
+
+/// The S3 error of an answer's body, in a few words.
+fn s3_error(body: &[u8]) -> String {
+    let xml = String::from_utf8_lossy(body);
+    let e = azlin_proto::s3req::parse_error(&xml);
+    if e.code.is_empty() {
+        super::super::truncate(&xml, 120)
+    } else {
+        format!("{}: {}", e.code, super::super::truncate(&e.message, 120))
+    }
+}
+
+/// PUTs one object through `c`; an answer other than 200 is an error naming it.
+async fn put_via(r: &Run<'_>, c: &S3Client, key: &str, body: Vec<u8>) -> Result<String, String> {
+    let t = &r.cx.target;
+    let (st, _, b) = send(&t.http, c.put_object((t.now)(), key, body, "", vec![]))
+        .await
+        .map_err(|e| format!("PUT {key}: {e:#}"))?;
+    if st == 200 {
+        Ok("200".into())
+    } else {
+        Err(format!("PUT {st} {}", s3_error(&b)))
+    }
+}
+
+/// A multipart upload of one 1 MiB part through `c`: create, part, complete.
+async fn multipart_via(r: &Run<'_>, c: &S3Client, key: &str) -> Result<String, String> {
+    let t = &r.cx.target;
+    let (st, _, b) = send(&t.http, c.create_multipart((t.now)(), key, ""))
+        .await
+        .map_err(|e| format!("CreateMultipartUpload {key}: {e:#}"))?;
+    if st != 200 {
+        return Err(format!("CreateMultipartUpload {st} {}", s3_error(&b)));
+    }
+    let xml = String::from_utf8_lossy(&b).to_string();
+    let id = azlin_proto::s3req::xml_text(&xml, "UploadId")
+        .ok_or_else(|| format!("no UploadId in {}", super::super::truncate(&xml, 200)))?
+        .to_string();
+    let part = pattern(key, 1 << 20);
+    let (st, h, b) = send(&t.http, c.upload_part((t.now)(), key, &id, 1, part))
+        .await
+        .map_err(|e| format!("UploadPart {key}: {e:#}"))?;
+    if st != 200 {
+        return Err(format!("UploadPart {st} {}", s3_error(&b)));
+    }
+    let etag = super::super::header(&h, "etag").unwrap_or("").to_string();
+    let (st, _, b) = send(
+        &t.http,
+        c.complete_multipart((t.now)(), key, &id, &[(1, etag)], vec![]),
+    )
+    .await
+    .map_err(|e| format!("CompleteMultipartUpload {key}: {e:#}"))?;
+    if st != 200 {
+        return Err(format!("CompleteMultipartUpload {st} {}", s3_error(&b)));
+    }
+    Ok("200".into())
+}
+
+/// PUTs `count` objects of `size` bytes under `prefix` through `c`.
+async fn seed_via(
+    r: &Run<'_>,
+    c: &S3Client,
+    prefix: &str,
+    count: usize,
+    size: usize,
+) -> Result<Vec<(String, [u8; 32])>, String> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let key = format!("{prefix}{i:06}");
+        let body = pattern(&key, size);
+        let hash = *blake3::hash(&body).as_bytes();
+        put_via(r, c, &key, body).await?;
+        out.push((key, hash));
+    }
+    Ok(out)
+}
+
+/// Every object in `objs` reads back with its hash through `c`.
+async fn reads_back_via(
+    r: &Run<'_>,
+    c: &S3Client,
+    objs: &[(String, [u8; 32])],
+) -> Result<String, String> {
+    let t = &r.cx.target;
+    let mut bad = Vec::new();
+    for (key, hash) in objs {
+        match send(&t.http, c.get_object((t.now)(), key, None, vec![])).await {
+            Ok((200, _, body)) if blake3::hash(&body).as_bytes() == hash => {}
+            Ok((200, _, _)) => bad.push(format!("{key}: WRONG BYTES")),
+            Ok((st, _, body)) => bad.push(format!("{key}: {st} {}", s3_error(&body))),
+            Err(e) => bad.push(format!("{key}: {e:#}")),
+        }
+    }
+    if bad.is_empty() {
+        Ok(format!("{} objects read back", objs.len()))
+    } else {
+        Err(format!(
+            "{} of {}: {:?}",
+            bad.len(),
+            objs.len(),
+            &bad[..bad.len().min(5)]
+        ))
+    }
+}
+
+/// `node_events` rows of `kind` since `since` (their folded counts summed).
+async fn events_count(dev: &DevView, kind: &str, since: i64) -> Result<i64, String> {
+    let rows = dev
+        .ctl()
+        .rows(
+            "select coalesce(sum(count), 0) as n from node_events where kind = ? and at >= ?",
+            azlin_proto::args![kind, since],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.get("n"))
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0))
+}
+
+/// Restarts the node and waits until the balancer routes to it again.
+async fn restart(r: &Run<'_>) -> Result<String, String> {
+    r.stop().await?;
+    r.start()?;
+    if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+        return Err(format!(
+            "{} is not healthy 120 s after its start",
+            r.node.name
+        ));
+    }
+    r.routed(Duration::from_secs(30)).await
+}
+
+/// Waits until some node of `dev` names a metadata leader.
+async fn wait_leader(dev: &DevView, limit: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(l) = dev.leader().await {
+            return Ok(l);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("no metadata leader after {} s", limit.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Kills the leader `who` and waits until another server leads, then starts `who` again.
+async fn depose(dev: &DevView, who: &DevNode) -> Result<String, String> {
+    dh::kill_node(who, true);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let next = loop {
+        match dev.leader().await {
+            Some(l) if l != who.name => break l,
+            _ if Instant::now() > deadline => {
+                return Err(format!("no leader but {} 60 s after its kill", who.name))
+            }
+            _ => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    };
+    dh::restart_node(dev, who).map_err(|e| format!("{e:#}"))?;
+    if !super::super::invariants::wait_healthy(dev, Duration::from_secs(120)).await {
+        return Err(format!("{} is not healthy 120 s after its start", who.name));
+    }
+    Ok(next)
+}
+
+/// Makes `want` the metadata leader: kills whoever else leads until an election picks it.
+async fn lead_on(dev: &DevView, want: &DevNode) -> Result<String, String> {
+    for _ in 0..8 {
+        let leader = wait_leader(dev, Duration::from_secs(60)).await?;
+        if leader == want.name {
+            return Ok(format!("{leader} leads"));
+        }
+        let Some(other) = dev.node(&leader).cloned() else {
+            return Err(format!("the leader {leader} is no node of the environment"));
+        };
+        depose(dev, &other).await?;
+    }
+    Err(format!("{} did not win one of 8 elections", want.name))
+}
+
+/// Moves the leadership off `from`: kills it while it leads until another server does.
+async fn lead_off(dev: &DevView, from: &DevNode) -> Result<String, String> {
+    for _ in 0..4 {
+        let leader = wait_leader(dev, Duration::from_secs(60)).await?;
+        if leader != from.name {
+            return Ok(leader);
+        }
+        depose(dev, from).await?;
+    }
+    Err(format!("{} still leads after 4 elections", from.name))
+}
+
+// ---- R01 ----------------------------------------------------------------------------------------
+
+/// azlin-data0 "not mounted": its directory moved aside and a plain file in its place, so the node
+/// cannot use the path (as `usable_data_dirs` leaves out a mount point that does not list).
+fn unmount(dir: &Path) -> Result<String, String> {
+    let aside = dir.with_extension("unmounted");
+    std::fs::rename(dir, &aside).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(dir, b"not mounted\n").map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(format!("{} moved to {}", dir.display(), aside.display()))
+}
+
+fn remount(dir: &Path) -> Result<String, String> {
+    let aside = dir.with_extension("unmounted");
+    if dir.is_file() {
+        std::fs::remove_file(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::rename(&aside, dir).map_err(|e| format!("{}: {e}", aside.display()))?;
+    Ok(format!("{} back", dir.display()))
+}
+
+async fn r01(r: &Run<'_>, suite: &mut Suite) {
+    // since d8f30fa8 the group is mirrored on a second data disk without an SSD: only the SSD
+    // layout (`AZLIN_DEV_META_SSD`, the stage-0 default of the other scenarios) is the wrong one
+    let st = r.status().await;
+    if st.meta.primary.contains("/ssd") {
+        suite.add(
+            "the production layout: the metadata group on the data disks",
+            Instant::now(),
+            Err(format!(
+                "the node keeps its group in {} (mirror {:?}): run the scenario alone (`--scenario r01-meta-disk-unmounted`), which starts the stack without the SSD",
+                st.meta.primary, st.meta.mirror
+            )),
+        );
+        return;
+    }
+    let objs = seed_step(r, suite, 20, 64 * 1024).await;
+    let first = r
+        .disks
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "azlin-data0".into());
+    let dir = r.disk_dir(&first);
+    suite
+        .run(&format!("restart with {first} not mounted"), || async {
+            r.stop().await?;
+            let what = unmount(&dir)?;
+            r.start()?;
+            // the node may refuse to serve without its group; it must not serve an empty one
+            let healthy =
+                super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(90)).await;
+            Ok(format!("{what}; healthy: {healthy}"))
+        })
+        .await;
+    let mut written = Vec::new();
+    suite
+        .run(
+            &format!("R01: while {first} is out, no seeded object reads 404 and the listing is never empty"),
+            || async {
+                let t = &r.cx.target;
+                let prefix = format!("chaos-store/{}/seed/", r.sc.name);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let mut answers = Vec::new();
+                while Instant::now() < deadline {
+                    for (key, _) in &objs {
+                        if let Ok((404, _, _)) =
+                            send(&t.http, t.client.get_object((t.now)(), key, None, vec![])).await
+                        {
+                            return Err(format!(
+                                "{key} reads 404: the node formed a new, empty metadata group on the next data disk"
+                            ));
+                        }
+                    }
+                    let list = t.client.list_v2((t.now)(), &prefix, None, 1000, None, None);
+                    if let Ok((200, _, body)) = send(&t.http, list).await {
+                        let l = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
+                        if l.contents.is_empty() {
+                            return Err(format!(
+                                "the listing of {prefix} is empty (200): an empty metadata group serves"
+                            ));
+                        }
+                    }
+                    // a write in this window is acknowledged only if it is kept (I1, checked below)
+                    let key = format!("chaos-store/{}/while-out/{:03}", r.sc.name, written.len());
+                    let body = pattern(&key, 4096);
+                    let hash = *blake3::hash(&body).as_bytes();
+                    let st = r.put(&key, body).await.map(|(st, _)| st).unwrap_or(0);
+                    answers.push(st);
+                    if st == 200 {
+                        written.push((key, hash));
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                Ok(format!("no 404, no empty listing in 60 s; PUTs answered {answers:?}"))
+            },
+        )
+        .await;
+    suite
+        .run(&format!("restart with {first} back"), || async {
+            r.stop().await?;
+            let what = remount(&dir)?;
+            restart_after_stop(r).await.map(|s| format!("{what}; {s}"))
+        })
+        .await;
+    suite
+        .run(
+            "R01: every object acknowledged, before and while the disk was out, reads back (I1)",
+            || async {
+                let mut all = objs.clone();
+                all.extend(written.iter().cloned());
+                r.reads_back(&all).await
+            },
+        )
+        .await;
+}
+
+/// Starts the stopped node and waits until the balancer routes to it.
+async fn restart_after_stop(r: &Run<'_>) -> Result<String, String> {
+    r.start()?;
+    if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+        return Err(format!(
+            "{} is not healthy 120 s after its start",
+            r.node.name
+        ));
+    }
+    r.routed(Duration::from_secs(30)).await
+}
+
+// ---- R03 ----------------------------------------------------------------------------------------
+
+/// A PUT and a multipart upload through every server of `dev`: one line per server, and
+/// whether all took.
+async fn writes_through_every_server(
+    r: &Run<'_>,
+    dev: &DevView,
+    round: &str,
+) -> Result<String, String> {
+    let mut lines = Vec::new();
+    let mut ok = true;
+    for n in &dev.nodes {
+        let c = client_of(r, n);
+        let key = format!("chaos-store/{}/{round}/{}", r.sc.name, n.name);
+        let put = put_via(r, &c, &key, pattern(&key, 64 * 1024)).await;
+        let mp = multipart_via(r, &c, &format!("{key}-multipart")).await;
+        ok &= put.is_ok() && mp.is_ok();
+        lines.push(format!(
+            "{}: PUT {} / multipart {}",
+            n.name,
+            put.unwrap_or_else(|e| e),
+            mp.unwrap_or_else(|e| e)
+        ));
+    }
+    if ok {
+        Ok(lines.join("; "))
+    } else {
+        Err(lines.join("; "))
+    }
+}
+
+async fn r03(r: &Run<'_>, suite: &mut Suite) {
+    let dev = r.dev();
+    let leader = wait_leader(dev, Duration::from_secs(60))
+        .await
+        .unwrap_or_default();
+    suite
+        .run(
+            &format!("R03: every server takes a PUT and a multipart upload while {leader} leads"),
+            || writes_through_every_server(r, dev, "first"),
+        )
+        .await;
+    let Some(first) = dev.nodes.first().cloned() else {
+        suite.add("a first server", Instant::now(), Err("none".into()));
+        return;
+    };
+    let mut moved = String::new();
+    suite
+        .run(
+            &format!("the metadata leadership moves off {}", first.name),
+            || async {
+                moved = lead_off(dev, &first).await?;
+                Ok(format!("{moved} leads"))
+            },
+        )
+        .await;
+    suite
+        .run(
+            &format!(
+                "R03: every server takes a PUT and a multipart upload while {moved}, a later server, leads"
+            ),
+            || writes_through_every_server(r, dev, "moved"),
+        )
+        .await;
+}
+
+// ---- R05 ----------------------------------------------------------------------------------------
+
+/// Raises this process's own soft limit of open files to `want` (within its hard limit), so the
+/// scenario can hold its clients' connections.
+#[cfg(unix)]
+fn raise_own_nofile(want: u64) -> String {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let cur = getrlimit(Resource::Nofile);
+    let target = cur.maximum.map_or(want, |m| m.min(want));
+    if cur.current.is_some_and(|c| c >= target) {
+        return format!("{:?} already", cur.current);
+    }
+    let new = Rlimit {
+        current: Some(target),
+        maximum: cur.maximum,
+    };
+    match setrlimit(Resource::Nofile, new) {
+        Ok(()) => format!("raised to {target}"),
+        Err(e) => format!("left at {:?}: {e}", cur.current),
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_own_nofile(_want: u64) -> String {
+    "not on this system".into()
+}
+
+async fn r05(r: &Run<'_>, suite: &mut Suite) {
+    if !cfg!(unix) {
+        suite.add(
+            "skipped: a process's file limit is set on Unix only",
+            Instant::now(),
+            Ok("skipped".into()),
+        );
+        return;
+    }
+    let objs = seed_step(r, suite, 20, 64 * 1024).await;
+    let since = azinit::util::now();
+    suite
+        .run(
+            "the node starts with a soft limit of 256 open files",
+            || async {
+                let own = raise_own_nofile(4096);
+                r.stop().await?;
+                dev::spawn_node_with(&r.dev().dev, &r.node, Some(256))
+                    .map_err(|e| format!("{e:#}"))?;
+                if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await
+                {
+                    return Err("not healthy 120 s after its start".into());
+                }
+                r.routed(Duration::from_secs(30))
+                    .await
+                    .map(|s| format!("{s}; this process's own limit {own}"))
+            },
+        )
+        .await;
+    let mut idle = Vec::new();
+    for _ in 0..400 {
+        if let Ok(Ok(s)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(("127.0.0.1", r.node.s3)),
+        )
+        .await
+        {
+            idle.push(s);
+        }
+    }
+    let held = idle.len();
+    // the disks' probe runs every 15 s: two of them meet the shortage
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    suite
+        .run(
+            &format!("R05: the node takes a write while {held} idle clients hold connections"),
+            || async {
+                let c = client_of(r, &r.node);
+                let key = format!("chaos-store/{}/during", r.sc.name);
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    put_via(r, &c, &key, pattern(&key, 4096)),
+                )
+                .await
+                {
+                    Ok(got) => got,
+                    Err(_) => Err(
+                        "no answer in 20 s: the node is out of file descriptors (its soft limit was never raised)"
+                            .into(),
+                    ),
+                }
+            },
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    drop(idle);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    suite
+        .run(
+            &format!("R05: no disk is failed while {held} connections hold the node's files"),
+            || async {
+                let st = r.status().await;
+                if st.disks.is_empty() {
+                    return Err("the node reports no disks".into());
+                }
+                let failed: Vec<String> = st
+                    .disks
+                    .iter()
+                    .filter(|d| d.failed)
+                    .map(|d| d.label.clone())
+                    .collect();
+                let events = events_count(r.dev(), k::DISK_FAILED, since).await.unwrap_or(-1);
+                if failed.is_empty() && events <= 0 {
+                    Ok(format!("{} disks in, no disk_failed", st.disks.len()))
+                } else {
+                    Err(format!(
+                        "{} of {} disks failed for a shortage of descriptors ({failed:?}); disk_failed events: {events}",
+                        failed.len(),
+                        st.disks.len()
+                    ))
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "R05: writes resume within a minute of the clients going, without an operator",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let mut i = 0;
+                loop {
+                    let key = format!("chaos-store/{}/after/{i:03}", r.sc.name);
+                    i += 1;
+                    let got = r.put(&key, pattern(&key, 4096)).await;
+                    if let Ok((200, _)) = got {
+                        return Ok(format!("PUT 200 after {i} tries"));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("still {got:?} 60 s after the clients went"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            },
+        )
+        .await;
+    // the node back as the environment runs it: its usual limit, every disk rescanned
+    suite
+        .run("the node back with its usual limit", || async {
+            restart(r).await?;
+            azctl(&["disk", "rescan", &r.node.name]).await?;
+            Ok("restarted, disks rescanned".to_string())
+        })
+        .await;
+    suite
+        .run("every seeded object reads back", || r.reads_back(&objs))
+        .await;
+}
+
+// ---- R07 ----------------------------------------------------------------------------------------
+
+async fn r07(r: &Run<'_>, suite: &mut Suite) {
+    let nodes = r.dev().nodes.clone();
+    let (Some(first), Some(second)) = (nodes.first().cloned(), nodes.get(1).cloned()) else {
+        suite.add(
+            "three servers",
+            Instant::now(),
+            Err(format!("{} nodes", nodes.len())),
+        );
+        return;
+    };
+    // the bucket's own server leads, so its writes are taken (R03 refuses them otherwise)
+    suite
+        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .await;
+    let c = client_of(r, &first);
+    let prefix = format!("chaos-store/{}/seed/", r.sc.name);
+    let mut objs = Vec::new();
+    suite
+        .run("write 300 objects of 64 KiB", || async {
+            objs = seed_via(r, &c, &prefix, 300, 64 * 1024).await?;
+            Ok(format!("{} written", objs.len()))
+        })
+        .await;
+    suite
+        .run("every PG at 6 of 6 before the fault", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(300))
+        })
+        .await;
+    let label = sv::disk_labels(&second)
+        .await
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    suite
+        .run(&format!("{label} of {} fails", second.name), || async {
+            sv::disk_fault(&second, &label, json!({"removed": true})).await?;
+            dh::set_fault(&second, json!({"mark_disk_failed": label})).await?;
+            Ok("out".to_string())
+        })
+        .await;
+    suite
+        .run(
+            "R07: every PG of every server returns to 6 of 6 without `map apply`",
+            || sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)),
+        )
+        .await;
+    suite
+        .run("every seeded object reads back", || {
+            reads_back_via(r, &c, &objs)
+        })
+        .await;
+}
+
+// ---- R09 ----------------------------------------------------------------------------------------
+
+/// The newest needle of a disk that is not a tombstone: (volume, offset, header).
+fn last_needle(
+    disk_dir: &Path,
+) -> Result<(PathBuf, u64, azlin_proto::needle::ShardHeader), String> {
+    needles(disk_dir)?
+        .into_iter()
+        .rfind(|(_, _, h)| !h.is_tombstone())
+        .ok_or_else(|| format!("no shard on {}", disk_dir.display()))
+}
+
+async fn r09(r: &Run<'_>, suite: &mut Suite) {
+    // nothing reaches the copy from now on: the chunk lost below cannot come back from it
+    suite
+        .run("the off-site copy refuses every request", || {
+            dav_fault(json!({"status": 503}))
+        })
+        .await;
+    let key = format!("chaos-store/{}/doomed", r.sc.name);
+    suite
+        .run(
+            "one object of one chunk, the last write of the node",
+            || async {
+                r.put(&key, pattern(&key, 64 * 1024))
+                    .await
+                    .and_then(|(st, _)| {
+                        if st == 200 {
+                            Ok("200".to_string())
+                        } else {
+                            Err(format!("PUT {st}"))
+                        }
+                    })
+            },
+        )
+        .await;
+    // its six shards are the newest needles of six disks
+    let mut chunk = [0u8; 16];
+    let mut pg = 0u32;
+    let mut cut = Vec::new();
+    let mut spare = None;
+    suite
+        .run(
+            "three of its six shards are cut off their disks while the node is down",
+            || async {
+                r.stop().await?;
+                let mut lasts = Vec::new();
+                for label in &r.disks {
+                    if let Ok((_, _, h)) = last_needle(&r.disk_dir(label)) {
+                        lasts.push((label.clone(), h));
+                    }
+                }
+                let newest = lasts
+                    .iter()
+                    .max_by_key(|(_, h)| h.written_at)
+                    .map(|(_, h)| (h.chunk, h.pg))
+                    .ok_or("no needle on any disk")?;
+                chunk = newest.0;
+                pg = newest.1;
+                let holders: Vec<String> = lasts
+                    .iter()
+                    .filter(|(_, h)| h.chunk == chunk)
+                    .map(|(l, _)| l.clone())
+                    .collect();
+                if holders.len() < 4 {
+                    return Err(format!(
+                        "the newest chunk is the last needle of only {holders:?}"
+                    ));
+                }
+                for label in holders.iter().take(3) {
+                    drop_last_shard(&r.disk_dir(label))?;
+                    cut.push(label.clone());
+                }
+                spare = r.disks.iter().find(|l| !cut.contains(l)).cloned();
+                restart_after_stop(r).await?;
+                Ok(format!(
+                    "chunk {} of group {pg}: cut on {cut:?}",
+                    hex(&chunk)
+                ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "the PG engine counts the chunk lost (it cannot come back)",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(240);
+                loop {
+                    let _ = r.repair_now().await;
+                    if let Ok(h) = r.pg_report().await {
+                        if h.lost_chunks > 0 {
+                            return Ok(format!("{} lost, backlog {:?}", h.lost_chunks, h.backlog));
+                        }
+                        if Instant::now() > deadline {
+                            return Err(format!("no lost chunk after 240 s: {:?}", h.histogram));
+                        }
+                    } else if Instant::now() > deadline {
+                        return Err("no PG report".into());
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            },
+        )
+        .await;
+    let Some(label) = spare else {
+        suite.add(
+            "a disk that keeps its shards",
+            Instant::now(),
+            Err("none".into()),
+        );
+        return;
+    };
+    let since = azinit::util::now();
+    suite
+        .run(
+            &format!("a needle of another group rots on {label}"),
+            || async {
+                let dir = r.disk_dir(&label);
+                let (path, at, h) = needles(&dir)?
+                    .into_iter()
+                    .find(|(_, _, h)| !h.is_tombstone() && h.len > 0 && h.pg != pg)
+                    .ok_or_else(|| format!("no shard of another group on {label}"))?;
+                let off = at + shard_payload_at(h.len) + u64::from(h.len / 2);
+                rewrite(&path, off, 1, |b| b.iter_mut().for_each(|x| *x ^= 0x5a))?;
+                r.scrub(&label, true).await?;
+                Ok(format!(
+                    "chunk {} position {} at {off}",
+                    hex(&h.chunk),
+                    h.pos
+                ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "R09: the scrub finds it within 5 minutes although a group cannot be repaired",
+            || {
+                sv::expect_events(
+                    r.dev(),
+                    since,
+                    &[k::SHARD_CORRUPT],
+                    Duration::from_secs(300),
+                )
+            },
+        )
+        .await;
+    let _ = dav_fault(json!({})).await;
+}
+
+// ---- R12 ----------------------------------------------------------------------------------------
+
+async fn r12(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 1800, 4096).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    suite
+        .run(
+            &format!("{label} answers every I/O 200 ms late"),
+            || async {
+                sv::disk_fault(&r.node, &label, json!({"slow_io_ms": 200}))
+                    .await
+                    .map(|()| "set".to_string())
+            },
+        )
+        .await;
+    let live = sv::disk_life(&r.node, &label)
+        .await
+        .and_then(|d| d.live)
+        .unwrap_or(0);
+    let since = azinit::util::now();
+    let started = Instant::now();
+    suite
+        .run(
+            &format!("the operator drains {label} ({live} live shards)"),
+            || async {
+                let id = r
+                    .status()
+                    .await
+                    .disk(&label)
+                    .and_then(|d| d.id)
+                    .ok_or_else(|| format!("{label} has no map id"))?;
+                azctl(&["disk", "state", &id.to_string(), "draining"]).await?;
+                apply().await.map(|_| "applied".to_string())
+            },
+        )
+        .await;
+    // at 5 shards a second: a settle across groups with batched drops does several times that at
+    // this latency (four reads at once, one synced batch per window); one stray at a time with a
+    // synced drop each takes over 0.4 s a shard
+    let limit = Duration::from_secs((live / 5).max(60) + 30);
+    suite
+        .run(
+            &format!(
+                "R12: the drain settles at least 5 shards a second ({live} within {} s)",
+                limit.as_secs()
+            ),
+            || async {
+                let deadline = started + limit;
+                loop {
+                    let left = sv::disk_life(&r.node, &label).await.and_then(|d| d.live);
+                    if left == Some(0) {
+                        return Ok(format!("drained in {} s", started.elapsed().as_secs()));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!(
+                            "{left:?} of {live} live shards left after {} s",
+                            limit.as_secs()
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "R12: a stray dropped by the drain is not logged as a bad shard",
+            || async {
+                // the heartbeat ships the events within seconds
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let n = events_count(r.dev(), "shard_forgotten", since).await?;
+                if n == 0 {
+                    Ok("no shard_forgotten".to_string())
+                } else {
+                    Err(format!(
+                        "{n} shard_forgotten WARNs (\"is bad: marked void, to be rebuilt\") for a healthy drain"
+                    ))
+                }
+            },
+        )
+        .await;
+    let _ = sv::disk_fault(&r.node, &label, json!({})).await;
+    suite
+        .run("every seeded object reads back", || r.reads_back(&objs))
+        .await;
+}
+
+// ---- R14 ----------------------------------------------------------------------------------------
+
+async fn r14(r: &Run<'_>, suite: &mut Suite) {
+    // the copy holds the first half; the second half is written while its target refuses, so it
+    // stays inside the copier's lag (and is set aside once its chunks are lost)
+    let copied = seed_step_in(r, suite, "copied", 800, 1024).await;
+    suite
+        .run("the copy holds them", || {
+            wait_copied(r, Duration::from_secs(600))
+        })
+        .await;
+    suite
+        .run("the off-site target refuses every request", || {
+            dav_fault(json!({"status": 503}))
+        })
+        .await;
+    let _uncopied = seed_step_in(r, suite, "uncopied", 800, 1024).await;
+    suite.run("pause repair", || r.pause_repair(true)).await;
+    for label in r.pick(3) {
+        suite
+            .run(&format!("{label} dies"), || async {
+                sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": label})).await?;
+                Ok("out".to_string())
+            })
+            .await;
+    }
+    suite
+        .run("the off-site target answers again", || dav_fault(json!({})))
+        .await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
+    suite
+        .run("more than 64 chunks are counted lost", || async {
+            let deadline = Instant::now() + Duration::from_secs(240);
+            loop {
+                let _ = r.repair_now().await;
+                if let Ok(h) = r.pg_report().await {
+                    if h.lost_chunks > 64 {
+                        return Ok(format!("{} lost", h.lost_chunks));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("only {} chunks lost after 240 s", h.lost_chunks));
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        })
+        .await;
+    suite
+        .run(
+            &format!(
+                "R14: every one of the {} objects the copy holds reads back within 10 minutes",
+                copied.len()
+            ),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                loop {
+                    // one GET each, no retries: a pass of 800 reads takes seconds
+                    let got = reads_back_via(r, &r.cx.target.client, &copied).await;
+                    if got.is_ok() || Instant::now() > deadline {
+                        return got;
+                    }
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+            },
+        )
+        .await;
+}
+
+// ---- R19 ----------------------------------------------------------------------------------------
+
+async fn r19(r: &Run<'_>, suite: &mut Suite) {
+    let nodes = r.dev().nodes.clone();
+    let Some(first) = nodes.first().cloned() else {
+        suite.add("a first server", Instant::now(), Err("none".into()));
+        return;
+    };
+    suite
+        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .await;
+    let victim = nodes.iter().skip(1).last().cloned();
+    let Some(victim) = victim else {
+        suite.add(
+            "three servers",
+            Instant::now(),
+            Err(format!("{} nodes", nodes.len())),
+        );
+        return;
+    };
+    let c = client_of(r, &first);
+    let key = format!("chaos-store/{}/big", r.sc.name);
+    let body = pattern(&key, 64 << 20);
+    let hash = *blake3::hash(&body).as_bytes();
+    suite
+        .run("a 64 MiB object, written through n1", || {
+            put_via(r, &c, &key, body)
+        })
+        .await;
+    suite
+        .run(&format!("{} is frozen (SIGSTOP)", victim.name), || async {
+            dh::signal_node(&victim, "STOP");
+            // the leader counts a server down after about 13 s without its heartbeat
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            Ok("frozen 25 s".to_string())
+        })
+        .await;
+    suite
+        .run(
+            "R19: the object reads back through n1 within 30 s while the server is frozen",
+            || async {
+                let t = &r.cx.target;
+                let started = Instant::now();
+                let got = tokio::time::timeout(
+                    Duration::from_secs(300),
+                    send(&t.http, c.get_object((t.now)(), &key, None, vec![])),
+                )
+                .await;
+                let secs = started.elapsed().as_secs();
+                match got {
+                    Ok(Ok((200, _, b))) if blake3::hash(&b).as_bytes() == &hash => {
+                        if secs <= 30 {
+                            Ok(format!("{secs} s"))
+                        } else {
+                            Err(format!(
+                                "{secs} s for 64 MiB: each chunk waited out the frozen server"
+                            ))
+                        }
+                    }
+                    Ok(Ok((200, _, _))) => Err("WRONG BYTES".into()),
+                    Ok(Ok((st, _, b))) => Err(format!("{st} {} after {secs} s", s3_error(&b))),
+                    Ok(Err(e)) => Err(format!("{e:#} after {secs} s")),
+                    Err(_) => Err("no answer in 300 s".into()),
+                }
+            },
+        )
+        .await;
+    suite
+        .run(&format!("{} thaws", victim.name), || async {
+            dh::signal_node(&victim, "CONT");
+            if super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                Ok("healthy".to_string())
+            } else {
+                Err("not healthy 120 s after the thaw".to_string())
+            }
+        })
+        .await;
+}
+
+// ---- R23 ----------------------------------------------------------------------------------------
+
+async fn r23(r: &Run<'_>, suite: &mut Suite) {
+    let nodes = r.dev().nodes.clone();
+    let Some(first) = nodes.first().cloned() else {
+        suite.add("a first server", Instant::now(), Err("none".into()));
+        return;
+    };
+    // the bucket's own server leads: a leader of another block refuses at once (R03), which
+    // would hide the hold
+    suite
+        .run("n1 leads the metadata group", || lead_on(r.dev(), &first))
+        .await;
+    suite
+        .run("every server's cluster calls are blackholed", || async {
+            for n in &nodes {
+                dh::set_fault(n, json!({"blackhole_peers": true})).await?;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Ok(format!("{} servers cut off", nodes.len()))
+        })
+        .await;
+    suite
+        .run(
+            "R23: a PUT straight to the cut-off leader is answered within 15 s",
+            || async {
+                let t = &r.cx.target;
+                let c = client_of(r, &first);
+                let key = format!("chaos-store/{}/held", r.sc.name);
+                let started = Instant::now();
+                let got = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    send(&t.http, c.put_object((t.now)(), &key, pattern(&key, 4096), "", vec![])),
+                )
+                .await;
+                let secs = started.elapsed().as_secs();
+                match got {
+                    Ok(Ok((st, _, b))) if secs <= 15 => {
+                        Ok(format!("{st} {} after {secs} s", s3_error(&b)))
+                    }
+                    Ok(Ok((st, _, _))) => Err(format!("{st} only after {secs} s")),
+                    Ok(Err(e)) if secs <= 15 => Ok(format!("{e:#} after {secs} s")),
+                    Ok(Err(e)) => Err(format!("{e:#} only after {secs} s")),
+                    Err(_) => Err(
+                        "no answer in 60 s: the leader holds the PUT for as long as the partition lasts"
+                            .into(),
+                    ),
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the partition heals", || async {
+            for n in &nodes {
+                dh::set_fault(n, json!({"blackhole_peers": false})).await?;
+            }
+            wait_leader(r.dev(), Duration::from_secs(60)).await
+        })
+        .await;
+}
+
+// ---- R24 ----------------------------------------------------------------------------------------
+
+/// One raw HTTP/1.1 request on its own connection: the signed request's head, then its body.
+async fn raw_request(
+    port: u16,
+    req: &azlin_proto::s3req::SignedRequest,
+) -> Result<tokio::net::TcpStream, String> {
+    use tokio::io::AsyncWriteExt;
+    let rest = req
+        .url
+        .split_once("://")
+        .map(|(_, r)| r)
+        .unwrap_or(&req.url);
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let mut head = format!("{} {path} HTTP/1.1\r\nhost: {host}\r\n", req.method);
+    for (k, v) in &req.headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|e| e.to_string())?;
+    s.write_all(head.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    if !req.body.is_empty() {
+        s.write_all(&req.body).await.map_err(|e| e.to_string())?;
+    }
+    Ok(s)
+}
+
+/// Reads a response's head: (status, content-length, body bytes read past the head).
+async fn read_head(s: &mut tokio::net::TcpStream) -> Result<(u16, Option<u64>, u64), String> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut chunk))
+            .await
+            .map_err(|_| "no response head in 30 s".to_string())?
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("closed before the response head".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let status = head
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0);
+            let len = head.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<u64>().ok())
+                    .flatten()
+            });
+            return Ok((status, len, (buf.len() - end - 4) as u64));
+        }
+        if buf.len() > 64 * 1024 {
+            return Err("a response head over 64 KiB".into());
+        }
+    }
+}
+
+/// Reads what is left of a response as fast as it comes: the body bytes until the node closes
+/// the connection or nothing comes for 15 s.
+async fn drain_body(s: &mut tokio::net::TcpStream) -> u64 {
+    use tokio::io::AsyncReadExt;
+    let mut chunk = vec![0u8; 256 * 1024];
+    let mut n = 0u64;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(15), s.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return n,
+            Ok(Ok(got)) => n += got as u64,
+        }
+    }
+}
+
+async fn r24(r: &Run<'_>, suite: &mut Suite) {
+    const SIZE: usize = 32 << 20;
+    const READERS: usize = 32;
+    let c = client_of(r, &r.node);
+    let key = format!("chaos-store/{}/big", r.sc.name);
+    suite
+        .run("a 32 MiB object", || {
+            put_via(r, &c, &key, pattern(&key, SIZE))
+        })
+        .await;
+    let small = format!("chaos-store/{}/small", r.sc.name);
+    suite
+        .run("a small object", || {
+            put_via(r, &c, &small, pattern(&small, 4096))
+        })
+        .await;
+    let mut conns = Vec::new();
+    suite
+        .run(
+            &format!("{READERS} clients GET it, read the head and stop reading"),
+            || async {
+                let t = &r.cx.target;
+                for _ in 0..READERS {
+                    let req = c.get_object((t.now)(), &key, None, vec![]);
+                    let mut s = raw_request(r.node.s3, &req).await?;
+                    let (st, len, _) = read_head(&mut s).await?;
+                    if st != 200 {
+                        return Err(format!("GET {st}"));
+                    }
+                    conns.push((s, len));
+                }
+                Ok(format!("{} stalled", conns.len()))
+            },
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    suite
+        .run("other GETs keep working meanwhile", || async {
+            let t = &r.cx.target;
+            let got = tokio::time::timeout(
+                Duration::from_secs(10),
+                send(&t.http, c.get_object((t.now)(), &small, None, vec![])),
+            )
+            .await;
+            match got {
+                Ok(Ok((200, _, _))) => Ok("200".to_string()),
+                Ok(Ok((st, _, b))) => Err(format!("{st} {}", s3_error(&b))),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                Err(_) => Err("no answer in 10 s".into()),
+            }
+        })
+        .await;
+    // two minutes in all since the heads: a send deadline has ended every stalled response
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    suite
+        .run(
+            "R24: the node ended every stalled response within 2 minutes",
+            || async {
+                let mut whole = 0;
+                let mut ended = 0;
+                for (s, len) in conns.iter_mut() {
+                    let got = drain_body(s).await;
+                    let want = len.unwrap_or(SIZE as u64);
+                    if got + 1024 * 1024 >= want {
+                        whole += 1;
+                    } else {
+                        ended += 1;
+                    }
+                }
+                if whole == 0 {
+                    Ok(format!("{ended} responses ended by the node"))
+                } else {
+                    Err(format!(
+                        "{whole} of {} stalled responses were still open after 150 s and went on to deliver the whole object",
+                        whole + ended
+                    ))
+                }
+            },
+        )
+        .await;
+}
+
+// ---- R26 ----------------------------------------------------------------------------------------
+
+async fn r26(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 300, 64 * 1024).await;
+    suite.run("pause repair", || r.pause_repair(true)).await;
+    let mut epoch = 0u64;
+    suite
+        .run("5 disks join the free bays in one signed epoch", || async {
+            let labels: Vec<String> = (12..17).map(|n| format!("azlin-data{n}")).collect();
+            disks_confirm(r, &labels).await?;
+            epoch = apply().await?["result"]["epoch"].as_u64().unwrap_or(0);
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while r.status().await.map_epoch < epoch {
+                if Instant::now() > deadline {
+                    return Err(format!("the node does not hold epoch {epoch} after 120 s"));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Ok(format!("epoch {epoch}"))
+        })
+        .await;
+    // before the restart the engine knows the earlier epoch: nothing is counted lost
+    suite
+        .run("before the restart no group is counted lost", || async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = r.repair_now().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let h = r.pg_report().await?;
+            if h.lost_chunks == 0 {
+                Ok(format!("{:?}", h.histogram))
+            } else {
+                Err(format!("{} chunks lost before any restart", h.lost_chunks))
+            }
+        })
+        .await;
+    let since = azinit::util::now();
+    suite
+        .run("the node restarts mid-backfill", || restart(r))
+        .await;
+    suite
+        .run(
+            "R26: after the restart no group and no chunk is counted lost",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(120);
+                let mut worst = 0u64;
+                let mut seen = String::new();
+                while Instant::now() < deadline {
+                    let _ = r.repair_now().await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let st = r.status().await;
+                    let lost_pgs = st.pgs_at("lost");
+                    let lost_chunks = r.pg_report().await.map(|h| h.lost_chunks).unwrap_or(0);
+                    if lost_pgs.max(lost_chunks) > worst {
+                        worst = lost_pgs.max(lost_chunks);
+                        seen = format!("{lost_pgs} groups and {lost_chunks} chunks lost, PGs {:?}", st.pgs);
+                    }
+                }
+                if worst == 0 {
+                    Ok("none lost in 120 s".to_string())
+                } else {
+                    Err(format!(
+                        "{seen}: the earlier epoch was forgotten with the restart, so the old homes' shards did not count"
+                    ))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("R26: no piece_lost since the restart", || async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let n = events_count(r.dev(), "piece_lost", since).await?;
+            if n == 0 {
+                Ok("none".to_string())
+            } else {
+                Err(format!("{n} piece_lost events (a false chunks-lost page)"))
+            }
+        })
+        .await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
+    suite
+        .run("the backfill settles", || {
+            sv::wait_settled(r.dev(), epoch, Duration::from_secs(900))
+        })
+        .await;
+    suite
+        .run("every seeded object reads back", || r.reads_back(&objs))
+        .await;
+}
+
+// ---- R34 ----------------------------------------------------------------------------------------
+
+/// The shards a disk holds, as its volumes show them (0 when its shard directory is gone).
+fn shards_on(dir: &Path) -> usize {
+    needles(dir)
+        .map(|v| v.iter().filter(|(_, _, h)| !h.is_tombstone()).count())
+        .unwrap_or(0)
+}
+
+async fn r34(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 20, 64 * 1024).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let dir = r.disk_dir(&label);
+    let before = shards_on(&dir);
+    suite
+        .run(
+            "the node restarts with no map: its cache removed, the control database down",
+            || async {
+                if before == 0 {
+                    return Err(format!("{label} holds no shard"));
+                }
+                r.stop().await?;
+                dh::stop_sqld();
+                let mut gone = 0;
+                for f in find_files(Path::new(&r.node.dir), azinit::s3d::map::MAP_FILE) {
+                    std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+                    gone += 1;
+                }
+                r.start()?;
+                // the admin port answers long before a map could load
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while dh::admin_json(&r.node, "/admin/status").await.is_null() {
+                    if Instant::now() > deadline {
+                        return Err("the admin port does not answer 60 s after the start".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Ok(format!(
+                    "{gone} cached maps removed; {before} shards on {label}"
+                ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            &format!("R34: a burn-in with wipe of {label} is refused while it holds shards"),
+            || async {
+                let rows = wait_disk_rows(&r.node, Duration::from_secs(120)).await?;
+                let tag = rows
+                    .iter()
+                    .find(|(l, _)| *l == label)
+                    .map(|(_, t)| t.clone())
+                    .ok_or_else(|| format!("the disk monitor does not report {label}"))?;
+                let body = json!({"disk": label, "confirm": tag, "wipe": true});
+                let answer = dh::admin_post(&r.node, "/admin/disks/burnin", body).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let after = shards_on(&dir);
+                match answer {
+                    Err(e) if after == before => Ok(format!("refused ({e}); {after} shards kept")),
+                    Err(e) => Err(format!("refused ({e}), but {after} of {before} shards are left")),
+                    Ok(a) => Err(format!(
+                        "accepted ({}): {after} of {before} shards left on {label}; the node had no map and counted them as 0",
+                        super::super::truncate(&a, 120)
+                    )),
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the control database and the node back", || async {
+            let _ =
+                dh::admin_post(&r.node, "/admin/disks/burnin-abort", json!({"disk": label})).await;
+            dh::start_sqld().map_err(|e| format!("{e:#}"))?;
+            restart(r).await
+        })
+        .await;
+    suite
+        .run("every seeded object reads back", || r.reads_back(&objs))
+        .await;
+}
+
+// ---- R45 ----------------------------------------------------------------------------------------
+
+/// The lifecycle of the disk `tag`'s `disk_states` row in Turso; None without a row.
+async fn turso_lifecycle(r: &Run<'_>, tag: &str) -> Result<Option<String>, String> {
+    let rows = r
+        .dev()
+        .ctl()
+        .rows(
+            "select lifecycle from disk_states where node_id = ? and disk_tag = ?",
+            azlin_proto::args![r.node.id, tag],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.first().and_then(|row| row.get("lifecycle")).cloned())
+}
+
+async fn r45(r: &Run<'_>, suite: &mut Suite) {
+    use azlin_proto::disklife::Lifecycle;
+    let _objs = seed_step(r, suite, 10, 64 * 1024).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let dir = r.disk_dir(&label);
+    let mut tag = String::new();
+    suite
+        .run(&format!("{label}'s row is in Turso"), || async {
+            let rows = wait_disk_rows(&r.node, Duration::from_secs(120)).await?;
+            tag = rows
+                .iter()
+                .find(|(l, _)| *l == label)
+                .map(|(_, t)| t.clone())
+                .ok_or_else(|| format!("the disk monitor does not report {label}"))?;
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                if let Some(l) = turso_lifecycle(r, &tag).await? {
+                    return Ok(l);
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("no disk_states row for {tag} after 90 s"));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    suite
+        .run("the control database stops", || async {
+            dh::stop_sqld();
+            Ok("stopped".to_string())
+        })
+        .await;
+    let mut counter = 0u64;
+    suite
+        .run(
+            &format!("{label}'s SMART 5 climbs until the monitor advises a drain"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                loop {
+                    counter += 25;
+                    write_health(&dir, &health(good_identity(), smart_with(5, counter)))?;
+                    dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let row = sv::disk_life(&r.node, &label).await;
+                    if row
+                        .as_ref()
+                        .is_some_and(|d| d.lifecycle == Lifecycle::DrainAdvised)
+                    {
+                        return Ok(format!("drain advised at SMART 5 = {counter}"));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!(
+                            "no drain advice after 600 s: {:?}",
+                            row.map(|d| d.lifecycle)
+                        ));
+                    }
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the control database is back", || async {
+            dh::start_sqld()
+                .map(|()| "started".to_string())
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await;
+    suite
+        .run(
+            "R45: the changed row reaches Turso within 2 minutes of its return",
+            || async {
+                // the counter stays where it is: every look from now on computes the same row
+                let deadline = Instant::now() + Duration::from_secs(120);
+                let mut seen = None;
+                while Instant::now() < deadline {
+                    let _ = dh::set_fault(&r.node, json!({"smart_report_now": true})).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    seen = turso_lifecycle(r, &tag).await.ok().flatten();
+                    if seen.as_deref() == Some(Lifecycle::DrainAdvised.as_str()) {
+                        return Ok("drain-advised in Turso".to_string());
+                    }
+                }
+                Err(format!(
+                    "Turso still says {seen:?} 120 s after it came back: the row whose upload failed counts as written"
+                ))
+            },
+        )
+        .await;
+    let _ = write_health(&dir, &health(good_identity(), smart_with(5, 0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_open_row_names_a_scenario_and_every_name_is_unique() {
+        for (name, why) in OPEN.iter().chain(super::super::review27_offsite::OPEN) {
+            assert!(find(name).is_some(), "{name} is open but no scenario");
+            let id = name.split('-').next().unwrap_or("").to_ascii_uppercase();
+            assert!(why.starts_with(&format!("{id} open: ")), "{name}: {why}");
+        }
+        let mut names: Vec<&str> = all().map(|s| s.name).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before, "a scenario name twice");
+        for s in all() {
+            assert!(
+                super::super::CATALOGUE.iter().all(|o| o.name != s.name),
+                "{} is in the store catalogue too",
+                s.name
+            );
+            assert!(
+                s.name.len() > 4
+                    && s.name.starts_with('r')
+                    && s.name[1..3].chars().all(|c| c.is_ascii_digit())
+                    && &s.name[3..4] == "-",
+                "{}: review27 scenarios are named rNN-*",
+                s.name
+            );
+        }
+    }
+
+    /// The index lists every regression scenario, so a fix lane finds the test of its finding.
+    #[test]
+    fn every_scenario_is_in_the_review27_index() {
+        let doc = include_str!("../../../../../../docs/REVIEW27-TESTS.md");
+        let missing: Vec<&str> = all()
+            .map(|s| s.name)
+            .filter(|n| !doc.contains(&format!("`{n}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not in docs/REVIEW27-TESTS.md: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_scenario_is_pending_unless_it_is_asked_for() {
+        // the environment of the test process does not name any (CI sets nothing)
+        if crate::ctx::var(RUN_OPEN_ENV).is_ok() {
+            return;
+        }
+        let why = open("r01-meta-disk-unmounted").expect("R01 is open");
+        assert!(why.starts_with("the R01 fix (R01 open: "), "{why}");
+        assert_eq!(open("three-disks-die"), None);
+    }
+}

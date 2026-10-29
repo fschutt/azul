@@ -8,13 +8,20 @@
 #   tests/chaos-catalogue.sh store 0 1      # from iso/, the whole store catalogue in one go
 #   tests/chaos-catalogue.sh block 3 8      # the fourth of eight shares of the block catalogue
 #   ONLY="power-cut disk-returns" tests/chaos-catalogue.sh store 0 1
+#   tests/chaos-catalogue.sh review27 0 1   # REVIEW27's regression scenarios (rNN-*) alone
+#
+# `review27` is the store table's `rNN-*` rows: one regression scenario per REVIEW27 finding
+# (docs/REVIEW27-TESTS.md). The store catalogue runs them too. A scenario of a finding that is still
+# open is pending ("pending: needs the RNN fix (RNN open: ...)") without an environment brought up;
+# AZLIN_CHAOS_RUN_OPEN=all (or names / R-ids, separated by spaces or commas) runs them anyway, as a
+# fix lane does to see its scenario fail before the fix and pass after it.
 #
 # Each scenario's output goes to $OUT/<scenario>.log (its environment's logs next to it when it
 # failed), one line per scenario to $OUT/summary.txt. The exit code is the number of scenarios that
 # did not pass; one of a phase not built yet is counted apart as pending, as the full run lists
 # it. Only the environments this script brought up are taken down, by `azctl dev down`.
 set -u
-kind=${1:?store or block} share=${2:?the share, from 0} shares=${3:?the number of shares}
+kind=${1:?store, block or review27} share=${2:?the share, from 0} shares=${3:?the number of shares}
 AZCTL=${AZCTL:-./target/release/azctl}
 OUT=${OUT:-chaos-logs/$kind-$share}
 STATE=${STATE:-$PWD/dev/chaos-state}
@@ -26,9 +33,10 @@ mkdir -p "$OUT"
 list=$("$AZCTL" test chaos --list) || exit 1
 case $kind in
   store) names=$(awk '/^store scenario/ {on = 1; next} on && NF {print $1}' <<<"$list") ;;
+  review27) names=$(awk '/^store scenario/ {on = 1; next} on && NF {print $1}' <<<"$list" | grep -E '^r[0-9][0-9]-') ;;
   # the block table's columns: the name, "yes" when it needs the fault proxy, what it does
   block) names=$(awk '/^scenario / {on = 1; next} on && !NF {exit} on {print $1 ($2 == "yes" ? ":proxy" : "")}' <<<"$list") ;;
-  *) echo "the catalogue is store or block, not $kind" >&2; exit 2 ;;
+  *) echo "the catalogue is store, block or review27, not $kind" >&2; exit 2 ;;
 esac
 [ -n "$names" ] || { echo "azctl test chaos --list named no $kind scenarios" >&2; exit 1; }
 # $ONLY (names separated by spaces) narrows the catalogue to those scenarios
@@ -46,7 +54,7 @@ for entry in $names; do
   [ "$mine" = 1 ] || continue
   sc=${entry%:proxy}
   args=(test chaos --processes --scenario "$sc")
-  [ "$kind" = store ] && args+=(--store)
+  [ "$kind" != block ] && args+=(--store)
   [ "$entry" != "$sc" ] && args+=(--fault-proxy)
   rm -rf "$STATE"
   mkdir -p "$STATE"

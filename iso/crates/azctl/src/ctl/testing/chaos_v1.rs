@@ -34,6 +34,10 @@ use super::store_view::{self as sv, feature as f, kind as k};
 use super::{send, Suite};
 
 mod ops;
+/// REVIEW27's regression scenarios (`rNN-*`), with the open findings' pending markers.
+pub mod review27;
+/// REVIEW27's off-site restore scenarios (R15, R44), listed through [`review27`].
+mod review27_offsite;
 
 /// Which shape of cluster a scenario runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1315,7 +1319,10 @@ const LOCAL_FILES: &[&str] = &[
 ];
 
 pub fn find(name: &str) -> Option<&'static StoreScenario> {
-    CATALOGUE.iter().find(|s| s.name == name)
+    CATALOGUE
+        .iter()
+        .find(|s| s.name == name)
+        .or_else(|| review27::find(name))
 }
 
 pub fn list() {
@@ -1325,7 +1332,7 @@ pub fn list() {
         "stage",
         "needs"
     );
-    for s in CATALOGUE {
+    for s in CATALOGUE.iter().chain(review27::all()) {
         say!(
             "{:<30} {:<5} {:<40} {}",
             s.name,
@@ -1338,6 +1345,10 @@ pub fn list() {
 
 /// What features a scenario misses on this environment, in words; empty when it can run.
 pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
+    // a regression scenario of an open REVIEW27 finding waits for its fix
+    if let Some(why) = review27::open(sc.name) {
+        return why;
+    }
     // a feature shows in the node's reports once its loop has run: the disk monitor's rows, the
     // PG engine's report; give a fresh stack a minute before calling one missing
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -1607,7 +1618,11 @@ async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Resu
 pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
     let mut run = Vec::new();
     let mut waiting = Vec::new();
-    for sc in CATALOGUE.iter().filter(|s| !quick || s.quick) {
+    for sc in CATALOGUE
+        .iter()
+        .chain(review27::all())
+        .filter(|s| !quick || s.quick)
+    {
         let why = pending(dev, sc).await;
         if why.is_empty() {
             run.push(sc.name);
@@ -2521,6 +2536,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "oversized-put" => ops::oversized(r, suite).await,
         "slow-readers" => ops::slow_readers(r, suite).await,
         "memory-pressure" => ops::memory_pressure(r, suite).await,
+        name if review27::find(name).is_some() => review27::own(r, suite).await,
         other => {
             suite.add(
                 "a body for the scenario",

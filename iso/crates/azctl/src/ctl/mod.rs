@@ -8968,6 +8968,19 @@ fn stage0_env() {
 
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     use testing::chaos;
+    // a regression scenario of an open REVIEW27 finding is pending until its fix lands: reported
+    // as the catalogue reports a pending scenario, without bringing an environment up for it
+    if let Some(name) = o.scenario.as_deref() {
+        if let Some(why) = testing::chaos_v1::review27::open(name) {
+            let mut suite = testing::Suite::new(&format!("chaos-store/{name}"));
+            suite.add(
+                "the environment has what the scenario needs",
+                std::time::Instant::now(),
+                Err(format!("pending: needs {why}")),
+            );
+            return Ok(testing::summary(&[suite]));
+        }
+    }
     let started_here = !o.no_up && !dev::dev_json_path().exists();
     // the v1 store starts at stage 0: one server, 4+2 over its 12 disks
     let v1_scenario = o
@@ -8975,7 +8988,12 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         .as_deref()
         .is_some_and(|n| testing::chaos_v1::find(n).is_some());
     let v1 = o.store || v1_scenario;
-    if started_here && v1 {
+    // a scenario of the production layout keeps the metadata group on the first data disk
+    let no_ssd = o
+        .scenario
+        .as_deref()
+        .is_some_and(testing::chaos_v1::review27::without_meta_ssd);
+    if started_here && v1 && !no_ssd {
         stage0_env();
     }
     if started_here {
