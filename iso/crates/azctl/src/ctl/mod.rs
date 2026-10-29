@@ -112,6 +112,8 @@ mod map_tests;
 #[cfg(test)]
 mod prices_tests;
 #[cfg(test)]
+mod provider_names_tests;
+#[cfg(test)]
 mod review_tests;
 // a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
 #[cfg(test)]
