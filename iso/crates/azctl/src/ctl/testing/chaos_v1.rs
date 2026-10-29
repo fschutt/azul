@@ -2554,14 +2554,31 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
                 .map(|()| "taken".to_string())
         })
         .await;
-    tokio::time::sleep(r.cx.hold(5)).await;
-    let st = r.status().await;
-    let lost = st.pgs_at("lost");
-    suite.add(
-        "PGs below 4 of 6 (about 9 % of the PGs that hold chunks)",
-        Instant::now(),
-        Ok(format!("{lost} lost of {:?}", st.pgs)),
-    );
+    // a PG engine pass must have seen the deaths before the worst moment is judged: wait for
+    // one that counts groups below 4 of 6 (REVIEW27 R46: a sample 5 s after the deaths came
+    // before any pass and read "0 lost", and the check passed anyway)
+    suite
+        .run(
+            "PGs below 4 of 6 (about 9 % of the PGs that hold chunks)",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(180);
+                loop {
+                    let st = r.status().await;
+                    let lost = st.pgs_at("lost");
+                    if lost > 0 {
+                        return Ok(format!("{lost} lost of {:?}", st.pgs));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!(
+                            "no pass counted a PG below 4 of 6 within 180 s: {:?}",
+                            st.pgs
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            },
+        )
+        .await;
     worst_moment(r, suite).await;
     suite.run("resume repair", || r.pause_repair(false)).await;
     suite
