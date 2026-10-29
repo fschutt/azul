@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use azlin_proto::needle::shard_needle_size;
 use azlin_proto::shard::{PgDigest, ShardKey, MAX_LIST};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
 use super::volume::Found;
 
@@ -164,10 +164,32 @@ fn db(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
 
+/// Why an index found at open is not used as it is.
+enum Unusable {
+    /// It is damaged (its integrity check fails, SQLite calls it corrupt or no database) or of
+    /// another layout: it is moved aside and the index comes back from its copy or the volumes.
+    Broken(String),
+    /// It could not be read right now (no file descriptor left, an I/O error, a lock): it is
+    /// kept as it is, the disk stays out, and the next open tries it again. Throwing a good
+    /// index away for that would cost a restore from the copy (R02) or a rebuild of about a day.
+    Now(io::Error),
+}
+
+/// An error met while opening or checking an index, sorted into [`Unusable`].
+fn unusable(e: rusqlite::Error, path: &Path, what: &str) -> Unusable {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+            Unusable::Broken(format!("{what}: {e}"))
+        }
+        _ => Unusable::Now(io::Error::other(format!("{}: {what}: {e}", path.display()))),
+    }
+}
+
 impl Index {
     /// Opens the index at `path`. The flag says it must be rebuilt from the volumes: there was no
     /// index yet, or the old one failed its integrity check or has another layout (it is moved
-    /// aside as `<name>.broken-<time>` and an event says so).
+    /// aside as `<name>.broken-<time>` and an event says so). An index that cannot be read right
+    /// now (an error that does not say it is damaged) is an error, and stays as it is.
     pub fn open(path: &Path, cfg: IndexConfig) -> io::Result<(Index, bool)> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -175,7 +197,8 @@ impl Index {
         if path.exists() {
             match Index::open_checked(path, cfg) {
                 Ok(ix) => return Ok((ix, false)),
-                Err(why) => {
+                Err(Unusable::Now(e)) => return Err(e),
+                Err(Unusable::Broken(why)) => {
                     crate::event!(
                         log::Level::Error,
                         "shard_index",
@@ -202,40 +225,33 @@ impl Index {
         Index::connect(path, cfg)
     }
 
-    fn open_checked(path: &Path, cfg: IndexConfig) -> Result<Index, String> {
-        let ix = Index::connect(path, cfg).map_err(|e| e.to_string())?;
-        let check: String = ix
-            .conn
+    fn open_checked(path: &Path, cfg: IndexConfig) -> Result<Index, Unusable> {
+        let conn = connection(path, cfg).map_err(|e| unusable(e, path, "open"))?;
+        let check: String = conn
             .query_row("pragma quick_check", [], |r| r.get(0))
-            .map_err(|e| format!("integrity check: {e}"))?;
+            .map_err(|e| unusable(e, path, "integrity check"))?;
         if check != "ok" {
-            return Err(format!("integrity check: {check}"));
+            return Err(Unusable::Broken(format!("integrity check: {check}")));
         }
-        let version: Option<i64> = ix
-            .conn
+        let version: Option<i64> = conn
             .query_row("select value from meta where key = 'schema'", [], |r| {
                 r.get(0)
             })
             .optional()
-            .map_err(|e| format!("schema: {e}"))?;
+            .map_err(|e| unusable(e, path, "schema"))?;
         if version != Some(SCHEMA_VERSION) {
-            return Err(format!("layout {version:?}, not {SCHEMA_VERSION}"));
+            return Err(Unusable::Broken(format!(
+                "layout {version:?}, not {SCHEMA_VERSION}"
+            )));
         }
-        Ok(ix)
+        Ok(Index {
+            conn,
+            path: path.to_path_buf(),
+        })
     }
 
     fn connect(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
-        let conn = crate::util::sqlite::open(path).map_err(db)?;
-        conn.busy_timeout(Duration::from_secs(30)).map_err(db)?;
-        // never memory-mapped: the index may lie on the data disk itself, and a page-in from a
-        // disk that vanished cannot fail with an error, only with SIGBUS for the whole node
-        conn.execute_batch(&format!(
-            "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; \
-             pragma cache_size = -{}; pragma mmap_size = 0;",
-            cfg.cache_kib
-        ))
-        .map_err(db)?;
-        conn.execute_batch(SCHEMA).map_err(db)?;
+        let conn = connection(path, cfg).map_err(db)?;
         Ok(Index {
             conn,
             path: path.to_path_buf(),
@@ -606,6 +622,21 @@ impl Index {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// A connection to the index at `path`, set up and with its tables there.
+fn connection(path: &Path, cfg: IndexConfig) -> rusqlite::Result<Connection> {
+    let conn = crate::util::sqlite::open(path)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    // never memory-mapped: the index may lie on the data disk itself, and a page-in from a disk
+    // that vanished cannot fail with an error, only with SIGBUS for the whole node
+    conn.execute_batch(&format!(
+        "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; \
+         pragma cache_size = -{}; pragma mmap_size = 0;",
+        cfg.cache_kib
+    ))?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
 }
 
 /// A stored integer that is never negative, as the unsigned number it stands for.
