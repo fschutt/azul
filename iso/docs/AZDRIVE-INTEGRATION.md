@@ -9,17 +9,17 @@ types are the same code the server tests use.
 
 | Need | Where | Client call |
 |---|---|---|
-| Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
+| Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/checkout` on the token server (the paid flow, below); `POST /v1/drives` makes a drive without payment on a dev server only (production answers 404) | `TokenServer::signup(tier, name) -> DriveBundle` (dev servers) |
 | Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
 | Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
-| Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
+| Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | a transient error (`unavailable`, `maintenance`, `delete_paused`) carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
 | Trusted endpoints: a hint (`x-azlin-alt-endpoints`) or a move (`wrong_block`) is followed only to an endpoint the token server's last answer listed (the block, `nodes[].url`, `failover`), never plain http for an https drive; another one makes the drive refresh its view | the client's rule | `failover::TrustedEndpoint` |
 | Map epoch: every S3 request names `x-azlin-map: <epoch>` of the refresh's `map`; a node with a newer map answers 409 `map_stale` with `x-azlin-map: <epoch> <hash>`, the client re-sends once with that epoch and refreshes its view before its next request | s3d `Front::call` | `Failover` + `AzlinDrive` |
 | Read-only reasons: a write to a read-only bucket is refused `read_only_unpaid`, `read_only_lockdown` (someone used the recovery code) or `read_only_operator`, and an unpaid drive still takes its owner's deletes (DeleteObject, DeleteObjects, multipart abort; not during a lockdown or an operator's freeze); the refresh and the status name `read_only_reason`; a lockdown's delete pause is 503 `delete_paused` with the pause's remaining seconds in `Retry-After` | s3d auth, `buckets.read_only_reason` | `user_errors` rows, `DriveStatus::payment_due` |
 | Requests sent twice: only safe or conditional ones are re-sent blind; a CompleteMultipartUpload whose outcome is unknown is checked by the key's ETag (`<md5 of the part md5s>-<n>`), also when the repeat answers `NoSuchUpload` or 412 | the client's rule | `azul_storage::s3::Idempotency` |
 | Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
 | Big files (D16): parallel multipart upload, parallel ranged download | multipart API, `Range` | `Bucket::put` switches to multipart above `2 x part_size`; `get_parallel` |
-| Errors a client can act on | `x-azlin-error` (`turso-stale`, `quota`, `read-only`, `lockdown`, `revoked`, ...), `Retry-After`, `x-amz-request-id` | surfaced in the `anyhow` messages; map them to the §13.9 codes |
+| Errors a client can act on | `x-azlin-error` (the contract's codes: `unavailable`, `quota_exceeded`, `read_only_unpaid`, `read_only_lockdown`, `credentials_revoked`, ...), `Retry-After` with the transient ones, `x-amz-request-id` | surfaced in the `anyhow` messages; map them to the §13.9 codes |
 | Lockdown and restore (§18.7) | `POST /v1/drives/{id}/lockdown`, `POST /v1/drives/{id}/restore` | not wrapped yet (two JSON POSTs with the drive token) |
 
 Tests: `crates/azlin-client/tests/vm.rs` (signup → put/get/list/delete, CAS with one winner, a 23 MiB
@@ -388,7 +388,7 @@ What the app must know besides the format:
   /v1/checkout/{id}/cancel {"issue_key"}` is the cancel button (section 312k BGB).
 - **Another tier** (decision 5): buy `"grant": "period_tokens"` of the new tier (`"upgrade": true`
   for a bigger one: only then is its capacity asked) and redeem its token with `"change_tier":
-  true` (and `"stored_bytes"`, the drive's `x-azlin-used-bytes`). A bigger tier is taken at once:
+  true` (and `"usage_proof"`, the node-signed `x-azlin-usage-proof` of a fresh HeadBucket; the app's own byte count is not read). A bigger tier is taken at once:
   the answer `{"period_until", "tier", "credited_days"}` - the remaining days' worth at the new
   tier's price. A smaller one is refused 409 `change_not_due {"from"}` until a week before the
   period ends and 409 `does_not_fit {"stored", "quota"}` while the data does not fit; the token is
@@ -398,9 +398,9 @@ What the app must know besides the format:
   days after that (AzDrive copies every file to `~/Azlin rescue/<drive>` meanwhile), and is then
   locked (`archived`): nothing is read or written, a refresh is refused `403 drive_archived` with
   the drive's `ArchiveWire` (the device keeps its token, its family does not run out idle), the
-  status names `archive`, and the operator moves its files to an offline disk
-  (`azctl archive`), where they are kept ten years at the least and never deleted by age. The
-  account policy deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
+  status names `archive`. In extreme cases only (the cluster needs the space) the operator moves its
+  files by hand to one offline disk (`azctl archive`): one copy, kept until the drive is restored,
+  never deleted by age. The account policy deletes nothing (V7). AzDrive reminds 30, 7 and 1 days before each step, unless a
   month is kept for the drive, and shows a bar with the exact days while it is unpaid.
 - **Getting a locked drive back**: the owner proves it - `POST /v1/drives/{id}/archive/challenge`
   answers a nonce and an expiry, and `POST /v1/drives/{id}/archive/proof` carries the
