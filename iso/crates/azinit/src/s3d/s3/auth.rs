@@ -316,8 +316,8 @@ pub fn stale_credentials_refusal(caller: &Caller) -> Option<AzlinError> {
     drive_member(caller).then_some(AzlinError::CredentialsStale)
 }
 
-/// Whether an operation only removes data: what an unpaid drive's owner may still do. Deleting
-/// one version is a DeleteObject too.
+/// Whether an operation only removes data: what the owner of an unpaid or operator-frozen
+/// drive may still do. Deleting one version is a DeleteObject too.
 pub fn is_delete(op: &str) -> bool {
     matches!(
         op,
@@ -342,11 +342,12 @@ pub enum WriteGate {
 ///
 /// An unpaid drive takes no new data, but its owner still deletes: deleting never needs the
 /// payment that did not come, and it is how an owner gets back under a smaller plan (rule V7).
-/// A lockdown is the exception: someone used the recovery code, and a thief who locked the owner
-/// out must delete nothing, so its deletes wait out the pause and are told how long, and a freeze
-/// that outlasts the pause still refuses them. An operator's freeze holds deletes too: a bucket
-/// move's final pass copies a source that must not change, and a delete it missed would come
-/// back on the new block. A reason this build does not know holds everything.
+/// An operator's freeze (`azctl bucket set --read-only`, a bucket move's final pass) takes its
+/// owner's deletes the same way (RODEL25, OD21): the move's sweep after the switch deletes on the
+/// new block what the old one deleted meanwhile, so no delete comes back there. A lockdown is
+/// the exception: someone used the recovery code, and a thief who locked the owner out must
+/// delete nothing, so its deletes wait out the pause and are told how long, and a freeze that
+/// outlasts the pause still refuses them. A reason this build does not know holds everything.
 pub fn write_gate(
     op: &str,
     read_only: Option<azlin_proto::control::ReadOnlyWhy>,
@@ -361,21 +362,24 @@ pub fn write_gate(
     }
     match read_only {
         None => WriteGate::Open,
-        Some(ReadOnlyWhy::Unpaid) if is_delete(op) => WriteGate::Open,
+        Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator) if is_delete(op) => WriteGate::Open,
         Some(why) => WriteGate::ReadOnly(why),
     }
 }
 
-/// Whether a read-only credential may still run `op`: the owner's delete on an unpaid drive.
-/// A drive member's credential is minted read-only while its drive is unpaid, so without this
-/// the deletes [`write_gate`] lets through would be refused right after it.
+/// Whether a read-only credential may still run `op`: the owner's delete on an unpaid or an
+/// operator-frozen drive. A drive member's credential is minted read-only while its drive is
+/// unpaid (and an unpaid drive's bucket may be frozen by a move), so without this the deletes
+/// [`write_gate`] lets through would be refused right after it.
 pub fn read_only_owner_deletes(
     op: &str,
     read_only: Option<azlin_proto::control::ReadOnlyWhy>,
     caller: &Caller,
 ) -> bool {
     use azlin_proto::control::ReadOnlyWhy;
-    is_delete(op) && read_only == Some(ReadOnlyWhy::Unpaid) && drive_member(caller)
+    is_delete(op)
+        && matches!(read_only, Some(ReadOnlyWhy::Unpaid | ReadOnlyWhy::Operator))
+        && drive_member(caller)
 }
 
 /// Whether `op` is refused on the old copy of a moved bucket: the copy serves reads and lists,
@@ -625,8 +629,9 @@ impl S3Access for Auth {
                 ));
             }
             if is_write(&op) {
-                // An unpaid drive still takes its owner's deletes; a lockdown keeps them paused
-                // (the client waits out what is left of the pause). See write_gate.
+                // An unpaid or operator-frozen drive still takes its owner's deletes; a lockdown
+                // keeps them paused (the client waits out what is left of the pause). See
+                // write_gate.
                 let read_only = gate_reason(read_only, operator);
                 match write_gate(&op, read_only, row.lockdown_until, now()) {
                     WriteGate::Open => {}
