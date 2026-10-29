@@ -1,0 +1,315 @@
+//! B12: the cold archive's whole cycle on the local stack, once. A drive with files is left
+//! unpaid past its read-only time; the token server's tick locks it; the operator copies it to a
+//! disk (`archive export`), reads the copy back (`archive verify`), drops the live copy
+//! (`archive release-live`, the step that destroys); its owner proves it and pays (the token
+//! server sets it `restore_pending`; here set directly); the operator brings the files back
+//! (`archive import`). Every object then reads back with the drive's own credentials, byte for
+//! byte (its SHA-256 shown) and with its headers.
+//!
+//! `azctl test e2e --only archive` (through `azul_apps_chaos.sh` on the shared Mac).
+
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::args;
+use azlin_proto::s3req::S3Client;
+use serde_json::{json, Value};
+use sha2::Digest;
+
+use super::super::archive;
+use super::super::dev::DevJson;
+use super::{header, send, Suite, Target};
+
+/// Longer than the writable grace and the read-only time together (104 days): the tick locks it.
+const UNPAID_FOR_SECS: i64 = 120 * 86_400;
+
+fn expect(cond: bool, msg: String) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg)
+    }
+}
+
+fn data(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn sha256(b: &[u8]) -> String {
+    let d: [u8; 32] = sha2::Sha256::digest(b).into();
+    azlin_proto::hex(&d)
+}
+
+/// One object the drive holds: its key, bytes, content type and one header of its own.
+#[derive(Clone)]
+struct Obj {
+    key: String,
+    body: Vec<u8>,
+    content_type: &'static str,
+    meta: (&'static str, String),
+}
+
+fn objects() -> Vec<Obj> {
+    vec![
+        Obj {
+            key: "notes/a.txt".into(),
+            body: b"the first note\n".to_vec(),
+            content_type: "text/plain",
+            meta: ("x-amz-meta-azdrive", "n1".into()),
+        },
+        Obj {
+            key: "photos/über ein bild.bin".into(),
+            body: data(1024 * 1024 + 17, 7),
+            content_type: "application/octet-stream",
+            meta: ("x-amz-meta-azdrive", "p2".into()),
+        },
+        Obj {
+            key: "big/nine.bin".into(),
+            body: data(9 * 1024 * 1024 + 3, 9),
+            content_type: "application/octet-stream",
+            meta: ("x-amz-meta-azdrive", "b3".into()),
+        },
+        Obj {
+            key: "empty".into(),
+            body: Vec::new(),
+            content_type: "application/octet-stream",
+            meta: ("x-amz-meta-azdrive", "e4".into()),
+        },
+    ]
+}
+
+/// The S3 client of a signup's drive.
+fn drive_client(signup: &Value) -> S3Client {
+    let c = &signup["credentials"];
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+        session_token: c["session_token"].as_str().unwrap_or("").into(),
+        expires_at: 0,
+    };
+    S3Client::new(
+        signup["drive"]["location"]["endpoint"]
+            .as_str()
+            .unwrap_or(""),
+        signup["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+        &creds,
+    )
+}
+
+fn now() -> i64 {
+    azinit::util::now()
+}
+
+pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
+    let mut s = Suite::new("archive-cycle");
+    let ctl = super::super::dev::dev_ctl(d);
+    let http = t.http.clone();
+    // (drive id, signup answer)
+    let drive = Arc::new(Mutex::new((String::new(), Value::Null)));
+    let disk = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            s.run("a folder for the archive disk", || async {
+                Err(e.to_string())
+            })
+            .await;
+            return s;
+        }
+    };
+    let archived_at = Arc::new(Mutex::new(std::path::PathBuf::new()));
+    let want = objects();
+
+    s.run("a drive signs up and holds files", || async {
+        let r = http
+            .post(format!("{token_url}/v1/drives"))
+            .json(&json!({"tier": "100GB"}))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let st = r.status().as_u16();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        expect(st == 201, format!("signup {st}: {v}"))?;
+        let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+        let c = drive_client(&v);
+        for o in &want {
+            let req = c.put_object(
+                now(),
+                &o.key,
+                o.body.clone(),
+                o.content_type,
+                vec![(o.meta.0.to_string(), o.meta.1.clone())],
+            );
+            let (st, _, body) = send(&t.http, req).await.map_err(|e| e.to_string())?;
+            expect(
+                st == 200,
+                format!("PUT {}: {st} {}", o.key, String::from_utf8_lossy(&body)),
+            )?;
+        }
+        *drive.lock().unwrap_or_else(|p| p.into_inner()) = (id.clone(), v);
+        Ok(format!("{id}: {} objects", want.len()))
+    })
+    .await;
+
+    s.run(
+        "unpaid past its read-only time, the token server's tick locks it",
+        || async {
+            let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            ctl.client
+                .execute(
+                    "update drives set period_until = ? where id = ?",
+                    args![now() - UNPAID_FOR_SECS, id.clone()],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let r = http
+                .post(format!("{token_url}/v1/dev/tick"))
+                .json(&json!({}))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.status().is_success(), format!("tick {}", r.status()))?;
+            let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+            expect(
+                f.status == "archived" && f.bucket_locked && f.archive.is_some(),
+                format!(
+                    "status {}, bucket locked {}, archive row {}",
+                    f.status,
+                    f.bucket_locked,
+                    f.archive.is_some()
+                ),
+            )?;
+            Ok(format!("{id} archived"))
+        },
+    )
+    .await;
+
+    s.run("archive export copies it to the disk", || async {
+        let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+        let a = archive::export(&ctl, &id, disk.path(), Some("e2e-disk"), true, false)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let path = a.result["path"].as_str().unwrap_or("").to_string();
+        expect(
+            a.result["objects"] == json!(want.len()),
+            format!("{}", a.result),
+        )?;
+        *archived_at.lock().unwrap_or_else(|p| p.into_inner()) = path.clone().into();
+        Ok(path)
+    })
+    .await;
+
+    s.run("archive verify reads the copy back whole", || async {
+        let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+        archive::verify(&ctl, &id, None)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+        let verified = f.archive.as_ref().and_then(|a| a.verified_at);
+        expect(verified.is_some(), "no verified_at after verify".into())?;
+        Ok("verified".into())
+    })
+    .await;
+
+    s.run(
+        "archive release-live drops the live copy, the disk keeps it",
+        || async {
+            let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
+            archive::release_live(&ops, &id, true, false)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            // the leader purges through Raft; the listing is empty once it applied
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let keys = archive::live_keys(&ctl, &id)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if keys.is_empty() {
+                    return Ok("the live copy is gone".into());
+                }
+                if std::time::Instant::now() > deadline {
+                    return Err(format!("still live after 60 s: {keys:?}"));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        },
+    )
+    .await;
+
+    s.run(
+        "its owner proved it and paid: archive import brings every file back",
+        || async {
+            let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            // what the token server does once the owner's proof and payment are in
+            ctl.client
+                .execute(
+                    "update drives set status = 'restore_pending' where id = ? and status = 'archived'",
+                    args![id.clone()],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let from = archived_at.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            archive::import(&ctl, &id, &from, true, false)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let f = archive::facts(&ctl, &id).await.map_err(|e| format!("{e:#}"))?;
+            expect(
+                f.status == "active",
+                format!("status {} after the import", f.status),
+            )?;
+            Ok("restored".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "every object reads back with the drive's own credentials, SHA-256 equal, its headers kept",
+        || async {
+            let v = drive.lock().unwrap_or_else(|p| p.into_inner()).1.clone();
+            let c = drive_client(&v);
+            // the nodes take the reopened bucket row at their next control poll
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let mut shown = Vec::new();
+            for o in &want {
+                let (st, h, body) = loop {
+                    let r = send(&t.http, c.get_object(now(), &o.key, None, vec![]))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if r.0 == 200 || std::time::Instant::now() > deadline {
+                        break r;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                };
+                expect(st == 200, format!("GET {}: {st}", o.key))?;
+                expect(
+                    sha256(&body) == sha256(&o.body),
+                    format!(
+                        "{}: SHA-256 {} back, {} written",
+                        o.key,
+                        sha256(&body),
+                        sha256(&o.body)
+                    ),
+                )?;
+                expect(
+                    header(&h, "content-type") == Some(o.content_type),
+                    format!("{}: content-type {:?}", o.key, header(&h, "content-type")),
+                )?;
+                expect(
+                    header(&h, o.meta.0) == Some(o.meta.1.as_str()),
+                    format!("{}: {} {:?}", o.key, o.meta.0, header(&h, o.meta.0)),
+                )?;
+                shown.push(format!("{} {}", o.key, &sha256(&body)[..12]));
+            }
+            Ok(shown.join(", "))
+        },
+    )
+    .await;
+    s
+}

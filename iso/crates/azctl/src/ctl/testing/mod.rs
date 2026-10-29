@@ -11,6 +11,7 @@ pub mod contract;
 pub mod dev_helpers;
 pub mod differential;
 pub mod e2e;
+pub mod e2e_archive;
 pub mod fake_dns;
 pub mod gui;
 pub mod image_store;

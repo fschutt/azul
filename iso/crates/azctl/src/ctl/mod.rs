@@ -8798,6 +8798,11 @@ async fn test_e2e(
             suites.push(testing::e2e::share_flow(&t, u).await);
         }
     }
+    if want("archive") {
+        if let Some(u) = &t.token_url {
+            suites.push(testing::e2e_archive::archive_cycle(&d, &t, u).await);
+        }
+    }
     if want("aws") {
         suites.push(testing::e2e::aws_cli(&t).await);
     }

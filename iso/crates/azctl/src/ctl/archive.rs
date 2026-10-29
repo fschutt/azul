@@ -886,6 +886,15 @@ async fn list_all(
     }
 }
 
+/// The keys of `drive`'s bucket as the nodes list them to the operator (the e2e of the archive
+/// cycle: none after `release-live`, all after `import`).
+pub async fn live_keys(ctl: &Ctl, drive: &str) -> anyhow::Result<Vec<String>> {
+    let f = facts(ctl, drive).await?;
+    let mut bucket = LiveBucket::open(ctl, &f, Perms::Ro)?;
+    let listed = list_all(&http(), &mut bucket).await?;
+    Ok(listed.into_iter().map(|o| o.key).collect())
+}
+
 /// Copies object `o` into `w` as the node serves it: whole, or in ranges of [`PART`] of this one
 /// version (`If-Match`) for a big one. Its content type and the headers it keeps.
 async fn download(
