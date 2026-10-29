@@ -481,8 +481,10 @@ impl ShardDisk {
                         break;
                     }
                     Err(e) => {
-                        read_errors &= e.raw_os_error() == Some(EIO);
-                        short &= short_of_resources(&e);
+                        // a shortage of the server's next to read errors counts as neither
+                        let lacking = short_of_resources(&e);
+                        read_errors &= lacking || e.raw_os_error() == Some(EIO);
+                        short &= lacking;
                         last = format!("{}: {e}", path.display());
                     }
                 }
