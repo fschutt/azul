@@ -28,7 +28,7 @@ use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine, Snapshot, Snapsho
 use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembership};
 use rusqlite::params;
 
-use super::db::MetaDb;
+use super::db::{MetaDb, MetaError};
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::TypeConfig;
 
@@ -638,6 +638,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             .map_err(|e| StorageIOError::read_state_machine(&e).into())
     }
 
+    /// Each entry in a transaction of its own, `last_applied` with it: all of the entry or
+    /// nothing of it. An entry that fails is rolled back, `applied` stays before it, and the
+    /// state machine stops there (a `meta_corrupt` event and openraft's storage error): it never
+    /// skips an entry the other replicas applied, so it can stop but never diverge (B02).
     async fn apply<I>(&mut self, entries: I) -> Result<Vec<RaftResponse>, StorageError<u64>>
     where
         I: IntoIterator<Item = Entry> + Send,
@@ -645,38 +649,18 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
         let cache = self.cache.clone();
-        self.blocking(move |db| {
-            let mut out = Vec::with_capacity(entries.len());
-            for e in entries {
-                let tx = db.conn.unchecked_transaction().map_err(io_err)?;
-                let resp = match &e.payload {
-                    EntryPayload::Blank => RaftResponse::Ok,
-                    EntryPayload::Normal(req) => match MetaDb::apply(&tx, e.log_id.index, req) {
-                        Ok(r) => r,
-                        Err(err) => {
-                            log::error!(target: "azlin::apply", "apply failed at {}: {err} ({})", e.log_id, short(req));
-                            RaftResponse::Error(err.to_string())
-                        }
-                    },
-                    EntryPayload::Membership(m) => {
-                        let sm = StoredMembership::new(Some(e.log_id), m.clone());
-                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)?]).map_err(io_err)?;
-                        RaftResponse::Ok
-                    }
-                };
-                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))?]).map_err(io_err)?;
-                tx.commit().map_err(io_err)?;
-                // after the commit: a read that sees the new meta finds the old blocks gone (the
-                // keys alone already keep it from old bytes; this gives their memory back)
-                if let (Some(cache), EntryPayload::Normal(req)) = (&cache, &e.payload) {
-                    cache.on_applied(req);
-                }
-                out.push(resp);
+        let (out, stopped) = self
+            .blocking(move |db| Ok(apply_entries(db, &entries, cache.as_deref())))
+            .await
+            .map_err(|e| StorageIOError::write_state_machine(&e))?;
+        match stopped {
+            None => Ok(out),
+            Some(s) => {
+                let why = s.alert();
+                crate::event!(log::Level::Error, "meta_corrupt", "{why}");
+                Err(StorageIOError::apply(s.log_id, &io_err(why)).into())
             }
-            Ok(out)
-        })
-        .await
-        .map_err(|e| StorageIOError::write_state_machine(&e).into())
+        }
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -813,6 +797,105 @@ fn short(req: &RaftRequest) -> String {
         RaftRequest::Charged { share, inner, .. } => format!("{} (share {share})", short(inner)),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
+}
+
+/// The entry a state machine stopped at, and why.
+struct Stopped {
+    log_id: LogId<u64>,
+    /// What the entry is ([`short`]).
+    what: String,
+    error: MetaError,
+}
+
+impl Stopped {
+    /// The event's text: what stopped, where, and what to do.
+    fn alert(&self) -> String {
+        let cause = match &self.error {
+            MetaError::Sql(rusqlite::Error::SqliteFailure(f, _)) => match f.code {
+                rusqlite::ErrorCode::DiskFull => {
+                    "meta.db's disk is full: free space there and the node goes on from this entry"
+                }
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase => {
+                    "meta.db is damaged: restart the node (meta.db is checked and restored from the newest verified snapshot) or ask for that with /admin/meta/recover"
+                }
+                rusqlite::ErrorCode::SystemIoFailure => {
+                    "the meta disk failed a read or write: check the device, then restart the node"
+                }
+                _ => STOP_ELSE,
+            },
+            _ => STOP_ELSE,
+        };
+        format!(
+            "Raft entry {} ({}) did not apply: {}. Nothing of it was kept and this node's state machine stopped before it (it never skips an entry, so it never diverges from the other replicas); {cause}",
+            self.log_id, self.what, self.error
+        )
+    }
+}
+
+/// [`Stopped::alert`] for a failure that is not the disk's.
+const STOP_ELSE: &str = "if every replica of the group stopped at this entry, applying it fails the same way everywhere (a bug: the group stays stopped until a release that applies it); if only this one did, its meta.db or disk is at fault (check `/admin/status` store_v1.meta, then restart the node)";
+
+/// Applies one entry in a transaction of its own, `last_applied` with it. On an error the
+/// transaction is dropped uncommitted: nothing of the entry stays.
+fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
+    let enc_err = |e: std::io::Error| MetaError::Encoding(e.to_string());
+    let tx = db.conn.unchecked_transaction()?;
+    let resp = match &e.payload {
+        EntryPayload::Blank => RaftResponse::Ok,
+        EntryPayload::Normal(req) => MetaDb::apply(&tx, e.log_id.index, req)?,
+        EntryPayload::Membership(m) => {
+            let sm = StoredMembership::new(Some(e.log_id), m.clone());
+            tx.execute(
+                "insert or replace into sm_meta(key, value) values('membership', ?1)",
+                params![enc(&sm).map_err(enc_err)?],
+            )?;
+            RaftResponse::Ok
+        }
+    };
+    tx.execute(
+        "insert or replace into sm_meta(key, value) values('last_applied', ?1)",
+        params![enc(&Some(e.log_id)).map_err(enc_err)?],
+    )?;
+    tx.commit()?;
+    Ok(resp)
+}
+
+/// Applies `entries` in order up to the first that fails: the answers of those before it, and
+/// where it stopped.
+fn apply_entries(
+    db: &MetaDb,
+    entries: &[Entry],
+    cache: Option<&ObjectCache>,
+) -> (Vec<RaftResponse>, Option<Stopped>) {
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        match apply_entry(db, e) {
+            Ok(resp) => {
+                // after the commit: a read that sees the new meta finds the old blocks gone (the
+                // keys alone already keep it from old bytes; this gives their memory back)
+                if let (Some(cache), EntryPayload::Normal(req)) = (cache, &e.payload) {
+                    cache.on_applied(req);
+                }
+                out.push(resp);
+            }
+            Err(error) => {
+                let what = match &e.payload {
+                    EntryPayload::Normal(req) => short(req),
+                    EntryPayload::Blank => "blank".into(),
+                    EntryPayload::Membership(_) => "membership".into(),
+                };
+                return (
+                    out,
+                    Some(Stopped {
+                        log_id: e.log_id,
+                        what,
+                        error,
+                    }),
+                );
+            }
+        }
+    }
+    (out, None)
 }
 
 /// What a meta.db that started empty comes back as: with a log never purged (`purged` none),
@@ -1313,7 +1396,11 @@ mod tests {
         let err = stopped.expect_err("the replica stops at the entry it could not apply");
         assert!(err.to_string().contains("injected"), "{err}");
         let (applied, _) = b.applied_state().await.unwrap();
-        assert_eq!(applied.map(|l| l.index), Some(2), "applied never moves past it");
+        assert_eq!(
+            applied.map(|l| l.index),
+            Some(2),
+            "applied never moves past it"
+        );
         assert_eq!(dump(&b), dump(&at_two), "nothing of entry 3 was kept");
         // the fault is gone (space freed, a restart): openraft applies from applied + 1 again
         clear_injected(&b);
