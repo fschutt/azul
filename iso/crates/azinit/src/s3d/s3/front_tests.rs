@@ -282,3 +282,30 @@ async fn the_front_answers_an_older_map_epoch_before_the_store_sees_it() {
     assert_eq!(a.status, 200, "{a:?}");
     assert!(seen.stored(), "{:?}", seen.all());
 }
+
+/// n27: a single PUT, or one part, may declare at most 5 GiB, and the front refuses more before
+/// the store reads a byte of the body. One Raft entry takes 2048 chunks of 4 MiB (8 GiB), so the
+/// Raft cap never is what stops a write after all of its bytes were stored.
+#[tokio::test]
+async fn a_put_or_a_part_over_5_gib_is_refused_before_its_body() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    let over = ((5u64 << 30) + 1).to_string();
+    for query in [vec![], vec![("partNumber", "1"), ("uploadId", "u1")]] {
+        let mut r = signed("PUT", "/drive-a/big", &query, &[], b"hello", &date);
+        r.headers_mut().insert(
+            "content-length",
+            http::HeaderValue::from_str(&over).expect("header"),
+        );
+        let a = send(&svc, r).await;
+        assert_eq!(
+            (a.status, a.code.as_str()),
+            (400, "EntityTooLarge"),
+            "{query:?}: {a:?}"
+        );
+    }
+    assert!(!seen.stored(), "{:?}", seen.all());
+    let raft_cap =
+        crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
+    assert!(5u64 << 30 < raft_cap, "5 GiB fits in one entry");
+}
