@@ -92,8 +92,9 @@ The server that leads its metadata group exports the control database once a day
      and Worker names), then `azctl backup restore --from turso-<env>-<date>.azlb --into <its URL>` (a
      database that holds rows needs `--force`).
   3. The old database's tokens do not open the new one: make the token server's and the watcher's
-     anew (`azctl jwt --rw --expires 90d`, into the secrets repo, `azctl secrets push token-server` and
-     `watcher`), then each node's (`azctl node token renew`). The loss is at most the day since the
+     anew at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`), put them
+     into the secrets repo and install them (`azctl secrets push token-server`, `azctl secrets push
+     watcher`), then each node's (`azctl node token renew`). The loss is at most the day since the
      export (RPO 24 h plus the retries).
 
   `azctl`'s `backup_tests` prove it: the server's export of the real schema with rows of every kind,
