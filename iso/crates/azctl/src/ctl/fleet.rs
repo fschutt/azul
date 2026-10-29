@@ -2896,6 +2896,59 @@ mod move_tests {
         assert_eq!(move_step(None, None, Some(500)), None);
     }
 
+    /// After the switch the sweep carries late writes over, and deletes on the new block what
+    /// the old one deleted after the final pass copied it: an operator-frozen drive's owner still
+    /// deletes during the final pass and until the old block's nodes see the switch (RODEL25,
+    /// OD21). Only the mover's copy goes (older than the switch, `If-Match` its ETag); a client's
+    /// write on the new block stays.
+    #[test]
+    fn the_sweep_after_the_switch_deletes_what_the_old_block_deleted_meanwhile() {
+        let (frozen, switched) = (1_000, 1_060);
+        let mover_copy = obj("k", "e1", 1_040);
+        // deleted on the old block after the final pass copied it: deleted here, conditionally
+        assert_eq!(
+            sweep_step(None, Some(&mover_copy), frozen, switched),
+            Some((
+                MoveStep::Delete,
+                vec![("if-match".to_string(), "\"e1\"".to_string())]
+            ))
+        );
+        // a client's write on the new block after the switch stays
+        let client_write = obj("k", "e2", 1_061);
+        assert_eq!(
+            sweep_step(None, Some(&client_write), frozen, switched),
+            None
+        );
+        assert_eq!(
+            sweep_step(None, Some(&obj("k", "e2", switched)), frozen, switched),
+            None,
+            "the switch's own second may be a client's"
+        );
+        // a late write on the old block: over the mover's copy, or where the new block has none
+        let late = obj("k", "e3", 1_010);
+        assert_eq!(
+            sweep_step(Some(&late), Some(&mover_copy), frozen, switched),
+            Some((
+                MoveStep::Copy,
+                vec![("if-match".to_string(), "\"e1\"".to_string())]
+            ))
+        );
+        assert_eq!(
+            sweep_step(Some(&late), None, frozen, switched),
+            Some((
+                MoveStep::Copy,
+                vec![("if-none-match".to_string(), "*".to_string())]
+            ))
+        );
+        // written before the freeze: the passes copied it
+        let early = obj("k", "e1", 900);
+        assert_eq!(
+            sweep_step(Some(&early), Some(&mover_copy), frozen, switched),
+            None
+        );
+        assert_eq!(sweep_step(None, None, frozen, switched), None);
+    }
+
     #[test]
     fn a_moved_object_keeps_its_type_and_metadata() {
         let got = vec![

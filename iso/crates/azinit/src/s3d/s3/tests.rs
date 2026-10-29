@@ -530,10 +530,12 @@ fn the_old_copy_of_a_moved_bucket_takes_deletes_from_the_operator_only() {
 /// An unpaid drive takes no new data, but its owner still deletes (rule V7): DeleteObject (a
 /// version too, the same operation), DeleteObjects and a multipart abort pass, every other write
 /// keeps its reason's code. The owner's credential, minted read-only while the drive is unpaid,
-/// may delete there. A lockdown pauses deletes with what is left of the pause, and an operator's
-/// freeze (a bucket move's final pass) holds them too.
+/// may delete there. An operator's freeze (`azctl bucket set --read-only`, a bucket move's final
+/// pass) takes its owner's deletes the same way (RODEL25, OD21: the move's sweep deletes on the
+/// new block what was deleted meanwhile). A lockdown pauses deletes with what is left of the
+/// pause.
 #[test]
-fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
+fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
     use auth::WriteGate;
     use azlin_proto::control::ReadOnlyWhy;
     let now = 1_791_255_600;
@@ -564,16 +566,35 @@ fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
             "{op}"
         );
     }
-    // an operator's freeze and a reason this build does not know hold everything
-    for why in [ReadOnlyWhy::Operator, ReadOnlyWhy::Unknown] {
-        for op in deletes.iter().chain(writes.iter()) {
-            assert_eq!(
-                auth::write_gate(op, Some(why), None, now),
-                WriteGate::ReadOnly(why),
-                "{op} {why:?}"
-            );
-        }
+    // an operator's freeze: deletes pass, every other write keeps read_only_operator
+    let frozen = Some(ReadOnlyWhy::Operator);
+    for op in deletes {
+        assert_eq!(
+            auth::write_gate(op, frozen, None, now),
+            WriteGate::Open,
+            "{op} on an operator-frozen drive"
+        );
     }
+    for op in writes {
+        assert_eq!(
+            auth::write_gate(op, frozen, None, now),
+            WriteGate::ReadOnly(ReadOnlyWhy::Operator),
+            "{op} on an operator-frozen drive"
+        );
+    }
+    // a reason this build does not know holds everything
+    for op in deletes.iter().chain(writes.iter()) {
+        assert_eq!(
+            auth::write_gate(op, Some(ReadOnlyWhy::Unknown), None, now),
+            WriteGate::ReadOnly(ReadOnlyWhy::Unknown),
+            "{op}"
+        );
+    }
+    // an operator's freeze of a drive in a lockdown's pause: the pause holds its deletes
+    assert_eq!(
+        auth::write_gate("DeleteObject", frozen, Some(now + 3_600), now),
+        WriteGate::DeletePaused(3_600)
+    );
     // a lockdown: deletes wait out the pause, writes are frozen with read_only_lockdown
     let lockdown = Some(ReadOnlyWhy::LockdownPending);
     let until = Some(now + 3_600);
@@ -636,9 +657,18 @@ fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
         lockdown,
         &owner
     ));
+    // an unpaid drive the operator froze (a move's final pass) keeps its owner's
+    // read-only credential deleting
+    for op in deletes {
+        assert!(
+            auth::read_only_owner_deletes(op, frozen, &owner),
+            "{op} on an operator-frozen drive"
+        );
+    }
+    assert!(!auth::read_only_owner_deletes("PutObject", frozen, &owner));
     assert!(!auth::read_only_owner_deletes(
         "DeleteObject",
-        Some(ReadOnlyWhy::Operator),
+        Some(ReadOnlyWhy::Unknown),
         &owner
     ));
     let link = caller(Some("shared/"), Some("owner"));
