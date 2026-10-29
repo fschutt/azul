@@ -523,3 +523,70 @@ fn a_tokens_only_order_is_stored_as_one() {
         "{insert}"
     );
 }
+
+/// A checkout whose answer was lost is asked again with its idempotency key and the same order:
+/// the first checkout comes back, no second one is made. The same key with another order is
+/// refused and makes none either.
+#[test]
+fn a_checkout_asked_again_with_its_key_is_one_checkout() {
+    use crate::grant_tests::{kept_row, keyed, wrote, KEY};
+    use crate::tests::service_on;
+    let (_, public) = azlin_proto::claim::generate();
+    let order = |months: i64| {
+        json!({
+            "tier": "1TB", "method": "sepa", "months": months, "country": "DE",
+            "claim_key": azlin_proto::b64(&public),
+        })
+        .to_string()
+    };
+    let run = |a: Vec<(&'static str, Vec<Row>)>, body: &str, now: i64| {
+        let db = Scripted::new(a);
+        let probe = db.probe();
+        let svc = service_on(db);
+        {
+            let mut cfg = svc.cfg.lock().unwrap();
+            let year = cfg.year;
+            for id in tiers::known_tier_ids() {
+                cfg.issuer_keys
+                    .insert(format!("{id}/{year}"), "a key".into());
+            }
+        }
+        let svc = svc.with_prices(prices_cfg());
+        let req = keyed(post("/v1/checkout", body), KEY);
+        (ready(svc.handle(req, now)), probe)
+    };
+    let (r, first) = run(priced_answers(&[(decided(1, 0), true)]), &order(12), T0);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert!(
+        wrote(&first, "insert into checkouts"),
+        "{:#?}",
+        first.applied()
+    );
+    assert!(
+        wrote(&first, "insert into idempotent_answers"),
+        "the answer is kept: {:#?}",
+        first.applied()
+    );
+    // the answer never arrived: the same order again, under the same key
+    let mut a = priced_answers(&[(decided(1, 0), true)]);
+    a.insert(0, ("from idempotent_answers where", vec![kept_row(&first)]));
+    let (again, second) = run(a.clone(), &order(12), T0 + 60);
+    assert_eq!(again.status, 201, "{}", body_of(&again));
+    assert_eq!(body_of(&again), body, "the first checkout");
+    assert!(
+        !wrote(&second, "insert into checkouts"),
+        "no second checkout: {:#?}",
+        second.applied()
+    );
+    // another order under the same key: refused, nothing made
+    let (other, third) = run(a, &order(6), T0 + 60);
+    let refused = body_of(&other);
+    assert_eq!(other.status, 422, "{refused}");
+    assert_eq!(refused["error"], crate::idempotent::KEY_REUSED, "{refused}");
+    assert!(
+        !wrote(&third, "insert into checkouts"),
+        "{:#?}",
+        third.applied()
+    );
+}

@@ -1000,6 +1000,59 @@ fn abandoning_expires_the_provider_session_and_then_the_checkout() {
         .any(|s| s.starts_with("update checkouts set status = 'expired'")));
 }
 
+/// An abandon named by its idempotency key keeps its answer with the checkout's expiry: asked
+/// again after that answer was lost, it gets the same answer and asks the provider nothing.
+#[test]
+fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
+    use crate::grant_tests::{keyed, plain, KEY};
+    let pending = row("pending", "stripe", "card", false);
+    let (svc, sent, _) = server(
+        vec![("select * from checkouts where id", vec![pending.clone()])],
+        vec![(
+            "cs_a/expire",
+            200,
+            json!({"id": "cs_a", "status": "expired"}),
+        )],
+    );
+    let abandon = || keyed(post("/v1/checkout/ck_routes/abandon", "{}"), KEY);
+    let r = ready(svc.handle(abandon(), T0));
+    let first = body_of(&r);
+    assert_eq!(
+        (r.status, first["status"].as_str()),
+        (200, Some("expired")),
+        "{first}"
+    );
+    let insert = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into idempotent_answers")
+        })
+        .cloned()
+        .expect("the answer is kept with the expiry");
+    let kept: Row = vec![
+        ("answer", plain(&insert["args"][3])),
+        ("mac", plain(&insert["args"][4])),
+    ];
+    let (svc, sent, seen) = server(
+        vec![
+            ("from idempotent_answers where", vec![kept]),
+            ("select * from checkouts where id", vec![pending]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(abandon(), T0 + 60));
+    assert_eq!((r.status, body_of(&r)), (200, first));
+    assert!(seen.lock().unwrap().is_empty(), "no provider asked");
+    assert!(!sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("update checkouts")));
+}
+
 #[test]
 fn an_abandon_answers_what_the_contract_says_for_every_status() {
     let answered = |status: &str| {
