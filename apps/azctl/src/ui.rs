@@ -981,7 +981,7 @@ pub fn light_tone(state: LocalState) -> Tone {
 /// (a click opens the Local environment page), Start or Stop right there, and "Use local
 /// everywhere" (or "Back to default") while it runs. No shell command to copy: the buttons do it.
 #[must_use]
-pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+pub fn local_light(app: &RefAny, light: &local::Light) -> Dom {
     let dot = div(&format!("{} {}", look::LED, light_tone(light.state).css()));
     // a caption over a few words: the sidebar is narrow (the whole sentence is the status bar's)
     let words = vcol(
@@ -1054,7 +1054,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
         vec![
             para("AzCtl".to_string(), look::SIDEBAR_TITLE),
             env_line,
-            local_light(s, app, &light),
+            local_light(app, &light),
         ],
     );
     let mut list = div(look::SIDEBAR_LIST)
