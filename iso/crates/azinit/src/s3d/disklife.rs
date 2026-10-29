@@ -722,12 +722,16 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 /// has the disk open. A disk the map does not place (out, or not listed) holds no shard the
 /// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty, and
 /// so does a disk with shard volumes while the node holds no map yet to say whether they count
-/// (a fresh start, a map cache that was refused).
+/// (a fresh start, a map cache that was refused). A disk that holds the metadata group's files
+/// or their mirror is never empty: it is never offered for pulling or wiped while meta.db and
+/// raft.db are open on it.
 async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
+    let meta = holds_meta(node, &d.dir);
     let v1 = blocking(move || {
         super::store::dir_size(&dir.join("volumes"))
             .saturating_add(super::store::dir_size(&dir.join("cold")))
+            .saturating_add(u64::from(meta))
     })
     .await
     .unwrap_or(1);
@@ -746,6 +750,17 @@ async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) ->
         _ => 0,
     };
     v1.saturating_add(v2)
+}
+
+/// Whether the disk at `dir` holds the metadata group's files (raft.db, meta.db, the snapshots)
+/// or the Raft log's mirror: the node's paths lie on it, or a `meta/` or `meta-mirror/` directory
+/// is there (left by another configuration of the node, it may still be the only copy).
+fn holds_meta(node: &Node, dir: &Path) -> bool {
+    let paths = &node.meta_paths;
+    paths.dir.starts_with(dir)
+        || paths.mirror.as_ref().is_some_and(|m| m.starts_with(dir))
+        || dir.join("meta").is_dir()
+        || dir.join("meta-mirror").is_dir()
 }
 
 /// 1 when the disk's shard directory holds volumes (or cannot be listed), else 0: shards the
