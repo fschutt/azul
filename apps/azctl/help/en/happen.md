@@ -5,9 +5,11 @@ The outages, what happens by itself, and what you do.
 | What | What happens | What you do |
 |---|---|---|
 | The control database (Turso) is down | The servers serve from their cache; writes stop after 24 hours without a refresh. | Nothing the first day. Health / Check reads the servers directly. |
+| The control database is lost or damaged, and Turso cannot bring it back | The servers serve from their cache for 24 hours, then writes stop. | Runbooks / The control database is lost or damaged: a new database under the old name, filled from the newest backup. What happened after that backup is lost. |
 | Cloudflare is down | Names stop resolving once caches expire; the apps use the server addresses they remember; the alarm service stops (the dead man's switch raises an alarm); the token server is down, so access lasts 6 to 12 hours more. | Nothing at once. If it lasts, the token server runs on a server of your own. |
 | The server's provider suspends the account, or the server is lost | Nothing serves until a new server runs; the off-site copy at another provider holds the encrypted data and the metadata snapshots. | Runbooks / Losing the server. |
 | A release is wrong | The servers run it. | Releases: Halt, then Roll back; fix it with a higher version. |
+| A cloud service update is wrong | The token server or the watcher misbehaves after a deploy. | Runbooks / A cloud service update is wrong: back to the build before, then fix forward. |
 | An alarm in the chat or the second channel | The notice names the server or block and the problem. | Alerts: what to do is next to each; then Health / Check and Repairs and data moves. |
 | No alarm for a while, and the dead man's switch says the alarm service is down | Its schedule, its worker, its database token or the control database is gone, or no channel takes notices. | Alerts shows what the alarm service would send; its worker's own log is in Cloudflare's dashboard (Workers & Pages > the worker > Logs). |
 | A disk fails | The groups it held read from the other pieces and heal into the free space of the other disks. | Runbooks / A disk dies. |

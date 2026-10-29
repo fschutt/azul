@@ -54,6 +54,19 @@ pub const ALL: &[Runbook] = &[
         step("azctl-rb-disk-dies-4", Some((Page::Servers, 2))),
         step("azctl-rb-disk-dies-5", Some((Page::Servers, 0))),
     ]),
+    book("drain", "azctl-rb-drain", "azctl-rb-drain-when", &[
+        step("azctl-rb-drain-1", Some((Page::Servers, 0))),
+        step("azctl-rb-drain-2", Some((Page::Servers, 0))),
+        step("azctl-rb-drain-3", Some((Page::Servers, 1))),
+        step("azctl-rb-drain-4", Some((Page::Servers, 1))),
+        step("azctl-rb-drain-5", Some((Page::Servers, 0))),
+    ]),
+    book("replace-disk", "azctl-rb-replace-disk", "azctl-rb-replace-disk-when", &[
+        step("azctl-rb-replace-disk-1", Some((Page::Servers, 1))),
+        step("azctl-rb-replace-disk-2", Some((Page::Servers, 1))),
+        step("azctl-rb-replace-disk-3", Some((Page::Servers, 2))),
+        step("azctl-rb-replace-disk-4", Some((Page::Servers, 0))),
+    ]),
     book("fill-bays", "azctl-rb-fill-bays", "azctl-rb-fill-bays-when", &[
         step("azctl-rb-fill-bays-1", None),
         step("azctl-rb-fill-bays-2", Some((Page::Servers, 2))),
@@ -80,6 +93,13 @@ pub const ALL: &[Runbook] = &[
         step("azctl-rb-releases-3", Some((Page::Releases, 0))),
         step("azctl-rb-releases-4", Some((Page::Releases, 0))),
     ]),
+    book("worker-wrong", "azctl-rb-worker-wrong", "azctl-rb-worker-wrong-when", &[
+        step("azctl-rb-worker-wrong-1", Some((Page::Setup, 12))),
+        step("azctl-rb-worker-wrong-2", None),
+        step("azctl-rb-worker-wrong-3", Some((Page::Setup, 12))),
+        step("azctl-rb-worker-wrong-4", None),
+        step("azctl-rb-worker-wrong-5", Some((Page::Health, 0))),
+    ]),
     book("lost-server", "azctl-rb-lost-server", "azctl-rb-lost-server-when", &[
         step("azctl-rb-lost-server-1", Some((Page::Servers, 2))),
         step("azctl-rb-lost-server-2", None),
@@ -97,12 +117,23 @@ pub const ALL: &[Runbook] = &[
         step("azctl-rb-offsite-1", Some((Page::Health, 0))),
         step("azctl-rb-offsite-2", Some((Page::Capacity, 3))),
         step("azctl-rb-offsite-3", Some((Page::Logs, 1))),
-        step("azctl-rb-offsite-4", None),
+        step("azctl-rb-offsite-4", Some((Page::Setup, 13))),
     ]),
     book("turso-down", "azctl-rb-turso-down", "azctl-rb-turso-down-when", &[
         step("azctl-rb-turso-down-1", None),
         step("azctl-rb-turso-down-2", Some((Page::Health, 0))),
         step("azctl-rb-turso-down-3", Some((Page::Connections, 0))),
+    ]),
+    book("turso-lost", "azctl-rb-turso-lost", "azctl-rb-turso-lost-when", &[
+        step("azctl-rb-turso-lost-1", None),
+        step("azctl-rb-turso-lost-2", Some((Page::Setup, 13))),
+        step("azctl-rb-turso-lost-3", Some((Page::Setup, 1))),
+        step("azctl-rb-turso-lost-4", None),
+        step("azctl-rb-turso-lost-5", Some((Page::Setup, 2))),
+        step("azctl-rb-turso-lost-6", Some((Page::Setup, 12))),
+        step("azctl-rb-turso-lost-7", Some((Page::Health, 0))),
+        step("azctl-rb-turso-lost-8", Some((Page::Keys, 0))),
+        step("azctl-rb-turso-lost-9", Some((Page::Customers, 3))),
     ]),
     book("cloudflare-down", "azctl-rb-cloudflare-down", "azctl-rb-cloudflare-down-when", &[
         step("azctl-rb-cloudflare-down-1", Some((Page::Network, 0))),
