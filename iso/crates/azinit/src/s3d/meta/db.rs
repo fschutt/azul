@@ -2743,6 +2743,62 @@ mod tests {
         r
     }
 
+    /// A bucket move's sweep (OD21) deletes on the new block the mover's copy of an object the
+    /// old block deleted, and nothing else. The copy is known by the user metadata only the
+    /// operator's credential writes ([`azlin_proto::raft::MOVED_META`]), never by its time: a
+    /// copy and its sweep in the same second go, a client's write over the copy in that same
+    /// second stays.
+    #[test]
+    fn the_move_sweep_deletes_only_the_mover_s_copy_whatever_the_second() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let at = 1_700_000_000;
+        let put = |moved: bool, seed: u8| {
+            let mut m = meta("e", seed);
+            m.created_at = at;
+            if moved {
+                let mark = azlin_proto::raft::MOVED_META.to_string();
+                m.user_meta = vec![(mark, "1:1700000000:2".to_string())];
+            }
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: m,
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            }
+        };
+        let sweep = |key: &str| RaftRequest::DeleteMoved {
+            bucket: "b".into(),
+            key: key.into(),
+            at,
+        };
+        // the mover's copy, its object deleted on the old block in the same second: swept
+        apply(&mut db, 1, put(true, 1));
+        assert_eq!(
+            apply(&mut db, 2, sweep("k")),
+            RaftResponse::Deleted { existed: true }
+        );
+        assert!(db.object("b", "k", false).unwrap().is_none());
+        // the mover's copy, then a client's write over it in that same second: kept
+        apply(&mut db, 3, put(true, 2));
+        apply(&mut db, 4, put(false, 3));
+        assert_eq!(
+            apply(&mut db, 5, sweep("k")),
+            RaftResponse::PreconditionFailed
+        );
+        let kept = db
+            .object("b", "k", false)
+            .unwrap()
+            .expect("the client's write");
+        assert!(kept.user_meta.is_empty(), "{kept:?}");
+        // a key the new block does not hold: nothing to do
+        assert_eq!(
+            apply(&mut db, 6, sweep("never")),
+            RaftResponse::Deleted { existed: false }
+        );
+    }
+
     /// A relocated piece and a cold move change only their own slot's locator; a slot past the
     /// chunk's pieces is refused (PieceRelocated) or passed over (ColdMoved), never a panic
     /// (n12: the slot is looked up, not indexed).

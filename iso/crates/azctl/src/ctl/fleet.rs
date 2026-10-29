@@ -2922,10 +2922,12 @@ mod move_tests {
         let s = obj("k", "e1", 100);
         // the first pass: everything the destination does not hold the same
         assert_eq!(move_step(Some(&s), None, None), Some(MoveStep::Copy));
+        // a resumed move, or a bucket moving back onto its old copy: the same bytes are there,
+        // the pass makes sure they are the mover's copy (its mark), else it copies them again
         let same = obj("k", "e1", 50);
         assert_eq!(
             move_step(Some(&s), Some(&same), None),
-            None,
+            Some(MoveStep::Mark),
             "a resumed move"
         );
         let other = obj("k", "e0", 50);
@@ -2952,45 +2954,40 @@ mod move_tests {
         assert_eq!(move_step(None, None, Some(500)), None);
     }
 
-    /// After the switch the sweep carries late writes over, and deletes on the new block what
-    /// the old one deleted after the final pass copied it: an operator-frozen drive's owner still
-    /// deletes during the final pass and until the old block's nodes see the switch (RODEL25,
-    /// OD21). Only the mover's copy goes (older than the switch, `If-Match` its ETag); a client's
-    /// write on the new block stays.
+    /// After the switch the sweep carries late writes over and deletes on the new block what the
+    /// old one deleted after the final pass copied it (RODEL25, OD21: an operator-frozen drive's
+    /// owner still deletes). The mover's copy is known by its mark (`x-amz-meta-azlin-moved`,
+    /// which only the operator's credential writes), never by a clock: every key the old block
+    /// no longer has goes to the new block's DeleteMoved, which deletes it only while its current
+    /// version is the mover's copy. A copy made in the second of the switch goes; a client's
+    /// write in that second stays (the apply's test in meta/db.rs).
     #[test]
     fn the_sweep_after_the_switch_deletes_what_the_old_block_deleted_meanwhile() {
-        let (frozen, switched) = (1_000, 1_060);
-        let mover_copy = obj("k", "e1", 1_040);
-        // deleted on the old block after the final pass copied it: deleted here, conditionally
-        assert_eq!(
-            sweep_step(None, Some(&mover_copy), frozen, switched),
-            Some((
-                MoveStep::Delete,
-                vec![("if-match".to_string(), "\"e1\"".to_string())]
-            ))
-        );
-        // a client's write on the new block after the switch stays
-        let client_write = obj("k", "e2", 1_061);
-        assert_eq!(
-            sweep_step(None, Some(&client_write), frozen, switched),
-            None
-        );
-        assert_eq!(
-            sweep_step(None, Some(&obj("k", "e2", switched)), frozen, switched),
-            None,
-            "the switch's own second may be a client's"
-        );
-        // a late write on the old block: over the mover's copy, or where the new block has none
+        let frozen = 1_000;
+        let if_moved = vec![(
+            azlin_proto::raft::IF_MOVED_HEADER.to_string(),
+            "1".to_string(),
+        )];
+        // deleted on the old block: offered to DeleteMoved whatever the new block's times say
+        for at in [1_040, 1_060, 1_061, i64::MAX] {
+            assert_eq!(
+                sweep_step(None, Some(&obj("k", "e1", at)), frozen),
+                Some((MoveStep::DeleteMoved, if_moved.clone())),
+                "{at}"
+            );
+        }
+        // a late write on the old block: over the mover's copy only (its mark, then If-Match
+        // its ETag), or where the new block has none
         let late = obj("k", "e3", 1_010);
         assert_eq!(
-            sweep_step(Some(&late), Some(&mover_copy), frozen, switched),
+            sweep_step(Some(&late), Some(&obj("k", "e1", 1_060)), frozen),
             Some((
-                MoveStep::Copy,
+                MoveStep::CopyOverMoved,
                 vec![("if-match".to_string(), "\"e1\"".to_string())]
             ))
         );
         assert_eq!(
-            sweep_step(Some(&late), None, frozen, switched),
+            sweep_step(Some(&late), None, frozen),
             Some((
                 MoveStep::Copy,
                 vec![("if-none-match".to_string(), "*".to_string())]
@@ -2999,10 +2996,31 @@ mod move_tests {
         // written before the freeze: the passes copied it
         let early = obj("k", "e1", 900);
         assert_eq!(
-            sweep_step(Some(&early), Some(&mover_copy), frozen, switched),
+            sweep_step(Some(&early), Some(&obj("k", "e1", 1_040)), frozen),
             None
         );
-        assert_eq!(sweep_step(None, None, frozen, switched), None);
+        assert_eq!(sweep_step(None, None, frozen), None);
+    }
+
+    /// Every copy the mover writes carries its mark, and a moved object's old mark is not copied
+    /// as one of its headers: the mark is the move's own.
+    #[test]
+    fn the_mover_marks_its_copies_and_never_copies_an_old_mark() {
+        let (name, value) = moved_mark("1:1700000000:2");
+        assert_eq!(
+            name,
+            format!("x-amz-meta-{}", azlin_proto::raft::MOVED_META)
+        );
+        assert_eq!(value, "1:1700000000:2");
+        let got = vec![
+            ("X-Amz-Meta-Azlin-Moved".to_string(), "3:1:1".to_string()),
+            ("x-amz-meta-azl1-size".to_string(), "42".to_string()),
+        ];
+        let (_, extra) = copied_headers(&got);
+        assert_eq!(
+            extra,
+            vec![("x-amz-meta-azl1-size".to_string(), "42".to_string())]
+        );
     }
 
     #[test]

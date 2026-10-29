@@ -278,6 +278,14 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 disks: vec![4, 7],
             },
         ),
+        (
+            "delete_moved",
+            RaftRequest::DeleteMoved {
+                bucket: b(),
+                key: "k".into(),
+                at: AT,
+            },
+        ),
     ]
 }
 

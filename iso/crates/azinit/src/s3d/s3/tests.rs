@@ -695,6 +695,27 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
     ));
 }
 
+/// Only the operator's credential (a bucket move's `ctl:move`) writes the mover's mark
+/// (`x-amz-meta-azlin-moved`, any case): a client's PUT, copy or multipart upload that names it,
+/// or copies it from a moved object, loses it, so the move's sweep never takes a client's write
+/// for the mover's copy (OD21).
+#[test]
+fn only_the_operator_writes_the_mover_s_mark() {
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let meta = vec![
+        pair("azlin-moved", "1:1700000000:2"),
+        pair("Azlin-Moved", "x"),
+        pair("azl1-size", "42"),
+    ];
+    assert_eq!(own_meta(meta.clone(), false), vec![pair("azl1-size", "42")]);
+    assert_eq!(
+        own_meta(meta.clone(), true),
+        meta,
+        "the operator's move keeps it"
+    );
+    assert_eq!(azlin_proto::raft::MOVED_META, "azlin-moved");
+}
+
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
 /// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
 /// it was a plain AccessDenied the client could not tell from any other.
