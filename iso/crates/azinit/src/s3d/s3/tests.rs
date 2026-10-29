@@ -716,6 +716,34 @@ fn only_the_operator_writes_the_mover_s_mark() {
     assert_eq!(azlin_proto::raft::MOVED_META, "azlin-moved");
 }
 
+/// A PUT or CompleteMultipartUpload with `x-azlin-if-moved` is a bucket move's late write: from
+/// the operator's credential it goes in a PutIfMoved, which replaces the key only while its
+/// current version is the mover's copy (OD21); anyone else is refused; without the header the
+/// write is proposed as it is.
+#[test]
+fn a_move_s_late_write_is_a_put_if_moved_and_the_operator_s_alone() {
+    let put = RaftRequest::Put {
+        bucket: "b".into(),
+        key: "k".into(),
+        meta: azlin_proto::raft::ObjectMeta::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(1)),
+    };
+    assert_eq!(
+        moved_write(put.clone(), true, true),
+        Ok(RaftRequest::PutIfMoved {
+            inner: Box::new(put.clone())
+        })
+    );
+    assert!(
+        moved_write(put.clone(), true, false).is_err(),
+        "not the operator"
+    );
+    assert_eq!(moved_write(put.clone(), false, false), Ok(put.clone()));
+    assert_eq!(moved_write(put.clone(), false, true), Ok(put));
+}
+
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
 /// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
 /// it was a plain AccessDenied the client could not tell from any other.

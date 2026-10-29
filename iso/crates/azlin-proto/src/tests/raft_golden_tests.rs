@@ -286,6 +286,12 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 at: AT,
             },
         ),
+        (
+            "put_if_moved",
+            RaftRequest::PutIfMoved {
+                inner: Box::new(put()),
+            },
+        ),
     ]
 }
 

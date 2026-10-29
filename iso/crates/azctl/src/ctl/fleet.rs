@@ -3138,15 +3138,12 @@ mod move_tests {
                 "{at}"
             );
         }
-        // a late write on the old block: over the mover's copy only (its mark, then If-Match
-        // its ETag), or where the new block has none
+        // a late write on the old block: over the mover's copy only, in the destination's own
+        // check (PutIfMoved), or where the new block has none
         let late = obj("k", "e3", 1_010);
         assert_eq!(
             sweep_step(Some(&late), Some(&obj("k", "e1", 1_060)), frozen),
-            Some((
-                MoveStep::CopyOverMoved,
-                vec![("if-match".to_string(), "\"e1\"".to_string())]
-            ))
+            Some((MoveStep::CopyOverMoved, if_moved.clone()))
         );
         assert_eq!(
             sweep_step(Some(&late), None, frozen),

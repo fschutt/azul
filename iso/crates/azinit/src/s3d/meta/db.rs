@@ -2821,6 +2821,68 @@ mod tests {
         );
     }
 
+    /// A bucket move's late write (OD21) replaces the new block's object only while its current
+    /// version is the mover's copy, in the same entry that checks it: a client's write of the
+    /// very same bytes in between (the same ETag, no mark) is never overwritten, and a key the
+    /// client deleted stays deleted.
+    #[test]
+    fn a_move_s_late_write_replaces_only_the_mover_s_copy() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let mark = || {
+            vec![(
+                azlin_proto::raft::MOVED_META.to_string(),
+                "1:1700000000:2".to_string(),
+            )]
+        };
+        let put = |user_meta: Vec<(String, String)>, seed: u8| {
+            let mut m = meta("e", seed);
+            m.user_meta = user_meta;
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: m,
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            }
+        };
+        let late = |seed: u8| RaftRequest::PutIfMoved {
+            inner: Box::new(put(mark(), seed)),
+        };
+        // over the mover's copy: written, and still the mover's
+        apply(&mut db, 1, put(mark(), 1));
+        assert!(matches!(
+            apply(&mut db, 2, late(2)),
+            RaftResponse::Written { .. }
+        ));
+        let now = db.object("b", "k", false).unwrap().expect("the late write");
+        assert_eq!(now.chunks, vec![chunk(2)]);
+        assert!(azlin_proto::raft::moved_copy(&now.user_meta));
+        // a client's write since, with the same ETag (what an If-Match took for the copy): kept
+        apply(&mut db, 3, put(vec![], 3));
+        assert_eq!(apply(&mut db, 4, late(4)), RaftResponse::PreconditionFailed);
+        let kept = db
+            .object("b", "k", false)
+            .unwrap()
+            .expect("the client's write");
+        assert!(kept.user_meta.is_empty(), "{kept:?}");
+        assert_eq!(kept.etag, "e");
+        assert_eq!(kept.chunks, vec![chunk(3)]);
+        // a key the client deleted since: stays deleted
+        apply(
+            &mut db,
+            5,
+            RaftRequest::Delete {
+                bucket: "b".into(),
+                key: "k".into(),
+                at: 1,
+                if_match: None,
+            },
+        );
+        assert_eq!(apply(&mut db, 6, late(5)), RaftResponse::PreconditionFailed);
+        assert!(db.object("b", "k", false).unwrap().is_none());
+    }
+
     /// A relocated piece and a cold move change only their own slot's locator; a slot past the
     /// chunk's pieces is refused (PieceRelocated) or passed over (ColdMoved), never a panic
     /// (n12: the slot is looked up, not indexed).
