@@ -108,9 +108,9 @@ pub fn is_loopback(ip: &str) -> bool {
     })
 }
 
-/// The 429 a limited request gets: `rate_limited`, a sentence per scope, `"spent": false`
-/// (it was refused before its route ran, so a refresh's drive token is not spent), and
-/// `retry-after`.
+/// The 429 a limited request gets: the contract's [`azlin_contract::RATE_LIMITED`], a sentence
+/// per scope, `"spent": false` (it was refused before its route ran, so a refresh's drive token
+/// is not spent), and `retry-after`.
 #[must_use]
 pub fn refused(scope: &str) -> crate::Response {
     let why = match scope {
@@ -119,7 +119,11 @@ pub fn refused(scope: &str) -> crate::Response {
         "claim" => "too many pick-ups from this address",
         _ => "too many requests from this address; try again in a minute",
     };
-    let body = serde_json::json!({"error": "rate_limited", "message": why, "spent": false});
+    let body = serde_json::json!({
+        "error": azlin_contract::RATE_LIMITED,
+        "message": why,
+        "spent": false,
+    });
     let mut r = crate::Response::json(429, body);
     r.headers.push(("retry-after".into(), "60".into()));
     r
