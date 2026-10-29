@@ -2977,6 +2977,10 @@ pub enum NodeCmd {
         /// The new server's boot disk (`node provision --boot-disk`).
         #[arg(long)]
         boot_disk: Option<String>,
+        /// The new server's data disks, once per disk (`node provision --data-disk`; a Robot
+        /// server has no default).
+        #[arg(long)]
+        data_disk: Vec<String>,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -4397,6 +4401,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     since,
                     level,
                     limit,
+                    data_disk,
                 } => {
                     node_logs::run(&ctl, &node, boot, follow, since, level.as_deref(), limit)
                         .await?;
@@ -4410,6 +4415,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         .into_iter()
                         .map(|n| {
                             let st = statuses.iter().find(|s| s.node_id == n.id);
+                        data_disk,
                             NodeListRow {
                                 release: st.and_then(|s| s.release.clone()),
                                 ready: st.map(|s| s.ready).unwrap_or(false),

@@ -49,16 +49,20 @@ fn a_cloud_server_boots_from_its_one_disk_without_a_data_partition() {
             data: false
         }
     );
-    assert_eq!(fleet::default_data_disks(&cloud(), &b), vec!["/dev/sdb"]);
+    assert_eq!(
+        fleet::default_data_disks(&cloud(), &b).unwrap(),
+        vec!["/dev/sdb"]
+    );
 }
 
 #[test]
-fn the_data_disks_are_the_four_sata_disks_except_the_boot_disk() {
+fn a_robot_server_without_data_disk_is_refused_never_given_four_sata_disks() {
+    // M59: a 12-disk box got /dev/sda..sdd silently; the disks are named or the run refuses
     let b = fleet::boot_disk(&robot(), Some("/dev/sdb"), false).unwrap();
-    assert_eq!(
-        fleet::default_data_disks(&robot(), &b),
-        vec!["/dev/sda", "/dev/sdc", "/dev/sdd"]
-    );
+    let err = fleet::default_data_disks(&robot(), &b)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--data-disk") && err.contains("2345003"), "{err}");
     let named: Vec<String> = vec!["/dev/sda".into(), "/dev/sdb".into()];
     let err = fleet::check_disks(&b, &named).unwrap_err().to_string();
     assert!(

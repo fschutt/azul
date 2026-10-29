@@ -86,17 +86,25 @@ pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow:
     })
 }
 
-/// The data disks unless `--data-disk` names them: a Robot server's four SATA disks except the
-/// boot disk, a Cloud server's `/dev/sdb`.
-pub fn default_data_disks(server: &Server, boot: &BootDisk) -> Vec<String> {
-    let all: &[&str] = match server {
-        Server::Robot(_) => &["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"],
-        Server::Cloud(_) => &["/dev/sdb"],
-    };
-    all.iter()
-        .filter(|d| **d != boot.device)
-        .map(|d| d.to_string())
-        .collect()
+/// The data disks unless `--data-disk` names them: a Cloud server's `/dev/sdb` (its one volume).
+/// A Robot server has no default (M59): its disks are named, every one (12 on the storage box),
+/// or the run refuses; a guess formats the wrong disks or leaves most of them out.
+pub fn default_data_disks(server: &Server, boot: &BootDisk) -> anyhow::Result<Vec<String>> {
+    match server {
+        Server::Cloud(_) => Ok(["/dev/sdb"]
+            .iter()
+            .filter(|d| **d != boot.device)
+            .map(|d| d.to_string())
+            .collect()),
+        Server::Robot(n) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "server #{n}: name every data disk with --data-disk, once per disk (`azctl node \
+                 rescue`, then `lsblk` there; /dev/disk/by-id/... names stay the same across \
+                 boots)"
+            ),
+        )),
+    }
 }
 
 /// The boot disk must not be a data disk too (the script would format what it just wrote).
@@ -785,12 +793,16 @@ pub fn finish_replace_command(
     slot: u32,
     name: &str,
     boot: &BootDisk,
+    data_disks: &[String],
     plain_http: bool,
 ) -> String {
     let mut c = format!(
         "azctl node provision {server} --block {block} --slot {slot} --name {name} --boot-disk {}",
         boot.device
     );
+    for d in data_disks {
+        c.push_str(&format!(" --data-disk {d}"));
+    }
     if !boot.data {
         c.push_str(" --no-boot-disk-data");
     }
@@ -882,10 +894,12 @@ async fn provision_steps(
     let image = image_ref(ctl, &target).await;
     let boot = boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data);
     let disks = match (&boot, o.data_disks.is_empty()) {
-        (_, false) => o.data_disks.clone(),
+        (_, false) => Ok(o.data_disks.clone()),
         (Ok(b), true) => default_data_disks(&planned, b),
-        (Err(_), true) => Vec::new(),
+        (Err(_), true) => Ok(Vec::new()),
     };
+    let disks_refused = disks.as_ref().err().map(|e| e.to_string());
+    let disks = disks.unwrap_or_default();
     let cert = has_cert(ctl, &block).await;
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
@@ -981,6 +995,9 @@ async fn provision_steps(
     if let Err(e) = &boot {
         a.warnings.push(format!("{e}: the run refuses"));
     }
+    if let Some(e) = &disks_refused {
+        a.warnings.push(format!("{e}: the run refuses"));
+    }
     if let (Ok(b), false) = (&boot, disks.is_empty()) {
         if let Err(e) = check_disks(b, &disks) {
             a.warnings.push(format!("{e}: the run refuses"));
@@ -1062,6 +1079,9 @@ async fn provision_steps(
     if let Err(e) = &boot {
         refuses.push(e.to_string());
     }
+    if let Some(e) = &disks_refused {
+        refuses.push(e.clone());
+    }
     if let (Ok(b), false) = (&boot, disks.is_empty()) {
         if let Err(e) = check_disks(b, &disks) {
             refuses.push(e.to_string());
@@ -1097,6 +1117,9 @@ async fn provision_steps(
     }
     let offsite = offsite.map_err(|e| out::err(out::REFUSED, e))?;
     let boot = boot?;
+    if let Some(e) = disks_refused {
+        return Err(out::err(out::REFUSED, e));
+    }
     check_disks(&boot, &disks)?;
     tls_check.map_err(|e| out::err(out::REFUSED, e))?;
     if !image.found {
@@ -1344,6 +1367,7 @@ pub async fn replace(
     old: &str,
     new_server: &str,
     boot: Option<String>,
+    data_disks: Vec<String>,
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
@@ -1367,7 +1391,7 @@ pub async fn replace(
         name: Some(new_name.clone()),
         ip: None,
         ipv6: None,
-        data_disks: vec![],
+        data_disks: data_disks.clone(),
         ssh_key: None,
         site: o.site.clone(),
         profile: o.profile.clone(),
@@ -1421,6 +1445,7 @@ pub async fn replace(
         o.slot,
         &new_name,
         &boot,
+        &data_disks,
         !cert,
     ));
     let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p).await;

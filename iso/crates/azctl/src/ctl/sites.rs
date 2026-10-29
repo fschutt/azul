@@ -936,6 +936,10 @@ pub async fn node_move(
         None => fleet::Server::Robot(o.new_server.clone()),
     };
     let boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
+    if o.data_disks.is_empty() {
+        // M59: refused before anything changes, not after the new server is in its rescue system
+        fleet::default_data_disks(&planned, &boot)?;
+    }
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{}.toml", o.node));
@@ -1213,7 +1217,7 @@ async fn move_to_server(
     let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
     let _ = block;
     let disks = if o.data_disks.is_empty() {
-        fleet::default_data_disks(&server, boot)
+        fleet::default_data_disks(&server, boot)?
     } else {
         o.data_disks.clone()
     };
