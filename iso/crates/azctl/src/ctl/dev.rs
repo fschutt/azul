@@ -979,6 +979,7 @@ async fn up_inner(
             disks: opts.disks_per_node,
             vm: vm_target.is_some(),
             iroh_relay: relay.clone(),
+            beyond_layout: false,
         };
         nodes.push(register_node(&ctl, &block, &box_key, spec).await?);
     }
@@ -1417,6 +1418,9 @@ pub struct NodeSpec {
     /// takes the same one, also the ones added or replaced after `up`, whose caller may not have
     /// the variable set.
     pub iroh_relay: Option<String>,
+    /// A server of the v1 cluster joining its block past the block-store layout
+    /// ([`Ctl::node_add_at`]).
+    pub beyond_layout: bool,
 }
 
 /// Registers one node (node row, sealed block key, admin token, node.toml in its directory) the
@@ -1460,7 +1464,7 @@ pub async fn register_node(
         )
     };
     let (node, mut toml) = ctl
-        .node_add(
+        .node_add_at(
             block,
             box_key,
             spec.slot,
@@ -1483,6 +1487,7 @@ pub async fn register_node(
                 admin_token_lifetime_secs: dev_admin_token_lifetime(),
                 ..Default::default()
             },
+            spec.beyond_layout,
         )
         .await?;
     // the node runs as the VM profile of this machine's arch: the images it may install cover it
@@ -1597,6 +1602,7 @@ async fn add_block_healthy(
             disks: dev.disks_per_node,
             vm,
             iroh_relay: dev.iroh_relay.clone(),
+            beyond_layout: false,
         };
         let nd = register_node(&ctl, &block, &box_key, spec).await?;
         if let (Some(bytes), false) = (dev.disk_bytes, vm) {
@@ -1619,7 +1625,7 @@ async fn add_block_healthy(
 }
 
 /// `dev add-server`: one more server for the v1 store's growth: a node with the environment's
-/// disks per node in the cluster's block, at its next free slot (`server add --block`), started,
+/// disks per node in the cluster's block, past its nodes' slots (as `server add` joins a cluster), started,
 /// every disk burned in with its wipe confirmed by its tag. The block is the cluster's S3
 /// identity (its secrets, its buckets, the balancer's pool), so the new server answers S3 for
 /// every bucket as soon as it serves: one server down leaves reads going (monetization5.md §8.3,
@@ -1640,7 +1646,7 @@ pub async fn add_server_disks(_dc: &str) -> anyhow::Result<(DevNode, Vec<(String
     Ok((nd, disks))
 }
 
-/// One more node in the environment's block at its next free slot, registered, started and
+/// One more node in the environment's block past its nodes' slots, registered, started and
 /// answering, and in the balancer's pool. In a one-node block of its own (as before) the node
 /// could not take a request for the cluster's buckets: their credentials come from the block's
 /// secrets and their rows from the block's buckets, and the balancer kept only the first node.
@@ -1652,9 +1658,9 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
     let ctl = dev_ctl(&dev);
     let block = ctl.block_by_name(&dev.block).await?;
     let box_key = ctl.block_key(&block.name)?;
-    let slot = (0..block.slots())
-        .find(|s| !dev.nodes.iter().any(|n| n.slot == *s))
-        .ok_or_else(|| anyhow::anyhow!("block {} has no free slot", block.name))?;
+    // past every slot the environment's nodes hold: a v1 block is laid out for the servers it
+    // started with (`dev up`: 1+0), and the map, not the slots, places a server's shards
+    let slot = dev.nodes.iter().map(|n| n.slot + 1).max().unwrap_or(0);
     let idx = next_port_index(&dev);
     let spec = NodeSpec {
         slot,
@@ -1665,6 +1671,7 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
         disks: dev.disks_per_node,
         vm,
         iroh_relay: dev.iroh_relay.clone(),
+        beyond_layout: true,
     };
     let nd = register_node(&ctl, &block, &box_key, spec).await?;
     if let (Some(bytes), false) = (dev.disk_bytes, vm) {
@@ -1741,6 +1748,7 @@ pub async fn replace_node(old_name: &str, keep_old: bool) -> anyhow::Result<DevN
         disks: dev.disks_per_node,
         vm,
         iroh_relay: dev.iroh_relay.clone(),
+        beyond_layout: false,
     };
     let nd = register_node(&ctl, &block, &box_key, spec).await?;
     spawn_node(&dev, &nd)?;

@@ -768,9 +768,51 @@ impl Ctl {
         control_url_override: Option<String>,
         dev: Dev,
     ) -> anyhow::Result<(Node, NodeToml)> {
+        self.node_add_at(
+            block,
+            box_secret,
+            slot,
+            name,
+            cluster_addr,
+            public_url,
+            ipv4,
+            ipv6,
+            node_token,
+            ports,
+            data_dirs,
+            control_url_override,
+            dev,
+            false,
+        )
+        .await
+    }
+
+    /// [`Ctl::node_add`]; `beyond_layout`: a server of a v1 cluster joins the cluster's block
+    /// (its S3 identity: secrets, buckets, the servers of its endpoint) at a slot past the
+    /// block-store layout. The map, not the slots, places its shards and names the metadata
+    /// group's voters, and the block store's membership takes no row outside its layout (RC11),
+    /// so the slot only keeps the node rows apart (REVIEW27 R03).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn node_add_at(
+        &self,
+        block: &Block,
+        box_secret: &BoxKey,
+        slot: u32,
+        name: &str,
+        cluster_addr: &str,
+        public_url: &str,
+        ipv4: Option<&str>,
+        ipv6: Option<&str>,
+        node_token: Option<String>,
+        ports: Ports,
+        data_dirs: Vec<String>,
+        control_url_override: Option<String>,
+        dev: Dev,
+        beyond_layout: bool,
+    ) -> anyhow::Result<(Node, NodeToml)> {
         // RC11: a block is one node per slot of its layout; more servers are a new block
         anyhow::ensure!(
-            block.has_slot(slot),
+            beyond_layout || block.has_slot(slot),
             "block {} is {}+{}: its slots are 0..{}; slot {slot} does not exist (more servers are a new block: `block create`; a node in a slot is swapped with `node replace`)",
             block.name,
             block.k,

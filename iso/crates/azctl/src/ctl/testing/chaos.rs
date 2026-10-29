@@ -2044,6 +2044,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             disks: 1,
                             vm: false,
                             iroh_relay: cx2.dev.dev.iroh_relay.clone(),
+                            // RC11: the block store refuses a slot past its layout
+                            beyond_layout: false,
                         };
                         match dev::register_node(&ctl, &block, &key, spec).await {
                             Err(e) => Ok(format!("{e:#}")),

@@ -109,7 +109,7 @@ pub struct AddSpec {
     pub asset: Asset,
     /// The block the node joins until the metadata group replaces blocks; none: the block of
     /// the cluster's servers (the cluster's S3 identity), or for its first server a new one,
-    /// `stage-<name>` (layout 4+2: a slot per server up to 3 x 2).
+    /// `stage-<name>` (layout 1+0).
     pub block: Option<String>,
     /// The slot in `block` (default: the first free one).
     pub slot: Option<u32>,
@@ -240,7 +240,7 @@ pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
     match &spec.block {
         Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
         None => s.push(format!(
-            "register node {} in the block of cluster {}'s servers (the first server: create it, stage-{}, {CLUSTER_LAYOUT})",
+            "register node {} in the block of cluster {}'s servers (the first server: create it, stage-{} (1+0))",
             spec.name, spec.cluster, spec.name
         )),
     }
@@ -378,7 +378,7 @@ pub async fn add(
             ))
         }
     };
-    let (block, box_key, slot) = match &replacing {
+    let (block, box_key, slot, beyond_layout) = match &replacing {
         Some((old, p)) => {
             let block = ctl
                 .blocks()
@@ -401,7 +401,7 @@ pub async fn add(
             ));
             let block = progress.check(ctl.block_by_name(&block.name).await)?;
             let key = ctl.block_key(&block.name)?;
-            (block, key, p.slot)
+            (block, key, p.slot, false)
         }
         None => progress.check(block_for(ctl, env, &spec).await)?,
     };
@@ -419,7 +419,7 @@ pub async fn add(
         .unwrap_or_else(|| public.clone());
     let ports = Ports::default();
     let (node, mut toml) = progress.check(
-        ctl.node_add(
+        ctl.node_add_at(
             &block,
             &box_key,
             slot,
@@ -441,6 +441,7 @@ pub async fn add(
             Vec::new(),
             None,
             Dev::default(),
+            beyond_layout,
         )
         .await,
     )?;
@@ -576,64 +577,66 @@ fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The layout of a cluster's block: six slots, one per server up to three datacenters of two
-/// (stage 1', 3 x 2). The block-store layout itself means nothing to a v1 node, which places by
-/// the map.
-const CLUSTER_LAYOUT: &str = "4+2";
-
-/// The block and slot the node joins, and the block's box key. Without `--block` a cluster's
-/// later servers join the block of its servers: the block is the cluster's S3 identity (its
-/// secrets, its buckets, the servers of its endpoint) until the metadata group replaces blocks
-/// (monetization5.md §8.1). In a staging block of its own a later server could neither answer S3
-/// for the cluster's buckets nor lead the metadata group for them: as leader it refused their
-/// writes (REVIEW27 R03, chaos leader-loss-mid-commit). The cluster's first server creates the
-/// block, `stage-<name>`, with room for the cluster's growth.
-async fn block_for(ctl: &Ctl, env: &str, spec: &AddSpec) -> anyhow::Result<(Block, BoxKey, u32)> {
-    let joined = match &spec.block {
-        Some(name) => Some(name.clone()),
-        None => cluster_block(ctl, env, &spec.cluster).await?,
-    };
-    match joined {
-        Some(name) => {
-            let block = ctl.block_by_name(&name).await?;
-            let key = ctl.block_key(&name)?;
-            let taken: Vec<u32> = ctl
-                .nodes(Some(block.id))
-                .await?
-                .iter()
-                .map(|n| n.slot)
-                .collect();
-            let slot = match spec.slot {
-                Some(s) => s,
-                None => (0..block.slots())
-                    .find(|s| !taken.contains(s))
-                    .ok_or_else(|| {
-                        out::err(out::REFUSED, format!("block {name} has no free slot"))
-                    })?,
-            };
-            Ok((block, key, slot))
-        }
-        None => {
-            let name = format!("stage-{}", spec.name);
-            let public = spec
-                .info
-                .public_addrs
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "127.0.0.1".into());
-            let (k, m) = super::control::parse_layout(CLUSTER_LAYOUT)?;
-            let (block, key) = ctl
-                .block_create(
-                    &name,
-                    &format!("http://{public}:{}", Ports::default().s3),
-                    k,
-                    m,
-                    "local",
-                )
-                .await?;
-            Ok((block, key, 0))
-        }
+/// The block and slot the node joins, the block's box key, and whether the slot is past the
+/// block-store layout. Without `--block` a cluster's later servers join the block of its servers:
+/// the block is the cluster's S3 identity (its secrets, its buckets, the servers of its endpoint)
+/// until the metadata group replaces blocks (monetization5.md §8.1). In a staging block of its own
+/// a later server could neither answer S3 for the cluster's buckets nor, as the metadata group's
+/// leader, take their writes (REVIEW27 R03, chaos leader-loss-mid-commit). The first server's
+/// block, `stage-<name>`, is laid out 1+0 (its group forms before a map lists it), so a later
+/// server takes the slot after the block's last one, past the layout ([`Ctl::node_add_at`]): the
+/// map, not the slots, places its shards and names the voters.
+async fn block_for(
+    ctl: &Ctl,
+    env: &str,
+    spec: &AddSpec,
+) -> anyhow::Result<(Block, BoxKey, u32, bool)> {
+    if let Some(name) = &spec.block {
+        let block = ctl.block_by_name(name).await?;
+        let key = ctl.block_key(name)?;
+        let taken: Vec<u32> = ctl
+            .nodes(Some(block.id))
+            .await?
+            .iter()
+            .map(|n| n.slot)
+            .collect();
+        let slot = match spec.slot {
+            Some(s) => s,
+            None => (0..block.slots())
+                .find(|s| !taken.contains(s))
+                .ok_or_else(|| out::err(out::REFUSED, format!("block {name} has no free slot")))?,
+        };
+        return Ok((block, key, slot, false));
     }
+    if let Some(name) = cluster_block(ctl, env, &spec.cluster).await? {
+        let block = ctl.block_by_name(&name).await?;
+        let key = ctl.block_key(&name)?;
+        let slot = ctl
+            .nodes(Some(block.id))
+            .await?
+            .iter()
+            .map(|n| n.slot + 1)
+            .max()
+            .unwrap_or(0);
+        return Ok((block, key, slot, true));
+    }
+    let name = format!("stage-{}", spec.name);
+    let public = spec
+        .info
+        .public_addrs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".into());
+    let (block, key) = ctl
+        .block_create(
+            &name,
+            &format!("http://{public}:{}", Ports::default().s3),
+            1,
+            0,
+            "local",
+        )
+        .await?;
+    Ok((block, key, 0, false))
 }
 
 /// The block of `cluster`'s servers (its map's, published or draft; the one of its lowest
