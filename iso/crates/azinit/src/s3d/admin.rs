@@ -426,7 +426,7 @@ impl AdminToken {
             return refused("signed too long ago (or ahead of this node's clock)");
         }
         let msg = renewal_message(node_id, &new, renewal.at);
-        if let Err(why) = trust.check_row(&msg, Some(&renewal.sig), now, overlap) {
+        if let Err(why) = trust.check_row(&msg, Some(renewal.sig.as_str()), now, overlap) {
             return refused(&why);
         }
         self.rotate_at(&new, now).await

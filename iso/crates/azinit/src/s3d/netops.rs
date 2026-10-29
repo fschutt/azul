@@ -42,14 +42,17 @@ pub fn firewall_failed_since(
     status: &serde_json::Value,
     now: i64,
 ) -> Option<i64> {
-    let failed = status["firewall"]["state"].as_str() == Some("failed");
+    let state = status.get("firewall").and_then(|f| f.get("state"));
+    let failed = state.and_then(serde_json::Value::as_str) == Some("failed");
     azlin_proto::alerts::since(prev, failed, now)
 }
 
 /// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
 pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
-    status[TIME_KEY][SYNC_FAILED_SINCE]
-        .as_i64()
+    status
+        .get(TIME_KEY)
+        .and_then(|t| t.get(SYNC_FAILED_SINCE))
+        .and_then(serde_json::Value::as_i64)
         .filter(|t| *t > 0)
 }
 
@@ -94,9 +97,9 @@ pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<Ne
             "the cluster traffic stays on the public addresses",
         ),
     ] {
-        let was = old[kind]["state"].as_str();
-        let is = new[kind]["state"].as_str().unwrap_or("off");
-        let error = new[kind]["error"].as_str().unwrap_or("no reason given");
+        let was = str_at(old, kind, "state");
+        let is = str_at(new, kind, "state").unwrap_or("off");
+        let error = str_at(new, kind, "error").unwrap_or("no reason given");
         match (was, is) {
             (Some(w), i) if w == i => {}
             (_, "failed") => out.push(NetEvent {
@@ -120,6 +123,11 @@ pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<Ne
     out
 }
 
+/// `v[kind][key]` as text, without a Value index (the node's library denies indexing, n12).
+fn str_at<'v>(v: &'v serde_json::Value, kind: &str, key: &str) -> Option<&'v str> {
+    v.get(kind)?.get(key)?.as_str()
+}
+
 /// The peers file's body for init.
 pub fn peers_body(peers: &[String]) -> String {
     serde_json::json!({ "peers": peers }).to_string()
@@ -136,10 +144,11 @@ static PRIVATE_OK: RwLock<BTreeSet<i64>> = RwLock::new(BTreeSet::new());
 pub fn my_private(snap: &ControlSnapshot, me: i64) -> Option<Ipv4Addr> {
     let row = azlin_proto::netops::private_addr(&snap.node_config, me)?;
     let st = status_json();
-    let v = &st["vswitch"];
-    let up = v["state"].as_str() == Some("up");
-    let ip = v["address"]
-        .as_str()
+    let v = st.get("vswitch");
+    let up = v.and_then(|v| v.get("state")).and_then(serde_json::Value::as_str) == Some("up");
+    let ip = v
+        .and_then(|v| v.get("address"))
+        .and_then(serde_json::Value::as_str)
         .and_then(|a| a.split('/').next())
         .and_then(|a| a.parse::<Ipv4Addr>().ok());
     (up && ip == Some(row)).then_some(row)
@@ -184,7 +193,7 @@ async fn probe_privates(snap: &ControlSnapshot, me: i64) {
 pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let change = match &v["vswitch"] {
+    let change = match v.get("vswitch").unwrap_or(&serde_json::Value::Null) {
         serde_json::Value::Null => VswitchChange::Remove,
         section => {
             let vs: azlin_proto::node_toml::Vswitch = serde_json::from_value(section.clone())

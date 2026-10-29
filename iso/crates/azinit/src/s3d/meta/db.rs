@@ -14,6 +14,11 @@
 //! acknowledged shards, for the check) and `liveness` (the overlay the servers and the leader
 //! report: what is up, down or in maintenance).
 
+// The node's library denies panic paths (ENTERPRISE27 n12); this file's indexes (a slot within
+// its chunk's piece list, a window's two halves) and its postcard encode are kept as they are
+// until META27 turns them into get / ?.
+#![cfg_attr(not(test), allow(clippy::indexing_slicing, clippy::expect_used))]
+
 use std::path::Path;
 
 use azlin_proto::ingest::chunk_id;

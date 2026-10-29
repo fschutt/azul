@@ -476,13 +476,19 @@ impl BlockCert {
             let l = loaded.iter().find(|(x, _)| x == d).map(|(_, l)| l);
             domains.insert(d.clone(), one(l, refused.get(d).cloned()));
         }
-        v["domains"] = serde_json::Value::Object(domains);
-        let own_refused = self
-            .own_refused
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        v["own"] = one(self.own().as_ref(), own_refused);
+        let own = {
+            let own_refused = self
+                .own_refused
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            one(self.own().as_ref(), own_refused)
+        };
+        // insert, never index: a Value index panics on a non-object (n12)
+        if let Some(o) = v.as_object_mut() {
+            o.insert("domains".into(), serde_json::Value::Object(domains));
+            o.insert("own".into(), own);
+        }
         v
     }
 }
