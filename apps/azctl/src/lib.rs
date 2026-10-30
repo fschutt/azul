@@ -3314,6 +3314,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     l10n::begin_layout(&info);
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
+    // the window's own controls (the window is NoTitle): the sidebar's title strip keeps their room
+    let insets = kit::title_insets(&info);
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<AzCtl>() {
         s.layouts += 1;
@@ -3330,7 +3332,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let shell = if kit::settings_open(&s.kit) {
         MediaShell::create_player(kit::settings_page(&s.kit, Vec::new()), status)
     } else {
-        MediaShell::create(ui::sidebar(s, &app), view::content(s, &app), status)
+        MediaShell::create(ui::sidebar(s, &app, insets), view::content(s, &app), status)
             .with_sidebar_ratio(SIDEBAR_RATIO)
     };
     let mut column = Dom::create_div()

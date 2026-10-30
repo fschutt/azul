@@ -1033,30 +1033,30 @@ pub fn light_buttons(app: &RefAny, state: LocalState) -> Vec<Dom> {
         .collect()
 }
 
-/// The sidebar: AzCtl, the environment (LIVE marked), the local environment's light (its one
-/// Start and Stop; it opens the Local environment page), the pages in a few groups
-/// ([`crate::pages::NAV`]).
+/// The sidebar: the environment (LIVE marked) in the window's title strip beside the window's
+/// controls (`insets`), the local environment's light (its one Start and Stop; it opens the Local
+/// environment page), the pages in a few groups ([`crate::pages::NAV`]), each page's sub-pages
+/// under it.
 #[must_use]
-pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
+pub fn sidebar(s: &AzCtl, app: &RefAny, insets: azul_appkit::ui::TitleInsets) -> Dom {
     // the environment every command runs against: the switch itself, LIVE marked
     let choices = s.env_choices();
     let names: Vec<&str> = choices.iter().map(String::as_str).collect();
     let mut env_line = hrow(
-        "gap: 6px; padding: 4px 0px;",
-        vec![segmented(&names, s.env_index(&choices), ids::ENV_SIDEBAR, app, Seg::Env)],
+        &look::title_strip(insets),
+        vec![div(look::NO_DRAG).with_child(segmented(
+            &names,
+            s.env_index(&choices),
+            ids::ENV_SIDEBAR,
+            app,
+            Seg::Env,
+        ))],
     );
     if s.is_live() {
         env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));
     }
     let light = s.light();
-    let head = vcol(
-        look::SIDEBAR_HEAD,
-        vec![
-            para("AzCtl".to_string(), look::SIDEBAR_TITLE),
-            env_line,
-            local_light(app, &light),
-        ],
-    );
+    let head = vcol(look::SIDEBAR_HEAD, vec![local_light(app, &light)]);
     let mut list = div(look::SIDEBAR_LIST)
         .with_id(ids::id(ids::SIDEBAR))
         .with_accessibility_assign(AccessibilityInfo::named(t("azctl-sidebar-pages"), AccessibilityRole::Grouping));
@@ -1091,14 +1091,16 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
                 row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
             }
             list.add_child(row);
-            if current {
-                if let Some(rows) = section_rows(s, app, page) {
-                    list.add_child(rows);
-                }
+            // every page's sub-pages, the shown one marked: picking a page moves no row
+            if let Some(rows) = section_rows(s, app, page) {
+                list.add_child(rows);
             }
         }
     }
-    div(look::SIDEBAR).with_child(head).with_child(list)
+    div(look::SIDEBAR)
+        .with_child(env_line)
+        .with_child(head)
+        .with_child(list)
 }
 
 /// The sub-pages of `page` as rows under its own (the shown one marked), then the pages the

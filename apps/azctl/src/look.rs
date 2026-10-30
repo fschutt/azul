@@ -44,25 +44,32 @@ pub const SIDEBAR: &str = themed!(
     "background: linear-gradient(to bottom, #282828, #1B1B1B); color: #E7E7E7;",
 );
 
-/// The sidebar's head: the environment and the azctl it drives.
+/// The sidebar's top strip: the window's title bar on the sidebar's side (the window is
+/// `NoTitle`). It is as tall as the system's title bar and keeps the room of the window's own
+/// controls at its left (the traffic lights on macOS), so the environment's switch sits beside
+/// them; the strip moves the window, the switch keeps its clicks ([`NO_DRAG`]). `insets` is
+/// appkit's reading of the engine's title-bar metrics.
+#[must_use]
+pub fn title_strip(insets: azul_appkit::ui::TitleInsets) -> String {
+    format!(
+        "gap: 6px; flex-shrink: 0; min-height: {}px; padding: 0px 12px 0px {}px; \
+         -azul-app-region: drag;",
+        insets.height,
+        insets.left.max(12.0)
+    )
+}
+
+/// A control inside a window-drag region keeps its clicks.
+pub const NO_DRAG: &str = "-azul-app-region: no-drag;";
+
+/// The sidebar's head: the local environment's light under the title strip.
 pub const SIDEBAR_HEAD: &str = themed!(
-    "display: flex; flex-direction: column; flex-shrink: 0; padding: 12px 12px 8px 12px; \
+    "display: flex; flex-direction: column; flex-shrink: 0; padding: 0px 12px 8px 12px; \
      font-size: 11px;",
     "border-bottom: 1px solid #C2C9D2; color: #4C607A;",
     "border-bottom: 1px solid #575757; color: #B0B8C4;",
     "border-bottom: 1px solid #C6C3BB; color: #66645C;",
     "border-bottom: 1px solid #3F3F3F; color: #A8A8A8;",
-);
-
-/// The sidebar's title over its rows.
-pub const SIDEBAR_TITLE: &str = themed!(
-    "font-size: 15px; font-weight: 700; padding-bottom: 4px;",
-    "color: #1E3287;",
-    "color: #DCE3F2;",
-    "color: #262521; font-family: EB Garamond, Georgia, Times New Roman, serif; \
-     letter-spacing: 1px;",
-    "color: #E7E7E7; font-family: EB Garamond, Georgia, Times New Roman, serif; \
-     letter-spacing: 1px;",
 );
 
 /// The rows' column.
@@ -93,7 +100,8 @@ pub const NAV_ROW_CURRENT: &str = themed!(
     "box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.10), 0px 1px 3px rgba(0, 0, 0, 0.60);",
 );
 
-/// The sub-pages under the current page's row.
+/// The sub-pages under their page's row (every page's, always shown: the sidebar never moves
+/// when another page is picked).
 pub const NAV_SUBLIST: &str =
     "display: flex; flex-direction: column; flex-shrink: 0; padding: 0px 0px 3px 0px;";
 
@@ -153,7 +161,7 @@ pub const PILL_ALERT: &str = themed!(
 
 /// The local environment's status light in the sidebar's head.
 pub const LIGHT: &str = themed!(
-    "display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; padding: 6px 8px; \
+    "display: flex; flex-direction: column; flex-shrink: 0; margin-top: 4px; padding: 6px 8px; \
      border-radius: 5px; font-size: 12px;",
     "background: #F2F5F9; border: 1px solid #C2C9D2;",
     "background: #2B2E33; border: 1px solid #4A4D52;",
