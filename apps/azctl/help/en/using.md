@@ -1,7 +1,8 @@
 # Using AzCtl
 
-AzCtl is the operator console of Azlin. Every page runs azctl for you and shows what it
-answers; AzCtl itself never talks to a server or a database.
+AzCtl is the operator console of Azlin. azctl is built into it: every page runs the same code
+as azctl on the command line, in this window, and shows what it answers. So AzCtl reaches the
+servers and the control database itself, with the same rights and checks as azctl.
 
 ## The rule: plan, confirm, run
 
@@ -15,11 +16,12 @@ of its own.
 
 ## The sidebar
 
-The pages, in order of a day's work: Overview, Connections, Capacity, Logs, Disks,
-Servers & disks, Health, Network, Self-test, Keys & secrets, Customers, Releases, Alerts,
-Images, Local environment, Finance (Germany), Prices, Settings, Runbooks, Help. A page with sub-pages shows them under its
-row while it is open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+,
-opens the settings, F1 the shortcuts.
+The pages stand in groups: Overview; Infrastructure (Servers & disks, Network, Capacity);
+Customers & money (Customers, Prices, Finance (Germany)); Software (Images, Releases); Security
+(Keys & secrets); Operations (Health, Alerts, Logs, Runbooks); then Setup, Settings and Help.
+Every page's sub-pages are always listed under its row, so the sidebar stays as it is whichever
+page you open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+, opens the
+settings, F1 the shortcuts.
 
 A count on a row means something waits there: unresolved alarms on Overview, open alerts on Alerts,
 open reports or overdue requests on Customers. A red **!** means the page's data could not be
@@ -27,10 +29,10 @@ fetched; the page says why.
 
 ## The environment
 
-The sidebar's head names the environment every page works with: **dev** is the local
-test environment on this computer, the others are real servers with their own control database. The
-Settings page changes it. On live, the window says **LIVE** in red wherever an action can
-reach the fleet.
+The switch at the top of the sidebar, beside the window's own buttons, picks the environment
+every page works with: **dev** is the local test environment on this computer, the others are
+real servers with their own control database. On live, the window says **LIVE** in red wherever
+an action can reach the fleet.
 
 ## The local environment
 

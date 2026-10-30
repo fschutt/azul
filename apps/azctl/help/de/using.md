@@ -1,7 +1,9 @@
 # AzCtl benutzen
 
-AzCtl ist die Operator-Konsole von Azlin. Jede Seite führt azctl für Sie aus und zeigt,
-was es antwortet; AzCtl selbst spricht nie mit einem Server oder einer Datenbank.
+AzCtl ist die Operator-Konsole von Azlin. azctl ist eingebaut: jede Seite führt denselben Code
+aus wie azctl auf der Kommandozeile, in diesem Fenster, und zeigt, was er antwortet. AzCtl
+erreicht die Server und die Steuerdatenbank also selbst, mit denselben Rechten und Prüfungen
+wie azctl.
 
 ## Die Regel: planen, bestätigen, ausführen
 
@@ -15,12 +17,13 @@ aus, das von sich aus nichts ändert.
 
 ## Die Seitenleiste
 
-Die Seiten in der Reihenfolge eines Arbeitstags: Übersicht, Verbindungen, Kapazität,
-Protokolle, Festplatten, Server & Festplatten, Zustand, Netzwerk, Selbsttest,
-Schlüssel & Geheimnisse, Kunden, Releases, Alarme, Images, Lokale Umgebung, Finanzen (Deutschland), Preise,
-Einstellungen, Runbooks, Hilfe. Eine Seite mit Unterseiten zeigt sie unter ihrer Zeile, solange sie
-offen ist. Die Tasten Mod+1 bis Mod+0 öffnen die ersten zehn Seiten, F5 aktualisiert, Mod+,
-öffnet die Einstellungen, F1 die Tastenkürzel.
+Die Seiten stehen in Gruppen: Übersicht; Infrastruktur (Server & Festplatten, Netzwerk,
+Kapazität); Kunden & Geld (Kunden, Preise, Finanzen (Deutschland)); Software (Images, Releases);
+Sicherheit (Schlüssel & Geheimnisse); Betrieb (Zustand, Alarme, Protokolle, Runbooks); dann
+Einrichtung, Einstellungen und Hilfe. Die Unterseiten jeder Seite stehen immer unter ihrer Zeile,
+so bleibt die Seitenleiste, wie sie ist, welche Seite Sie auch öffnen. Die Tasten Mod+1 bis Mod+0
+öffnen die ersten zehn Seiten, F5 aktualisiert, Mod+, öffnet die Einstellungen, F1 die
+Tastenkürzel.
 
 Eine Zahl an einer Zeile heißt: dort wartet etwas - offene Alarme auf der Übersicht,
 offene Alarme unter Alarme, offene Meldungen oder überfällige Anfragen unter Kunden. Ein rotes
@@ -28,10 +31,10 @@ offene Alarme unter Alarme, offene Meldungen oder überfällige Anfragen unter K
 
 ## Die Umgebung
 
-Der Kopf der Seitenleiste nennt die Umgebung, mit der jede Seite arbeitet: **dev** ist die
-lokale Testumgebung auf diesem Computer, die anderen sind echte Server mit eigener Steuerdatenbank. Die
-Seite Einstellungen wechselt sie. Auf live steht überall **LIVE** in Rot, wo eine Aktion die
-Flotte erreichen kann.
+Der Schalter oben in der Seitenleiste, neben den Knöpfen des Fensters, wählt die Umgebung, mit
+der jede Seite arbeitet: **dev** ist die lokale Testumgebung auf diesem Computer, die anderen
+sind echte Server mit eigener Steuerdatenbank. Auf live steht überall **LIVE** in Rot, wo eine
+Aktion die Flotte erreichen kann.
 
 ## Die lokale Umgebung
 

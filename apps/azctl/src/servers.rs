@@ -7,9 +7,9 @@
 //! write-off, VAT), Register (`server add`, planned and confirmed; then the boot instructions
 //! to copy), and Check & confirm: AzCtl waits for the node's first hardware report (`server
 //! status` says "waiting" until then) and shows the configuration check as green, amber or red
-//! rows with the fix, then Confirm puts the admitted disks into burn-in. Everything is azctl
-//! (`map ...`, `server ...`, `disk ...`); AzCtl never sees a secret: the IPMI password goes to
-//! the secrets repo through azctl in a terminal.
+//! rows with the fix, then Confirm puts the admitted disks into burn-in. Everything runs through
+//! azctl's library, linked in (`map ...`, `server ...`, `disk ...`); the IPMI password is a form
+//! field handed to its run as AZLIN_IPMI_PASSWORD, never an argument ([`crate::forms`]).
 
 use azul::prelude::*;
 use serde::Deserialize;

@@ -15,7 +15,8 @@
 //!   and build image against their newest releases, and the kernel CVEs that touch a file we
 //!   compile. Read when the page opens and kept a day: nothing else runs it.
 //!
-//! Everything is azctl; AzCtl never talks to a node itself.
+//! Everything runs through azctl's library, linked into AzCtl (the same code as the CLI): this
+//! page has no client of its own.
 
 use std::collections::BTreeMap;
 
