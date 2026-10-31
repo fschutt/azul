@@ -140,6 +140,13 @@ pub struct OffsiteToml {
         serialize_with = "crate::secret::exposed"
     )]
     pub key: Option<Secret<String>>,
+    /// With a key: read the copy's metadata files that are not sealed too, for a copy started
+    /// before the key (its sidecars from then are plain). Off (the default): with a key, a plain
+    /// file where a sealed one belongs is refused as damaged, since the provider could have put
+    /// it there in place of the sealed one (a cursor that skips versions, a sidecar that names
+    /// another key).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_plain: bool,
     /// The environment this server's daily export of the control database is named for
     /// (`backups/turso-<env>-<date>.azlb` in the copy). None: the server makes no export, and
     /// `backup-stale` says so.

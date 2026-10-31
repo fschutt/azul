@@ -14,8 +14,10 @@
 //! directory (`objects/.../<version>-<hash>.json`, `cursor.json`, `meta/snap-<index>.db`), so a
 //! sealed file put in another file's place does not open. The key id tells a file sealed under
 //! another key (the operator's configuration to fix: [`SealError::OtherKey`]) from one that is
-//! damaged or torn ([`SealError::Damaged`]: a torn cursor starts the copy again, R43). A file
-//! without the mark is one written before the key and is read as it is.
+//! damaged or torn ([`SealError::Damaged`]: a torn cursor starts the copy again, R43). With a key,
+//! a file without the mark is refused ([`SealError::Plain`]: the provider could have put it in
+//! place of a sealed one), unless node.toml's `[offsite] read_plain` says the copy was started
+//! before the key ([`PlainFiles::Read`]); without a key it is read as it is.
 
 use std::io::{Read, Write};
 
@@ -41,6 +43,42 @@ pub enum SealError {
     /// file's place.
     #[error("{0}")]
     Damaged(String),
+    /// It is not sealed, and with a key every file of the copy is ([`PlainFiles::Refuse`]).
+    #[error("{0}")]
+    Plain(String),
+}
+
+/// What a server with a key does with a file of the copy that is not sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainFiles {
+    /// Reads it as it is: a copy started before the key (`[offsite] read_plain`).
+    Read,
+    /// Refuses it: every file of the copy is sealed, so a plain one is the provider's.
+    Refuse,
+}
+
+impl PlainFiles {
+    /// The rule `[offsite] read_plain` sets.
+    pub fn of(cfg: &azlin_proto::node_toml::OffsiteToml) -> PlainFiles {
+        if cfg.read_plain {
+            PlainFiles::Read
+        } else {
+            PlainFiles::Refuse
+        }
+    }
+}
+
+/// Whether a plain file of `path` is read: always without a key (nothing is sealed), with one
+/// only when `plain` says so.
+fn plain_ok(key: Option<&[u8; 32]>, path: &str, plain: PlainFiles) -> Result<(), SealError> {
+    match (key, plain) {
+        (Some(_), PlainFiles::Refuse) => Err(SealError::Plain(format!(
+            "{path}: not sealed, and every file of this copy is (node.toml's [offsite] has a key): \
+             refused as put there by the provider; a copy started before the key is read with \
+             [offsite] read_plain = true"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The id of `key` a sealed file carries: the first 8 bytes of BLAKE3 keyed with it.
@@ -137,10 +175,16 @@ pub fn open_to(
     })
 }
 
-/// What a file of the copy at `path` holds: opened when sealed (which needs the key), as it is
-/// when written before the key.
-pub fn open(key: Option<&[u8; 32]>, path: &str, data: &[u8]) -> Result<Vec<u8>, SealError> {
+/// What a file of the copy at `path` holds: opened when sealed (which needs the key); a plain
+/// file as it is where `plain` allows it ([`PlainFiles`]).
+pub fn open(
+    key: Option<&[u8; 32]>,
+    path: &str,
+    data: &[u8],
+    plain: PlainFiles,
+) -> Result<Vec<u8>, SealError> {
     if !is_sealed(data) {
+        plain_ok(key, path, plain)?;
         return Ok(data.to_vec());
     }
     let key = key.ok_or_else(|| {
@@ -173,12 +217,13 @@ pub fn seal_file(
 }
 
 /// Opens the file `src` of `path` into the file `dst` when it is sealed; false (and nothing
-/// written) when it is a plain file.
+/// written) when it is a plain file `plain` allows ([`PlainFiles`]).
 pub fn open_file(
     key: Option<&[u8; 32]>,
     path: &str,
     src: &std::path::Path,
     dst: &std::path::Path,
+    plain: PlainFiles,
 ) -> Result<bool, String> {
     let mut r = std::io::BufReader::new(
         std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?,
@@ -186,6 +231,7 @@ pub fn open_file(
     let mut mark = [0u8; 16];
     let n = r.read(&mut mark).map_err(|e| e.to_string())?;
     if mark.get(..n) != Some(MAGIC.as_slice()) {
+        plain_ok(key, path, plain).map_err(|e| e.to_string())?;
         return Ok(false);
     }
     let key = key.ok_or_else(|| {
@@ -223,36 +269,72 @@ mod tests {
             "the key does not leave in the clear"
         );
         assert!(!text.contains("d-x"));
-        assert_eq!(open(Some(&KEY), path, &sealed).unwrap(), plain);
+        let r = PlainFiles::Refuse;
+        assert_eq!(open(Some(&KEY), path, &sealed, r).unwrap(), plain);
         assert!(
             matches!(
-                open(Some(&[1u8; 32]), path, &sealed),
+                open(Some(&[1u8; 32]), path, &sealed, r),
                 Err(SealError::OtherKey(_))
             ),
             "another key: the operator's configuration"
         );
         assert!(
             matches!(
-                open(Some(&KEY), "cursor.json", &sealed),
+                open(Some(&KEY), "cursor.json", &sealed, r),
                 Err(SealError::Damaged(_))
             ),
             "another place"
         );
         assert!(matches!(
-            open(None, path, &sealed),
+            open(None, path, &sealed, r),
             Err(SealError::NoKey(_))
         ));
         for n in [sealed.len() - 1, sealed.len() / 2, 20] {
             let mut cut = sealed.clone();
             cut.truncate(n);
             assert!(
-                matches!(open(Some(&KEY), path, &cut), Err(SealError::Damaged(_))),
+                matches!(open(Some(&KEY), path, &cut, r), Err(SealError::Damaged(_))),
                 "cut short at {n}"
             );
         }
-        // a file from before the key reads as it is, with a key or without
-        assert_eq!(open(Some(&KEY), path, plain).unwrap(), plain);
-        assert_eq!(open(None, path, plain).unwrap(), plain);
+        // a file from before the key reads as it is where read_plain says so, and without a key
+        assert_eq!(open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(), plain);
+        assert_eq!(open(None, path, plain, r).unwrap(), plain);
+    }
+
+    /// TESTREVIEW27 (K12): with a key every file of the copy is sealed, yet a plain file was
+    /// still believed, so the provider could put a plain cursor (one that skips versions) or a
+    /// plain sidecar (one that names another bucket or key) in place of the sealed one, while a
+    /// swapped sealed file counts as damage. With a key a plain file is refused now, unless
+    /// node.toml says the copy was started before the key.
+    #[test]
+    fn with_a_key_a_plain_cursor_or_sidecar_is_refused_once_the_copy_is_sealed() {
+        let cursor = br#"{"version":99999999,"bucket":"","key":""}"#;
+        let sidecar_at =
+            "objects/0000000000000001/0000000000000000/00000000000000000001-0011223344556677.json";
+        for (path, plain) in [("cursor.json", &cursor[..]), (sidecar_at, br#"{"bucket":"other"}"#)] {
+            assert!(
+                matches!(
+                    open(Some(&KEY), path, plain, PlainFiles::Refuse),
+                    Err(SealError::Plain(_))
+                ),
+                "{path}: a plain file is believed with a key"
+            );
+            assert_eq!(open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(), plain);
+            assert_eq!(open(None, path, plain, PlainFiles::Refuse).unwrap(), plain);
+        }
+        // a plain snapshot in place of a sealed one
+        let dir = tempfile::tempdir().unwrap();
+        let (src, back) = (dir.path().join("snap.db"), dir.path().join("snap.back"));
+        std::fs::write(&src, b"SQLite format 3\0").unwrap();
+        let path = "meta/snap-00000000000000000042.db";
+        assert!(open_file(Some(&KEY), path, &src, &back, PlainFiles::Refuse).is_err());
+        assert!(!open_file(Some(&KEY), path, &src, &back, PlainFiles::Read).unwrap());
+        // the rule node.toml sets
+        let mut cfg = azlin_proto::node_toml::OffsiteToml::default();
+        assert_eq!(PlainFiles::of(&cfg), PlainFiles::Refuse);
+        cfg.read_plain = true;
+        assert_eq!(PlainFiles::of(&cfg), PlainFiles::Read);
     }
 
     #[test]
@@ -269,10 +351,10 @@ mod tests {
         let n = seal_file(&KEY, path, &src, &sealed).unwrap();
         assert_eq!(n, std::fs::metadata(&sealed).unwrap().len());
         assert_eq!(n, sealed_len(data.len() as u64));
-        assert!(open_file(Some(&KEY), path, &sealed, &back).unwrap());
+        assert!(open_file(Some(&KEY), path, &sealed, &back, PlainFiles::Refuse).unwrap());
         assert_eq!(std::fs::read(&back).unwrap(), data);
-        // a plain snapshot (from before the key) is left as it is
-        assert!(!open_file(Some(&KEY), path, &src, &back).unwrap());
+        // a plain snapshot (from before the key) is left as it is where read_plain says so
+        assert!(!open_file(Some(&KEY), path, &src, &back, PlainFiles::Read).unwrap());
     }
 
     #[test]

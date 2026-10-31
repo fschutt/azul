@@ -692,7 +692,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        seal::open(Some(&SEAL_KEY), &snapshot_path(7), &snap).unwrap(),
+        seal::open(Some(&SEAL_KEY), &snapshot_path(7), &snap, seal::PlainFiles::Refuse).unwrap(),
         b"sqlite bytes naming photos/secret name.jpg"
     );
     // a client without the key reads nothing of it

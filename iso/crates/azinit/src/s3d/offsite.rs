@@ -222,6 +222,8 @@ pub struct DavClient {
     caps: Mutex<Option<Capabilities>>,
     /// `[offsite] key`: the copy's metadata is sealed under it (M28, [`seal`]).
     seal: Option<[u8; 32]>,
+    /// `[offsite] read_plain`: whether a plain metadata file is read with a key.
+    plain: seal::PlainFiles,
 }
 
 impl DavClient {
@@ -263,6 +265,7 @@ impl DavClient {
             ready: AtomicBool::new(false),
             caps: Mutex::new(None),
             seal: seal::key_of(cfg)?,
+            plain: seal::PlainFiles::of(cfg),
         })
     }
 
@@ -283,12 +286,18 @@ impl DavClient {
             ready: AtomicBool::new(false),
             caps: Mutex::new(None),
             seal: self.seal,
+            plain: self.plain,
         }
     }
 
     /// The key the copy's metadata is sealed under, when node.toml names one.
     pub fn seal_key(&self) -> Option<&[u8; 32]> {
         self.seal.as_ref()
+    }
+
+    /// What a plain metadata file of the copy is to this client ([`seal::PlainFiles`]).
+    pub fn plain_files(&self) -> seal::PlainFiles {
+        self.plain
     }
 
     /// Puts a metadata file (a sidecar, the cursor), sealed for `path` when there is a key.
@@ -319,10 +328,10 @@ impl DavClient {
         let Some(data) = self.get(path, None, room).await? else {
             return Ok(None);
         };
-        seal::open(self.seal.as_ref(), path, &data)
+        seal::open(self.seal.as_ref(), path, &data, self.plain)
             .map(|b| Some(Bytes::from(b)))
             .map_err(|e| match e {
-                seal::SealError::Damaged(m) => DavError::Damaged(m),
+                seal::SealError::Damaged(m) | seal::SealError::Plain(m) => DavError::Damaged(m),
                 seal::SealError::NoKey(m) | seal::SealError::OtherKey(m) => DavError::Sealed(m),
             })
     }
@@ -2624,14 +2633,15 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
     write_stream(local, body).await?;
     // a sealed snapshot (M28) opens into a file of its own, which takes the download's place
     let opened = local.with_extension("open");
-    let (key, from, to, path) = (
+    let (key, from, to, path, plain) = (
         dav.seal_key().copied(),
         local.to_path_buf(),
         opened.clone(),
         at.to_string(),
+        dav.plain_files(),
     );
     let hashed = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        if seal::open_file(key.as_ref(), &path, &from, &to)? {
+        if seal::open_file(key.as_ref(), &path, &from, &to, plain)? {
             crate::util::durable::rename_synced(&to, &from)
                 .map_err(|e| format!("{}: {e}", from.display()))?;
         }

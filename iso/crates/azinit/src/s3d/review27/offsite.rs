@@ -684,7 +684,7 @@ fn torn_snapshots(dav: &Shared) -> Vec<String> {
         let at = path.trim_start_matches("/copy/");
         let side = format!("{}.json", path.trim_end_matches(".db"));
         let side_at = side.trim_start_matches("/copy/");
-        let plain = match seal::open(Some(&SEAL_KEY), at, bytes) {
+        let plain = match seal::open(Some(&SEAL_KEY), at, bytes, seal::PlainFiles::Refuse) {
             Ok(p) => p,
             Err(e) => {
                 bad.push(format!(
@@ -697,7 +697,7 @@ fn torn_snapshots(dav: &Shared) -> Vec<String> {
         let named = d
             .files
             .get(&side)
-            .and_then(|j| seal::open(Some(&SEAL_KEY), side_at, j).ok())
+            .and_then(|j| seal::open(Some(&SEAL_KEY), side_at, j, seal::PlainFiles::Refuse).ok())
             .and_then(|j| serde_json::from_slice::<serde_json::Value>(&j).ok())
             .and_then(|v| v.get("blake3").and_then(|h| h.as_str()).map(String::from));
         let actual = azlin_proto::hex(blake3::hash(&plain).as_bytes());
