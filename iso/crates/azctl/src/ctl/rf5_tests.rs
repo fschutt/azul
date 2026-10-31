@@ -666,3 +666,46 @@ fn k2_9_a_master_generation_is_written_once() {
         assert_eq!(kept.first().unwrap().str("pubkey"), "A");
     });
 }
+
+/// TESTREVIEW27 (fleet.rs:2881): `bucket move --finish` deletes only an old copy on another block
+/// than the one the bucket's row names: a knob whose "old" block is the row's own block (a move
+/// that never switched, or a row moved back) finishes nothing and deletes nothing.
+#[test]
+fn finish_never_deletes_on_the_block_the_row_names() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let (b2, _) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let row = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
+        let value = azlin_proto::control::bucket_move_value(row.bucket.block_id, 1, b2.id);
+        ctl.node_config_set("bucket_move:d-x", &value)
+            .await
+            .unwrap();
+        let finish = super::super::fleet::bucket_move(&ctl, "d-x", "b2", true, true).await;
+        let e = finish.expect_err("nothing to finish");
+        assert!(format!("{e:#}").contains("no finished move"), "{e:#}");
+        let knob = ctl
+            .client
+            .query(
+                "select value from node_config where key = 'bucket_move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(knob.len(), 1, "the knob stays: nothing was finished");
+        let held = ctl
+            .client
+            .query(
+                "select 1 from leases where name = 'bucket-move:d-x'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(held.is_empty(), "the run gave its lease back");
+    });
+}

@@ -2981,3 +2981,60 @@ fn the_reconcile_takes_a_session_paid_after_an_earlier_tick_read_it_unpaid() {
         "the paid read is not a repeat"
     );
 }
+
+/// TESTREVIEW27 (payments.rs:1964): a provider's event older than the replay window is counted
+/// stale and applies nothing - no id noted, no checkout touched - and one from up to 300 s ahead
+/// (the provider's clock) is still taken; one further ahead is stale too. For GoCardless, whose
+/// signature covers the body alone, the window is the only replay guard once the id is gone.
+#[test]
+fn an_event_older_than_seven_days_is_counted_stale_and_applies_nothing() {
+    let approved = row("approved", "gocardless", "bacs_debit", false);
+    let deliver = |at: i64| {
+        let (svc, sent, _) = server(
+            vec![(
+                "where provider = ? and provider_ref",
+                vec![approved.clone()],
+            )],
+            vec![],
+        );
+        let created = azlin_proto::time::rfc3339(at);
+        let body = serde_json::to_vec(&json!({"events": [{
+            "id": "EV_old", "created_at": created, "resource_type": "payments", "action": "cancelled",
+            "links": {"payment": "PM1"}, "resource_metadata": {"provider_ref": REF}}]}))
+        .unwrap();
+        let hook = Request {
+            headers: vec![(
+                "Webhook-Signature".into(),
+                gocardless::sign("gc-routes", &body),
+            )],
+            body,
+            ..post("/v1/webhook/gocardless", "")
+        };
+        let r = ready(svc.handle(hook, T0));
+        (r, sqls(&sent))
+    };
+    for (what, at) in [
+        ("older than 7 days", T0 - 7 * 86_400 - 1),
+        ("more than 300 s ahead", T0 + 301),
+    ] {
+        let (r, sql) = deliver(at);
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{what}: {body}");
+        assert_eq!(body["stale"], 1, "{what}: {body}");
+        assert_eq!(body["applied"], 0, "{what}: {body}");
+        assert!(
+            !sql.iter().any(|s| s.contains("webhook_events")),
+            "{what}: no id noted: {sql:#?}"
+        );
+        assert!(
+            !sql.iter().any(|s| s.starts_with("update checkouts")
+                || s.starts_with("insert into payment_events")),
+            "{what}: nothing applied: {sql:#?}"
+        );
+    }
+    // the window's own edges are inside it
+    for (what, at) in [("7 days old", T0 - 7 * 86_400), ("300 s ahead", T0 + 300)] {
+        let (r, _) = deliver(at);
+        assert_eq!(body_of(&r)["stale"], 0, "{what}: {}", body_of(&r));
+    }
+}

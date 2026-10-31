@@ -383,3 +383,32 @@ fn the_period_is_added_by_the_database_as_each_drive_stands() {
         "no log line for a step not taken"
     );
 }
+
+/// TESTREVIEW27 (azctl cash_tests.rs:142): a cash activation run again - its first answer lost,
+/// each run naming an event id of its own - books the cash once: the approval holds only while
+/// the checkout still waits for it.
+#[test]
+fn a_retried_cash_activation_credits_the_checkout_once() {
+    let (svc, db) = sqlite_service();
+    svc.cfg.lock().unwrap().webhook_secret = Some(SECRET.into());
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('ck_1', '1TB', '{}', 12, 1188, 'DE', 190, '{}', {}, 'EUR')",
+        crate::cash::METHOD,
+        crate::cash::AWAITING,
+        T - DAY
+    ));
+    for run in ["n1", "n2"] {
+        let id = format!("cash-ck_1-{run}");
+        let r = ready(svc.handle(
+            provider_event(&id, "paid", 1188, crate::cash::METHOD, T - 5, SECRET),
+            T,
+        ));
+        assert_eq!(r.status, 200, "{run}: {}", body_of(&r));
+    }
+    assert_eq!(status(&db).as_deref(), Some("approved"));
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "booked once"
+    );
+}

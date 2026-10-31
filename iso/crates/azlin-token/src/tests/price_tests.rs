@@ -295,6 +295,79 @@ fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
     assert_eq!(wrong.status, 403, "{}", body_of(&wrong));
 }
 
+/// TESTREVIEW27 (price_tests.rs:264): a price lock renews once. A lock a paid renewal used is
+/// refused (409 lock_used), and so is one whose claim another renewal won between this one's
+/// read and its write (the guarded update changes no row) - with no checkout made. A lock of an
+/// unpaid checkout, or of another tier, renews nothing either.
+#[test]
+fn a_price_lock_renews_once() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let earlier = |status: &str, tier: &str, renewed_by: Value| -> Row {
+        vec![
+            ("id", json!("ck_old")),
+            ("tier", json!(tier)),
+            ("status", json!(status)),
+            ("ladder_version", json!(1)),
+            ("issue_key_hash", json!(hash.clone())),
+            ("renewed_by", renewed_by),
+        ]
+    };
+    let v2 = with_price(decided(2, T0 - 86_400), "1TB", 699, 6999);
+    let base = || priced_answers(&[(decided(1, 0), true), (v2.clone(), true)]);
+    let made = |sent: &std::sync::Mutex<Vec<Value>>| {
+        sent.lock().unwrap().iter().any(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("insert into checkouts"))
+        })
+    };
+    // its lock used by a paid renewal
+    let mut a = base();
+    a.insert(
+        0,
+        (
+            "select status from checkouts where id",
+            vec![vec![("status", json!("approved"))]],
+        ),
+    );
+    a.push((
+        "renewed_by from checkouts where id",
+        vec![earlier("approved", "1TB", json!("ck_paid"))],
+    ));
+    let (svc, sent) = priced(a);
+    let r = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", &key))), T0));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "lock_used");
+    assert!(!made(&sent), "no checkout");
+    // another renewal won the lock between this one's read and its claim
+    let mut a = base();
+    a.insert(0, ("update checkouts set renewed_by", vec![]));
+    a.push((
+        "renewed_by from checkouts where id",
+        vec![earlier("approved", "1TB", Value::Null)],
+    ));
+    let (svc, sent) = priced(a);
+    let r = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", &key))), T0));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "lock_used");
+    assert!(!made(&sent), "no checkout");
+    // an unpaid earlier checkout, or another tier
+    for (status, tier, code) in [
+        ("pending", "1TB", "not_paid"),
+        ("approved", "100GB", "lock_tier"),
+    ] {
+        let mut a = base();
+        a.push((
+            "renewed_by from checkouts where id",
+            vec![earlier(status, tier, Value::Null)],
+        ));
+        let (svc, sent) = priced(a);
+        let r = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", &key))), T0));
+        assert_eq!(body_of(&r)["error"], code, "{}", body_of(&r));
+        assert!(!made(&sent), "{code}: no checkout");
+    }
+}
+
 #[test]
 fn a_tier_whose_full_quota_no_longer_fits_is_closed_with_a_waitlist() {
     let mut answers = priced_answers(&[(decided(1, 0), true)]);

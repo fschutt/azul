@@ -280,6 +280,49 @@ fn only_an_export_read_back_whole_and_macd_by_us_drops_a_live_copy() {
     assert_eq!(v.objects, 3);
 }
 
+/// TESTREVIEW27 (archive_tests.rs:246): every fact the export's MAC covers is checked - a forged
+/// row that changes any one of them (the drive, its lock time, the disk, the folder, the
+/// manifest, the object or byte count, the verify time) drops no live copy.
+#[test]
+fn changing_any_macd_field_unverifies_the_export() {
+    let masters = [master()];
+    let good = exported(Some(LOCKED + 2 * DAY), Some(&master()));
+    assert!(VerifiedExport::of("d_x", &good, &masters).is_ok());
+    let changes: Vec<(&str, Box<dyn Fn(&mut ArchiveRow)>)> = vec![
+        ("locked_at", Box::new(|r| r.locked_at += 1)),
+        (
+            "disk_label",
+            Box::new(|r| r.disk_label = Some("AZ-COLD-08".into())),
+        ),
+        (
+            "disk_path",
+            Box::new(|r| r.disk_path = Some("/Volumes/other".into())),
+        ),
+        (
+            "manifest_blake3",
+            Box::new(|r| r.manifest_blake3 = Some("cd".repeat(32))),
+        ),
+        ("objects", Box::new(|r| r.objects = Some(4))),
+        ("bytes", Box::new(|r| r.bytes = Some(46))),
+        (
+            "verified_at",
+            Box::new(|r| r.verified_at = r.verified_at.map(|v| v + 1)),
+        ),
+    ];
+    for (field, change) in changes {
+        let mut forged = good.clone();
+        change(&mut forged);
+        assert!(
+            VerifiedExport::of("d_x", &forged, &masters).is_err(),
+            "{field} changed under the MAC"
+        );
+    }
+    assert!(
+        VerifiedExport::of("d_y", &good, &masters).is_err(),
+        "another drive's row"
+    );
+}
+
 #[test]
 fn the_review_list_shows_each_drive_s_timeline_and_the_operator_s_next_step() {
     let period = LOCKED - 104 * DAY;

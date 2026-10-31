@@ -225,6 +225,118 @@ fn a_version_3_database_keeps_its_archive_rows_and_takes_one_without_a_date() {
     });
 }
 
+/// Every column of `drive_archives` of `d1`'s row at `locked_at`, by name, as text.
+async fn archive_row(ctl: &Ctl, locked_at: i64) -> Vec<(String, Option<String>)> {
+    let cols = [
+        "drive",
+        "bucket",
+        "locked_at",
+        "period_until",
+        "state",
+        "disk_label",
+        "disk_path",
+        "exported_at",
+        "exported_by",
+        "objects",
+        "bytes",
+        "manifest_blake3",
+        "verified_at",
+        "released_at",
+        "mac",
+        "proof_at",
+        "proof_key",
+        "restore_requested_at",
+        "restored_at",
+        "restored_by",
+    ];
+    let rows = ctl
+        .client
+        .query(
+            &format!(
+                "select {} from drive_archives where drive = 'd1' and locked_at = ?",
+                cols.join(", ")
+            ),
+            azlin_proto::args![locked_at],
+        )
+        .await
+        .unwrap();
+    let row = rows.first().expect("the archive row");
+    cols.iter()
+        .map(|c| (c.to_string(), row.opt_str(c)))
+        .collect()
+}
+
+/// TESTREVIEW27 (schema_tests.rs:189): migration 004 rebuilds `drive_archives` by naming its 21
+/// columns: every one of a full row comes through as it was (`keep_until` alone becomes null),
+/// so a dropped or swapped `mac`, `manifest_blake3`, `verified_at` or `released_at` - what
+/// release-live trusts - fails here.
+#[test]
+fn migration_004_keeps_every_archive_column() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "drop table drive_archives",
+            V3_DRIVE_ARCHIVES,
+            D1,
+            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, disk_path, exported_at, exported_by, objects, bytes, manifest_blake3, verified_at, released_at, mac, proof_at, proof_key, restore_requested_at, restored_at, restored_by) values('d1', 'd-1', 100, 10, 'restore_pending', 999, 'AZ-COLD-07', '/Volumes/AZ/d1', 110, 'op', 3, 4096, 'b3hash', 120, 130, 'g0:mac', 140, 'recovery_key:rk_1', 150, 160, 'op2')",
+            "update schema_meta set version = 3",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        let before = archive_row(&ctl, 100).await;
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 3 });
+        let after = archive_row(&ctl, 100).await;
+        assert_eq!(after, before, "every column as it was");
+        let keep = ctl
+            .client
+            .query(
+                "select keep_until from drive_archives where drive = 'd1'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(keep.first().unwrap().opt_i64("keep_until"), None);
+    });
+}
+
+/// TESTREVIEW27 (schema_tests.rs:148): `migrate` says a failure leaves the version and the next
+/// connect runs the steps again - so every step, run a second time over its own result, comes to
+/// the same database: the rows stay, nothing is doubled, and the version is recorded once.
+#[test]
+fn every_migration_step_runs_twice_with_the_same_result() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "drop table drive_archives",
+            V3_DRIVE_ARCHIVES,
+            D1,
+            "insert into drive_archives(drive, bucket, locked_at, period_until, state, keep_until, disk_label, objects) values('d1', 'd-1', 100, 10, 'locked', 999, 'AZ-COLD-07', 3)",
+            "update schema_meta set version = 0",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 0 });
+        let once = archive_row(&ctl, 100).await;
+        // the crash before the version was recorded: every step again
+        ctl.client
+            .execute("update schema_meta set version = 0", vec![])
+            .await
+            .unwrap();
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 0 });
+        assert_eq!(archive_row(&ctl, 100).await, once, "the same row");
+        let rows = ctl
+            .client
+            .query("select count(*) as n from drive_archives", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap().i64("n"), 1, "nothing doubled");
+        assert_eq!(version(&ctl).await, VERSION);
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready);
+    });
+}
+
 #[test]
 fn a_newer_database_is_refused_before_anything_is_read_or_written() {
     let dir = tempfile::tempdir().unwrap();
