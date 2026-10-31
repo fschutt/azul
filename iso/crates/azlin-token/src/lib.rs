@@ -542,7 +542,25 @@ pub fn dev_allowed(base_url: &str) -> bool {
         None => authority.split(':').next().unwrap_or(""),
     };
     let loopback = |ip: std::net::IpAddr| ip.is_loopback();
-    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(loopback)
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || name.ends_with(".test")
+        || host.parse().is_ok_and(loopback)
+}
+
+/// Why a token server refuses to start: its dev switches on (`DEV=1`, `--dev`) while its clients
+/// reach it at `base_url`, no address of this machine and no `.test` name ([`dev_allowed`]). The
+/// dev switches (the well-known test vouchers, the unpaid sign-up, local payment stand-ins) never
+/// run on a public server, and one configured so was meant to be something else: it does not
+/// start, rather than run with them quietly off ([`Config::dev_scoped`] stays the second line).
+pub fn dev_refusal(dev: bool, base_url: &str) -> Option<String> {
+    (dev && !dev_allowed(base_url)).then(|| {
+        format!(
+            "DEV is on, but {base_url:?} is no loopback or .test address: the dev switches never \
+             run on a public server (unset DEV, or give this server a loopback BASE_URL)"
+        )
+    })
 }
 
 impl Config {
@@ -2217,6 +2235,36 @@ mod tests {
             "never pushed the new master: the old one, until it retires"
         );
         assert_eq!(pick_master(&[], &active), None);
+    }
+
+    /// K10 (TESTREVIEW27): a token server with its dev switches on refuses to start unless its
+    /// clients reach it on this machine or at a `.test` name; with the switch off any address
+    /// starts.
+    #[test]
+    fn k10_dev_is_refused_on_a_public_base_url() {
+        for public in [
+            "https://token.azlin.io",
+            "https://token-trial.azlin.io/",
+            "http://10.255.255.1:8081",
+            "http://localhost.evil.example/",
+            "http://127.0.0.1@evil.example/",
+        ] {
+            let m = dev_refusal(true, public).unwrap_or_else(|| panic!("{public} refused"));
+            assert!(m.contains("DEV is on"), "{m}");
+            assert_eq!(
+                dev_refusal(false, public),
+                None,
+                "{public}: no DEV, no refusal"
+            );
+        }
+        for local in [
+            "http://127.0.0.1:8081",
+            "http://[::1]:8081/",
+            "http://localhost:8081",
+            "http://token.dev-stack.test:8081",
+        ] {
+            assert_eq!(dev_refusal(true, local), None, "{local}");
+        }
     }
 
     #[test]

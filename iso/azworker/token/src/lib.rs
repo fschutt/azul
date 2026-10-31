@@ -551,6 +551,10 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
             None
         }),
     };
+    // DEV=1 on a public BASE_URL is a misconfigured Worker: it does not start (ARCH27 K10)
+    if let Some(m) = azlin_token::dev_refusal(cfg.dev, &cfg.base_url) {
+        return Err(worker::Error::RustError(m));
+    }
     // an issuer generated here would live as long as this isolate, and every isolate would have its own:
     // what one signs, another could not finalize. So the Worker never makes one: a tier of the signed
     // ladder without its key for the issuing year is not sold (azlin_token::tiers::sellable) and the

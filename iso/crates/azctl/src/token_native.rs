@@ -416,6 +416,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         azlin_token::Config::load_or_create(&o.state, &o.token_masters, o.dev, o.long_lived)
             .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
     config.base_url = base_url(o.base_url.as_deref(), &config.base_url, &o.listen);
+    // --dev with a public --base-url is a misconfigured server: it does not start (ARCH27 K10)
+    if let Some(m) = azlin_token::dev_refusal(o.dev || config.dev, &config.base_url) {
+        anyhow::bail!(m);
+    }
     if let Some(year) = o.issuer_year {
         config.year = year;
     }

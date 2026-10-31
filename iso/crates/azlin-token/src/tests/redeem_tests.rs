@@ -256,6 +256,50 @@ fn k10_the_test_vouchers_are_invalid_on_a_server_that_is_no_dev_server() {
     }
 }
 
+/// K10 (TESTREVIEW27): a token server started with its dev switch on (`DEV=1`) whose clients
+/// reach it at a public address gets no dev switch from `Service::new`: the test vouchers are
+/// unknown codes there, 400 and no day added. At a loopback address the same server redeems
+/// them (the positive control).
+#[test]
+fn k10_a_server_with_dev_on_a_public_base_url_refuses_the_test_vouchers() {
+    let body = json!({"code": azlin_proto::voucher::TEST_ONE_MONTH, "drive_id": "d_x"}).to_string();
+    for (base, dev_left_on) in [
+        ("https://token.azlin.io", false),
+        ("http://127.0.0.1:8081", true),
+    ] {
+        let db = crate::tests::Scripted::new(answers(T + 75 * 86_400));
+        let sent = db.sent.clone();
+        let mut cfg = crate::tests::service(false).config();
+        cfg.dev = true;
+        cfg.base_url = base.into();
+        assert_eq!(
+            crate::dev_refusal(cfg.dev, &cfg.base_url).is_some(),
+            !dev_left_on,
+            "a Worker or a native server with this config does not start: {base}"
+        );
+        let svc = Service::new(
+            azlin_proto::hrana::Client::new(db, "http://127.0.0.1:1", None),
+            cfg,
+        );
+        assert_eq!(svc.config().dev, dev_left_on, "{base}");
+        let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+        let added = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["sql"].as_str())
+            .any(|q| q.starts_with("update drives set period_until"));
+        if dev_left_on {
+            assert_eq!(r.status, 200, "{base}: {}", body_of(&r));
+            assert!(added, "{base}: the month is added");
+        } else {
+            assert_eq!(r.status, 400, "{base}: {}", body_of(&r));
+            assert_eq!(body_of(&r)["error"], "voucher_invalid");
+            assert!(!added, "{base}: no day added");
+        }
+    }
+}
+
 /// A real voucher code on `d_x`, not redeemed yet, and what the database answers for it.
 fn voucher_answers(until: i64) -> (String, Vec<(&'static str, Vec<Row>)>) {
     let code = azlin_proto::voucher::generate();
