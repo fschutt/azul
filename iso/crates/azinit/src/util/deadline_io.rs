@@ -140,4 +140,37 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(200));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
+
+    /// TESTREVIEW27 (deadline_io.rs, R24): the reader above drains at full speed, so a deadline
+    /// armed once for the whole write would pass it too. A reader that takes 64 bytes every
+    /// 100 ms, slower than the whole 8 KiB could ever go through in 200 ms, keeps its
+    /// connection: every bit of progress rearms the deadline. Paused time: the clock moves only
+    /// when every task waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reader_that_keeps_taking_bytes_keeps_its_connection() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut w = WriteDeadline::new(near, Duration::from_millis(200));
+        let reader = tokio::spawn(async move {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 64];
+            while got.len() < 8192 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let n = far.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            got
+        });
+        let started = tokio::time::Instant::now();
+        let block: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+        w.write_all(&block)
+            .await
+            .expect("a slow reader keeps its connection");
+        let got = reader.await.unwrap();
+        assert_eq!(got, block, "every byte went through, in order");
+        assert!(
+            started.elapsed() > Duration::from_secs(5),
+            "it took far longer than one deadline: {:?}",
+            started.elapsed()
+        );
+    }
 }
