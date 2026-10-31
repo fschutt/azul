@@ -56,6 +56,10 @@ pub struct SettlementRow {
     pub kind: RowKind,
     /// The provider's id of the payment and our reference, as far as the row has them.
     pub ids: Vec<String>,
+    /// The event's own id, as our payment event keeps it (`payment_events.provider_ref`): EBANX's
+    /// refund `refund.{refund_id}`, dLocal's refund id. Two part refunds of one payment are told
+    /// apart by it, never by their order in the report (TESTREVIEW27 settlement_tests.rs:85).
+    pub event: Option<String>,
     /// The settlement currency's gross amount, in euro cents, without its sign.
     pub eur_cents: i64,
 }
@@ -180,6 +184,13 @@ pub fn parse_ebanx(text: &str) -> Result<Vec<SettlementRow>, String> {
                 get("amount_gross"),
             ),
         };
+        // the EBANX adapter keys a confirmed refund `refund.{its id}` (providers/ebanx.rs)
+        let event = match kind {
+            RowKind::Refund => get("refund_id")
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("refund.{id}")),
+            _ => None,
+        };
         let eur_cents = amount
             .as_deref()
             .and_then(euros)
@@ -198,6 +209,7 @@ pub fn parse_ebanx(text: &str) -> Result<Vec<SettlementRow>, String> {
             line,
             kind: *kind,
             ids,
+            event,
             eur_cents,
         });
     }
@@ -229,6 +241,7 @@ pub fn parse_dlocal(text: &str) -> Result<Vec<SettlementRow>, String> {
     .iter()
     .filter_map(|n| column(&header, n))
     .collect();
+    let refund_at = column(&header, "TRANSACTION_ID");
     if id_columns.is_empty() {
         return Err("no column naming the payment (TRANSACTION_ID, DLOCAL_TRANSACTION_ID)".into());
     }
@@ -263,10 +276,16 @@ pub fn parse_dlocal(text: &str) -> Result<Vec<SettlementRow>, String> {
         if ids.is_empty() {
             return Err(format!("line {line}: the row names no payment"));
         }
+        // a refund row's TRANSACTION_ID is the refund's id (`REF-...`), which its event keeps
+        let event = match (kind, refund_at) {
+            (RowKind::Refund, Some(at)) => Some(get(at)).filter(|id| !id.is_empty()),
+            _ => None,
+        };
         out.push(SettlementRow {
             line,
             kind,
             ids,
+            event,
             eur_cents,
         });
     }
@@ -280,6 +299,8 @@ pub struct EventFx {
     pub kind: String,
     /// The checkout's reference at the provider (`pr_...`) and its provider objects.
     pub names: Vec<String>,
+    /// The event's own id at the provider (`payment_events.provider_ref`), when it has one.
+    pub own: Option<String>,
     /// The euros it has, when it has them.
     pub eur_cents: Option<i64>,
 }
@@ -297,19 +318,31 @@ pub struct ImportPlan {
     pub differing: Vec<String>,
 }
 
-/// Each row's event: the first of its kind naming one of its ids that has no euros yet, else
-/// one that has them (counted as imported before).
+/// Each row's event: the one of its kind its own id names (a refund's), else the first of its
+/// kind naming one of its ids that has no euros yet, else one that has them (counted as imported
+/// before). An event a row of the report names by its own id belongs to that row alone, so two
+/// part refunds of one payment each get their own amount, in whatever order the report has them.
 pub fn plan(rows: &[SettlementRow], events: &[EventFx]) -> ImportPlan {
     let mut p = ImportPlan::default();
     let mut taken: Vec<i64> = Vec::new();
+    let own_of = |r: &SettlementRow, e: &EventFx| {
+        r.kind.event_kind() == Some(e.kind.as_str())
+            && r.event.is_some()
+            && e.own.as_deref() == r.event.as_deref()
+    };
+    let named_exactly = |e: &EventFx| rows.iter().any(|r| own_of(r, e));
     for r in rows {
         let Some(kind) = r.kind.event_kind() else {
             continue;
         };
+        let exact = events.iter().any(|e| own_of(r, e));
         let named = |e: &&EventFx| {
-            e.kind == kind
-                && e.names.iter().any(|n| r.ids.contains(n))
-                && !taken.contains(&e.event_id)
+            !taken.contains(&e.event_id)
+                && if exact {
+                    own_of(r, e)
+                } else {
+                    e.kind == kind && e.names.iter().any(|n| r.ids.contains(n)) && !named_exactly(e)
+                }
         };
         if let Some(e) = events.iter().filter(named).find(|e| e.eur_cents.is_none()) {
             taken.push(e.event_id);

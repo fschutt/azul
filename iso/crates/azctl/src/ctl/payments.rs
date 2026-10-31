@@ -1033,7 +1033,7 @@ pub async fn import_settlement(
     // the provider's checkouts (and the local stand-in's) with their reference and objects
     let fake = format!("fake-{id}");
     let sql =
-        "select e.id, e.kind, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
+        "select e.id, e.kind, e.provider_ref as own, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
                join payment_events e on e.id = f.event_id join checkouts c on c.id = e.checkout_id \
                where c.provider in (?, ?) order by e.id";
     let found = ctl
@@ -1062,6 +1062,7 @@ pub async fn import_settlement(
                 event_id: r.i64("id"),
                 kind: r.str("kind"),
                 names,
+                own: r.opt_str("own"),
                 eur_cents: r.opt_i64("eur_cents"),
             }
         })

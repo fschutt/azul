@@ -77,6 +77,7 @@ fn event(id: i64, kind: &str, names: &[&str], eur: Option<i64>) -> EventFx {
         event_id: id,
         kind: kind.into(),
         names: names.iter().map(|n| n.to_string()).collect(),
+        own: None,
         eur_cents: eur,
     }
 }
@@ -132,4 +133,77 @@ fn an_import_settles_each_event_once_and_a_second_import_changes_nothing() {
     assert!(p.differing[0].contains("#11"), "{p:?}");
     assert_eq!(p.unmatched.len(), 1, "{p:?}");
     assert!(p.settle.is_empty());
+}
+
+/// TESTREVIEW27 (settlement_tests.rs:85): two part refunds of one payment are told apart by their
+/// refund ids, never by their order in the report. Before, a report listing the 400 first gave it
+/// to the first refund event (the 600), and a re-import with the rows in another order said both
+/// differ.
+#[test]
+fn two_partial_refunds_of_one_payment_settle_by_their_refund_ids_in_any_order() {
+    let first = EBANX
+        .lines()
+        .find(|l| l.starts_with("1001,"))
+        .expect("the fixture's refund row");
+    let second = first
+        .replacen("1001,", "1002,", 1)
+        .replacen(",-6.00,-6.50,", ",-4.00,-4.50,", 1)
+        .replacen("-r3429,", "-r2286,", 1);
+    let in_order = EBANX.replacen(first, &format!("{first}\n{second}"), 1);
+    let other_order = EBANX.replacen(first, &format!("{second}\n{first}"), 1);
+    let refunds = |text: &str| -> Vec<SettlementRow> {
+        let rows = parse_ebanx(text).expect("parses");
+        rows.into_iter()
+            .filter(|r| r.kind == RowKind::Refund)
+            .collect()
+    };
+    let (a, b) = (refunds(&in_order), refunds(&other_order));
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!(a[0].event.as_deref(), Some("refund.1001"), "{a:?}");
+    assert_eq!(a[1].event.as_deref(), Some("refund.1002"), "{a:?}");
+    let names = ["pr_settlementsettlementsett01", HASH1];
+    let refund = |id: i64, own: &str, eur: Option<i64>| EventFx {
+        own: Some(own.into()),
+        ..event(id, "refund", &names, eur)
+    };
+    let events = vec![
+        refund(12, "refund.1001", None),
+        refund(13, "refund.1002", None),
+    ];
+    for rows in [&a, &b] {
+        let mut p = plan(rows, &events);
+        p.settle.sort();
+        assert_eq!(p.settle, [(12, 600), (13, 400)], "{rows:?}");
+        assert!(p.differing.is_empty() && p.unmatched.is_empty(), "{p:?}");
+    }
+    // imported: the report again, its rows in the other order, finds both settled as they are
+    let settled = vec![
+        refund(12, "refund.1001", Some(600)),
+        refund(13, "refund.1002", Some(400)),
+    ];
+    for rows in [&a, &b] {
+        let p = plan(rows, &settled);
+        assert_eq!((p.settle.len(), p.already), (0, 2), "{p:?}");
+        assert!(p.differing.is_empty(), "{p:?}");
+    }
+    // an event before it kept its own id still takes a row that names its payment
+    let legacy = vec![event(12, "refund", &names, None)];
+    let p = plan(&a, &legacy);
+    assert_eq!(p.settle, [(12, 600)], "{p:?}");
+    assert_eq!(p.unmatched.len(), 1, "{p:?}");
+}
+
+/// dLocal's refund row carries the refund's own id (TRANSACTION_ID), which its event keeps.
+#[test]
+fn a_dlocal_refund_row_names_its_refund() {
+    let rows = parse_dlocal(DLOCAL).expect("parses");
+    let refund = rows
+        .iter()
+        .find(|r| r.kind == RowKind::Refund)
+        .expect("a refund");
+    assert_eq!(refund.event.as_deref(), Some("REF-0001"), "{refund:?}");
+    assert!(rows
+        .iter()
+        .filter(|r| r.kind != RowKind::Refund)
+        .all(|r| r.event.is_none()));
 }
