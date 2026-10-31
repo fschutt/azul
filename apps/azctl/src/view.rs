@@ -2381,8 +2381,8 @@ fn disk_details(app: &RefAny, v: &DiskView<'_>) -> Dom {
     if let Some(x) = v.smart {
         let opt = |v: Option<i64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
         rows.push(("azctl-disks-smart-state", text(x.state.clone())));
-        rows.push(("azctl-disks-col-pending", text(x.pending.to_string())));
-        rows.push(("azctl-disks-col-realloc", text(x.reallocated.to_string())));
+        rows.push(("azctl-disks-col-pending", text(opt(x.pending))));
+        rows.push(("azctl-disks-col-realloc", text(opt(x.reallocated))));
         rows.push(("azctl-disks-col-temp", text(opt(x.temp_c))));
         rows.push(("azctl-disks-col-hours", text(opt(x.power_on_hours))));
         rows.push(("azctl-disks-col-io-errors", text(x.io_errors.to_string())));
@@ -2496,8 +2496,8 @@ fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
                 (x.node.clone(), 0.0),
                 (x.disk.clone(), 0.0),
                 (x.state.clone(), 0.0),
-                n(x.pending),
-                n(x.reallocated),
+                opt(x.pending),
+                opt(x.reallocated),
                 opt(x.temp_c),
                 opt(x.power_on_hours),
                 n(x.io_errors),

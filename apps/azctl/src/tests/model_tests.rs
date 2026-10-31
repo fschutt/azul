@@ -314,7 +314,27 @@ fn a_null_where_a_value_was_expected_reads_as_its_default_not_as_a_broken_page()
     let Body::Disks(d) = doc(text).body else {
         panic!("not a disks document")
     };
-    assert_eq!((d.disks[0].node.as_str(), d.disks[0].pending), ("", 0));
+    assert_eq!(d.disks[0].node.as_str(), "");
+}
+
+/// K5 (TESTREVIEW27 model_tests.rs:309): a SMART count azctl printed as null is unknown, shown
+/// as "-", never 0 (a disk whose SMART did not read looked healthy).
+#[test]
+fn an_unknown_smart_counter_reads_as_unknown() {
+    let text = r#"{"contract":1,"command":"disks","env":"dev","at":1,
+        "disks":[{"node":"n1","node_id":1,"disk":"azlin-data0","state":"ok","pending":null,
+                  "reallocated":null,"temp_c":null,"power_on_hours":null,"io_errors":0,"at":1,"score":0},
+                 {"node":"n1","node_id":1,"disk":"azlin-data1","state":"ok","pending":0,
+                  "reallocated":2,"temp_c":30,"power_on_hours":5,"io_errors":0,"at":1,"score":0}]}"#;
+    let Body::Disks(d) = doc(text).body else {
+        panic!("not a disks document")
+    };
+    assert_eq!(
+        (d.disks[0].pending, d.disks[0].reallocated),
+        (None, None),
+        "K5: an unknown count reads as 0"
+    );
+    assert_eq!((d.disks[1].pending, d.disks[1].reallocated), (Some(0), Some(2)));
 }
 
 #[test]

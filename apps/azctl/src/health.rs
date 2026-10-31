@@ -421,7 +421,8 @@ pub fn suspicion(d: &DiskLine, smart: Option<&SmartRow>) -> u32 {
         if s.state != "ok" {
             n += 800;
         }
-        if s.pending > 0 || s.reallocated > 0 || s.io_errors > 0 {
+        let grew = |c: Option<i64>| c.is_some_and(|c| c > 0);
+        if grew(s.pending) || grew(s.reallocated) || s.io_errors > 0 {
             n += 300;
         }
     }
@@ -652,14 +653,17 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
             }
             let smart_words = match sm {
                 Some(x)
-                    if x.state != "ok" || x.pending > 0 || x.reallocated > 0 || x.io_errors > 0 =>
+                    if x.state != "ok"
+                        || x.pending.is_some_and(|c| c > 0)
+                        || x.reallocated.is_some_and(|c| c > 0)
+                        || x.io_errors > 0 =>
                 {
                     t_args(
                         "azctl-health-smart",
                         &[
                             ("state", Arg::from(&x.state)),
-                            ("pending", Arg::from(x.pending)),
-                            ("reallocated", Arg::from(x.reallocated)),
+                            ("pending", Arg::from(count_or_dash(x.pending))),
+                            ("reallocated", Arg::from(count_or_dash(x.reallocated))),
                             ("errors", Arg::from(x.io_errors)),
                         ],
                     )
@@ -914,3 +918,8 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
 #[cfg(test)]
 #[path = "tests/health_tests.rs"]
 mod tests;
+
+/// A SMART count as shown: the number, or "-" when the disk did not report it (K5).
+fn count_or_dash(c: Option<i64>) -> String {
+    c.map_or_else(|| "-".to_string(), |c| c.to_string())
+}

@@ -408,8 +408,10 @@ pub struct DiskHealth {
     pub disk: String,
     /// `failed` | `unhealthy` | `ok`.
     pub state: String,
-    pub pending: i64,
-    pub reallocated: i64,
+    /// SMART 197 and 5; none when the disk did not report them (K5: an unknown count is shown as
+    /// unknown, never as 0).
+    pub pending: Option<i64>,
+    pub reallocated: Option<i64>,
     pub temp_c: Option<i64>,
     pub power_on_hours: Option<i64>,
     pub io_errors: i64,

@@ -176,7 +176,7 @@ fn line(condition: &str, findings: u64, rebuilding: u32) -> DiskLine {
 fn the_suspect_disks_come_first() {
     let smart_bad = DiskHealth {
         state: "ok".into(),
-        pending: 3,
+        pending: Some(3),
         ..DiskHealth::default()
     };
     let order = [
