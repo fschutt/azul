@@ -992,3 +992,84 @@ fn a_receipt_names_what_was_charged() {
     let (svc, _, _, _) = crate::tests::scripted_failing(vec![], vec!["from tax_journal"]);
     assert!(ready(receipt(&svc.db, "ck_pl")).is_err());
 }
+
+/// A French consumer's card payments under one checkout, before any OSS registration: what the
+/// EUR 10,000 threshold decides (TAX-PLAN.md §2).
+fn french_consumer(events: Vec<Paid>) -> Books {
+    let books = Books::default();
+    {
+        let mut t = books.0.lock().unwrap();
+        t.events = events;
+        t.evidence = vec![("ck_fr", "declared", "FR"), ("ck_fr", "ip", "FR")];
+    }
+    books
+}
+
+/// Each entry's scheme and rate, in the journal's order.
+fn schemes(books: &Books) -> Vec<(Scheme, u32)> {
+    books
+        .entries()
+        .iter()
+        .map(|e| (e.scheme, e.rate_permille))
+        .collect()
+}
+
+#[test]
+fn a_run_whose_sales_cross_eur_10000_books_the_crossing_sale_through_the_oss() {
+    // nets at German VAT: 5,000 + 4,000 = 9,000 under the line; the third sale's 2,000 crosses
+    // it; the fourth is in a new year whose previous year is over it. All in one run.
+    let books = french_consumer(vec![
+        paid(1, "2026-12-01", "paid", "ck_fr", 595_000),
+        paid(2, "2026-12-02", "paid", "ck_fr", 476_000),
+        paid(3, "2026-12-03", "paid", "ck_fr", 238_000),
+        paid(4, "2027-01-02", "paid", "ck_fr", 11_900),
+    ]);
+    assert_eq!(post_on(&books, "2027-01-03"), 4);
+    assert_eq!(
+        schemes(&books),
+        vec![
+            (Scheme::Domestic, 190),
+            (Scheme::Domestic, 190),
+            (Scheme::Oss, 200),
+            (Scheme::Oss, 200),
+        ],
+        "the crossing sale and every one after it through the OSS at the French rate"
+    );
+    let e = books.entries();
+    assert_eq!(e[0].net + e[1].net, 900_000);
+    assert!(e.iter().all(|e| e.country == c("FR")));
+}
+
+#[test]
+fn a_new_years_sales_count_last_years_total_as_last_years() {
+    // last year 9,000 net: under the line. This year's first 2,000 is home-taxed: the year
+    // before counts against "previous", never as this year's (which would cross 10,000). Once
+    // with both sales in one run, once with last year's booked by an earlier run.
+    for earlier_run in [false, true] {
+        let books = french_consumer(vec![paid(1, "2026-12-30", "paid", "ck_fr", 1_071_000)]);
+        let mut booked = 0;
+        if earlier_run {
+            booked += post_on(&books, "2026-12-31");
+        }
+        let next = paid(2, "2027-01-02", "paid", "ck_fr", 238_000);
+        books.0.lock().unwrap().events.push(next);
+        booked += post_on(&books, "2027-01-03");
+        assert_eq!(booked, 2, "earlier run: {earlier_run}");
+        assert_eq!(
+            schemes(&books),
+            vec![(Scheme::Domestic, 190), (Scheme::Domestic, 190)],
+            "earlier run: {earlier_run}"
+        );
+    }
+    // a sale of 11,000 net crosses the line itself; the next year sees it as previous and
+    // its first sale goes through the OSS at once
+    let books = french_consumer(vec![paid(1, "2026-11-30", "paid", "ck_fr", 1_309_000)]);
+    assert_eq!(post_on(&books, "2026-12-01"), 1);
+    let next = paid(2, "2027-01-02", "paid", "ck_fr", 11_900);
+    books.0.lock().unwrap().events.push(next);
+    assert_eq!(post_on(&books, "2027-01-03"), 1);
+    assert_eq!(
+        schemes(&books),
+        vec![(Scheme::Oss, 200), (Scheme::Oss, 200)]
+    );
+}
