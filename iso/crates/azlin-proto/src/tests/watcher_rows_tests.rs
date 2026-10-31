@@ -908,3 +908,23 @@ fn m39_the_blocks_s3_samples_reach_their_facts() {
     }
     assert!(S3_SQL.contains("from block_stats") && S3_SQL.contains("group by block_id"));
 }
+
+/// ENTERPRISE27 n14: the status page's edge-cache key is its URL without the query or fragment,
+/// so `?nocache=<n>` on every hit cannot make each one read Turso.
+#[test]
+fn n14_the_status_pages_cache_key_ignores_the_query() {
+    let k = status_cache_key;
+    assert_eq!(
+        k("https://status.azlin.io/status.json?x=1"),
+        "https://status.azlin.io/status.json"
+    );
+    assert_eq!(
+        k("https://status.azlin.io/status.json#a?b"),
+        "https://status.azlin.io/status.json"
+    );
+    assert_eq!(k("https://status.azlin.io/"), "https://status.azlin.io/");
+    assert_ne!(
+        k("https://status.azlin.io/"),
+        k("https://status.azlin.io/status.json")
+    );
+}

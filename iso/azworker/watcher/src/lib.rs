@@ -332,6 +332,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if path != "/status.json" && path != "/" {
         return Response::error("not found", 404);
     }
+    // ENTERPRISE27 n14: the edge's cache answers for a minute, so a crowd on the status page
+    // reads Turso once a minute per location, not once per hit (a Worker's own answer is not
+    // cached by its cache-control alone)
+    let cache = worker::Cache::default();
+    let key = watcher::status_cache_key(req.url()?.as_str());
+    if let Ok(Some(hit)) = cache.get(key.as_str(), false).await {
+        return Ok(hit);
+    }
     let db = db(&env).map_err(worker::Error::RustError)?;
     let down_secs = setting(&env, "DOWN_SECS")
         .and_then(|v| v.parse().ok())
@@ -344,5 +352,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     h.set("content-type", "application/json")?;
     h.set("cache-control", "public, max-age=60")?;
     h.set("access-control-allow-origin", "*")?;
-    Ok(Response::from_json(&status)?.with_headers(h))
+    let mut answer = Response::from_json(&status)?.with_headers(h);
+    // a failed put only means the next hit reads Turso again
+    if let Ok(copy) = answer.cloned() {
+        let _ = cache.put(key.as_str(), copy).await;
+    }
+    Ok(answer)
 }

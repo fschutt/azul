@@ -293,3 +293,20 @@ fn c44_a_worker_goes_up_only_after_the_control_database_has_this_builds_schema()
     let plan = body.find("if dry_run {").expect("the plan returns first");
     assert!(plan < connect && connect < gate && gate < upload);
 }
+
+/// ENTERPRISE27 n14: the public status page read Turso on every hit; its cache-control does not
+/// make the edge cache a Worker's own answer. The watcher asks the edge cache first, reads Turso
+/// only on a miss and puts the answer (max-age 60) back.
+#[test]
+fn n14_the_status_page_is_answered_from_the_edge_cache_before_turso_is_read() {
+    let src = include_str!("../../../../azworker/watcher/src/lib.rs");
+    let fetch = src
+        .split("async fn fetch(")
+        .nth(1)
+        .expect("the watcher's fetch handler");
+    let get = fetch.find("cache.get(").expect("asks the cache");
+    let db = fetch.find("db(&env)").expect("reads Turso");
+    let put = fetch.find("cache.put(").expect("fills the cache");
+    assert!(get < db && db < put, "cache, then Turso, then the cache");
+    assert!(fetch.contains("max-age=60"), "the cache keeps it a minute");
+}

@@ -61,6 +61,13 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 /// Every bucket move's write freeze knob with its bucket's row's block: `bucket, value, block_id`
 /// (`move-sweep-pending`, `move-frozen`; the knob is `bucket_move_freeze:<bucket>`).
 pub const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
+/// The edge cache's key of a status page request (ENTERPRISE27 n14): its URL without the query
+/// and the fragment, so `?x=1` cannot make every hit miss the cache and read Turso.
+pub fn status_cache_key(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    url.get(..end).unwrap_or(url).to_string()
+}
+
 /// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
 pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(*) as samples from block_stats where at > ? group by block_id";
 
