@@ -559,7 +559,10 @@ fn promoted_age(esp: &Path, slot: &str, now: i64) -> Option<u64> {
     let t = safe_fs::read_regular_string(&esp.join(PROMOTED_FILE), SMALL_CAP).ok()?;
     let mut f = t.split_whitespace();
     let at: i64 = f.next()?.parse().ok()?;
-    (f.next()? == slot).then(|| now.saturating_sub(at).max(0) as u64)
+    // a stamp ahead of this clock (an RTC behind, no SNTP yet) says nothing about the age: none,
+    // so no automatic switch; before, it read as age 0 and put a weeks-old promotion back
+    // inside the rollback window (TESTREVIEW27 upgrade.rs:922)
+    (f.next()? == slot && at <= now).then(|| now.saturating_sub(at).max(0) as u64)
 }
 
 /// The ESP's record of the last rollback: `<unix secs> <from> <to>`.
@@ -756,6 +759,11 @@ pub fn after_boot() {
 /// Moves the staged image's evidence (`pending-evidence`) into the ESP once it is promoted: the
 /// signed floor only ever rises, the approver list only moves to a higher `seq`.
 fn record_evidence(esp: &Path) -> Result<(), String> {
+    record_evidence_with(esp, &ESP)
+}
+
+/// [`record_evidence`], `rw` holding the ESP read-write ([`ESP`]; a fake in the tests).
+fn record_evidence_with(esp: &Path, rw: &EspRw) -> Result<(), String> {
     let p = esp.join(PENDING_EVIDENCE);
     let text = match safe_fs::read_regular_string(&p, 2 << 20) {
         Ok(t) => t,
@@ -764,7 +772,7 @@ fn record_evidence(esp: &Path) -> Result<(), String> {
     };
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let held = esp_evidence(Some(esp))?;
-    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let _hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     if let Some(f) = v.get("signed_floor").and_then(serde_json::Value::as_str) {
         let higher = held
             .signed_floor
@@ -790,8 +798,30 @@ fn record_evidence(esp: &Path) -> Result<(), String> {
 /// Makes `slot` the cold-boot default in limine.conf and clears the pending promotion.
 fn promote(esp: &Path, slot: &str) -> Result<(), String> {
     let conf = Path::new(ESP_MOUNT).join("boot/limine/limine.conf");
-    let text = std::fs::read_to_string(&conf).map_err(|e| format!("{}: {e}", conf.display()))?;
-    let entry = if slot == "a" { 1 } else { 2 };
+    promote_with(&conf, esp, slot, &ESP)
+}
+
+/// [`promote`] of the limine.conf at `conf`, `rw` holding the ESP read-write ([`ESP`]; a fake in
+/// the tests). Slot a is limine.conf's first entry, b its second (iso/image/limine.conf). A slot
+/// that is neither, or a limine.conf without a `default_entry:` line, is refused and leaves the
+/// pending promotion: a "promotion" that changed nothing would leave a later rollback booting the
+/// same crash-looping slot (TESTREVIEW27 upgrade.rs:788).
+fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), String> {
+    let text = std::fs::read_to_string(conf).map_err(|e| format!("{}: {e}", conf.display()))?;
+    let entry = match slot {
+        "a" => 1,
+        "b" => 2,
+        other => return Err(format!("slot {other:?} is neither a nor b")),
+    };
+    if !text
+        .lines()
+        .any(|l| l.trim_start().starts_with("default_entry:"))
+    {
+        return Err(format!(
+            "{}: no default_entry: line, so nothing would change",
+            conf.display()
+        ));
+    }
     let new: String = text
         .lines()
         .map(|l| {
@@ -804,8 +834,8 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
-    let r = crate::util::durable::DurableFile::new(&conf)
+    let hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let r = crate::util::durable::DurableFile::new(conf)
         .replace(new.as_bytes())
         .and_then(|_| std::fs::remove_file(esp.join("pending")));
     drop(hold);
@@ -829,6 +859,14 @@ mod tests {
     }
 
     static ESP_TEST: EspRw = EspRw::new(fake_remount);
+
+    fn no_remount(_rw: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// An ESP hold for the tests that write evidence: no remount, and none counted in [`CALLS`]
+    /// (the tests of the hold itself read it).
+    static ESP_QUIET: EspRw = EspRw::new(no_remount);
 
     /// A crash-looping s3d on slot b, promoted an hour ago, with release 1.2.0 in slot a.
     fn facts() -> SlotFacts<'static> {
@@ -930,6 +968,51 @@ mod tests {
         assert_eq!(promoted_age(dir.path(), "a", 4600), None, "another slot's");
         std::fs::write(dir.path().join(PROMOTED_FILE), "garbage").unwrap();
         assert_eq!(promoted_age(dir.path(), "b", 4600), None);
+    }
+
+    /// TESTREVIEW27 (upgrade.rs:922): a promotion stamped ahead of this clock has no age (not 0),
+    /// so a crash loop under a clock that runs behind is no reason to switch back to the older
+    /// slot.
+    #[test]
+    fn a_promotion_stamped_in_the_future_has_no_age() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROMOTED_FILE), "5600 b 1.3.0\n").unwrap();
+        assert_eq!(promoted_age(dir.path(), "b", 4600), None, "1000 s ahead");
+        assert_eq!(promoted_age(dir.path(), "b", 5600), Some(0), "just now");
+        let facts = SlotFacts {
+            pending: None,
+            cur: "b",
+            other_bootable: true,
+            last_rollback_age: None,
+            promoted_age: promoted_age(dir.path(), "b", 4600),
+            other_version: Some("1.2.0"),
+            signed_floor: None,
+        };
+        assert!(
+            matches!(rollback_decision(&facts), Rollback::Stay(_)),
+            "a future promotion stamp switched slots"
+        );
+    }
+
+    /// TESTREVIEW27 (upgrade.rs:1306): a manifest signed with a strange version (a line break, a
+    /// path) that s3d hands over under that same version - so no mismatch refuses it - is refused
+    /// by the plain-token check itself.
+    #[test]
+    fn a_signed_manifest_with_a_strange_version_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        let keys = vec![public];
+        let esp = open_esp();
+        // the control: a plain version signed the same way is taken
+        handover(d.path(), "v2.1.0", b"k", &k, Channel::Dev);
+        verify_handover(d.path(), "v2.1.0", &keys, "v1", &esp, &machine(), false, 0)
+            .expect("a plain version");
+        for bad in ["v3\nslot b", "../v3", "v3 x"] {
+            handover(d.path(), bad, b"k", &k, Channel::Dev);
+            let why = verify_handover(d.path(), bad, &keys, "v1", &esp, &machine(), false, 0)
+                .expect_err(bad);
+            assert!(why.contains("is not a release version"), "{bad:?}: {why}");
+        }
     }
 
     #[test]
@@ -1325,6 +1408,109 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    /// TESTREVIEW27 (upgrade.rs:1327): the promotion's own write of the evidence
+    /// (`record_evidence`, with the ESP's hold faked): the signed floor only ever rises and the
+    /// approver list only moves to a higher `seq` - a lower or equal one changes nothing - and
+    /// the pending evidence is used up either way.
+    #[test]
+    fn promotion_never_lowers_the_signed_floor_or_the_approver_seq() {
+        use azlin_proto::approval::APPROVERS_FORMAT;
+        let d = tempfile::tempdir().unwrap();
+        let doc = |seq: u64, tag: &str| {
+            let prev = if seq == 1 {
+                "none".to_string()
+            } else {
+                "ab".repeat(32)
+            };
+            format!("{APPROVERS_FORMAT}\nseq={seq}\nprev_sha256={prev}\n{tag}")
+        };
+        let promote_evidence = |floor: &str, approvers: &str| {
+            let pending = serde_json::json!({"signed_floor": floor, "approvers": approvers});
+            std::fs::write(d.path().join(PENDING_EVIDENCE), pending.to_string()).unwrap();
+            record_evidence_with(d.path(), &ESP_QUIET).unwrap();
+            assert!(
+                !d.path().join(PENDING_EVIDENCE).exists(),
+                "the pending evidence is used up"
+            );
+            let e = esp_evidence(Some(d.path())).unwrap();
+            (
+                e.signed_floor.unwrap_or_default(),
+                e.approvers.map(|a| (a.seq, a.doc)).unwrap_or_default(),
+            )
+        };
+        // nothing held yet: both taken
+        assert_eq!(
+            promote_evidence("v1.2.0", &doc(2, "")),
+            ("v1.2.0".into(), (2, doc(2, "")))
+        );
+        // lower: nothing changes
+        assert_eq!(
+            promote_evidence("v1.1.9", &doc(1, "")),
+            ("v1.2.0".into(), (2, doc(2, ""))),
+            "a lower floor or seq lowered the held one"
+        );
+        // the same seq with another list (a phone added): the held one stays
+        let phone = azlin_proto::approval::approval_key_from_seed([5; 32]).unwrap();
+        let other = doc(
+            2,
+            &format!(
+                "approver=phone-1 p256-ecdsa {} 1 the phone\n",
+                azlin_proto::approval::approver_public_key(&phone)
+            ),
+        );
+        assert_eq!(
+            promote_evidence("v1.2.0", &other),
+            ("v1.2.0".into(), (2, doc(2, ""))),
+            "an equal seq replaced the held list"
+        );
+        // higher: replaced
+        assert_eq!(
+            promote_evidence("v1.3.0", &doc(3, "")),
+            ("v1.3.0".into(), (3, doc(3, "")))
+        );
+    }
+
+    /// TESTREVIEW27 (upgrade.rs:788): the promotion sets its slot's entry in the image's own
+    /// limine.conf (a the first, b the second) and clears the pending promotion; a limine.conf
+    /// without a `default_entry:` line, or a slot that is neither, is refused and keeps it.
+    #[test]
+    fn promote_sets_its_slots_default_entry_and_fails_without_the_line() {
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("limine.conf");
+        let image = include_str!("../../../../image/limine.conf");
+        let entry = |text: &str| {
+            text.lines()
+                .find_map(|l| l.trim_start().strip_prefix("default_entry:"))
+                .map(|v| v.trim().to_string())
+        };
+        assert_eq!(entry(image).as_deref(), Some("1"));
+        for (slot, want) in [("b", "2"), ("a", "1")] {
+            std::fs::write(&conf, image).unwrap();
+            std::fs::write(d.path().join("pending"), format!("{slot}\nv3\n")).unwrap();
+            promote_with(&conf, d.path(), slot, &ESP_QUIET).unwrap();
+            let text = std::fs::read_to_string(&conf).unwrap();
+            assert_eq!(entry(&text).as_deref(), Some(want), "{text}");
+            assert!(text.contains("azlin.slot=a") && text.contains("azlin.slot=b"));
+            assert!(!d.path().join("pending").exists(), "the promotion is done");
+        }
+        // no default_entry line: refused, the pending promotion stays
+        let without: String = image
+            .lines()
+            .filter(|l| !l.contains("default_entry"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&conf, &without).unwrap();
+        std::fs::write(d.path().join("pending"), "b\nv3\n").unwrap();
+        let why = promote_with(&conf, d.path(), "b", &ESP_QUIET).unwrap_err();
+        assert!(why.contains("default_entry"), "{why}");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), without);
+        assert!(d.path().join("pending").exists());
+        // a slot that is neither
+        std::fs::write(&conf, image).unwrap();
+        assert!(promote_with(&conf, d.path(), "c", &ESP_QUIET).is_err());
+        assert_eq!(entry(&std::fs::read_to_string(&conf).unwrap()).as_deref(), Some("1"));
     }
 
     #[test]
