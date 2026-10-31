@@ -4,7 +4,7 @@
 //! (`tls-bad-challenge`), a request that does not verify (`tls-bad-csr`). Each fault must fail the
 //! order once and loudly (a `tls_renew` error of the token server, the order's row `failed`), keep
 //! the node serving the certificate it has, leave no TXT record behind, and heal once the fault is
-//! gone.
+//! gone. `tls-pin-mismatch` puts a certificate of a CA the node does not pin in front of its control plane.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -498,4 +498,253 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
             renewed(&ctl, n.id, 120).await
         })
         .await;
+}
+
+// ---- tls-pin-mismatch ------------------------------------------------------------------------
+
+/// A test CA and a server configuration with its certificate for `localhost`: the root's PEM and
+/// the configuration.
+fn front_ca(name: &str) -> Result<(String, std::sync::Arc<rustls::ServerConfig>), String> {
+    let e = |e: rcgen::Error| e.to_string();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(e)?;
+    let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(e)?;
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca.distinguished_name.push(rcgen::DnType::CommonName, name);
+    let ca_cert = ca.self_signed(&ca_key).map_err(e)?;
+    let root_pem = ca_cert.pem();
+    let issuer = rcgen::Issuer::new(ca, ca_key);
+    let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(e)?;
+    let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .map_err(e)?
+        .signed_by(&leaf_key, &issuer)
+        .map_err(e)?;
+    let chain = vec![leaf.der().clone(), ca_cert.der().clone()];
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
+    );
+    let cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .map_err(|e| e.to_string())?;
+    Ok((root_pem, std::sync::Arc::new(cfg)))
+}
+
+/// A TLS front for sqld: every connection gets the trusted CA's certificate, or the foreign
+/// one's while `foreign` is set, and its bytes go on to sqld as they are. A switch ends every
+/// open connection, so the node's next request makes a new handshake.
+struct PinFront {
+    port: u16,
+    foreign: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PinFront {
+    async fn start(
+        trusted: std::sync::Arc<rustls::ServerConfig>,
+        foreign_cfg: std::sync::Arc<rustls::ServerConfig>,
+        sqld: u16,
+    ) -> Result<PinFront, String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let (foreign, rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let cfg = if *rx.borrow() {
+                    foreign_cfg.clone()
+                } else {
+                    trusted.clone()
+                };
+                let mut flip = rx.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(cfg).accept(stream).await
+                    else {
+                        return;
+                    };
+                    let Ok(mut back) = tokio::net::TcpStream::connect(("127.0.0.1", sqld)).await
+                    else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut tls, &mut back) => {}
+                        _ = flip.changed() => {}
+                    }
+                });
+            }
+        });
+        Ok(PinFront {
+            port,
+            foreign,
+            task,
+        })
+    }
+
+    fn set_foreign(&self, on: bool) {
+        let _ = self.foreign.send(on);
+    }
+}
+
+impl Drop for PinFront {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// `tls_pin` rows of `node` since `since` in Turso.
+async fn pin_events(ctl: &Ctl, node: i64, since: i64) -> Result<i64, String> {
+    let rows = ctl
+        .client
+        .query(
+            "select coalesce(sum(count), 0) as n from node_events where kind = 'tls_pin' and node_id = ? and at >= ?",
+            args![node, since],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.first().map(|r| r.i64("n")).unwrap_or(0))
+}
+
+/// `tls-pin-mismatch` (TESTREVIEW27 chaos_tls.rs:1): a node's control plane behind a front it
+/// trusts (`[tls] control_roots` names the front's test CA) switches to a certificate of another
+/// CA. The node refuses it: no control poll goes through while it lasts. It says so once (a
+/// `tls_pin` error event, at most one an hour), which reaches Turso once the front is trusted
+/// again, and the watcher opens `tls-pin` for it. The node.toml is restored at the end.
+pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    if dev.dev.mode == "vms" {
+        suite
+            .run(
+                "skipped in VM mode (the guest cannot reach the host's TLS front)",
+                || async { Ok("skipped".into()) },
+            )
+            .await;
+        return;
+    }
+    azinit::util::install_crypto_provider();
+    let ctl = dev.ctl();
+    let Some(victim) = dev.nodes.get(1).or(dev.nodes.first()).cloned() else {
+        suite
+            .run("a node", || async { Err("no node".into()) })
+            .await;
+        return;
+    };
+    let toml_path = std::path::Path::new(&victim.dir).join("node.toml");
+    let original = match std::fs::read_to_string(&toml_path) {
+        Ok(t) => t,
+        Err(e) => {
+            let e = format!("{}: {e}", toml_path.display());
+            suite.run("read the node.toml", || async { Err(e) }).await;
+            return;
+        }
+    };
+    let made = front_ca("Azlin pin test CA (trusted by the node)").and_then(|(root, ok)| {
+        front_ca("Azlin pin test CA (foreign)").map(|(_, foreign)| (root, ok, foreign))
+    });
+    let (root, trusted, foreign_cfg) = match made {
+        Ok(m) => m,
+        Err(e) => {
+            suite.run("make the test CAs", || async { Err(e) }).await;
+            return;
+        }
+    };
+    let sqld = crate::ctl::dev::port(crate::ctl::dev::SQLD_PORT);
+    let front = match PinFront::start(trusted, foreign_cfg, sqld).await {
+        Ok(f) => f,
+        Err(e) => {
+            suite.run("start the TLS front", || async { Err(e) }).await;
+            return;
+        }
+    };
+    let polled = |after: i64, secs: u64| {
+        let victim = &victim;
+        async move {
+            for _ in 0..secs {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let st = dh::admin_json(victim, "/admin/status").await;
+                if st["control_fetched_at"].as_i64().unwrap_or(0) > after {
+                    return true;
+                }
+            }
+            false
+        }
+    };
+    suite
+        .run(
+            &format!("{} polls Turso through a front its node.toml trusts", victim.name),
+            || async {
+                let mut toml = azlin_proto::node_toml::NodeToml::parse(&original)
+                    .map_err(|e| e.to_string())?;
+                toml.control_url = Some(format!("libsql://localhost:{}", front.port));
+                toml.tls.control_roots = vec![root.clone()];
+                std::fs::write(&toml_path, toml.to_toml()).map_err(|e| e.to_string())?;
+                dh::kill_node(&victim, true);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let t0 = azinit::util::now();
+                dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                if polled(t0, 90).await {
+                    Ok("polling through the front".into())
+                } else {
+                    Err("no control poll through the trusted front within 90 s".into())
+                }
+            },
+        )
+        .await;
+    let t1 = azinit::util::now();
+    suite
+        .run(
+            "the front shows another CA's certificate: the node takes nothing from it",
+            || async {
+                front.set_foreign(true);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let after = azinit::util::now();
+                if polled(after, 30).await {
+                    Err("a control poll went through a certificate of a CA it does not pin".into())
+                } else {
+                    Ok("no poll for 30 s".into())
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "trusted again: the node polls, and its one tls_pin event reaches Turso",
+            || async {
+                front.set_foreign(false);
+                let t2 = azinit::util::now();
+                if !polled(t2, 90).await {
+                    return Err("no control poll within 90 s of the trusted certificate".into());
+                }
+                within(120, || async {
+                    match pin_events(&ctl, victim.id, t1).await? {
+                        1 => Ok("exactly one tls_pin event".to_string()),
+                        0 => Err("no tls_pin event in Turso".to_string()),
+                        n => Err(format!("{n} tls_pin events, at most one an hour")),
+                    }
+                })
+                .await
+            },
+        )
+        .await;
+    suite
+        .run("the watcher opens tls-pin", || async {
+            super::store_view::expect_alert(dev, "tls-pin", Duration::from_secs(120)).await
+        })
+        .await;
+    suite
+        .run("node.toml restored, the node restarted", || async {
+            std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
+            dh::kill_node(&victim, true);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+            Ok("restored".into())
+        })
+        .await;
+    drop(front);
 }

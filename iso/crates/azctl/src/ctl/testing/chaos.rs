@@ -379,6 +379,12 @@ pub const CATALOGUE: &[Scenario] = &[
         about: "a request row another key signed: refused before the CA hears of it, said once, the node's certificate untouched",
         needs_proxy: false,
         quick: false,
+    },
+    Scenario {
+        name: "tls-pin-mismatch",
+        about: "a node's control plane behind a TLS front its node.toml trusts shows another CA's certificate: the node takes nothing from it, says so once (tls_pin), the watcher opens tls-pin; trusted again it polls on",
+        needs_proxy: false,
+        quick: false,
     },    Scenario {
         name: "release-rollback",
         about: "two ordered test releases roll out; `azctl rollback` to the first is refused by every node without a downgrade permission (the floor) and done with one the release key signed; nothing acknowledged is lost",
@@ -3251,6 +3257,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "tls-ca-down" => super::chaos_tls::ca_down(cx, &mut suite).await,
         "tls-bad-challenge" => super::chaos_tls::bad_challenge(cx, &mut suite).await,
         "tls-bad-csr" => super::chaos_tls::bad_csr(cx, &mut suite).await,
+        "tls-pin-mismatch" => super::chaos_tls::pin_mismatch(cx, &mut suite).await,
         "burnin-gate" => burnin_gate(cx, &mut suite, m).await,
         "release-rollback" => super::chaos_ops::release_rollback(cx, &mut suite).await,
         "bad-config" => super::chaos_ops::bad_config(cx, &mut suite).await,
