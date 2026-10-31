@@ -61,8 +61,13 @@ pub fn step() -> SetupStep {
 /// Where the key stands, from this computer's generation (`here`) and the database's newest
 /// (`db`); `reachable`: the database answered.
 #[must_use]
-pub fn key_status(here: Option<u32>, db: Option<u32>, reachable: bool) -> StepStatus {
+pub fn key_status(here: Option<u32>, db: Option<u32>, same: Option<bool>, reachable: bool) -> StepStatus {
     match (here, db) {
+        // the database's generation with another public half: not this computer's key
+        // (TESTREVIEW27 setup_mapkey_tests.rs:34)
+        (Some(h), Some(d)) if h == d && same == Some(false) => {
+            StepStatus::to_do(t("azctl-setup-mapkey-not-in-db"))
+        }
         (Some(h), Some(d)) if h == d => StepStatus::done(t_args("azctl-setup-mapkey-done", &[("gen", Arg::from(h))])),
         // a generation the database does not vouch for: the servers do not trust it (K3-5)
         (Some(h), Some(d)) if h > d => StepStatus::to_do(t("azctl-setup-mapkey-not-in-db")),
@@ -79,7 +84,12 @@ pub fn key_status(here: Option<u32>, db: Option<u32>, reachable: bool) -> StepSt
 
 fn status(s: &AzCtl) -> StepStatus {
     match status_doc(s) {
-        Some(d) => key_status(d.keys.map_key, d.keys.map_key_db, d.control.reachable == Some(true)),
+        Some(d) => key_status(
+            d.keys.map_key,
+            d.keys.map_key_db,
+            d.keys.map_key_same,
+            d.control.reachable == Some(true),
+        ),
         None => StepStatus::unknown(""),
     }
 }

@@ -81,6 +81,7 @@ fn what_is_encrypted_follows_the_stores_and_the_keys() {
         token_master: true,
         map_key: None,
         map_key_db: None,
+        map_key_same: None,
     };
     let ok = |rows: &[EncryptionRow], id: &str| rows.iter().find(|r| r.id == id).map(|r| r.ok);
     let rows = encryption_rows(&c, &s, &k);
@@ -480,4 +481,22 @@ fn k11_a_database_address_with_its_token_never_reaches_ctl_toml() {
     let plain = "libsql://azlin-trial-acme.turso.io?tls=1";
     cfg.set("envs.trial.turso_url", plain).unwrap();
     assert_eq!(cfg.env_config("trial").turso_url.as_deref(), Some(plain));
+}
+
+/// TESTREVIEW27 (setup_mapkey_tests.rs:34): this computer's key is the database's only when the
+/// row of its generation holds its public half - the same generation with another key (made on
+/// another computer, or a row changed) is not; no anchor or no such row says nothing.
+#[test]
+fn a_map_key_of_the_databases_generation_with_another_public_half_is_not_the_same() {
+    let pin = |gen: u32, pubkey: &str| azlin_proto::master::Pin {
+        gen,
+        pubkey: pubkey.to_string(),
+        activated_at: 0,
+    };
+    let rows = vec![(0, "AAA=".to_string()), (1, "BBB=".to_string())];
+    assert_eq!(map_key_same(Some(&pin(1, "BBB=")), &rows), Some(true));
+    assert_eq!(map_key_same(Some(&pin(1, "CCC=")), &rows), Some(false));
+    assert_eq!(map_key_same(Some(&pin(0, "AAA=")), &rows), Some(true), "an older generation");
+    assert_eq!(map_key_same(Some(&pin(2, "BBB=")), &rows), None, "no row of it");
+    assert_eq!(map_key_same(None, &rows), None);
 }

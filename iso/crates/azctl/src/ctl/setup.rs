@@ -133,6 +133,10 @@ pub struct KeysState {
     /// The newest map-key generation the control database knows; none when it has none or could
     /// not be asked. A generation there and none here: another computer made the key.
     pub map_key_db: Option<u32>,
+    /// Whether the database's row of this computer's generation holds this computer's public
+    /// half: false when it names another key (a key of that generation made elsewhere, or a row
+    /// changed); none when either is not there (TESTREVIEW27 setup_mapkey_tests.rs:34).
+    pub map_key_same: Option<bool>,
 }
 
 /// The image build in CI as this computer can start it.
@@ -160,8 +164,8 @@ pub struct EncryptionRow {
     pub ok: bool,
 }
 
-/// The newest map-key generation in the control database (`map_keys`).
-const MAP_KEYS_SQL: &str = "select max(gen) as g from map_keys";
+/// The map-key generations in the control database (`map_keys`) and their public halves.
+const MAP_KEYS_SQL: &str = "select gen, pubkey from map_keys order by gen";
 
 /// Every table and its columns, as the database has them.
 const COLUMNS_SQL: &str = "select m.name as t, p.name as c from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table'";
@@ -170,12 +174,14 @@ const COLUMNS_SQL: &str = "select m.name as t, p.name as c from sqlite_master m 
 /// control database (asked once), the secrets store (each file opened once), the keys' public
 /// halves in this computer's key store, where the image build runs.
 pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
-    let (control, map_key_db) = control_state(cfg, env).await;
+    let (control, map_keys) = control_state(cfg, env).await;
     let secrets = secrets_state(cfg, env);
+    let anchor = super::map::own_anchor(env);
     let keys = KeysState {
         token_master: keychain::public(&secret_name(env, "token-master")).is_some(),
-        map_key: super::map::own_anchor(env).map(|p| p.gen),
-        map_key_db,
+        map_key: anchor.as_ref().map(|p| p.gen),
+        map_key_db: map_keys.iter().map(|(g, _)| *g).max(),
+        map_key_same: map_key_same(anchor.as_ref(), &map_keys),
     };
     let encryption = encryption_rows(&control, &secrets, &keys);
     SetupDoc {
@@ -188,7 +194,18 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
     }
 }
 
-async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>) {
+/// Whether `map_keys` (generation, public half) holds `anchor`'s generation with its public half;
+/// none without an anchor or without that generation's row.
+pub fn map_key_same(
+    anchor: Option<&azlin_proto::master::Pin>,
+    map_keys: &[(u32, String)],
+) -> Option<bool> {
+    let a = anchor?;
+    let (_, pubkey) = map_keys.iter().find(|(g, _)| *g == a.gen)?;
+    Some(pubkey.trim() == a.pubkey.trim())
+}
+
+async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Vec<(u32, String)>) {
     let configured = cfg.turso_url(env);
     let mut c = ControlState {
         local: super::fleet::local_sqld(configured.as_deref()) || super::env::Env::of(env).is_dev(),
@@ -200,7 +217,7 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>
         Ok(ctl) => ctl,
         Err(e) => {
             c.problem = Some(e.to_string());
-            return (c, None);
+            return (c, Vec::new());
         }
     };
     c.url = Some(ctl.url.clone());
@@ -214,7 +231,7 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>
         Err(e) => {
             c.reachable = Some(false);
             c.problem = Some(e.to_string());
-            return (c, None);
+            return (c, Vec::new());
         }
     };
     c.reachable = Some(true);
@@ -222,17 +239,23 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>
     c.tables = Some(tables.is_empty() && columns.is_empty());
     c.missing_tables = tables;
     c.missing_columns = columns;
-    let map_key_db = if have.iter().any(|(t, _)| t == "map_keys") {
+    let map_keys = if have.iter().any(|(t, _)| t == "map_keys") {
         ctl.client
             .query(MAP_KEYS_SQL, Vec::new())
             .await
-            .ok()
-            .and_then(|r| r.first().and_then(|r| r.opt_i64("g")))
-            .and_then(|g| u32::try_from(g).ok())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        let g = u32::try_from(r.opt_i64("gen")?).ok()?;
+                        Some((g, r.opt_str("pubkey").unwrap_or_default()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
-        None
+        Vec::new()
     };
-    (c, map_key_db)
+    (c, map_keys)
 }
 
 /// What the schema names that a database with the columns `have` (`(table, column)`) lacks: the
