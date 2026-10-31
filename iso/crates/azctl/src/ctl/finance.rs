@@ -1105,8 +1105,28 @@ pub struct CostsDoc {
 
 /// `104.00` as cents.
 fn euros_to_cents(s: &str) -> Option<Cents> {
-    let v: f64 = s.trim().parse().ok()?;
-    Some((v * 100.0).round() as Cents)
+    // plain decimal euros (`123.45`, `7`, `0.5`): digits, and at most two after a point. No sign,
+    // exponent, `inf`/`NaN`, separator or third decimal: an amount for a return is taken as typed
+    // or refused, never rounded through a float (ARCH27 K8-11: `inf` filed i64::MAX, `1e3` 1000)
+    let s = s.trim();
+    let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 13 || !digits(whole) {
+        return None;
+    }
+    if s.contains('.') && (frac.is_empty() || frac.len() > 2 || !digits(frac)) {
+        return None;
+    }
+    let cents: Cents = match frac.len() {
+        0 => 0,
+        1 => frac.parse::<Cents>().ok()? * 10,
+        _ => frac.parse().ok()?,
+    };
+    whole
+        .parse::<Cents>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(cents)
 }
 
 /// The costs of `cfg` and the providers' servers (`Err`: why a provider's API could not be asked).

@@ -571,6 +571,44 @@ fn periods_days_and_amounts_parse_as_the_commands_take_them() {
     );
 }
 
+/// TESTREVIEW27 (finance_tests.rs:562, ARCH27 K8-11): an amount went through f64, so `inf`,
+/// `NaN`, `1e3`, `-5`, `12.345` and `1e20` were taken as VAT filing amounts.
+#[test]
+fn a_filing_amount_is_plain_decimal_euros_only() {
+    for (typed, cents) in [
+        ("0", 0),
+        ("0.5", 50),
+        ("0.05", 5),
+        ("12.3", 1_230),
+        (" 42.00 ", 4_200),
+        ("9999999999999.99", 999_999_999_999_999),
+    ] {
+        assert_eq!(euros_arg(typed).ok(), Some(cents), "{typed:?}");
+    }
+    for typed in [
+        "inf",
+        "-inf",
+        "NaN",
+        "1e3",
+        "1E3",
+        "1e20",
+        "-5",
+        "+5",
+        "12.345",
+        "1.",
+        ".5",
+        "",
+        " ",
+        "1 000",
+        "1,000.00",
+        "0x10",
+        "12.3.4",
+        "10000000000000",
+    ] {
+        assert!(euros_arg(typed).is_err(), "{typed:?} was taken");
+    }
+}
+
 /// No tax advisor: AzCtl keeps the books and files every return itself, so the default costs
 /// list no advisor and doing the VAT ourselves costs nothing beyond them. An operator who buys a
 /// service enters it in finance.toml.
