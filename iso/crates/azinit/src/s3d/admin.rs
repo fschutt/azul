@@ -257,6 +257,9 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     requests.sort();
+    if refuse.is_none() && !requests.is_empty() {
+        remove_node_toml_leftovers(targets);
+    }
     for path in &requests {
         let id = path
             .file_stem()
@@ -294,6 +297,24 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
         }
     }
     requests.len()
+}
+
+/// DURABLE27 round 2: the staging files a crash of an earlier init left beside each node.toml
+/// (each replace stages in a file of its own, so nothing overwrites one); the side ESPs are only
+/// mounted while init answers, so they go here, before the change is written.
+fn remove_node_toml_leftovers(targets: &[PathBuf]) {
+    for t in targets {
+        let dir = t
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let Some(name) = t.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        for p in crate::util::durable::remove_crash_leftovers(dir, Some(name)) {
+            log::warn!(target: "azlin::persist", "{}: a crash's staging file; removed", p.display());
+        }
+    }
 }
 
 /// What the node makes of a request's admin token.
@@ -643,6 +664,36 @@ mod tests {
         assert_eq!(apply_all(&[first.clone(), second.clone()], &req), Ok(2));
         assert_eq!(read(&first).admin_token_sha256, Some(hash("new")));
         assert_eq!(read(&second).admin_token_sha256, Some(hash("new")));
+    }
+
+    /// DURABLE27 round 2: a crash between writing a node.toml's staging file and its rename left
+    /// the file on the ESP for good (a name of its own per replace: nothing overwrites it). The
+    /// next change init answers removes it, and only node.toml's.
+    #[test]
+    fn round2_a_staging_file_a_crash_left_beside_node_toml_goes_with_the_next_change() {
+        let esp = tempfile::tempdir().unwrap();
+        let requests = tempfile::tempdir().unwrap();
+        let target = node_toml(esp.path(), "old");
+        let left = esp.path().join("node.toml.0123456789abcdef.0.new");
+        std::fs::write(&left, b"half a node.toml").unwrap();
+        let other = esp.path().join("floor.0123456789abcdef.0.new");
+        std::fs::write(&other, b"not node.toml's").unwrap();
+        let req = ConfigRequest {
+            id: "r1".into(),
+            admin_token_sha256: Some(hash("new")),
+            admin_token_set_at: Some(1_700_000_000),
+            ..Default::default()
+        };
+        std::fs::write(
+            requests.path().join("r1.json"),
+            serde_json::to_vec(&req).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer_requests(requests.path(), &[target.clone()], None), 1);
+        assert!(requests.path().join("r1.done").exists());
+        assert_eq!(read(&target).admin_token_sha256, Some(hash("new")));
+        assert!(!left.exists(), "the crash's staging file stayed on the ESP");
+        assert!(other.exists(), "another file's staging file went");
     }
 
     /// K3-7's last case: every new node.toml was written, the first renamed into place, and the

@@ -169,7 +169,7 @@ pub struct Settled {
     pub damaged: Vec<String>,
 }
 
-/// Removes the staging files a crash left in the home (`<file>.<pid>.<n>.new` of a registry file):
+/// Removes the staging files a crash left in the home (`<file>.<run>.<n>.new` of a registry file):
 /// nothing writes there yet when the start settles it, and each replace stages in a file of its
 /// own, so they would pile up crash after crash.
 fn remove_staging_left(home: &StateHome, s: &mut Settled) {

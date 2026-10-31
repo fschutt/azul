@@ -660,6 +660,43 @@ pub fn record_failure(why: &str) {
     }
 }
 
+/// DURABLE27 round 2: the staging files a crash of an earlier boot's init left in the ESP (its
+/// floor and evidence files, `pending`, a slot's kernel, and in `also`: limine.conf's directory;
+/// a name of its own per replace, so nothing overwrites one) are removed at boot. The ESP is held
+/// read-write only when there are some; their paths.
+fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf> {
+    use crate::util::durable::{crash_leftovers, remove_crash_leftovers};
+    let mut dirs = vec![esp.to_path_buf()];
+    dirs.extend_from_slice(also);
+    if let Ok(rd) = std::fs::read_dir(esp) {
+        dirs.extend(
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path()),
+        );
+    }
+    dirs.retain(|d| !crash_leftovers(d, None).is_empty());
+    if dirs.is_empty() {
+        return Vec::new();
+    }
+    let _hold = match rw.hold() {
+        Ok(h) => h,
+        Err(e) => {
+            initwarn!("upgrade: the ESP's staging files a crash left stay: {e}");
+            return Vec::new();
+        }
+    };
+    let gone: Vec<PathBuf> = dirs
+        .iter()
+        .flat_map(|d| remove_crash_leftovers(d, None))
+        .collect();
+    initwarn!(
+        "upgrade: {} staging file(s) a crash left in the ESP removed: {gone:?}",
+        gone.len()
+    );
+    gone
+}
+
 /// Runs once the boot is up, and handles a promotion the ESP has pending.
 ///
 /// If it is for the slot we booted from, a thread promotes that slot once s3d has been healthy for
@@ -669,6 +706,7 @@ pub fn record_failure(why: &str) {
 /// boot status (`upgrade`).
 pub fn after_boot() {
     let Some(esp) = esp() else { return };
+    remove_esp_leftovers(&esp, &[Path::new(ESP_MOUNT).join("boot/limine")], &ESP);
     let pending = match std::fs::read_to_string(esp.join("pending")) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -690,7 +728,7 @@ pub fn after_boot() {
         super::status::set_upgrade(Some(format!("rollback:{version}")));
         let removed = ESP
             .hold()
-            .and_then(|_hold| std::fs::remove_file(esp.join("pending")));
+            .and_then(|_hold| crate::util::durable::DurableFile::new(esp.join("pending")).remove());
         if let Err(e) = removed {
             initwarn!("upgrade: clearing the pending promotion: {e}");
         }
@@ -837,7 +875,7 @@ fn promote_with(conf: &Path, esp: &Path, slot: &str, rw: &EspRw) -> Result<(), S
     let hold = rw.hold().map_err(|e| format!("remount rw: {e}"))?;
     let r = crate::util::durable::DurableFile::new(conf)
         .replace(new.as_bytes())
-        .and_then(|_| std::fs::remove_file(esp.join("pending")));
+        .and_then(|_| crate::util::durable::DurableFile::new(esp.join("pending")).remove());
     drop(hold);
     r.map_err(|e| e.to_string())
 }
@@ -867,6 +905,45 @@ mod tests {
     /// An ESP hold for the tests that write evidence: no remount, and none counted in [`CALLS`]
     /// (the tests of the hold itself read it).
     static ESP_QUIET: EspRw = EspRw::new(no_remount);
+
+    static LEFT_CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+    fn left_remount(rw: bool) -> std::io::Result<()> {
+        LEFT_CALLS.lock().unwrap().push(rw);
+        Ok(())
+    }
+
+    /// DURABLE27 round 2: a crash between a staging file's write and its rename left it in the
+    /// ESP for good (a name of its own per replace). The boot removes each, in the ESP and its
+    /// slot directories, with the ESP read-write only then; a boot with none never remounts it.
+    #[test]
+    fn round2_the_staging_files_a_crash_left_in_the_esp_go_at_boot() {
+        static ESP_LEFT: EspRw = EspRw::new(left_remount);
+        let esp = tempfile::tempdir().unwrap();
+        std::fs::write(esp.path().join(IMAGE_FLOOR_FILE), b"1.0.0\n").unwrap();
+        let limine = tempfile::tempdir().unwrap();
+        let also = [limine.path().to_path_buf()];
+        assert!(remove_esp_leftovers(esp.path(), &also, &ESP_LEFT).is_empty());
+        assert!(
+            LEFT_CALLS.lock().unwrap().is_empty(),
+            "the ESP was remounted read-write for nothing"
+        );
+        let pending = esp.path().join("pending.0123456789abcdef.0.new");
+        std::fs::write(&pending, b"b\n").unwrap();
+        std::fs::create_dir_all(esp.path().join("slot-b")).unwrap();
+        let kernel = esp
+            .path()
+            .join("slot-b")
+            .join("kernel.0123456789abcdef.4.new");
+        std::fs::write(&kernel, b"half a kernel").unwrap();
+        let conf = limine.path().join("limine.conf.0123456789abcdef.1.new");
+        std::fs::write(&conf, b"half a boot menu").unwrap();
+        let gone = remove_esp_leftovers(esp.path(), &also, &ESP_LEFT);
+        assert_eq!(gone.len(), 3, "{gone:?}");
+        assert!(!pending.exists() && !kernel.exists() && !conf.exists());
+        assert!(esp.path().join(IMAGE_FLOOR_FILE).exists());
+        assert_eq!(*LEFT_CALLS.lock().unwrap(), vec![true, false]);
+    }
 
     /// A crash-looping s3d on slot b, promoted an hour ago, with release 1.2.0 in slot a.
     fn facts() -> SlotFacts<'static> {

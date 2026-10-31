@@ -126,7 +126,14 @@ impl DurableFile {
 /// The staging files' sequence in this process.
 static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A staging file of its own for one replace of `path`: `<name>.<pid>.<n>.new`. Two replaces of
+/// This process's run: 16 hex digits drawn once. A staging file names it, so one a crashed run
+/// left is told from this run's (a pid does not: init is always pid 1).
+fn run_id() -> &'static str {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| azlin_proto::hex(&azlin_proto::random_vec(8)))
+}
+
+/// A staging file of its own for one replace of `path`: `<name>.<run>.<n>.new`. Two replaces of
 /// one file at once (two tasks, two processes) never share it: with one fixed name the second
 /// unlinked the first's file while it was written, and the first renamed the second's half-written
 /// one into place and answered Ok.
@@ -139,11 +146,67 @@ fn staging_path(path: &Path) -> io::Result<PathBuf> {
     })?;
     let n = STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = name.to_os_string();
-    tmp.push(format!(".{}.{n}.new", std::process::id()));
+    tmp.push(format!(".{}.{n}.new", run_id()));
     Ok(path.with_file_name(tmp))
 }
 
-/// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.<pid>.<n>.new`, renamed over
+/// The run a staging file name (`<name>.<run>.<n>.new`) names, and its file's name; none for any
+/// other name.
+fn staging_parts(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_suffix(".new")?;
+    let mut parts = rest.rsplitn(3, '.');
+    let n = parts.next()?;
+    let run = parts.next()?;
+    let base = parts.next()?;
+    let ok = !base.is_empty()
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && run.len() == 16
+        && run.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then_some((base, run))
+}
+
+/// The staging files an earlier run left in `dir` (of the file `only` when given), not removed.
+pub fn crash_leftovers(dir: &Path, only: Option<&str>) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some((base, run)) = staging_parts(&name) else {
+            continue;
+        };
+        if run == run_id() || only.is_some_and(|o| o != base) {
+            continue;
+        }
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Removes the staging files an earlier run left in `dir` (a crash between a write and its
+/// rename: the file is never renamed, and with a name of its own per replace nothing overwrites
+/// it), of the file `only` when given; this run's own stay. The directory is synced when any went;
+/// their paths (DURABLE27 round 2: they piled up beside the ESP's node.toml, in the shard and
+/// snapshot directories).
+pub fn remove_crash_leftovers(dir: &Path, only: Option<&str>) -> Vec<PathBuf> {
+    let gone: Vec<PathBuf> = crash_leftovers(dir, only)
+        .into_iter()
+        .filter(|p| remove(p).is_ok())
+        .collect();
+    if !gone.is_empty() {
+        if let Err(e) = sync_dir(dir) {
+            log::warn!(target: "azlin::durable", "{}: {e}", dir.display());
+        }
+    }
+    gone
+}
+
+/// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.<run>.<n>.new`, renamed over
 /// `<name>` once synced). A reader of a request directory leaves it alone: it is not a request
 /// yet, and taking it away would fail the writer's rename.
 pub fn is_staging(name: &str) -> bool {

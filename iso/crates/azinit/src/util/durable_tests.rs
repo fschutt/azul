@@ -482,6 +482,88 @@ fn no_state_file_is_written_outside_durable_file() {
     .run();
 }
 
+/// The modules that own a file of the state home (the registry's rows name their constants), and
+/// the removes in them that are no registry file's, each with its reason.
+const REGISTRY_OWNERS: [&str; 13] = [
+    "s3d/mod.rs",
+    "s3d/control.rs",
+    "s3d/map.rs",
+    "s3d/release_floor.rs",
+    "s3d/pg/mod.rs",
+    "s3d/repair.rs",
+    "s3d/status.rs",
+    "util/dns.rs",
+    "s3d/tls_node.rs",
+    "s3d/offsite.rs",
+    "s3d/gc.rs",
+    "s3d/leader_jobs.rs",
+    "s3d/state.rs",
+];
+const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 2] = [
+    (
+        "s3d/offsite.rs",
+        2,
+        "scratch: a sealed snapshot uploaded, and a snapshot downloaded for a restore",
+    ),
+    (
+        "s3d/state.rs",
+        1,
+        "the staging files a crash left in the home, removed at the start",
+    ),
+];
+
+/// DURABLE27 round 2: a registry file removed with `fs::remove_file` came back after a power cut
+/// (no directory sync): the unsent events sent again, the pins of before. In the modules that own
+/// the home's files every remove goes through `DurableFile::remove`, but the counted scratch ones;
+/// and every registry row's module is in the list.
+#[test]
+fn no_registry_file_is_removed_without_a_directory_sync() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let registry = std::fs::read_to_string(root.join("s3d/state.rs")).unwrap();
+    // the files as the RF3 gate reads them: test items and comments left out
+    let files = gate::files(RF3_ROOTS);
+    for row in registry.lines().filter(|l| l.contains("=> super::")) {
+        let after = row.split("=> super::").nth(1).unwrap();
+        let module: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let owner = if !after[module.len()..].starts_with("::") {
+            "s3d/mod.rs".to_string()
+        } else if module == "pg" {
+            "s3d/pg/mod.rs".to_string()
+        } else {
+            format!("s3d/{module}.rs")
+        };
+        assert!(
+            REGISTRY_OWNERS.contains(&owner.as_str()),
+            "{owner} owns a registry file and is not checked: {row}"
+        );
+    }
+    let mut raw = Vec::new();
+    for owner in REGISTRY_OWNERS {
+        let code = files
+            .iter()
+            .find(|c| c.rel == format!("iso/crates/azinit/src/{owner}"))
+            .unwrap_or_else(|| panic!("{owner}: not among the files the gate reads"));
+        let n = code
+            .lines()
+            .filter(|(_, l)| l.contains("fs::remove_file("))
+            .count();
+        let allowed = NOT_REGISTRY_REMOVES
+            .iter()
+            .find(|(f, _, _)| *f == owner)
+            .map_or(0, |(_, c, _)| *c);
+        if n != allowed {
+            raw.push(format!("{owner}: {n} raw removes, {allowed} counted"));
+        }
+    }
+    assert!(
+        raw.is_empty(),
+        "removes around DurableFile::remove: {raw:#?}"
+    );
+}
+
 /// The gate finds what it looks for: every needle finds its planted lines (std and tokio) in
 /// code, and neither in a test module nor in a comment, and none of its clean lines.
 #[test]
@@ -548,4 +630,29 @@ fn a_durable_update_whose_write_fails_returns_the_error_and_a_restart_has_the_ol
         !staging_left(d.path()),
         "the failed write left its staging file"
     );
+}
+
+/// DURABLE27 round 2: with a staging name per replace, what a crash left between a write and its
+/// rename is never overwritten; it piled up beside the ESP's node.toml and in the shard and
+/// snapshot directories. A start removes an earlier run's (this run's own stay, and with `only`
+/// another file's too); a name of another kind is no staging file.
+#[test]
+fn round2_the_staging_files_a_crash_left_are_removed_and_this_run_s_stay() {
+    let d = tempfile::tempdir().unwrap();
+    let left = d.path().join("node.toml.0123456789abcdef.3.new");
+    std::fs::write(&left, b"half").unwrap();
+    let other = d.path().join("compact.json.0123456789abcdef.1.new");
+    std::fs::write(&other, b"half").unwrap();
+    let mine = staging_path(&d.path().join("scrub.json")).unwrap();
+    std::fs::write(&mine, b"being written").unwrap();
+    let plain = d.path().join("notes.new");
+    std::fs::write(&plain, b"not ours").unwrap();
+    let gone = remove_crash_leftovers(d.path(), Some("node.toml"));
+    assert_eq!(gone, vec![left.clone()]);
+    assert!(other.exists(), "only node.toml's were asked for");
+    let gone = remove_crash_leftovers(d.path(), None);
+    assert_eq!(gone, vec![other]);
+    assert!(mine.exists(), "this run's staging file went");
+    assert!(plain.exists(), "a file that is no staging file went");
+    assert!(!left.exists());
 }

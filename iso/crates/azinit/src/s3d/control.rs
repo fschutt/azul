@@ -482,7 +482,10 @@ impl Control {
             cfg.pins_path.clone()
         };
         if let Some(p) = pins {
-            let _ = std::fs::remove_file(p);
+            // with its directory synced: after a power cut the old pins do not come back
+            if let Err(e) = crate::util::durable::DurableFile::new(&p).remove() {
+                log::warn!(target: "azlin::master_trust", "{}: {e}", p.display());
+            }
         }
         let snap = self.get().snap.clone();
         self.install(snap);

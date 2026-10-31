@@ -1472,7 +1472,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's TLS key, ...), never on whichever data disk happened to mount first
     let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
-    settle_state_home(&home, &dirs)?;
+    settle_disks(&home, &meta_paths, &dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1988,6 +1988,48 @@ fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<Path
 /// Settles the node's own state into its home at start ([`state::settle`]): the newest home's set
 /// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
 /// problem is an event, and the next start tries again.
+/// What a start does with the disks before anything reads them: settles the state home (or
+/// refuses the start) and removes the staging files a crash left outside it.
+fn settle_disks(
+    home: &state::StateHome,
+    meta: &placed::MetaPaths,
+    dirs: &[PathBuf],
+) -> anyhow::Result<()> {
+    settle_state_home(home, dirs)?;
+    let gone = remove_staging_left(&staging_dirs(meta, dirs));
+    if !gone.is_empty() {
+        log::warn!(target: "azlin::meta", "{} staging file(s) a crash left removed: {gone:?}", gone.len());
+    }
+    Ok(())
+}
+
+/// The directories outside the state home whose files the node replaces through a staging file
+/// of its own ([`crate::util::durable::DurableFile`]): the metadata and its snapshots, their
+/// mirror, each data disk and its burn-in runs.
+fn staging_dirs(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = vec![meta.dir.clone(), meta.dir.join("snapshots")];
+    if let Some(m) = &meta.mirror {
+        out.push(m.clone());
+        out.push(m.join("snapshots"));
+    }
+    for d in dirs {
+        out.push(d.clone());
+        out.push(d.join(burnin::BURNIN_DIR));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// DURABLE27 round 2: each replace stages in a file of its own, so one a crash cut off between
+/// its write and its rename is never overwritten; they piled up in the disks' and the
+/// metadata's directories. The start removes an earlier run's (this run writes none yet).
+fn remove_staging_left(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .flat_map(|d| crate::util::durable::remove_crash_leftovers(d, None))
+        .collect()
+}
+
 fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) -> anyhow::Result<()> {
     let s = state::settle(home, dirs, now());
     if !s.damaged.is_empty() {
@@ -3029,6 +3071,51 @@ mod tests {
         let leader = || async move { (tokio::time::Instant::now() >= elected).then_some(2) };
         assert_eq!(wait_for_leader(leader, &mut budget).await, Some(2));
         assert!(budget >= Duration::from_millis(1400), "{budget:?} left");
+    }
+
+    /// DURABLE27 round 2: a crash between a staging file's write and its rename leaves it for good
+    /// (a name of its own per replace), beside the metadata, its snapshots and mirror, on the data
+    /// disks and in their burn-in runs. What the start does with the disks removes each, and
+    /// nothing that is no staging file.
+    #[test]
+    fn round2_the_start_removes_the_staging_files_a_crash_left_beside_the_state_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d1, d2, ssd) = (
+            dir.path().join("d1"),
+            dir.path().join("d2"),
+            dir.path().join("ssd"),
+        );
+        let meta = placed::MetaPaths {
+            dir: ssd.join("meta"),
+            mirror: Some(d1.join("meta-mirror")),
+            indexes: None,
+        };
+        let homes = [
+            meta.dir.clone(),
+            meta.dir.join("snapshots"),
+            d1.join("meta-mirror").join("snapshots"),
+            d1.clone(),
+            d2.join(burnin::BURNIN_DIR),
+        ];
+        let mut left = Vec::new();
+        for (i, d) in homes.iter().enumerate() {
+            std::fs::create_dir_all(d).unwrap();
+            let p = d.join(format!("file-{i}.json.0123456789abcdef.{i}.new"));
+            std::fs::write(&p, b"half").unwrap();
+            left.push(p);
+        }
+        let kept = d2.join(burnin::BURNIN_DIR).join("state.json");
+        std::fs::write(&kept, b"{}").unwrap();
+        settle_disks(
+            &state::StateHome::at(&ssd),
+            &meta,
+            &[d1.clone(), d2.clone()],
+        )
+        .unwrap();
+        for p in &left {
+            assert!(!p.exists(), "{} stayed", p.display());
+        }
+        assert!(kept.exists(), "a file that is no staging file went");
     }
 
     /// K1-2: a node's new state home (R01's metadata SSD, `node replace --meta-disk`) gets every
