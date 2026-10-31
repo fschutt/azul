@@ -1169,6 +1169,7 @@ mod tests {
             expired: Some(c("expired")),
             revoked: Some(c("revoked")),
             share: Some(c("share")),
+            ..State::default()
         };
         let r = cell(&st, Op::UploadPart, Col::Other, 1_800_000_000).unwrap();
         assert!(r.url.contains("/d-b/iso/b-abort.bin"), "{}", r.url);
