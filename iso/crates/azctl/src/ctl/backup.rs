@@ -12,6 +12,7 @@
 //! - `backup restore --from F --into <Turso URL> [--force]`: loads it into a database (a fresh
 //!   one; one that holds rows needs `--force`).
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
@@ -187,6 +188,13 @@ pub struct DrillReport {
     pub export_env: String,
     pub made_at: i64,
     pub tables: Vec<DrillTable>,
+    /// The loaded export's rows that name a row of another table it does not have, per table and
+    /// the table they name (`kind_refs -> kinds: 2 row(s)`): what a restore with its foreign keys
+    /// enforced would refuse (TESTREVIEW27 backup_tests.rs:372). Said, not counted against `ok`:
+    /// the export holds them only where the database itself did (`read_export`), and a restore
+    /// gives back the database as it was.
+    #[serde(default)]
+    pub dangling: Vec<String>,
     /// Every table loaded and matched.
     pub ok: bool,
 }
@@ -221,13 +229,31 @@ pub fn drill(e: &Export) -> anyhow::Result<DrillReport> {
             matches: digest(&t.cols, &rows) == t.blake3 && digest(&t.cols, &t.rows) == t.blake3,
         });
     }
+    let dangling = foreign_key_check(&conn)?;
     let ok = tables.iter().all(|t| t.matches);
     Ok(DrillReport {
         export_env: e.env.clone(),
         made_at: e.made_at,
         tables,
+        dangling,
         ok,
     })
+}
+
+/// SQLite's `foreign_key_check` of a loaded export, counted per table and the table it names.
+fn foreign_key_check(conn: &rusqlite::Connection) -> anyhow::Result<Vec<String>> {
+    let mut st = conn.prepare("pragma foreign_key_check")?;
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut q = st.query([])?;
+    while let Some(r) = q.next()? {
+        let table: String = r.get(0)?;
+        let parent: String = r.get(2)?;
+        *counts.entry((table, parent)).or_default() += 1;
+    }
+    Ok(counts
+        .into_iter()
+        .map(|((table, parent), n)| format!("{table} -> {parent}: {n} row(s)"))
+        .collect())
 }
 
 /// Loads an export into the Turso database `ctl` is connected to: the schema, then the rows a

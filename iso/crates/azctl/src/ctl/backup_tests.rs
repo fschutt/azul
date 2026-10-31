@@ -615,3 +615,123 @@ async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named(
     assert!(!due(last, now));
     assert!(600 < STAMP_AHEAD_MAX_SECS);
 }
+
+/// [`Direct`], running `then` on the stand-in once, right after answering the first request
+/// whose body holds one of `after`: rows written between two of the export's reads.
+#[derive(Clone)]
+struct Between {
+    db: Direct,
+    after: Vec<&'static str>,
+    then: Vec<&'static str>,
+    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl azlin_proto::hrana::HttpPost for Between {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let text = String::from_utf8_lossy(&body).to_string();
+            let hit = self.after.iter().any(|n| text.contains(n));
+            let answer = self.db.post_json(url, bearer, body).await?;
+            if hit && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                for sql in &self.then {
+                    let run = serde_json::json!({"baton": null, "requests": [
+                        {"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]});
+                    let r = self.db.0.handle(
+                        "POST",
+                        "/v2/pipeline",
+                        None,
+                        &serde_json::to_vec(&run).unwrap(),
+                    );
+                    assert_eq!(r.status, 200, "{sql}");
+                }
+            }
+            Ok(answer)
+        })
+    }
+}
+
+/// TESTREVIEW27 (backup_tests.rs:372): every page and table of an export is its own request, so
+/// rows written while it runs land in some tables' reads and not others'. A parent and its child
+/// written between the two tables' reads leave no child naming a parent the export lacks (the
+/// child table is read first); a parent and its child deleted between them get the export read
+/// again. Either way the drill finds every foreign key whole. A dangling reference the database
+/// holds itself is no reason to refuse the export: it is said by the drill. Before, the parent
+/// was read first and the new child named a row the export did not have.
+#[tokio::test]
+async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let standin = std::sync::Arc::new(
+        crate::localdb::Standin::open(Some(&dir.path().join("t")), None).unwrap(),
+    );
+    let plain = Client::new(Direct(standin.clone()), "http://local", None);
+    for sql in [
+        "create table aparent(id integer primary key, note text)",
+        "create table zchild(id integer primary key, parent integer not null references aparent(id))",
+        "insert into aparent(id, note) values(1, 'one'), (2, 'two')",
+        "insert into zchild(id, parent) values(10, 1), (20, 2)",
+    ] {
+        plain.execute(sql, vec![]).await.unwrap();
+    }
+    // the first read of either table, then the rows
+    let reads = vec![r#"\"aparent\" where rowid"#, r#"\"zchild\" where rowid"#];
+    let between = |then: Vec<&'static str>| {
+        let http = Between {
+            db: Direct(standin.clone()),
+            after: reads.clone(),
+            then,
+            fired: std::sync::Arc::default(),
+        };
+        Client::new(http, "http://local", None)
+    };
+    let made_at = 1_790_000_000;
+    let rows_of = |ex: &Export, table: &str| -> usize {
+        ex.tables
+            .iter()
+            .find(|t| t.name == table)
+            .map_or(0, |t| t.rows.len())
+    };
+    // a parent and its child written between the reads
+    let db = between(vec![
+        "insert into aparent(id, note) values(3, 'new')",
+        "insert into zchild(id, parent) values(30, 3)",
+    ]);
+    let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
+        .await
+        .unwrap();
+    let d = drill(&ex).unwrap();
+    assert!(d.ok && d.dangling.is_empty(), "{d:?}");
+    assert_eq!(
+        (rows_of(&ex, "aparent"), rows_of(&ex, "zchild")),
+        (3, 2),
+        "the child read first"
+    );
+    // a parent and its child deleted between the reads: read again
+    let db = between(vec![
+        "delete from zchild where parent = 1",
+        "delete from aparent where id = 1",
+    ]);
+    let ex = azlin_proto::backup::read_export(&db, "trial", made_at)
+        .await
+        .unwrap();
+    let d = drill(&ex).unwrap();
+    assert!(d.ok && d.dangling.is_empty(), "{d:?}");
+    assert_eq!((rows_of(&ex, "aparent"), rows_of(&ex, "zchild")), (2, 2));
+    // a reference the database holds itself: kept as it is, and said
+    plain
+        .execute("insert into zchild(id, parent) values(40, 77)", vec![])
+        .await
+        .unwrap();
+    let ex = azlin_proto::backup::read_export(&plain, "trial", made_at)
+        .await
+        .unwrap();
+    let d = drill(&ex).unwrap();
+    assert!(d.ok, "{d:?}");
+    assert_eq!(d.dangling, ["zchild -> aparent: 1 row(s)"], "{d:?}");
+}

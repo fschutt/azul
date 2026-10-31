@@ -6804,6 +6804,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 if t.matches { "ok" } else { "MISMATCH" }
                             ));
                         }
+                        for d in &r.dangling {
+                            s.push_str(&format!("  names a row it does not have: {d}\n"));
+                        }
                         s
                     })?;
                     return Ok(finding(rep.ok));
