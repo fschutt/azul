@@ -510,6 +510,28 @@ fn the_capacity_gate_closes_a_tier_whose_full_quota_no_longer_fits() {
     assert_eq!(g.state("NOPE"), TierState::Closed(Closed::NotSold));
 }
 
+/// TESTREVIEW27 (prices_tests.rs:491): the gate's edge. A tier whose full quota fills the limit
+/// to the byte is open; one byte more sold and it is closed.
+#[test]
+fn a_tier_that_fits_to_the_byte_is_open_and_one_byte_more_is_not() {
+    let l = decided(1, T0);
+    let c = capacity_of(&one_server(12, DiskState::In));
+    let limit = gate(&l, Some(&c), &Sold::default()).limit_bytes;
+    let tb = l
+        .tiers
+        .iter()
+        .find(|t| t.id == "1TB")
+        .map(|t| u64::try_from(t.quota_bytes).unwrap())
+        .expect("a 1TB tier");
+    let exact = sold(&[("100GB", 1, limit - tb)]);
+    assert_eq!(gate(&l, Some(&c), &exact).state("1TB"), TierState::Open);
+    let over = sold(&[("100GB", 1, limit - tb + 1)]);
+    assert_eq!(
+        gate(&l, Some(&c), &over).state("1TB"),
+        TierState::Closed(Closed::CapacityFull)
+    );
+}
+
 #[test]
 fn without_a_trusted_map_every_tier_is_closed() {
     let l = decided(1, T0);
