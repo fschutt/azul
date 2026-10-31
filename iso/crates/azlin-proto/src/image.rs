@@ -137,6 +137,11 @@ pub struct ReleaseFile {
     pub min_from: String,
     /// [`ImageManifest::approvers_min`].
     pub approvers_min: u64,
+    /// The Raft protocol the release's source speaks ([`crate::raft::PROTOCOL`], C06): `release
+    /// prepare` keeps a later release's floor at or above the first release of each protocol.
+    /// None in a release file from before the field (protocol 5 or lower).
+    #[serde(default)]
+    pub protocol: Option<u32>,
 }
 
 impl ReleaseFile {

@@ -72,13 +72,78 @@ fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
 /// The release file of a tag (`iso/releases/<tag>/release.toml`): the release decisions every
 /// manifest of the tag carries, so CI and the owner's rebuild write the same bytes.
 pub fn release_file(floor: &str, min_from: &str, approvers_min: u64) -> String {
+    let protocol = azlin_proto::raft::PROTOCOL;
     format!(
         "# The release decisions of this tag, copied into every image manifest built from it.\n\
          # floor: the lowest version a node that ran this release may ever run again (a downgrade\n\
          # permission cannot go below it). min_from: the lowest version that hands over to it directly.\n\
-         # approvers_min: the lowest approver list a node running it accepts.\n\
-         floor = \"{floor}\"\nmin_from = \"{min_from}\"\napprovers_min = {approvers_min}\n"
+         # approvers_min: the lowest approver list a node running it accepts. protocol: the Raft\n\
+         # protocol its source speaks; a later release's floor never goes below its first release.\n\
+         floor = \"{floor}\"\nmin_from = \"{min_from}\"\napprovers_min = {approvers_min}\nprotocol = {protocol}\n"
     )
+}
+
+/// The lowest floor release `tag` may take (C06, ARCH27 RF4 f): the first release that speaks
+/// `protocol` (this source's Raft protocol) among `earlier` (the releases committed before it,
+/// each with the protocol its file names; none: a file from before the field, an older
+/// protocol), or `tag` itself when it is the first. A node that ran a release of a protocol may
+/// have logged entries of it, which a release of an older protocol cannot read: its state machine
+/// stops at the first one. So no floor goes below the release that raised the protocol.
+pub fn protocol_floor(earlier: &[(String, Option<u32>)], tag: &str, protocol: u32) -> String {
+    earlier
+        .iter()
+        .filter(|(t, p)| {
+            p.is_some_and(|p| p >= protocol)
+                && release::version_key(t).is_some()
+                && release::is_downgrade(t, tag)
+        })
+        .min_by_key(|(t, _)| release::version_key(t))
+        .map(|(t, _)| t.clone())
+        .unwrap_or_else(|| tag.to_string())
+}
+
+/// Refuses a `floor` for release `tag` below [`protocol_floor`] (C06).
+pub fn check_protocol_floor(
+    earlier: &[(String, Option<u32>)],
+    tag: &str,
+    floor: &str,
+    protocol: u32,
+) -> anyhow::Result<()> {
+    let lowest = protocol_floor(earlier, tag, protocol);
+    if release::is_downgrade(floor, &lowest) {
+        return Err(out::err(
+            out::USAGE,
+            format!(
+                "floor {floor} is below {lowest}, the first release that speaks Raft protocol \
+                 {protocol}: a node that ran {tag} may have logged entries a release below \
+                 {lowest} cannot read (its state machine would stop at the first one); take \
+                 --floor {lowest} or later"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The releases committed under `iso/releases/` other than `tag`, each with the Raft protocol its
+/// release file names (none: a file from before the field, or one that does not read).
+fn committed_releases(iso: &Path, tag: &str) -> Vec<(String, Option<u32>)> {
+    #[derive(serde::Deserialize)]
+    struct Protocol {
+        #[serde(default)]
+        protocol: Option<u32>,
+    }
+    let Ok(dirs) = std::fs::read_dir(iso.join("releases")) else {
+        return Vec::new();
+    };
+    dirs.filter_map(Result::ok)
+        .filter_map(|d| {
+            let name = d.file_name().to_str()?.to_string();
+            (name != tag).then_some(())?;
+            let text = std::fs::read_to_string(d.path().join("release.toml")).ok()?;
+            let p = toml::from_str::<Protocol>(&text).ok().and_then(|p| p.protocol);
+            Some((name, p))
+        })
+        .collect()
 }
 
 /// `release prepare <tag> --floor <v> --min-from <v> [--approvers-min <n>]`: the release file
@@ -95,6 +160,8 @@ pub fn prepare(
     let text = release_file(floor, min_from, approvers_min);
     azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
     let iso = iso_dir()?;
+    let protocol = azlin_proto::raft::PROTOCOL;
+    check_protocol_floor(&committed_releases(&iso, tag), tag, floor, protocol)?;
     let dir = iso.join("releases").join(tag);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("release.toml"), &text)?;
@@ -148,6 +215,8 @@ pub fn prepare_action(
             "the system's source folder is not on this computer",
         )
     })?;
+    let protocol = azlin_proto::raft::PROTOCOL;
+    check_protocol_floor(&committed_releases(&iso, tag), tag, floor.trim(), protocol)?;
     let mut a = Action::new(
         "setup release-prepare",
         dry_run,
@@ -1032,6 +1101,57 @@ mod tests {
         assert_eq!(
             (f.floor.as_str(), f.min_from.as_str(), f.approvers_min),
             ("v1.1.0", "v1.0.0", 1)
+        );
+        assert_eq!(f.protocol, Some(azlin_proto::raft::PROTOCOL));
+    }
+
+    /// C06 (ARCH27 RF4 f): the version gate covered an entry's encoding, not which releases a
+    /// node may go back to. A release whose source raised the Raft protocol may log entries no
+    /// release before it reads, so no later floor may go below it: `release prepare` refuses
+    /// such a floor. The first release of a protocol takes itself as its floor; a release file
+    /// from before the field counts as an older protocol.
+    #[test]
+    fn c06_release_prepare_refuses_a_floor_below_the_release_that_raised_the_protocol() {
+        let earlier = vec![
+            ("v1.0.0".to_string(), None),
+            ("v1.1.0".to_string(), Some(5)),
+            ("v1.2.0".to_string(), Some(6)),
+            ("v1.3.0".to_string(), Some(6)),
+            ("v9.0.0".to_string(), Some(6)),
+        ];
+        assert_eq!(super::protocol_floor(&earlier, "v1.4.0", 6), "v1.2.0");
+        assert!(
+            super::check_protocol_floor(&earlier, "v1.4.0", "v1.1.0", 6).is_err(),
+            "C06: a floor below the release that raised the protocol"
+        );
+        assert!(super::check_protocol_floor(&earlier, "v1.4.0", "v1.2.0", 6).is_ok());
+        assert!(super::check_protocol_floor(&earlier, "v1.4.0", "v1.3.0", 6).is_ok());
+        // the release that raises it takes itself as its floor
+        let before = vec![
+            ("v1.0.0".to_string(), None),
+            ("v1.1.0".to_string(), Some(5)),
+        ];
+        assert_eq!(super::protocol_floor(&before, "v1.2.0", 6), "v1.2.0");
+        assert!(super::check_protocol_floor(&before, "v1.2.0", "v1.1.0", 6).is_err());
+        assert!(super::check_protocol_floor(&before, "v1.2.0", "v1.2.0", 6).is_ok());
+        // releases after the tag do not count, nor unordered names
+        let odd = vec![("v-dev".to_string(), Some(6)), ("v2.0.0".to_string(), Some(6))];
+        assert_eq!(super::protocol_floor(&odd, "v1.5.0", 6), "v1.5.0");
+        // the files under iso/releases
+        let dir = tempfile::tempdir().unwrap();
+        for (tag, text) in [
+            ("v1.0.0", "floor = \"v1.0.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n"),
+            ("v1.2.0", "floor = \"v1.2.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\nprotocol = 6\n"),
+        ] {
+            let d = dir.path().join("releases").join(tag);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("release.toml"), text).unwrap();
+        }
+        let mut got = super::committed_releases(dir.path(), "v1.3.0");
+        got.sort();
+        assert_eq!(
+            got,
+            vec![("v1.0.0".to_string(), None), ("v1.2.0".to_string(), Some(6))]
         );
     }
 
