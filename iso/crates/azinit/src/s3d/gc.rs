@@ -25,7 +25,7 @@
     )
 )]
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,42 +161,103 @@ fn shard_keys(chunks: &[[u8; 16]]) -> Vec<ShardKey> {
 /// index holds live under their keys is deleted (a tombstone, synced); nothing else is written.
 /// The shards dropped, and what went wrong on the way (one line per disk or shard).
 pub async fn drop_chunks(store: &ShardStore, chunks: &[[u8; 16]]) -> (u64, Vec<String>) {
-    let keys = shard_keys(chunks);
     let mut dropped = 0u64;
     let mut errors = Vec::new();
     for disk in store.serving_ids() {
-        for batch in keys.chunks(MAX_PEEK) {
-            let held = match store.peek(disk, batch.to_vec()).await {
-                Ok(h) => h,
-                Err(e) => {
-                    errors.push(format!("disk {disk}: {e}"));
-                    break;
-                }
-            };
-            for (key, h) in batch.iter().zip(held) {
-                if !matches!(h, Held::Live { .. }) {
-                    continue;
-                }
-                match store.delete(disk, key).await {
-                    Ok(true) => dropped += 1,
-                    Ok(false) => {}
-                    Err(e) => errors.push(format!(
-                        "disk {disk}, chunk {} shard {}: {e}",
-                        azlin_proto::hex(&key.chunk),
-                        key.pos
-                    )),
-                }
+        let (n, e) = drop_on_disk(store, disk, chunks).await;
+        dropped += n;
+        errors.extend(e);
+    }
+    (dropped, errors)
+}
+
+/// [`drop_chunks`] on map disk `disk` alone.
+async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u64, Vec<String>) {
+    let keys = shard_keys(chunks);
+    let mut dropped = 0u64;
+    let mut errors = Vec::new();
+    for batch in keys.chunks(MAX_PEEK) {
+        let held = match store.peek(disk, batch.to_vec()).await {
+            Ok(h) => h,
+            Err(e) => {
+                errors.push(format!("disk {disk}: {e}"));
+                break;
+            }
+        };
+        for (key, h) in batch.iter().zip(held) {
+            if !matches!(h, Held::Live { .. }) {
+                continue;
+            }
+            match store.delete(disk, key).await {
+                Ok(true) => dropped += 1,
+                Ok(false) => {}
+                Err(e) => errors.push(format!(
+                    "disk {disk}, chunk {} shard {}: {e}",
+                    azlin_proto::hex(&key.chunk),
+                    key.pos
+                )),
             }
         }
     }
     (dropped, errors)
 }
 
+/// What the passes remember between them: for each queued chunk, the disks its shards were
+/// dropped from. A disk that was out of service during a pass (failed, or detached for a
+/// moment) gets the chunk's shards dropped once it serves again; before, the chunk counted as
+/// done after the other disks, and its shards stayed on that disk for good (TESTREVIEW27
+/// gc.rs:182).
+#[derive(Debug, Default)]
+pub struct Dropped(HashMap<[u8; 16], BTreeSet<u32>>);
+
+/// One pass's work: the shards dropped, the errors, and the chunks some disk still needed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PassWork {
+    pub dropped: u64,
+    pub errors: Vec<String>,
+    pub chunks: usize,
+}
+
+impl Dropped {
+    /// One pass over the `queued` chunks: each one's shards dropped from every serving disk that
+    /// has not had them dropped yet; what left the queues is forgotten.
+    pub async fn pass(&mut self, store: &ShardStore, queued: &[[u8; 16]]) -> PassWork {
+        let still: HashSet<[u8; 16]> = queued.iter().copied().collect();
+        self.0.retain(|c, _| still.contains(c));
+        if self.0.len() > DONE_MAX {
+            self.0.clear();
+        }
+        let mut work = PassWork::default();
+        let mut touched: HashSet<[u8; 16]> = HashSet::new();
+        for disk in store.serving_ids() {
+            let todo: Vec<[u8; 16]> = queued
+                .iter()
+                .copied()
+                .filter(|c| !self.0.get(c).is_some_and(|d| d.contains(&disk)))
+                .collect();
+            if todo.is_empty() {
+                continue;
+            }
+            let (n, errors) = drop_on_disk(store, disk, &todo).await;
+            work.dropped += n;
+            if errors.is_empty() {
+                for c in &todo {
+                    self.0.entry(*c).or_default().insert(disk);
+                }
+            }
+            work.errors.extend(errors);
+            touched.extend(todo);
+        }
+        work.chunks = touched.len();
+        work
+    }
+}
+
 /// The garbage collection on this server: every [`GC_EVERY`] (or at once when woken,
 /// [`GcState::wake`]), the queued chunks' shards leave its disks; on the leader, the rows older
 /// than [`GC_GRACE_SECS`] end, at most once an hour.
 pub async fn gc_loop(node: Arc<Node>) {
-    let mut done: HashSet<[u8; 16]> = HashSet::new();
+    let mut done = Dropped::default();
     let mut ended_at = 0i64;
     loop {
         tokio::select! {
@@ -221,45 +282,30 @@ pub async fn gc_loop(node: Arc<Node>) {
                 continue;
             }
         };
-        // what left the queues is forgotten; what was dropped and is still queued needs nothing
-        let still: HashSet<[u8; 16]> = q.chunks.iter().copied().collect();
-        done.retain(|c| still.contains(c));
-        if done.len() > DONE_MAX {
-            done.clear();
-        }
-        let todo: Vec<[u8; 16]> = q
-            .chunks
-            .iter()
-            .copied()
-            .filter(|c| !done.contains(c))
-            .collect();
         let mut pass = Pass {
             at: crate::util::now(),
             queued: q.chunks.len() as u64,
             ..Pass::default()
         };
-        if !todo.is_empty() {
-            let (dropped, errors) = drop_chunks(&svc.store, &todo).await;
-            pass.dropped = dropped;
-            pass.errors = errors.len() as u64;
-            if dropped > 0 {
-                log::info!(
-                    target: "azlin::gc",
-                    "{dropped} shards of {} chunks nobody references dropped",
-                    todo.len()
-                );
-            }
-            if errors.is_empty() {
-                done.extend(todo);
-            } else {
-                // tried again next pass; a disk that stays failed is out of service anyway
-                log::warn!(
-                    target: "azlin::gc",
-                    "dropping the shards of deleted chunks: {} errors, the first: {}",
-                    errors.len(),
-                    errors.first().map(String::as_str).unwrap_or_default()
-                );
-            }
+        let work = done.pass(&svc.store, &q.chunks).await;
+        pass.dropped = work.dropped;
+        pass.errors = work.errors.len() as u64;
+        if work.dropped > 0 {
+            log::info!(
+                target: "azlin::gc",
+                "{} shards of {} chunks nobody references dropped",
+                work.dropped,
+                work.chunks
+            );
+        }
+        if !work.errors.is_empty() {
+            // tried again next pass; a disk that stays failed is out of service anyway
+            log::warn!(
+                target: "azlin::gc",
+                "dropping the shards of deleted chunks: {} errors, the first: {}",
+                work.errors.len(),
+                work.errors.first().map(String::as_str).unwrap_or_default()
+            );
         }
         node.gc.record(pass);
         // the leader ends what every running server had a day to drop
@@ -292,6 +338,20 @@ mod tests {
     use bytes::Bytes;
 
     fn store(root: &std::path::Path) -> ShardStore {
+        store_of(root, &[1])
+    }
+
+    fn spec(root: &std::path::Path, id: u32) -> DiskSpec {
+        DiskSpec {
+            id,
+            dir: root.join(format!("azlin-data{id}")),
+            index: None,
+            tag: String::new(),
+        }
+    }
+
+    /// A store of map disks `ids` under `root`.
+    fn store_of(root: &std::path::Path, ids: &[u32]) -> ShardStore {
         let cfg = ShardConfig {
             volume_bytes: 256 * 1024,
             preallocate: true,
@@ -306,14 +366,8 @@ mod tests {
             index: crate::s3d::store::shard::index::IndexConfig { cache_kib: 1024 },
             burnin: BurnInGate::Off,
         };
-        let spec = DiskSpec {
-            id: 1,
-            dir: root.join("azlin-data1"),
-            index: None,
-            tag: String::new(),
-        };
         ShardStore::open(
-            vec![spec],
+            ids.iter().map(|id| spec(root, *id)).collect(),
             ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
             Arc::new(Faults::default()),
             cfg,
@@ -330,10 +384,14 @@ mod tests {
     }
 
     async fn put(store: &ShardStore, chunk: [u8; 16], pos: u8) {
+        put_on(store, 1, chunk, pos).await;
+    }
+
+    async fn put_on(store: &ShardStore, disk: u32, chunk: [u8; 16], pos: u8) {
         let bytes = vec![pos; 1000];
         let req = PutShard {
             from: 9,
-            disk: 1,
+            disk,
             key: key(chunk, pos),
             bucket: 4,
             epoch: 21,
@@ -372,6 +430,53 @@ mod tests {
         assert!(matches!(held[3], Held::Live { .. }), "{held:?}");
         // a second pass finds nothing more to drop
         assert_eq!(drop_chunks(&s, &[dead]).await.0, 0);
+    }
+
+    /// TESTREVIEW27 (gc.rs:182): a disk out of service during a pass is not skipped for good.
+    /// Its chunk's shards are dropped from the serving disk, and from it once it serves again
+    /// while the chunk is still queued; a disk that had them dropped is not asked again.
+    #[tokio::test]
+    async fn a_disk_that_returns_while_its_chunk_is_queued_gets_its_shards_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store_of(dir.path(), &[1, 2]);
+        let (dead, live) = ([1u8; 16], [2u8; 16]);
+        for disk in [1, 2] {
+            put_on(&s, disk, dead, disk as u8).await;
+            put_on(&s, disk, live, disk as u8).await;
+        }
+        let live_on = |disk: u32, chunk: [u8; 16]| {
+            let s = &s;
+            async move {
+                let held = s.peek(disk, vec![key(chunk, disk as u8)]).await.unwrap();
+                matches!(held[0], Held::Live { .. })
+            }
+        };
+        let mut done = Dropped::default();
+        // disk 2 is out of service for this pass
+        let out = s.detach(2).expect("disk 2 open");
+        drop(out);
+        let work = done.pass(&s, &[dead]).await;
+        assert_eq!((work.dropped, work.errors.len(), work.chunks), (1, 0, 1));
+        assert!(!live_on(1, dead).await);
+        // back while the chunk is still queued: the next pass drops its shard there
+        for _ in 0..100 {
+            if !s.closing(2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        s.attach(&spec(dir.path(), 2)).unwrap();
+        assert!(live_on(2, dead).await, "the shard is still on the returning disk");
+        let work = done.pass(&s, &[dead]).await;
+        assert_eq!((work.dropped, work.errors.len(), work.chunks), (1, 0, 1), "{work:?}");
+        assert!(!live_on(2, dead).await, "left on the disk that came back");
+        assert!(live_on(1, live).await && live_on(2, live).await, "a live chunk stays");
+        // every disk has had it dropped: the next pass asks none
+        let work = done.pass(&s, &[dead]).await;
+        assert_eq!(work, PassWork::default());
+        // out of the queues: forgotten
+        done.pass(&s, &[]).await;
+        assert!(done.0.is_empty());
     }
 
     /// M31: the queues name every `deletes` row's chunk and every id an ended session could have
