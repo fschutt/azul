@@ -349,12 +349,16 @@ impl Default for LoginRefusals {
 }
 
 /// An admin change that did not happen: 400 for a bad request, 409 when node.toml stayed as it was.
+/// Its text goes through the scrubber's secret rules (ARCH27 RF10, K11-1): the why of a node.toml
+/// that was not changed comes from init and toml, and the answer reaches azctl, the AzCtl GUI and
+/// their logs. The operator's addresses in it stay (a firewall range is what the error is about).
 fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     let status = match e {
         AdminError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AdminError::CannotPersist(_) => StatusCode::CONFLICT,
     };
-    let body = json!({ "error": e.to_string() }).to_string();
+    let why = azlin_proto::scrub::scrub_secrets(&e.to_string());
+    let body = json!({ "error": why }).to_string();
     reply(status, body, "application/json")
 }
 
@@ -2308,6 +2312,40 @@ fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 K11-1 (s3d's half) and RF10: the why of an admin change that did not happen came
+    /// from init, toml or serde and went to azctl as it was. The answer goes through the
+    /// scrubber's secret rules: no token, no seed; what failed and the operator's range stay.
+    #[tokio::test]
+    async fn k11_1_an_admin_error_answer_carries_no_secret() {
+        use http_body_util::BodyExt;
+        let jwt = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicnciLCJleHAiOjE3NjB9.c2lnbmF0dXJl";
+        for (e, status) in [
+            (
+                AdminError::CannotPersist(format!(
+                    "line 3: control_token = \"{jwt}\"; seed = \"base64:QUJDREVGR0hJSktMTU5PUA==\""
+                )),
+                StatusCode::CONFLICT,
+            ),
+            (
+                AdminError::BadRequest(format!("token: {jwt} for 84.23.4.5/32")),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let r = admin_error(&e);
+            assert_eq!(r.status(), status);
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8_lossy(&body).to_string();
+            assert!(!text.contains("c2lnbmF0dXJl"), "{text}");
+            assert!(!text.contains("QUJDREVGR0hJSktMTU5PUA"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+        }
+        let r = admin_error(&AdminError::BadRequest(format!(
+            "token: {jwt} for 84.23.4.5/32"
+        )));
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&body).contains("84.23.4.5/32"));
+    }
 
     /// A heartbeat goes out every interval, and at once when the node became ready, changed its
     /// Raft role or took a new map: right after `dev up` the first heartbeat (sent before the

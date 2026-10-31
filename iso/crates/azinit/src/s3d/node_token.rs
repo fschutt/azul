@@ -67,7 +67,7 @@ pub fn unseal(sealed: &str, box_secret: &BoxKey) -> Result<String, String> {
 pub fn persist_request(token: &str) -> ConfigRequest {
     ConfigRequest {
         id: super::admin::request_id(),
-        control_token: Some(token.to_string()),
+        control_token: Some(token.into()),
         ..Default::default()
     }
 }
@@ -181,8 +181,8 @@ fn str_field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
 /// goes into node.toml as a renewal does. When it ends, if it has an end.
 pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin::AdminError> {
     use super::admin::AdminError;
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let v: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
     let token = str_field(&v, "token").trim().to_string();
     let sig = str_field(&v, "sig");
     let gen = v
@@ -477,7 +477,11 @@ mod tests {
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());
-        assert_eq!(req.control_token.as_deref(), Some("eyJnew"));
+        assert_eq!(
+            req.control_token.as_ref().map(|t| t.expose().as_str()),
+            Some("eyJnew")
+        );
+        assert!(!format!("{req:?}").contains("eyJnew"), "{req:?}");
         assert_eq!(
             (req.admin_token_sha256.as_ref(), req.master_keys.as_ref()),
             (None, None)

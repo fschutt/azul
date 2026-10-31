@@ -40,9 +40,10 @@ pub struct ConfigRequest {
     /// The new token-master anchors (`POST /admin/master-keys`).
     #[serde(default)]
     pub master_keys: Option<Vec<String>>,
-    /// The node's renewed Turso token ([`super::node_token`]).
-    #[serde(default)]
-    pub control_token: Option<String>,
+    /// The node's renewed Turso token ([`super::node_token`]). Written to init's request file
+    /// (mode 0600) and nowhere else: `Debug` shows `<redacted>` (ARCH27 RF10).
+    #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
+    pub control_token: Option<azlin_proto::Secret<String>>,
     /// The `[vswitch]` section set or removed (`POST /admin/vswitch`).
     #[serde(default)]
     pub vswitch: Option<VswitchChange>,
@@ -89,7 +90,8 @@ impl ConfigRequest {
             out = set_key(&out, "master_keys", toml::Value::Array(values.collect()))?;
         }
         if let Some(t) = &self.control_token {
-            out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
+            let value = toml::Value::String(t.expose().clone());
+            out = set_key(&out, "control_token", value)?;
         }
         if let Some(fw) = &self.firewall {
             // the section as node.toml has it, so the boot peers stay
@@ -269,7 +271,12 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
             (None, Err(e)) => Err(e.to_string()),
             (None, Ok(bytes)) => match serde_json::from_slice::<ConfigRequest>(&bytes) {
                 Ok(req) => apply_all(targets, &req),
-                Err(e) => Err(format!("not a request: {e}")),
+                // serde's message without the values it quotes: a request carries the control
+                // token, and the answer reaches s3d's log and the operator (ARCH27 RF10)
+                Err(e) => Err(format!(
+                    "not a request: {}",
+                    azlin_proto::scrub::serde_message(&e.to_string())
+                )),
             },
         };
         if let Err(e) = std::fs::remove_file(path) {
@@ -501,6 +508,38 @@ mod tests {
         let why = std::fs::read_to_string(dir.path().join("r2.failed")).unwrap();
         assert!(!why.contains("keep") && !why.is_empty(), "{why}");
     }
+
+    /// ARCH27 RF10: a request init cannot read was answered with serde's message, which quotes
+    /// the value: the control token of a request whose other field had the wrong type reached
+    /// the `.failed` answer, s3d's log and the operator. The answer names what was expected.
+    #[test]
+    fn k11_a_request_init_cannot_read_is_answered_without_its_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "eyJrMTEtdG9rZW4tbmV2ZXItYW5zd2VyZWQ";
+        std::fs::write(
+            dir.path().join("r1.json"),
+            format!("{{\"id\":\"r1\",\"admin_token_set_at\":\"{secret}\"}}"),
+        )
+        .unwrap();
+        assert_eq!(answer_requests(dir.path(), &[], None), 1);
+        let why = std::fs::read_to_string(dir.path().join("r1.failed")).unwrap();
+        assert!(why.starts_with("not a request"), "{why}");
+        assert!(!why.contains(secret), "{why}");
+        assert!(why.contains("expected i64"), "{why}");
+        // and the request's Debug never shows a token it holds
+        let req = ConfigRequest {
+            id: "r2".into(),
+            control_token: Some(secret.into()),
+            ..Default::default()
+        };
+        assert!(!format!("{req:?}").contains(secret));
+        let written = serde_json::to_string(&req).unwrap();
+        assert!(
+            written.contains(secret),
+            "init's request carries it: {written}"
+        );
+    }
+
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{NodeToml, Ports};
 

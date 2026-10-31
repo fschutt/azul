@@ -206,8 +206,8 @@ async fn probe_privates(snap: &ControlSnapshot, me: i64) {
 /// "address": "10.42.0.11/24", "mtu": 1400}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
 /// removes it; init brings the VLAN up or down within seconds of writing node.toml.
 pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let v: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
     let change = match v.get("vswitch").unwrap_or(&serde_json::Value::Null) {
         serde_json::Value::Null => VswitchChange::Remove,
         section => {
@@ -286,8 +286,8 @@ pub fn release_refusal(change: &FirewallChange) -> Option<String> {
 /// changed as [`firewall_change`] reads the body. init applies the ruleset or removes it within
 /// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did.
 pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let v: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| AdminError::BadRequest(azlin_proto::scrub::serde_message(&e.to_string())))?;
     let change = firewall_change(&v).map_err(AdminError::BadRequest)?;
     if !super::dev_build() {
         if let Some(why) = release_refusal(&change) {
