@@ -880,3 +880,64 @@ fn a_cancelled_recovery_lockdown_writes_why_the_bucket_is_still_read_only() {
         }
     }
 }
+
+/// ARCH27 K1-1, TESTREVIEW27 (unpaid_tests.rs:142): a cancelled recovery-key lockdown ends the
+/// lockdown's freeze and only it. A bucket the operator froze while the lockdown was pending
+/// stays read-only under the operator's reason, its holds without the lockdown's. Before, the
+/// cancel wrote the row writable whatever else held it.
+#[test]
+fn k1_1_a_cancelled_lockdown_leaves_an_operators_freeze() {
+    let kit = key(1);
+    let path = "/v1/drives/d_x/lockdown/cancel";
+    let mut a = rows_of("owner", true, "active");
+    for (needle, found) in a.iter_mut() {
+        if *needle == "from buckets where name" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "read_only_reason" {
+                    *v = json!("lockdown_pending");
+                }
+            }
+            found[0].push(("read_only_holds", json!("lockdown_pending,operator")));
+        }
+    }
+    a.insert(
+        0,
+        ("from drives d", vec![drive_of(Some(&kit), true, "active")]),
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    let body = signed(&kit, "lockdown-cancel:d_x", json!({}));
+    let r = ready(svc.handle(post(path, &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        bucket_read_only(&sent),
+        Some(true),
+        "the operator's freeze stays"
+    );
+    let sent = sent.lock().unwrap().clone();
+    let update = sent
+        .iter()
+        .rev()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update buckets set"))
+        })
+        .cloned()
+        .expect("the bucket's row");
+    let args: Vec<String> = update["args"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v["value"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        args.iter().any(|v| v == "operator"),
+        "the operator's reason: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|v| v.contains("lockdown_pending")),
+        "the lockdown's hold is gone: {args:?}"
+    );
+}

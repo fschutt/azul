@@ -579,3 +579,50 @@ fn a_token_is_redeemable_for_its_year_and_three_after() {
     assert_eq!(body_of(&r)["error"], "token_expired", "{}", body_of(&r));
     assert!(!spent(&committed));
 }
+
+/// ARCH27 K1-1, TESTREVIEW27 (unpaid_tests.rs:142): a month redeemed with a period token on a
+/// drive the operator froze lifts the unpaid hold only: the bucket stays read-only under the
+/// operator's reason, its holds without the unpaid one. Before, the paid path wrote the row
+/// writable whatever else held it.
+#[test]
+fn k1_1_a_token_redeemed_on_a_drive_the_operator_froze_leaves_it_frozen() {
+    let until = T + 61 * 86_400;
+    let mut a = answers(until);
+    for (needle, found) in a.iter_mut() {
+        if *needle == "from buckets where name" {
+            for (col, v) in found[0].iter_mut() {
+                match *col {
+                    "read_only" => *v = json!(1),
+                    "read_only_reason" => *v = json!("operator"),
+                    _ => {}
+                }
+            }
+            found[0].push(("read_only_holds", json!("operator,unpaid")));
+        }
+    }
+    let (svc, _, sent) = crate::tests::scripted_sent(a);
+    let r = ready(svc.handle(redeem(&token()), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let update = sent
+        .iter()
+        .rev()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update buckets set"))
+        })
+        .cloned()
+        .expect("the unpaid hold lifted on the bucket's row");
+    assert_eq!(update["args"][2]["value"], "1", "still read-only: {update}");
+    let args: Vec<String> = update["args"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v["value"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(args.iter().any(|v| v == "operator"), "{args:?}");
+    assert!(!args.iter().any(|v| v.contains("unpaid")), "{args:?}");
+}
