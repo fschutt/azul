@@ -1214,7 +1214,7 @@ pub fn heard_recently(r: &BTreeMap<String, String>, fresh: Secs) -> bool {
 pub struct Settling {
     /// The published epochs above the lowest one the servers heard from settled under.
     pub epochs: Vec<u64>,
-    /// No server of the map reported within `SETTLED_FRESH_SECS`: the newest published epoch,
+    /// No server of the map reported within [`SETTLED_FRESH`]: the newest published epoch,
     /// whose settling nobody vouches for.
     pub unheard: Option<u64>,
 }
@@ -1505,7 +1505,7 @@ pub async fn apply(
             let why = if drained.is_empty() {
                 String::new()
             } else if heard.unheard.is_some() {
-                format!(" (no server of the map reported in the last {} minutes, so nothing shows the drain of disks {drained:?} copied their shards away: out now, they would stop serving them)", SETTLED_FRESH_SECS / 60)
+                format!(" (no server of the map reported in the last {} minutes, so nothing shows the drain of disks {drained:?} copied their shards away: out now, they would stop serving them)", SETTLED_FRESH.get() / 60)
             } else {
                 format!(" (disks {drained:?} still drain: out now, they would stop serving shards not copied away yet)")
             };
