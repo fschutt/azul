@@ -317,6 +317,8 @@ pub fn robot_state(status: Option<u16>, body: &Value) -> (String, Option<bool>) 
         }
         // no credentials, the API refused us: nothing known about the server
         Some(401 | 403) | None => ("unknown".into(), None),
+        // K5: Robot down or limiting us says nothing about the server's firewall
+        Some(s @ (429 | 500..=599)) => (format!("unknown ({s})"), None),
         Some(s) => {
             let code = body["error"]["code"].as_str().unwrap_or("");
             (format!("unavailable ({s} {code})"), Some(false))
@@ -843,6 +845,23 @@ mod tests {
         assert!(
             form.as_object().unwrap().values().all(|v| v.is_string()),
             "a form of strings"
+        );
+    }
+
+    /// K5 (TESTREVIEW27): Robot answering 5xx or 429 leaves the firewall's state unknown;
+    /// before the fix it read as "unavailable", a definite "this server has no firewall".
+    #[test]
+    fn a_robot_outage_leaves_the_firewall_state_unknown() {
+        for s in [429u16, 500, 502, 503, 504] {
+            let (state, on) = robot_state(Some(s), &json!({"error": {"code": "BUSY"}}));
+            assert_eq!(on, None, "K5: {s} reads as a definite answer ({state})");
+            assert!(state.starts_with("unknown"), "{state}");
+        }
+        let none = json!({"error": {"status": 404, "code": "FIREWALL_NOT_AVAILABLE"}});
+        assert_eq!(
+            robot_state(Some(404), &none).1,
+            Some(false),
+            "setup: a 404 says it"
         );
     }
 
