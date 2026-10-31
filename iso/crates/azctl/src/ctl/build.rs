@@ -601,7 +601,14 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
             env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
-            let built = image_binary(&iso, target);
+            // where cargo put it: the run's target folder when one is set (ST-33)
+            let target_dir = env3
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "CARGO_TARGET_DIR")
+                .map(|(_, v)| v.clone())
+                .or_else(|| crate::ctx::var("CARGO_TARGET_DIR").ok());
+            let built = image_binary(&iso, target_dir.as_deref(), target);
             static_pie_check(&std::fs::read(&built)?)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
@@ -678,9 +685,16 @@ pub fn image_cargo_args(target: &str, release_build: bool) -> Vec<String> {
     .collect()
 }
 
-/// Where cargo puts the image binary of `target` (the profile's directory is named after it).
-pub fn image_binary(iso: &Path, target: &str) -> PathBuf {
-    iso.join("target").join(target).join("image").join("azinit")
+/// Where cargo puts the image binary of `target` (the profile's directory is named after it):
+/// under `target_dir` (the run's `CARGO_TARGET_DIR`, relative to `iso` when it is relative), else
+/// `iso/target`. A build into a shared target folder copied from `iso/target` and failed (ST-33).
+pub fn image_binary(iso: &Path, target_dir: Option<&str>, target: &str) -> PathBuf {
+    let root = match target_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
+        Some(d) => iso.join(d),
+        None => iso.join("target"),
+    };
+    root.join(target).join("image").join("azinit")
 }
 
 /// The C flags of the image binary's C dependencies (aws-lc, SQLite, mimalloc, blake3): no unwind
@@ -1675,12 +1689,31 @@ mod tests {
                 args.windows(2).any(|w| w == ["--features", "iroh"]),
                 "{args:?}"
             );
-            let bin = image_binary(std::path::Path::new("/iso"), t);
+            let bin = image_binary(std::path::Path::new("/iso"), None, t);
             assert_eq!(
                 bin,
                 std::path::Path::new("/iso/target")
                     .join(t)
                     .join("image/azinit")
+            );
+            // ST-33: a shared target folder, absolute or relative to iso/; an empty one is none
+            let shared = image_binary(std::path::Path::new("/iso"), Some("/shared/target"), t);
+            assert_eq!(
+                shared,
+                std::path::Path::new("/shared/target")
+                    .join(t)
+                    .join("image/azinit")
+            );
+            let relative = image_binary(std::path::Path::new("/iso"), Some("tgt"), t);
+            assert_eq!(
+                relative,
+                std::path::Path::new("/iso/tgt")
+                    .join(t)
+                    .join("image/azinit")
+            );
+            assert_eq!(
+                image_binary(std::path::Path::new("/iso"), Some(" "), t),
+                bin
             );
         }
     }
