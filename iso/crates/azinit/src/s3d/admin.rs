@@ -517,6 +517,25 @@ impl AdminToken {
         self.set_at.write().unwrap_or_else(|p| p.into_inner()).1 = true;
         Ok(true)
     }
+
+    /// [`AdminToken::stamp`] until node.toml took the start or needs none, tried again every
+    /// `every`; whether it wrote one. DURABLE27 round 2 (a K4 pattern): it was tried once per
+    /// start, so a start whose write failed (init busy, an ESP that did not remount) counted the
+    /// token's life from each start. The first failure is said; the tries go on quietly.
+    pub async fn stamp_until_written(&self, every: Duration) -> bool {
+        let mut said = false;
+        loop {
+            match self.stamp().await {
+                Ok(wrote) => return wrote,
+                Err(e) if !said => {
+                    log::warn!(target: "azlin::admin_token", "admin_token_set_at not written ({e}): tried again every {} s; until then the token's life counts from this start", every.as_secs());
+                    said = true;
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -907,6 +926,38 @@ mod tests {
         assert!(!admin.stamp().await.unwrap(), "once");
         let none = AdminToken::with_lifetime(None, None, 100, 500, Persist::File(p.clone()));
         assert!(!none.stamp().await.unwrap(), "no token, nothing to stamp");
+    }
+
+    /// DURABLE27 round 2 (a K4 pattern): the stamp was tried once per start; one whose write
+    /// failed left the token's life counted from each start. It is tried again until node.toml
+    /// takes it (here: node.toml is not there at first, then appears).
+    #[tokio::test]
+    async fn round2_a_stamp_that_could_not_be_written_is_tried_again_until_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("node.toml");
+        let admin =
+            AdminToken::with_lifetime(Some(hash("old")), None, 100, 500, Persist::File(p.clone()));
+        assert!(admin.stamp().await.is_err(), "no node.toml to write yet");
+        let later = {
+            let dir = dir.path().to_path_buf();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                node_toml(&dir, "old")
+            })
+        };
+        let wrote = tokio::time::timeout(
+            Duration::from_secs(10),
+            admin.stamp_until_written(Duration::from_millis(5)),
+        )
+        .await
+        .expect("the stamp gave up or never ended");
+        assert!(wrote);
+        assert_eq!(later.await.unwrap(), p);
+        assert_eq!(read(&p).admin_token_set_at, Some(500));
+        assert!(
+            !admin.stamp_until_written(Duration::from_millis(5)).await,
+            "once"
+        );
     }
 
     /// An expired token comes back only through the token master: a renewal signed by a

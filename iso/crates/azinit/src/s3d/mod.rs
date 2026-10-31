@@ -1782,17 +1782,16 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener, admin_tls));
     // a node.toml from before token lifetimes: this start becomes the token's, written once
+    // (tried again every 5 minutes while the write fails)
     tokio::spawn({
         let node = node.clone();
         async move {
-            match node.admin.stamp().await {
-                Ok(true) => {
-                    log::info!(target: "azlin::admin_token", "node.toml had no admin_token_set_at: the token's life counts from this start")
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    log::warn!(target: "azlin::admin_token", "admin_token_set_at not written ({e}): the token's life counts from each start")
-                }
+            if node
+                .admin
+                .stamp_until_written(Duration::from_secs(300))
+                .await
+            {
+                log::info!(target: "azlin::admin_token", "node.toml had no admin_token_set_at: the token's life counts from this start");
             }
         }
     });
