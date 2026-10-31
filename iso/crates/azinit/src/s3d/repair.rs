@@ -944,6 +944,21 @@ async fn set_restore_status(
 }
 
 /// Restore requests queued by the token server: the leader applies them through Raft.
+/// The queued restore requests: none when the table is not there (it exists once a restore was
+/// requested). Any other failure is an error (K5, ARCH27 PATTERN repair.rs:731: every error read
+/// as "no table", so a request that could not be read waited without a word).
+fn queued_restores(
+    answer: Result<azlin_proto::hrana::Rows, azlin_proto::hrana::HranaError>,
+) -> Result<Option<azlin_proto::hrana::Rows>, String> {
+    match answer {
+        Ok(rows) => Ok(Some(rows)),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            Ok(None)
+        }
+        Err(e) => Err(format!("the queued restore requests do not read: {e}")),
+    }
+}
+
 pub async fn restore_requests(node: &Node) {
     let Some(client) = node.control.client() else {
         return;
@@ -953,16 +968,20 @@ pub async fn restore_requests(node: &Node) {
     if buckets.is_empty() {
         return;
     }
-    let rows = match client
+    let answer = client
         .query(
             "select * from restore_requests where status = 'queued' order by requested_at limit 20",
             vec![],
         )
-        .await
-    {
-        Ok(r) => r,
-        // the table only exists once a restore was requested: nothing to do, nothing to report
-        Err(_) => return,
+        .await;
+    let rows = match queued_restores(answer) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        // said, and tried again on the next round: never "nothing queued" without a word
+        Err(e) => {
+            log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
+            return;
+        }
     };
     for r in rows.iter() {
         let bucket = r.str("bucket");
@@ -1166,6 +1185,26 @@ pub(crate) fn smart_of(read: Read<azlin_proto::disklife::health::DiskHealth>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K5 (ARCH27 PATTERN repair.rs:731): restore requests that do not read are an error the
+    /// node says, never "no table"; only a database without the table has none queued.
+    #[test]
+    fn k5_restore_requests_that_do_not_read_are_no_empty_table() {
+        use azlin_proto::hrana::{HranaError, Rows};
+        let missing = HranaError::Stmt(
+            "no such table: restore_requests".into(),
+            "select *".into(),
+        );
+        assert!(matches!(queued_restores(Err(missing)), Ok(None)), "setup");
+        assert!(matches!(queued_restores(Ok(Rows::default())), Ok(Some(_))));
+        let locked = HranaError::Stmt("database is locked".into(), "select *".into());
+        for e in [locked, HranaError::Transport("connection reset".into())] {
+            assert!(
+                queued_restores(Err(e)).is_err(),
+                "K5: restore requests that do not read read as no table"
+            );
+        }
+    }
 
     fn loc(disk: &str) -> Option<azlin_proto::raft::Locator> {
         Some(azlin_proto::raft::Locator {
