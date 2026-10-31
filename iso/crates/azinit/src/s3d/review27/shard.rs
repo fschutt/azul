@@ -159,11 +159,7 @@ async fn r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_i
             "the crashed batch appended its needle past the index's end ({}): {past:?}",
             row.bytes
         );
-        assert_eq!(
-            faults.status()["unsynced_files"],
-            1,
-            "and no sync covered it"
-        );
+        assert_eq!(faults.status().unsynced_files, 1, "and no sync covered it");
     }
     // s3d starts again; the ingest retries the shard (or the repair asks `has`)
     let receipt = {

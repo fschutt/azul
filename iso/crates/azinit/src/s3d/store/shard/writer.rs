@@ -863,8 +863,9 @@ mod tests {
         run(state(&shard_dir, faults.clone(), status.clone()), rx);
         let seen = faults.status();
         assert_eq!(
-            seen["disks"][LABEL]["writes"], 2,
-            "the second append was the torn one, the third was never tried: {seen}"
+            seen.disks.get(LABEL).map(|d| d.writes),
+            Some(2),
+            "the second append was the torn one, the third was never tried: {seen:?}"
         );
         let len = std::fs::metadata(volume_path(&shard_dir, 1)).unwrap().len();
         assert_eq!(
