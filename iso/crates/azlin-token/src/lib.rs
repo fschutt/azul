@@ -625,7 +625,13 @@ pub struct State {
     pub last_reconcile: i64,
     /// A development server's webhook fault (`POST /v1/dev/fail-next-webhook-apply`).
     pub webhook_fault: WebhookFault,
+    /// A development server's last provider events and what became of each (`GET
+    /// /v1/dev/webhooks`): the end-to-end checks' view of one checkout's deliveries.
+    pub webhook_journal: std::collections::VecDeque<Value>,
 }
+
+/// The most entries [`State::webhook_journal`] keeps.
+pub const WEBHOOK_JOURNAL_MAX: usize = 64;
 
 /// A development server's webhook fault, for the end-to-end check of ARCH27 K2-17: the next
 /// delivery of one provider event type fails before its effect (as a database refusing the
@@ -1285,6 +1291,23 @@ impl<H: HttpPost> Service<H> {
                     };
                 }
                 Ok(Response::json(200, st.webhook_fault.json()))
+            }
+            // the last provider events, each with its type, the checkout reference it named and
+            // what became of it (applied, duplicate, ignored, failed)
+            ("GET", ["v1", "dev", "webhooks"]) if self.config().dev => {
+                let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let journal: Vec<Value> = st.webhook_journal.iter().cloned().collect();
+                Ok(Response::json(200, json!({ "journal": journal })))
+            }
+            // the hourly reconcile now, whenever it last ran: a payment whose webhooks were all
+            // lost is found by reading its provider (the end-to-end check of the reconcile)
+            ("POST", ["v1", "dev", "reconcile"]) if self.config().dev => {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .last_reconcile = 0;
+                let problems = providers::routes::reconcile(self, now).await;
+                Ok(Response::json(200, json!({ "problems": problems })))
             }
             // A development server's scheduler on demand (the local stack, the tests).
             ("POST", ["v1", "dev", "tick"]) if self.config().dev => {

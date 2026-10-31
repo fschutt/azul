@@ -330,6 +330,27 @@ impl Stack {
             .ok_or_else(|| format!("session {status}: {cs}"))
     }
 
+    /// The reference (`pr_...`) the token server gave `p`'s Stripe session: what every event of
+    /// its payment names.
+    pub(super) async fn reference_of(&self, p: &Purchase) -> Result<String, String> {
+        let url = p.answer["surface"]["url"]
+            .as_str()
+            .ok_or_else(|| format!("no page: {}", p.answer))?;
+        let session = url
+            .split('?')
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("no session in {url}"))?;
+        let path = format!("/v1/checkout/sessions/{session}");
+        let (status, cs) = self.stripe_api(reqwest::Method::GET, &path, &[]).await?;
+        cs["client_reference_id"]
+            .as_str()
+            .or_else(|| cs["metadata"]["provider_ref"].as_str())
+            .map(String::from)
+            .ok_or_else(|| format!("session {status}: {cs}"))
+    }
+
     /// What the sandbox's Stripe charged for `p`'s hosted page: its PaymentIntent's amount
     /// received and currency (lower case).
     pub(super) async fn charged(&self, p: &Purchase) -> Result<(i64, String), String> {
@@ -580,6 +601,71 @@ fn offered_surface(options: &Value, provider: &str, method: &str) -> Option<Stri
         .map(String::from)
 }
 
+/// What the active signed ladder sells `tier` for, a year at once in `currency`, as `GET
+/// /v1/tiers` publishes it.
+async fn ladder_year(s: &Stack, tier: &str, currency: &str) -> Result<i64, String> {
+    let (status, tiers) = s.get("/v1/tiers").await?;
+    let t = tiers["tiers"]
+        .as_array()
+        .and_then(|a| a.iter().find(|t| t["id"] == tier))
+        .ok_or_else(|| format!("{tier} is not on sale: {status} {tiers}"))?;
+    t["prices"][currency]["year_cents"]
+        .as_i64()
+        .ok_or_else(|| format!("{tier} has no {currency} price: {t}"))
+}
+
+/// A ladder for new customers at which [`TIER`] costs a year more than the active one: the
+/// decided draft with every price of the tier raised by EUR 10 a year (EUR 1 a month), applied
+/// and read by the token server. The new year's price.
+async fn dearer_ladder(s: &Stack) -> Result<i64, String> {
+    let before = ladder_year(s, TIER, "EUR").await?;
+    let draft = azctl(&["prices", "draft", "show", "decided"])?;
+    let mut ladder = draft["ladder"].clone();
+    let tier = ladder["tiers"]
+        .as_array_mut()
+        .and_then(|a| a.iter_mut().find(|t| t["id"] == TIER))
+        .ok_or_else(|| format!("no {TIER} in the decided draft: {draft}"))?;
+    if let Some(prices) = tier["prices"].as_object_mut() {
+        for p in prices.values_mut() {
+            for (field, more) in [("month_cents", 100), ("year_cents", 1000)] {
+                if let Some(c) = p[field].as_i64().filter(|c| *c > 0) {
+                    p[field] = json!(c + more);
+                }
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("azlin-dearer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("dearer.json");
+    std::fs::write(&file, ladder.to_string()).map_err(|e| e.to_string())?;
+    let path = file.display().to_string();
+    azctl(&["prices", "draft", "set", "dearer", "--file", &path])?;
+    azctl(&["prices", "apply", "dearer"])?;
+    tick(s).await?;
+    let after = ladder_year(s, TIER, "EUR").await?;
+    expect(
+        after == before + 1000,
+        format!("the dearer ladder sells {TIER} at {after}, before {before}"),
+    )?;
+    Ok(after)
+}
+
+/// The outcomes, in order, of the token server's deliveries of event type `kind` that named the
+/// checkout reference `reference` (a development server's journal, `GET /v1/dev/webhooks`).
+async fn deliveries(s: &Stack, reference: &str, kind: &str) -> Result<Vec<String>, String> {
+    let (status, v) = s.get("/v1/dev/webhooks").await?;
+    expect(status == 200, format!("the token server's journal: {status} {v}"))?;
+    Ok(v["journal"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["reference"] == reference && e["type"] == kind)
+                .filter_map(|e| e["outcome"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The payment events of `checkout` of `kind` in `payments list --all`.
 fn events(list: &Value, checkout: &str, kind: &str) -> Vec<Value> {
     list["events"]
@@ -713,6 +799,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             euros && intent["amount"] == p.answer["amount_cents"],
             format!("the provider charged {} {} for a checkout of {}", intent["amount"], intent["currency"], p.answer["amount_cents"]),
         )?;
+        // ... and that amount is the price the signed ladder publishes for the tier's year
+        // (TESTREVIEW27 purchase.rs:585, :703), not only what the checkout said
+        let year = ladder_year(st, TIER, "EUR").await?;
+        expect(
+            intent["amount"].as_i64() == Some(year),
+            format!("the provider charged {} for {MONTHS} months of {TIER}; the ladder's year is {year}", intent["amount"]),
+        )?;
         *first.lock().unwrap_or_else(|x| x.into_inner()) = Some((p.clone(), su));
         Ok(format!("checkout {} approved, amount {}", p.id, p.answer["amount_cents"]))
     })
@@ -749,11 +842,34 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             .header("content-type", "application/json")
             .body(body);
         let (status, answer) = st.json(hook).await?;
-        expect(status == 200, format!("the webhook: {status} {answer}"))?;
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // applied (not ignored, not a duplicate): its decline is the event's effect
+        expect(status == 200 && answer["applied"] == 1, format!("the webhook: {status} {answer}"))?;
         let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
         expect(poll["status"] == "pending", format!("a tenth of the price approved it: {poll}"))?;
-        Ok(format!("checkout {} stays pending after a payment of {} for {amount}", p.id, amount / 10))
+        let list = azctl(&["payments", "list", "--all"])?;
+        let declined = events(&list, &p.id, "declined");
+        expect(
+            declined.iter().any(|e| e["reason"].as_str().is_some_and(|r| r.contains("charged"))),
+            format!("no decline naming what the provider charged: {declined:?}"),
+        )?;
+        // the control: the same signed event at the full amount approves it
+        let full = json!({"id": pi, "object": "payment_intent", "status": "succeeded",
+                          "amount": amount, "amount_received": amount, "currency": "eur",
+                          "metadata": {"provider_ref": reference}});
+        let event = json!({"id": format!("evt_full_{}", p.id), "object": "event", "created": now,
+                           "type": "payment_intent.succeeded", "data": {"object": full}});
+        let body = serde_json::to_vec(&event).map_err(|e| e.to_string())?;
+        let sig = azlin_token::providers::stripe::sign(&whsec, now, &body);
+        let hook = st
+            .http
+            .post(format!("{}/v1/webhook/fake-stripe", st.token))
+            .header("Stripe-Signature", sig)
+            .header("content-type", "application/json")
+            .body(body);
+        let (status, answer) = st.json(hook).await?;
+        expect(status == 200 && answer["applied"] == 1, format!("the full payment: {status} {answer}"))?;
+        st.poll(&p.id, |v| v["status"] == "approved").await?;
+        Ok(format!("checkout {} stayed pending after a payment of {} for {amount}, and the whole amount approved it", p.id, amount / 10))
     })
     .await;
 
@@ -848,6 +964,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .as_str()
                 .unwrap_or("")
                 .to_string();
+            // TESTREVIEW27 (purchase.rs:839): a dearer ladder for new customers first, so a
+            // renewal that ignored its lock would pay the new price
+            let dearer = dearer_ladder(st).await?;
+            expect(
+                Some(dearer) != p.answer["amount_cents"].as_i64(),
+                format!("the new ladder's year of {TIER} is still {dearer}"),
+            )?;
             let r = st
                 .checkout(
                     "fake-stripe",
@@ -859,7 +982,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             expect(
                 r.answer["amount_cents"] == p.answer["amount_cents"],
                 format!(
-                    "{} after {}",
+                    "{} after {} (new customers pay {dearer})",
                     r.answer["amount_cents"], p.answer["amount_cents"]
                 ),
             )?;
@@ -894,7 +1017,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             expect(
                 Some(amount) == p.answer["amount_cents"].as_i64() && currency == "eur",
                 format!(
-                    "the renewal charged {amount} {currency}, the lock says {}",
+                    "the renewal charged {amount} {currency}, the lock says {} (new customers pay {dearer})",
                     p.answer["amount_cents"]
                 ),
             )?;
@@ -1062,10 +1185,22 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .submit(&format!("{url}/bank"), &[("decision", "confirm")])
                 .await?;
             expect(status == 303, format!("bank {status}: {back}"))?;
-            st.poll(&p.id, |v| v["status"] == "approved").await?;
+            let approved = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let su = signup(&p, &approved)?;
             let poll = st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            // TESTREVIEW27 (purchase.rs:871): the returned debit's payer mints no more months
+            let key = su["period_tokens"]["issue_key"].as_str().unwrap_or("");
+            let (status, refused) = issue_one(st, &p.id, key).await?;
+            expect(
+                status == 409 && refused["error"] == "not_paid",
+                format!("a returned debit's checkout issued a period token: {status} {refused}"),
+            )?;
             *returned.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
-            Ok(format!("checkout {} {}", p.id, poll["status"]))
+            Ok(format!("checkout {} {}; no period token for it", p.id, poll["status"]))
         },
     )
     .await;
@@ -1116,39 +1251,26 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             st.switch("duplicate_next_webhook").await?;
             st.pay_card_page(&p, "4242424242424242").await?;
             st.poll(&p.id, |v| v["status"] == "approved").await?;
-            // the newest deliveries: the PaymentIntent's success answered twice
-            let twice = |state: &Value| {
-                let log = state["webhooks"]["log"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                log.iter()
-                    .rev()
-                    .take(8)
-                    .filter(|d| d["outcome"] == "200")
-                    .filter(|d| {
-                        d["events"]
-                            .as_array()
-                            .is_some_and(|e| e.iter().any(|t| t == "payment_intent.succeeded"))
-                    })
-                    .count()
-                    >= 2
-            };
+            // TESTREVIEW27 (purchase.rs:1105): this checkout's PaymentIntent success, as the
+            // token server took it: once applied, once answered a duplicate by its event id - not
+            // left to the approved status to absorb (the sandbox's log names no checkout)
+            let reference = st.reference_of(&p).await?;
             let deadline = Instant::now() + WEBHOOK_WAIT;
-            loop {
-                let state = st.sandbox_state().await?;
-                if twice(&state) {
-                    break;
+            let outcomes = loop {
+                let outcomes = deliveries(st, &reference, "payment_intent.succeeded").await?;
+                if outcomes.len() >= 2 {
+                    break outcomes;
                 }
                 expect(
                     Instant::now() < deadline,
-                    format!(
-                        "the payment's success was not delivered twice: {}",
-                        state["webhooks"]
-                    ),
+                    format!("{}: the payment's success was not delivered twice: {outcomes:?}", p.id),
                 )?;
                 tokio::time::sleep(Duration::from_millis(500)).await;
-            }
+            };
+            expect(
+                outcomes == ["applied", "duplicate"],
+                format!("{}: the PaymentIntent's deliveries became {outcomes:?}", p.id),
+            )?;
             tick(st).await?;
             let list = azctl(&["payments", "list", "--all"])?;
             let paid = events(&list, &p.id, "paid");
@@ -1162,6 +1284,56 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             expect(sales == 1, format!("{}: {sales} sales booked", p.id))?;
             Ok(format!(
                 "{}: delivered twice, one paid event, one sale",
+                p.id
+            ))
+        },
+    )
+    .await;
+
+    // 5b'. TESTREVIEW27 (purchase.rs:153, :1105): a payment none of whose webhooks arrive is
+    // found by the token server's reconcile, which reads its session at the provider
+    s.run(
+        "a payment whose webhooks are all lost is found by the reconcile",
+        || async {
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({}))
+                .await?;
+            let reference = st.reference_of(&p).await?;
+            let dropped = |state: &Value| state["webhooks"]["dropped"].as_u64().unwrap_or(0);
+            let before = dropped(&st.sandbox_state().await?);
+            let (status, v) = st.sandbox("/_dev/drop", json!({ "id": reference })).await?;
+            expect(status == 200, format!("drop {status}: {v}"))?;
+            let paid = st.pay_card_page(&p, "4242424242424242").await;
+            // the payment's success and the session's completion lost, then the switch off
+            let deadline = Instant::now() + WEBHOOK_WAIT;
+            let lost = loop {
+                let state = st.sandbox_state().await?;
+                if dropped(&state) >= before + 2 || Instant::now() > deadline {
+                    break dropped(&state) - before;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            };
+            let reset = st.sandbox("/_dev/reset", json!({})).await;
+            paid?;
+            reset?;
+            expect(lost >= 2, format!("{}: {lost} webhook(s) lost, not the payment's", p.id))?;
+            for kind in ["payment_intent.succeeded", "checkout.session.completed"] {
+                let taken = deliveries(st, &reference, kind).await?;
+                expect(taken.is_empty(), format!("{}: a lost {kind} arrived: {taken:?}", p.id))?;
+            }
+            let (status, v) = st.post("/v1/dev/reconcile", json!({})).await?;
+            expect(status == 200, format!("the reconcile: {status} {v}"))?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            signup(&p, &poll)?;
+            tick(st).await?;
+            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid");
+            expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
+            Ok(format!(
+                "{}: {lost} webhooks lost, approved by the reconcile, one paid event",
                 p.id
             ))
         },
@@ -1203,8 +1375,17 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 )?;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            // the session's own success after it books nothing more
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            // the session's own success after it books nothing more: waited for as the token
+            // server took it, not slept for (TESTREVIEW27 purchase.rs:1201)
+            let reference = st.reference_of(&p).await?;
+            let deadline = Instant::now() + Duration::from_secs(20) + WEBHOOK_WAIT;
+            while deliveries(st, &reference, "checkout.session.completed").await?.is_empty() {
+                expect(
+                    Instant::now() < deadline,
+                    format!("{}: the session's own success never arrived", p.id),
+                )?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             tick(st).await?;
             let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
             expect(
@@ -1392,6 +1573,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             }
             expect(!payer.is_empty(), format!("{provider}: no identity_in_app on its Pix: {pix}"))?;
             let p = st.checkout(provider, "pix", "browser", json!({"vat_country": "BR", "country": "BR", "payer": payer})).await?;
+            // charged in reais, at the price the signed ladder publishes for the year in reais
+            // (TESTREVIEW27 purchase.rs:585, :703)
+            let year = ladder_year(st, TIER, "BRL").await?;
+            expect(
+                p.answer["currency"] == "BRL" && p.answer["amount_cents"].as_i64() == Some(year),
+                format!("{provider}: a Pix of {} {}; the ladder's year is {year} BRL", p.answer["amount_cents"], p.answer["currency"]),
+            )?;
             let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?.to_string();
             let phone = st.phone_at(&st.page(&url).await?, prefix)?;
             let (status, page) = st.submit(&phone, &[("action", "authorize")]).await?;
@@ -1469,7 +1657,11 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 format!("the refund of {}: {}", p.id, refund[0]),
             )?;
             let back_of = entry_of(&entries, &p.id, "reversal")?;
-            let rate = back_of["rate_permille"].as_u64().unwrap_or(0) as u32;
+            // at the sale's rate (TESTREVIEW27 purchase.rs:1471: the reversal's own rate made the
+            // check circular)
+            let sale_of = entry_of(&entries, &p.id, "sale")?;
+            let rate = sale_of["rate_permille"].as_u64().unwrap_or(0) as u32;
+            expect(rate > 0, format!("the sale's VAT rate: {sale_of}"))?;
             let want = azlin_tax::money::split_gross(-1000, rate);
             expect(
                 cents(&back_of, "gross_cents") == -1000 && cents(&back_of, "vat_cents") == want.vat,

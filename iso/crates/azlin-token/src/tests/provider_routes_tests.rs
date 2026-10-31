@@ -3267,6 +3267,34 @@ fn the_dev_webhook_fault_fails_one_delivery_and_reports_its_retry_applied() {
     let r = deliver(T0 + 4);
     assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
     assert_eq!(fault(json!({})).1["retry"], "applied");
+    // the journal of the end-to-end checks: each delivery, the reference it named, its outcome
+    let dev_get = |path: &str| {
+        let r = ready(svc.handle(get(path, ""), T0 + 6));
+        (r.status, body_of(&r))
+    };
+    let (status, journal) = dev_get("/v1/dev/webhooks");
+    assert_eq!(status, 200, "{journal}");
+    let mine: Vec<(String, String)> = journal["journal"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e["key"] == "stripe:evt_a" && e["reference"] == REF)
+        .map(|e| {
+            let field = |k: &str| e[k].as_str().unwrap_or("").to_string();
+            (field("type"), field("outcome"))
+        })
+        .collect();
+    let paid = |o: &str| ("invoice.paid".to_string(), o.to_string());
+    assert_eq!(mine, vec![paid("failed"), paid("applied"), paid("duplicate")]);
+    // the reconcile on demand
+    let r = ready(svc.handle(post("/v1/dev/reconcile", "{}"), T0 + 8));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(body_of(&r)["problems"].is_array(), "{}", body_of(&r));
+    svc.cfg.lock().unwrap().dev = false;
+    assert_eq!(dev_get("/v1/dev/webhooks").0, 404, "not on a production server");
+    let r = ready(svc.handle(post("/v1/dev/reconcile", "{}"), T0 + 8));
+    assert_eq!(r.status, 404);
 }
 
 /// A server with both providers on the SQLite database `db` (another server's, its tick state

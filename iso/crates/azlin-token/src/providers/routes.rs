@@ -996,22 +996,51 @@ async fn take<H: HttpPost>(
         return Ok(Taken::Stale);
     }
     let key = format!("{}:{}", p.keys.id, ev.id);
+    let mapped = p.adapter.map(ev);
+    let named = mapped.as_ref().and_then(|o| o.provider_ref.as_deref());
+    let journal = |outcome: &str| dev_journal(svc, &key, &ev.kind, named, outcome);
     if payments::webhook_seen(&svc.db, &key).await? {
         dev_retried(svc, &key, "duplicate");
+        journal("duplicate");
         return Ok(Taken::Duplicate);
     }
-    let Some(o) = p.adapter.map(ev) else {
+    let Some(o) = mapped.as_ref() else {
+        journal("ignored");
         return Ok(Taken::Ignored);
     };
     if dev_fails(svc, &key, &ev.kind) {
+        journal("failed");
         let why = "the development server's webhook fault failed this event before its effect";
         return Err(Response::error(503, "unavailable", why));
     }
-    apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await?;
+    apply(svc, p, o, now, &payments::webhook_note(&key, now)).await?;
     // an event whose effect wrote nothing (or was written before) is noted here
     payments::webhook_applied(&svc.db, &key, now).await;
     dev_retried(svc, &key, "applied");
+    journal("applied");
     Ok(Taken::Applied)
+}
+
+/// A development server's journal of provider events ([`crate::State::webhook_journal`]): the
+/// event (`key`), its type, the checkout reference it named and what became of it. Never on a
+/// production server.
+fn dev_journal<H: HttpPost>(
+    svc: &Service<H>,
+    key: &str,
+    kind: &str,
+    reference: Option<&str>,
+    outcome: &str,
+) {
+    if !svc.config().dev {
+        return;
+    }
+    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    if st.webhook_journal.len() >= crate::WEBHOOK_JOURNAL_MAX {
+        st.webhook_journal.pop_front();
+    }
+    st.webhook_journal.push_back(
+        json!({"key": key, "type": kind, "reference": reference, "outcome": outcome}),
+    );
 }
 
 /// A development server armed to fail the next delivery of event type `kind`
