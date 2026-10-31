@@ -1441,7 +1441,7 @@ async fn first_map(
     // serve S3 from, so `up` is done once every one has
     let deadline = std::time::Instant::now() + Duration::from_secs(180);
     for nd in nodes {
-        while !super::testing::dev_helpers::placed(nd).await {
+        while !super::testing::dev_helpers::placed(nd).await.unwrap_or(false) {
             anyhow::ensure!(
                 std::time::Instant::now() < deadline,
                 "{}: no placed storage 180 s after the map",
@@ -2283,13 +2283,23 @@ fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
 }
 
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    spawn_token_with(dir, dev, &[])
+}
+
+/// [`spawn_token`] with the methods `(provider, "m1,m2")` switched on for those providers in
+/// place of the stack's own (the contract test switches one off).
+pub fn spawn_token_with(dir: &Path, dev: &DevJson, methods: &[(String, String)]) -> anyhow::Result<()> {
     let year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
     crate::token_native::ensure_keys_file(
         Some(&dir.join(ISSUER_KEYS_FILE)),
         &azlin_token::tiers::known_tier_ids(),
         year,
     )?;
-    spawn(dir, "token", token_command(dir, dev)).map(|_| ())
+    let mut cmd = token_command(dir, dev);
+    for (id, m) in methods {
+        cmd.arg("--provider-methods").arg(format!("{id}={m}"));
+    }
+    spawn(dir, "token", cmd).map(|_| ())
 }
 
 /// The dev token server's command line: the dev state's secrets, and the renewal of the nodes'

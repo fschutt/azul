@@ -48,17 +48,29 @@ impl DevView {
             .collect()
     }
 
-    /// The current Raft leader's name, from the nodes' admin status.
+    /// The current Raft leader's name, from the nodes' admin status; None while no node that
+    /// answers names one of the environment's nodes.
     pub async fn leader(&self) -> Option<String> {
         for n in &self.nodes {
-            let v = admin_json(n, "/admin/status").await;
-            if let Some(l) = v.get("leader").and_then(|l| l.as_i64()) {
-                if let Some(ln) = self.nodes.iter().find(|x| x.id == l) {
-                    return Some(ln.name.clone());
-                }
+            let Ok(v) = node_status(n).await else {
+                continue;
+            };
+            let Some(l) = v.leader.and_then(|l| i64::try_from(l).ok()) else {
+                continue;
+            };
+            if let Some(ln) = self.nodes.iter().find(|x| x.id == l) {
+                return Some(ln.name.clone());
             }
         }
         None
+    }
+
+    /// The current Raft leader's name, or why there is none: a scenario that targets the leader
+    /// must not fall back to a guess (it used `n1`, so "kill the leader" could kill a follower).
+    pub async fn need_leader(&self) -> Result<String, String> {
+        self.leader()
+            .await
+            .ok_or_else(|| "no node names a leader of the environment".to_string())
     }
 
     pub fn followers(&self, leader: &str) -> Vec<String> {
@@ -70,11 +82,10 @@ impl DevView {
     }
 }
 
-/// Whether the node serves S3 from placed storage (it holds a published map naming its disks).
-pub async fn placed(n: &DevNode) -> bool {
-    admin_json(n, "/admin/status").await["store_v1"]["placed"]
-        .as_bool()
-        .unwrap_or(false)
+/// Whether the node serves S3 from placed storage (it holds a published map naming its disks);
+/// an error when it does not answer.
+pub async fn placed(n: &DevNode) -> Result<bool, String> {
+    Ok(node_status(n).await?.store_v1.placed)
 }
 
 /// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml): the body of a 2xx answer,
@@ -114,24 +125,6 @@ pub async fn node_status(n: &DevNode) -> Result<azlin_proto::admin_doc::NodeAdmi
     admin_doc(n, "/admin/status").await
 }
 
-/// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml); null when it does not
-/// answer.
-pub async fn admin_json(n: &DevNode, path: &str) -> Value {
-    let Ok(ep) = crate::ctl::ops::dev_admin(n) else {
-        return Value::Null;
-    };
-    match ep
-        .get(path)
-        .timeout(Duration::from_secs(5))
-        .bearer_auth(n.admin_token.expose())
-        .send()
-        .await
-    {
-        Ok(r) => r.json().await.unwrap_or(Value::Null),
-        Err(_) => Value::Null,
-    }
-}
-
 pub async fn admin_post(n: &DevNode, path: &str, body: Value) -> Result<String, String> {
     admin_post_with(n, path, body, Duration::from_secs(30)).await
 }
@@ -164,15 +157,28 @@ pub async fn set_fault(n: &DevNode, fault: Value) -> Result<(), String> {
     admin_post(n, "/admin/fault", fault).await.map(|_| ())
 }
 
-pub async fn clear_faults(dev: &DevView) {
+/// Clears every node's test faults; an error naming the nodes that kept them (a fault left set
+/// skews every later check).
+pub async fn clear_faults(dev: &DevView) -> Result<String, String> {
+    let mut kept = Vec::new();
     for n in &dev.nodes {
-        let _ = set_fault(n, json!({"clear": true})).await;
+        if let Err(e) = set_fault(n, json!({"clear": true})).await {
+            kept.push(format!("{}: {e}", n.name));
+        }
+    }
+    if kept.is_empty() {
+        Ok(format!("{} nodes clear", dev.nodes.len()))
+    } else {
+        Err(kept.join("; "))
     }
 }
 
+/// Asks every node for a repair pass now: the block store's and the PG engine's. A kick, not an
+/// observation: a node that does not take it is judged by what the caller waits for next.
 pub async fn kick_repair(dev: &DevView) -> Result<(), String> {
     for n in &dev.nodes {
         let _ = admin_post(n, "/admin/repair-now", json!({})).await;
+        let _ = admin_post(n, "/admin/pg/repair", json!({"action": "now"})).await;
     }
     Ok(())
 }
@@ -181,16 +187,42 @@ pub fn node_pid(n: &DevNode) -> Option<u32> {
     dev::read_pid(Path::new(&n.dir), "s3d")
 }
 
-pub fn kill_node(n: &DevNode, hard: bool) {
-    if let Some(pid) = node_pid(n) {
-        dev::kill_pid(pid, hard);
+/// Kills node `n`'s s3d (`hard`: SIGKILL, else SIGTERM) and proves it: its pid file names a
+/// running process, and that process is gone within 10 s. Without a pid file, or with a process
+/// that outlives the signal, the fault did not happen and the scenario must not judge it (ARCH27
+/// K13: a kill without a pid file did nothing and the scenario passed).
+#[must_use = "the kill's proof is a check of its own"]
+pub fn kill_node(n: &DevNode, hard: bool) -> Result<String, String> {
+    let pid = node_pid(n).ok_or_else(|| format!("{}: no pid file: nothing to kill", n.name))?;
+    if !dev::pid_alive(pid) {
+        return Err(format!("{}: pid {pid} does not run: nothing to kill", n.name));
     }
+    dev::kill_pid(pid, hard);
+    let started = std::time::Instant::now();
+    while dev::pid_alive(pid) {
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{}: pid {pid} still runs 10 s after the signal", n.name));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(format!(
+        "{}: pid {pid} gone after {} ms",
+        n.name,
+        started.elapsed().as_millis()
+    ))
 }
 
-pub fn signal_node(n: &DevNode, sig: &str) {
-    if let (Some(pid), Some(sig)) = (node_pid(n), crate::ctl::procs::Sig::parse(sig)) {
-        crate::ctl::procs::signal(pid, sig);
+/// Sends `sig` (`STOP`, `CONT`, ...) to node `n`'s s3d; an error when there is no process to
+/// signal or the signal is unknown (it did nothing, silently, before).
+#[must_use = "a signal that reached no process is a failed step"]
+pub fn signal_node(n: &DevNode, sig: &str) -> Result<String, String> {
+    let pid = node_pid(n).ok_or_else(|| format!("{}: no pid file: nothing to signal", n.name))?;
+    if !dev::pid_alive(pid) {
+        return Err(format!("{}: pid {pid} does not run", n.name));
     }
+    let s = crate::ctl::procs::Sig::parse(sig).ok_or_else(|| format!("no signal {sig}"))?;
+    crate::ctl::procs::signal(pid, s);
+    Ok(format!("{}: SIG{sig} to pid {pid}", n.name))
 }
 
 /// Restarts a node's process with the same arguments `dev up` used.
@@ -199,20 +231,45 @@ pub fn restart_node(dev: &DevView, n: &DevNode) -> anyhow::Result<()> {
     dev::spawn_node(&dev.dev, n)
 }
 
-pub fn stop_sqld() {
-    dev::stop(&dev::state_dir(), "sqld");
+/// Stops the environment's sqld and proves it: it ran, and its process is gone (a stop that
+/// found nothing to stop let "Turso is down" scenarios pass with Turso up).
+#[must_use = "the stop's proof is a check of its own"]
+pub fn stop_sqld() -> Result<String, String> {
+    stop_proved("sqld")
+}
+
+/// Stops the environment's process `what` (in its state directory) and proves it was running
+/// and is gone.
+fn stop_proved(what: &str) -> Result<String, String> {
+    let dir = dev::state_dir();
+    let pid = dev::read_pid(&dir, what).ok_or_else(|| format!("no {what} pid file: nothing to stop"))?;
+    if !dev::pid_alive(pid) {
+        return Err(format!("{what} (pid {pid}) does not run: nothing to stop"));
+    }
+    dev::stop(&dir, what);
+    if dev::pid_alive(pid) {
+        return Err(format!("{what} (pid {pid}) still runs after its stop"));
+    }
+    Ok(format!("{what} (pid {pid}) stopped"))
 }
 
 pub fn start_sqld() -> anyhow::Result<()> {
     dev::spawn_sqld(&dev::state_dir())
 }
 
-pub fn stop_token() {
-    dev::stop(&dev::state_dir(), "token");
+/// Stops the environment's token server and proves it was running and is gone.
+#[must_use = "the stop's proof is a check of its own"]
+pub fn stop_token() -> Result<String, String> {
+    stop_proved("token")
 }
 
 pub fn start_token(dev: &DevView) -> anyhow::Result<()> {
     dev::spawn_token(&dev::state_dir(), &dev.dev)
+}
+
+/// [`start_token`] with `methods` switched on per provider in place of the stack's own.
+pub fn start_token_with(dev: &DevView, methods: &[(String, String)]) -> anyhow::Result<()> {
+    dev::spawn_token_with(&dev::state_dir(), &dev.dev, methods)
 }
 
 /// The fault proxy's admin API (process mode: every cluster connection passes it when `dev up` ran
@@ -240,19 +297,40 @@ impl Proxy {
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        if r.status().is_success() {
+        let st = r.status();
+        if st.is_success() {
             Ok(())
         } else {
-            Err(format!("proxy rule: {}", r.status()))
+            let why = r.text().await.unwrap_or_else(|e| e.to_string());
+            Err(format!("proxy rule on {listen_port}: {st} {}", why.trim()))
         }
     }
 
-    pub async fn clear(&self) {
-        let _ = self
+    /// The proxy's routes, rules and the hits of each rule.
+    pub async fn status(&self) -> Result<crate::proxy_doc::ProxyStatus, String> {
+        let r = self
+            .http
+            .get(format!("http://{}/status", self.admin))
+            .send()
+            .await
+            .map_err(|e| format!("the fault proxy: {e}"))?;
+        r.json().await.map_err(|e| format!("the fault proxy's status: {e}"))
+    }
+
+    /// Clears every rule; an error when the proxy did not take it (a rule left set skews every
+    /// later check).
+    pub async fn clear(&self) -> Result<(), String> {
+        let r = self
             .http
             .post(format!("http://{}/clear", self.admin))
             .send()
-            .await;
+            .await
+            .map_err(|e| format!("the fault proxy: {e}"))?;
+        if r.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("the fault proxy's clear: {}", r.status()))
+        }
     }
 
     /// Block every connection *to* this node's cluster port.
@@ -260,6 +338,59 @@ impl Proxy {
         let port = n.proxy_port.ok_or("no proxy port")?;
         self.rule(port, json!({"block": true})).await
     }
+}
+
+/// Flips one bit in the first needle of node `n`'s volumes whose payload holds `marker` (an
+/// object the scenario wrote with it, so the needle belongs to a live object whose read must find
+/// the damage); an error when no volume of the node holds it. The block store's needles keep a
+/// data piece's bytes as they are, so the marker shows in the piece of a data slot.
+pub fn corrupt_needle_of(n: &DevNode, marker: &[u8]) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    if marker.is_empty() {
+        return Err("an empty marker".into());
+    }
+    let disks: Vec<std::path::PathBuf> = std::fs::read_dir(&n.dir)
+        .map_err(|e| format!("{}: {e}", n.dir))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|f| f.to_string_lossy().starts_with("azlin-data"))
+        })
+        .collect();
+    for disk in disks {
+        let Ok(vols) = std::fs::read_dir(disk.join("volumes")) else {
+            continue;
+        };
+        for vol in vols.flatten().map(|e| e.path()) {
+            let Ok(bytes) = std::fs::read(&vol) else {
+                continue;
+            };
+            let Some(at) = bytes.windows(marker.len()).position(|w| w == marker) else {
+                continue;
+            };
+            let pos = at as u64 + marker.len() as u64 / 2;
+            let mut f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&vol)
+                .map_err(|e| format!("{}: {e}", vol.display()))?;
+            let mut b = [0u8; 1];
+            f.seek(SeekFrom::Start(pos))
+                .and_then(|_| f.read_exact(&mut b))
+                .map_err(|e| format!("{}: {e}", vol.display()))?;
+            b[0] ^= 0x40;
+            f.seek(SeekFrom::Start(pos))
+                .and_then(|_| f.write_all(&b))
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("{}: {e}", vol.display()))?;
+            return Ok(format!("{} @ {pos}", vol.display()));
+        }
+    }
+    Err(format!(
+        "{}: no volume holds the object's bytes (its piece there is parity, or not written yet)",
+        n.name
+    ))
 }
 
 /// Flips one bit in the first needle of the first hot volume of a node's first disk (§16.4 "flip a bit").
@@ -299,24 +430,71 @@ pub fn corrupt_first_needle(n: &DevNode) -> anyhow::Result<String> {
     Ok(format!("{} @ {pos}", vol.display()))
 }
 
-/// Deletes a node's `meta.db` (and the raft log when `with_log`) while it is stopped.
-pub fn delete_meta_db(n: &DevNode, with_log: bool) -> anyhow::Result<()> {
-    let meta = Path::new(&n.dir).join("azlin-data0").join("meta");
-    for f in ["meta.db", "meta.db-wal", "meta.db-shm"] {
-        let _ = std::fs::remove_file(meta.join(f));
+/// Deletes a stopped node's `meta.db` (and its Raft log, in each of its copies, when
+/// `with_log`) where `meta` (its `store_v1.meta`, read before the stop) says they are, and proves
+/// it: each deleted file existed. The path was fixed at `azlin-data0/meta` and the removals were
+/// `let _`: after R01 moved the group, the log's mirror survived and the scenario deleted
+/// nothing it said (ARCH27 K13).
+pub fn delete_meta_db(
+    meta: &azlin_proto::admin_doc::MetaFiles,
+    with_log: bool,
+) -> Result<String, String> {
+    let primary = Path::new(&meta.primary);
+    let mut gone = Vec::new();
+    let remove = |p: std::path::PathBuf, must: bool, gone: &mut Vec<String>| {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {
+                gone.push(p.display().to_string());
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !must => Ok(()),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    };
+    remove(primary.join("meta.db"), true, &mut gone)?;
+    for f in ["meta.db-wal", "meta.db-shm"] {
+        remove(primary.join(f), false, &mut gone)?;
     }
     if with_log {
-        for f in ["raft.db", "raft.db-wal", "raft.db-shm"] {
-            let _ = std::fs::remove_file(meta.join(f));
+        // every copy of the log: the primary's and the mirror's (R01)
+        for c in &meta.copies {
+            let p = Path::new(&c.path);
+            remove(p.to_path_buf(), true, &mut gone)?;
+            for suffix in ["-wal", "-shm"] {
+                remove(
+                    std::path::PathBuf::from(format!("{}{suffix}", p.display())),
+                    false,
+                    &mut gone,
+                )?;
+            }
+        }
+        if meta.copies.is_empty() {
+            return Err("the node lists no copy of its Raft log to delete".into());
         }
     }
-    let _ = std::fs::remove_dir_all(meta.join("snapshots"));
-    Ok(())
+    for dir in std::iter::once(primary.to_path_buf())
+        .chain(meta.mirror.as_deref().map(std::path::PathBuf::from))
+    {
+        let snaps = dir.join("snapshots");
+        if snaps.exists() {
+            std::fs::remove_dir_all(&snaps).map_err(|e| format!("{}: {e}", snaps.display()))?;
+            gone.push(snaps.display().to_string());
+        }
+    }
+    Ok(format!("deleted {}", gone.join(", ")))
 }
 
-pub async fn trigger_snapshot(dev: &DevView) -> Result<(), String> {
+/// A Raft snapshot on every node; an error naming the nodes that did not take one.
+pub async fn trigger_snapshot(dev: &DevView) -> Result<String, String> {
+    let mut refused = Vec::new();
     for n in &dev.nodes {
-        let _ = admin_post(n, "/admin/snapshot", json!({})).await;
+        if let Err(e) = admin_post(n, "/admin/snapshot", json!({})).await {
+            refused.push(format!("{}: {e}", n.name));
+        }
     }
-    Ok(())
+    if refused.is_empty() {
+        Ok(format!("{} snapshots", dev.nodes.len()))
+    } else {
+        Err(refused.join("; "))
+    }
 }

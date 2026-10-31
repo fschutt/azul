@@ -41,6 +41,15 @@ esac
 [ -n "$names" ] || { echo "azctl test chaos --list named no $kind scenarios" >&2; exit 1; }
 # $ONLY (names separated by spaces) narrows the catalogue to those scenarios
 if [ -n "${ONLY:-}" ]; then
+  # a name in neither catalogue is a typo, not a scenario another job runs: every job of the
+  # round would pass with nothing run (TESTREVIEW27 chaos_only_unknown_name_fails)
+  every=$( {
+    awk '/^store scenario/ {on = 1; next} on && NF {print $1}' <<<"$list"
+    awk '/^scenario / {on = 1; next} on && !NF {exit} on {print $1}' <<<"$list"
+  } )
+  for o in $ONLY; do
+    grep -qxF "$o" <<<"$every" || { echo "$o is a scenario of neither catalogue (azctl test chaos --list)" >&2; exit 1; }
+  done
   names=$(for e in $names; do for o in $ONLY; do [ "${e%:proxy}" = "$o" ] && echo "$e"; done; done)
   [ -n "$names" ] || { echo "none of $ONLY is a $kind scenario"; exit 0; }
 fi

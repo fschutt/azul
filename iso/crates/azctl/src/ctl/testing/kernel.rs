@@ -308,8 +308,10 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
                         .send()
                         .await
                         .map_err(|e| e.to_string())?;
-                    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
-                    let disks = v["disks"].as_array().map(|a| a.len()).unwrap_or(0);
+                    // the node's own type, never a Value read by field name (ARCH27 RF1)
+                    let v: azlin_proto::admin_doc::NodeAdminStatus =
+                        r.json().await.map_err(|e| format!("/admin/status: {e}"))?;
+                    let disks = v.disks.len();
                     let c = console();
                     let dhcp = c.contains("dhcp ");
                     let mounted = c.contains("mounted /dev/");

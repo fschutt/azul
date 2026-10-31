@@ -2,13 +2,13 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use azlin_proto::paging::{BlockHealth, NodeHealth};
 
-use super::dev_helpers::{admin_json, DevView};
+use super::dev_helpers::{node_status, DevView};
 use super::load::Ledger;
-use super::{header, send, Suite, Target};
+use super::{header, proof, send, Suite, Target};
 
 #[derive(Debug, Clone)]
 pub struct Expect {
@@ -48,17 +48,34 @@ impl Default for Expect {
     }
 }
 
-/// RSS and file descriptors of the node processes, sampled every 10 s (I9).
+/// RSS and file descriptors of the node processes, sampled every 10 s (I9), and the block's
+/// pages as the paging rules see them at each sample since the scenario began (I8: a page raised
+/// during the fault and gone after the heal is seen).
 #[derive(Default)]
 pub struct Resources {
     pub samples: Mutex<Vec<(String, u64, u64)>>,
+    /// The page keys of each sample since [`Resources::begin_scenario`].
+    pub pages: Mutex<Vec<Vec<String>>>,
 }
 
 impl Resources {
+    /// A scenario starts: the page samples of the one before are dropped.
+    pub fn begin_scenario(&self) {
+        self.pages.lock().expect("lock").clear();
+    }
+
+    /// How many page samples the scenario has, and every page key one of them saw.
+    pub fn pages_seen(&self) -> (usize, std::collections::BTreeSet<String>) {
+        let p = self.pages.lock().expect("lock");
+        (p.len(), p.iter().flatten().cloned().collect())
+    }
+
     pub fn sample(&self, dev: &DevView) {
         for (name, pid) in dev.node_pids() {
-            let (rss, fds) = proc_stats(pid);
-            self.samples.lock().expect("lock").push((name, rss, fds));
+            // a reading that failed is no sample (it was one of 0 bytes and 0 descriptors)
+            if let Some((rss, fds)) = proc_stats(pid) {
+                self.samples.lock().expect("lock").push((name, rss, fds));
+            }
         }
     }
     pub fn spawn_sampler(self: &Arc<Self>, dev: DevView) -> tokio::task::JoinHandle<()> {
@@ -69,31 +86,39 @@ impl Resources {
                 // the sample runs ps / lsof on macOS: off the runtime's threads
                 let (m, d) = (me.clone(), dev.clone());
                 let _ = tokio::task::spawn_blocking(move || m.sample(&d)).await;
+                // a reading that failed is no sample (I8 needs one)
+                if let Ok(pages) = pages_from_turso(&dev).await {
+                    let keys = pages.into_iter().map(|p| p.key).collect();
+                    me.pages.lock().expect("lock").push(keys);
+                }
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
         })
     }
 }
 
+/// The resident memory of process `pid` in bytes; None when it cannot be read (no sample, never
+/// a 0). It runs `ps` and `lsof` on macOS: call it off the runtime's threads.
+pub fn rss_bytes(pid: u32) -> Option<u64> {
+    proc_stats(pid).map(|(rss, _)| rss)
+}
+
 #[cfg(target_os = "linux")]
-fn proc_stats(pid: u32) -> (u64, u64) {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+fn proc_stats(pid: u32) -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let rss_kb: u64 = status
         .lines()
         .find(|l| l.starts_with("VmRSS:"))
         .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let fds = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .map(|d| d.count() as u64)
-        .unwrap_or(0);
-    (rss_kb * 1024, fds)
+        .and_then(|v| v.parse().ok())?;
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.count() as u64;
+    Some((rss_kb * 1024, fds))
 }
 
 /// macOS has no /proc: `ps` gives the RSS (KiB) and `lsof` the open descriptors (one `f` line
 /// each), so I9 measures the nodes here too instead of passing on zeros.
 #[cfg(target_os = "macos")]
-fn proc_stats(pid: u32) -> (u64, u64) {
+fn proc_stats(pid: u32) -> Option<(u64, u64)> {
     let run = |cmd: &str, args: &[&str]| {
         crate::ctx::command(cmd)
             .args(args)
@@ -101,23 +126,19 @@ fn proc_stats(pid: u32) -> (u64, u64) {
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default()
     };
     let pid = pid.to_string();
-    let rss_kb: u64 = run("ps", &["-o", "rss=", "-p", &pid])
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    let fds = run("lsof", &["-n", "-P", "-p", &pid, "-Ff"])
+    let rss_kb: u64 = run("ps", &["-o", "rss=", "-p", &pid])?.trim().parse().ok()?;
+    let fds = run("lsof", &["-n", "-P", "-p", &pid, "-Ff"])?
         .lines()
         .filter(|l| l.starts_with('f'))
         .count() as u64;
-    (rss_kb * 1024, fds)
+    Some((rss_kb * 1024, fds))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn proc_stats(_pid: u32) -> (u64, u64) {
-    (0, 0)
+fn proc_stats(_pid: u32) -> Option<(u64, u64)> {
+    None
 }
 
 fn expect(cond: bool, msg: String) -> Result<(), String> {
@@ -149,18 +170,15 @@ pub async fn wait_healthy(dev: &DevView, timeout: Duration) -> bool {
     }
 }
 
-/// Waits until every node's `missing_pieces` for its slot is 0 (I5). Returns the last values.
+/// Waits until every node's `missing_pieces` for its slot is 0 (I5). Returns the last values;
+/// a node that does not answer is not repaired (-1).
 pub async fn wait_repaired(dev: &DevView, timeout: Duration) -> (bool, Vec<(String, i64)>) {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let mut vals = Vec::new();
-        let mut done = true;
+        let mut done = !dev.nodes.is_empty();
         for n in &dev.nodes {
-            let v = admin_json(n, "/admin/status").await;
-            let m = v
-                .get("missing_pieces")
-                .and_then(|x| x.as_i64())
-                .unwrap_or(-1);
+            let m = node_status(n).await.map_or(-1, |v| v.missing_pieces);
             if m != 0 {
                 done = false;
             }
@@ -186,17 +204,13 @@ pub async fn check_all(
     suite: &mut Suite,
 ) {
     // the invariants judge what the load did: a load that did nothing makes every one of them
-    // pass over nothing (ARCH27 RF11, test review report 5)
+    // pass over nothing (ARCH27 RF11)
     suite
         .run("the load ran and acknowledged writes", || async {
             let ops = ledger.ops.load(Ordering::Relaxed);
             let writes = ledger.writes.lock().expect("lock").len();
             expect(ops > 0, "the load ran no operation".into())?;
-            expect(
-                writes > 0,
-                format!("nothing observed: no acknowledged write in {ops} operations"),
-            )?;
-            Ok(format!("{writes} acknowledged writes in {ops} operations"))
+            proof::seen(writes, "acknowledged writes", format!("{ops} operations"))
         })
         .await;
     // I1: every acknowledged write reads back with the same bytes
@@ -255,18 +269,13 @@ pub async fn check_all(
                     wrong.iter().take(5).collect::<Vec<_>>()
                 ),
             )?;
-            // 0 objects read back passed (TESTREVIEW27 invariants.rs:228)
-            expect(
-                checked > 0,
-                "nothing observed: no acknowledged write to read back".into(),
-            )?;
-            Ok(format!("{checked} objects read back"))
+            proof::seen(checked, "objects read back", "every one with its bytes")
         })
         .await;
 
     // I1b: an acknowledged delete stays deleted, through the balancer and through every node: a
-    // deleted object that came back after a repair, a restart or a restore passed I1, which read
-    // the writes only (TESTREVIEW27 invariants.rs:190, i1b_acknowledged_deletes_stay_deleted)
+    // deleted object that came back after a repair, a restart or a restore passed I1
+    // (TESTREVIEW27 i1b_acknowledged_deletes_stay_deleted)
     suite
         .run("I1b acknowledged deletes stay deleted", || async {
             let deleted: Vec<String> = {
@@ -311,17 +320,12 @@ pub async fn check_all(
                     back.iter().take(5).collect::<Vec<_>>()
                 ),
             )?;
-            expect(
-                !deleted.is_empty() && asked > 0,
-                format!(
-                    "nothing observed: {} deletes acknowledged, {asked} answers that a key is gone",
-                    deleted.len()
-                ),
-            )?;
-            Ok(format!(
-                "{} deleted objects: {asked} answers 404, none came back",
-                deleted.len()
-            ))
+            proof::seen(asked, "answers that a deleted key is gone", String::new())?;
+            proof::seen(
+                deleted.len(),
+                "deleted objects",
+                format!("{asked} answers 404, none came back"),
+            )
         })
         .await;
 
@@ -338,7 +342,7 @@ pub async fn check_all(
             );
             let body = super::super::canary::pattern(&key, 64 * 1024 + 7);
             let wait = if exp.writes_wait { 360 } else { 120 };
-            let deadline = std::time::Instant::now() + Duration::from_secs(wait);
+            let deadline = Instant::now() + Duration::from_secs(wait);
             loop {
                 let put = send(
                     &t.http,
@@ -353,7 +357,7 @@ pub async fn check_all(
                 .await;
                 match put {
                     Ok(r) if r.0 == 200 => break,
-                    other if std::time::Instant::now() > deadline => {
+                    other if Instant::now() > deadline => {
                         return Err(format!(
                             "no write acknowledged after the fault: {:?}",
                             other.map(|r| r.0).map_err(|e| e.to_string())
@@ -393,38 +397,48 @@ pub async fn check_all(
                 total += events.len();
                 super::linearizability::check(events, None).map_err(|e| format!("{key}: {e}"))?;
             }
-            Ok(format!("{} keys, {total} operations", hist.len()))
+            proof::seen(total, "CAS operations", format!("over {} hot keys", hist.len()))
         })
         .await;
 
-    suite
+    let i4 = "I4 every node agrees on Size, LastModified and ETag";
+    if t.nodes.len() < 2 {
+        suite.skip(i4, "skipped: one node: nothing to compare across nodes");
+    } else {
+        suite
         .run(
-            "I4 every node agrees on Size, LastModified and ETag",
+            i4,
             || async {
+                // every acknowledged key, not 20 of them in hash order (TESTREVIEW27
+                // i4_all_keys_all_nodes)
                 let keys: Vec<String> = ledger
                     .writes
                     .lock()
                     .expect("lock")
                     .keys()
-                    .take(20)
                     .cloned()
                     .collect();
+                // every node answers for every key: a node that does not (an error, a 404, a
+                // 503) disagrees, it is not left out of the comparison (ARCH27 K13: only the
+                // nodes that answered 200 were compared, so one node answering passed)
                 let mut disagreements = Vec::new();
+                let mut compared = 0;
                 for key in &keys {
                     let mut seen: Vec<(String, String, String, String)> = Vec::new();
                     for n in &t.nodes {
                         let c = t.for_node(n);
-                        if let Ok(r) = send(&t.http, c.head_object((t.now)(), key)).await {
-                            if r.0 == 200 {
-                                seen.push((
-                                    n.clone(),
-                                    header(&r.1, "content-length").unwrap_or("").into(),
-                                    header(&r.1, "last-modified").unwrap_or("").into(),
-                                    header(&r.1, "etag").unwrap_or("").into(),
-                                ));
-                            }
-                        }
+                        let answer = match send(&t.http, c.head_object((t.now)(), key)).await {
+                            Ok(r) if r.0 == 200 => (
+                                header(&r.1, "content-length").unwrap_or("").to_string(),
+                                header(&r.1, "last-modified").unwrap_or("").to_string(),
+                                header(&r.1, "etag").unwrap_or("").to_string(),
+                            ),
+                            Ok(r) => (format!("status {}", r.0), String::new(), String::new()),
+                            Err(e) => (format!("no answer: {e}"), String::new(), String::new()),
+                        };
+                        seen.push((n.clone(), answer.0, answer.1, answer.2));
                     }
+                    compared += seen.len().saturating_sub(1);
                     if seen
                         .windows(2)
                         .any(|w| (w[0].1 != w[1].1) || (w[0].2 != w[1].2) || (w[0].3 != w[1].3))
@@ -436,13 +450,30 @@ pub async fn check_all(
                     disagreements.is_empty(),
                     format!("{:?}", disagreements.iter().take(3).collect::<Vec<_>>()),
                 )?;
-                Ok(format!("{} keys over {} nodes", keys.len(), t.nodes.len()))
+                proof::seen(
+                    compared,
+                    "node pairs compared",
+                    format!("{} keys over {} nodes", keys.len(), t.nodes.len()),
+                )
             },
         )
         .await;
+    }
 
     // the v1 store heals by placement group, the block store by missing pieces
-    let v1 = super::store_view::is_v1(dev).await;
+    // which store the environment runs: a node that does not say is a failed check (it read as
+    // the block store before)
+    let v1 = match super::store_view::is_v1(dev).await {
+        Ok(v) => v,
+        Err(e) => {
+            suite.add(
+                "which store the environment runs",
+                std::time::Instant::now(),
+                Err(e),
+            );
+            false
+        }
+    };
     if v1 {
         let what = format!("I5 it heals: every PG back to {} of 6", exp.heal_to);
         suite
@@ -451,25 +482,24 @@ pub async fn check_all(
             })
             .await;
     }
-    suite
-        .run("I5 it heals: missing_pieces reaches 0", || async {
-            if v1 {
-                return Ok("the v1 store reports PGs instead (above)".into());
-            }
-            let (ok, vals) = wait_repaired(dev, Duration::from_secs(180)).await;
-            expect(ok, format!("missing pieces after 180 s: {vals:?}"))?;
-            let mut garbage = Vec::new();
-            for n in &dev.nodes {
-                let v = admin_json(n, "/admin/status").await;
-                garbage.push(format!(
-                    "{}:{}",
-                    n.name,
-                    v.get("garbage_bytes").and_then(|g| g.as_u64()).unwrap_or(0)
-                ));
-            }
-            Ok(format!("repaired; garbage {}", garbage.join(" ")))
-        })
-        .await;
+    if !v1 {
+        suite
+            .run("I5 it heals: missing_pieces reaches 0", || async {
+                let (ok, vals) = wait_repaired(dev, Duration::from_secs(180)).await;
+                expect(ok, format!("missing pieces after 180 s: {vals:?}"))?;
+                let mut garbage = Vec::new();
+                for n in &dev.nodes {
+                    let v = node_status(n).await?;
+                    garbage.push(format!("{}:{}", n.name, v.garbage_bytes));
+                }
+                proof::seen(
+                    vals.len(),
+                    "nodes repaired",
+                    format!("garbage {}", garbage.join(" ")),
+                )
+            })
+            .await;
+    }
 
     suite
         .run("I6 availability matches the design", || async {
@@ -562,16 +592,29 @@ pub async fn check_all(
                     }
                     return super::store_view::expect_no_page(dev).await;
                 }
-                let pages = pages_from_turso(dev).await?;
+                // TESTREVIEW27 invariants.rs:418 (i8_pages_sampled_at_worst): the pages of every
+                // sample since the scenario began, the fault's worst moment among them, and the
+                // pages now; a page raised during the fault and resolved by the heal counts
+                let now: Vec<String> = pages_from_turso(dev)
+                    .await?
+                    .into_iter()
+                    .map(|p| p.key)
+                    .collect();
+                let (samples, mut seen) = res.pages_seen();
+                proof::seen(samples, "page samples during the scenario", String::new())?;
+                seen.extend(now.iter().cloned());
                 if exp.expect_page {
                     expect(
-                        pages.len() == 1,
-                        format!("expected exactly one page, got {pages:?}"),
+                        seen.len() == 1,
+                        format!("expected exactly one page, saw {seen:?} over {samples} samples"),
                     )?;
                 } else {
-                    expect(pages.is_empty(), format!("expected no page, got {pages:?}"))?;
+                    expect(
+                        seen.is_empty(),
+                        format!("expected no page, saw {seen:?} over {samples} samples"),
+                    )?;
                 }
-                Ok(format!("{} page(s)", pages.len()))
+                Ok(format!("{} page(s) over {samples} samples", seen.len()))
             },
         )
         .await;
@@ -579,6 +622,15 @@ pub async fn check_all(
     suite
         .run("I9 resources stay bounded", || async {
             let samples = res.samples.lock().expect("lock").clone();
+            // every node sampled at least twice: a leak shows between two samples (it passed
+            // with no sample at all)
+            for n in &dev.nodes {
+                let of = samples.iter().filter(|s| s.0 == n.name).count();
+                expect(
+                    of >= 2,
+                    format!("{}: {of} samples of its RSS and descriptors", n.name),
+                )?;
+            }
             let max_rss = samples.iter().map(|s| s.1).max().unwrap_or(0);
             let cap = 3u64 * 1024 * 1024 * 1024;
             expect(
@@ -599,11 +651,11 @@ pub async fn check_all(
                 }
             }
             expect(leak.is_empty(), format!("{leak:?}"))?;
-            Ok(format!(
-                "{} samples, max RSS {}",
+            proof::seen(
                 samples.len(),
-                azinit::util::human_bytes(max_rss)
-            ))
+                "samples",
+                format!("max RSS {}", azinit::util::human_bytes(max_rss)),
+            )
         })
         .await;
 }

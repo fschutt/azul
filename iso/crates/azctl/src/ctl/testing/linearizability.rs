@@ -242,6 +242,48 @@ mod tests {
         }
     }
 
+    /// TESTREVIEW27 linearizability.rs:226: no test rejected a history whose only fault is a CAS
+    /// refused although its precondition held, so a checker that accepted every refusal passed.
+    #[test]
+    fn a_refusal_whose_precondition_held_is_caught() {
+        // a create on an empty register refused: nothing could have made the key exist
+        let h = vec![ev(
+            0,
+            Op::Cas {
+                expect: None,
+                value: "a".into(),
+            },
+            0,
+            10,
+            Outcome::Failed,
+        )];
+        assert!(check(&h, None).is_err(), "a refused create on an empty key passed");
+        // the same refusal with a create before it is fine
+        let ok = vec![
+            ev(
+                1,
+                Op::Cas {
+                    expect: None,
+                    value: "b".into(),
+                },
+                0,
+                5,
+                Outcome::Ok(Some("e1".into())),
+            ),
+            ev(
+                0,
+                Op::Cas {
+                    expect: None,
+                    value: "a".into(),
+                },
+                6,
+                10,
+                Outcome::Failed,
+            ),
+        ];
+        assert!(check(&ok, None).is_ok());
+    }
+
     #[test]
     fn simple_cas_chain_is_linearizable() {
         let h = vec![

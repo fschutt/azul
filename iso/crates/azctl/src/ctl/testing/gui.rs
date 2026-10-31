@@ -66,6 +66,18 @@ pub async fn run(o: GuiOpts) -> Suite {
             .await;
         return suite;
     };
+    // a misspelled `--only` ran nothing and passed (TESTREVIEW27 an_only_that_matches_nothing_fails)
+    for name in o
+        .only
+        .iter()
+        .filter(|x| !SUITES.iter().any(|(n, _, _)| *n == x.as_str()))
+    {
+        suite.add(
+            &format!("--only {name}"),
+            Instant::now(),
+            Err("no such GUI suite".into()),
+        );
+    }
     for (name, script, args) in SUITES {
         if !o.only.is_empty() && !o.only.iter().any(|x| x == name) {
             continue;

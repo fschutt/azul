@@ -3493,6 +3493,11 @@ pub enum TestCmd {
         seed: u64,
         #[arg(long)]
         no_up: bool,
+        /// Every reference server must start (the nightly): a run against one reference whose
+        /// known differences excuse the most is no comparison (a missing one fails instead of
+        /// being skipped).
+        #[arg(long)]
+        require_references: bool,
     },
     /// The Ceph s3-tests subset (tests/s3tests-subset.txt) with pytest against the dev cluster.
     S3tests {
@@ -5094,6 +5099,29 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         serde_json::to_value(&added)?,
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                } else if action == "status" {
+                    // the node's `/admin/status` read through its type: a field the node does not
+                    // write fails here, never reads as a default in a script (ARCH27 RF1, K9-1,
+                    // K9-3..K9-5: the scripts read fields nobody wrote with curl and python)
+                    let name = name.ok_or_else(|| {
+                        out::err(out::USAGE, "`dev node status` needs the node's name")
+                    })?;
+                    let view = testing::dev_helpers::DevView::load()?;
+                    let node = view.node(&name).cloned().ok_or_else(|| {
+                        out::err(out::NOT_FOUND, format!("no node {name} in the environment"))
+                    })?;
+                    let st = testing::dev_helpers::node_status(&node)
+                        .await
+                        .map_err(|e| out::err(out::UNREACHABLE, e))?;
+                    out::emit(&st, |st| {
+                        format!(
+                            "{name}: release {}, up {} s, ready {}, dev build {}\n",
+                            if st.release.is_empty() { "-" } else { st.release.as_str() },
+                            st.uptime_secs,
+                            st.ready,
+                            st.dev_build
+                        )
+                    })?;
                 } else {
                     let name = name.ok_or_else(|| {
                         out::err(
@@ -5326,6 +5354,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 ops,
                 seed,
                 no_up,
+                require_references,
             } => {
                 let started_here = !no_up && !dev::dev_json_path().exists();
                 if started_here {
@@ -5347,8 +5376,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let d = dev::load_dev()?;
                 let t = dev_target(&d, "d_diff")?;
                 let suite =
-                    testing::differential::run(&t, testing::differential::DiffOpts { ops, seed })
-                        .await;
+                    testing::differential::run(
+                        &t,
+                        testing::differential::DiffOpts {
+                            ops,
+                            seed,
+                            require_references,
+                        },
+                    )
+                    .await;
                 let code = testing::summary(&[suite]);
                 let _ = dev::dev_ctl(&d)
                     .rollout_log(
@@ -9101,6 +9137,28 @@ async fn test_e2e(
     keep: bool,
     only: Vec<String>,
 ) -> anyhow::Result<i32> {
+    // a misspelled `--only` ran nothing and exited 0 (TESTREVIEW27 an_only_that_matches_nothing_fails)
+    const SUITES: [&str; 10] = [
+        "azdrive",
+        "metadata",
+        "multipart",
+        "token",
+        "shares",
+        "archive",
+        "isolation",
+        "aws",
+        "rclone",
+        "images",
+    ];
+    let unknown: Vec<&String> = only
+        .iter()
+        .filter(|o| !SUITES.contains(&o.as_str()))
+        .collect();
+    anyhow::ensure!(
+        unknown.is_empty(),
+        "--only {unknown:?}: no such suite; the suites are {}",
+        SUITES.join(", ")
+    );
     let started_here = !no_up && !dev::dev_json_path().exists();
     if started_here {
         dev::up(dev::UpOpts {
@@ -9122,6 +9180,16 @@ async fn test_e2e(
     let t = dev_target(&d, "d_e2e")?;
     let want = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     let mut suites = Vec::new();
+    // a suite of the token server's against an environment without one fails, not vanishes
+    let no_token = |name: &str| {
+        let mut s = testing::Suite::new(&format!("e2e/{name}"));
+        s.add(
+            "the environment has a token server",
+            std::time::Instant::now(),
+            Err("none: `azctl dev up` without --no-token".into()),
+        );
+        s
+    };
     say!("== e2e against {} ({} nodes)", t.endpoint, t.nodes.len());
     if want("azdrive") {
         suites.push(testing::e2e::azdrive_profile(&t).await);
@@ -9133,23 +9201,27 @@ async fn test_e2e(
         suites.push(testing::e2e::multipart_profile(&t).await);
     }
     if want("token") {
-        if let Some(u) = &t.token_url {
-            suites.push(testing::e2e::token_flow(&t, u).await);
+        match &t.token_url {
+            Some(u) => suites.push(testing::e2e::token_flow(&t, u).await),
+            None => suites.push(no_token("token")),
         }
     }
     if want("shares") {
-        if let Some(u) = &t.token_url {
-            suites.push(testing::e2e::share_flow(&t, u).await);
+        match &t.token_url {
+            Some(u) => suites.push(testing::e2e::share_flow(&t, u).await),
+            None => suites.push(no_token("shares")),
         }
     }
     if want("archive") {
-        if let Some(u) = &t.token_url {
-            suites.push(testing::e2e_archive::archive_cycle(&d, &t, u).await);
+        match &t.token_url {
+            Some(u) => suites.push(testing::e2e_archive::archive_cycle(&d, &t, u).await),
+            None => suites.push(no_token("archive")),
         }
     }
     if want("isolation") {
-        if let Some(u) = &t.token_url {
-            suites.push(testing::isolation::suite(&t, u, &dev::dev_ctl(&d)).await);
+        match &t.token_url {
+            Some(u) => suites.push(testing::isolation::suite(&t, u, &dev::dev_ctl(&d)).await),
+            None => suites.push(no_token("isolation")),
         }
     }
     if want("aws") {
@@ -9272,10 +9344,9 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     if let Some(name) = o.scenario.as_deref() {
         if let Some(why) = testing::chaos_v1::review27::open(name) {
             let mut suite = testing::Suite::new(&format!("chaos-store/{name}"));
-            suite.add(
+            suite.pending(
                 "the environment has what the scenario needs",
-                std::time::Instant::now(),
-                Err(format!("pending: needs {why}")),
+                &format!("pending: {why}"),
             );
             return Ok(testing::summary(&[suite]));
         }
@@ -9327,11 +9398,15 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         v1,
     };
     if v1 {
-        // stage 0 as an operator brings it up: burned-in disks, the server confirmed, the map
-        match testing::chaos_v1::bootstrap_stage0(&cx.dev).await {
-            Ok(what) => say!("== stage 0: {what}"),
-            Err(e) => say!("== stage 0 not reached ({e}): the scenarios that need it stay pending"),
-        }
+        // stage 0 as an operator brings it up: burned-in disks, the server confirmed, the map.
+        // Not reached, the run fails: its scenarios would all stay pending and the run read green
+        // with nothing run (TESTREVIEW27 store_run_fails_without_stage0)
+        let mut setup = testing::Suite::new("chaos-store/setup");
+        setup
+            .run("stage 0 is reached", || {
+                testing::chaos_v1::bootstrap_stage0(&cx.dev)
+            })
+            .await;
         // a scenario of stage 1' run on its own grows the environment to three servers first
         let stage1 = o
             .scenario
@@ -9339,22 +9414,28 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             .and_then(testing::chaos_v1::find)
             .is_some_and(|s| s.stage == testing::chaos_v1::Stage::OnePrime);
         if stage1 && cx.dev.nodes.len() < 3 {
-            match testing::chaos_v1::bootstrap_stage1(&cx.dev).await {
-                Ok(what) => say!("== stage 1': {what}"),
-                Err(e) => say!("== stage 1' not reached ({e}): the scenario stays pending"),
-            }
+            setup
+                .run("stage 1' is reached", || {
+                    testing::chaos_v1::bootstrap_stage1(&cx.dev)
+                })
+                .await;
             cx.dev = testing::dev_helpers::DevView::load()?;
             // the targets of the scenarios know the three servers, not only the first
             d = dev::load_dev()?;
         }
+        let mut pending_suites = Vec::new();
         let names: Vec<&'static str> = match &o.scenario {
             Some(name) => testing::chaos_v1::find(name)
                 .map(|s| vec![s.name])
                 .ok_or_else(|| anyhow::anyhow!("unknown scenario {name}; see --list"))?,
             None => {
                 let (run, pending) = testing::chaos_v1::plan(&cx.dev, o.quick).await;
+                // a scenario the run leaves out is a pending check of its own: it fails the run
+                // unless its reason is allowed (ARCH27 RF11: they were only printed)
                 for (name, why) in &pending {
-                    say!("pending: {name:<30} needs {why}");
+                    let mut suite = testing::Suite::new(&format!("chaos-store/{name}"));
+                    suite.pending("the environment has what the scenario needs", why);
+                    pending_suites.push(suite);
                 }
                 run
             }
@@ -9365,7 +9446,15 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             cx.dev.nodes.len(),
             names.len()
         );
-        let mut suites = Vec::new();
+        if names.is_empty() {
+            setup.add(
+                "the run has scenarios to run",
+                std::time::Instant::now(),
+                Err("none: every scenario is pending".into()),
+            );
+        }
+        let mut suites = vec![setup];
+        suites.extend(pending_suites);
         for name in names {
             cx.target = dev_target(&d, "d_chaos")?;
             suites.push(testing::chaos_v1::run_scenario(&cx, name).await);
@@ -9394,6 +9483,24 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             .map(|s| s.name)
             .collect(),
     };
+    // the network scenarios a run without the fault proxy leaves out are pending checks, not
+    // silently missing ones (ARCH27 RF11)
+    let left_out: Vec<testing::Suite> = if with_proxy || o.scenario.is_some() || o.random {
+        Vec::new()
+    } else {
+        chaos::CATALOGUE
+            .iter()
+            .filter(|s| s.needs_proxy && (!o.quick || s.quick))
+            .map(|s| {
+                let mut suite = testing::Suite::new(&format!("chaos/{}", s.name));
+                suite.pending(
+                    "the environment has what the scenario needs",
+                    "pending: needs the fault proxy (`dev up --fault-proxy`)",
+                );
+                suite
+            })
+            .collect()
+    };
     say!(
         "== chaos against {} ({} nodes, layout {}, {} scenarios{}{})",
         cx.target.endpoint,
@@ -9407,7 +9514,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         },
         if with_proxy { ", fault proxy" } else { "" }
     );
-    let mut suites = Vec::new();
+    let mut suites = left_out;
     for name in names {
         // fresh credentials: a scenario may rotate the token master (the old generation's die
         // after the dev overlap)

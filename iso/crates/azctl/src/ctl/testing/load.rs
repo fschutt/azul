@@ -54,6 +54,40 @@ impl Default for LoadOpts {
 pub struct Rec {
     pub blake3: [u8; 32],
     pub size: u64,
+    /// The generator's seeds the object's bytes came from: a range read is checked against the
+    /// bytes they make, not only its length (ARCH27 K13: I2 counted a range of the right length
+    /// with wrong bytes as right).
+    pub content: Content,
+}
+
+/// How the generator made an object's bytes: one run of [`data`], or the parts of a multipart
+/// upload one after the other, each `(length, seed)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    Whole { seed: u64 },
+    Parts(Vec<(usize, u64)>),
+}
+
+impl Content {
+    /// The bytes `[start, end]` of an object of `size` bytes made this way.
+    pub fn range(&self, size: u64, start: u64, end: u64) -> Vec<u8> {
+        let whole: Vec<u8> = match self {
+            Content::Whole { seed } => data(size as usize, *seed),
+            Content::Parts(parts) => parts.iter().flat_map(|(n, seed)| data(*n, *seed)).collect(),
+        };
+        let (s, e) = (start as usize, (end as usize).saturating_add(1).min(whole.len()));
+        whole.get(s..e).map(<[u8]>::to_vec).unwrap_or_default()
+    }
+}
+
+/// Loads started and dropped without [`LoadGen::stop`]: their acknowledged writes were never
+/// checked (ARCH27 K13: two scenarios never called finish). [`super::summary`] fails the run on
+/// any.
+static UNFINISHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many loads were never finished in this process.
+pub fn unfinished() -> usize {
+    UNFINISHED.load(Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -136,10 +170,28 @@ impl Ledger {
     }
 }
 
+/// The running load. [`LoadGen::stop`] ends it and hands over its ledger for the checks; one
+/// dropped without it counts as unfinished and fails the run.
+#[must_use = "a load must end in stop() and its ledger be checked"]
 pub struct LoadGen {
     pub ledger: Arc<Ledger>,
     stop: Arc<AtomicBool>,
     handles: Vec<tokio::task::JoinHandle<()>>,
+    /// `stop` ran.
+    stopped: bool,
+}
+
+impl Drop for LoadGen {
+    fn drop(&mut self) {
+        if !self.stopped {
+            self.stop.store(true, Ordering::Relaxed);
+            for h in &self.handles {
+                h.abort();
+            }
+            UNFINISHED.fetch_add(1, Ordering::Relaxed);
+            say!("a load was dropped without stop(): its writes are never checked");
+        }
+    }
 }
 
 fn data(n: usize, seed: u64) -> Vec<u8> {
@@ -287,15 +339,17 @@ impl LoadGen {
             ledger,
             stop,
             handles,
+            stopped: false,
         }
     }
 
-    pub async fn stop(self) -> Arc<Ledger> {
+    pub async fn stop(mut self) -> Arc<Ledger> {
+        self.stopped = true;
         self.stop.store(true, Ordering::Relaxed);
-        for h in self.handles {
+        for h in std::mem::take(&mut self.handles) {
             let _ = h.await;
         }
-        self.ledger
+        self.ledger.clone()
     }
 }
 
@@ -324,7 +378,8 @@ async fn worker(
             } else {
                 rng.below(opts.small_max as u64) as usize + 1
             };
-            let body = data(size, n * 31 + w as u64);
+            let seed = n * 31 + w as u64;
+            let body = data(size, seed);
             let hash = *blake3::hash(&body).as_bytes();
             let r = with_retries(&t, &ledger, &opts, || {
                 t.client.put_object(
@@ -343,6 +398,7 @@ async fn worker(
                         Rec {
                             blake3: hash,
                             size: size as u64,
+                            content: Content::Whole { seed },
                         },
                     );
                     ledger.deleted.lock().expect("lock").remove(&key);
@@ -374,8 +430,9 @@ async fn worker(
                 Some(r) if r.0 == 200 || r.0 == 206 => {
                     let okb = match range {
                         None => blake3::hash(&r.2).as_bytes() == &rec.blake3,
-                        Some((s, Some(e))) => r.2.len() as u64 == e - s + 1,
-                        _ => true,
+                        // the range's bytes, not only its length
+                        Some((s, Some(e))) => r.2 == rec.content.range(rec.size, s, e),
+                        Some((s, None)) => r.2 == rec.content.range(rec.size, s, rec.size - 1),
                     };
                     if !okb {
                         ledger.wrong_bytes.fetch_add(1, Ordering::Relaxed);
@@ -439,7 +496,17 @@ async fn worker(
                         .to_string(),
                 ),
                 Some(r) if r.0 == 404 => None,
-                _ => continue,
+                // a hot key that did not read is a failed read, counted as every other (it was
+                // passed over uncounted, so a node that refused every CAS read showed no failure)
+                other => {
+                    if let Some(r) = other {
+                        ledger.count_error(&format!("get-{}", r.0));
+                    }
+                    ledger.ops.fetch_add(1, Ordering::Relaxed);
+                    ledger.failed_ops.fetch_add(1, Ordering::Relaxed);
+                    ledger.latency(started.elapsed().as_millis() as u64);
+                    continue;
+                }
             };
             let read_end = (started.elapsed() + (started - t0)).as_nanos();
             {
@@ -494,11 +561,9 @@ async fn worker(
         } else {
             // multipart: 2 parts of 5 MiB + 1 small part
             let key = format!("{prefix}w{w}/mp{n:06}.bin");
-            let parts: Vec<Vec<u8>> = vec![
-                data(5 * 1024 * 1024, n * 3),
-                data(5 * 1024 * 1024, n * 5),
-                data(4321, n * 7),
-            ];
+            let made: Vec<(usize, u64)> =
+                vec![(5 * 1024 * 1024, n * 3), (5 * 1024 * 1024, n * 5), (4321, n * 7)];
+            let parts: Vec<Vec<u8>> = made.iter().map(|(len, seed)| data(*len, *seed)).collect();
             let whole: Vec<u8> = parts.concat();
             let hash = *blake3::hash(&whole).as_bytes();
             let mut ok = false;
@@ -547,6 +612,7 @@ async fn worker(
                                     Rec {
                                         blake3: hash,
                                         size: whole.len() as u64,
+                                        content: Content::Parts(made.clone()),
                                     },
                                 );
                                 ledger.wrote(whole.len() as u64, &opts, t0).await;
@@ -580,7 +646,22 @@ async fn worker(
 #[cfg(test)]
 mod op_tests {
     use super::op_roll;
-    use super::{cas_outcome, Outcome};
+    use super::{cas_outcome, data, Content, Outcome};
+
+    /// ARCH27 K13 (I2): a range read is checked against the bytes the generator made, a whole
+    /// object's and a multipart's alike; one of the right length with other bytes is wrong.
+    #[test]
+    fn k13_a_range_is_checked_by_its_bytes_not_its_length() {
+        let whole = Content::Whole { seed: 9 };
+        let bytes = data(1000, 9);
+        assert_eq!(whole.range(1000, 3, 99), bytes[3..=99].to_vec());
+        let mut wrong = bytes[3..=99].to_vec();
+        wrong[0] ^= 1;
+        assert_ne!(whole.range(1000, 3, 99), wrong, "same length, other bytes");
+        let parts = Content::Parts(vec![(10, 1), (10, 2)]);
+        let made: Vec<u8> = data(10, 1).into_iter().chain(data(10, 2)).collect();
+        assert_eq!(parts.range(20, 5, 14), made[5..=14].to_vec(), "across the parts");
+    }
 
     /// A compare-and-swap retried after an attempt that went unanswered (or failed on the
     /// server) and then refused with 412 says nothing definite: the first attempt may have

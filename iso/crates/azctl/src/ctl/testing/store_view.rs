@@ -9,13 +9,13 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{DiskLifeDoc, DisksDoc, NodeAdminStatus, StoreV1};
 use azlin_proto::disklife::{DiskRow, Lifecycle};
 use azlin_proto::pghealth::PgHealth;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::super::dev::DevNode;
-use super::dev_helpers::{admin_json, DevView};
+use super::dev_helpers::{admin_doc, node_status, DevView};
 
 /// The features a v1 node reports in `store_v1.features`, each with the phase that builds it.
 /// A scenario names the features it needs; it runs only on nodes that report all of them.
@@ -74,15 +74,18 @@ pub mod feature {
 /// The `node_events.kind` values the v1 store must write for the faults the tests inject. A
 /// fault that leaves none of its kinds in Turso failed silently.
 pub mod kind {
-    /// A disk's write or read failed and the disk was marked failed (exists today).
-    pub const DISK_FAILED: &str = "disk_failed";
-    /// A failed disk answered again on a rescan and was taken back under its map id.
-    pub const DISK_RETURNED: &str = "disk_returned";
-    /// A disk refused a write for space (exists today).
-    pub const DISK_FULL: &str = "disk_full";
-    // A value `a|b` means any of these kinds counts: the read path, the scrub and the check each
-    // report a bad shard under their own kind.
+    //! The `node_events` kinds the scenarios wait for: each an [`EventKind`] the node writes (a
+    //! name nothing emits waited forever, or `|disk` matched any of 28 emitters: K9-8, K9-10).
+    //! `a|b` means any of them counts: the read path, the scrub and the check each report a bad
+    //! shard under their own kind.
+    use azlin_proto::events::EventKind as K;
 
+    /// A disk's write or read failed and the disk was marked failed.
+    pub const DISK_FAILED: &str = K::DiskFailed.as_str();
+    /// A failed disk answered again on a rescan and was taken back under its map id.
+    pub const DISK_RETURNED: &str = K::DiskReturned.as_str();
+    /// A disk refused a write for space.
+    pub const DISK_FULL: &str = K::DiskFull.as_str();
     /// A shard's bytes did not match its BLAKE3 on a read, a scrub or a check.
     pub const SHARD_CORRUPT: &str = "shard_corrupt|scrub_finding|shard_wrong";
     /// A shard a PG member should hold is not there.
@@ -91,68 +94,89 @@ pub mod kind {
     /// and the repair replace the shard that does not fit.
     pub const CHUNK_MISMATCH: &str = "chunk_mismatch|shard_wrong";
     /// A chunk has fewer than k shards anywhere: it needs the off-site copy.
-    pub const CHUNK_LOST: &str = "chunk_lost|piece_lost";
-    /// A PG dropped below 6 of 6 shards because a server or datacenter is away (the liveness
-    /// overlay; a dead disk shows as `disk_failed`).
-    pub const PG_DEGRADED: &str = "pg_degraded";
+    pub const CHUNK_LOST: &str = K::PieceLost.as_str();
     /// PGs stayed at 4 of 6 or below for more than an hour (the PG engine; the watcher pages
     /// with `pg-at-risk`).
-    pub const PG_AT_RISK: &str = "pg_at_risk";
-    /// A repair pass started and finished (the old store's kinds, or the PG engine's).
-    pub const REPAIR_STARTED: &str = "repair_started|pg_repair";
-    pub const REPAIR_FINISHED: &str = "repair_finished|pg_repair";
+    pub const PG_AT_RISK: &str = K::PgAtRisk.as_str();
+    /// A repair started and finished (the old store's passes, and the PG engine's since K9-9).
+    pub const REPAIR_STARTED: &str = K::RepairStarted.as_str();
+    pub const REPAIR_FINISHED: &str = K::RepairFinished.as_str();
     /// A volume's torn tail was cut or the disk index was rebuilt at start.
-    pub const STORE_RECOVERED: &str = "store_recovered";
+    pub const STORE_RECOVERED: &str = K::StoreRecovered.as_str();
     /// A receipt or a commit with receipts was refused (forged, replayed, wrong epoch or disk).
-    pub const RECEIPT_REFUSED: &str = "receipt_refused";
-    /// A map was refused as forged, older than the node's, forked or off the hash chain: the
-    /// node logs it under `map_refused` and the watcher pages (`map-refused`); a lesser refusal
-    /// (an unknown key, a bad body) is a `map` warning.
-    pub const MAP_REFUSED: &str = "map_refused";
+    pub const RECEIPT_REFUSED: &str = K::ReceiptRefused.as_str();
+    /// A map was refused as forged, older than the node's, forked or off the hash chain (the
+    /// watcher pages `map-refused`).
+    pub const MAP_REFUSED: &str = K::MapRefused.as_str();
     /// The off-site copier failed to copy, or its lag passed the threshold.
-    pub const OFFSITE_ERROR: &str = "offsite_error";
-    pub const OFFSITE_LAG: &str = "offsite_lag";
+    pub const OFFSITE_ERROR: &str = K::OffsiteError.as_str();
+    pub const OFFSITE_LAG: &str = K::OffsiteLag.as_str();
     /// The copy's audit found objects the target lost or damaged (each written again).
-    pub const OFFSITE_GAP: &str = "offsite_gap";
+    pub const OFFSITE_GAP: &str = K::OffsiteGap.as_str();
     /// Chunks were restored from the off-site copy.
-    pub const OFFSITE_REPAIR: &str = "offsite_repair";
-    /// Admission refused a disk (SMR, SMART, not on the allow list); the node's disk monitor
-    /// reports a change of a disk's level or life under `disk`, and one that needs the operator
-    /// under `disk_attention`.
-    pub const DISK_REFUSED: &str = "disk_refused|disk_attention|disk";
-    /// A disk was drained automatically (SMART growth, read errors, scrub, latency).
-    pub const DISK_DRAINING: &str = "disk_draining|disk_attention|disk";
-    /// A data disk needs the operator: it should drain, failed its burn-in, runs hot, or the map
-    /// lets it in without this node's burn-in (the watcher's `disk-attention`).
-    pub const DISK_ATTENTION: &str = "disk_attention";
+    pub const OFFSITE_REPAIR: &str = K::OffsiteRepair.as_str();
+    /// A data disk needs the operator: admission refused it, it should drain, failed its
+    /// burn-in, runs hot, or the map lets it in without this node's burn-in (the watcher's
+    /// `disk-attention`).
+    pub const DISK_ATTENTION: &str = K::DiskAttention.as_str();
+    /// Admission refused a disk (SMR, SMART, not on the allow list): the operator's attention.
+    pub const DISK_REFUSED: &str = DISK_ATTENTION;
+    /// A disk the rules say to drain: the operator's attention.
+    pub const DISK_DRAINING: &str = DISK_ATTENTION;
     /// A maintenance compaction finished, stopped or could not bring its disk back.
-    pub const COMPACTION: &str = "compaction";
+    pub const COMPACTION: &str = K::Compaction.as_str();
     /// A burn-in started, passed, failed (an error, with the reasons) or was refused.
-    pub const BURNIN: &str = "burnin";
+    pub const BURNIN: &str = K::Burnin.as_str();
     /// The shard store left a disk out or gave it no shards (no valid burn-in marker of this
     /// node, a disk that would not open).
-    pub const SHARD_DISK: &str = "shard_disk";
+    pub const SHARD_DISK: &str = K::ShardDisk.as_str();
     /// The metadata group restored its log or state from the second copy or a snapshot.
-    pub const META_RESTORED: &str = "meta_restored";
+    pub const META_RESTORED: &str = K::MetaRestored.as_str();
     /// A checksum, a snapshot's verification or SQLite's integrity check found metadata damage.
-    pub const META_CORRUPT: &str = "meta_corrupt";
-    /// A write was refused because the quota (stored bytes) would be exceeded. No scenario
-    /// checks it yet; it names the kind the contract fixes.
-    #[allow(dead_code)]
-    pub const QUOTA_REFUSED: &str = "quota_refused";
+    pub const META_CORRUPT: &str = K::MetaCorrupt.as_str();
+
+    /// Every kind the scenarios name, for the test that each is one the node writes.
+    pub const ALL: &[&str] = &[
+        DISK_FAILED,
+        DISK_RETURNED,
+        DISK_FULL,
+        SHARD_CORRUPT,
+        SHARD_MISSING,
+        CHUNK_MISMATCH,
+        CHUNK_LOST,
+        PG_AT_RISK,
+        REPAIR_STARTED,
+        REPAIR_FINISHED,
+        STORE_RECOVERED,
+        RECEIPT_REFUSED,
+        MAP_REFUSED,
+        OFFSITE_ERROR,
+        OFFSITE_LAG,
+        OFFSITE_GAP,
+        OFFSITE_REPAIR,
+        DISK_ATTENTION,
+        COMPACTION,
+        BURNIN,
+        SHARD_DISK,
+        META_RESTORED,
+        META_CORRUPT,
+    ];
 }
 
 /// What the tests know about a node's v1 store, gathered from the node's reports: `store_v1` in
 /// `/admin/status` (the map epoch, the shard disks, the metadata files), the PG engine's report,
-/// the disk monitor's rows and the disks' usage.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+/// the disk monitor's rows and the disks' usage. Each part comes from its report's own type; a
+/// report that does not answer or read is an error, never a default (ARCH27 K9-7, K13: the view
+/// read `store_v1.features`, `pgs`, `repair` and `index_digest`, which no node writes, and a
+/// node that did not answer read as one with nothing to check).
+#[derive(Debug, Clone, Default)]
 pub struct StoreStatus {
-    /// What this build of the store can do ([`feature`]).
+    /// What this build of the store can do ([`feature`]), from what its reports show.
     pub features: Vec<String>,
-    /// The newest map epoch the node accepted.
+    /// The newest map epoch the node accepted; 0 before any.
     pub map_epoch: u64,
-    /// PGs by the shards the worst chunk of each has: `"6"`, `"5"`, `"4"`, `"lost"` (below 4).
+    /// PGs by the shards the worst chunk of each has: `"6"`, `"5"`, `"4"`, `"lost"` (below 4);
+    /// empty while the PG engine has not surveyed.
     pub pgs: BTreeMap<String, u64>,
     pub disks: Vec<DiskStatus>,
     pub repair: RepairStatus,
@@ -160,71 +184,24 @@ pub struct StoreStatus {
     pub meta: MetaStatus,
 }
 
-/// Where the metadata group keeps its files on this node.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct MetaStatus {
-    /// The directory of the Raft log, the state and the snapshots (on the SSD when there is one).
-    pub primary: String,
-    /// The directory of the log's synchronous second copy (on a data disk); none without an SSD.
-    pub mirror: Option<String>,
-    /// The log's copies as the node sees them.
-    pub copies: Vec<LogCopy>,
-    /// The newest verified snapshot and the one before it.
-    pub snapshots: Snapshots,
-}
+/// Where the metadata group keeps its files on this node: the node's own type.
+pub use azlin_proto::admin_doc::MetaFiles as MetaStatus;
 
-/// One copy of the Raft log.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct LogCopy {
-    pub name: String,
-    /// Its `raft.db`.
-    pub path: String,
-    /// It failed and is left out until it is rebuilt.
-    pub failed: bool,
-    /// Writes it took (its generation).
-    pub writes: Option<u64>,
-    pub entries: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Snapshots {
-    pub current: Option<SnapshotInfo>,
-    pub previous: Option<SnapshotInfo>,
-}
-
-/// A verified snapshot: its file in the snapshot directory, the log index it covers, its hash.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct SnapshotInfo {
-    pub file: String,
-    pub index: Option<u64>,
-    pub blake3: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct DiskStatus {
     /// The data directory's name (`azlin-data3`): what `/admin/fault` takes.
     pub label: String,
     /// The disk's id in the map, once it has one.
-    #[serde(alias = "disk")]
     pub id: Option<u32>,
     /// `new`, `burn-in`, `in`, `draining`, `out` (the map's state, or the overlay's).
     pub state: String,
     pub used: u64,
     pub total: u64,
     pub failed: bool,
-    /// BLAKE3 (hex) of the canonical dump of the disk's shard index: equal before a loss and
-    /// after the rebuild from the needles.
-    pub index_digest: Option<String>,
     /// Shards on the disk.
     pub shards: u64,
     /// The shard store counted `shards` itself; a node that does not count them leaves the count
     /// to the disk monitor's row.
-    #[serde(skip)]
     pub counted: bool,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it does.
     pub burnin: Option<String>,
@@ -234,8 +211,7 @@ pub struct DiskStatus {
     pub full: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct RepairStatus {
     /// Chunks waiting for recovery or backfill.
     pub queued: u64,
@@ -279,36 +255,19 @@ impl StoreStatus {
     }
 }
 
-/// The node's v1 store status; none when it runs the block store or does not answer. Each
-/// part comes from the report that has it, so a phase's scenarios run as soon as its part exists.
-pub async fn status(n: &DevNode) -> Option<StoreStatus> {
-    let all = admin_json(n, "/admin/status").await;
-    let v1 = all.get("store_v1").filter(|v| v.is_object());
-    let pg = pg_health(n).await;
-    if v1.is_none() && pg.is_none() {
-        return None;
-    }
-    let mut st = v1.map(from_store_v1).unwrap_or_default();
+/// The node's v1 store status from its reports; an error when one of them does not answer or
+/// does not read. A node that runs the block store reports `store_v1` too, with `placed` false.
+pub async fn status(n: &DevNode) -> Result<StoreStatus, String> {
+    let all = node_status(n).await?;
+    let pg = pg_health(n).await?;
+    let mut st = from_store_v1(&all.store_v1);
     if let Some(h) = &pg {
         with_pg_health(&mut st, h, azinit::util::now());
     }
-    let life = admin_json(n, "/admin/disks/life").await;
-    let rows: Vec<DiskRow> = life
-        .get("disks")
-        .and_then(|d| serde_json::from_value(d.clone()).ok())
-        .unwrap_or_default();
-    let usage = admin_json(n, "/admin/disks").await;
-    with_disks(&mut st, &rows, &usage["disks"]);
-    Some(st)
-}
-
-/// One field of a report, its default when it is missing or has another shape, so one changed
-/// field does not hide the others.
-fn field<T: serde::de::DeserializeOwned + Default>(v: &Value, key: &str) -> T {
-    v.get(key)
-        .cloned()
-        .and_then(|x| serde_json::from_value(x).ok())
-        .unwrap_or_default()
+    let life: DiskLifeDoc = admin_doc(n, "/admin/disks/life").await?;
+    let usage: DisksDoc = admin_doc(n, "/admin/disks").await?;
+    with_disks(&mut st, &life.disks, &usage);
+    Ok(st)
 }
 
 fn add_feature(st: &mut StoreStatus, f: &str) {
@@ -317,31 +276,36 @@ fn add_feature(st: &mut StoreStatus, f: &str) {
     }
 }
 
-/// The `store_v1` object, field by field. Placed storage that is on stands for the shard store,
-/// mode (b) and its sessions; a mirrored log or a verified snapshot for the metadata
-/// protections.
-pub fn from_store_v1(v: &Value) -> StoreStatus {
+/// The `store_v1` part. Placed storage that is on stands for the shard store, mode (b) and its
+/// sessions; a mirrored log or a verified snapshot for the metadata protections.
+pub fn from_store_v1(v: &StoreV1) -> StoreStatus {
     let mut st = StoreStatus {
-        features: field(v, "features"),
-        map_epoch: v["map_epoch"].as_u64().unwrap_or(0),
-        pgs: field(v, "pgs"),
-        disks: v["disks"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|d| {
-                        let mut disk: DiskStatus = serde_json::from_value(d.clone()).ok()?;
-                        disk.counted = d.get("shards").is_some_and(Value::is_u64);
-                        Some(disk)
-                    })
-                    .collect()
+        features: Vec::new(),
+        map_epoch: v.map_epoch.unwrap_or(0),
+        pgs: BTreeMap::new(),
+        disks: v
+            .disks
+            .iter()
+            .flatten()
+            .map(|d| DiskStatus {
+                label: d.label.clone(),
+                id: Some(d.disk),
+                state: String::new(),
+                used: 0,
+                total: 0,
+                failed: d.failed,
+                shards: d.shards.unwrap_or(0),
+                counted: d.shards.is_some(),
+                burnin: d.burnin.clone(),
+                puts: d.puts,
+                full: d.full,
             })
-            .unwrap_or_default(),
-        repair: field(v, "repair"),
-        offsite: field(v, "offsite"),
-        meta: field(v, "meta"),
+            .collect(),
+        repair: RepairStatus::default(),
+        offsite: Some(v.offsite.clone()),
+        meta: v.meta.clone(),
     };
-    if v["placed"].as_bool().unwrap_or(false) {
+    if v.placed {
         // placed storage takes servers in by the map: every server of a map without named voters
         // votes in the metadata group, a new one is added by its leader
         for f in [
@@ -359,19 +323,17 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
     if !st.meta.copies.is_empty() || st.meta.snapshots.current.is_some() {
         add_feature(&mut st, feature::META_PROTECT);
     }
-    if st.offsite.as_ref().is_some_and(|o| o.target.is_some()) {
+    if v.offsite.target.is_some() {
         add_feature(&mut st, feature::OFFSITE);
     }
     // the delete queues' pass reports itself (M31): GC runs, `/admin/gc-now` asks for a pass
-    if v.get("gc").is_some_and(Value::is_object) {
-        add_feature(&mut st, feature::GC);
-    }
+    add_feature(&mut st, feature::GC);
     st
 }
 
 /// Each disk's shards and state from the disk monitor's rows, its usage from `/admin/disks`; a
 /// monitor that reports rows stands for the disk lifecycle.
-pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
+pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &DisksDoc) {
     // the shard store's own count (each status request) is newer than the monitor's row (each
     // look); the row's stands for the disks the store did not count
     for row in rows {
@@ -401,12 +363,11 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
             };
         }
     }
-    for u in usage.as_array().map(Vec::as_slice).unwrap_or_default() {
-        let label = u["label"].as_str().unwrap_or_default();
-        if let Some(d) = st.disks.iter_mut().find(|d| d.label == label) {
-            d.used = u["used"].as_u64().unwrap_or(d.used);
-            d.total = u["total"].as_u64().unwrap_or(d.total);
-            d.failed |= u["failed"].as_bool().unwrap_or(false);
+    for u in &usage.disks {
+        if let Some(d) = st.disks.iter_mut().find(|d| d.label == u.label) {
+            d.used = u.used;
+            d.total = u.total;
+            d.failed |= u.failed;
         }
     }
     if !rows.is_empty() {
@@ -415,20 +376,19 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
 }
 
 /// The node's disk monitor's row for the data disk `label` (`/admin/disks/life`): its life,
-/// the rules' verdict with the reasons, the live shards a drain still has to move.
-pub async fn disk_life(n: &DevNode, label: &str) -> Option<DiskRow> {
-    let v = admin_json(n, "/admin/disks/life").await;
-    let rows: Vec<DiskRow> = serde_json::from_value(v.get("disks")?.clone()).ok()?;
-    rows.into_iter().find(|r| r.label == label)
+/// the rules' verdict with the reasons, the live shards a drain still has to move. None while
+/// the monitor does not report the disk; an error when the node does not answer.
+pub async fn disk_life(n: &DevNode, label: &str) -> Result<Option<DiskRow>, String> {
+    let v: DiskLifeDoc = admin_doc(n, "/admin/disks/life").await?;
+    Ok(v.disks.into_iter().find(|r| r.label == label))
 }
 
-/// The PG engine's report (`/admin/pg/status`); none without an engine working under a map,
-/// which is what a block-store node has.
-pub async fn pg_health(n: &DevNode) -> Option<PgHealth> {
-    let v = admin_json(n, "/admin/pg/status").await;
-    serde_json::from_value::<PgHealth>(v)
-        .ok()
-        .filter(|h| h.epoch.is_some())
+/// The PG engine's report (`/admin/pg/status`); None without an engine working under a map,
+/// which is what a block-store node has; an error when the node does not answer or its report
+/// does not read.
+pub async fn pg_health(n: &DevNode) -> Result<Option<PgHealth>, String> {
+    let h: PgHealth = admin_doc(n, "/admin/pg/status").await?;
+    Ok(Some(h).filter(|h| h.epoch.is_some()))
 }
 
 /// Takes the PG counts, the repair figures and the features the engine stands for from its
@@ -460,52 +420,42 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
     }
 }
 
-/// Whether the environment runs the v1 store (its first node reports `store_v1`).
-pub async fn is_v1(dev: &DevView) -> bool {
-    match dev.nodes.first() {
-        Some(n) => runs_v1(
-            &admin_json(n, "/admin/status").await,
-            pg_health(n).await.is_some(),
-        ),
-        None => false,
-    }
+/// Whether the environment runs the v1 store (its first node runs placed storage or its PG
+/// engine reports under a map); an error when it does not answer.
+pub async fn is_v1(dev: &DevView) -> Result<bool, String> {
+    let Some(n) = dev.nodes.first() else {
+        return Err("the environment has no node".into());
+    };
+    let all = node_status(n).await?;
+    Ok(runs_v1(&all, pg_health(n).await?.is_some()))
 }
 
-/// Whether a node runs the v1 store, from its `/admin/status` (`all`: every node reports
-/// `store_v1`, a block-store node with `placed` false) and whether its PG engine reports under a
-/// map (`pg`).
-pub fn runs_v1(all: &Value, pg: bool) -> bool {
-    all["store_v1"]["placed"].as_bool().unwrap_or(false) || pg
+/// Whether a node runs the v1 store, from its `/admin/status` (`store_v1.placed`) and whether
+/// its PG engine reports under a map (`pg`).
+pub fn runs_v1(all: &NodeAdminStatus, pg: bool) -> bool {
+    all.store_v1.placed || pg
 }
 
-/// The map a node holds, from `/admin/status` `cluster_map`: its epoch and hash, and whether the
-/// node can use it (a verified map is installed).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct HeldMap {
-    pub cluster: String,
-    pub epoch: Option<u64>,
-    pub hash: Option<String>,
-    pub usable: bool,
-}
+/// The map a node holds, from `/admin/status` `cluster_map`: the node's own type.
+pub use azlin_proto::admin_doc::HeldMap;
 
-pub async fn held_map(n: &DevNode) -> HeldMap {
-    let v = admin_json(n, "/admin/status").await;
-    v.get("cluster_map")
-        .cloned()
-        .and_then(|m| serde_json::from_value(m).ok())
-        .unwrap_or_default()
+/// The map node `n` holds; None before it holds one (no placed storage); an error when the node
+/// does not answer.
+pub async fn held_map(n: &DevNode) -> Result<Option<HeldMap>, String> {
+    Ok(node_status(n).await?.cluster_map)
 }
 
 /// The features of `needs` that some node of the environment does not report. A node that
-/// holds a usable signed map has placement's map side even before it reports `store_v1`.
+/// holds a usable signed map has placement's map side even before it reports `store_v1`. A node
+/// that does not answer misses every feature it was asked for.
 pub async fn missing_features(dev: &DevView, needs: &[&str]) -> Vec<String> {
     let mut missing = Vec::new();
     for n in &dev.nodes {
-        let st = status(n).await.unwrap_or_default();
-        let map = held_map(n).await;
+        let st = status(n).await.ok();
+        let usable = held_map(n).await.ok().flatten().is_some_and(|m| m.usable);
         for f in needs {
-            let has = st.has(f) || (*f == feature::PLACEMENT && map.usable);
+            let has = st.as_ref().is_some_and(|st| st.has(f))
+                || (*f == feature::PLACEMENT && usable);
             if !has && !missing.iter().any(|m: &String| m == f) {
                 missing.push(f.to_string());
             }
@@ -514,27 +464,35 @@ pub async fn missing_features(dev: &DevView, needs: &[&str]) -> Vec<String> {
     missing
 }
 
-/// The data disks of a node: from its store status, else its `azlin-data*` directories.
-pub async fn disk_labels(n: &DevNode) -> Vec<String> {
-    if let Some(st) = status(n).await {
+/// The data disks of a node: from its store status, else its `azlin-data*` directories; an
+/// error when neither names one (a scenario over no disk would inject nothing).
+pub async fn disk_labels(n: &DevNode) -> Result<Vec<String>, String> {
+    let status = status(n).await;
+    if let Ok(st) = &status {
         if !st.disks.is_empty() {
-            return st.labels();
+            return Ok(st.labels());
         }
     }
-    let mut labels: Vec<String> = std::fs::read_dir(&n.dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| e.file_name().to_str().map(String::from))
-                .filter(|name| name.starts_with("azlin-data"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let rd = std::fs::read_dir(&n.dir).map_err(|e| format!("{}: {e}", n.dir))?;
+    let mut labels: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|name| name.starts_with("azlin-data"))
+        .collect();
     labels.sort_by_key(|l| {
         l.trim_start_matches("azlin-data")
             .parse::<u32>()
             .unwrap_or(u32::MAX)
     });
-    labels
+    if labels.is_empty() {
+        return Err(format!(
+            "{}: no data disk in its status ({}) nor in {}",
+            n.name,
+            status.err().unwrap_or_else(|| "none listed".into()),
+            n.dir
+        ));
+    }
+    Ok(labels)
 }
 
 /// Sets one disk's fault through `/admin/fault`.
@@ -550,16 +508,20 @@ pub async fn wait_settled(dev: &DevView, epoch: u64, timeout: Duration) -> Resul
         let mut waiting = Vec::new();
         for n in &dev.nodes {
             match pg_health(n).await {
-                Some(h) if h.settled && h.epoch.is_some_and(|e| e >= epoch) => {}
-                Some(h) => waiting.push(format!(
+                Ok(Some(h)) if h.settled && h.epoch.is_some_and(|e| e >= epoch) => {}
+                Ok(Some(h)) => waiting.push(format!(
                     "{}: epoch {:?}, {} groups to work on, {} bytes left",
                     n.name,
                     h.epoch,
                     h.backlog.values().sum::<u64>(),
                     h.bytes_left
                 )),
-                None => waiting.push(format!("{}: no report", n.name)),
+                Ok(None) => waiting.push(format!("{}: no PG engine under a map", n.name)),
+                Err(e) => waiting.push(e),
             }
+        }
+        if dev.nodes.is_empty() {
+            return Err("the environment has no node".into());
         }
         if waiting.is_empty() {
             return Ok(format!("settled under epoch {epoch} or later"));
@@ -571,25 +533,58 @@ pub async fn wait_settled(dev: &DevView, epoch: u64, timeout: Duration) -> Resul
     }
 }
 
-/// Waits until no PG of any node is below `min` shards (6: fully healed) and none is lost.
+/// Waits until no PG of any node is below `min` shards (6: fully healed) and none is lost, as a
+/// survey that finished after this call saw it, with no chunk still being written. A survey from
+/// before the fault healed read 6 of 6 and passed (ARCH27 K13, the root of R07's check), and the
+/// engine counts a chunk younger than 70 s as in flight, not in the histogram (I5 could not see
+/// them): a node's report counts once `survey_at` is after the call and `in_flight` is 0.
 pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<String, String> {
+    let since = azinit::util::now();
     let deadline = tokio::time::Instant::now() + timeout;
+    if dev.nodes.is_empty() {
+        return Err("the environment has no node".into());
+    }
     loop {
+        // a pass now, so a survey after `since` comes
+        let _ = super::dev_helpers::kick_repair(dev).await;
         let mut worst = Vec::new();
         let mut done = true;
         for n in &dev.nodes {
-            let Some(st) = status(n).await else {
-                done = false;
-                worst.push(format!("{}: no store_v1 status", n.name));
-                continue;
+            let h = match pg_health(n).await {
+                Ok(Some(h)) => h,
+                Ok(None) => {
+                    done = false;
+                    worst.push(format!("{}: no PG engine under a map", n.name));
+                    continue;
+                }
+                Err(e) => {
+                    done = false;
+                    worst.push(e);
+                    continue;
+                }
             };
+            if !h.survey_at.is_some_and(|t| t > since) {
+                done = false;
+                worst.push(format!(
+                    "{}: no survey since {since} (last {:?})",
+                    n.name, h.survey_at
+                ));
+                continue;
+            }
+            if h.in_flight > 0 {
+                done = false;
+                worst.push(format!("{}: {} chunks in flight", n.name, h.in_flight));
+                continue;
+            }
+            let mut st = StoreStatus::default();
+            with_pg_health(&mut st, &h, azinit::util::now());
             let below: u64 = match min {
                 6 => st.degraded(),
                 5 => st.pgs_at("4") + st.pgs_at("lost"),
                 _ => st.pgs_at("lost"),
             };
-            // no histogram yet: the engine has not surveyed since the start, nothing is known
-            if below > 0 || st.pgs.is_empty() {
+            let surveyed: u64 = h.histogram.pgs.iter().sum();
+            if below > 0 || surveyed == 0 {
                 done = false;
             }
             worst.push(format!("{}: {:?}", n.name, st.pgs));
@@ -604,7 +599,6 @@ pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<Strin
                 worst.join("; ")
             ));
         }
-        let _ = super::dev_helpers::kick_repair(dev).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
@@ -693,6 +687,16 @@ pub async fn open_alerts_at(_dev: &DevView, now: i64) -> Result<Vec<String>, Str
     Ok(ids)
 }
 
+/// Every alert the watcher has open at `now`, by its key (`pg-at-risk:n1`), none merged: two
+/// alerts of one class are two here ([`open_alerts_at`] lists the classes).
+pub async fn open_alert_keys_at(now: i64) -> Result<Vec<String>, String> {
+    let ops = super::chaos::ops_for_dev().map_err(|e| e.to_string())?;
+    let w = azlin_proto::watcher::run_once(&ops.ctl.client, now, Some(ops.down_secs))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(w.opened.iter().chain(&w.open).map(|a| a.key()).collect())
+}
+
 /// The watcher opens an alert of class `id` within `timeout`.
 pub async fn expect_alert(dev: &DevView, id: &str, timeout: Duration) -> Result<String, String> {
     if azlin_proto::alerts::Class::from_id(id).is_none() {
@@ -733,34 +737,82 @@ pub async fn expect_no_page(dev: &DevView) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// ARCH27 K9-8, K9-10: the scenarios waited for kinds nothing writes (`pg_degraded`,
+    /// `disk_refused`, `chunk_lost`, `quota_refused`) or for `disk`, any of 28 emitters. Each
+    /// kind they name is one the node writes.
+    #[test]
+    fn every_kind_the_scenarios_wait_for_is_one_the_node_writes() {
+        use azlin_proto::events::{EventKind, Origin};
+        for named in kind::ALL {
+            for k in named.split('|') {
+                let kind = EventKind::parse(k).unwrap_or_else(|| panic!("{k} is no EventKind"));
+                assert_eq!(kind.origin(), Origin::Node, "{k}");
+                assert_ne!(kind, EventKind::Disk, "`disk` matches any of the disk monitor's notes");
+            }
+        }
+    }
+
     use super::*;
+    use azlin_proto::admin_doc::{
+        DiskUsage, IndexOpened, LogCopy, ReadStats, ShardDiskStats, SnapshotInfo, Snapshots,
+    };
     use azlin_proto::pghealth::Priority;
+
+    fn shard_disk(disk: u32, label: &str, puts: u64, shards: Option<u64>) -> ShardDiskStats {
+        ShardDiskStats {
+            disk,
+            label: label.into(),
+            failed: false,
+            full: false,
+            queued_bytes: 0,
+            puts,
+            written_bytes: 0,
+            batches: 0,
+            index_on_hdd: None,
+            opened: IndexOpened::Kept,
+            read: ReadStats::default(),
+            burnin: None,
+            shards,
+        }
+    }
 
     /// The node's reports as the phases write them make one status: the shard store's disks
     /// with their ids, puts and burn-in verdicts, the metadata files, the features they stand
     /// for, and the monitor's live shards and states with the disks' usage.
     #[test]
     fn the_reports_of_the_phases_make_one_status() {
-        let offsite = OffsiteStatus {
-            target: Some("http://127.0.0.1:8797/".into()),
+        let mut second = shard_disk(2, "azlin-data2", 0, None);
+        second.burnin = Some("no burn-in marker".into());
+        let v1 = StoreV1 {
+            map_epoch: Some(4),
+            placed: true,
+            disks: Some(vec![shard_disk(1, "azlin-data1", 9, None), second]),
+            meta: MetaStatus {
+                primary: "/m".into(),
+                mirror: Some("/d1/meta".into()),
+                copies: vec![LogCopy {
+                    name: "ssd".into(),
+                    path: "/m/raft.db".into(),
+                    failed: false,
+                    writes: Some(3),
+                    entries: Some(10),
+                }],
+                snapshots: Snapshots {
+                    current: Some(SnapshotInfo {
+                        file: "snap-1".into(),
+                        index: Some(7),
+                        blake3: Some("ab".into()),
+                    }),
+                    previous: None,
+                },
+            },
+            offsite: OffsiteStatus {
+                target: Some("http://127.0.0.1:8797/".into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
-        let v1 = json!({
-            "map_epoch": 4,
-            "placed": true,
-            "disks": [
-                {"disk": 1, "label": "azlin-data1", "failed": false, "full": false, "puts": 9,
-                 "opened": "clean", "read": {"queued": 0}, "burnin": null},
-                {"disk": 2, "label": "azlin-data2", "puts": 0, "burnin": "no burn-in marker"}
-            ],
-            "meta": {
-                "primary": "/m",
-                "mirror": "/d1/meta",
-                "copies": [{"name": "ssd", "path": "/m/raft.db", "failed": false, "writes": 3, "entries": 10}],
-                "snapshots": {"current": {"file": "snap-1", "index": 7, "blake3": "ab"}, "previous": null}
-            },
-            "offsite": offsite
-        });
         let mut st = from_store_v1(&v1);
         assert_eq!(st.map_epoch, 4);
         assert_eq!(st.disks.len(), 2);
@@ -778,15 +830,12 @@ mod tests {
             feature::META_SSD,
             feature::META_PROTECT,
             feature::OFFSITE,
+            feature::GC,
         ] {
             assert!(st.has(f), "{f}");
         }
         assert_eq!(st.offsite.as_ref().and_then(|o| o.lag_secs), None);
         assert!(!st.has(feature::LIFECYCLE));
-        // the delete queues' pass is GC (M31), reported before its first pass too
-        assert!(!st.has(feature::GC));
-        let gc = from_store_v1(&json!({"gc": {"every_secs": 300, "last": null}}));
-        assert!(gc.has(feature::GC));
         let rows: Vec<DiskRow> = serde_json::from_value(json!([
             {"node_id": 1, "tag": "t1", "label": "azlin-data1", "dev": "/x", "lifecycle": "serving",
              "map_disk": 1, "map_state": "in", "live": 40, "updated_at": 5},
@@ -794,7 +843,17 @@ mod tests {
              "updated_at": 5}
         ]))
         .unwrap();
-        let usage = json!([{"label": "azlin-data1", "used": 10, "total": 100, "failed": false}]);
+        let usage = DisksDoc {
+            disks: vec![DiskUsage {
+                label: "azlin-data1".into(),
+                dir: "/d1".into(),
+                failed: false,
+                evacuating: false,
+                used: 10,
+                total: 100,
+            }],
+            ..Default::default()
+        };
         with_disks(&mut st, &rows, &usage);
         let d1 = st.disk("azlin-data1").unwrap();
         assert_eq!(
@@ -805,14 +864,13 @@ mod tests {
         assert_eq!((d3.state.as_str(), d3.id), ("untested", None));
         assert!(st.has(feature::LIFECYCLE));
         // a store that counts its shards on each status request is newer than the monitor's look
-        let mut counted =
-            from_store_v1(&json!({"disks": [{"disk": 1, "label": "azlin-data1", "shards": 7}]}));
+        let counted = StoreV1 {
+            disks: Some(vec![shard_disk(1, "azlin-data1", 0, Some(7))]),
+            ..Default::default()
+        };
+        let mut counted = from_store_v1(&counted);
         with_disks(&mut counted, &rows, &usage);
         assert_eq!(counted.disk("azlin-data1").map(|d| d.shards), Some(7));
-        // a field of another shape leaves the rest
-        let odd =
-            from_store_v1(&json!({"map_epoch": null, "meta": 7, "disks": [1, {"label": "a"}]}));
-        assert_eq!((odd.map_epoch, odd.disks.len()), (0, 1));
     }
 
     /// Every node reports `store_v1`, a block-store node with `placed` false: only a node that
@@ -821,12 +879,12 @@ mod tests {
     /// healing as empty placement groups.
     #[test]
     fn only_a_node_running_placed_storage_is_a_v1_node() {
-        let block = json!({"store_v1": {"map_epoch": null, "placed": false, "disks": null}});
+        let block = NodeAdminStatus::default();
         assert!(!runs_v1(&block, false));
-        let placed = json!({"store_v1": {"map_epoch": 1, "placed": true, "disks": []}});
+        let mut placed = NodeAdminStatus::default();
+        placed.store_v1.placed = true;
         assert!(runs_v1(&placed, false));
         assert!(runs_v1(&block, true), "a PG engine under a map");
-        assert!(!runs_v1(&json!({}), false));
     }
 
     /// The PG engine's report becomes the counts and figures the scenarios read: PGs below 4 of 6
