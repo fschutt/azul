@@ -492,6 +492,13 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
         .unwrap_or("")
         .trim()
         .to_string();
+    // a permission for another version is told apart from one no trusted key signed (the
+    // rollback drill checks each refusal by its reason)
+    let named = permission.split_whitespace().nth(2).unwrap_or_default();
+    if permission.starts_with("azlin-downgrade-v1 ") && !named.is_empty() && named != version {
+        let why = format!("permission: it is for {named}, not for {version}");
+        return Err(AdminError::BadRequest(why));
+    }
     let keys = super::upgrade::trusted_release_keys(&node.cfg.dev.release_pubkeys);
     if let Err(e) = azlin_proto::release::verify_downgrade(&keys, &version, &permission) {
         let why = format!(

@@ -137,12 +137,19 @@ async fn stays_on(ctl: &Ctl, version: &str, nodes: usize, window: Duration) -> R
 }
 
 /// How many of `a`'s warnings say a node refused the downgrade permission (each node answers
-/// `POST /admin/allow-downgrade` itself).
-fn refusals(a: &crate::ctl::out::Action) -> usize {
+/// `POST /admin/allow-downgrade` itself), for the reason `why` names (TESTREVIEW27
+/// chaos_ops.rs:141): any error was counted before, so a forgery refused for a lost connection
+/// passed as refused for its signature.
+fn refusals(a: &crate::ctl::out::Action, why: &str) -> usize {
     a.warnings
         .iter()
-        .filter(|w| w.contains("the downgrade was not allowed"))
+        .filter(|w| w.contains("the downgrade was not allowed") && w.contains(why))
         .count()
+}
+
+/// Any refusal of the downgrade at all, whatever its reason.
+fn any_refusals(a: &crate::ctl::out::Action) -> usize {
+    refusals(a, "")
 }
 
 /// `release-rollback`: two ordered test releases roll out one after the other; `azctl rollback` to
@@ -213,23 +220,26 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
                 azlin_proto::random_bytes(&mut seed);
                 let stranger = ed25519_dalek::SigningKey::from_bytes(&seed);
                 let other = format!("v{major}.0");
+                // each refused for its own reason, in the node's own words
                 let forged = [
                     (
                         "signed by a key no node trusts".to_string(),
                         azlin_proto::release::sign_downgrade(&stranger, &old),
+                        "bad signature".to_string(),
                     ),
                     (
                         format!("signed by the release key for {other}"),
                         azlin_proto::release::sign_downgrade(&key, &other),
+                        format!("it is for {other}, not for {old}"),
                     ),
                 ];
                 let mut said = Vec::new();
-                for (what, permission) in &forged {
+                for (what, permission, why) in &forged {
                     let permission = Some(permission.as_str());
                     let a = release::rollback(ops, &old, None, permission, false, true)
                         .await
                         .map_err(|e| format!("{e:#}"))?;
-                    let refused = refusals(&a);
+                    let refused = refusals(&a, why);
                     expect(
                         refused == n,
                         format!(
@@ -258,7 +268,7 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
                 // the control of the forgeries above: their refusals were the nodes' answers,
                 // not an admin port that answers nobody
                 expect(
-                    refusals(&a) == 0,
+                    any_refusals(&a) == 0,
                     format!("a valid permission was refused: {:?}", a.warnings),
                 )?;
                 all_on(&ctl, &old, n, Duration::from_secs(120)).await
