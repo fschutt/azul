@@ -451,7 +451,8 @@ pub async fn token_give(
     let token = if local {
         let seed = super::control::jwt_seed(env)
             .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}")))?;
-        let ends = azinit::util::now().saturating_add(upkeep::NODE_TOKEN_DAYS.secs().to_i64());
+        let days = super::control::seed_token_days(&ctl.url);
+        let ends = azinit::util::now().saturating_add(days.secs().to_i64());
         // the node's tables alone, as the Platform API mints it (C04)
         super::control::mint_node_jwt(&seed, ends, n.name.as_str())?
     } else {

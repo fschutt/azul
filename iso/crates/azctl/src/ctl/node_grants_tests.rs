@@ -154,3 +154,21 @@ fn c04_a_nodes_control_poll_runs_on_its_grants_and_nothing_beyond_them() {
         },
     );
 }
+
+/// ARCH27 C17: node tokens from Turso live a week, but the local stack's come from its seed and
+/// no upkeep renews them: they keep a year there, and a week on a self-hosted sqld elsewhere.
+#[test]
+fn c17_a_seed_token_keeps_a_year_on_this_computer_and_a_week_elsewhere() {
+    assert_eq!(seed_token_days("libsql://127.0.0.1:18080?tls=0").get(), 365);
+    assert_eq!(seed_token_days("http://localhost:8080").get(), 365);
+    assert_eq!(seed_token_days("http://[::1]:8080").get(), 365);
+    assert_eq!(
+        seed_token_days("http://[2001:db8::1]:8080"),
+        azlin_token::upkeep::NODE_TOKEN_DAYS
+    );
+    assert_eq!(
+        seed_token_days("libsql://sqld.example.org"),
+        azlin_token::upkeep::NODE_TOKEN_DAYS
+    );
+    assert_eq!(azlin_token::upkeep::NODE_TOKEN_DAYS.get(), 7);
+}

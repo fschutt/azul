@@ -1249,8 +1249,8 @@ impl Ctl {
             // the node's tables alone, as Turso's Platform API mints it (C04)
             None => jwt_seed(&self.env)
                 .map(|s| {
-                    let days = i64::from(azlin_token::upkeep::NODE_TOKEN_DAYS);
-                    mint_node_jwt(&s, now() + days * 86_400, name)
+                    let days = seed_token_days(&self.url);
+                    mint_node_jwt(&s, now().saturating_add(days.secs().to_i64()), name)
                 })
                 .transpose()?
                 .unwrap_or_default(),
@@ -1825,6 +1825,28 @@ pub fn mint_jwt(seed: &Seed, access: &str, exp: i64, sub: Option<&str>) -> anyho
         },
     )
 }
+
+/// How long a node's token from the environment's JWT seed lives: on this computer's own
+/// database (the local stack, which no upkeep renews and nobody fences) a year, as azctl's own;
+/// on a self-hosted sqld elsewhere as long as Turso's ([`azlin_token::upkeep::NODE_TOKEN_DAYS`],
+/// ARCH27 C17: a fenced node's token reaches its tables until it ends).
+pub fn seed_token_days(control_url: &str) -> Days {
+    let rest = control_url
+        .split_once("://")
+        .map_or(control_url, |(_, r)| r);
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => rest.split(['/', ':', '?']).next().unwrap_or(""),
+    };
+    if matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        LOCAL_NODE_TOKEN_DAYS
+    } else {
+        azlin_token::upkeep::NODE_TOKEN_DAYS
+    }
+}
+
+/// [`seed_token_days`] on this computer's own database.
+pub const LOCAL_NODE_TOKEN_DAYS: Days = Days::new(365);
 
 /// A node's token from the environment's JWT seed (a local environment): the node's tables
 /// alone, the permissions Turso's Platform API mints a node's token with on Turso Cloud
