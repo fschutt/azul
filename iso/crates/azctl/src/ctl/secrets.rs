@@ -57,6 +57,21 @@ fn recipients(repo: &Path) -> anyhow::Result<Vec<age::x25519::Recipient>> {
         .collect()
 }
 
+/// The repo's `.age-recipients` before a recipient is added: empty when the file is not there (a
+/// new repo). Any other failure (EACCES, EIO, bad UTF-8) is an error and nothing is written
+/// (K5-7: read as empty, the file was overwritten with the one new key, every secret was
+/// re-encrypted to it, committed and pushed, and every other recipient was locked out).
+fn existing_recipients(rec: &Path) -> anyhow::Result<String> {
+    match std::fs::read_to_string(rec) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(anyhow::anyhow!(
+            "{}: {e}; nothing was changed",
+            rec.display()
+        )),
+    }
+}
+
 /// The repo's recipients as written (`age1...`, each checked): what a server encrypts its daily
 /// export of the control database to (node.toml's `[offsite] recipients`).
 pub fn recipient_lines(repo: &Path) -> anyhow::Result<Vec<String>> {
@@ -296,7 +311,7 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
         std::fs::create_dir_all(repo.join(sub))?;
     }
     let rec = repo.join(".age-recipients");
-    let existing = std::fs::read_to_string(&rec).unwrap_or_default();
+    let existing = existing_recipients(&rec)?;
     if !existing.lines().any(|l| l.trim() == pubkey) {
         replace(&rec, format!("{existing}{pubkey}\n").as_bytes())?;
     }
@@ -585,7 +600,7 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
         opened.push((entry, plain));
     }
     let rec = repo.join(".age-recipients");
-    let existing = std::fs::read_to_string(&rec).unwrap_or_default();
+    let existing = existing_recipients(&rec)?;
     if !existing.lines().any(|l| l.trim() == pubkey) {
         replace(&rec, format!("{existing}{pubkey}\n").as_bytes())?;
     }
@@ -1934,6 +1949,35 @@ mod tests {
 
     use super::super::test_io::Captured;
     use super::*;
+
+    /// K5-7: a `.age-recipients` that exists but does not read (here: not UTF-8; EACCES and EIO
+    /// alike) stops the layout before anything is written. Before the fix it read as empty, the
+    /// file was overwritten with the one new key, and every secret was then encrypted to it alone.
+    #[test]
+    fn k5_7_unreadable_recipients_are_never_overwritten_with_one_key() {
+        let repo = tempfile::tempdir().unwrap();
+        let rec = repo.path().join(".age-recipients");
+        let others = b"age1others\n\xff\xfe\n".to_vec();
+        std::fs::write(&rec, &others).unwrap();
+        let new_key = age::x25519::Identity::generate().to_public().to_string();
+        let r = lay_out(repo.path(), &new_key);
+        let e = r
+            .err()
+            .expect("K5-7: unreadable recipients were taken as none");
+        assert!(e.to_string().contains("nothing was changed"), "{e:#}");
+        assert_eq!(
+            std::fs::read(&rec).unwrap(),
+            others,
+            "K5-7: the recipients file was written over"
+        );
+        // a repo without the file is a new one: the key is its first recipient
+        let fresh = tempfile::tempdir().unwrap();
+        assert_eq!(
+            existing_recipients(&fresh.path().join(".age-recipients")).unwrap(),
+            "",
+            "setup: absent is a new repo"
+        );
+    }
 
     #[test]
     fn no_template_is_a_provider_s_whose_secrets_come_with_the_provider() {
