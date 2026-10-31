@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{CertStatus, TlsStatus};
 use azlin_proto::control::{TlsCert, TlsDomainCert};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::node_toml::Tls as TlsConfig;
@@ -28,7 +29,6 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
-use serde_json::json;
 
 use crate::util::http::host_of;
 
@@ -445,33 +445,37 @@ impl BlockCert {
     }
 
     /// `/admin/status` `tls`: whether a certificate is served, until when, its fingerprint, and why
-    /// the last row was refused.
-    pub fn status(&self, now: i64) -> serde_json::Value {
+    /// the last row was refused (node.toml's `enabled` and `plain_port` are the node's to fill).
+    pub fn status(&self, now: i64) -> TlsStatus {
         let refused = self
             .refused
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let one = |l: Option<&Loaded>, refused: Option<String>| match l {
-            Some(l) => json!({
-                "loaded": true,
-                "expired": l.not_after <= now,
-                "not_after": l.not_after,
-                "expires_in_days": (l.not_after - now).div_euclid(86_400),
-                "fingerprint": l.fingerprint,
-                "names": l.names,
-                "refused": refused,
-            }),
-            None => json!({ "loaded": false, "refused": refused }),
+            Some(l) => CertStatus {
+                loaded: true,
+                expired: Some(l.not_after <= now),
+                not_after: Some(l.not_after),
+                expires_in_days: Some((l.not_after - now).div_euclid(86_400)),
+                fingerprint: Some(l.fingerprint.clone()),
+                names: Some(l.names.clone()),
+                refused,
+            },
+            None => CertStatus {
+                loaded: false,
+                refused,
+                ..CertStatus::default()
+            },
         };
-        let mut v = one(self.loaded().as_ref(), refused);
+        let block = one(self.loaded().as_ref(), refused);
         let loaded = self.loaded_domains();
         let refused = self
             .domains_refused
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let mut domains = serde_json::Map::new();
+        let mut domains = std::collections::BTreeMap::new();
         for d in loaded.iter().map(|(d, _)| d).chain(refused.keys()) {
             let l = loaded.iter().find(|(x, _)| x == d).map(|(_, l)| l);
             domains.insert(d.clone(), one(l, refused.get(d).cloned()));
@@ -484,12 +488,19 @@ impl BlockCert {
                 .clone();
             one(self.own().as_ref(), own_refused)
         };
-        // insert, never index: a Value index panics on a non-object (n12)
-        if let Some(o) = v.as_object_mut() {
-            o.insert("domains".into(), serde_json::Value::Object(domains));
-            o.insert("own".into(), own);
+        TlsStatus {
+            loaded: block.loaded,
+            expired: block.expired,
+            not_after: block.not_after,
+            expires_in_days: block.expires_in_days,
+            fingerprint: block.fingerprint,
+            names: block.names,
+            refused: block.refused,
+            domains,
+            own,
+            enabled: false,
+            plain_port: None,
         }
-        v
     }
 }
 
@@ -670,7 +681,7 @@ mod tests {
             loaded.fingerprint,
             azlin_proto::hex(&azlin_proto::sha256(&second.der))
         );
-        assert_eq!(certs.status(now())["loaded"], true);
+        assert!(certs.status(now()).loaded);
     }
 
     #[tokio::test]
@@ -702,7 +713,7 @@ mod tests {
             shared.der,
             "a name its own does not cover: the shared one"
         );
-        assert_eq!(certs.status(now())["own"]["loaded"], true);
+        assert!(certs.status(now()).own.loaded);
     }
 
     #[tokio::test]
@@ -774,7 +785,7 @@ mod tests {
         let put_back = certs.install_own(&older, own.key_pem.as_bytes(), &names(), &roots, now());
         assert!(put_back.is_err(), "{put_back:?}");
         assert_eq!(certs.own().unwrap().not_after, served);
-        assert!(certs.status(now())["own"]["refused"].is_string());
+        assert!(certs.status(now()).own.refused.is_some());
     }
 
     #[test]
@@ -844,10 +855,11 @@ mod tests {
         );
         assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, block.der);
         assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, block.der);
-        assert_eq!(
-            certs.status(now())["domains"]["failover.test"]["loaded"],
-            true
-        );
+        assert!(certs
+            .status(now())
+            .domains
+            .get("failover.test")
+            .is_some_and(|d| d.loaded));
         // a failover certificate that does not cover the node's name there is refused
         let wrong = leaf(&ca, &["*.elsewhere.test"], later());
         let base = row(&block_key, &wrong);
@@ -900,8 +912,8 @@ mod tests {
         }
         let st = certs.status(now());
         assert!(
-            st["refused"].as_str().is_some(),
-            "the last refusal is in the status: {st}"
+            st.refused.is_some(),
+            "the last refusal is in the status: {st:?}"
         );
         assert_eq!(
             certs.loaded().unwrap().fingerprint,

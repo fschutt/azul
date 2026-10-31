@@ -22,9 +22,9 @@
 
 use std::net::Ipv4Addr;
 
+use azlin_proto::admin_doc::{FirewallState, FirewallStatus};
 use azlin_proto::netops::parse_cidr4;
 use azlin_proto::node_toml::NodeToml;
-use serde_json::{json, Value};
 
 /// The nf_tables table (family inet: IPv4 and IPv6 in one).
 pub const TABLE: &str = "azlin";
@@ -787,25 +787,34 @@ impl Firewall {
         }
     }
 
-    /// `firewall` in the status file (`/admin/status` `net.firewall`): `state` is `off`, `on` or
-    /// `failed`.
-    pub fn status_json(&self) -> Value {
+    /// `firewall` in the status file (`/admin/status` `net.firewall`).
+    pub fn status(&self) -> FirewallStatus {
         let state = match (self.enabled, self.applied) {
-            (false, _) => "off",
-            (true, true) => "on",
-            (true, false) => "failed",
+            (false, _) => FirewallState::Off,
+            (true, true) => FirewallState::On,
+            (true, false) => FirewallState::Failed,
         };
-        json!({
-            "state": state,
-            "enabled": self.enabled,
-            "applied": self.applied,
-            "error": self.error,
-            "peers": self.peers.len(),
-            "tcp_any": self.plan.as_ref().map(|p| p.tcp_any.clone()).unwrap_or_default(),
-            "udp_any": self.plan.as_ref().map(|p| p.udp_any.clone()).unwrap_or_default(),
-            "admin_from": self.plan.as_ref().map(|p| p.admin_from.iter().map(|(n, l)| format!("{n}/{l}")).collect::<Vec<_>>()).unwrap_or_default(),
-            "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default(),
-        })
+        let plan = self.plan.as_ref();
+        FirewallStatus {
+            state,
+            enabled: self.enabled,
+            applied: self.applied,
+            error: self.error.clone(),
+            peers: self.peers.len() as u64,
+            tcp_any: plan.map(|p| p.tcp_any.clone()).unwrap_or_default(),
+            udp_any: plan.map(|p| p.udp_any.clone()).unwrap_or_default(),
+            admin_from: plan
+                .map(|p| {
+                    p.admin_from
+                        .iter()
+                        .map(|(n, l)| format!("{n}/{l}"))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            warnings: plan.map(|p| p.warnings.clone()).unwrap_or_default(),
+            // init's NetExtras sets it when it writes the status file
+            failed_since: None,
+        }
     }
 }
 
@@ -1141,17 +1150,18 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("Protocol not supported"));
-        assert_eq!(fw.status_json()["state"], "failed");
-        assert!(fw.status_json()["error"]
-            .as_str()
-            .unwrap()
+        assert_eq!(fw.status().state, FirewallState::Failed);
+        assert!(fw
+            .status()
+            .error
+            .unwrap_or_default()
             .contains("not supported"));
         fw.tick(None, &mut nf, 10 + RETRY_SECS - 1);
         assert_eq!(nf.sent.len(), 1, "not again before the retry interval");
         nf.fail = None;
         fw.tick(None, &mut nf, 10 + RETRY_SECS);
         assert!(fw.applied && fw.error.is_none(), "{:?}", fw.error);
-        assert_eq!(fw.status_json()["state"], "on");
+        assert_eq!(fw.status().state, FirewallState::On);
         // s3d names the peers: only the set changes
         fw.tick(
             Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]),
@@ -1168,7 +1178,7 @@ mod tests {
             201,
         );
         assert_eq!(nf.sent.len(), sent, "the same peers: nothing sent");
-        assert_eq!(fw.status_json()["peers"], 2);
+        assert_eq!(fw.status().peers, 2);
     }
 
     /// K10 (BuildKind, OD6): what boot applies is the release plan exactly in a build without
@@ -1203,7 +1213,7 @@ mod tests {
         };
         let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut nf, 1);
         assert!(!fw.enabled && !fw.applied && fw.error.is_none());
-        assert_eq!(fw.status_json()["state"], "off");
+        assert_eq!(fw.status().state, FirewallState::Off);
         assert_eq!(
             nf.sent.len(),
             1,
@@ -1219,7 +1229,7 @@ mod tests {
         let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut none, 1);
         assert!(fw.error.is_none(), "off is off, whatever the kernel has");
         let fw = Firewall::boot(None, &mut none, 1);
-        assert_eq!(fw.status_json()["state"], "off", "no node.toml");
+        assert_eq!(fw.status().state, FirewallState::Off, "no node.toml");
         let _ = nl::align(1);
     }
 }

@@ -6,8 +6,8 @@
 
 use std::net::Ipv4Addr;
 
+use azlin_proto::admin_doc::{VlanState, VswitchStatus};
 use azlin_proto::node_toml::{NodeToml, Vswitch};
-use serde_json::{json, Value};
 
 /// How often a failed bring-up is tried again.
 pub const RETRY_SECS: u64 = 60;
@@ -292,20 +292,24 @@ impl Vlan {
         }
     }
 
-    /// `vswitch` in the status file: `state` is `off`, `up` or `failed`.
-    pub fn status_json(&self) -> Value {
+    /// `vswitch` in the status file (`/admin/status` `net.vswitch`).
+    pub fn status(&self) -> VswitchStatus {
         let Some(cfg) = &self.config else {
-            return json!({ "state": "off" });
+            return VswitchStatus::default();
         };
-        json!({
-            "state": if self.up { "up" } else { "failed" },
-            "iface": self.plan.as_ref().map(|p| p.name.clone()),
-            "uplink": self.plan.as_ref().map(|p| p.uplink.clone()),
-            "vlan_id": cfg.vlan_id,
-            "address": cfg.address,
-            "mtu": cfg.mtu,
-            "error": self.error,
-        })
+        VswitchStatus {
+            state: if self.up {
+                VlanState::Up
+            } else {
+                VlanState::Failed
+            },
+            iface: self.plan.as_ref().map(|p| p.name.clone()),
+            uplink: self.plan.as_ref().map(|p| p.uplink.clone()),
+            vlan_id: Some(cfg.vlan_id),
+            address: Some(cfg.address.clone()),
+            mtu: Some(cfg.mtu),
+            error: self.error.clone(),
+        }
     }
 }
 
@@ -473,10 +477,11 @@ mod tests {
         };
         let mut v = Vlan::boot_with(n.vswitch.as_ref(), Some(&n), &ifaces(), &mut k, 10);
         assert!(!v.up);
-        assert_eq!(v.status_json()["state"], "failed");
-        assert!(v.status_json()["error"]
-            .as_str()
-            .unwrap()
+        assert_eq!(v.status().state, VlanState::Failed);
+        assert!(v
+            .status()
+            .error
+            .unwrap_or_default()
             .contains("not supported"));
         v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS - 1);
         assert_eq!(k.sent.len(), 1, "not before the retry interval");
@@ -487,14 +492,10 @@ mod tests {
             k.up,
             vec![("vlan4000".to_string(), "10.42.0.13".parse().unwrap(), 24)]
         );
-        let st = v.status_json();
+        let st = v.status();
         assert_eq!(
-            (
-                st["state"].as_str(),
-                st["iface"].as_str(),
-                st["address"].as_str()
-            ),
-            (Some("up"), Some("vlan4000"), Some("10.42.0.13/24"))
+            (st.state, st.iface.as_deref(), st.address.as_deref()),
+            (VlanState::Up, Some("vlan4000"), Some("10.42.0.13/24"))
         );
         // a link left from before (a re-executed init) is taken as it is
         let mut again = Fake {
@@ -506,7 +507,7 @@ mod tests {
         // no [vswitch]: nothing at all
         let mut none = Fake::default();
         let off = Vlan::boot_with(None, Some(&n), &ifaces(), &mut none, 1);
-        assert_eq!(off.status_json()["state"], "off");
+        assert_eq!(off.status().state, VlanState::Off);
         assert!(none.sent.is_empty() && none.up.is_empty());
     }
 
@@ -525,9 +526,9 @@ mod tests {
             vec![16, 17, 16],
             "made, the old one deleted, the new one made"
         );
-        assert_eq!(v.status_json()["vlan_id"], 4001);
+        assert_eq!(v.status().vlan_id, Some(4001));
         v.reconfigure(None, Some(&n), &ifaces(), &mut k, 3);
         assert_eq!(k.sent.last(), Some(&17), "removed");
-        assert_eq!(v.status_json()["state"], "off");
+        assert_eq!(v.status().state, VlanState::Off);
     }
 }

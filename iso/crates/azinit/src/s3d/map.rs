@@ -28,7 +28,6 @@ use azlin_proto::outcome::Read;
 use azlin_proto::placement::sign::{self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_ROWS};
 use azlin_proto::placement::ClusterMap;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::control::read_json_state;
 use crate::util::http::ControlClient;
@@ -76,18 +75,8 @@ struct PinsFile {
     pins: Vec<Pin>,
 }
 
-/// What the last poll found, for `/admin/status` and the heartbeat.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct PollReport {
-    /// When the poll ran.
-    pub at: i64,
-    /// The epoch taken by this poll, if any.
-    pub took: Option<u64>,
-    /// The rows refused, and why.
-    pub refused: Vec<MapRefusal>,
-    /// The poll could not read Turso.
-    pub error: Option<String>,
-}
+/// What the last poll found, for `/admin/status` and the heartbeat: the admin document's type.
+pub type PollReport = azlin_proto::admin_doc::MapPoll;
 
 /// The node's map state.
 pub struct MapState {
@@ -485,18 +474,18 @@ impl MapState {
         self.judge(&keys, &maps, now)
     }
 
-    /// For `/admin/status`: the epoch in use, its hash, and the last poll.
-    pub fn status_json(&self) -> serde_json::Value {
+    /// For `/admin/status` `cluster_map`: the epoch in use, its hash, and the last poll.
+    pub fn status(&self) -> azlin_proto::admin_doc::HeldMap {
         let last = self.last.read().unwrap_or_else(|p| p.into_inner()).clone();
         let mem = self.memory();
-        json!({
-            "cluster": self.cluster,
-            "epoch": mem.as_ref().map(|m| m.epoch),
-            "hash": mem.as_ref().map(|m| m.hash.clone()),
-            "usable": self.current().is_some(),
-            "anchored": !self.anchors.is_empty(),
-            "last_poll": last,
-        })
+        azlin_proto::admin_doc::HeldMap {
+            cluster: self.cluster.clone(),
+            epoch: mem.as_ref().map(|m| m.epoch),
+            hash: mem.as_ref().map(|m| m.hash.clone()),
+            usable: self.current().is_some(),
+            anchored: !self.anchors.is_empty(),
+            last_poll: last,
+        }
     }
 }
 

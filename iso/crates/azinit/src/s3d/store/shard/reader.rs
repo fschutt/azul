@@ -115,33 +115,8 @@ pub struct Read {
     pub header: Option<ShardHeader>,
 }
 
-/// What a disk's reader did since it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-pub struct ReadStats {
-    /// Reads answered.
-    pub reads: u64,
-    /// `pread` calls: fewer than reads when close ones were merged.
-    pub preads: u64,
-    /// Bytes read from the disk.
-    pub bytes: u64,
-    /// Reads that joined the one before them.
-    pub merged: u64,
-    /// Volume files opened with `FADV_RANDOM` taken by the kernel.
-    pub advised: u64,
-    /// Reads whose bytes failed their check.
-    pub corrupt: u64,
-    /// `pread`s that failed with an I/O error: the disk's own count, which process mode's disk
-    /// monitor reads in place of the kernel's.
-    pub io_errors: u64,
-    /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
-    /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
-    pub read_ms: u64,
-    /// `pread`s that took longer than the reader's timeout, answered or failed: the disk
-    /// monitor's read timeouts.
-    pub timeouts: u64,
-    /// Reads waiting right now.
-    pub queued: u64,
-}
+/// What a disk's reader did since it started: the admin document's type.
+pub use azlin_proto::admin_doc::ReadStats;
 
 /// The counters behind [`ReadStats`].
 #[derive(Default)]

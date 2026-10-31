@@ -335,20 +335,12 @@ impl Node {
     }
 
     /// `/admin/status` `tls`: node.toml's `[tls]` and the certificate served.
-    pub fn tls_status(&self) -> serde_json::Value {
-        let mut v = self.tls.status(now());
-        // insert, never index: a Value index panics on a non-object (n12)
-        if let Some(o) = v.as_object_mut() {
-            o.insert(
-                "enabled".into(),
-                serde_json::Value::Bool(self.cfg.tls.enabled),
-            );
-            o.insert(
-                "plain_port".into(),
-                serde_json::json!(self.cfg.tls.plain_port),
-            );
+    pub fn tls_status(&self) -> azlin_proto::admin_doc::TlsStatus {
+        azlin_proto::admin_doc::TlsStatus {
+            enabled: self.cfg.tls.enabled,
+            plain_port: self.cfg.tls.plain_port,
+            ..self.tls.status(now())
         }
-        v
     }
 
     pub fn public_url(&self) -> String {

@@ -118,20 +118,21 @@ impl AuditState {
         self.running.store(false, Ordering::Relaxed);
     }
 
-    pub fn json(&self) -> serde_json::Value {
+    /// `/admin/status` `audit`.
+    pub fn status(&self) -> azlin_proto::admin_doc::SlotAudit {
         let r = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        serde_json::json!({
-            "newcomer": self.newcomer.load(Ordering::Relaxed),
-            "first_pass_done": self.first_pass_done.load(Ordering::Relaxed),
-            "running": self.running.load(Ordering::Relaxed),
-            "passes": r(&self.passes),
-            "checked": r(&self.checked),
-            "absent": r(&self.absent),
-            "last_checked": r(&self.last_checked),
-            "last_absent": r(&self.last_absent),
-            "last_errors": r(&self.last_errors),
-            "last_pass_at": r(&self.last_pass_at),
-        })
+        azlin_proto::admin_doc::SlotAudit {
+            newcomer: self.newcomer.load(Ordering::Relaxed),
+            first_pass_done: self.first_pass_done.load(Ordering::Relaxed),
+            running: self.running.load(Ordering::Relaxed),
+            passes: r(&self.passes),
+            checked: r(&self.checked),
+            absent: r(&self.absent),
+            last_checked: r(&self.last_checked),
+            last_absent: r(&self.last_absent),
+            last_errors: r(&self.last_errors),
+            last_pass_at: r(&self.last_pass_at),
+        }
     }
 }
 

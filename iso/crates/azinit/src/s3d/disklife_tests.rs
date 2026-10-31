@@ -384,9 +384,11 @@ fn a_progress_reports_its_phase_and_share_for_the_page() {
     let mut p = azlin_proto::disklife::burnin::Progress::start("br_1", "t", "azlin-data2", 1, 0);
     p.phase = Phase::Read;
     p.phase_permille = 500;
-    let v = progress_json(&p);
-    assert_eq!(v["phase"], "read");
-    assert_eq!(v["permille"], p.total_permille());
+    let v = progress_view(&p);
+    assert_eq!(v.phase, Phase::Read);
+    assert_eq!(v.permille, p.total_permille());
+    // the wire names the phase as the page shows it
+    assert_eq!(serde_json::to_value(&v).unwrap()["phase"], "read");
     let _ = Sample::default();
 }
 

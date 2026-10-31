@@ -151,3 +151,293 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
     .unwrap();
     assert_eq!(fresh, OffsiteStatus::default());
 }
+
+/// A node's `/admin/status` with every part filled in, as the node builds it.
+fn full_status() -> NodeAdminStatus {
+    let mut faults = std::collections::BTreeMap::new();
+    faults.insert(
+        "azlin-data1".to_string(),
+        DiskFault {
+            read_eio: Some(EioRule {
+                ranges: vec![(0, 4096)],
+                volume: None,
+                per_million: 10,
+            }),
+            ..Default::default()
+        },
+    );
+    let mut fault_disks = std::collections::BTreeMap::new();
+    fault_disks.insert(
+        "azlin-data1".to_string(),
+        DiskFaultState {
+            fault: faults["azlin-data1"].clone(),
+            writes: 3,
+            ios: 9,
+            bytes: 12_288,
+            dead: false,
+            failed_reads: 2,
+            failed_writes: 0,
+        },
+    );
+    NodeAdminStatus {
+        node_id: 3,
+        name: "n3".into(),
+        release: "2026.10.31".into(),
+        ready: true,
+        reason: "serving".into(),
+        draining: false,
+        uptime_secs: 4_000,
+        role: RaftRole::Leader,
+        term: 7,
+        leader: Some(3),
+        applied_index: Some(120),
+        last_log_index: Some(121),
+        slot: 0,
+        layout: Layout { k: 4, m: 2 },
+        peers: vec![Peer {
+            id: 3,
+            slot: 0,
+            name: "n3".into(),
+            cluster_addr: "10.0.0.3:9400".into(),
+            public_url: "https://n3.s3.test".into(),
+        }],
+        disks: vec![BlockDisk {
+            label: "azlin-data1".into(),
+            dir: "/data/azlin-data1".into(),
+            failed: false,
+            evacuating: false,
+        }],
+        iroh_id: None,
+        iroh_addrs: vec![],
+        disk_used: 10,
+        disk_total: 100,
+        stored_bytes: 5,
+        objects: 2,
+        tombstones: 0,
+        garbage_bytes: 0,
+        missing_pieces: 0,
+        missing_pieces_block: -1,
+        repair_bytes_left: 0,
+        repair_rate: 0,
+        audit: SlotAudit::default(),
+        control_fetched_at: 1_700_000_000,
+        control_fresh: true,
+        control_error: None,
+        requests: 40,
+        errors: 1,
+        s3_connections: 2,
+        faults,
+        fault_state: FaultState {
+            disks: fault_disks,
+            ..Default::default()
+        },
+        clock_offset: 0,
+        master_trust: MasterTrustStatus {
+            mode: crate::master::TrustMode::Anchored,
+            trusted: vec![1],
+            newest: Some(1),
+            keys: vec![TrustedKey {
+                gen: 1,
+                key_id: "k1".into(),
+                activated_at: 1,
+                retires_at: None,
+            }],
+            refused: vec![crate::master::Refusal {
+                gen: 0,
+                why: "not vouched".into(),
+            }],
+            overlap_secs: 86_400,
+        },
+        cluster_map: Some(HeldMap {
+            cluster: "c1".into(),
+            epoch: Some(4),
+            hash: Some("ab".into()),
+            usable: true,
+            anchored: true,
+            last_poll: MapPoll {
+                at: 5,
+                took: None,
+                refused: vec![crate::placement::sign::MapRefusal {
+                    epoch: 5,
+                    refusal: crate::placement::sign::Refusal::Unsigned,
+                }],
+                error: None,
+            },
+        }),
+        tls: TlsStatus {
+            loaded: true,
+            expired: Some(false),
+            not_after: Some(2_000_000_000),
+            expires_in_days: Some(60),
+            fingerprint: Some("ff".into()),
+            names: Some(vec!["n3.s3.test".into()]),
+            refused: None,
+            domains: Default::default(),
+            own: CertStatus::default(),
+            enabled: true,
+            plain_port: Some(9000),
+        },
+        placement: None,
+        dns: DnsStatus {
+            stale_names: vec![StaleName {
+                name: "turso.example".into(),
+                addrs: vec!["10.0.0.7".parse().unwrap()],
+                answered_at: 1,
+                stale_since: 2,
+                nxdomain: false,
+                own: false,
+                error: "timeout".into(),
+            }],
+            ..Default::default()
+        },
+        store_v1: StoreV1 {
+            map_epoch: Some(4),
+            placed: true,
+            disks: Some(vec![ShardDiskStats {
+                disk: 1,
+                label: "azlin-data1".into(),
+                failed: false,
+                full: false,
+                queued_bytes: 0,
+                queued_peak_bytes: 4096,
+                puts: 9,
+                written_bytes: 900,
+                batches: 3,
+                index_on_hdd: None,
+                opened: IndexOpened::Kept,
+                read: ReadStats::default(),
+                burnin: None,
+                shards: Some(9),
+            }]),
+            meta: MetaFiles {
+                primary: "/m".into(),
+                mirror: Some("/d1/meta".into()),
+                copies: vec![LogCopy {
+                    name: "ssd".into(),
+                    path: "/m/raft.db".into(),
+                    failed: false,
+                    writes: Some(3),
+                    entries: Some(10),
+                }],
+                snapshots: Snapshots {
+                    current: Some(SnapshotInfo {
+                        file: "snap-1".into(),
+                        index: Some(7),
+                        blake3: Some("ab".into()),
+                    }),
+                    previous: None,
+                },
+            },
+            offsite: OffsiteStatus::default(),
+            gc: GcStatus {
+                every_secs: 300,
+                last: Some(GcPass {
+                    at: 1,
+                    queued: 2,
+                    dropped: 2,
+                    errors: 0,
+                }),
+            },
+            liveness: vec![LivenessEntry {
+                subject: crate::placement::liveness::Subject::Disk(1),
+                state: crate::placement::liveness::Liveness::Up,
+            }],
+        },
+        store_io: StoreIo {
+            written: 900,
+            read: 100,
+        },
+        net: Some(NetStatus {
+            firewall: FirewallStatus {
+                state: FirewallState::On,
+                enabled: true,
+                applied: true,
+                peers: 2,
+                ..Default::default()
+            },
+            vswitch: VswitchStatus::default(),
+            time: TimeStatus::default(),
+            at: Some(5),
+        }),
+        admin_token: AdminTokenLife {
+            set_at: 1,
+            expires_at: 2,
+        },
+        memory: json!({"mem_total": 8}),
+        object_cache: json!({"bytes": 0}),
+        memory_pressure: json!({"level": "ok"}),
+        release_floor: ReleaseFloor::default(),
+    }
+}
+
+/// ARCH27 RF1: `/admin/status` as the node builds it reads back as the same value through the
+/// shared type, every part of it; a field the type does not have is refused at any depth, so a
+/// reader of `started_at` (K9-1), `store_v1.features` (K9-7), `config_source` (K9-3) or
+/// `dev_build` (K9-5) cannot compile, and a node that writes a field its type lacks shows in the
+/// harness.
+#[test]
+fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
+    let st = full_status();
+    let wire = serde_json::to_value(&st).unwrap();
+    let back: NodeAdminStatus = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, st);
+    for (path, field) in [
+        ("", "started_at"),
+        ("", "config_source"),
+        ("", "dev_build"),
+        ("/store_v1", "features"),
+        ("/store_v1", "pgs"),
+        ("/store_v1", "repair"),
+        ("/store_v1/meta", "index_digest"),
+        ("/net/firewall", "state_text"),
+        ("/fault_state/disks/azlin-data1", "hits"),
+    ] {
+        let mut extra = wire.clone();
+        let at = if path.is_empty() {
+            Some(&mut extra)
+        } else {
+            extra.pointer_mut(path)
+        };
+        at.and_then(|v| v.as_object_mut())
+            .unwrap_or_else(|| panic!("{path} is an object"))
+            .insert(field.into(), json!(1));
+        let read = serde_json::from_value::<NodeAdminStatus>(extra);
+        assert!(read.is_err(), "{path}/{field} was taken: {read:?}");
+    }
+}
+
+/// ARCH27 K13: a fault with a misspelled key was a no-op the node took, so a scenario passed
+/// with nothing injected; the fault types refuse any field they do not have, always (they are
+/// not documents a newer node may add to).
+#[test]
+fn k13_a_misspelled_fault_is_refused() {
+    let good: FaultRequest =
+        serde_json::from_value(json!({"disk": "azlin-data1", "fault": {"fail_reads": true}}))
+            .unwrap();
+    assert_eq!(good.fault.map(|f| f.fail_reads), Some(true));
+    for bad in [
+        json!({"disk": "azlin-data1", "fault": {"fail_read": true}}),
+        json!({"disk": "azlin-data1", "fault": {"read_eio": {"per_milion": 5}}}),
+        json!({"disks": {"azlin-data1": {"latency": {"base": 5}}}}),
+        json!({"clear_all": true}),
+        json!({"power_cut": {"torn": true}}),
+    ] {
+        assert!(
+            serde_json::from_value::<FaultRequest>(bad.clone()).is_err(),
+            "{bad} was taken"
+        );
+    }
+}
+
+/// ARCH27 K9-6 (the wire side): init's firewall says `on`, its VLAN `up`; each reads only as its
+/// own state, so a reader that matched the firewall's word for the VLAN cannot compile.
+#[test]
+fn k9_6_the_firewall_and_the_vlan_have_their_own_states() {
+    assert_eq!(
+        serde_json::to_value(FirewallState::On).unwrap(),
+        json!("on")
+    );
+    assert_eq!(serde_json::to_value(VlanState::Up).unwrap(), json!("up"));
+    assert!(serde_json::from_value::<VlanState>(json!("on")).is_err());
+    assert!(serde_json::from_value::<FirewallState>(json!("up")).is_err());
+}

@@ -18,6 +18,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{
+    AdminTokenLife, BlockDisk, DiskFault, FaultRequest, Layout, NodeAdminStatus, NodeEventDoc,
+    Peer, RaftRole, ReleaseFloor, StoreIo,
+};
 use azlin_proto::args;
 use azlin_proto::control::MISSING_UNKNOWN;
 use azlin_proto::hrana::Stmt;
@@ -178,7 +182,8 @@ impl Stats {
     }
 }
 
-pub fn status_json(node: &Node) -> serde_json::Value {
+/// `GET /admin/status`.
+pub fn admin_status(node: &Node) -> NodeAdminStatus {
     let m = node.raft.metrics();
     let (ready, reason) = node.is_ready();
     let st = node.control.get();
@@ -200,97 +205,135 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         Read::Absent | Read::Failed(_) => serde_json::Value::Null,
     };
     drop(db);
-    let mut v = json!({
-        "node_id": node.node_id,
-        "name": node.name,
-        "release": node.release,
-        "ready": ready,
-        "reason": reason,
-        "draining": node.draining.load(Ordering::Relaxed),
-        "uptime_secs": now() - node.started_at,
-        "role": role_of(&m),
-        "term": m.current_term,
-        "leader": m.current_leader,
-        "applied_index": m.last_applied.as_ref().map(|l| l.index),
-        "last_log_index": m.last_log_index,
-        "slot": node.my_slot(),
-        "layout": {"k": st.layout().0, "m": st.layout().1},
-        "peers": st.snap.nodes.iter().map(|n| json!({"id": n.id, "slot": n.slot, "name": n.name, "cluster_addr": n.cluster_addr, "public_url": n.public_url})).collect::<Vec<_>>(),
-        "disks": node.store.disks().iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed), "evacuating": d.evacuating.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
-        "iroh_id": iroh_id(node),
-        "iroh_addrs": super::IROH_ADDRS.get().cloned().unwrap_or_default(),
-        "disk_used": used,
-        "disk_total": total,
-        "stored_bytes": bytes,
-        "objects": objects,
-        "tombstones": tombstones,
-        "garbage_bytes": garbage,
-        "missing_pieces": missing,
-        "missing_pieces_block": missing_all,
-        "repair_bytes_left": node.repair.bytes_left.load(Ordering::Relaxed),
-        "audit": node.repair.audit.json(),
-        "repair_rate": node.repair.rate.load(Ordering::Relaxed),
-        "control_fetched_at": st.snap.fetched_at,
-        "control_fresh": node.control.is_fresh(),
-        "control_error": node.control.last_error.read().unwrap_or_else(|p| p.into_inner()).clone(),
-        "requests": node.stats.requests.load(Ordering::Relaxed),
-        "errors": node.stats.errors.load(Ordering::Relaxed),
-        "s3_connections": node.stats.open_connections(),
-        "faults": node.store.faults.snapshot(),
-        "fault_state": node.store.faults.status(),
-        "clock_offset": node.cfg.dev.clock_offset_secs,
-        "master_trust": node.control.trust_json(),
-        "cluster_map": node.control.map().map(|m| m.status_json()),
-    });
-    // the object json! made: insert, never index (a Value index is IndexMut)
-    let mut extra: Vec<(&str, serde_json::Value)> = vec![("tls", node.tls_status())];
-    // where this block's pieces live and whether it survives the loss of one datacenter
-    if let Some(b) = st.block() {
-        extra.push((
-            "placement",
-            json!(azlin_proto::control::placement(b, &st.snap.nodes)),
-        ));
-    }
-    extra.push(("dns", node.dns.status()));
-    // placed storage: the map epoch, the shard disks, the metadata group's copies and snapshots
-    extra.push(("store_v1", super::placed::status_json(node)));
+    let (k, m_) = st.layout();
     // the piece bytes this node's disks took and gave since s3d started
     let (written, read) = node.store.io_bytes();
-    extra.push(("store_io", json!({ "written": written, "read": read })));
-    // init's node firewall and vSwitch VLAN
-    extra.push(("net", super::netops::status_json()));
     // the admin token's life (B01): azctl renews it after a third
     let (token_set_at, token_expires_at) = node.admin.lifetime_of_current();
-    extra.push((
-        "admin_token",
-        json!({ "set_at": token_set_at, "expires_at": token_expires_at }),
-    ));
-    // how s3d split the RAM at start
-    extra.push(("memory", node.memory.json()));
-    // the object cache's size and hits, to size it from real traffic
-    extra.push(("object_cache", node.cache.json()));
-    // what the pressure guard last saw, and how often memory was short
-    extra.push(("memory_pressure", node.pressure.json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    extra.push((
-        "release_floor",
-        json!({ "highest": floor.highest, "allow": floor.allow }),
-    ));
-    if let Some(o) = v.as_object_mut() {
-        for (k, x) in extra {
-            o.insert(k.to_string(), x);
-        }
+    NodeAdminStatus {
+        node_id: node.node_id,
+        name: node.name.clone(),
+        release: node.release.clone(),
+        ready,
+        reason,
+        draining: node.draining.load(Ordering::Relaxed),
+        uptime_secs: now() - node.started_at,
+        role: role_of(&m),
+        term: m.current_term,
+        leader: m.current_leader,
+        applied_index: m.last_applied.as_ref().map(|l| l.index),
+        last_log_index: m.last_log_index,
+        slot: node.my_slot(),
+        layout: Layout { k, m: m_ },
+        peers: st
+            .snap
+            .nodes
+            .iter()
+            .map(|n| Peer {
+                id: n.id,
+                slot: n.slot,
+                name: n.name.clone(),
+                cluster_addr: n.cluster_addr.clone(),
+                public_url: n.public_url.clone(),
+            })
+            .collect(),
+        disks: node
+            .store
+            .disks()
+            .iter()
+            .map(|d| BlockDisk {
+                label: d.label.clone(),
+                dir: d.dir.display().to_string(),
+                failed: d.failed.load(Ordering::Relaxed),
+                evacuating: d.evacuating.load(Ordering::Relaxed),
+            })
+            .collect(),
+        iroh_id: iroh_id(node),
+        iroh_addrs: super::IROH_ADDRS.get().cloned().unwrap_or_default(),
+        disk_used: used,
+        disk_total: total,
+        stored_bytes: bytes,
+        objects,
+        tombstones,
+        garbage_bytes: garbage,
+        missing_pieces: missing,
+        missing_pieces_block: missing_all,
+        repair_bytes_left: node.repair.bytes_left.load(Ordering::Relaxed),
+        repair_rate: node.repair.rate.load(Ordering::Relaxed),
+        audit: node.repair.audit.status(),
+        control_fetched_at: st.snap.fetched_at,
+        control_fresh: node.control.is_fresh(),
+        control_error: node
+            .control
+            .last_error
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone(),
+        requests: node.stats.requests.load(Ordering::Relaxed),
+        errors: node.stats.errors.load(Ordering::Relaxed),
+        s3_connections: node.stats.open_connections(),
+        faults: node.store.faults.snapshot().into_iter().collect(),
+        fault_state: node.store.faults.status(),
+        clock_offset: node.cfg.dev.clock_offset_secs,
+        master_trust: node.control.trust_status(),
+        cluster_map: node.control.map().map(|m| m.status()),
+        tls: node.tls_status(),
+        // where this block's pieces live and whether it survives the loss of one datacenter
+        placement: st
+            .block()
+            .map(|b| azlin_proto::control::placement(b, &st.snap.nodes)),
+        dns: node.dns.status(),
+        // placed storage: the map epoch, the shard disks, the metadata group's copies and snapshots
+        store_v1: super::placed::status(node),
+        store_io: StoreIo { written, read },
+        // init's node firewall and vSwitch VLAN
+        net: super::netops::status(),
+        admin_token: AdminTokenLife {
+            set_at: token_set_at,
+            expires_at: token_expires_at,
+        },
+        // how s3d split the RAM, the object cache's size and hits, what the pressure guard last
+        // saw: shown as they are (no code reads them)
+        memory: node.memory.json(),
+        object_cache: node.cache.json(),
+        memory_pressure: node.pressure.json(),
+        release_floor: ReleaseFloor {
+            highest: floor.highest,
+            allow: floor.allow,
+        },
     }
-    v
 }
 
-fn role_of(m: &super::raft::Metrics) -> &'static str {
+/// Whether `label` names one of this node's data disks: the block store's or the shard store's,
+/// or a directory beside them the stores let go of (a pulled or failed disk). A test fault on
+/// any other label is refused (404): it would act on nothing and prove nothing.
+fn known_disk(node: &Node, label: &str) -> bool {
+    if node.store.disk(label).is_some() {
+        return true;
+    }
+    if let Some(svc) = node.shards.get() {
+        if svc.store.stats().iter().any(|d| d.label == label) {
+            return true;
+        }
+    }
+    !label.is_empty()
+        && !label.contains('/')
+        && node
+            .store
+            .disks()
+            .iter()
+            .filter_map(|d| d.dir.parent().map(std::path::Path::to_path_buf))
+            .any(|p| p.join(label).is_dir())
+}
+
+fn role_of(m: &super::raft::Metrics) -> RaftRole {
     match m.state {
-        openraft::ServerState::Leader => "leader",
-        openraft::ServerState::Follower => "follower",
-        openraft::ServerState::Candidate => "candidate",
-        openraft::ServerState::Learner => "learner",
-        openraft::ServerState::Shutdown => "shutdown",
+        openraft::ServerState::Leader => RaftRole::Leader,
+        openraft::ServerState::Follower => RaftRole::Follower,
+        openraft::ServerState::Candidate => RaftRole::Candidate,
+        openraft::ServerState::Learner => RaftRole::Learner,
+        openraft::ServerState::Shutdown => RaftRole::Shutdown,
     }
 }
 
@@ -794,7 +837,7 @@ async fn route(
             }
             reply(
                 StatusCode::OK,
-                status_json(&node).to_string(),
+                json!(admin_status(&node)).to_string(),
                 "application/json",
             )
         }
@@ -835,9 +878,13 @@ async fn route(
         },
         // M10: a Turso token the operator signed, for a node whose own is refused
         ("POST", "/admin/control-token") => match super::node_token::give(&node, &body).await {
-            Ok(exp) => reply(
+            Ok(until) => reply(
                 StatusCode::OK,
-                json!({ "in_use": true, "until": exp }).to_string(),
+                json!(azlin_proto::admin_doc::ControlTokenAnswer {
+                    in_use: true,
+                    until,
+                })
+                .to_string(),
                 "application/json",
             ),
             Err(e) => admin_error(&e),
@@ -855,7 +902,7 @@ async fn route(
         }
         ("GET", "/admin/disks") => reply(
             StatusCode::OK,
-            node.disks.snapshot(&node).to_string(),
+            json!(node.disks.snapshot(&node)).to_string(),
             "application/json",
         ),
         ("POST", "/admin/disks/evacuate") => {
@@ -883,7 +930,7 @@ async fn route(
         },
         ("GET", "/admin/disks/life") => reply(
             StatusCode::OK,
-            super::disklife::status_json(&node).to_string(),
+            json!(super::disklife::status(&node)).to_string(),
             "application/json",
         ),
         ("POST", "/admin/disks/burnin") => {
@@ -1191,56 +1238,73 @@ async fn route(
             ),
         },
         ("POST", "/admin/fault") if super::s3::auth::test_hooks() => {
-            let v: serde_json::Value = match serde_json::from_slice(&body) {
+            // a field the request does not know is refused: a misspelled fault is an error, not
+            // a no-op that lets a scenario pass with nothing injected (ARCH27 K13)
+            let v: FaultRequest = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
             };
-            if v.get("clear").and_then(|c| c.as_bool()).unwrap_or(false) {
+            // one disk (`disk` + `fault`) or several (`disks`: label -> fault); a disk this node
+            // does not have is refused before anything is set
+            let mut wanted: Vec<(String, DiskFault)> = v.disks.clone().into_iter().collect();
+            match (&v.disk, &v.fault) {
+                (Some(disk), fault) => {
+                    wanted.push((disk.clone(), fault.clone().unwrap_or_default()))
+                }
+                (None, Some(_)) => {
+                    return reply(
+                        StatusCode::BAD_REQUEST,
+                        "a fault names its disk (`disk`)\n".into(),
+                        "text/plain",
+                    )
+                }
+                (None, None) => {}
+            }
+            let unknown: Vec<&str> = wanted
+                .iter()
+                .map(|(d, _)| d.as_str())
+                .chain(v.mark_disk_failed.as_deref())
+                .filter(|d| !known_disk(&node, d))
+                .collect();
+            if !unknown.is_empty() {
+                return reply(
+                    StatusCode::NOT_FOUND,
+                    format!("no data disk {}\n", unknown.join(", ")),
+                    "text/plain",
+                );
+            }
+            if let Some(arm) = &v.crash_at {
+                if !super::store::faults::CRASH_POINTS.contains(&arm.point.as_str()) {
+                    return reply(
+                        StatusCode::BAD_REQUEST,
+                        format!("no crash point {}\n", arm.point),
+                        "text/plain",
+                    );
+                }
+            }
+            if v.clear {
                 node.store.faults.clear();
                 node.cluster.blackhole.store(false, Ordering::Relaxed);
                 crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
                 node.control.extra_age.store(0, Ordering::Relaxed);
             }
-            if let Some(a) = v.get("control_age_secs").and_then(|c| c.as_i64()) {
+            if let Some(a) = v.control_age_secs {
                 node.control.extra_age.store(a, Ordering::Relaxed);
             }
-            if let Some(b) = v.get("blackhole_peers").and_then(|c| c.as_bool()) {
+            if let Some(b) = v.blackhole_peers {
                 node.cluster.blackhole.store(b, Ordering::Relaxed);
             }
-            // one disk (`disk` + `fault`) or several (`disks`: label -> fault)
-            let mut wanted: Vec<(String, serde_json::Value)> = Vec::new();
-            if let Some(disk) = v.get("disk").and_then(|d| d.as_str()) {
-                let fault = v.get("fault").cloned().unwrap_or(json!({}));
-                wanted.push((disk.to_string(), fault));
-            }
-            if let Some(map) = v.get("disks").and_then(|d| d.as_object()) {
-                wanted.extend(map.iter().map(|(k, f)| (k.clone(), f.clone())));
-            }
-            for (disk, fault) in wanted {
-                match serde_json::from_value::<super::store::DiskFault>(fault) {
-                    Ok(f) => {
-                        if f.torn_write.as_ref().map(|t| t.crash).unwrap_or(false) {
-                            node.store
-                                .faults
-                                .abort_on_crash
-                                .store(true, Ordering::SeqCst);
-                        }
-                        node.store.faults.set(&disk, f)
-                    }
-                    Err(e) => {
-                        return reply(
-                            StatusCode::BAD_REQUEST,
-                            format!("{disk}: {e}\n"),
-                            "text/plain",
-                        )
-                    }
+            for (disk, f) in wanted {
+                if f.torn_write.as_ref().map(|t| t.crash).unwrap_or(false) {
+                    node.store
+                        .faults
+                        .abort_on_crash
+                        .store(true, Ordering::SeqCst);
                 }
+                node.store.faults.set(&disk, f)
             }
-            if let Some(arm) = v.get("crash_at") {
-                let armed = serde_json::from_value::<super::store::CrashArm>(arm.clone())
-                    .map_err(|e| e.to_string())
-                    .and_then(|a| node.store.faults.arm_crash(a));
-                if let Err(e) = armed {
+            if let Some(arm) = v.crash_at.clone() {
+                if let Err(e) = node.store.faults.arm_crash(arm) {
                     return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain");
                 }
                 node.store
@@ -1248,15 +1312,12 @@ async fn route(
                     .abort_on_crash
                     .store(true, Ordering::SeqCst);
             }
-            if let Some(t) = v.get("track_unsynced").and_then(|c| c.as_bool()) {
+            if let Some(t) = v.track_unsynced {
                 node.store.faults.set_track_unsynced(t);
             }
             // a test that rewrote a disk's fake health file wants it read now: by the hourly
             // SMART report and by the disk monitor
-            if v.get("smart_report_now")
-                .and_then(|c| c.as_bool())
-                .unwrap_or(false)
-            {
+            if v.smart_report_now {
                 node.store
                     .faults
                     .smart_report_due
@@ -1266,16 +1327,16 @@ async fn route(
                     .disk_sample_due
                     .store(true, Ordering::Relaxed);
             }
-            if let Some(n) = v.get("corrupt_parity").and_then(|c| c.as_u64()) {
+            if let Some(n) = v.corrupt_parity {
                 node.store.faults.corrupt_parity.store(n, Ordering::Relaxed);
             }
-            if let Some(off) = v.get("clock_offset").and_then(|c| c.as_i64()) {
+            if let Some(off) = v.clock_offset {
                 crate::util::set_clock_offset(off);
             }
-            if let Some(r) = v.get("refuse_writes").and_then(|c| c.as_bool()) {
+            if let Some(r) = v.refuse_writes {
                 node.store.faults.refuse_writes.store(r, Ordering::Relaxed);
             }
-            if let Some(d) = v.get("mark_disk_failed").and_then(|c| c.as_str()) {
+            if let Some(d) = v.mark_disk_failed.as_deref() {
                 if let Some(disk) = node.store.disk(d) {
                     disk.failed.store(true, Ordering::Relaxed);
                 }
@@ -1287,30 +1348,17 @@ async fn route(
                 }
             }
             // the power goes right after the next write, before its sync
-            if let Some(how) = v.get("power_cut_at_write") {
-                match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
-                    Ok(h) => {
-                        node.store
-                            .faults
-                            .abort_on_crash
-                            .store(true, Ordering::SeqCst);
-                        node.store.faults.arm_power_cut(h);
-                    }
-                    Err(e) => {
-                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
-                    }
-                }
+            if let Some(how) = v.power_cut_at_write.clone() {
+                node.store
+                    .faults
+                    .abort_on_crash
+                    .store(true, Ordering::SeqCst);
+                node.store.faults.arm_power_cut(how);
             }
-            if let Some(how) = v.get("power_cut") {
-                let how = match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
-                    }
-                };
+            if let Some(how) = &v.power_cut {
                 // the power goes: no reply, no shutdown, no goodbye to the peers. What was cut
                 // goes to stderr, the node's log file in process mode, for the chaos harness.
-                let cuts = node.store.faults.power_cut(&how);
+                let cuts = node.store.faults.power_cut(how);
                 eprintln!(
                     "simulated power cut: {}",
                     serde_json::to_string(&cuts).unwrap_or_default()
@@ -1324,7 +1372,20 @@ async fn route(
             // wherever admin_from allows, so it serves nothing of a customer either
             let ev = crate::util::logging::take_events();
             let scrub = |m: &str| crate::util::logging::EVENT_SCRUB.scrub(m);
-            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": scrub(&e.message)})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
+            let docs: Vec<NodeEventDoc> = ev
+                .iter()
+                .map(|e| NodeEventDoc {
+                    at: e.at,
+                    level: e.level.to_string(),
+                    kind: e.kind.to_string(),
+                    message: scrub(&e.message),
+                })
+                .collect();
+            reply(
+                StatusCode::OK,
+                serde_json::to_string(&docs).unwrap_or_default(),
+                "application/json",
+            )
         }
         _ => reply(
             StatusCode::NOT_FOUND,
@@ -1701,7 +1762,7 @@ struct Reported {
 fn reported(node: &Node) -> Reported {
     Reported {
         ready: node.is_ready().0,
-        role: role_of(&node.raft.metrics()),
+        role: role_of(&node.raft.metrics()).as_str(),
         map_epoch: node.control.map().and_then(|m| m.memory()).map(|m| m.epoch),
     }
 }
@@ -1748,7 +1809,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         wait = interval;
         let shows = reported(&node);
         let m = node.raft.metrics();
-        let role = role_of(&m);
+        let role = role_of(&m).as_str();
         if role != last_role {
             if role == "leader" {
                 status_event(
@@ -1811,7 +1872,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             args![
                 node.node_id as i64,
                 node.release.clone(),
-                role_of(&m),
+                role_of(&m).as_str(),
                 m.current_term as i64,
                 m.last_applied.as_ref().map(|l| l.index as i64),
                 missing,

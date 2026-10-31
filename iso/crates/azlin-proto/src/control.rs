@@ -895,7 +895,7 @@ pub struct SlotPlace {
 
 /// Where a block's pieces live (`azctl block placement`): one piece of every chunk per slot, so the
 /// slots' datacenters decide whether a chunk survives the loss of one building.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Placement {
     pub block: String,
     pub k: u32,

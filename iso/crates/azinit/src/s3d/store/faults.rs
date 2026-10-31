@@ -21,8 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Serialize;
 
 /// The longest wait a latency fault adds to one I/O. The disk threads sleep for it, so an
 /// unbounded value would hang a disk for good instead of making it slow.
@@ -48,129 +47,12 @@ const EIO: i32 = 5;
 const ENODEV: i32 = 19;
 const EMFILE: i32 = 24;
 
-/// The faults of one disk, as `/admin/fault` takes them and `/admin/status` shows them. Every
-/// field is off by default, so a request names only what it wants.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DiskFault {
-    /// Every write fails ([`Faults::write_error`]).
-    pub fail_writes: bool,
-    /// Every read fails ([`Faults::read_error`]).
-    pub fail_reads: bool,
-    /// Every write fails with "no space left on device".
-    pub enospc: bool,
-    /// Each needle read and each write batch waits this long first (a fixed latency; `latency`
-    /// adds a distribution on top).
-    pub slow_io_ms: Option<u64>,
-    /// Flip one bit in the next N reads from this disk ([`Faults::take_bitflip`]).
-    pub bitflip_reads: u64,
-    /// Pulled while running: every read and write fails with `NotFound`. Also set when the disk
-    /// vanishes mid-write.
-    pub removed: bool,
-    /// Reads that touch bad byte ranges, or a share of all reads, fail with EIO.
-    pub read_eio: Option<EioRule>,
-    /// The same for writes: nothing of a failed write lands.
-    pub write_eio: Option<EioRule>,
-    /// The wait before each I/O, drawn from a distribution.
-    pub latency: Option<Latency>,
-    /// The disk gets slower with every I/O and then dies: every I/O fails with EIO from then on.
-    pub slow_then_dead: Option<SlowThenDead>,
-    /// fdatasync answers success without syncing. Everything written since the last real sync
-    /// is lost at the next power cut ([`Faults::power_cut`]).
-    pub lying_fsync: bool,
-    /// One write lands only in part.
-    pub torn_write: Option<TornWrite>,
-    /// Writes land at another offset than asked, and the disk says they worked.
-    pub misdirected: Option<Misdirect>,
-    /// Flip one bit in the next N writes on their way to the platter: the bytes on disk differ
-    /// from the ones the checksum was computed over.
-    pub bitflip_writes: u64,
-    /// The disk fills after this many more bytes: every write past it fails with ENOSPC.
-    pub enospc_after_bytes: Option<u64>,
-    /// The disk vanishes (ENODEV) in the middle of the write after this many: half of that write
-    /// lands, then every I/O fails as with `removed`.
-    pub vanish_after_writes: Option<u64>,
-    /// Seeds the generator behind the rate-based faults: the same seed and the same I/Os give
-    /// the same faults.
-    pub seed: u64,
-    /// Every read and every write fails with EMFILE: the process has no file descriptor left.
-    /// The server's shortage, never the disk's (R05, IoClass::Shortage): no disk may fail for it.
-    pub fd_shortage: bool,
-}
-
-/// Which I/Os of a disk fail with EIO: those touching a range, plus a random share.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct EioRule {
-    /// Byte ranges `[start, end)` of a volume file that fail, like bad sectors. They stay bad
-    /// while the fault is set.
-    pub ranges: Vec<(u64, u64)>,
-    /// Only the volume file with this name (`v00000001.dat`); none: every file of the disk.
-    pub volume: Option<String>,
-    /// Besides the ranges, this many I/Os per million fail at random.
-    pub per_million: u32,
-}
-
-/// The wait before each I/O: `base_ms`, plus up to `jitter_ms` uniformly, plus `spike_ms` for
-/// `spike_per_million` of the I/Os (the long tail a disk with weak areas shows).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Latency {
-    pub base_ms: u64,
-    pub jitter_ms: u64,
-    pub spike_per_million: u32,
-    pub spike_ms: u64,
-}
-
-/// A gradual failure: the n-th I/O waits `start_ms + step_ms * (n / every)`; after `dead_after`
-/// I/Os the disk is dead.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SlowThenDead {
-    pub start_ms: u64,
-    pub step_ms: u64,
-    pub every: u64,
-    pub dead_after: u64,
-}
-
-/// The write after `after_writes` writes lands only in part: `keep_bytes` of it (a random prefix
-/// when none) and then the write fails with EIO, or the node crashes right there (`crash`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TornWrite {
-    pub after_writes: u64,
-    pub keep_bytes: Option<u64>,
-    pub crash: bool,
-}
-
-/// Every `every`-th write lands `shift_bytes` away from where it was asked to go.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Misdirect {
-    pub every: u64,
-    pub shift_bytes: i64,
-}
-
-/// An armed crash point: the node dies the `after + 1`-th time the write path reaches `point`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CrashArm {
-    /// One of [`CRASH_POINTS`].
-    pub point: String,
-    /// Passes to let through before the crash.
-    pub after: u64,
-}
-
-/// How [`Faults::power_cut`] cuts.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PowerCut {
-    /// Keep a random sector-aligned part of each unsynced tail, with its last sector scrambled,
-    /// instead of cutting at the last real sync.
-    pub torn_tail: bool,
-    /// Seeds the torn tails.
-    pub seed: u64,
-}
+// The faults of one disk and its parts, a crash point and a power cut: the admin documents'
+// types (`POST /admin/fault` takes them, `/admin/status` shows them), so the harness and the node
+// share them and a field either side does not know is refused.
+pub use azlin_proto::admin_doc::{
+    CrashArm, DiskFault, EioRule, Latency, Misdirect, PowerCut, SlowThenDead, TornWrite,
+};
 
 /// What a power cut did to one file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -291,7 +173,7 @@ impl Live {
             }
         }
         if let Some(rule) = self.fault.write_eio.clone() {
-            if rule.hits(path, offset, len64) || self.roll(rule.per_million) {
+            if eio_hits(rule, path, offset, len64) || self.roll(rule.per_million) {
                 return WritePlan::Fail(eio());
             }
         }
@@ -330,18 +212,16 @@ impl Live {
     }
 }
 
-impl EioRule {
-    /// Whether an I/O of `len` bytes at `offset` of the file at `path` touches a bad range.
-    fn hits(&self, path: &Path, offset: u64, len: u64) -> bool {
-        if let Some(v) = &self.volume {
-            let name = path.file_name().and_then(|n| n.to_str());
-            if name != Some(v.as_str()) {
-                return false;
-            }
+/// Whether an I/O of `len` bytes at `offset` of the file at `path` touches a bad range of `rule`.
+fn eio_hits(rule: &EioRule, path: &Path, offset: u64, len: u64) -> bool {
+    if let Some(v) = &rule.volume {
+        let name = path.file_name().and_then(|n| n.to_str());
+        if name != Some(v.as_str()) {
+            return false;
         }
-        let end = offset.saturating_add(len.max(1));
-        self.ranges.iter().any(|(a, b)| offset < *b && *a < end)
     }
+    let end = offset.saturating_add(len.max(1));
+    rule.ranges.iter().any(|(a, b)| offset < *b && *a < end)
 }
 
 fn eio() -> io::Error {
@@ -477,15 +357,26 @@ impl Faults {
             .collect()
     }
 
-    /// The faults with their counters, for `/admin/status`.
-    pub fn status(&self) -> serde_json::Value {
-        let mut disks = serde_json::Map::new();
-        for (label, l) in self.disks.read().unwrap_or_else(|p| p.into_inner()).iter() {
-            disks.insert(
-                label.clone(),
-                json!({"fault": l.fault, "writes": l.writes, "ios": l.ios, "bytes": l.bytes, "dead": l.dead, "failed_reads": l.failed_reads, "failed_writes": l.failed_writes}),
-            );
-        }
+    /// The faults with their counters, for `/admin/status` `fault_state`.
+    pub fn status(&self) -> azlin_proto::admin_doc::FaultState {
+        let disks = self
+            .disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(label, l)| {
+                let st = azlin_proto::admin_doc::DiskFaultState {
+                    fault: l.fault.clone(),
+                    writes: l.writes,
+                    ios: l.ios,
+                    bytes: l.bytes,
+                    dead: l.dead,
+                    failed_reads: l.failed_reads,
+                    failed_writes: l.failed_writes,
+                };
+                (label.clone(), st)
+            })
+            .collect();
         let crash_at = self
             .crash_at
             .lock()
@@ -496,15 +387,15 @@ impl Faults {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .len();
-        json!({
-            "disks": disks,
-            "crash_at": crash_at,
-            "track_unsynced": self.track.load(Ordering::Relaxed),
-            "unsynced_files": unsynced,
-            "refuse_writes": self.refuse_writes.load(Ordering::Relaxed),
-            "corrupt_parity": self.corrupt_parity.load(Ordering::Relaxed),
-            "abort_on_crash": self.abort_on_crash.load(Ordering::Relaxed),
-        })
+        azlin_proto::admin_doc::FaultState {
+            disks,
+            crash_at,
+            track_unsynced: self.track.load(Ordering::Relaxed),
+            unsynced_files: unsynced as u64,
+            refuse_writes: self.refuse_writes.load(Ordering::Relaxed),
+            corrupt_parity: self.corrupt_parity.load(Ordering::Relaxed),
+            abort_on_crash: self.abort_on_crash.load(Ordering::Relaxed),
+        }
     }
 
     /// The reads and writes the faults of `disk` failed since they were set.
@@ -594,7 +485,7 @@ impl Faults {
                 Some(eio())
             } else {
                 let rule = l.fault.read_eio.clone()?;
-                (rule.hits(path, offset, len) || l.roll(rule.per_million)).then(eio)
+                (eio_hits(rule, path, offset, len) || l.roll(rule.per_million)).then(eio)
             };
             if failed.is_some() {
                 l.failed_reads = l.failed_reads.saturating_add(1);

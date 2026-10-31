@@ -495,17 +495,18 @@ impl StateMachine {
     }
 
     /// The snapshots as their info files record them (no hashing: `/admin/status` reads it).
-    pub fn snapshots_json(&self) -> serde_json::Value {
+    pub fn snapshots(&self) -> azlin_proto::admin_doc::Snapshots {
         let one = |f: &str| {
-            read_info(&self.snap_dir.join(f)).map(|i| {
-                serde_json::json!({
-                    "file": i.file,
-                    "index": i.meta.last_log_id.map(|l| l.index),
-                    "blake3": i.blake3,
-                })
+            read_info(&self.snap_dir.join(f)).map(|i| azlin_proto::admin_doc::SnapshotInfo {
+                file: i.file,
+                index: i.meta.last_log_id.map(|l| l.index),
+                blake3: i.blake3,
             })
         };
-        serde_json::json!({ "current": one(CURRENT), "previous": one(PREVIOUS) })
+        azlin_proto::admin_doc::Snapshots {
+            current: one(CURRENT),
+            previous: one(PREVIOUS),
+        }
     }
 
     /// SQLite's quick check of meta.db through a reader of its own (the state machine keeps

@@ -663,9 +663,8 @@ impl Copies {
         }
     }
 
-    fn status(&self) -> serde_json::Value {
-        let copies: Vec<serde_json::Value> = self
-            .list
+    fn status(&self) -> Vec<azlin_proto::admin_doc::LogCopy> {
+        self.list
             .iter()
             .map(|c| {
                 let gen = c
@@ -677,16 +676,15 @@ impl Copies {
                     .conn
                     .query_row("select count(*) from log", [], |r| r.get(0))
                     .ok();
-                serde_json::json!({
-                    "name": c.name,
-                    "path": c.path,
-                    "failed": c.failed,
-                    "writes": gen,
-                    "entries": entries,
-                })
+                azlin_proto::admin_doc::LogCopy {
+                    name: c.name.to_string(),
+                    path: c.path.display().to_string(),
+                    failed: c.failed,
+                    writes: gen,
+                    entries,
+                }
             })
-            .collect();
-        serde_json::json!({ "copies": copies })
+            .collect()
     }
 }
 
@@ -825,7 +823,7 @@ impl LogStore {
     }
 
     /// The copies for `/admin/status`: where each is, whether it was left out, its write count.
-    pub fn status(&self) -> serde_json::Value {
+    pub fn status(&self) -> Vec<azlin_proto::admin_doc::LogCopy> {
         self.lock().status()
     }
 
@@ -1295,8 +1293,8 @@ mod tests {
         log.append_rows(rows(3, 5)).unwrap();
         assert_eq!(log.read_rows(1, 5).unwrap(), rows(1, 5));
         let st = log.status();
-        assert_eq!(st["copies"][1]["failed"], true, "{st}");
-        assert_eq!(st["copies"][0]["failed"], false, "{st}");
+        let failed: Vec<bool> = st.iter().map(|c| c.failed).collect();
+        assert_eq!(failed, vec![false, true], "{st:?}");
     }
 
     /// M57: the only copy's disk fills up. The copy was left out after the failed write until
@@ -1326,7 +1324,7 @@ mod tests {
         log.append_rows(big.clone()).unwrap();
         assert_eq!(log.read_rows(1, 3).unwrap(), rows(1, 3));
         assert_eq!(log.read_rows(3, 4).unwrap(), big);
-        assert_eq!(log.status()["copies"][0]["failed"], false);
+        assert_eq!(log.status().first().map(|c| c.failed), Some(false));
     }
 
     #[test]

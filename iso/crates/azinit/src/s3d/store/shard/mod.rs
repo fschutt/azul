@@ -50,17 +50,8 @@ pub const DISK_ID_FILE: &str = "DISK";
 /// The copy of the disk's index in its shard directory ([`ShardStore::copy_index`]).
 pub const INDEX_COPY: &str = "index.copy.db";
 
-/// Where a disk's index came from when the disk opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Opened {
-    /// The index was there and intact; it caught up with the volumes if a crash left needles.
-    Kept,
-    /// The index was lost or broken and came back from its copy on the disk, then caught up.
-    FromCopy,
-    /// The index was built from the volumes (a new disk, or no usable copy).
-    Rebuilt,
-}
+/// Where a disk's index came from when the disk opened: the admin document's type.
+pub use azlin_proto::admin_doc::IndexOpened as Opened;
 /// A put's share of the write budget is counted in 4 KiB pages, the unit needles are made of.
 const BUDGET_UNIT: u64 = ALIGN;
 /// Reads of a disk's id file one liveness probe makes before it fails the disk: a single error
@@ -205,42 +196,9 @@ pub enum GetError {
     Bad(String),
 }
 
-/// What one disk did and how it is, for `/admin/status` and the tests.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct DiskStats {
-    /// The map's id of the disk.
-    pub disk: u32,
-    /// Its directory's name.
-    pub label: String,
-    /// A write or sync failed: it takes no more shards.
-    pub failed: bool,
-    /// The last new volume found no room.
-    pub full: bool,
-    /// Bytes of puts in its queue or being written right now.
-    pub queued_bytes: u64,
-    /// The most that ever were at once since start ([`writer::DiskStatus::queued_peak_bytes`]).
-    pub queued_peak_bytes: u64,
-    /// Shards appended since start.
-    pub puts: u64,
-    /// Payload bytes appended since start.
-    pub written_bytes: u64,
-    /// Batches synced since start.
-    pub batches: u64,
-    /// The index lies on a rotating disk (no SSD) and is kept in RAM; none where that cannot be
-    /// told (not Linux).
-    pub index_on_hdd: Option<bool>,
-    /// Where the index came from when the disk opened.
-    pub opened: Opened,
-    /// The read side.
-    pub read: ReadStats,
-    /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
-    pub burnin: Option<String>,
-    /// Live shards on the disk as last counted ([`ShardStore::count_shards`]: each status
-    /// request, each look of the disk monitor); left out before the first count. A failed disk
-    /// keeps its last count.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shards: Option<u64>,
-}
+/// What one disk did and how it is, for `/admin/status` `store_v1.disks` and the tests: the
+/// admin document's type.
+pub use azlin_proto::admin_doc::ShardDiskStats as DiskStats;
 
 /// One open shard disk.
 pub struct ShardDisk {

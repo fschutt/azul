@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{FirewallState, NetStatus, VlanState};
 use azlin_proto::control::ControlSnapshot;
 
 use super::admin::{self, AdminError, ConfigRequest, FirewallChange, VswitchChange};
@@ -29,26 +30,17 @@ pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
 pub const STATUS_FILE: &str = "/run/azlin/netx.json";
 /// The largest status file s3d reads.
 pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
-/// The status file's object about init's clock (`{"time": {"sync_failed_since": <unix secs>}}`;
-/// absent or null while the SNTP sync works).
-pub const TIME_KEY: &str = "time";
-/// The field of [`TIME_KEY`]: since when init's SNTP sync fails.
-pub const SYNC_FAILED_SINCE: &str = "sync_failed_since";
-
 /// Since when init's firewall state is `failed` in its status `status`, `prev` being what s3d saw
-/// before; none while it is on or off (the watcher's `firewall` alert).
+/// before; none while it is on or off, or without a status (the watcher's `firewall` alert).
 pub fn firewall_failed_since(
     prev: Option<i64>,
-    status: &serde_json::Value,
+    status: Option<&NetStatus>,
     now: i64,
 ) -> Option<i64> {
-    let fw = status.get("firewall");
-    let state = fw.and_then(|f| f.get("state"));
-    let failed = state.and_then(serde_json::Value::as_str) == Some("failed");
+    let failed = status.is_some_and(|s| s.firewall.state == FirewallState::Failed);
     // init's own time first: it outlives s3d, whose restart would start the 10 minutes over (K4-10)
-    let by_init = fw
-        .and_then(|f| f.get(FIREWALL_FAILED_SINCE_KEY))
-        .and_then(serde_json::Value::as_i64)
+    let by_init = status
+        .and_then(|s| s.firewall.failed_since)
         .filter(|t| *t > 0);
     match (failed, by_init) {
         (true, Some(t)) => Some(t),
@@ -56,15 +48,10 @@ pub fn firewall_failed_since(
     }
 }
 
-/// The key of init's status (`firewall`) that says since when the firewall failed.
-pub const FIREWALL_FAILED_SINCE_KEY: &str = "failed_since";
-
 /// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
-pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
+pub fn time_sync_failed_since(status: Option<&NetStatus>) -> Option<i64> {
     status
-        .get(TIME_KEY)
-        .and_then(|t| t.get(SYNC_FAILED_SINCE))
-        .and_then(serde_json::Value::as_i64)
+        .and_then(|s| s.time.sync_failed_since)
         .filter(|t| *t > 0)
 }
 
@@ -77,7 +64,7 @@ pub fn init_conditions() -> (Option<i64>, Option<i64>) {
     let fw = FIREWALL_FAILED_SINCE.load(Ordering::Relaxed);
     (
         (fw > 0).then_some(fw),
-        time_sync_failed_since(&status_json()),
+        time_sync_failed_since(status().as_ref()),
     )
 }
 
@@ -92,12 +79,46 @@ pub struct NetEvent {
     pub message: String,
 }
 
-/// The events between init's status `old` and `new` ([`STATUS_FILE`]): a firewall or VLAN that
-/// failed (an error), one that came up after a failure or that is off although it was on (a
-/// warning). Nothing for the same state.
-pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<NetEvent> {
+/// Where one part of init's status is, as its events see it: the firewall's `on` and the VLAN's
+/// `up` are both up (ARCH27 K9-6: the events matched the firewall's word for both, so a VLAN that
+/// came up or went off made none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Off,
+    Up,
+    Failed,
+}
+
+fn firewall_part(s: FirewallState) -> Part {
+    match s {
+        FirewallState::Off => Part::Off,
+        FirewallState::On => Part::Up,
+        FirewallState::Failed => Part::Failed,
+    }
+}
+
+fn vlan_part(s: VlanState) -> Part {
+    match s {
+        VlanState::Off => Part::Off,
+        VlanState::Up => Part::Up,
+        VlanState::Failed => Part::Failed,
+    }
+}
+
+/// The events between init's status `old` (None: s3d saw none yet) and `new` ([`STATUS_FILE`]):
+/// a firewall or VLAN that failed (an error), one that came up after a failure or that is off
+/// although it was up (a warning). Nothing for the same state.
+pub fn status_events(old: Option<&NetStatus>, new: &NetStatus) -> Vec<NetEvent> {
+    let parts = |s: &NetStatus| {
+        [
+            (firewall_part(s.firewall.state), s.firewall.error.clone()),
+            (vlan_part(s.vswitch.state), s.vswitch.error.clone()),
+        ]
+    };
+    let now = parts(new);
+    let before = old.map(parts);
     let mut out = Vec::new();
-    for (kind, what, fallback) in [
+    for (i, (kind, what, fallback)) in [
         (
             "firewall",
             "the node firewall",
@@ -108,23 +129,28 @@ pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<Ne
             "the vSwitch VLAN",
             "the cluster traffic stays on the public addresses",
         ),
-    ] {
-        let was = str_at(old, kind, "state");
-        let is = str_at(new, kind, "state").unwrap_or("off");
-        let error = str_at(new, kind, "error").unwrap_or("no reason given");
-        match (was, is) {
-            (Some(w), i) if w == i => {}
-            (_, "failed") => out.push(NetEvent {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let was = before.as_ref().and_then(|b| b.get(i)).map(|(p, _)| *p);
+        let Some((is, error)) = now.get(i) else {
+            continue;
+        };
+        let error = error.as_deref().unwrap_or("no reason given");
+        match (was, *is) {
+            (Some(w), now) if w == now => {}
+            (_, Part::Failed) => out.push(NetEvent {
                 level: log::Level::Error,
                 kind,
                 message: format!("{what} is not up ({error}); {fallback}"),
             }),
-            (Some("failed"), "on") => out.push(NetEvent {
+            (Some(Part::Failed), Part::Up) => out.push(NetEvent {
                 level: log::Level::Warn,
                 kind,
                 message: format!("{what} is up now"),
             }),
-            (Some("on"), "off") => out.push(NetEvent {
+            (Some(Part::Up), Part::Off) => out.push(NetEvent {
                 level: log::Level::Warn,
                 kind,
                 message: format!("{what} is off now (node.toml)"),
@@ -135,18 +161,13 @@ pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<Ne
     out
 }
 
-/// `v[kind][key]` as text, without a Value index (the node's library denies indexing, n12).
-fn str_at<'v>(v: &'v serde_json::Value, kind: &str, key: &str) -> Option<&'v str> {
-    v.get(kind)?.get(key)?.as_str()
-}
-
 /// The peers file's body for init.
 pub fn peers_body(peers: &[String]) -> String {
     serde_json::json!({ "peers": peers }).to_string()
 }
 
 /// init's status of the network extras as last read (`/admin/status` `net`).
-static NET_STATUS: RwLock<Option<serde_json::Value>> = RwLock::new(None);
+static NET_STATUS: RwLock<Option<NetStatus>> = RwLock::new(None);
 
 /// The peers whose vSwitch address answered the last probe ([`probe_privates`]).
 static PRIVATE_OK: RwLock<BTreeSet<i64>> = RwLock::new(BTreeSet::new());
@@ -155,18 +176,13 @@ static PRIVATE_OK: RwLock<BTreeSet<i64>> = RwLock::new(BTreeSet::new());
 /// names (none otherwise: the peers are dialed on their public addresses).
 pub fn my_private(snap: &ControlSnapshot, me: i64) -> Option<Ipv4Addr> {
     let row = azlin_proto::netops::private_addr(&snap.node_config, me)?;
-    let st = status_json();
-    let v = st.get("vswitch");
-    let up = v
-        .and_then(|v| v.get("state"))
-        .and_then(serde_json::Value::as_str)
-        == Some("up");
-    let ip = v
-        .and_then(|v| v.get("address"))
-        .and_then(serde_json::Value::as_str)
+    let vs = status()?.vswitch;
+    let ip = vs
+        .address
+        .as_deref()
         .and_then(|a| a.split('/').next())
         .and_then(|a| a.parse::<Ipv4Addr>().ok());
-    (up && ip == Some(row)).then_some(row)
+    (vs.state == VlanState::Up && ip == Some(row)).then_some(row)
 }
 
 /// A peer's vSwitch address when its row names one and it answered the last probe: a peer whose
@@ -310,13 +326,10 @@ pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value,
     Ok(serde_json::json!({ "firewall": change, "persisted": true }))
 }
 
-/// `/admin/status` `net`: init's status of the firewall and the vSwitch (`null` in process mode
-/// or before init wrote one).
-pub fn status_json() -> serde_json::Value {
-    NET_STATUS
-        .read()
-        .map(|g| g.clone().unwrap_or(serde_json::Value::Null))
-        .unwrap_or(serde_json::Value::Null)
+/// `/admin/status` `net`: init's status of the firewall and the vSwitch (None in process mode or
+/// before init wrote one).
+pub fn status() -> Option<NetStatus> {
+    NET_STATUS.read().map(|g| g.clone()).unwrap_or(None)
 }
 
 /// What the loop remembers between passes.
@@ -325,9 +338,11 @@ struct Seen {
     /// The peers file last written.
     peers: Option<String>,
     /// init's status last read (the events are its changes).
-    status: serde_json::Value,
+    status: Option<NetStatus>,
     /// Why the peers file was last not written (said once).
     peers_error: Option<String>,
+    /// Why init's status file was last not read (said once).
+    status_error: Option<String>,
 }
 
 /// One pass over the latest control snapshot.
@@ -365,26 +380,38 @@ fn tick(node: &Node, seen: &mut Seen) {
             }
         }
     }
-    // init's status: events for its changes, the latest for /admin/status
+    // init's status: events for its changes, the latest for /admin/status. A file that does not
+    // read is said once (it used to be passed over in silence, keeping the last state shown)
     let path = std::path::Path::new(STATUS_FILE);
-    let status = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if let Some(status) = status {
-        let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
-        let since = firewall_failed_since(prev, &status, now);
-        FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);
-        for e in status_events(&seen.status, &status) {
-            match e.kind {
-                "firewall" => log::log!(target: "azlin::firewall", e.level, "{}", e.message),
-                _ => log::log!(target: "azlin::vswitch", e.level, "{}", e.message),
+    let read = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<NetStatus>(&b).map_err(|e| e.to_string()));
+    let status = match read {
+        Ok(s) => {
+            seen.status_error = None;
+            s
+        }
+        Err(e) => {
+            if seen.status_error.as_deref() != Some(e.as_str()) {
+                log::warn!(target: "azlin::firewall", "{STATUS_FILE}: {e}; /admin/status shows init's last status read");
             }
+            seen.status_error = Some(e);
+            return;
         }
-        if let Ok(mut g) = NET_STATUS.write() {
-            *g = Some(status.clone());
+    };
+    let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
+    let since = firewall_failed_since(prev, Some(&status), now);
+    FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);
+    for e in status_events(seen.status.as_ref(), &status) {
+        match e.kind {
+            "firewall" => log::log!(target: "azlin::firewall", e.level, "{}", e.message),
+            _ => log::log!(target: "azlin::vswitch", e.level, "{}", e.message),
         }
-        seen.status = status;
     }
+    if let Ok(mut g) = NET_STATUS.write() {
+        *g = Some(status.clone());
+    }
+    seen.status = Some(status);
 }
 
 /// [`tick`] at every poll interval, the first right away, then the vSwitch probe.
@@ -404,15 +431,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// init's status with the firewall and the VLAN in these states.
+    fn net(fw: FirewallState, vlan: VlanState, error: Option<&str>) -> NetStatus {
+        NetStatus {
+            firewall: azlin_proto::admin_doc::FirewallStatus {
+                state: fw,
+                error: error
+                    .filter(|_| fw == FirewallState::Failed)
+                    .map(String::from),
+                ..Default::default()
+            },
+            vswitch: azlin_proto::admin_doc::VswitchStatus {
+                state: vlan,
+                error: error
+                    .filter(|_| vlan == VlanState::Failed)
+                    .map(String::from),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_failed_firewall_counts_from_when_s3d_first_saw_it_and_an_up_one_not_at_all() {
-        let failed = json!({"firewall": {"state": "failed"}});
-        let on = json!({"firewall": {"state": "on"}});
-        assert_eq!(firewall_failed_since(None, &failed, 100), Some(100));
-        assert_eq!(firewall_failed_since(Some(100), &failed, 400), Some(100));
-        assert_eq!(firewall_failed_since(Some(100), &on, 500), None);
+        let failed = net(FirewallState::Failed, VlanState::Off, None);
+        let on = net(FirewallState::On, VlanState::Off, None);
+        assert_eq!(firewall_failed_since(None, Some(&failed), 100), Some(100));
         assert_eq!(
-            firewall_failed_since(None, &json!(null), 500),
+            firewall_failed_since(Some(100), Some(&failed), 400),
+            Some(100)
+        );
+        assert_eq!(firewall_failed_since(Some(100), Some(&on), 500), None);
+        assert_eq!(
+            firewall_failed_since(None, None, 500),
             None,
             "no status: no claim"
         );
@@ -423,34 +474,43 @@ mod tests {
     /// s3d (no time of its own) takes it.
     #[test]
     fn k4_10_a_restarted_s3d_counts_the_firewall_failure_from_inits_time() {
-        let failed = json!({"firewall": {"state": "failed", FIREWALL_FAILED_SINCE_KEY: 1_000}});
+        let mut failed = NetStatus::default();
+        failed.firewall.state = FirewallState::Failed;
+        failed.firewall.failed_since = Some(1_000);
         assert_eq!(
-            firewall_failed_since(None, &failed, 5_000),
+            firewall_failed_since(None, Some(&failed), 5_000),
             Some(1_000),
             "the restart started the 10 minutes over"
         );
         assert_eq!(
-            firewall_failed_since(Some(3_000), &failed, 5_000),
+            firewall_failed_since(Some(3_000), Some(&failed), 5_000),
             Some(1_000)
         );
         // init's time stays when the firewall is up again: nothing is failed
-        let on = json!({"firewall": {"state": "on", FIREWALL_FAILED_SINCE_KEY: null}});
-        assert_eq!(firewall_failed_since(Some(1_000), &on, 5_000), None);
+        let mut on = NetStatus::default();
+        on.firewall.state = FirewallState::On;
+        assert_eq!(firewall_failed_since(Some(1_000), Some(&on), 5_000), None);
+        // the file as init writes it carries the time
+        let back: NetStatus =
+            serde_json::from_str(&serde_json::to_string(&failed).unwrap()).unwrap();
+        assert_eq!(back.firewall.failed_since, Some(1_000));
     }
 
     #[test]
     fn inits_time_sync_failure_reads_from_its_status_file() {
-        let failing = json!({TIME_KEY: {SYNC_FAILED_SINCE: 1_000}});
-        assert_eq!(time_sync_failed_since(&failing), Some(1_000));
-        assert_eq!(
-            time_sync_failed_since(&json!({TIME_KEY: {SYNC_FAILED_SINCE: null}})),
-            None
-        );
-        assert_eq!(
-            time_sync_failed_since(&json!({"firewall": {}})),
-            None,
-            "an older init"
-        );
+        let mut failing = NetStatus::default();
+        failing.time.sync_failed_since = Some(1_000);
+        assert_eq!(time_sync_failed_since(Some(&failing)), Some(1_000));
+        assert_eq!(time_sync_failed_since(Some(&NetStatus::default())), None);
+        assert_eq!(time_sync_failed_since(None), None, "no status file");
+        // the file as init writes it reads back, an older init's without `time` too
+        let file = serde_json::to_string(&failing).unwrap();
+        let back: NetStatus = serde_json::from_str(&file).unwrap();
+        assert_eq!(back, failing);
+        let older: NetStatus =
+            serde_json::from_value(json!({"firewall": {"state": "on", "enabled": true, "applied": true, "error": null, "peers": 0, "tcp_any": [], "udp_any": [], "admin_from": [], "warnings": []}, "vswitch": {"state": "off"}}))
+                .unwrap();
+        assert_eq!(time_sync_failed_since(Some(&older)), None, "an older init");
     }
 
     #[test]
@@ -493,10 +553,14 @@ mod tests {
 
     #[test]
     fn a_firewall_that_fails_is_an_error_event_and_one_that_recovers_a_warning() {
-        let off = json!({"firewall": {"state": "off"}, "vswitch": {"state": "off"}});
-        let failed = json!({"firewall": {"state": "failed", "error": "netlink (netfilter): Protocol not supported"}, "vswitch": {"state": "off"}});
-        let on = json!({"firewall": {"state": "on", "peers": 2}, "vswitch": {"state": "off"}});
-        let ev = status_events(&json!(null), &failed);
+        let off = net(FirewallState::Off, VlanState::Off, None);
+        let failed = net(
+            FirewallState::Failed,
+            VlanState::Off,
+            Some("netlink (netfilter): Protocol not supported"),
+        );
+        let on = net(FirewallState::On, VlanState::Off, None);
+        let ev = status_events(None, &failed);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!((ev[0].level, ev[0].kind), (log::Level::Error, "firewall"));
         assert!(
@@ -510,28 +574,29 @@ mod tests {
             ev[0].message
         );
         assert!(
-            status_events(&failed, &failed).is_empty(),
+            status_events(Some(&failed), &failed).is_empty(),
             "the same state: no new event"
         );
-        let back = status_events(&failed, &on);
+        let back = status_events(Some(&failed), &on);
         assert_eq!((back.len(), back[0].level), (1, log::Level::Warn));
-        assert!(status_events(&off, &off).is_empty());
+        assert!(status_events(Some(&off), &off).is_empty());
         assert!(
-            status_events(&json!(null), &off).is_empty(),
+            status_events(None, &off).is_empty(),
             "off at boot is no news"
         );
-        assert!(
-            status_events(&json!(null), &on).is_empty(),
-            "on at boot is no news"
-        );
-        let gone = status_events(&on, &off);
+        assert!(status_events(None, &on).is_empty(), "on at boot is no news");
+        let gone = status_events(Some(&on), &off);
         assert_eq!(
             (gone.len(), gone[0].level),
             (1, log::Level::Warn),
             "turned off"
         );
-        let vlan = json!({"firewall": {"state": "off"}, "vswitch": {"state": "failed", "error": "RTNETLINK: Operation not supported"}});
-        let ev = status_events(&off, &vlan);
+        let vlan = net(
+            FirewallState::Off,
+            VlanState::Failed,
+            Some("RTNETLINK: Operation not supported"),
+        );
+        let ev = status_events(Some(&off), &vlan);
         assert_eq!(
             (ev.len(), ev[0].kind, ev[0].level),
             (1, "vswitch", log::Level::Error)
@@ -540,5 +605,31 @@ mod tests {
             peers_body(&["203.0.113.2".to_string()]),
             r#"{"peers":["203.0.113.2"]}"#
         );
+    }
+
+    /// ARCH27 K9-6: init writes the VLAN's state as `up`, and the events matched `on` (the
+    /// firewall's word) for both parts, so a VLAN that came back up or was switched off made no
+    /// event. Both are events now.
+    #[test]
+    fn k9_6_a_vlan_that_comes_back_up_or_is_switched_off_is_an_event() {
+        let failed = net(
+            FirewallState::On,
+            VlanState::Failed,
+            Some("RTNETLINK: busy"),
+        );
+        let up = net(FirewallState::On, VlanState::Up, None);
+        let off = net(FirewallState::On, VlanState::Off, None);
+        let back = status_events(Some(&failed), &up);
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert_eq!((back[0].kind, back[0].level), ("vswitch", log::Level::Warn));
+        assert!(back[0].message.contains("up now"), "{}", back[0].message);
+        let gone = status_events(Some(&up), &off);
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert_eq!((gone[0].kind, gone[0].level), ("vswitch", log::Level::Warn));
+        assert!(gone[0].message.contains("off now"), "{}", gone[0].message);
+        // the wire words are init's: `up` for the VLAN, `on` for the firewall
+        let wire = serde_json::to_value(&up).unwrap();
+        assert_eq!(wire["vswitch"]["state"], "up");
+        assert_eq!(wire["firewall"]["state"], "on");
     }
 }

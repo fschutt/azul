@@ -530,30 +530,27 @@ impl Control {
     }
 
     /// What `/admin/status` says about the token-master trust (`master_trust`).
-    pub fn trust_json(&self) -> serde_json::Value {
+    pub fn trust_status(&self) -> azlin_proto::admin_doc::MasterTrustStatus {
         let st = self.get();
         let t = &st.trust;
-        let keys: Vec<serde_json::Value> = t
+        let keys = t
             .trusted
             .iter()
-            .map(|p| {
-                json!({
-                    "gen": p.gen,
-                    "key_id": master::key_id(&p.pubkey),
-                    "activated_at": p.activated_at,
-                    "retires_at": t.retires_at(p.gen, st.overlap),
-                })
+            .map(|p| azlin_proto::admin_doc::TrustedKey {
+                gen: p.gen,
+                key_id: master::key_id(&p.pubkey),
+                activated_at: p.activated_at,
+                retires_at: t.retires_at(p.gen, st.overlap),
             })
             .collect();
-        let trusted: Vec<u32> = t.trusted.iter().map(|p| p.gen).collect();
-        json!({
-            "mode": t.mode,
-            "trusted": trusted,
-            "newest": t.newest(),
-            "keys": keys,
-            "refused": t.refused,
-            "overlap_secs": st.overlap,
-        })
+        azlin_proto::admin_doc::MasterTrustStatus {
+            mode: t.mode,
+            trusted: t.trusted.iter().map(|p| p.gen).collect(),
+            newest: t.newest(),
+            keys,
+            refused: t.refused.clone(),
+            overlap_secs: st.overlap,
+        }
     }
 
     /// A message for the log (and the node's events) once, not on every poll.
@@ -1875,8 +1872,8 @@ mod tests {
         assert!(st.epoch_secret(m1.word(f.epoch), f.now).is_none(), "forged");
         let w0 = m0.word(f.epoch);
         assert!(st.epoch_secret(w0, f.now).is_none(), "unsigned");
-        let refused = c.trust_json()["refused"].as_array().cloned();
-        assert_eq!(refused.map(|r| r.len()), Some(1), "{}", c.trust_json());
+        let trust = c.trust_status();
+        assert_eq!(trust.refused.len(), 1, "{trust:?}");
         // a secret a Turso writer sealed to the block's public key and signed itself
         let planted = row(&f, &m0, Some(&evil));
         c.install(snapshot(&f, vec![planted], gens));
@@ -1892,7 +1889,7 @@ mod tests {
         let st = c.get();
         assert!(st.trust.is_legacy());
         assert!(st.epoch_secret(f.epoch, f.now).is_some());
-        assert_eq!(c.trust_json()["mode"], "legacy");
+        assert_eq!(c.trust_status().mode, master::TrustMode::Legacy);
     }
 
     /// K10 (BuildKind, TESTREVIEW27): the Control `start` builds trusts a token-master root it
@@ -1926,19 +1923,19 @@ mod tests {
         let gens = vec![GenerationRow::root(&m0, f.now - 60)];
         c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
         assert!(c.get().epoch_secret(f.epoch, f.now).is_some());
-        assert_eq!(c.trust_json()["mode"], "tofu");
+        assert_eq!(c.trust_status().mode, master::TrustMode::Tofu);
         assert!(pins.exists(), "pinned");
         // a restarted node meets a Turso someone rewrote
         let again = control(&f, vec![], Some(pins.clone()), master::DEFAULT_OVERLAP_SECS);
         let forged = vec![GenerationRow::root(&evil, f.now - 30)];
         again.install(snapshot(&f, vec![row(&f, &evil, Some(&evil))], forged));
         assert!(again.get().epoch_secret(f.epoch, f.now).is_none());
-        assert_eq!(again.trust_json()["mode"], "pinned");
+        assert_eq!(again.trust_status().mode, master::TrustMode::Pinned);
         // re-anchoring through the admin endpoint starts over from the operator's key
         again.set_anchors(vec![anchor(&evil)]);
         assert!(!pins.exists(), "the pinned file goes");
         assert!(again.get().epoch_secret(f.epoch, f.now).is_some());
-        assert_eq!(again.trust_json()["mode"], "anchored");
+        assert_eq!(again.trust_status().mode, master::TrustMode::Anchored);
     }
 
     #[test]

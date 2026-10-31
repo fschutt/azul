@@ -41,7 +41,6 @@ use azlin_proto::raft::{
 use azlin_proto::receipt::Receipt;
 use bytes::Bytes;
 use openraft::BasicNode;
-use serde_json::json;
 
 use super::cluster::shards::{MapView, ShardService};
 use super::control::Control;
@@ -1770,29 +1769,33 @@ pub async fn care_loop(node: Arc<Node>) {
 }
 
 /// `/admin/status` `store_v1`: the map epoch, the shard disks, the metadata group's files.
-pub fn status_json(node: &Node) -> serde_json::Value {
-    json!({
-        "map_epoch": node.maps.current().map(|(e, _)| e),
-        "placed": node.placed.get().is_some(),
-        "disks": node.placed.get().map(|p| p.shards.store.stats()),
-        "meta": {
-            "primary": node.meta_paths.dir,
-            "mirror": node.meta_paths.mirror,
-            "copies": node.meta_log.status().get("copies").cloned(),
-            "snapshots": node.sm.snapshots_json(),
+pub fn status(node: &Node) -> azlin_proto::admin_doc::StoreV1 {
+    azlin_proto::admin_doc::StoreV1 {
+        map_epoch: node.maps.current().map(|(e, _)| e),
+        placed: node.placed.get().is_some(),
+        disks: node.placed.get().map(|p| p.shards.store.stats()),
+        meta: azlin_proto::admin_doc::MetaFiles {
+            primary: node.meta_paths.dir.display().to_string(),
+            mirror: node
+                .meta_paths
+                .mirror
+                .as_ref()
+                .map(|m| m.display().to_string()),
+            copies: node.meta_log.status(),
+            snapshots: node.sm.snapshots(),
         },
-        "offsite": super::offsite::status(node),
+        offsite: super::offsite::status(node),
         // the delete queues' last pass here (M31)
-        "gc": node.gc.status_json(),
+        gc: node.gc.status(),
         // what this node counts up, down or in maintenance (disks, servers, datacenters): the
         // group's table with this server's own disks as it sees them now
-        "liveness": node
+        liveness: node
             .maps
             .overlay()
             .into_iter()
-            .map(|(subject, state)| json!({ "subject": subject, "state": state }))
-            .collect::<Vec<_>>(),
-    })
+            .map(|(subject, state)| azlin_proto::admin_doc::LivenessEntry { subject, state })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

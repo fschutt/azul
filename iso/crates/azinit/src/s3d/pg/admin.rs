@@ -17,6 +17,9 @@
 
 use std::sync::Arc;
 
+use azlin_proto::admin_doc::{
+    AdminRefusal, OkAnswer, PgDiskEntry, PgDiskList, PgIndexDoc, PgObjectChunk, PgObjectDoc,
+};
 use azlin_proto::pghealth::{NodeCheck, PgHealth};
 use azlin_proto::placement::{ClusterMap, DiskId, PG_COUNT};
 use azlin_proto::shard::MAX_DIGESTS;
@@ -49,12 +52,16 @@ struct ScrubBody {
     deep: bool,
 }
 
-fn answer(status: StatusCode, v: serde_json::Value) -> (StatusCode, String) {
-    (status, v.to_string())
+fn answer<T: serde::Serialize>(status: StatusCode, v: &T) -> (StatusCode, String) {
+    match serde_json::to_string(v) {
+        Ok(s) => (status, s),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 fn refuse(status: StatusCode, why: impl Into<String>) -> (StatusCode, String) {
-    answer(status, json!({ "error": why.into() }))
+    let body = AdminRefusal { error: why.into() };
+    (status, json!(body).to_string())
 }
 
 /// This server's reach into the map's disks and the current map, for the routes that say where
@@ -149,14 +156,14 @@ async fn disk_shards(
         {
             Ok(r) => {
                 for e in r.entries {
-                    entries.push(json!({
-                        "pg": pg,
-                        "chunk": azlin_proto::hex(&e.chunk),
-                        "pos": e.pos,
-                        "len": e.len,
-                        "epoch": e.epoch,
-                        "bucket": e.bucket,
-                    }));
+                    entries.push(PgDiskEntry {
+                        pg,
+                        chunk: azlin_proto::hex(&e.chunk),
+                        pos: e.pos,
+                        len: e.len,
+                        epoch: e.epoch,
+                        bucket: e.bucket,
+                    });
                 }
                 if r.more {
                     more = true;
@@ -169,17 +176,17 @@ async fn disk_shards(
     }
     answer(
         StatusCode::OK,
-        json!({
-            "disk": b.disk,
-            "epoch": map.epoch,
-            "total_shards": total,
-            "groups": groups,
-            "shown": entries.len(),
-            "more": more,
-            "next_pg": next_pg,
-            "entries": entries,
-            "errors": errors,
-        }),
+        &PgDiskList {
+            disk: b.disk,
+            epoch: map.epoch,
+            total_shards: total,
+            groups: groups as u64,
+            shown: entries.len() as u64,
+            more,
+            next_pg,
+            entries,
+            errors,
+        },
     )
 }
 
@@ -194,10 +201,7 @@ pub async fn handle(
     match (method, path) {
         ("GET", "/admin/pg/status") => {
             let h: PgHealth = engine.health();
-            match serde_json::to_string(&h) {
-                Ok(s) => (StatusCode::OK, s),
-                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-            }
+            answer(StatusCode::OK, &h)
         }
         ("POST", "/admin/pg/check") => {
             let req: CheckRequest = if body.is_empty() {
@@ -241,10 +245,7 @@ pub async fn handle(
                 health: engine.health(),
                 errors,
             };
-            match serde_json::to_string(&doc) {
-                Ok(s) => (StatusCode::OK, s),
-                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-            }
+            answer(StatusCode::OK, &doc)
         }
         ("POST", "/admin/pg/locate") => {
             let b: LocateBody = match serde_json::from_slice(body) {
@@ -261,10 +262,7 @@ pub async fn handle(
                 Err(r) => return r,
             };
             let doc = engine.locate(&members, map, now(), chunk).await;
-            match serde_json::to_value(&doc) {
-                Ok(v) => answer(StatusCode::OK, v),
-                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-            }
+            answer(StatusCode::OK, &doc)
         }
         ("POST", "/admin/pg/disk") => {
             let b: DiskListBody = match serde_json::from_slice(body) {
@@ -287,30 +285,28 @@ pub async fn handle(
                 Ok(None) => return refuse(StatusCode::NOT_FOUND, "no such object"),
                 Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             };
-            let chunks: Vec<serde_json::Value> = meta
+            let chunks = meta
                 .chunks
                 .iter()
-                .map(|c| {
-                    json!({
-                        "chunk": azlin_proto::hex(&c.id),
-                        "pg": azlin_proto::placement::pg_of(&c.id),
-                        "len": c.len,
-                        "epoch": c.epoch,
-                        "placed": c.is_placed(),
-                    })
+                .map(|c| PgObjectChunk {
+                    chunk: azlin_proto::hex(&c.id),
+                    pg: azlin_proto::placement::pg_of(&c.id),
+                    len: c.len,
+                    epoch: c.epoch,
+                    placed: c.is_placed(),
                 })
                 .collect();
             answer(
                 StatusCode::OK,
-                json!({
-                    "bucket": b.bucket,
-                    "key": b.key,
-                    "version": meta.version,
-                    "size": meta.size,
-                    "created_at": meta.created_at,
-                    "deleted_at": meta.deleted_at,
-                    "chunks": chunks,
-                }),
+                &PgObjectDoc {
+                    bucket: b.bucket,
+                    key: b.key,
+                    version: meta.version,
+                    size: meta.size,
+                    created_at: meta.created_at,
+                    deleted_at: meta.deleted_at,
+                    chunks,
+                },
             )
         }
         ("POST", "/admin/pg/repair") => {
@@ -342,7 +338,7 @@ pub async fn handle(
                     )
                 }
             }
-            answer(StatusCode::OK, json!({ "ok": true }))
+            answer(StatusCode::OK, &OkAnswer { ok: true })
         }
         ("POST", "/admin/pg/scrub") => {
             let b: ScrubBody = match serde_json::from_slice(body) {
@@ -362,7 +358,7 @@ pub async fn handle(
                 );
             }
             engine.scrub.request(b.disk, b.deep);
-            answer(StatusCode::OK, json!({ "ok": true }))
+            answer(StatusCode::OK, &OkAnswer { ok: true })
         }
         ("POST", "/admin/pg/compact") => super::compact::admin(node, body).await,
         ("POST", "/admin/pg/index") => {
@@ -385,7 +381,11 @@ pub async fn handle(
             match svc.store.index_digest(b.disk).await {
                 Ok((rows, blake3)) => answer(
                     StatusCode::OK,
-                    json!({ "disk": b.disk, "rows": rows, "blake3": blake3 }),
+                    &PgIndexDoc {
+                        disk: b.disk,
+                        rows,
+                        blake3,
+                    },
                 ),
                 Err(e) => refuse(StatusCode::CONFLICT, format!("disk {}: {e}", b.disk)),
             }
@@ -413,8 +413,11 @@ mod tests {
         };
         let (status, body) = disk_shards(&s.members(), &s.map, &b).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["total_shards"], 1);
-        assert_eq!(v["entries"][0]["chunk"], azlin_proto::hex(&c.id));
+        let v: PgDiskList = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.total_shards, 1);
+        assert_eq!(
+            v.entries.first().map(|e| e.chunk.clone()),
+            Some(azlin_proto::hex(&c.id))
+        );
     }
 }

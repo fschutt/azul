@@ -37,7 +37,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::trust::TrustPolicy;
-use serde_json::json;
 
 /// The file on the first data disk that keeps the last good answers across restarts.
 pub const CACHE_FILE: &str = "dns-cache.json";
@@ -471,24 +470,9 @@ struct StaleMark {
     error: String,
 }
 
-/// A name served stale (`/admin/status` `dns.stale_names`, `azctl dns stale`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StaleName {
-    /// The name as the cache keys it.
-    pub name: String,
-    /// The addresses served for it.
-    pub addrs: Vec<IpAddr>,
-    /// When a tier last answered it (unix seconds).
-    pub answered_at: i64,
-    /// Since when it is served stale.
-    pub stale_since: i64,
-    /// A tier said the name does not exist.
-    pub nxdomain: bool,
-    /// The name is in the operator's own zones ([`NodeResolver::set_own_zones`]).
-    pub own: bool,
-    /// What the tiers said last.
-    pub error: String,
-}
+/// A name served stale (`/admin/status` `dns.stale_names`, `azctl dns stale`): the admin
+/// document's type.
+pub use azlin_proto::admin_doc::StaleName;
 
 /// The most own zones kept ([`NodeResolver::set_own_zones`]).
 pub const MAX_OWN_ZONES: usize = 16;
@@ -1079,26 +1063,30 @@ impl NodeResolver {
     }
 
     /// `/admin/status.dns`.
-    pub fn status(&self) -> serde_json::Value {
+    pub fn status(&self) -> azlin_proto::admin_doc::DnsStatus {
         let i = &self.inner;
-        let mut by = serde_json::Map::new();
-        for (t, n) in i.tiers.iter().zip(&i.answered_by) {
-            by.insert(t.label().to_string(), json!(n.load(Ordering::Relaxed)));
+        let answered_by = i
+            .tiers
+            .iter()
+            .zip(&i.answered_by)
+            .map(|(t, n)| (t.label().to_string(), n.load(Ordering::Relaxed)))
+            .collect();
+        azlin_proto::admin_doc::DnsStatus {
+            stale_names: self.stale_names(),
+            own_zones: i.state().own_zones.clone(),
+            tiers: i.tiers.iter().map(|t| t.label().to_string()).collect(),
+            lookups: i.lookups.load(Ordering::Relaxed),
+            cached: i.cached.load(Ordering::Relaxed),
+            stale: i.stale.load(Ordering::Relaxed),
+            failed: i.failed.load(Ordering::Relaxed),
+            answered_by,
+            names: i.state().names.len() as u64,
+            last_error: i
+                .last_error
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
         }
-        let stale_names = self.stale_names();
-        let own_zones = i.state().own_zones.clone();
-        json!({
-            "stale_names": stale_names,
-            "own_zones": own_zones,
-            "tiers": i.tiers.iter().map(|t| t.label()).collect::<Vec<_>>(),
-            "lookups": i.lookups.load(Ordering::Relaxed),
-            "cached": i.cached.load(Ordering::Relaxed),
-            "stale": i.stale.load(Ordering::Relaxed),
-            "failed": i.failed.load(Ordering::Relaxed),
-            "answered_by": by,
-            "names": i.state().names.len(),
-            "last_error": i.last_error.lock().unwrap_or_else(|p| p.into_inner()).clone(),
-        })
     }
 }
 
@@ -1312,7 +1300,7 @@ mod tests {
         let (r, _) = resolver(vec![p, f], None, 1_000);
         assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
         assert_eq!((primary.calls(), fallback.calls()), (1, 1));
-        assert_eq!(r.status()["answered_by"]["encrypted fallback"], 1);
+        assert_eq!(r.status().answered_by.get("encrypted fallback"), Some(&1));
     }
 
     #[tokio::test]
@@ -1323,7 +1311,7 @@ mod tests {
         let (r, _) = resolver(vec![p, e, u], None, 1_000);
         assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
         assert_eq!(plain.calls(), 1);
-        assert_eq!(r.status()["answered_by"]["plain fallback"], 1);
+        assert_eq!(r.status().answered_by.get("plain fallback"), Some(&1));
     }
 
     #[tokio::test]
@@ -1347,7 +1335,7 @@ mod tests {
             1,
             "inside the minimum TTL the cache answers"
         );
-        assert_eq!(r.status()["cached"], 1);
+        assert_eq!(r.status().cached, 1);
         clock.at(1_000 + MIN_TTL_SECS);
         r.lookup("turso.example").await.unwrap();
         assert_eq!(primary.calls(), 2);
@@ -1362,7 +1350,7 @@ mod tests {
         primary.set(Mode::Hang);
         clock.at(1_000 + 3_600);
         assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
-        assert_eq!(r.status()["stale"], 1);
+        assert_eq!(r.status().stale, 1);
         clock.at(1_000 + SERVE_STALE_SECS);
         assert_eq!(
             r.lookup("turso.example").await,
@@ -1374,7 +1362,7 @@ mod tests {
             r.lookup("turso.example").await.is_err(),
             "past seven days the stale answer is gone"
         );
-        assert_eq!(r.status()["failed"], 1);
+        assert_eq!(r.status().failed, 1);
     }
 
     #[tokio::test]
@@ -1383,9 +1371,10 @@ mod tests {
         let (r, _) = resolver(vec![p], None, 1_000);
         let e = r.lookup("turso.example").await.unwrap_err();
         assert!(e.contains("turso.example") && e.contains("primary"), "{e}");
-        assert!(r.status()["last_error"]
-            .as_str()
-            .unwrap()
+        assert!(r
+            .status()
+            .last_error
+            .unwrap_or_default()
             .contains("turso.example"));
     }
 
@@ -1432,7 +1421,7 @@ mod tests {
             1,
             "a seeded answer is asked for again before it is used"
         );
-        assert_eq!(r.status()["stale"], 1);
+        assert_eq!(r.status().stale, 1);
     }
 
     #[tokio::test]
@@ -1558,7 +1547,7 @@ mod tests {
             "RFC 8767: an NXDOMAIN is an answer, the stale one is not served over it"
         );
         assert_eq!(
-            r.status()["names"],
+            r.status().names,
             0,
             "the stale answer is gone from the cache"
         );
@@ -1593,7 +1582,10 @@ mod tests {
             (s.nxdomain, s.own, s.answered_at, s.stale_since),
             (true, true, 1_000, 4_600)
         );
-        assert_eq!(r.status()["stale_names"][0]["name"], "n3.s3.azlin.io");
+        assert_eq!(
+            r.status().stale_names.first().map(|n| n.name.as_str()),
+            Some("n3.s3.azlin.io")
+        );
     }
 
     #[tokio::test]

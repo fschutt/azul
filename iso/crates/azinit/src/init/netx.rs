@@ -11,14 +11,13 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
+use azlin_proto::admin_doc::NetStatus;
 use azlin_proto::node_toml::NodeToml;
-use serde_json::{json, Value};
 
 use super::firewall::{self, Firewall, Kernel};
 
 /// The extras' status for s3d (`{"firewall": {...}, "vswitch": {...}}`), defined with its reader.
 pub use crate::s3d::netops::STATUS_FILE;
-use crate::s3d::netops::{FIREWALL_FAILED_SINCE_KEY, TIME_KEY};
 
 /// The extras of this boot.
 pub struct NetExtras {
@@ -27,7 +26,7 @@ pub struct NetExtras {
     /// The vSwitch VLAN's state; its status goes to the status file.
     pub vlan: super::vlan::Vlan,
     /// The status last written (without its times).
-    written: Option<Value>,
+    written: Option<NetStatus>,
     /// Since when the firewall is `failed` (unix seconds), kept by init, which outlives s3d: a
     /// restart of s3d no longer starts the `firewall` alert's 10 minutes over (K4-10). A
     /// re-executed init takes it from the status file the run before it wrote (DURABLE27 round 2).
@@ -176,13 +175,14 @@ impl NetExtras {
         }
     }
 
-    /// The status for s3d, written when it changed.
-    pub fn status(&self) -> Value {
-        json!({
-            "firewall": self.firewall.status_json(),
-            "vswitch": self.vlan.status_json(),
-            TIME_KEY: super::sntp::time_status(super::sntp::failing_since()),
-        })
+    /// The status for s3d (without its time), written when it changed.
+    pub fn status(&self) -> NetStatus {
+        NetStatus {
+            firewall: self.firewall.status(),
+            vswitch: self.vlan.status(),
+            time: super::sntp::time_status(super::sntp::failing_since()),
+            at: None,
+        }
     }
 
     fn write_status(&mut self) {
@@ -191,25 +191,30 @@ impl NetExtras {
             return;
         }
         let t = crate::util::now();
-        let failed = now
-            .get("firewall")
-            .and_then(|f| f.get("state"))
-            .and_then(Value::as_str)
-            == Some("failed");
+        let failed = now.firewall.state == azlin_proto::admin_doc::FirewallState::Failed;
         self.firewall_failed_since =
             azlin_proto::alerts::since(self.firewall_failed_since, failed, t);
-        let mut doc = now.clone();
-        if let Some(fw) = doc.get_mut("firewall").and_then(Value::as_object_mut) {
-            fw.insert(
-                FIREWALL_FAILED_SINCE_KEY.to_string(),
-                json!(self.firewall_failed_since),
-            );
-        }
-        if let Some(o) = doc.as_object_mut() {
-            o.insert("at".to_string(), json!(t));
-        }
-        let body = doc.to_string();
-        match crate::util::durable::DurableFile::new(&self.status_path).replace(body.as_bytes()) {
+        let doc = NetStatus {
+            at: Some(t),
+            firewall: azlin_proto::admin_doc::FirewallStatus {
+                failed_since: self.firewall_failed_since,
+                ..now.firewall.clone()
+            },
+            ..now.clone()
+        };
+        let body = match serde_json::to_string(&doc) {
+            Ok(b) => b,
+            Err(e) => {
+                crate::initwarn!(
+                    "{}: {e}; s3d does not see the firewall's state",
+                    self.status_path.display()
+                );
+                return;
+            }
+        };
+        match crate::util::durable::DurableFile::new(&self.status_path)
+            .replace(body.as_bytes())
+        {
             Ok(()) => {
                 self.written = Some(now);
                 self.status_error = None;
@@ -232,12 +237,11 @@ impl NetExtras {
 /// `/run` outlives a re-executed init), when it says the firewall failed.
 fn failed_since_in(path: &Path) -> Option<i64> {
     let text = crate::util::safe_fs::read_regular_string(path, 64 * 1024).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let fw = v.get("firewall")?;
-    if fw.get("state").and_then(Value::as_str) != Some("failed") {
+    let v: NetStatus = serde_json::from_str(&text).ok()?;
+    if v.firewall.state != azlin_proto::admin_doc::FirewallState::Failed {
         return None;
     }
-    fw.get(FIREWALL_FAILED_SINCE_KEY).and_then(Value::as_i64)
+    v.firewall.failed_since
 }
 
 #[cfg(test)]
@@ -253,12 +257,12 @@ mod tests {
         }
     }
 
-    fn status(path: &Path) -> Value {
+    fn status(path: &Path) -> NetStatus {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
-    fn failed_since(path: &Path) -> Value {
-        status(path)["firewall"][FIREWALL_FAILED_SINCE_KEY].clone()
+    fn failed_since(path: &Path) -> Option<i64> {
+        status(path).firewall.failed_since
     }
 
     /// TESTREVIEW27 (DURABLE27, K4-10): the writer of the firewall's `failed_since` was never run.
@@ -279,18 +283,19 @@ mod tests {
         };
         let mut x = NetExtras::with(failed(), Default::default(), None, &path);
         let since = failed_since(&path);
-        let t = since
-            .as_i64()
-            .expect("a failed firewall's time was not written");
+        let t = since.expect("a failed firewall's time was not written");
         // written again for another reason (its error changed): the time stays
         x.firewall.error = Some("still no nf_tables".into());
         x.write_status();
         assert_eq!(failed_since(&path), since);
-        assert_eq!(status(&path)["firewall"]["state"], "failed");
+        assert_eq!(
+            status(&path).firewall.state,
+            azlin_proto::admin_doc::FirewallState::Failed
+        );
         // init runs again this boot: the time is the first run's
         let mut again = NetExtras::with(failed(), Default::default(), None, &path);
         assert_eq!(
-            failed_since(&path).as_i64(),
+            failed_since(&path),
             Some(t),
             "a re-executed init started over"
         );
@@ -298,7 +303,7 @@ mod tests {
         again.firewall.applied = true;
         again.firewall.error = None;
         again.write_status();
-        assert!(failed_since(&path).is_null(), "{}", status(&path));
+        assert!(failed_since(&path).is_none(), "{:?}", status(&path));
         assert_eq!(failed_since_in(&path), None);
     }
 }

@@ -295,6 +295,25 @@ impl Ops {
         }
     }
 
+    /// [`Ops::admin_get`] read as the node's document type `T` (azlin_proto::admin_doc): an
+    /// error when the node does not answer or its answer is not a `T`, never a default.
+    pub async fn admin_doc<T: serde::de::DeserializeOwned>(
+        &self,
+        n: &Node,
+        path: &str,
+    ) -> Result<T, String> {
+        let text = self.admin_get(n, path).await?;
+        serde_json::from_str(&text).map_err(|e| format!("{} {path}: {e}", n.name))
+    }
+
+    /// Node `n`'s `GET /admin/status`.
+    pub async fn node_status(
+        &self,
+        n: &Node,
+    ) -> Result<azlin_proto::admin_doc::NodeAdminStatus, String> {
+        self.admin_doc(n, "/admin/status").await
+    }
+
     /// One admin request to `n` with its token, `(status, body)`. Its token's life is looked after
     /// on the way (B01): a token past a third of its life is rotated after the answer, an expired
     /// one is renewed through the token master and the request sent once more, and the pending

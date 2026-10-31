@@ -135,27 +135,20 @@ pub struct GcState {
     last: std::sync::Mutex<Option<Pass>>,
 }
 
-/// One pass over the queues.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Pass {
-    pub at: i64,
-    /// Chunk ids the queues named.
-    pub queued: u64,
-    /// Shards dropped from this server's disks.
-    pub dropped: u64,
-    /// What went wrong on the way (each tried again next pass).
-    pub errors: u64,
-}
+/// One pass over the queues: the admin document's type.
+pub use azlin_proto::admin_doc::GcPass as Pass;
 
 impl GcState {
     fn record(&self, pass: Pass) {
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(pass);
     }
 
-    /// The last pass, for `/admin/status`.
-    pub fn status_json(&self) -> serde_json::Value {
-        let last = *self.last.lock().unwrap_or_else(|p| p.into_inner());
-        serde_json::json!({ "every_secs": GC_EVERY.as_secs(), "last": last })
+    /// The last pass, for `/admin/status` `store_v1.gc`.
+    pub fn status(&self) -> azlin_proto::admin_doc::GcStatus {
+        azlin_proto::admin_doc::GcStatus {
+            every_secs: GC_EVERY.as_secs(),
+            last: *self.last.lock().unwrap_or_else(|p| p.into_inner()),
+        }
     }
 }
 

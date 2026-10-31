@@ -109,6 +109,11 @@ pub async fn admin_doc<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&text).map_err(|e| format!("{} {path}: {e}", n.name))
 }
 
+/// `n`'s `GET /admin/status`.
+pub async fn node_status(n: &DevNode) -> Result<azlin_proto::admin_doc::NodeAdminStatus, String> {
+    admin_doc(n, "/admin/status").await
+}
+
 /// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml); null when it does not
 /// answer.
 pub async fn admin_json(n: &DevNode, path: &str) -> Value {

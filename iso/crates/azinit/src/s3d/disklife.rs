@@ -542,36 +542,36 @@ pub fn burnin_record_stmt(r: &RunRecord, body_sealed: &str) -> Stmt {
 }
 
 /// A run's progress as the admin endpoint and `azctl disk status` show it.
-pub fn progress_json(p: &Progress) -> serde_json::Value {
+pub fn progress_view(p: &Progress) -> azlin_proto::admin_doc::BurnInView {
     let permille = p.total_permille();
     let elapsed = p.updated_at.saturating_sub(p.started_at).max(0);
     let eta = (permille > 0 && permille < 1000 && p.result.is_none())
         .then(|| elapsed.saturating_mul(i64::from(1000 - permille)) / i64::from(permille));
-    json!({
-        "run_id": p.run_id,
-        "label": p.label,
-        "tag": p.tag,
-        "phase": p.phase.as_str(),
-        "phase_permille": p.phase_permille,
-        "permille": permille,
-        "started_at": p.started_at,
-        "updated_at": p.updated_at,
-        "eta_secs": eta,
-        "target": p.target,
-        "written": p.written,
-        "verified": p.verified,
-        "mismatches": p.mismatches,
-        "read_errors": p.read_errors,
-        "write_errors": p.write_errors,
-        "slow_reads": p.slow_reads,
-        "max_read_ms": p.max_read_ms,
-        "write_mbps": p.write_mbps,
-        "read_mbps": p.read_mbps,
-        "short_test": p.short_test,
-        "long_test": p.long_test,
-        "result": p.result,
-        "reason": p.reason,
-    })
+    azlin_proto::admin_doc::BurnInView {
+        run_id: p.run_id.clone(),
+        label: p.label.clone(),
+        tag: p.tag.clone(),
+        phase: p.phase,
+        phase_permille: p.phase_permille,
+        permille,
+        started_at: p.started_at,
+        updated_at: p.updated_at,
+        eta_secs: eta,
+        target: p.target,
+        written: p.written,
+        verified: p.verified,
+        mismatches: p.mismatches,
+        read_errors: p.read_errors,
+        write_errors: p.write_errors,
+        slow_reads: p.slow_reads,
+        max_read_ms: p.max_read_ms,
+        write_mbps: p.write_mbps,
+        read_mbps: p.read_mbps,
+        short_test: p.short_test,
+        long_test: p.long_test,
+        result: p.result,
+        reason: p.reason.clone(),
+    }
 }
 
 // ---- the node ----------------------------------------------------------------------------------
@@ -966,9 +966,11 @@ pub async fn abort_burnin(
 }
 
 /// `GET /admin/disks/life`: the rows of the last look and every burn-in.
-pub fn status_json(node: &Node) -> serde_json::Value {
-    let runs: Vec<serde_json::Value> = node.burnins.all().iter().map(progress_json).collect();
-    json!({ "disks": node.disklife.rows(), "burnins": runs })
+pub fn status(node: &Node) -> azlin_proto::admin_doc::DiskLifeDoc {
+    azlin_proto::admin_doc::DiskLifeDoc {
+        disks: node.disklife.rows(),
+        burnins: node.burnins.all().iter().map(progress_view).collect(),
+    }
 }
 
 /// Resumes cut-off burn-ins, then looks at every disk on a fixed beat.

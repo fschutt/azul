@@ -13,7 +13,19 @@
 //!   does not have is refused, so the harness catches a node and a type that drifted apart;
 //!   without it (a shipped azctl) such a field is passed over.
 
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
+
+use crate::control::Placement;
+use crate::disklife::burnin::Phase;
+use crate::disklife::health::TestOutcome;
+use crate::disklife::DiskRow;
+use crate::inventory::BurnInResult;
+use crate::master::{Refusal, TrustMode};
+use crate::placement::liveness::{Liveness, Subject};
+use crate::placement::sign::MapRefusal;
 
 /// The off-site restore (`POST /admin/offsite/restore`) as `/admin/offsite` `restore` and
 /// `/admin/status` `store_v1.offsite.restore` report it. `state` names the variant on the wire.
@@ -246,4 +258,1045 @@ pub enum GapKind {
     /// The bytes read back are not the version's (a short, long or changed file), or the
     /// sidecar names another object.
     Damaged(String),
+}
+
+// ---------------------------------------------------------------------------------------------
+// `GET /admin/status`
+// ---------------------------------------------------------------------------------------------
+
+/// `GET /admin/status`: what the node is, how its metadata group and stores stand, and what the
+/// test hooks set. The heartbeat's `node_status` row is a different, smaller document
+/// (`control::NodeStatus`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct NodeAdminStatus {
+    pub node_id: u64,
+    pub name: String,
+    /// The release s3d runs (`dev` in a build without one).
+    pub release: String,
+    /// Whether it serves clients (`/health`), and why not.
+    pub ready: bool,
+    pub reason: String,
+    /// `POST /admin/drain` asked it to stop serving.
+    pub draining: bool,
+    /// Seconds since s3d started: a restart shows as a smaller number than before.
+    pub uptime_secs: i64,
+    /// Its role in its metadata group's Raft.
+    pub role: RaftRole,
+    pub term: u64,
+    pub leader: Option<u64>,
+    pub applied_index: Option<u64>,
+    pub last_log_index: Option<u64>,
+    /// Its slot in its block, and the block's layout.
+    pub slot: u32,
+    pub layout: Layout,
+    /// The nodes of the control snapshot.
+    pub peers: Vec<Peer>,
+    /// The block store's data disks.
+    pub disks: Vec<BlockDisk>,
+    /// "S3 over iroh": the endpoint's id and bound addresses (none without the feature).
+    pub iroh_id: Option<String>,
+    pub iroh_addrs: Vec<String>,
+    /// The block store's disks: bytes used and their size.
+    pub disk_used: u64,
+    pub disk_total: u64,
+    /// What meta.db holds.
+    pub stored_bytes: u64,
+    pub objects: u64,
+    pub tombstones: i64,
+    pub garbage_bytes: u64,
+    /// Pieces of this slot (`_block`: of the whole block) marked missing; -1 when meta.db could
+    /// not count them.
+    pub missing_pieces: i64,
+    pub missing_pieces_block: i64,
+    /// The block store's repair: bytes left and bytes per second.
+    pub repair_bytes_left: u64,
+    pub repair_rate: u64,
+    /// The block store's slot audit.
+    pub audit: SlotAudit,
+    /// The control snapshot: when it was fetched, whether it is fresh, the last fetch's error.
+    pub control_fetched_at: i64,
+    pub control_fresh: bool,
+    pub control_error: Option<String>,
+    /// S3 requests and errors since start, connections open now.
+    pub requests: u64,
+    pub errors: u64,
+    pub s3_connections: u64,
+    /// The test hooks' disk faults as set (`POST /admin/fault`), by disk label.
+    pub faults: BTreeMap<String, DiskFault>,
+    /// The test hooks with the counters that prove what they did.
+    pub fault_state: FaultState,
+    /// node.toml's dev clock offset, seconds.
+    pub clock_offset: i64,
+    /// Which token-master generations the node trusts.
+    pub master_trust: MasterTrustStatus,
+    /// The cluster map the node holds; None before placed storage.
+    pub cluster_map: Option<HeldMap>,
+    /// The S3 port's certificates.
+    pub tls: TlsStatus,
+    /// Where this block's pieces live; None for a node without a block.
+    #[serde(default)]
+    pub placement: Option<Placement>,
+    /// The node's resolver.
+    pub dns: DnsStatus,
+    /// Placed storage: the map epoch, the shard disks, the metadata files, the off-site copy.
+    pub store_v1: StoreV1,
+    /// Piece bytes this node's disks took and gave since s3d started.
+    pub store_io: StoreIo,
+    /// init's node firewall, vSwitch VLAN and clock; None in process mode or before init wrote
+    /// its status.
+    pub net: Option<NetStatus>,
+    /// The admin token's life.
+    pub admin_token: AdminTokenLife,
+    /// How s3d split the RAM, the object cache's figures, the memory-pressure guard: shown to
+    /// the operator as they are. No code reads them; give one a type here before reading it
+    /// (the admin documents' gate refuses a field read from a `Value`).
+    pub memory: serde_json::Value,
+    pub object_cache: serde_json::Value,
+    pub memory_pressure: serde_json::Value,
+    /// The release floor: the highest version this node ran, and a lower one allowed once.
+    pub release_floor: ReleaseFloor,
+}
+
+/// A node's role in its metadata group's Raft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RaftRole {
+    Leader,
+    Follower,
+    Candidate,
+    Learner,
+    Shutdown,
+}
+
+impl RaftRole {
+    /// Its wire name (`leader`), as `node_status.role` has it too.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RaftRole::Leader => "leader",
+            RaftRole::Follower => "follower",
+            RaftRole::Candidate => "candidate",
+            RaftRole::Learner => "learner",
+            RaftRole::Shutdown => "shutdown",
+        }
+    }
+}
+
+/// A block's erasure code: `k` data pieces, `m` parity pieces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct Layout {
+    pub k: u32,
+    pub m: u32,
+}
+
+/// A node of the control snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct Peer {
+    pub id: i64,
+    pub slot: u32,
+    pub name: String,
+    pub cluster_addr: String,
+    pub public_url: String,
+}
+
+/// One data disk of the block store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct BlockDisk {
+    /// The data directory's name (`azlin-data3`).
+    pub label: String,
+    pub dir: String,
+    /// A write failed: it takes no more pieces.
+    pub failed: bool,
+    /// Its pieces are being moved off it.
+    pub evacuating: bool,
+}
+
+/// The block store's slot audit: which pieces of the slot are absent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct SlotAudit {
+    /// A newcomer before its first full pass.
+    pub newcomer: bool,
+    pub first_pass_done: bool,
+    pub running: bool,
+    /// Passes finished since start.
+    pub passes: u64,
+    /// The running pass's counts.
+    pub checked: u64,
+    pub absent: u64,
+    /// The last finished pass's counts and when it ended.
+    pub last_checked: u64,
+    pub last_absent: u64,
+    pub last_errors: u64,
+    pub last_pass_at: u64,
+}
+
+/// The token-master generations the node trusts (`/admin/status` `master_trust`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MasterTrustStatus {
+    pub mode: TrustMode,
+    /// The trusted generations, oldest first.
+    pub trusted: Vec<u32>,
+    pub newest: Option<u32>,
+    pub keys: Vec<TrustedKey>,
+    /// Generations it does not trust, and why.
+    pub refused: Vec<Refusal>,
+    /// How long an older generation stays trusted after a newer one is activated, seconds.
+    pub overlap_secs: i64,
+}
+
+/// One trusted generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct TrustedKey {
+    pub gen: u32,
+    pub key_id: String,
+    pub activated_at: i64,
+    /// When it stops being trusted (its successor's activation plus the overlap); None while it
+    /// is the newest.
+    pub retires_at: Option<i64>,
+}
+
+/// The cluster map the node holds (`/admin/status` `cluster_map`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct HeldMap {
+    pub cluster: String,
+    pub epoch: Option<u64>,
+    pub hash: Option<String>,
+    /// A verified map is installed: placement uses it.
+    pub usable: bool,
+    /// node.toml anchors the map keys.
+    pub anchored: bool,
+    pub last_poll: MapPoll,
+}
+
+/// What the node's last map poll found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MapPoll {
+    /// When the poll ran.
+    pub at: i64,
+    /// The epoch taken by this poll, if any.
+    pub took: Option<u64>,
+    /// The rows refused, and why.
+    pub refused: Vec<MapRefusal>,
+    /// The poll could not read Turso.
+    pub error: Option<String>,
+}
+
+/// One certificate the S3 port serves, or why it serves none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct CertStatus {
+    pub loaded: bool,
+    pub expired: Option<bool>,
+    /// The end-entity certificate's `notAfter`, unix seconds.
+    pub not_after: Option<i64>,
+    pub expires_in_days: Option<i64>,
+    /// SHA-256 (hex) of the end-entity certificate.
+    pub fingerprint: Option<String>,
+    /// The host names it was checked for.
+    pub names: Option<Vec<String>>,
+    /// Why the last row was refused.
+    pub refused: Option<String>,
+}
+
+/// `/admin/status` `tls`: the block's certificate (its fields at the top), each custom domain's,
+/// the node's own name's, and node.toml's `[tls]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct TlsStatus {
+    pub loaded: bool,
+    pub expired: Option<bool>,
+    pub not_after: Option<i64>,
+    pub expires_in_days: Option<i64>,
+    pub fingerprint: Option<String>,
+    pub names: Option<Vec<String>>,
+    pub refused: Option<String>,
+    /// Each custom domain's certificate.
+    pub domains: BTreeMap<String, CertStatus>,
+    /// The certificate of the node's own name.
+    pub own: CertStatus,
+    /// node.toml `[tls] enabled` and `plain_port`.
+    pub enabled: bool,
+    pub plain_port: Option<u16>,
+}
+
+impl TlsStatus {
+    /// The block's certificate as one [`CertStatus`].
+    pub fn block(&self) -> CertStatus {
+        CertStatus {
+            loaded: self.loaded,
+            expired: self.expired,
+            not_after: self.not_after,
+            expires_in_days: self.expires_in_days,
+            fingerprint: self.fingerprint.clone(),
+            names: self.names.clone(),
+            refused: self.refused.clone(),
+        }
+    }
+}
+
+/// `/admin/status` `dns`: the node's resolver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DnsStatus {
+    /// Names served from a stale answer.
+    pub stale_names: Vec<StaleName>,
+    /// The operator's own zones (an NXDOMAIN there keeps the stale answer).
+    pub own_zones: Vec<String>,
+    /// The resolver's tiers, in order.
+    pub tiers: Vec<String>,
+    pub lookups: u64,
+    pub cached: u64,
+    pub stale: u64,
+    pub failed: u64,
+    /// Answers by tier.
+    pub answered_by: BTreeMap<String, u64>,
+    /// Names in the cache.
+    pub names: u64,
+    pub last_error: Option<String>,
+}
+
+/// A name served stale (`dns.stale_names`, `azctl dns stale`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct StaleName {
+    /// The name as the cache keys it.
+    pub name: String,
+    /// The addresses served for it.
+    pub addrs: Vec<IpAddr>,
+    /// When a tier last answered it (unix seconds).
+    pub answered_at: i64,
+    /// Since when it is served stale.
+    pub stale_since: i64,
+    /// A tier said the name does not exist.
+    pub nxdomain: bool,
+    /// The name is in the operator's own zones.
+    pub own: bool,
+    /// What the tiers said last.
+    pub error: String,
+}
+
+/// `/admin/status` `store_v1`: placed storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct StoreV1 {
+    /// The newest map epoch the node accepted.
+    pub map_epoch: Option<u64>,
+    /// The node serves S3 from placed storage (it holds a published map naming its disks).
+    pub placed: bool,
+    /// The shard disks; None without placed storage.
+    pub disks: Option<Vec<ShardDiskStats>>,
+    /// Where the metadata group keeps its files.
+    pub meta: MetaFiles,
+    pub offsite: OffsiteStatus,
+    /// The delete queues' last pass here.
+    pub gc: GcStatus,
+    /// What this node counts up, down or in maintenance: the group's table with this server's
+    /// own disks as it sees them now.
+    pub liveness: Vec<LivenessEntry>,
+}
+
+/// One shard disk of placed storage: what it did and how it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ShardDiskStats {
+    /// The map's id of the disk.
+    pub disk: u32,
+    /// Its directory's name: what `/admin/fault` takes.
+    pub label: String,
+    /// A write or sync failed: it takes no more shards.
+    pub failed: bool,
+    /// The last new volume found no room.
+    pub full: bool,
+    /// Bytes of puts in its queue or being written right now.
+    pub queued_bytes: u64,
+    /// The most that ever were at once since start.
+    pub queued_peak_bytes: u64,
+    /// Shards appended since start.
+    pub puts: u64,
+    /// Payload bytes appended since start.
+    pub written_bytes: u64,
+    /// Batches synced since start.
+    pub batches: u64,
+    /// The index lies on a rotating disk (no SSD) and is kept in RAM; None where that cannot be
+    /// told (not Linux).
+    pub index_on_hdd: Option<bool>,
+    /// Where the index came from when the disk opened.
+    pub opened: IndexOpened,
+    /// The read side.
+    pub read: ReadStats,
+    /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
+    pub burnin: Option<String>,
+    /// Live shards on the disk as last counted (each status request, each look of the disk
+    /// monitor); None before the first count. A failed disk keeps its last count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shards: Option<u64>,
+}
+
+/// Where a disk's index came from when the disk opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexOpened {
+    /// The index was there and intact; it caught up with the volumes if a crash left needles.
+    Kept,
+    /// The index was lost or broken and came back from its copy on the disk, then caught up.
+    FromCopy,
+    /// The index was built from the volumes (a new disk, or no usable copy).
+    Rebuilt,
+}
+
+/// What a disk's reader did since it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ReadStats {
+    /// Reads answered.
+    pub reads: u64,
+    /// `pread` calls: fewer than reads when close ones were merged.
+    pub preads: u64,
+    /// Bytes read from the disk.
+    pub bytes: u64,
+    /// Reads that joined the one before them.
+    pub merged: u64,
+    /// Volume files opened with `FADV_RANDOM` taken by the kernel.
+    pub advised: u64,
+    /// Reads whose bytes failed their check.
+    pub corrupt: u64,
+    /// `pread`s that failed with an I/O error: the disk's own count, which process mode's disk
+    /// monitor reads in place of the kernel's.
+    pub io_errors: u64,
+    /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
+    /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
+    pub read_ms: u64,
+    /// `pread`s that took longer than the reader's timeout, answered or failed: the disk
+    /// monitor's read timeouts.
+    pub timeouts: u64,
+    /// Reads waiting right now.
+    pub queued: u64,
+}
+
+/// Where the metadata group keeps its files on this node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MetaFiles {
+    /// The directory of the Raft log, the state and the snapshots (on the SSD when there is one).
+    pub primary: String,
+    /// The directory of the log's synchronous second copy (on a data disk); None without an SSD.
+    pub mirror: Option<String>,
+    /// The log's copies as the node sees them.
+    pub copies: Vec<LogCopy>,
+    /// The newest verified snapshot and the one before it.
+    pub snapshots: Snapshots,
+}
+
+/// One copy of the Raft log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LogCopy {
+    pub name: String,
+    /// Its `raft.db`.
+    pub path: String,
+    /// It failed and is left out until it is rebuilt.
+    pub failed: bool,
+    /// Writes it took (its generation); None when it could not be read.
+    pub writes: Option<u64>,
+    /// Entries it holds; None when they could not be counted.
+    pub entries: Option<i64>,
+}
+
+/// The newest verified snapshot and the one before it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct Snapshots {
+    pub current: Option<SnapshotInfo>,
+    pub previous: Option<SnapshotInfo>,
+}
+
+/// A verified snapshot: its file in the snapshot directory, the log index it covers, its hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct SnapshotInfo {
+    pub file: String,
+    pub index: Option<u64>,
+    /// Hex BLAKE3 of the file when it was made; None for snapshots from before hashes.
+    pub blake3: Option<String>,
+}
+
+/// The delete queues' pass (garbage collection of shards).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct GcStatus {
+    /// Seconds between passes.
+    pub every_secs: u64,
+    /// The last pass; None before the first.
+    pub last: Option<GcPass>,
+}
+
+/// One pass over the delete queues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct GcPass {
+    pub at: i64,
+    /// Chunk ids the queues named.
+    pub queued: u64,
+    /// Shards dropped from this server's disks.
+    pub dropped: u64,
+    /// What went wrong on the way (each tried again next pass).
+    pub errors: u64,
+}
+
+/// One subject of the liveness overlay and its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LivenessEntry {
+    pub subject: Subject,
+    pub state: Liveness,
+}
+
+/// Piece bytes this node's disks took and gave since s3d started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct StoreIo {
+    pub written: u64,
+    pub read: u64,
+}
+
+/// The admin token's life (B01: azctl renews it after a third).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct AdminTokenLife {
+    pub set_at: i64,
+    pub expires_at: i64,
+}
+
+/// The release floor (`azctl rollback`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ReleaseFloor {
+    /// The highest ordered version this node ran; None before the first.
+    pub highest: Option<String>,
+    /// A lower version the operator allowed once; used up when it runs.
+    pub allow: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// init's network status (`/run/azlin/netx.json`, `/admin/status` `net`)
+// ---------------------------------------------------------------------------------------------
+
+/// init's status of the network extras: its node firewall, the vSwitch VLAN and its clock. init
+/// writes it ([`NetStatus`] is the file's type), s3d shows it as `/admin/status` `net` and turns
+/// its changes into events.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct NetStatus {
+    pub firewall: FirewallStatus,
+    pub vswitch: VswitchStatus,
+    #[serde(default)]
+    pub time: TimeStatus,
+    /// When init wrote it, unix seconds.
+    #[serde(default)]
+    pub at: Option<i64>,
+}
+
+/// The node firewall's state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallState {
+    /// node.toml switches it off.
+    #[default]
+    Off,
+    /// Its rules are applied.
+    On,
+    /// It should be on, but its rules did not apply.
+    Failed,
+}
+
+/// The vSwitch VLAN's state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VlanState {
+    /// node.toml has no `[vswitch]`.
+    #[default]
+    Off,
+    /// The VLAN interface is up with its address.
+    Up,
+    /// It should be up, but did not come up.
+    Failed,
+}
+
+/// init's node firewall.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct FirewallStatus {
+    pub state: FirewallState,
+    pub enabled: bool,
+    pub applied: bool,
+    pub error: Option<String>,
+    /// The block's peers it lets in on the cluster port.
+    pub peers: u64,
+    /// Ports open to anyone.
+    pub tcp_any: Vec<u16>,
+    pub udp_any: Vec<u16>,
+    /// Who may reach the admin port (`address/prefix`); empty: anyone.
+    pub admin_from: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Since when it is `failed` (unix seconds), as init counts it: init outlives s3d, so a
+    /// restarted s3d does not start the `firewall` alert's 10 minutes over (K4-10). Written in
+    /// init's status file only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_since: Option<i64>,
+}
+
+/// init's vSwitch VLAN. Off: only `state`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct VswitchStatus {
+    pub state: VlanState,
+    #[serde(default)]
+    pub iface: Option<String>,
+    #[serde(default)]
+    pub uplink: Option<String>,
+    #[serde(default)]
+    pub vlan_id: Option<u16>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub mtu: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// init's clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct TimeStatus {
+    /// Since when init's SNTP sync fails; None while it works.
+    #[serde(default)]
+    pub sync_failed_since: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// `GET /admin/disks`, `GET /admin/disks/life`, `GET /admin/events`
+// ---------------------------------------------------------------------------------------------
+
+/// `GET /admin/disks`: the block store's data disks with their usage, and its evacuations and
+/// rebalances.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DisksDoc {
+    pub disks: Vec<DiskUsage>,
+    /// Evacuations running or ended since start.
+    pub evacuations: Vec<DiskMove>,
+    /// Labels of the disks evacuated since start.
+    pub evacuated: Vec<String>,
+    pub rebalancing: bool,
+    pub last_rebalance: Option<DiskMove>,
+}
+
+/// One data disk of the block store with its usage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DiskUsage {
+    pub label: String,
+    pub dir: String,
+    pub failed: bool,
+    pub evacuating: bool,
+    pub used: u64,
+    pub total: u64,
+}
+
+/// How an evacuation or a rebalance is going.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DiskMove {
+    /// The disk's label, or `*` for a rebalance.
+    pub label: String,
+    /// Pieces moved and recorded so far.
+    pub moved: u64,
+    /// Bytes moved so far.
+    pub bytes: u64,
+    /// A second evacuation of a disk is refused while one runs.
+    pub state: MoveState,
+    /// Why it failed.
+    pub error: Option<String>,
+    /// Unix seconds when it started.
+    pub started_at: i64,
+}
+
+/// Where an evacuation or a rebalance is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveState {
+    #[default]
+    Running,
+    Done,
+    Error,
+}
+
+/// `GET /admin/disks/life`: the disk monitor's rows and every burn-in since start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DiskLifeDoc {
+    pub disks: Vec<DiskRow>,
+    pub burnins: Vec<BurnInView>,
+}
+
+/// A burn-in as `/admin/disks/life` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct BurnInView {
+    pub run_id: String,
+    pub label: String,
+    pub tag: String,
+    pub phase: Phase,
+    pub phase_permille: u32,
+    /// How far the whole run is.
+    pub permille: u32,
+    pub started_at: i64,
+    pub updated_at: i64,
+    /// Seconds left at the run's pace; None before any progress and after the end.
+    pub eta_secs: Option<i64>,
+    pub target: u64,
+    pub written: u64,
+    pub verified: u64,
+    pub mismatches: u64,
+    pub read_errors: u64,
+    pub write_errors: u64,
+    pub slow_reads: u64,
+    pub max_read_ms: u64,
+    pub write_mbps: Option<u32>,
+    pub read_mbps: Option<u32>,
+    pub short_test: Option<TestOutcome>,
+    pub long_test: Option<TestOutcome>,
+    /// How it ended; None while it runs.
+    pub result: Option<BurnInResult>,
+    /// Why it failed or was aborted.
+    pub reason: String,
+}
+
+/// One entry of `GET /admin/events` (the node's events not shipped yet, scrubbed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct NodeEventDoc {
+    pub at: i64,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test hooks: `POST /admin/fault` and `/admin/status` `faults`, `fault_state`
+// ---------------------------------------------------------------------------------------------
+
+/// `POST /admin/fault` (test hooks only): every field is optional, a request names what it
+/// sets. A field the request does not know is refused (400), so a misspelled fault is an error,
+/// never a no-op (ARCH27 K13); a disk the node does not have is refused (404).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FaultRequest {
+    /// Every fault, crash point, tracking and power cut off; the clock and the control age
+    /// back to node.toml's.
+    pub clear: bool,
+    /// The control snapshot is this much older than it is.
+    pub control_age_secs: Option<i64>,
+    /// The cluster port drops every peer's requests.
+    pub blackhole_peers: Option<bool>,
+    /// One disk's faults: `disk` + `fault`.
+    pub disk: Option<String>,
+    pub fault: Option<DiskFault>,
+    /// Several disks' faults, by label.
+    pub disks: BTreeMap<String, DiskFault>,
+    /// Arms a crash point on the write path.
+    pub crash_at: Option<CrashArm>,
+    /// Tracks the files written since their last sync (for a power cut).
+    pub track_unsynced: Option<bool>,
+    /// The hourly SMART report and the disk monitor read the disks now.
+    pub smart_report_now: bool,
+    /// Corrupts the parity of the next N chunks the S3 front codes.
+    pub corrupt_parity: Option<u64>,
+    /// Sets the node's clock offset, seconds.
+    pub clock_offset: Option<i64>,
+    /// Every write is refused.
+    pub refuse_writes: Option<bool>,
+    /// Marks a data disk failed (the label).
+    pub mark_disk_failed: Option<String>,
+    /// The power goes right after the next write, before its sync.
+    pub power_cut_at_write: Option<PowerCut>,
+    /// The power goes now: no answer.
+    pub power_cut: Option<PowerCut>,
+}
+
+/// The faults of one disk, as `/admin/fault` takes them and `/admin/status` shows them. Every
+/// field is off by default, so a request names only what it wants.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiskFault {
+    /// Every write fails.
+    pub fail_writes: bool,
+    /// Every read fails.
+    pub fail_reads: bool,
+    /// Every write fails with "no space left on device".
+    pub enospc: bool,
+    /// Each needle read and each write batch waits this long first (a fixed latency; `latency`
+    /// adds a distribution on top).
+    pub slow_io_ms: Option<u64>,
+    /// Flip one bit in the next N reads from this disk.
+    pub bitflip_reads: u64,
+    /// Pulled while running: every read and write fails with `NotFound`. Also set when the disk
+    /// vanishes mid-write.
+    pub removed: bool,
+    /// Reads that touch bad byte ranges, or a share of all reads, fail with EIO.
+    pub read_eio: Option<EioRule>,
+    /// The same for writes: nothing of a failed write lands.
+    pub write_eio: Option<EioRule>,
+    /// The wait before each I/O, drawn from a distribution.
+    pub latency: Option<Latency>,
+    /// The disk gets slower with every I/O and then dies: every I/O fails with EIO from then on.
+    pub slow_then_dead: Option<SlowThenDead>,
+    /// fdatasync answers success without syncing. Everything written since the last real sync
+    /// is lost at the next power cut.
+    pub lying_fsync: bool,
+    /// One write lands only in part.
+    pub torn_write: Option<TornWrite>,
+    /// Writes land at another offset than asked, and the disk says they worked.
+    pub misdirected: Option<Misdirect>,
+    /// Flip one bit in the next N writes on their way to the platter: the bytes on disk differ
+    /// from the ones the checksum was computed over.
+    pub bitflip_writes: u64,
+    /// The disk fills after this many more bytes: every write past it fails with ENOSPC.
+    pub enospc_after_bytes: Option<u64>,
+    /// The disk vanishes (ENODEV) in the middle of the write after this many: half of that write
+    /// lands, then every I/O fails as with `removed`.
+    pub vanish_after_writes: Option<u64>,
+    /// Seeds the generator behind the rate-based faults: the same seed and the same I/Os give
+    /// the same faults.
+    pub seed: u64,
+    /// Every read and every write fails with EMFILE: the process has no file descriptor left.
+    /// The server's shortage, never the disk's (R05, IoClass::Shortage): no disk may fail for it.
+    pub fd_shortage: bool,
+}
+
+/// Which I/Os of a disk fail with EIO: those touching a range, plus a random share.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EioRule {
+    /// Byte ranges `[start, end)` of a volume file that fail, like bad sectors. They stay bad
+    /// while the fault is set.
+    pub ranges: Vec<(u64, u64)>,
+    /// Only the volume file with this name (`v00000001.dat`); None: every file of the disk.
+    pub volume: Option<String>,
+    /// Besides the ranges, this many I/Os per million fail at random.
+    pub per_million: u32,
+}
+
+/// The wait before each I/O: `base_ms`, plus up to `jitter_ms` uniformly, plus `spike_ms` for
+/// `spike_per_million` of the I/Os (the long tail a disk with weak areas shows).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Latency {
+    pub base_ms: u64,
+    pub jitter_ms: u64,
+    pub spike_per_million: u32,
+    pub spike_ms: u64,
+}
+
+/// A gradual failure: the n-th I/O waits `start_ms + step_ms * (n / every)`; after `dead_after`
+/// I/Os the disk is dead.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlowThenDead {
+    pub start_ms: u64,
+    pub step_ms: u64,
+    pub every: u64,
+    pub dead_after: u64,
+}
+
+/// The write after `after_writes` writes lands only in part: `keep_bytes` of it (a random prefix
+/// when None) and then the write fails with EIO, or the node crashes right there (`crash`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TornWrite {
+    pub after_writes: u64,
+    pub keep_bytes: Option<u64>,
+    pub crash: bool,
+}
+
+/// Every `every`-th write lands `shift_bytes` away from where it was asked to go.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Misdirect {
+    pub every: u64,
+    pub shift_bytes: i64,
+}
+
+/// An armed crash point: the node dies the `after + 1`-th time the write path reaches `point`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrashArm {
+    /// One of the node's crash points (`before_append`, ..., `after_commit`).
+    pub point: String,
+    /// Passes to let through before the crash.
+    pub after: u64,
+}
+
+/// How a power cut cuts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PowerCut {
+    /// Keep a random sector-aligned part of each unsynced tail, with its last sector scrambled,
+    /// instead of cutting at the last real sync.
+    pub torn_tail: bool,
+    /// Seeds the torn tails.
+    pub seed: u64,
+}
+
+/// `/admin/status` `fault_state`: the test hooks with the counters that prove what they did. A
+/// scenario that injects a fault waits for its counter to move before it judges the outcome
+/// (ARCH27 RF11: a fault proves it fired).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct FaultState {
+    /// Each disk with a fault, by label.
+    pub disks: BTreeMap<String, DiskFaultState>,
+    pub crash_at: Option<CrashArm>,
+    pub track_unsynced: bool,
+    pub unsynced_files: u64,
+    pub refuse_writes: bool,
+    /// Chunks whose parity the S3 front still corrupts.
+    pub corrupt_parity: u64,
+    pub abort_on_crash: bool,
+}
+
+/// One disk's fault and its counters since it was set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DiskFaultState {
+    /// The fault as it stands now: the counts in it go down as faults are used up.
+    pub fault: DiskFault,
+    /// Writes through the fault layer since it was set.
+    pub writes: u64,
+    /// I/Os whose delay was asked for.
+    pub ios: u64,
+    /// Bytes written.
+    pub bytes: u64,
+    /// The disk died (`slow_then_dead` ran out).
+    pub dead: bool,
+    /// Reads and writes the fault failed.
+    pub failed_reads: u64,
+    pub failed_writes: u64,
+}
+
+impl DiskFaultState {
+    /// I/Os the fault touched in any way: what a scenario's proof that the fault fired counts.
+    pub fn touched(&self) -> u64 {
+        self.writes
+            .saturating_add(self.ios)
+            .saturating_add(self.failed_reads)
+            .saturating_add(self.failed_writes)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Answers of `POST /admin/...`
+// ---------------------------------------------------------------------------------------------
+
+/// The JSON body of a refused `/admin/pg/` or `/admin/offsite/` request (other admin paths
+/// refuse in plain text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct AdminRefusal {
+    pub error: String,
+}
+
+/// `POST /admin/pg/repair` and `/admin/pg/scrub`: the request was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct OkAnswer {
+    pub ok: bool,
+}
+
+/// `POST /admin/pg/disk`: the live shards a disk holds, a page at a time over its non-empty
+/// groups, with the totals from the disk's digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PgDiskList {
+    pub disk: u32,
+    /// The map epoch the node answered under.
+    pub epoch: u64,
+    /// Live shards on the disk, and the groups that hold any.
+    pub total_shards: u64,
+    pub groups: u64,
+    /// Entries in this page; more follow from `next_pg`.
+    pub shown: u64,
+    pub more: bool,
+    pub next_pg: Option<u32>,
+    pub entries: Vec<PgDiskEntry>,
+    /// Groups that could not be listed.
+    pub errors: Vec<String>,
+}
+
+/// One shard of [`PgDiskList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PgDiskEntry {
+    pub pg: u32,
+    /// The chunk id, hex.
+    pub chunk: String,
+    /// Which shard of the chunk.
+    pub pos: u8,
+    pub len: u32,
+    /// The epoch it was placed under.
+    pub epoch: u64,
+    /// The bucket id its chunk belongs to.
+    pub bucket: u64,
+}
+
+/// `POST /admin/pg/object`: an object's newest version and its chunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PgObjectDoc {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+    pub chunks: Vec<PgObjectChunk>,
+}
+
+/// One chunk of [`PgObjectDoc`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PgObjectChunk {
+    /// The chunk id, hex.
+    pub chunk: String,
+    pub pg: u32,
+    pub len: u32,
+    pub epoch: u64,
+    /// Placed storage holds it (not the block store).
+    pub placed: bool,
+}
+
+/// `POST /admin/pg/index`: a disk's index in short.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct PgIndexDoc {
+    pub disk: u32,
+    pub rows: u64,
+    /// BLAKE3 (hex) of the index's canonical dump.
+    pub blake3: String,
+}
+
+/// `POST /admin/control-token`: the node uses the token the operator signed, until `until`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct ControlTokenAnswer {
+    pub in_use: bool,
+    pub until: Option<i64>,
 }

@@ -141,15 +141,12 @@ fn sync_once(servers: &[String], timeout: Duration) -> bool {
     false
 }
 
-/// The `time` object of init's status file for s3d ([`crate::s3d::netops::TIME_KEY`]): since when
-/// the sync fails, null while it works.
-pub fn time_status(failing_since: Option<i64>) -> serde_json::Value {
-    let mut m = serde_json::Map::new();
-    m.insert(
-        crate::s3d::netops::SYNC_FAILED_SINCE.to_string(),
-        serde_json::json!(failing_since),
-    );
-    serde_json::Value::Object(m)
+/// The `time` object of init's status file for s3d: since when the sync fails, None while it
+/// works.
+pub fn time_status(failing_since: Option<i64>) -> azlin_proto::admin_doc::TimeStatus {
+    azlin_proto::admin_doc::TimeStatus {
+        sync_failed_since: failing_since,
+    }
 }
 
 /// Syncs the clock again every 30 minutes, so it does not drift.
@@ -185,10 +182,16 @@ mod tests {
 
     #[test]
     fn s3d_reads_back_since_when_the_sync_fails_and_nothing_while_it_works() {
-        use crate::s3d::netops::{time_sync_failed_since, TIME_KEY};
-        let status = |since| serde_json::json!({ TIME_KEY: time_status(since) });
-        assert_eq!(time_sync_failed_since(&status(Some(1_000))), Some(1_000));
-        assert_eq!(time_sync_failed_since(&status(None)), None);
+        use crate::s3d::netops::time_sync_failed_since;
+        let status = |since| azlin_proto::admin_doc::NetStatus {
+            time: time_status(since),
+            ..Default::default()
+        };
+        assert_eq!(
+            time_sync_failed_since(Some(&status(Some(1_000)))),
+            Some(1_000)
+        );
+        assert_eq!(time_sync_failed_since(Some(&status(None))), None);
     }
 
     #[test]

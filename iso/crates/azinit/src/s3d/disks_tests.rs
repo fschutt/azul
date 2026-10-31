@@ -10,8 +10,8 @@ fn a_running_rebalance_shows_its_moves_so_far_across_its_rounds() {
     ops.begin_rebalance(1_700_000_000);
     let p = ops.last_rebalance.lock().unwrap().clone().unwrap();
     assert_eq!(
-        (p.label.as_str(), p.state.as_str(), p.moved, p.bytes),
-        ("*", "running", 0, 0)
+        (p.label.as_str(), p.state, p.moved, p.bytes),
+        ("*", MoveState::Running, 0, 0)
     );
     // the second round, after a first that moved 10 pieces of 1000 bytes, is at 4 of 400
     ops.report(
@@ -25,7 +25,7 @@ fn a_running_rebalance_shows_its_moves_so_far_across_its_rounds() {
     let p = ops.last_rebalance.lock().unwrap().clone().unwrap();
     assert_eq!((p.moved, p.bytes), (14, 1400));
     assert_eq!(p.started_at, 1_700_000_000);
-    assert_eq!(p.state, "running");
+    assert_eq!(p.state, MoveState::Running);
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn an_evacuation_shows_its_own_moves_and_leaves_the_rebalance_alone() {
         "azlin-data1".into(),
         Progress {
             label: "azlin-data1".into(),
-            state: "running".into(),
+            state: MoveState::Running,
             ..Default::default()
         },
     );
@@ -53,12 +53,12 @@ fn a_report_after_the_rebalance_ended_keeps_its_final_figures() {
     let ops = DiskOps::default();
     *ops.last_rebalance.lock().unwrap() = Some(Progress {
         label: "*".into(),
-        state: "done".into(),
+        state: MoveState::Done,
         moved: 3,
         bytes: 30,
         ..Default::default()
     });
     ops.report(Report::Rebalance { moved: 0, bytes: 0 }, 9, 90);
     let p = ops.last_rebalance.lock().unwrap().clone().unwrap();
-    assert_eq!((p.state.as_str(), p.moved, p.bytes), ("done", 3, 30));
+    assert_eq!((p.state, p.moved, p.bytes), (MoveState::Done, 3, 30));
 }

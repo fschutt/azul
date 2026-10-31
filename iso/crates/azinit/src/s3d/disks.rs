@@ -34,23 +34,10 @@ const BATCH: usize = 64;
 /// Pieces listed from meta.db per query.
 const SCAN: usize = 4096;
 
-/// How an evacuation or a rebalance is going, as `GET /admin/disks` shows it.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Progress {
-    /// The disk's label, or `*` for a rebalance.
-    pub label: String,
-    /// Pieces moved and recorded so far.
-    pub moved: u64,
-    /// Bytes moved so far.
-    pub bytes: u64,
-    /// `running`, `done` or `error`. A second evacuation of a disk is refused while it is
-    /// `running`.
-    pub state: String,
-    /// Why it failed, when `state` is `error`.
-    pub error: Option<String>,
-    /// Unix seconds when it started.
-    pub started_at: i64,
-}
+/// How an evacuation or a rebalance is going, as `GET /admin/disks` shows it: the admin
+/// document's type. A second evacuation of a disk is refused while it is running.
+pub use azlin_proto::admin_doc::DiskMove as Progress;
+use azlin_proto::admin_doc::MoveState;
 
 /// The node's disk work, shown by `GET /admin/disks` ([`DiskOps::snapshot`]).
 #[derive(Default)]
@@ -83,7 +70,7 @@ impl DiskOps {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Progress {
             label: "*".into(),
-            state: "running".into(),
+            state: MoveState::Running,
             started_at,
             ..Default::default()
         });
@@ -112,7 +99,7 @@ impl DiskOps {
                     .last_rebalance
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if let Some(p) = last.as_mut().filter(|p| p.state == "running") {
+                if let Some(p) = last.as_mut().filter(|p| p.state == MoveState::Running) {
                     p.moved = before.saturating_add(moved);
                     p.bytes = before_bytes.saturating_add(bytes);
                 }
@@ -120,30 +107,45 @@ impl DiskOps {
         }
     }
 
-    pub fn snapshot(&self, node: &Node) -> serde_json::Value {
-        let disks: Vec<serde_json::Value> = node
+    /// `GET /admin/disks`.
+    pub fn snapshot(&self, node: &Node) -> azlin_proto::admin_doc::DisksDoc {
+        let disks = node
             .store
             .disks()
             .iter()
             .map(|d| {
                 let (used, total) = d.usage();
-                serde_json::json!({
-                    "label": d.label,
-                    "dir": d.dir,
-                    "failed": d.failed.load(Ordering::Relaxed),
-                    "evacuating": d.evacuating.load(Ordering::Relaxed),
-                    "used": used,
-                    "total": total,
-                })
+                azlin_proto::admin_doc::DiskUsage {
+                    label: d.label.clone(),
+                    dir: d.dir.display().to_string(),
+                    failed: d.failed.load(Ordering::Relaxed),
+                    evacuating: d.evacuating.load(Ordering::Relaxed),
+                    used,
+                    total,
+                }
             })
             .collect();
-        serde_json::json!({
-            "disks": disks,
-            "evacuations": self.evacuations.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>(),
-            "evacuated": self.evacuated.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            "rebalancing": self.rebalancing.load(Ordering::Relaxed),
-            "last_rebalance": self.last_rebalance.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        })
+        azlin_proto::admin_doc::DisksDoc {
+            disks,
+            evacuations: self
+                .evacuations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect(),
+            evacuated: self
+                .evacuated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            rebalancing: self.rebalancing.load(Ordering::Relaxed),
+            last_rebalance: self
+                .last_rebalance
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
     }
 }
 
@@ -292,7 +294,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
             .unwrap_or_else(|e| e.into_inner());
         if ev
             .get(&label)
-            .map(|p| p.state == "running")
+            .map(|p| p.state == MoveState::Running)
             .unwrap_or(false)
         {
             return Ok(());
@@ -301,7 +303,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
             label.clone(),
             Progress {
                 label: label.clone(),
-                state: "running".into(),
+                state: MoveState::Running,
                 started_at: crate::util::now(),
                 ..Default::default()
             },
@@ -324,7 +326,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
             Ok((moved, bytes, unreadable)) => {
                 p.moved = moved;
                 p.bytes = bytes;
-                p.state = "done".into();
+                p.state = MoveState::Done;
                 drop(ev);
                 // the marker says the evacuation ended: a disk put back serves again
                 if let Err(e) = crate::s3d::store::evacuation_done(&disk_dir) {
@@ -340,7 +342,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
                 log::warn!(target: "azlin::disk_evacuated", "{label} evacuated: {moved} pieces, {bytes} bytes, {unreadable} unreadable (marked for repair from the peers); the disk can be pulled");
             }
             Err(e) => {
-                p.state = "error".into();
+                p.state = MoveState::Error;
                 p.error = Some(e.clone());
                 log::error!(target: "azlin::disk_evacuate_failed", "evacuation of {label} failed: {e}");
             }
@@ -429,7 +431,11 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
             label: "*".into(),
             moved,
             bytes,
-            state: if err.is_some() { "error" } else { "done" }.into(),
+            state: if err.is_some() {
+                MoveState::Error
+            } else {
+                MoveState::Done
+            },
             error: err.clone(),
             started_at: started,
         });
