@@ -535,9 +535,11 @@ mod tests {
 
     #[test]
     fn a_dhcp_ack_gives_its_lease() {
+        // option 51 carries a day (0x00015180), not the default hour, so a lease read without it
+        // shows (TESTREVIEW27 parse.rs:493)
         let opts = [
             53, 1, 5, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2, 6, 8, 10, 0, 2, 3, 9, 9, 9, 9, 51,
-            4, 0, 0, 14, 16, 54, 4, 10, 0, 2, 2, 255,
+            4, 0, 1, 0x51, 0x80, 54, 4, 10, 0, 2, 2, 255,
         ];
         let (kind, lease) = dhcp_reply(&reply(7, [10, 0, 2, 15], &opts), 7).expect("an ack");
         assert_eq!(kind, 5);
@@ -548,8 +550,19 @@ mod tests {
             lease.dns,
             vec![Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(9, 9, 9, 9)]
         );
-        assert_eq!(lease.lease_secs, 3600);
+        assert_eq!(lease.lease_secs, 86_400);
         assert_eq!(lease.server, Some(Ipv4Addr::new(10, 0, 2, 2)));
+        // without option 51: the hour by default; a lease of 0 is read as given (the renewal
+        // asks for a new one at once, its tries at least 10 s apart)
+        let (_, none) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 255]), 7).expect("an ack");
+        assert_eq!(none.lease_secs, 3600);
+        let (_, zero) =
+            dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 4, 0, 0, 0, 0, 255]), 7).expect("an ack");
+        assert_eq!(zero.lease_secs, 0);
+        // a cut option 51 keeps the default
+        let (_, cut) = dhcp_reply(&reply(7, [10, 0, 2, 15], &[53, 1, 5, 51, 2, 0, 1, 255]), 7)
+            .expect("an ack");
+        assert_eq!(cut.lease_secs, 3600);
         assert_eq!(
             dhcp_reply(&reply(7, [10, 0, 2, 15], &opts), 8),
             None,
