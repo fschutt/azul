@@ -600,29 +600,47 @@ fn load(path: &Path, now: i64, stale_for: i64) -> Loaded {
     };
     match serde_json::from_slice::<CacheFile>(&bytes) {
         Ok(f) => Loaded {
-            names: f
-                .names
-                .into_iter()
-                .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
-                .take(MAX_NAMES)
-                .map(|(name, mut e)| {
-                    e.seeded = true;
-                    (normalize(&name), e)
-                })
-                .collect(),
-            forgotten: f
-                .forgotten
-                .into_iter()
-                .filter(|(_, at)| now.saturating_sub(*at) <= stale_for)
-                .take(MAX_NAMES)
-                .map(|(name, at)| (normalize(&name), at))
-                .collect(),
+            names: newest(
+                f.names
+                    .into_iter()
+                    .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for),
+                |e| e.at,
+            )
+            .into_iter()
+            .map(|(name, mut e)| {
+                e.seeded = true;
+                (normalize(&name), e)
+            })
+            .collect(),
+            forgotten: newest(
+                f.forgotten
+                    .into_iter()
+                    .filter(|(_, at)| now.saturating_sub(*at) <= stale_for),
+                |at| *at,
+            )
+            .into_iter()
+            .map(|(name, at)| (normalize(&name), at))
+            .collect(),
         },
         Err(e) => {
             log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
             Loaded::default()
         }
     }
+}
+
+/// The newest [`MAX_NAMES`] of `items` by `at`, oldest first (so of two that normalize to one
+/// name the newer is kept). The cache evicts its oldest past the bound; a restart keeps the same
+/// ones, not the alphabetically first (TESTREVIEW27 dns.rs:52).
+fn newest<T>(
+    items: impl Iterator<Item = (String, T)>,
+    at: impl Fn(&T) -> i64,
+) -> Vec<(String, T)> {
+    let mut v: Vec<(String, T)> = items.collect();
+    v.sort_by_key(|(name, t)| (std::cmp::Reverse(at(t)), name.clone()));
+    v.truncate(MAX_NAMES);
+    v.reverse();
+    v
 }
 
 /// Writes `names` and `forgotten` to `path` through a temporary file, so a crash leaves the old
@@ -1466,6 +1484,54 @@ mod tests {
         assert_eq!(r.lookup("[::1]").await, Ok(vec![ip("::1")]));
         assert_eq!(r.lookup("localhost").await, Ok(vec![ip("127.0.0.1")]));
         assert_eq!(primary.calls(), 0);
+    }
+
+    /// TESTREVIEW27 (dns.rs:52): the cache holds MAX_NAMES; past it the oldest answer goes, and a
+    /// restart keeps the newest MAX_NAMES of the file, not the alphabetically first (which were
+    /// the oldest here, so the old load threw the newest answers away).
+    #[test]
+    fn the_cache_keeps_the_newest_max_names_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let now = crate::util::now();
+        let base = now - 10_000;
+        let name = |i: usize| format!("n{i:03}.azlin.test");
+        let addr = vec![ip("192.0.2.1")];
+        let names: BTreeMap<String, Entry> = (0..MAX_NAMES + 10)
+            .map(|i| {
+                let e = Entry {
+                    addrs: addr.clone(),
+                    at: base + i as i64,
+                    seeded: false,
+                };
+                (name(i), e)
+            })
+            .collect();
+        let forgotten: BTreeMap<String, i64> = (0..MAX_NAMES + 10)
+            .map(|i| (name(i), base + i as i64))
+            .collect();
+        save(&path, &names, &forgotten).unwrap();
+        let loaded = load(&path, now, SERVE_STALE_SECS);
+        assert_eq!(loaded.names.len(), MAX_NAMES);
+        assert!(loaded.names.contains_key(&name(MAX_NAMES + 9)), "the newest kept");
+        assert!(loaded.names.contains_key(&name(10)));
+        assert!(!loaded.names.contains_key(&name(9)), "the oldest go first");
+        assert!(!loaded.names.contains_key(&name(0)));
+        assert!(loaded.names.values().all(|e| e.seeded));
+        assert_eq!(loaded.forgotten.len(), MAX_NAMES);
+        assert!(loaded.forgotten.contains_key(&name(MAX_NAMES + 9)));
+        assert!(!loaded.forgotten.contains_key(&name(0)));
+        // while running, past the bound the oldest answer goes, whatever its name
+        let r = NodeResolver::with_options(Vec::new(), None, Options::default());
+        for i in 0..MAX_NAMES {
+            r.remember(&name(MAX_NAMES - i), &addr, base + i as i64);
+        }
+        r.remember("aaa.azlin.test", &addr, base + MAX_NAMES as i64);
+        let held: Vec<String> = r.inner.state().names.keys().cloned().collect();
+        assert_eq!(held.len(), MAX_NAMES);
+        assert!(held.contains(&"aaa.azlin.test".to_string()));
+        assert!(!held.contains(&name(MAX_NAMES)), "the oldest answer was kept: {held:?}");
+        assert!(held.contains(&name(1)), "the newest of the first ones went");
     }
 
     fn cached_names(path: &Path) -> Vec<String> {
