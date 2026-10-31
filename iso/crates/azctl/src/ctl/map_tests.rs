@@ -616,3 +616,112 @@ fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
     // a record lives under the environment, one file per cluster and epoch
     assert!(map::records_dir("trial").ends_with("trial/maps"));
 }
+
+/// A key store in memory whose writes of one name fail while `refuse` names it: the keychain
+/// gone half way through a rotation.
+#[derive(Default)]
+struct Flaky {
+    items: std::sync::Mutex<BTreeMap<String, String>>,
+    refuse: std::sync::Mutex<Option<String>>,
+}
+
+impl super::keychain::KeyStore for Flaky {
+    fn get(&self, name: &str) -> Option<String> {
+        self.items.lock().unwrap().get(name).cloned()
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        if self.refuse.lock().unwrap().as_deref() == Some(name) {
+            return Err("the keychain is gone".into());
+        }
+        self.items
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.items.lock().unwrap().remove(name);
+        Ok(())
+    }
+
+    fn confirm(&self, _reason: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// K3-5: `map key rotate` published generation N+1's row and only then stored its key. A run
+/// cut off between the two (here the keychain refuses the write of the current key) left nodes
+/// trusting a generation whose private half existed nowhere: once N retired, no map could be
+/// signed, and the re-run collided on the row. The new key is kept before the publish now (a
+/// keychain that cannot keep it publishes nothing), and the re-run finishes the rotation.
+#[test]
+fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishes() {
+    use azlin_proto::placement::sign::MapKey;
+    use std::sync::Arc;
+    let store = Arc::new(Flaky::default());
+    let keys = Arc::new(super::keychain::Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(keys)
+        .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+        .with_var("AZLIN_DEV_STATE", dir.path());
+    let (_run, _entered) = crate::ctx::begin(io);
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        let ctl = super::control::Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, "trial");
+        ctl.client
+            .apply_schema(super::control::SCHEMA_SQL)
+            .await
+            .unwrap();
+        let (g0, made) = map::key_init(&ctl, "trial").await.unwrap();
+        assert!(made && g0.gen == 0);
+        // the new key cannot be kept: nothing is published, the current key stays g0
+        *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key-g1"));
+        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        let rows = map::key_rows(&ctl).await.unwrap();
+        assert!(
+            rows.iter().all(|r| r.gen == 0),
+            "a generation was published whose key is kept nowhere: {rows:?}"
+        );
+        assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0));
+        // kept, published, then the current key's write fails
+        *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
+        assert!(map::key_rotate(&ctl, "trial").await.is_err());
+        // the fault fired after the publish: generation 1 is published, the current key is g0
+        let rows = map::key_rows(&ctl).await.unwrap();
+        let g1 = rows
+            .iter()
+            .find(|r| r.gen == 1)
+            .expect("generation 1 is published")
+            .clone();
+        assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0));
+        let held: Vec<MapKey> = store
+            .items
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|v| MapKey::from_entry(v).ok())
+            .collect();
+        assert!(
+            held.iter()
+                .any(|k| k.gen == 1 && k.public_b64() == g1.pubkey),
+            "the published generation 1's key is kept nowhere"
+        );
+        // the keychain back: the re-run finishes the rotation with that key
+        *store.refuse.lock().unwrap() = None;
+        let k = map::key_rotate(&ctl, "trial").await.unwrap();
+        assert_eq!((k.gen, k.public_b64()), (1, g1.pubkey.clone()));
+        assert_eq!(map::map_key("trial").map(|k| k.gen), Some(1));
+        assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 2);
+    });
+}

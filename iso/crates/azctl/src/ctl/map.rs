@@ -1016,6 +1016,12 @@ async fn insert_key_row(ctl: &Ctl, r: &GenerationRow) -> anyhow::Result<()> {
 
 /// `map key rotate`: the next generation, vouched for by the current key, becomes the keychain's
 /// key (the old one stays as `<env>/map-key-g<N>`). The caller re-signs the current map with it.
+///
+/// The new key is kept as `<env>/map-key-g<N+1>` before its row is published (K3-5). Published
+/// first, a run cut off before the keychain write left nodes trusting a generation whose
+/// private half existed nowhere; once the old one retired (24 h) no map could be signed, and
+/// the re-run collided on the row. A run cut off after the publish is finished by the next
+/// one: the row of N+1 is there and the kept key is its key.
 pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
     let old = map_key(env).ok_or_else(|| {
         out::err(
@@ -1023,15 +1029,34 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
             "no map key in this keychain: `azctl map key init`",
         )
     })?;
-    let next = MapKey::generate(old.gen.saturating_add(1));
-    let row = old.vouch(&next, now());
-    keychain::set(
-        &secret_name(env, &format!("map-key-g{}", old.gen)),
-        &old.entry(),
-    )
-    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-    insert_key_row(ctl, &row).await?;
-    keychain::set(&key_name(env), &next.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    let gen = old.gen.saturating_add(1);
+    let kept = secret_name(env, &format!("map-key-g{gen}"));
+    let keep = |name: &str, k: &MapKey| {
+        keychain::set(name, &k.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    };
+    keep(&secret_name(env, &format!("map-key-g{}", old.gen)), &old)?;
+    let published = key_rows(ctl).await?.into_iter().find(|r| r.gen == gen);
+    let next = match published {
+        // a rotation cut off after its publish: its kept key is the published one
+        Some(row) => keychain::get(&kept)
+            .and_then(|s| MapKey::from_entry(&s).ok())
+            .filter(|k| k.gen == gen && k.public_b64() == row.pubkey)
+            .ok_or_else(|| {
+                out::err(
+                    out::REFUSED,
+                    format!(
+                        "map_keys has generation {gen} already, but this keychain does not hold its key (`{kept}`): copy it from the machine that rotated"
+                    ),
+                )
+            })?,
+        None => {
+            let next = MapKey::generate(gen);
+            keep(&kept, &next)?;
+            insert_key_row(ctl, &old.vouch(&next, now())).await?;
+            next
+        }
+    };
+    keep(&key_name(env), &next)?;
     Ok(next)
 }
 
