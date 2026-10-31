@@ -122,7 +122,29 @@ async fn a_compaction_rewrites_the_live_shards_in_group_order_and_brings_the_dis
         s.engine.scrub.get(disk, &dir).deep_done_at.is_some(),
         "every shard was checked: it counts as a deep scrub"
     );
-    s.pass(NOW).await;
+    // TESTREVIEW27 (compact_tests.rs:67): the deleted chunks stay deleted once the compaction
+    // dropped their tombstones: unreadable on every disk, and the next pass rebuilds none
+    let dead: Vec<Chunk> = chunks(60).into_iter().step_by(2).collect();
+    for c in &dead {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            let d = p.disks[pos as usize];
+            assert_eq!(
+                read(&s, d, c, pos).await,
+                None,
+                "deleted chunk read back on disk {d}"
+            );
+        }
+    }
+    let report = s.pass(NOW).await;
+    let rebuilt: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
+    assert_eq!(rebuilt, 0, "a deleted chunk is not rebuilt");
+    for c in &dead {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            assert_eq!(read(&s, p.disks[pos as usize], c, pos).await, None);
+        }
+    }
     let line = s
         .engine
         .health()
