@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use azlin_proto::units::Millis;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -12,9 +13,9 @@ pub struct Rule {
     #[serde(default)]
     pub block: bool,
     #[serde(default)]
-    pub latency_ms: u64,
+    pub latency_ms: Millis,
     #[serde(default)]
-    pub jitter_ms: u64,
+    pub jitter_ms: Millis,
     /// Per-chunk probability (percent) of resetting the connection.
     #[serde(default)]
     pub loss_pct: u32,

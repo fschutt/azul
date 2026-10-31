@@ -150,16 +150,16 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
             state.hit(port);
             break;
         }
-        if rule.latency_ms > 0 || rule.bandwidth_bps > 0 {
+        if rule.latency_ms.get() > 0 || rule.bandwidth_bps > 0 {
             state.hit(port);
         }
-        if rule.latency_ms > 0 {
-            let jitter = if rule.jitter_ms > 0 {
-                seed % rule.jitter_ms
+        if rule.latency_ms.get() > 0 {
+            let jitter = if rule.jitter_ms.get() > 0 {
+                seed % rule.jitter_ms.get()
             } else {
                 0
             };
-            tokio::time::sleep(Duration::from_millis(rule.latency_ms + jitter)).await;
+            tokio::time::sleep(Duration::from_millis(rule.latency_ms.get() + jitter)).await;
         }
         if rule.bandwidth_bps > 0 {
             let secs = n as f64 * 8.0 / rule.bandwidth_bps as f64;
