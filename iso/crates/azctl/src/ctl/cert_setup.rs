@@ -191,6 +191,18 @@ pub struct SetupDoc {
     pub enabled: bool,
 }
 
+/// Whether every record DNS answered is ours alone and every secret is set: what `--enable` waits
+/// for.
+pub fn all_in_place(checks: &[Check], secrets: &[(String, bool)]) -> bool {
+    checks.iter().all(|c| c.ok) && secrets.iter().all(|(_, s)| *s)
+}
+
+/// Whether this run writes `tls_domains`: asked to (`--enable`), everything in place, not on
+/// already, and not a dry run (TESTREVIEW27 cert_setup_tests.rs:92).
+pub fn switches_on(enable: bool, all_ok: bool, enabled: bool, dry_run: bool) -> bool {
+    enable && all_ok && !enabled && !dry_run
+}
+
 /// The `tls_domains` value for `domains`.
 pub fn enable_value(domains: &[String]) -> String {
     domains.join(",")
@@ -386,7 +398,7 @@ pub async fn setup(
         let ok = present(&record, &seen);
         checks.push(Check { record, ok, seen });
     }
-    let all_ok = checks.iter().all(|c| c.ok) && secrets.iter().all(|(_, s)| *s);
+    let all_ok = all_in_place(&checks, &secrets);
     let current = ctl
         .client
         .query(
@@ -398,7 +410,7 @@ pub async fn setup(
         .and_then(|r| r.first().map(|r| r.str("value")));
     let want = enable_value(&domains);
     let mut enabled = current.as_deref() == Some(want.as_str());
-    if o.enable && all_ok && !enabled && !o.dry_run {
+    if switches_on(o.enable, all_ok, enabled, o.dry_run) {
         ctl.node_config_set(TLS_DOMAINS_KEY, &want).await?;
         enabled = true;
     }

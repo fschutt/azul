@@ -180,3 +180,40 @@ fn the_checklist_says_what_is_missing_and_switches_nothing_on_until_all_is_there
         "s3.azlin.io,azlin-dns-failover.com"
     );
 }
+
+/// TESTREVIEW27 (cert_setup_tests.rs:92): the decision `cert setup` runs before it writes
+/// `tls_domains`: a record DNS does not answer as ours, a secret that is missing, a dry run, no
+/// `--enable` or a renewal on already each write nothing; everything in place and asked writes it.
+#[test]
+fn nothing_switches_the_renewal_on_until_every_record_and_secret_is_there() {
+    let records = expected_records(&["s3.azlin.io".to_string()], &names()[..1], ZONE, ACCT);
+    let checks = |missing: Option<RecordKind>| -> Vec<Check> {
+        records
+            .iter()
+            .map(|r| Check {
+                ok: Some(r.kind) != missing,
+                seen: Vec::new(),
+                record: r.clone(),
+            })
+            .collect()
+    };
+    let secrets = |set: bool| {
+        vec![
+            ("acme_account_key".to_string(), true),
+            ("challenge_zone_token".to_string(), set),
+        ]
+    };
+    assert!(all_in_place(&checks(None), &secrets(true)));
+    for (name, ok) in [
+        ("a CAA record missing", all_in_place(&checks(Some(RecordKind::Caa)), &secrets(true))),
+        ("a challenge CNAME missing", all_in_place(&checks(Some(RecordKind::Cname)), &secrets(true))),
+        ("a secret missing", all_in_place(&checks(None), &secrets(false))),
+    ] {
+        assert!(!ok, "{name}");
+        assert!(!switches_on(true, ok, false, false), "{name} switched it on");
+    }
+    assert!(switches_on(true, true, false, false), "in place and asked");
+    assert!(!switches_on(true, true, false, true), "a dry run");
+    assert!(!switches_on(false, true, false, false), "not asked");
+    assert!(!switches_on(true, true, true, false), "on already");
+}
