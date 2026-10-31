@@ -181,7 +181,12 @@ async fn start_format(
     .await
     .ok_or((500, "the blank disks could not be listed".to_string()))?;
     let used: Vec<String> = node.store.disks().iter().map(|d| d.label.clone()).collect();
-    let (dev, label, tag) = format_plan(&blank, req, &used, super::health::virtual_disks())?;
+    let (dev, label, tag) = format_plan(
+        &blank,
+        req,
+        &used,
+        super::platform::Platform::current().is_vm(),
+    )?;
     let answer = super::health::format_answer_path(&dev);
     match std::fs::remove_file(&answer) {
         Ok(()) => {}
@@ -655,7 +660,7 @@ impl DiskLife {
 /// Whether this node runs outside the image (its "disks" are directories). The same test as the
 /// hardware report's, so both name the disks alike.
 fn process_mode() -> bool {
-    !super::upgrade::under_init()
+    super::platform::Platform::current().is_process()
 }
 
 /// The bay of the disk `dev`, from sysfs.
@@ -832,7 +837,11 @@ async fn burnin_data_disk(
         live: stored_bytes(node, &d, map).await,
         confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
-        admission: admit_on_node(&d.inv, health.as_ref(), super::health::virtual_disks()),
+        admission: admit_on_node(
+            &d.inv,
+            health.as_ref(),
+            super::platform::Platform::current().is_vm(),
+        ),
     };
     if let Err(why) = may_start(&facts) {
         // a burn-in asked for a disk that holds data, or one not confirmed, is the operator's

@@ -277,7 +277,8 @@ pub fn blank_disks() -> Vec<String> {
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
-    let process_mode = !super::upgrade::under_init();
+    let platform = super::platform::Platform::current();
+    let process_mode = platform.is_process();
     let mut disks = Vec::new();
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();
@@ -341,7 +342,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
         release: node.release.clone(),
         boot_slot: super::upgrade::cmdline_value("azlin.slot"),
         process_mode,
-        virtual_disks: super::health::virtual_disks(),
+        virtual_disks: platform.is_vm(),
         disks,
         nics: nics(),
         ram_bytes: ram_bytes(),

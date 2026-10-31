@@ -225,7 +225,7 @@ impl Budget {
             Machine {
                 mem_total: limits::mem_total(),
                 disks,
-                shared: !crate::s3d::upgrade::under_init(),
+                shared: crate::s3d::platform::Platform::current().is_process(),
             },
             cfg,
         )

@@ -1079,7 +1079,7 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     if mine.is_empty() {
         return Ok(false);
     }
-    let process_mode = !super::upgrade::under_init();
+    let process_mode = super::platform::Platform::current().is_process();
     let local = local_disks(node);
     let mut specs = Vec::new();
     let mut unmatched = Vec::new();
@@ -1180,7 +1180,7 @@ pub fn new_disks(
 /// This node's data disks by tag: the block store's directories, tagged as the inventory tags
 /// them (the serial's keyed hash; the directory in process mode).
 fn local_disks(node: &Node) -> Vec<(String, PathBuf)> {
-    let process_mode = !super::upgrade::under_init();
+    let process_mode = super::platform::Platform::current().is_process();
     node.store
         .disks()
         .iter()

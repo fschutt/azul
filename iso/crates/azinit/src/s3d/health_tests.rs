@@ -5,6 +5,7 @@ use std::path::Path;
 use azlin_proto::disklife::health::{DiskHealth, Protocol, TestKind, HEALTH_MAX_BYTES};
 use azlin_proto::inventory::SmartSummary;
 
+use super::super::platform::Platform;
 use super::*;
 
 fn reading(label: &str) -> DiskHealth {
@@ -161,9 +162,9 @@ fn the_hourly_row_takes_its_values_from_the_reading() {
 /// from init's readings.
 #[test]
 fn a_local_vm_s_virtual_disks_are_judged_as_process_mode_directories() {
-    assert!(HealthFiles::choose(true, true).process_mode());
-    assert!(!HealthFiles::choose(true, false).process_mode());
-    assert!(HealthFiles::choose(false, false).process_mode());
+    assert!(HealthFiles::choose(Platform::of(true, true)).process_mode());
+    assert!(!HealthFiles::choose(Platform::of(true, false)).process_mode());
+    assert!(HealthFiles::choose(Platform::of(false, false)).process_mode());
 }
 
 /// init answers a rescan with the blank list carrying the request's token; a list from boot or

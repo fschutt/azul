@@ -23,6 +23,7 @@ pub mod node_token;
 pub mod offsite;
 pub mod pg;
 pub mod placed;
+pub mod platform;
 pub mod raft;
 pub mod release_floor;
 pub mod remote;
@@ -1413,6 +1414,9 @@ fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
+    // where this node runs, decided once for the whole run (ARCH27 RF7)
+    let platform = platform::Platform::init(cfg.dev.virtual_disks);
+    log::info!(target: "azlin::platform", "platform: {platform:?}");
     let dirs: Vec<PathBuf> = if a.data_dirs.is_empty() {
         cfg.data_dirs.iter().map(PathBuf::from).collect()
     } else {
@@ -1639,7 +1643,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         persist_target(&a.node_toml),
     );
     let pg_engine = Arc::new(pg::PgEngine::new(Some(home.dir())));
-    health::set_virtual_disks(cfg.dev.virtual_disks);
     let health_files = health::HealthFiles::detect();
     let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(
@@ -1867,7 +1870,8 @@ pub const CONTROL_CACHE_FILE: &str = "control-cache.json";
 /// mounted there. Under init an SSD that did not mount leaves an empty directory on the root file
 /// system (RAM): then the metadata goes on from its mirror on the data disks, with an event.
 fn mounted_meta(meta: &azlin_proto::node_toml::MetaToml) -> azlin_proto::node_toml::MetaToml {
-    let (usable, unmounted) = meta_as_mounted(meta, upgrade::under_init(), is_mount_point);
+    let under_init = platform::Platform::current().under_init();
+    let (usable, unmounted) = meta_as_mounted(meta, under_init, is_mount_point);
     if let Some(dir) = unmounted {
         crate::event!(
             log::Level::Error,
@@ -2007,7 +2011,7 @@ fn admin_token_lifetime(dev: Option<i64>) -> i64 {
 /// Where a change of node.toml goes: under the image's init a request to init, as a plain
 /// process the `--node-toml` file itself.
 fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
-    if upgrade::under_init() {
+    if platform::Platform::current().under_init() {
         admin::Persist::Init(PathBuf::from(admin::CONFIG_DIR))
     } else {
         admin::Persist::File(node_toml.to_path_buf())

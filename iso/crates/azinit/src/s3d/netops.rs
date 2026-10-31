@@ -341,7 +341,7 @@ fn tick(node: &Node, seen: &mut Seen) {
         // `None`: applied before (the request stays in node_config until it ages out)
         let _applied = node.dns.forget_request(&f.name, f.at);
     }
-    if !super::upgrade::under_init() {
+    if super::platform::Platform::current().is_process() {
         return;
     }
     // the block's peers for init's firewall: written when they changed, never empty while the

@@ -99,8 +99,9 @@ pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
 
 /// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
 /// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
-/// macOS, once the `azctl` that started it exited) is not under init.
-pub(crate) fn under_init() -> bool {
+/// macOS, once the `azctl` that started it exited) is not under init. Probed once, at s3d's
+/// start, by [`super::platform::Platform::init`]; everything else asks the platform.
+pub(super) fn under_init() -> bool {
     #[cfg(unix)]
     {
         cfg!(target_os = "linux")
@@ -424,7 +425,7 @@ pub async fn stage(
 ) -> Result<Plan, String> {
     let arch =
         azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
-    let staging = under_init();
+    let staging = super::platform::Platform::current().under_init();
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let held = match (&floor.unreadable, &floor.highest) {
         (Some(why), _) => release::HandoverFloor::Unreadable(why.clone()),
@@ -554,7 +555,7 @@ pub(crate) async fn drain(node: &Node) {
 
 /// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
 pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
-    if under_init() {
+    if super::platform::Platform::current().under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
         crate::util::durable::DurableFile::new(&ready)
             .replace(plan.version.as_bytes())
