@@ -1292,7 +1292,8 @@ pub(crate) async fn apply<H: HttpPost>(
             // booked for the operator to refund or approve, never answered "settled" with nothing
             // written (a transfer or a voucher paid after the reconcile expired its checkout)
             if CLOSED_WITHOUT_MONEY.contains(&c.status.as_str()) {
-                return book_late_payment(svc, &c, amount, o.provider_ref.clone(), eur, now).await;
+                let paid_ref = o.provider_ref.clone();
+                return book_late_payment(svc, &c, amount, paid_ref, eur, now, note).await;
             }
             match period {
                 Some(period) if c.recurring => {
@@ -1508,6 +1509,7 @@ async fn book_late_payment<H: HttpPost>(
     provider_ref: Option<String>,
     eur: Option<i64>,
     now: i64,
+    note: &Stmt,
 ) -> Result<&'static str, Response> {
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
@@ -1534,6 +1536,8 @@ async fn book_late_payment<H: HttpPost>(
             args![c.currency.clone(), amount, eur, eur.map(|_| day)],
         ));
     }
+    // the event's note with its effect (K2-17)
+    stmts.push(note.clone());
     svc.db.transaction(&stmts).await.map_err(db_err)?;
     log_err(&format!(
         "checkout {} ({}): {amount} arrived after it closed; booked for a refund or a manual approval",
