@@ -1477,3 +1477,38 @@ fn a_renewal_s_invoice_is_read_for_its_payment_intent() {
         http.seen()[0].url
     );
 }
+
+/// TESTREVIEW27 (provider_tests.rs:375): the time is signed. A Stripe signature whose `t=` is
+/// moved (to make an old delivery look fresh) while its `v1=` stays is refused, a missing or
+/// empty header too.
+#[test]
+fn a_signature_with_its_time_moved_is_refused() {
+    let a = stripe();
+    let keys = stripe_keys();
+    let body = stripe_event("checkout.session.completed", completed_session());
+    let good = stripe::sign("whsec_test_one", T, &body);
+    let v1 = good
+        .split_once(",v1=")
+        .map(|(_, s)| s.to_string())
+        .expect("v1");
+    let later = T + 3 * 3_600;
+    let moved = format!("t={later},v1={v1}");
+    let req = |h: String| webhook("/v1/webhook/stripe", ("Stripe-Signature", h), &body);
+    assert_eq!(
+        a.verify_webhook(&req(moved), &keys, later).err(),
+        Some(WebhookError::BadSignature),
+        "an old signature under a new time"
+    );
+    for header in [
+        String::new(),
+        "t=".into(),
+        format!("t={T}"),
+        format!("v1={v1}"),
+    ] {
+        assert_eq!(
+            a.verify_webhook(&req(header.clone()), &keys, T).err(),
+            Some(WebhookError::BadSignature),
+            "{header:?}"
+        );
+    }
+}

@@ -380,3 +380,29 @@ fn dlocal_charges_no_later_period_by_itself_and_shows_its_page_in_the_browser_on
     );
     assert_eq!(a.routes_of(), Some("dlocal"));
 }
+
+/// TESTREVIEW27 (dlocal_tests.rs:238): the date is signed. A notification whose `X-Date` is
+/// moved while its signature stays is refused; one without its date or its signature too.
+#[test]
+fn a_dlocal_notification_with_its_date_moved_is_refused() {
+    let a = adapter();
+    let signed = notification(&paid(REF), "2026-10-06T03:00:00.000Z");
+    let mut moved = signed.clone();
+    for (k, v) in moved.headers.iter_mut() {
+        if k == "X-Date" {
+            *v = "2026-10-06T05:00:00.000Z".into();
+        }
+    }
+    assert_eq!(
+        a.verify_webhook(&moved, &dlocal_keys(), T).err(),
+        Some(WebhookError::BadSignature)
+    );
+    for drop in ["X-Date", "Authorization"] {
+        let mut without = signed.clone();
+        without.headers.retain(|(k, _)| k != drop);
+        assert!(
+            a.verify_webhook(&without, &dlocal_keys(), T).is_err(),
+            "without {drop}"
+        );
+    }
+}
