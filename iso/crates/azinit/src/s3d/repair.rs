@@ -66,7 +66,8 @@ pub const AUDIT_INTERVAL_SECS: u64 = 7 * 86_400;
 const AUDIT_BATCH: usize = 512;
 /// Missing marks proposed at once by one pass.
 const AUDIT_MARKS_IN_FLIGHT: usize = 32;
-/// When the last pass ended, on the first data disk: a restart does not start a pass at once.
+/// When the last pass ended, and whether a newcomer's first full pass is still owed, in the
+/// node's state home: a restart neither starts a pass at once nor forgets a newcomer (K4-1).
 pub const AUDIT_FILE: &str = "audit.json";
 
 /// The slot audit's state (`/admin/status` `audit`).
@@ -198,16 +199,67 @@ fn audit_file(node: &Node) -> std::path::PathBuf {
     node.home.file(super::state::StateFile::Audit)
 }
 
+/// [`AUDIT_FILE`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AuditFile {
+    /// When the last full pass ended (unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pass_at: Option<u64>,
+    /// A newcomer's first full pass is still owed: the node started with an empty Raft log, and
+    /// is not ready until that pass marked what its slot misses.
+    #[serde(default)]
+    pub newcomer: bool,
+}
+
+/// What [`AUDIT_FILE`] at `path` says; a file that is not there or does not read says nothing.
+pub fn read_audit(path: &std::path::Path) -> AuditFile {
+    crate::util::safe_fs::read_regular(path, 4096)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn write_audit(path: &std::path::Path, f: &AuditFile) -> std::io::Result<()> {
+    let body = serde_json::to_vec(f).map_err(std::io::Error::other)?;
+    crate::util::durable::DurableFile::new(path).replace(&body)
+}
+
+/// Whether this start is a newcomer's (K4-1): `fresh_log` (no Raft log yet: a new block, a
+/// replacement, a wiped meta disk), or a newcomer whose first full pass a restart interrupted. The
+/// Raft log this start creates says nothing about that pass, so a fresh start writes the mark
+/// before the log exists; an error here is the start's, since the node could not keep the mark.
+pub fn newcomer_at_start(path: &std::path::Path, fresh_log: bool) -> std::io::Result<bool> {
+    if fresh_log {
+        write_audit(
+            path,
+            &AuditFile {
+                last_pass_at: None,
+                newcomer: true,
+            },
+        )?;
+        return Ok(true);
+    }
+    Ok(read_audit(path).newcomer)
+}
+
+/// Records a full pass that ended at `at`: a newcomer's audit is no longer owed.
+pub fn write_last_pass(path: &std::path::Path, at: u64) -> std::io::Result<()> {
+    write_audit(
+        path,
+        &AuditFile {
+            last_pass_at: Some(at),
+            newcomer: false,
+        },
+    )
+}
+
 fn load_last_pass(node: &Node) -> Option<u64> {
-    let bytes = std::fs::read(audit_file(node)).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    v.get("last_pass_at").and_then(|t| t.as_u64())
+    read_audit(&audit_file(node)).last_pass_at
 }
 
 fn save_last_pass(node: &Node, at: u64) {
-    let body = serde_json::json!({ "last_pass_at": at }).to_string();
     let path = audit_file(node);
-    if let Err(e) = crate::util::durable::DurableFile::new(&path).replace(body.as_bytes()) {
+    if let Err(e) = write_last_pass(&path, at) {
         log::warn!(target: "azlin::audit", "{}: {e}", path.display());
     }
 }
@@ -887,6 +939,40 @@ mod tests {
         let one_of_six_gone = vec![loc("d"), loc("d"), None, loc("d"), loc("d"), loc("d")];
         assert!(mark_keeps_k(&one_of_six_gone, 0, 4));
         assert!(!mark_keeps_k(&full, 7, 2), "a slot outside the chunk");
+    }
+
+    /// K4-1: a node was a newcomer only while its Raft log did not exist yet. A replacement that
+    /// restarted during its first slot audit had a log by then: it reported ready, its next
+    /// pass landed anywhere in 7 days, and the old slot's pieces were never marked missing. The
+    /// owed audit is kept in the state home until the first full pass ends.
+    #[test]
+    fn k4_1_a_newcomer_stays_one_across_a_restart_until_its_first_full_audit() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(AUDIT_FILE);
+        // the first start: no Raft log yet
+        assert!(newcomer_at_start(&p, true).unwrap());
+        // the restart in the middle of the audit: the log exists now
+        assert!(
+            newcomer_at_start(&p, false).unwrap(),
+            "a restart mid-audit made the newcomer an old node"
+        );
+        let st = AuditState::default();
+        st.newcomer
+            .store(newcomer_at_start(&p, false).unwrap(), Ordering::Relaxed);
+        assert!(st.gating(), "ready before its first full pass");
+        // the first full pass ends
+        write_last_pass(&p, 1_700_000_000).unwrap();
+        assert!(!newcomer_at_start(&p, false).unwrap());
+        assert_eq!(read_audit(&p).last_pass_at, Some(1_700_000_000));
+        // an old file (before the mark) reads as before
+        std::fs::write(&p, br#"{"last_pass_at":5}"#).unwrap();
+        assert_eq!(
+            read_audit(&p),
+            AuditFile {
+                last_pass_at: Some(5),
+                newcomer: false
+            }
+        );
     }
 
     #[test]

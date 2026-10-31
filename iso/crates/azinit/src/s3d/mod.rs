@@ -1586,6 +1586,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     let fresh_log =
         !meta_dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
+    // K4-1: kept in the state home before the log exists, so a restart in the middle of the
+    // newcomer's first slot audit is still a newcomer's
+    let audit_path = home.file(state::StateFile::Audit);
+    let newcomer = repair::newcomer_at_start(&audit_path, fresh_log)
+        .map_err(|e| anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display()))?;
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
@@ -1704,7 +1709,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     node.repair
         .audit
         .newcomer
-        .store(fresh_log, Ordering::Relaxed);
+        .store(newcomer, Ordering::Relaxed);
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
