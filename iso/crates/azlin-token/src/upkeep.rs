@@ -941,6 +941,8 @@ mod tests {
     #[test]
     fn rf12_pin_node_token_tables() {
         use std::collections::BTreeSet;
+        // UPDATE_PINS where CI runs fails here, whether or not the pin holds
+        let updating = azlin_proto::pins::updating();
         let (reads, writes, exempted) = node_sql::node_tables();
         // the scan found the node's own statements (an empty scan passes nothing)
         assert!(
@@ -961,7 +963,7 @@ mod tests {
         if (&have_reads, &have_writes) == (&want_reads, &want_writes) {
             return;
         }
-        if azlin_proto::pins::updating() {
+        if updating {
             let file = node_sql::upkeep_rs();
             azlin_proto::pins::rust_const(&file, "NODE_READS", &node_sql::rust_list(&want_reads));
             azlin_proto::pins::rust_const(&file, "NODE_WRITES", &node_sql::rust_list(&want_writes));

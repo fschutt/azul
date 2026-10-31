@@ -30,6 +30,8 @@ fn doc_kinds(doc: &str) -> Vec<String> {
 /// writes them.
 #[test]
 fn rf12_pin_error_kinds() {
+    // UPDATE_PINS where CI runs fails here too
+    azlin_proto::pins::updating();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/AZCTL-JSON.md");
     let doc = std::fs::read_to_string(&path).unwrap();
     let listed = doc_kinds(&doc);

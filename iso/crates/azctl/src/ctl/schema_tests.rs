@@ -14,6 +14,8 @@ use crate::ctx::{self, Io};
 /// squash: [`repin`]).
 #[test]
 fn rf12_pin_control_sql_schema_hash() {
+    // UPDATE_PINS where CI runs fails here, whether or not the pin holds
+    azlin_proto::pins::updating();
     let now = schema_hash(SCHEMA_SQL);
     match repin(SCHEMA_SHA256_AT, SCHEMA_SHA256, (EPOCH, VERSION), &now) {
         Ok(None) => {}
