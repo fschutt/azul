@@ -1189,6 +1189,15 @@ fn a_share_s_credential_counts_only_with_its_live_grant() {
     );
     let reader = principal(Perms::Ro, Some("shared/"));
     assert_eq!(auth::share_refusal(Some(&ro), &reader), None);
+    // TESTREVIEW27 (tests.rs:1131): a share credential naming another bucket than its grant
+    let other_bucket = Principal {
+        bucket: "d-z".into(),
+        ..rw.clone()
+    };
+    assert_eq!(
+        auth::share_refusal(Some(&grant), &other_bucket),
+        Some("the credential does not match its share")
+    );
 }
 
 /// Only a share's writes are charged to it; the owner's and every other entry go as they are.
@@ -1254,4 +1263,44 @@ fn a_put_or_a_part_over_5_gib_is_refused_at_its_head() {
     assert!(!too_large_for_one_put(gib5));
     assert!(too_large_for_one_put(gib5 + 1));
     assert!(too_large_for_one_put(MAX_OBJECT_SIZE));
+}
+
+/// TESTREVIEW27 (auth.rs:488): the quota an unpaid owner's streamed index commit carries into
+/// Raft is what holds it, as `index_quota` checks only the declared length: never past the line
+/// (what the drive stored when it turned read-only, plus the allowance), a lower quota kept, an
+/// exemption as it is.
+#[test]
+fn an_index_commit_s_quota_is_never_past_its_line() {
+    use azlin_proto::control::{CredentialKind, DriveAccess, ReadOnlyWhy, INDEX_ALLOWANCE};
+    use azlin_proto::raft::{ExemptReason, StoredBytes};
+    let frozen = 5_000_000_000u64;
+    let commit = auth::IndexCommit {
+        code: AzlinError::ReadOnlyUnpaid,
+        why: "unpaid",
+        access: DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid),
+        credential: CredentialKind::MemberReadWrite,
+        frozen_at: frozen,
+    };
+    let line = frozen + INDEX_ALLOWANCE;
+    let enforce = |q: u64| QuotaCheck::Enforce(StoredBytes(q));
+    assert_eq!(
+        commit.quota(enforce(line + 1)),
+        enforce(line),
+        "cut to the line"
+    );
+    assert_eq!(commit.quota(enforce(u64::MAX)), enforce(line));
+    assert_eq!(commit.quota(enforce(line)), enforce(line), "at the line");
+    assert_eq!(
+        commit.quota(enforce(line - 1)),
+        enforce(line - 1),
+        "a lower one kept"
+    );
+    let exempt = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    assert_eq!(commit.quota(exempt), exempt, "an exemption as it is");
+    // a drive frozen near the top of the range: the line saturates, it never wraps
+    let top = auth::IndexCommit {
+        frozen_at: u64::MAX - 1,
+        ..commit
+    };
+    assert_eq!(top.quota(enforce(7)), enforce(7));
 }
