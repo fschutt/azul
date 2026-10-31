@@ -298,15 +298,15 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
     let rec = repo.join(".age-recipients");
     let existing = std::fs::read_to_string(&rec).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == pubkey) {
-        std::fs::write(&rec, format!("{existing}{pubkey}\n"))?;
+        replace(&rec, format!("{existing}{pubkey}\n").as_bytes())?;
     }
     if !repo.join("README.md").exists() {
-        std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
+        replace(&repo.join("README.md"), b"# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
     }
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
         if !p.exists() {
-            std::fs::write(&p, encrypt(repo, template.as_bytes())?)?;
+            replace(&p, &encrypt(repo, template.as_bytes())?)?;
         }
     }
     Ok(())
@@ -461,7 +461,10 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
     } else {
         String::new()
     };
-    std::fs::write(&p, encrypt(&repo, yaml_set(&plain, key, value).as_bytes())?)?;
+    replace(
+        &p,
+        &encrypt(&repo, yaml_set(&plain, key, value).as_bytes())?,
+    )?;
     commit_and_push(cfg, &repo, &format!("secrets: set {path}"))
 }
 
@@ -504,7 +507,7 @@ pub fn fill(
             if let Some(dir) = p.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&p, encrypt(&repo, text.as_bytes())?)?;
+            replace(&p, &encrypt(&repo, text.as_bytes())?)?;
             changed = true;
         }
     }
@@ -557,8 +560,16 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         say!("unchanged");
         return Ok(());
     }
-    std::fs::write(&p, encrypt(&repo, &edited)?)?;
+    replace(&p, &encrypt(&repo, &edited)?)?;
     commit_and_push(cfg, &repo, &format!("secrets: edit {file}"))
+}
+
+/// Replaces a file of the store whole (written beside it, synced, renamed, the folder synced): an
+/// interrupted write never leaves a torn encrypted file for the next commit to take.
+fn replace(p: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    azinit::util::durable::DurableFile::new(p)
+        .replace(bytes)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
 }
 
 pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
@@ -576,12 +587,12 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     let rec = repo.join(".age-recipients");
     let existing = std::fs::read_to_string(&rec).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == pubkey) {
-        std::fs::write(&rec, format!("{existing}{pubkey}\n"))?;
+        replace(&rec, format!("{existing}{pubkey}\n").as_bytes())?;
     }
     // re-encrypt everything for the new set
     let mut n = 0;
     for (entry, plain) in &opened {
-        std::fs::write(entry, encrypt(&repo, plain)?)?;
+        replace(entry, &encrypt(&repo, plain)?)?;
         n += 1;
     }
     commit_and_push(
@@ -1666,7 +1677,10 @@ async fn rotate_held(
     let both = MasterKey::list_string(&[next.clone(), current.clone()]);
     // 2. the token server first: it holds both and keeps minting the active one
     let token_server = if dev {
-        std::fs::write(super::dev::state_dir().join("token-master"), &both)?;
+        super::config::write_private(
+            &super::dev::state_dir().join("token-master"),
+            both.as_bytes(),
+        )?;
         crate::ctx::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
         if super::dev::restart_token().await? {
             "restarted"
@@ -1879,7 +1893,7 @@ pub async fn issuer_keys(
     if dev {
         state["issuer_keys"] = json!(have);
         state["year"] = json!(year);
-        std::fs::write(&token_json, serde_json::to_vec_pretty(&state)?)?;
+        super::config::write_private(&token_json, &serde_json::to_vec_pretty(&state)?)?;
         if super::dev::restart_token().await? {
             say!("dev token server restarted with the {year} keys");
         }

@@ -138,10 +138,9 @@ pub fn save_draft(env: &str, d: &Draft) -> anyhow::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(d)?)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    azinit::util::durable::DurableFile::new(&p)
+        .replace(&serde_json::to_vec_pretty(d)?)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
 }
 
 pub fn discard_draft(env: &str) -> anyhow::Result<()> {

@@ -88,8 +88,7 @@ fn edit_dev_node(node: &str, change: impl FnOnce(&mut dev::DevNode)) -> anyhow::
         .find(|n| n.name == node)
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {node} in dev.json")))?;
     change(nd);
-    std::fs::write(dev::dev_json_path(), serde_json::to_vec_pretty(&d)?)?;
-    Ok(())
+    super::config::write_private(&dev::dev_json_path(), &serde_json::to_vec_pretty(&d)?)
 }
 
 /// A second token an unfinished rotation left for `node`.
@@ -144,8 +143,8 @@ pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()>
     };
     let out = azlin_proto::node_toml::set_key(&text, key, value)
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-    std::fs::write(&path, out)?;
-    Ok(())
+    // it holds the node's seed: replaced whole, never rewritten in place (K3)
+    super::config::write_private(&path, out.as_bytes())
 }
 
 /// Whether the node takes `token` (`/admin/status` answers 200 with it); none when it does not

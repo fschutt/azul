@@ -2,56 +2,20 @@
 //! repo location (D60), build settings. Secrets never go in here; they live in the keychain.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use super::keychain;
 
-/// Writes a file only its owner reads (created 0600 on unix, before its first byte): a temp file
-/// beside it, synced, then renamed over `path`, so a crash or a full disk leaves the old file or
-/// the new one, never half of one. The parent folders are made as needed.
+/// Writes a file only its owner reads (created 0600 on unix, before its first byte): a new file
+/// beside it, synced, renamed over `path`, and the folder synced
+/// ([`azinit::util::durable::DurableFile`]), so a crash, a power cut or a full disk leaves the old
+/// file or the new one, never half of one. The parent folders are made as needed.
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| anyhow::anyhow!("{} names no file", path.display()))?;
-    let tmp = dir.join(format!(
-        ".{}.tmp-{}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let written = opts.open(&tmp).and_then(|mut f| {
-        f.write_all(bytes)?;
-        f.sync_all()
-    });
-    if let Err(e) = written {
-        // the temp file is ours and holds at most a part of the secret; when even its removal
-        // fails, the error below names it
-        if let Err(r) = std::fs::remove_file(&tmp) {
-            if r.kind() != std::io::ErrorKind::NotFound {
-                return Err(anyhow::anyhow!(
-                    "{}: {e} (and it stays: {r})",
-                    tmp.display()
-                ));
-            }
-        }
-        return Err(anyhow::anyhow!("{}: {e}", tmp.display()));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-    Ok(())
+    azinit::util::durable::DurableFile::secret(path)
+        .replace_creating_dirs(bytes)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
 }
 
 /// A secret argument: `-` reads it from stdin (one line, seen by nothing else), anything else is
@@ -264,9 +228,7 @@ impl CtlConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        std::fs::create_dir_all(config_dir())?;
-        std::fs::write(config_path(), toml::to_string_pretty(self)?)?;
-        Ok(())
+        write_private(&config_path(), toml::to_string_pretty(self)?.as_bytes())
     }
 
     pub fn env_config(&self, env: &str) -> EnvConfig {

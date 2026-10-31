@@ -582,11 +582,9 @@ pub fn cents(s: &str) -> anyhow::Result<i64> {
         .ok_or_else(bad)
 }
 
+/// node.toml holds the node's seed: never readable by others, never half written.
 fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    std::fs::write(p, bytes)?;
-    #[cfg(unix)]
-    std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    Ok(())
+    super::config::write_private(p, bytes)
 }
 
 /// The block and slot the node joins, the block's box key, and whether the slot is past the

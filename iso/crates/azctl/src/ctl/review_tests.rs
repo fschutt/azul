@@ -483,6 +483,31 @@ fn a_secret_file_is_private_from_its_first_byte_and_replaced_whole() {
     assert_eq!(left, 1, "no temp file stays behind");
 }
 
+/// K3 (azctl's own files): the operator's node.toml copies (the node's seed), the secrets store's
+/// encrypted files, the map draft, ctl.toml and dev.json were rewritten in place or renamed
+/// without a sync: a crash, a power cut or a full disk left a torn file. Each goes through
+/// azinit's DurableFile (directly or through config::write_private) now. The raw writes left are
+/// no state: the secrets editor's scratch file (written, then wiped before it is unlinked) and the
+/// boot instructions `server provision` leaves for the operator (servers.rs `boot.txt`).
+#[test]
+fn k3_azctl_state_files_are_replaced_whole() {
+    for (name, src, scratch) in [
+        ("node_admin.rs", include_str!("node_admin.rs"), 0),
+        ("map.rs", include_str!("map.rs"), 0),
+        ("config.rs", include_str!("config.rs"), 0),
+        ("servers.rs", include_str!("servers.rs"), 1),
+        ("secrets.rs", include_str!("secrets.rs"), 2),
+    ] {
+        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let raw =
+            code.matches("std::fs::write(").count() + code.matches("std::fs::rename(").count();
+        assert_eq!(
+            raw, scratch,
+            "{name} writes or renames a file of azctl's state around DurableFile"
+        );
+    }
+}
+
 #[test]
 fn every_node_toml_azctl_writes_goes_through_the_private_writer() {
     for (name, src) in [
