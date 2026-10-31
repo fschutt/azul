@@ -1465,11 +1465,12 @@ pub struct TestDrive {
     pub region: String,
     pub path_style: bool,
     pub access_key_id: String,
-    /// [`MASK`] unless the secrets were asked for.
-    pub secret_access_key: String,
+    /// [`MASK`] unless the secrets were asked for; a [`Secret`](azctl::api::Secret) either way, so
+    /// no `Debug` of the model shows it (ARCH27 RF10).
+    pub secret_access_key: azctl::api::Secret<String>,
     pub key_expires_at: i64,
     /// [`MASK`] unless the secrets were asked for.
-    pub drive_token: String,
+    pub drive_token: azctl::api::Secret<String>,
     pub quota_bytes: i64,
     pub created_at: i64,
 }
@@ -1478,7 +1479,7 @@ impl TestDrive {
     /// Whether its secrets came masked.
     #[must_use]
     pub fn masked(&self) -> bool {
-        self.secret_access_key == MASK || self.drive_token == MASK
+        self.secret_access_key.expose() == MASK || self.drive_token.expose() == MASK
     }
 }
 

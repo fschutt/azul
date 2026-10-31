@@ -58,6 +58,8 @@ pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
+/// A value that never prints (ARCH27 RF10): the GUI holds the secrets it shows in it.
+pub use azlin_proto::Secret;
 
 use crate::ctx::{self, Halt, Io};
 

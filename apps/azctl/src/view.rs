@@ -5264,8 +5264,8 @@ fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
         plain("Region", "azctl-local-region", &d.region),
         plain("Bucket", "azctl-customers-bucket", &d.bucket),
         plain("Access key", "azctl-local-access-key", &d.access_key_id),
-        secret("Secret key", "azctl-local-secret-key", &d.secret_access_key),
-        secret("Drive token", "azctl-local-drive-token", &d.drive_token),
+        secret("Secret key", "azctl-local-secret-key", d.secret_access_key.expose()),
+        secret("Drive token", "azctl-local-drive-token", d.drive_token.expose()),
     ];
     let delete = button(
         "azctl-local-delete",

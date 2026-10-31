@@ -746,13 +746,17 @@ fn the_keys_name_every_endpoint_and_a_test_drive_comes_masked_unless_revealed() 
     assert!(!k.secrets_shown);
     let d = &k.drives[0];
     assert_eq!((d.id.as_str(), d.bucket.as_str()), ("d_7f3a", "d-7f3a"));
-    assert_eq!(d.secret_access_key, MASK);
+    assert_eq!(d.secret_access_key.expose(), MASK);
     assert!(d.masked());
     assert_eq!(k.variables[1].name, "AZLIN_TOKEN_URL");
     let Body::DevKeys(shown) = doc(fixture!("dev-keys-shown.json")).body else {
         panic!("not dev keys")
     };
     assert!(shown.secrets_shown && !shown.drives[0].masked());
+    // ARCH27 RF10: the shown secrets are in the model, never in its Debug
+    let secret = shown.drives[0].secret_access_key.expose().clone();
+    assert!(!secret.is_empty() && secret != MASK);
+    assert!(!format!("{shown:?}").contains(&secret), "{shown:?}");
 }
 
 #[test]
