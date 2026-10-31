@@ -697,25 +697,38 @@ async fn last_sale<H: HttpPost>(
 ) -> Result<Option<Entry>, HranaError> {
     let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
                order by seq desc limit 1";
-    let rows = db.query(sql, args![checkout_id]).await?;
+    let rows = query(db, sql, args![checkout_id]).await?;
     Ok(rows.first().and_then(entry_of))
 }
 
 /// The receipt's fields of an approved checkout (TAX-PLAN.md §7), once its sale is booked: the
-/// small-amount invoice's content without a VAT amount, or a payment receipt above EUR 250.
-pub async fn receipt<H: HttpPost>(db: &Client<H>, checkout_id: &str) -> Option<Json> {
-    let e = last_sale(db, checkout_id).await.ok()??;
-    Some(json!({
+/// small-amount invoice's content without a VAT amount, or a payment receipt above EUR 250. It
+/// names what the payer was charged: a sale in another currency in that currency (the books keep
+/// its euros; the contract's receipt has no field for them yet). A database error is an error,
+/// never "no receipt".
+pub async fn receipt<H: HttpPost>(
+    db: &Client<H>,
+    checkout_id: &str,
+) -> Result<Option<Json>, HranaError> {
+    let Some(e) = last_sale(db, checkout_id).await? else {
+        return Ok(None);
+    };
+    let (gross, currency) = match &e.charged {
+        Some(c) => (c.gross, c.currency.clone()),
+        None => (e.gross, BOOKS_CURRENCY.to_string()),
+    };
+    Ok(Some(json!({
         "issue_day": e.day.to_string(),
         "service": e.service,
-        "gross_cents": e.gross,
-        "currency": "EUR",
+        "gross_cents": gross,
+        "currency": currency,
         "rate_permille": e.rate_permille,
         "country": e.country.as_str(),
         "scheme": e.scheme.as_str(),
         "checkout_id": e.checkout_id,
+        // the small-amount threshold (§ 33 UStDV) is in euros
         "kind": if e.gross <= 25_000 { "small_amount_invoice" } else { "payment_receipt" },
-    }))
+    })))
 }
 
 #[cfg(test)]

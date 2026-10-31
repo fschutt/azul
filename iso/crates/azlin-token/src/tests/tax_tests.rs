@@ -943,3 +943,52 @@ fn a_reversal_in_another_currency_takes_back_at_most_what_is_left_in_both() {
         "what is left of the sale, in euros and in francs"
     );
 }
+
+#[test]
+fn a_receipt_names_what_was_charged() {
+    let books = Books::default();
+    {
+        let mut t = books.0.lock().unwrap();
+        t.events = vec![
+            Paid {
+                currency: Some("PLN"),
+                eur: Some(6_150),
+                ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+            },
+            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+        ];
+        t.evidence = vec![
+            ("ck_pl", "declared", "PL"),
+            ("ck_pl", "ip", "PL"),
+            ("ck_de", "declared", "DE"),
+            ("ck_de", "ip", "DE"),
+        ];
+    }
+    assert_eq!(post_on(&books, "2026-10-21"), 2);
+    let db = Client::new(books.clone(), "http://127.0.0.1:1", None);
+    let pl = ready(receipt(&db, "ck_pl"))
+        .expect("the journal reads")
+        .expect("the sale is booked");
+    assert_eq!(pl["currency"], "PLN", "{pl}");
+    assert_eq!(
+        pl["gross_cents"], 26_199,
+        "what the payer was charged: {pl}"
+    );
+    assert_eq!(pl["kind"], "small_amount_invoice");
+    // it reads as the contract's receipt
+    let wire: azlin_contract::ReceiptWire = serde_json::from_value(pl).expect("a contract receipt");
+    assert_eq!((wire.currency.as_str(), wire.gross_cents), ("PLN", 26_199));
+    let de = ready(receipt(&db, "ck_de")).unwrap().expect("booked");
+    assert_eq!(
+        (de["currency"].as_str(), de["gross_cents"].as_i64()),
+        (Some("EUR"), Some(4_990))
+    );
+    assert_eq!(
+        ready(receipt(&db, "ck_none")).unwrap(),
+        None,
+        "no sale, no receipt"
+    );
+    // a database that fails is an error, never "no receipt"
+    let (svc, _, _, _) = crate::tests::scripted_failing(vec![], vec!["from tax_journal"]);
+    assert!(ready(receipt(&svc.db, "ck_pl")).is_err());
+}

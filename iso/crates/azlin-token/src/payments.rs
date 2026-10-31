@@ -1253,7 +1253,8 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         }
     };
     // TAX-PLAN §7: the receipt's fields once the sale is booked
-    if let Some(receipt) = crate::tax::receipt(&svc.db, id).await {
+    let receipt = crate::tax::receipt(&svc.db, id).await.map_err(db_err)?;
+    if let Some(receipt) = receipt {
         match serde_json::from_value::<ReceiptWire>(receipt) {
             Ok(receipt) => out.receipt = Some(receipt),
             Err(e) => log_err(&format!("a receipt does not read as the contract's: {e}")),
