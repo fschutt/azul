@@ -427,7 +427,8 @@ impl AdminToken {
 
     /// Makes `new_sha256` the admin token without the current one: `renewal` must carry a
     /// signature of a token-master generation `trust` accepts over this node, the hash and a time
-    /// within [`azlin_proto::admin_token::RENEWAL_SKEW_SECS`] of `now`. An expired (or lost) token
+    /// within [`azlin_proto::admin_token::RENEWAL_SKEW_SECS`] of `now` and after the token in
+    /// effect was taken (a renewal sent again never brings an older token back). An expired (or lost) token
     /// is renewed this way; a legacy node trusts no generation and renews nothing.
     pub async fn renew(
         &self,
@@ -452,6 +453,12 @@ impl AdminToken {
         }
         if !renewal_fresh(renewal.at, now) {
             return refused("signed too long ago (or ahead of this node's clock)");
+        }
+        // a renewal is for a token newer than the one in effect: one signed before it (a
+        // renewal sent again after a later rotation) would bring an older token back
+        let (set_at, _) = *self.set_at.read().unwrap_or_else(|p| p.into_inner());
+        if renewal.at <= set_at {
+            return refused("signed before the token in effect was taken (a renewal sent again)");
         }
         let msg = renewal_message(node_id, &new, renewal.at);
         if let Err(why) = trust.check_row(&msg, Some(renewal.sig.as_str()), now, overlap) {
@@ -890,6 +897,51 @@ mod tests {
             Check::Allowed { set_at: 5000, .. }
         ));
         assert_eq!(read(&p).admin_token_sha256, Some(new));
+    }
+
+    /// TESTREVIEW27 (report 2): a renewal was checked for its freshness (±600 s) and its
+    /// signature only, so the same signed renewal sent again within those ten minutes, after a
+    /// later rotation, brought the older token back. A renewal signed before the token in effect
+    /// was taken is refused now, and the newer token stays.
+    #[tokio::test]
+    async fn a_renewal_replayed_after_a_rotation_is_refused() {
+        use azlin_proto::admin_token::{renewal_message, Renewal};
+        use azlin_proto::master::{evaluate, MasterKey, Pin};
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let admin =
+            AdminToken::with_lifetime(Some(hash("old")), Some(0), 100, 0, Persist::File(p.clone()));
+        let master = MasterKey::generate(1);
+        let trust = evaluate(&[Pin::parse_anchor(&master.anchor()).unwrap()], &[], &[]);
+        let now = 5000;
+        let renewed = hash("renewed");
+        let good = Renewal {
+            at: now,
+            sig: master.sign_row(&renewal_message(3, &renewed, now)),
+        };
+        admin.renew(&renewed, &good, 3, &trust, 0, now).await.unwrap();
+        admin.rotate_at(&hash("newer"), now + 60).await.unwrap();
+        let replay = admin.renew(&renewed, &good, 3, &trust, 0, now + 120).await;
+        assert!(replay.is_err(), "the renewal sent again brought the older token back");
+        assert!(matches!(
+            admin.check(Some("newer"), now + 121),
+            Check::Allowed { .. }
+        ));
+        assert_eq!(admin.check(Some("renewed"), now + 121), Check::Refused);
+        assert_eq!(read(&p).admin_token_sha256, Some(hash("newer")));
+        // a renewal signed after the token in effect still renews it
+        let fresh = Renewal {
+            at: now + 130,
+            sig: master.sign_row(&renewal_message(3, &hash("later"), now + 130)),
+        };
+        admin
+            .renew(&hash("later"), &fresh, 3, &trust, 0, now + 130)
+            .await
+            .unwrap();
+        assert!(matches!(
+            admin.check(Some("later"), now + 131),
+            Check::Allowed { .. }
+        ));
     }
 
     #[test]
