@@ -662,27 +662,56 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
     )
     .await;
 
-    // TESTREVIEW27: two creates of one key at once with If-None-Match: * have one winner
+    // TESTREVIEW27: creates of one key at once with If-None-Match: * have one winner. Report 5:
+    // two requests sent one after the other give one 200 and one 412 as well, so many rounds on
+    // fresh keys, several creates at once each, and the key holds the winner's body
     let raced = format!("e2e/{}/.azlin/meta/raced", azlin_proto::random_id(""));
     s.run("two_concurrent_creates_have_one_winner", || async {
-        let create = |seq: u8| {
-            send(
-                &t.http,
-                t.client.put_object(
+        const ROUNDS: usize = 10;
+        const AT_ONCE: usize = 4;
+        for round in 0..ROUNDS {
+            let key = format!("{raced}-{round}");
+            let create = |seq: usize| {
+                let body = format!("{{\"round\":{round},\"seq\":{seq}}}").into_bytes();
+                let req = t.client.put_object(
                     (t.now)(),
-                    &raced,
-                    format!("{{\"seq\":{seq}}}").into_bytes(),
+                    &key,
+                    body.clone(),
                     "application/json",
                     vec![("if-none-match".into(), "*".into())],
+                );
+                async move { send(&t.http, req).await.map(|r| (r.0, body)) }
+            };
+            let replies = futures::future::join_all((0..AT_ONCE).map(create)).await;
+            let mut won = Vec::new();
+            let mut statuses = Vec::new();
+            for r in replies {
+                let (status, body) = r.map_err(|e| e.to_string())?;
+                statuses.push(status);
+                if status == 200 {
+                    won.push(body);
+                }
+            }
+            expect(
+                won.len() == 1 && statuses.iter().all(|s| *s == 200 || *s == 412),
+                format!("round {round}: statuses {statuses:?}"),
+            )?;
+            let g = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(
+                g.0 == 200 && g.2 == won[0],
+                format!(
+                    "round {round}: GET {} gives {:?}, the 200 sent {:?}",
+                    g.0,
+                    String::from_utf8_lossy(&g.2),
+                    String::from_utf8_lossy(&won[0])
                 ),
-            )
-        };
-        let (a, b) = tokio::join!(create(1), create(2));
-        let (a, b) = (a.map_err(|e| e.to_string())?, b.map_err(|e| e.to_string())?);
-        let mut got = [a.0, b.0];
-        got.sort_unstable();
-        expect(got == [200, 412], format!("statuses {got:?}"))?;
-        Ok("one 200, one 412".into())
+            )?;
+        }
+        Ok(format!(
+            "{ROUNDS} rounds of {AT_ONCE} at once: one 200 each, its body stored"
+        ))
     })
     .await;
     s
