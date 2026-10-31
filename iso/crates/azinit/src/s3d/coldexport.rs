@@ -277,6 +277,67 @@ impl Bundle {
             last_whole: None,
         }
     }
+
+    /// Appends one piece: its record (chunk id, slot, length as u32 LE, bytes) and its index
+    /// entry, whose offset is where the record starts.
+    fn push(&mut self, tomb: (&str, &str, u64), id: &[u8; 16], slot: u8, data: &[u8]) {
+        let offset = self.body.len() as u64;
+        self.body.extend_from_slice(id);
+        self.body.push(slot);
+        self.body
+            .extend_from_slice(&(data.len() as u32).to_le_bytes());
+        self.body.extend_from_slice(data);
+        self.index.push(IndexEntry {
+            bucket: tomb.0.to_string(),
+            key: tomb.1.to_string(),
+            version: tomb.2,
+            chunk: azlin_proto::hex(id),
+            slot: u32::from(slot),
+            offset,
+            len: data.len() as u32,
+        });
+    }
+}
+
+/// One piece read back from a bundle: where its record starts, its chunk, its slot, its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundlePiece {
+    pub offset: u64,
+    pub chunk: [u8; 16],
+    pub slot: u8,
+    pub bytes: Vec<u8>,
+}
+
+/// The pieces of bundle `body` in order (`AZCB`, then records of chunk id, slot, length and
+/// bytes): what the archive's restore reads. A body that is not one, or is cut short, is an
+/// error, never fewer pieces.
+pub fn read_bundle(body: &[u8]) -> Result<Vec<BundlePiece>, String> {
+    let rest = body
+        .strip_prefix(MAGIC.as_slice())
+        .ok_or("not a bundle: no AZCB at its start")?;
+    let mut out = Vec::new();
+    let mut at = MAGIC.len();
+    let mut rest = rest;
+    while !rest.is_empty() {
+        let head = rest
+            .get(..21)
+            .ok_or_else(|| format!("a record cut short at byte {at}"))?;
+        let chunk: [u8; 16] = head[..16].try_into().map_err(|_| "chunk id")?;
+        let slot = head[16];
+        let len = u32::from_le_bytes(head[17..21].try_into().map_err(|_| "length")?) as usize;
+        let bytes = rest
+            .get(21..21 + len)
+            .ok_or_else(|| format!("the piece at byte {at} is cut short"))?;
+        out.push(BundlePiece {
+            offset: at as u64,
+            chunk,
+            slot,
+            bytes: bytes.to_vec(),
+        });
+        at += 21 + len;
+        rest = &rest[21 + len..];
+    }
+    Ok(out)
 }
 
 /// One export pass: cold tombstones of long-retention buckets from the cursor on, bundled.
@@ -384,22 +445,12 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
                         )
                         .await?;
                     }
-                    let offset = bundle.body.len() as u64;
-                    bundle.body.extend_from_slice(&c.id);
-                    bundle.body.push(slot as u8);
-                    bundle
-                        .body
-                        .extend_from_slice(&(data.len() as u32).to_le_bytes());
-                    bundle.body.extend_from_slice(&data);
-                    bundle.index.push(IndexEntry {
-                        bucket: tomb.bucket.clone(),
-                        key: tomb.key.clone(),
-                        version: tomb.version,
-                        chunk: azlin_proto::hex(&c.id),
-                        slot: slot as u32,
-                        offset,
-                        len: data.len() as u32,
-                    });
+                    bundle.push(
+                        (&tomb.bucket, &tomb.key, tomb.version),
+                        &c.id,
+                        slot as u8,
+                        &data,
+                    );
                     got += 1;
                 }
                 if got < k {
@@ -531,6 +582,43 @@ mod tests {
                 "a bundle fits a 768 MB node's memory"
             )
         };
+    }
+
+    /// TESTREVIEW27 (coldexport.rs:516): nothing read the AZCB format back. Every piece a bundle
+    /// holds reads back whole, at the offset its index names; a body cut short or not a bundle
+    /// is an error.
+    #[test]
+    fn a_bundle_reads_back_every_piece_it_holds() {
+        let mut b = Bundle::new();
+        let pieces: Vec<([u8; 16], u8, Vec<u8>)> = (0..5u8)
+            .map(|i| {
+                let bytes: Vec<u8> = (0..(1000 + 37 * u32::from(i)))
+                    .map(|n| (n as u8) ^ i)
+                    .collect();
+                ([i; 16], i % 3, bytes)
+            })
+            .collect();
+        for (id, slot, bytes) in &pieces {
+            b.push(("d-x", "k", 7), id, *slot, bytes);
+        }
+        b.push(("d-x", "empty", 8), &[9; 16], 1, &[]);
+        let back = read_bundle(&b.body).expect("reads");
+        assert_eq!(back.len(), 6);
+        for ((id, slot, bytes), got) in pieces.iter().zip(&back) {
+            assert_eq!((&got.chunk, got.slot, &got.bytes), (id, *slot, bytes));
+        }
+        assert!(back[5].bytes.is_empty());
+        for (entry, got) in b.index.iter().zip(&back) {
+            assert_eq!(entry.offset, got.offset, "the index points at the record");
+            assert_eq!(entry.len as usize, got.bytes.len());
+            assert_eq!(entry.chunk, azlin_proto::hex(&got.chunk));
+        }
+        assert!(
+            read_bundle(&b.body[..b.body.len() - 1]).is_err(),
+            "cut short"
+        );
+        assert!(read_bundle(b"ZZCB").is_err(), "not a bundle");
+        assert_eq!(read_bundle(MAGIC).unwrap(), vec![], "an empty bundle");
     }
 
     #[test]
