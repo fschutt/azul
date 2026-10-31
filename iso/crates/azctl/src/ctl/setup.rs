@@ -521,6 +521,28 @@ pub fn ctl_token_url(p: &azlin_token::upkeep::TursoPlatform) -> String {
     )
 }
 
+/// `POST .../databases/{db}/auth/tokens` with the watcher's tables in the body
+/// ([`azlin_proto::watcher::watcher_permissions`]): the watcher's own token, which does not end
+/// and reaches only what its rules read and the pages it writes (ARCH27 C41; it got azctl's
+/// full-access token before).
+#[must_use]
+pub fn watcher_token_request(p: &azlin_token::upkeep::TursoPlatform) -> (String, Vec<u8>) {
+    let base = p
+        .base
+        .as_deref()
+        .unwrap_or(azlin_token::upkeep::PLATFORM_API)
+        .trim_end_matches('/');
+    (
+        format!(
+            "{base}/v1/organizations/{}/databases/{}/auth/tokens",
+            p.org, p.database
+        ),
+        azlin_proto::watcher::watcher_permissions()
+            .to_string()
+            .into_bytes(),
+    )
+}
+
 /// The steps of making `env`'s control database at Turso, as its plan names them.
 fn turso_steps(
     p: &azlin_token::upkeep::TursoPlatform,
@@ -535,7 +557,7 @@ fn turso_steps(
     ];
     if store {
         steps.push("keep the Platform API token, the organisation and the database in the secrets store, for the servers' own tokens".to_string());
-        steps.push("keep the database's address and token in the secrets store for the Workers (token server, watcher)".to_string());
+        steps.push("keep the database's address and token in the secrets store for the token server, and a token of its own that reads what the alerts read for the watcher".to_string());
     }
     steps
 }
@@ -622,6 +644,30 @@ pub async fn turso_create(
     };
     let url = format!("libsql://{host}");
     connect(cfg, env, &url, Some(&token), false)?;
+    // the watcher's own token: its tables only (C41)
+    let watcher_token = if store {
+        let (wurl, body) = watcher_token_request(p);
+        let (status, answer) = http
+            .post_json(&wurl, Some(p.api_token.expose().as_str()), body)
+            .await
+            .map_err(|e| anyhow::anyhow!("Turso Platform API: {e}"))?;
+        let t: serde_json::Value = serde_json::from_slice(&answer).unwrap_or_default();
+        match (status, t["jwt"].as_str()) {
+            (200..=299, Some(jwt)) => jwt.to_string(),
+            _ => {
+                let why = t["error"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("status {status}"));
+                return Err(out::err(
+                    out::REFUSED,
+                    format!("Turso made the database but no token for the watcher: {why}"),
+                ));
+            }
+        }
+    } else {
+        String::new()
+    };
     if store {
         for (key, value) in [
             (
@@ -634,7 +680,7 @@ pub async fn turso_create(
             ("token-server.control_url", url.as_str()),
             ("token-server.control_token", token.as_str()),
             ("watcher.control_url", url.as_str()),
-            ("watcher.control_token", token.as_str()),
+            ("watcher.control_token", watcher_token.as_str()),
         ] {
             super::secrets::set(cfg, &format!("{env}/{key}"), value)?;
         }

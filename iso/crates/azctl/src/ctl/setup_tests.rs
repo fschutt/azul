@@ -500,3 +500,51 @@ fn a_map_key_of_the_databases_generation_with_another_public_half_is_not_the_sam
     assert_eq!(map_key_same(Some(&pin(2, "BBB=")), &rows), None, "no row of it");
     assert_eq!(map_key_same(None, &rows), None);
 }
+
+/// ARCH27 C41: setup gave the watcher azctl's own full-access token. It asks Turso for one of the
+/// watcher's own tables: no full access, reads where its rules read, writes on its pages, marks
+/// and CT rows, nothing of the drives, the payments' books, the operators or the schema.
+#[test]
+fn c41_the_watcher_gets_a_token_of_its_own_tables() {
+    let (url, body) = watcher_token_request(&platform());
+    assert_eq!(
+        url,
+        "https://api.turso.tech/v1/organizations/acme/databases/azlin-trial/auth/tokens"
+    );
+    assert!(!url.contains("full-access"));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rules = v["fine_grained_permissions"].as_array().expect("rules");
+    let tables = |i: usize| -> Vec<String> {
+        rules[i]["t"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(rules[0]["a"], serde_json::json!(["data_read"]));
+    let (reads, writes) = (tables(0), tables(1));
+    assert!(writes.contains(&"pages".to_string()) && reads.contains(&"nodes".to_string()));
+    for kept_away in [
+        "drives",
+        "drive_tokens",
+        "checkouts",
+        "operator_keys",
+        "rollout_log",
+        "schema_meta",
+        "master_generations",
+    ] {
+        assert!(
+            !reads.iter().chain(&writes).any(|t| t == kept_away),
+            "{kept_away}"
+        );
+    }
+    let schema: std::collections::BTreeSet<String> =
+        azlin_proto::hrana::schema_columns(super::super::control::SCHEMA_SQL)
+            .into_iter()
+            .map(|(t, _, _)| t)
+            .collect();
+    for t in reads.iter().chain(&writes) {
+        assert!(schema.contains(t), "{t} is no table of control.sql");
+    }
+}

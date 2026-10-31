@@ -728,7 +728,7 @@ pub static RULES: [Rule; 54] = [
         subject: SubjectKind::None,
         title: "the watcher's database token ends within 14 days",
         cleared: "the watcher's database token was renewed",
-        todo: "Make a new one at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`; `azctl jwt` signs only for a local sqld), put it into the secrets repo (`watcher.control_token`) and install it (`azctl secrets push watcher`).",
+        todo: "Make a new one at Turso that reaches only the watcher's tables (fine-grained permissions: the reads and writes iso/crates/azlin-proto/src/watcher.rs lists as WATCHER_READS and WATCHER_WRITES; Setup's database step makes it so), put it into the secrets repo (`watcher.control_token`) and install it (`azctl secrets push watcher`).",
         when: "the watcher's own Turso token ends within 14 days",
         dedup_secs: DAY,
         clear_secs: 0,

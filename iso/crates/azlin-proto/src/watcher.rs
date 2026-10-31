@@ -68,6 +68,55 @@ pub fn status_cache_key(url: &str) -> String {
     url.get(..end).unwrap_or(url).to_string()
 }
 
+/// The control tables the watcher reads and writes nothing in (ARCH27 C41): its rules' facts, the
+/// status page's, and the CT check's domains and our certificates. Its own Turso token reaches
+/// these and [`WATCHER_WRITES`] only (Turso's fine-grained permissions, [`watcher_permissions`]),
+/// never the drives' tokens, the payment side's books or the schema.
+pub const WATCHER_READS: &[&str] = &[
+    "acme_orders",
+    "block_secrets",
+    "block_stats",
+    "blocks",
+    "buckets",
+    "canary_runs",
+    "capacity_status",
+    "disk_health",
+    "node_boot",
+    "node_config",
+    "node_events",
+    "node_status",
+    "node_tokens",
+    "nodes",
+    "payment_events",
+    "tls_certs",
+    "tls_node_certs",
+];
+
+/// The control tables the watcher writes (and reads): its pages and marks, the mutes and
+/// silences it ends, its own service row, the CT check's state and findings.
+pub const WATCHER_WRITES: &[&str] = &[
+    "pages",
+    "alert_marks",
+    "alert_mutes",
+    "alert_silences",
+    "service_status",
+    "ct_certs",
+    "ct_state",
+];
+
+/// The body of the watcher's token's mint at Turso's Platform API: reads on [`WATCHER_READS`],
+/// reads and writes on [`WATCHER_WRITES`], nothing else and no schema action. A local
+/// environment's seed mints its token with the same rules as a claim, which the local stand-in
+/// holds it to.
+pub fn watcher_permissions() -> Value {
+    json!({
+        "fine_grained_permissions": [
+            {"t": WATCHER_READS, "a": ["data_read"]},
+            {"t": WATCHER_WRITES, "a": ["data_read", "data_add", "data_update", "data_delete"]},
+        ]
+    })
+}
+
 /// When the newest page of a key (the daily report's) opened.
 pub const DAILY_SQL: &str = "select max(sent_at) as at from pages where kind = ?";
 

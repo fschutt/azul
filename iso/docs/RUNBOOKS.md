@@ -93,7 +93,8 @@ azctl secrets push watcher --env trial         # the watcher Worker's (watcher.y
   secret-rotate <block>`), `node-token-ending:n<id>` (3 days left: `azctl node token renew`),
   `token-server-errors` (`wrangler tail`), `watcher-token-ending` and
   `token-server-token-ending` (14 days left: a new Turso database token, `turso db tokens create
-  <db> -e 90d`, into `<env>/watcher.control_token` or `<env>/token-server.control_token`, then `secrets push`).
+  <db> -e 90d`, into `<env>/watcher.control_token` or `<env>/token-server.control_token`, then `secrets push`;
+  the watcher's reaches only its tables, WATCHER_READS / WATCHER_WRITES in azlin-proto's watcher.rs, as Setup makes it).
 
 ## Signed rows: the order of an upgrade
 

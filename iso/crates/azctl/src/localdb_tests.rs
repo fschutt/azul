@@ -918,3 +918,74 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
         Some(2)
     );
 }
+
+/// ARCH27 C41: the watcher got azctl's full-access token. Its own token names its tables
+/// (watcher::watcher_permissions), and its whole run goes through on them alone: the rules'
+/// reads, its service row, a page's notice marked sent, the status page's reads and the CT
+/// check's; a write beside them is refused.
+#[tokio::test]
+async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
+    let db = standin();
+    let admin = client(&db, Some(rw()));
+    admin
+        .apply_schema(include_str!("../../../schema/control.sql"))
+        .await
+        .unwrap();
+    let now = azinit::util::now();
+    // a test page waits for its notice
+    admin
+        .execute_many(&[azlin_proto::watcher::test_stmt(now)])
+        .await
+        .unwrap();
+    let grants = azlin_proto::watcher::watcher_permissions()["fine_grained_permissions"].clone();
+    let w = client(
+        &db,
+        Some(token(
+            &key(),
+            &json!({"a": "rw", "exp": now + 3600, "sub": "watcher", "fine_grained_permissions": grants}),
+        )),
+    );
+    let out = azlin_proto::watcher::run_once(&w, now, None)
+        .await
+        .expect("the run on the watcher's own grants");
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert!(!out.notices.is_empty(), "the test page's notice is due");
+    azlin_proto::watcher::mark_sent(&w, &out.notices, now)
+        .await
+        .expect("marks what went out");
+    let marked = admin
+        .query(
+            "select count(*) as n from pages where delivered = 1",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(marked.first().map(|r| r.i64("n")), Some(1));
+    let own = admin
+        .query("select count(*) as n from service_status", vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        own.first().map(|r| r.i64("n")),
+        Some(1),
+        "the watcher's own row"
+    );
+    azlin_proto::watcher::health(&w, now)
+        .await
+        .expect("the status page's reads");
+    azlin_proto::ct::due(&w, now)
+        .await
+        .expect("the CT check's state");
+    azlin_proto::ct::domains(&w)
+        .await
+        .expect("the CT check's domains");
+    let err = w
+        .execute("insert into drives(id) values('d_x')", vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("may not data_add on the table drives"),
+        "{err}"
+    );
+}
