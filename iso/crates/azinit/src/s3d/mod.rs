@@ -1844,11 +1844,14 @@ fn generation_overlap(configured: Option<i64>) -> i64 {
 pub const CONTROL_CACHE_FILE: &str = "control-cache.json";
 
 /// The node's own state, relative to its home ([`state_home`]): what [`move_state_home`] carries
-/// over from the data disk that held it when the first mounted disk was its home.
-const STATE_FILES: [&str; 13] = [
+/// over from the data disk that held it when the first mounted disk was its home. Each file the
+/// node keeps beside its control cache is here: one left out starts empty at the new home (the
+/// sticky file did: K1-2, the signed revocations and the newest row versions forgotten).
+const STATE_FILES: [&str; 14] = [
     CONTROL_CACHE_FILE,
     control::PINS_FILE,
     control::REMEMBERED_FILE,
+    control::STICKY_FILE,
     map::MAP_FILE,
     map::MAP_PINS_FILE,
     map::MAP_KEYS_FILE,
@@ -2764,6 +2767,47 @@ mod tests {
         let leader = || async move { (tokio::time::Instant::now() >= elected).then_some(2) };
         assert_eq!(wait_for_leader(leader, &mut budget).await, Some(2));
         assert!(budget >= Duration::from_millis(1400), "{budget:?} left");
+    }
+
+    /// K1-2: a node's new state home (R01's metadata SSD, `node replace --meta-disk`) gets every
+    /// file it kept beside its control cache on a data disk. The sticky file of signed
+    /// revocations and newest row versions was left behind: it started empty there, and the
+    /// node took replays of older rows and undone revocations.
+    #[test]
+    fn k1_2_the_state_home_takes_every_file_kept_beside_the_control_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d1, d2, ssd) = (
+            dir.path().join("d1"),
+            dir.path().join("d2"),
+            dir.path().join("ssd"),
+        );
+        for d in [&d1, &d2, &ssd] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // every file control.rs keeps there (`pub const .._FILE`), and the cache itself
+        let control_files: Vec<&str> = include_str!("control.rs")
+            .lines()
+            .filter(|l| l.starts_with("pub const ") && l.contains("_FILE: &str"))
+            .filter_map(|l| l.split('"').nth(1))
+            .collect();
+        assert!(
+            control_files.contains(&control::STICKY_FILE),
+            "{control_files:?}"
+        );
+        let beside: Vec<&str> = std::iter::once(CONTROL_CACHE_FILE)
+            .chain(control_files)
+            .collect();
+        for name in &beside {
+            std::fs::write(d1.join(name), format!("{name} of d1")).unwrap();
+        }
+        move_state_home(&ssd, &[d1.clone(), d2.clone()]);
+        for name in &beside {
+            assert_eq!(
+                std::fs::read_to_string(ssd.join(name)).ok(),
+                Some(format!("{name} of d1")),
+                "{name} is not carried to the state home (STATE_FILES)"
+            );
+        }
     }
 
     /// A node whose control cache went stale (Turso unreachable for a day) refuses writes, each
