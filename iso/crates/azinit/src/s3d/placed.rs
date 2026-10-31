@@ -619,6 +619,42 @@ pub fn write_route<'a>(
     }
 }
 
+/// The chunk ids a placed write's session may use: enough for `declared` bytes, or for `max_size`
+/// when the length is unknown (declared 0), and never more than one entry carries
+/// ([`super::raft::MAX_CHUNKS_PER_ENTRY`]): the leader refuses a session over it (the GC derives
+/// no more ids from an ended session's nonce), and a body that would need more is cut off at it
+/// (TESTREVIEW27 report 5: an empty object's restore asked for 5 TiB's ids and was refused).
+pub fn session_chunk_limit(declared: u64, max_size: u64) -> u32 {
+    let wanted = ingest::chunk_limit(if declared > 0 { declared } else { max_size });
+    let most = u32::try_from(super::raft::MAX_CHUNKS_PER_ENTRY).unwrap_or(u32::MAX);
+    wanted.min(most)
+}
+
+/// The SessionOpen a placed write proposes ([`write_body`]): `declared` bytes held against
+/// `quota` (less the object `replaces` names when it commits) for [`SESSION_SECS`], its chunk ids
+/// from `nonce` ([`session_chunk_limit`]).
+pub fn session_open(
+    bucket: &str,
+    replaces: Option<&str>,
+    declared: u64,
+    max_size: u64,
+    quota: QuotaCheck,
+    session: [u8; 16],
+    nonce: [u8; 32],
+) -> RaftRequest {
+    RaftRequest::SessionOpen {
+        bucket: bucket.to_string(),
+        session,
+        nonce,
+        reserved: declared,
+        chunk_limit: session_chunk_limit(declared, max_size),
+        ttl_secs: SESSION_SECS,
+        at: 0,
+        quota,
+        replaces: replaces.map(str::to_string),
+    }
+}
+
 /// Writes a request body: placed when this server runs placed storage, else through the block
 /// path. A placed write opens its session first (holding `declared` bytes against `quota`, or
 /// against `share`'s cap for a share's write, less the object `replaces` names when it commits),
@@ -658,19 +694,8 @@ where
     azlin_proto::random_bytes(&mut session);
     let mut nonce = [0u8; 32];
     azlin_proto::random_bytes(&mut nonce);
-    // a body of unknown length may use as many chunk ids as the largest object
-    let limit = ingest::chunk_limit(if declared > 0 { declared } else { max_size });
-    let open = RaftRequest::SessionOpen {
-        bucket: bucket.to_string(),
-        session,
-        nonce,
-        reserved: declared,
-        chunk_limit: limit,
-        ttl_secs: SESSION_SECS,
-        at: 0,
-        quota,
-        replaces: replaces.map(str::to_string),
-    };
+    let limit = session_chunk_limit(declared, max_size);
+    let open = session_open(bucket, replaces, declared, max_size, quota, session, nonce);
     match node.propose(super::s3::charged(share, open)).await {
         Ok(RaftResponse::Ok) => {}
         Ok(RaftResponse::QuotaExceeded) => return Err(NodeError::QuotaExceeded),
@@ -722,7 +747,7 @@ pub const ONE_ENTRY_CHUNKS: usize = super::raft::MAX_CHUNKS_PER_ENTRY;
 /// The bytes of an object one Commit entry holds when it is written in whole chunks.
 pub const ONE_ENTRY_BYTES: u64 = ONE_ENTRY_CHUNKS as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
 /// The parts [`write_in_parts`] writes a body in: 1024 chunks, well within an entry and a PUT.
-const BUILD_PART_BYTES: u64 = 4 << 30;
+pub(crate) const BUILD_PART_BYTES: u64 = 4 << 30;
 
 /// Builds object `key` of `bucket` from `meta`'s chunks, committed already (a copy's: they are the
 /// source's), when they are more than one entry carries: MultipartCreate, one PartPut per

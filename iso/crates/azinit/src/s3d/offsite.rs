@@ -3164,18 +3164,12 @@ impl RestoreTarget for Arc<Node> {
                 other => Err(format!("{path}: commit: {other:?}")),
             };
         }
-        let written = super::placed::write_body(
-            node,
-            &s.bucket,
-            None,
-            s.size.get(),
-            quota,
-            body,
-            MAX_OBJECT_SIZE,
-            None,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        // the session sized by the object's own length: an empty one too (TESTREVIEW27 report 5)
+        let (declared, max_size) = restore_sizes(s);
+        let written =
+            super::placed::write_body(node, &s.bucket, None, declared, quota, body, max_size, None)
+                .await
+                .map_err(|e| e.to_string())?;
         if written.size != s.size.get() || (written.md5 != s.etag && !s.etag.contains('-')) {
             written.abort(node).await;
             return Err(format!(
@@ -3218,14 +3212,7 @@ impl RestoreTarget for Arc<Node> {
             share.as_deref(),
             written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
         );
-        // checked again in the commit's own apply, deleted versions included (ST-34)
-        let commit = if absent_only {
-            RaftRequest::PutIfAbsent {
-                inner: Box::new(commit),
-            }
-        } else {
-            commit
-        };
+        let commit = restore_commit(commit, absent_only);
         match node.propose(commit).await {
             Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
             // the commit closed the upload session: its chunks go as garbage
@@ -3236,6 +3223,26 @@ impl RestoreTarget for Arc<Node> {
                 Err(e.to_string())
             }
         }
+    }
+}
+
+/// What a restore's write of `s` declares and the most it takes (the session's size): exactly the
+/// object's length, so an empty object opens a session of one chunk id, not one sized for the
+/// largest object (which the leader refuses as over one entry, TESTREVIEW27 report 5).
+pub(crate) fn restore_sizes(s: &Sidecar) -> (u64, u64) {
+    (s.size.get(), s.size.get())
+}
+
+/// A restore's commit of one key as the node proposes it: once every node of the group reads
+/// protocol 6 (`absent_only`) a [`RaftRequest::PutIfAbsent`], which checks in its own apply that
+/// the key has no version at all, deleted ones included (ST-34); the commit as it is before.
+pub(crate) fn restore_commit(commit: RaftRequest, absent_only: bool) -> RaftRequest {
+    if absent_only {
+        RaftRequest::PutIfAbsent {
+            inner: Box::new(commit),
+        }
+    } else {
+        commit
     }
 }
 

@@ -889,9 +889,8 @@ impl RestoreTarget for Mem {
             if_none_match_any: true,
             quota: QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
         };
-        let r = self.apply(RaftRequest::PutIfAbsent {
-            inner: Box::new(put),
-        });
+        // the node's own wrap, as it commits once every node reads protocol 6
+        let r = self.apply(restore_commit(put, true));
         match r {
             RaftResponse::Written { version, .. } => {
                 self.bytes.lock().unwrap().insert(version, bytes);
@@ -2671,4 +2670,127 @@ async fn k8_3_a_slow_download_goes_on_and_a_stalled_one_ends() {
     assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
     assert_eq!(started.elapsed(), TRANSFER_IDLE);
     assert!(body.next().await.is_none(), "it ends after the error");
+}
+
+/// TESTREVIEW27 (report 5, the regression of 55da336c): every placed write opens a session within
+/// one entry's chunk ids, whatever its caller passes: the S3 front (5 GiB), a part of an object
+/// built in parts (4 GiB), the largest object and a length past it with the length unknown; and
+/// an off-site restore sizes its session by the object's own length, an empty one included.
+#[test]
+fn every_write_body_caller_opens_a_session_within_one_entry() {
+    use azlin_proto::raft::{MAX_OBJECT_SIZE, MAX_PUT_SIZE};
+    let most = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u32;
+    for max_size in [
+        MAX_PUT_SIZE,
+        crate::s3d::placed::BUILD_PART_BYTES,
+        MAX_OBJECT_SIZE,
+        u64::MAX,
+    ] {
+        let limit = crate::s3d::placed::session_chunk_limit(0, max_size);
+        assert!(limit <= most, "{max_size}: {limit} chunk ids");
+        assert!(limit >= 1);
+    }
+    assert_eq!(
+        crate::s3d::placed::session_chunk_limit(0, MAX_PUT_SIZE),
+        1280
+    );
+    for size in [0, 1, 4 << 20, crate::s3d::placed::ONE_ENTRY_BYTES] {
+        let mut s = gen_side("k", 1, None);
+        s.size = ByteSize::new(size);
+        let (declared, max_size) = restore_sizes(&s);
+        let limit = crate::s3d::placed::session_chunk_limit(declared, max_size);
+        assert!(
+            limit <= most,
+            "a restore of {size} bytes: {limit} chunk ids"
+        );
+        assert!(
+            u64::from(limit) * azlin_proto::raft::CHUNK_SIZE as u64 >= size,
+            "{size} bytes fit"
+        );
+    }
+}
+
+/// TESTREVIEW27 (report 5): since 55da336c the leader refuses a session over one entry's chunk
+/// ids, and an off-site restore of an empty object opened one sized for the largest object, so
+/// every empty key failed to come back. Through what the node runs: the restore's session sizes,
+/// the session write_body proposes, the leader's own seal and apply; then the restore's commit
+/// (its BodyWritten's request, wrapped as the node wraps it) through the seal and apply. The
+/// empty object is written.
+#[test]
+fn an_offsite_restore_of_an_empty_object_writes_it() {
+    use crate::s3d::meta::db::MetaDb;
+    use crate::s3d::placed::{session_open, BodyWritten};
+    use crate::s3d::{seal_entry, LeaderView};
+    use azlin_proto::control::{Bucket, ControlSnapshot};
+    let snap = ControlSnapshot {
+        buckets: vec![Bucket {
+            name: "b".into(),
+            block_id: 1,
+            quota_bytes: 1 << 30,
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
+        }],
+        ..Default::default()
+    };
+    let mut db = MetaDb::open_memory().unwrap();
+    let mut index = 0u64;
+    let mut log = |db: &mut MetaDb, req: RaftRequest| {
+        let v = LeaderView {
+            db,
+            snap: &snap,
+            now: 1000,
+            me: 1,
+            group_speaks_6: true,
+        };
+        let sealed = seal_entry(&v, req, 1, Some([index as u8; 16]))
+            .unwrap_or_else(|e| panic!("the leader refused it: {e:?}"));
+        index += 1;
+        let tx = db.conn.transaction().unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), &sealed).unwrap();
+        tx.commit().unwrap();
+        r
+    };
+    let mut s = gen_side("empty", 1, None);
+    s.size = ByteSize::new(0);
+    s.etag = "d41d8cd98f00b204e9800998ecf8427e".into();
+    let (declared, max_size) = restore_sizes(&s);
+    let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    let open = session_open("b", None, declared, max_size, quota, [7; 16], [7; 32]);
+    assert_eq!(log(&mut db, open), RaftResponse::Ok, "the session opens");
+    // an empty body: no chunk, no receipt
+    let written = BodyWritten {
+        chunks: Vec::new(),
+        md5: s.etag.clone(),
+        sha256: String::new(),
+        size: 0,
+        session: Some([7; 16]),
+        receipts: Vec::new(),
+        quota,
+    };
+    let meta = ObjectMeta {
+        size: 0,
+        etag: s.etag.clone(),
+        ..Default::default()
+    };
+    let mut commit = restore_commit(
+        written.put_request("b".into(), "empty".into(), meta, None, true),
+        true,
+    );
+    // the leader's receipt check passes a commit of no chunks (check_proof); it marks it so
+    if let Some((_, _, proof)) = commit.proof_mut() {
+        proof.checked = true;
+    }
+    let r = log(&mut db, commit);
+    assert!(matches!(r, RaftResponse::Written { size: 0, .. }), "{r:?}");
+    let m = db
+        .object("b", "empty", false)
+        .unwrap()
+        .expect("the empty object");
+    assert_eq!(m.size, 0);
 }
