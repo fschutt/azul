@@ -433,7 +433,11 @@ async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Co
     let day = Day::from_unix(now).0;
     let row = args![checkout_id, "instrument", c.as_str(), day];
     if let Err(e) = query(db, INSERT_EVIDENCE, row).await {
-        log_err(&format!("tax evidence of {checkout_id}: {e}"));
+        // never the checkout: a log line naming it beside the payment's time ties the payer to
+        // the drive (D37, ARCH27 K11-3)
+        log_err(&format!(
+            "tax evidence (the instrument's country) not kept: {e}"
+        ));
     }
 }
 

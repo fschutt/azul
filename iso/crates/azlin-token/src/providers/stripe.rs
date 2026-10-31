@@ -629,8 +629,7 @@ impl Stripe {
                 Some(key),
             )
             .await?;
-        let o: Object =
-            serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+        let o: Object = serde_json::from_value(v).map_err(AdapterError::answer)?;
         let id = clean_id(o.id.as_deref())
             .ok_or_else(|| AdapterError::Answer("a session without an id".into()))?;
         let surface = match req.surface {
@@ -801,8 +800,7 @@ impl ProviderAdapter for Stripe {
         if now.abs_diff(t) > TOLERANCE_SECS.unsigned_abs() {
             return Err(WebhookError::Stale);
         }
-        let ev: Event = serde_json::from_slice(&req.body)
-            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let ev: Event = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         let id =
             clean_id(Some(&ev.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
         Ok(Verified {
@@ -847,8 +845,7 @@ impl ProviderAdapter for Stripe {
                 ));
             };
             let v = self.send(http, s, "GET", &path, None, None).await?;
-            let o: Object =
-                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let o: Object = serde_json::from_value(v).map_err(AdapterError::answer)?;
             let status = o.status.clone().unwrap_or_default();
             // what the object's state means as the event that would have said so
             let kind = match (object, status.as_str()) {

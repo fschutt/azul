@@ -105,6 +105,63 @@ pub fn scrub_secrets(line: &str) -> String {
     base64_prefixed(&s)
 }
 
+/// A serde error's text without the input values it quotes: `invalid type: string "4242 4242",
+/// expected u64` becomes `invalid type: string <value>, expected u64`. A double-quoted string
+/// (serde prints them with `{:?}`) and the backticked value after `integer`, `floating point`,
+/// `character`, `boolean` or `unknown variant` become `<value>`; the names of fields
+/// (``missing field `id` ``) and what was expected stay. For the errors of a provider's answer, a
+/// webhook's body, a secret file or a request, which hold client secrets, keys and the payer's
+/// name (ARCH27 RF10, K11).
+pub fn serde_message(msg: &str) -> String {
+    const VALUE_AFTER: [&str; 5] = [
+        "integer ",
+        "floating point ",
+        "character ",
+        "boolean ",
+        "unknown variant ",
+    ];
+    let mut out = String::with_capacity(msg.len());
+    let mut it = msg.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => {
+                // to the closing quote; a backslash escapes the character after it
+                let mut escaped = false;
+                for d in it.by_ref() {
+                    if escaped {
+                        escaped = false;
+                    } else if d == '\\' {
+                        escaped = true;
+                    } else if d == '"' {
+                        break;
+                    }
+                }
+                out.push_str("<value>");
+            }
+            '`' if VALUE_AFTER.iter().any(|w| out.ends_with(w)) => {
+                for d in it.by_ref() {
+                    if d == '`' {
+                        break;
+                    }
+                }
+                out.push_str("<value>");
+            }
+            '`' => {
+                // a field's or a variant's name, or what was expected: kept as it is
+                out.push('`');
+                for d in it.by_ref() {
+                    out.push(d);
+                    if d == '`' {
+                        break;
+                    }
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn at(b: &[u8], i: usize) -> u8 {
     b.get(i).copied().unwrap_or(0)
 }
@@ -651,6 +708,60 @@ mod tests {
         assert_eq!(
             s("rescue password: hunter2 now"),
             "rescue password: <redacted> now"
+        );
+    }
+
+    /// ARCH27 K11: serde's errors quote the input value; a provider's answer, a webhook's body
+    /// or a secret file then reached a log through them. The values go, the names and what was
+    /// expected stay.
+    #[test]
+    fn k11_a_serde_error_keeps_no_input_value() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Answer {
+            id: String,
+            amount: u64,
+            kind: Kind,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        enum Kind {
+            Card,
+        }
+        let secret = "pi_3Q_secret_k11ShouldNeverBeLogged";
+        for (body, kept) in [
+            (
+                format!("{{\"id\":\"x\",\"amount\":\"{secret}\",\"kind\":\"Card\"}}"),
+                "invalid type: string <value>, expected u64",
+            ),
+            (
+                format!("{{\"id\":\"x\",\"amount\":1,\"kind\":\"{secret}\"}}"),
+                "unknown variant <value>, expected `Card`",
+            ),
+            (
+                "{\"id\":\"x\",\"amount\":-424242424242,\"kind\":\"Card\"}".to_string(),
+                "invalid value: integer <value>, expected u64",
+            ),
+            (
+                format!("{{\"amount\":1,\"kind\":\"Card\",\"x\":\"{secret}\"}}"),
+                "missing field `id`",
+            ),
+        ] {
+            let e = serde_json::from_str::<Answer>(&body).expect_err("does not parse");
+            let m = serde_message(&e.to_string());
+            assert!(!m.contains(secret), "{m}");
+            assert!(!m.contains("424242424242"), "{m}");
+            assert!(m.contains(kept), "{m}");
+        }
+        // an escaped quote inside the value, an unterminated one, and a plain message
+        assert_eq!(
+            serde_message(r#"invalid type: string "a\"b secret", expected u64"#),
+            "invalid type: string <value>, expected u64"
+        );
+        assert_eq!(serde_message("trailing \"secret"), "trailing <value>");
+        assert_eq!(
+            serde_message("expected `,` or `}` at line 1 column 9"),
+            "expected `,` or `}` at line 1 column 9"
         );
     }
 

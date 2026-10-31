@@ -508,9 +508,11 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
     // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
     let issuer_keys: BTreeMap<String, String> = match var(env, "ISSUER_KEYS") {
+        // serde's message without the values it quotes: they are the private issuer keys (K11)
         Some(j) => serde_json::from_str(&j).map_err(|e| {
             worker::Error::RustError(format!(
-                "ISSUER_KEYS is not the JSON of `azctl token keys`: {e}"
+                "ISSUER_KEYS is not the JSON of `azctl token keys`: {}",
+                azlin_proto::scrub::serde_message(&e.to_string())
             ))
         })?,
         None => BTreeMap::new(),
@@ -630,8 +632,12 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     // the pay site's origin answers its static pages only, never the token API
     if on_pay_site(&env, &url) {
         let read = matches!(req.method(), Method::Get | Method::Head);
-        let page = read.then(|| azlin_token::providers::routes::pay_page(url.path())).flatten();
-        return respond(page.unwrap_or_else(|| azlin_token::Response::error(404, "not_found", "no such page")));
+        let page = read
+            .then(|| azlin_token::providers::routes::pay_page(url.path()))
+            .flatten();
+        return respond(
+            page.unwrap_or_else(|| azlin_token::Response::error(404, "not_found", "no such page")),
+        );
     }
     let svc = service(&env)?;
     let mut headers = Vec::new();
@@ -675,9 +681,14 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
 
 /// Whether `url` came in on the pay site (`PAY_BASE_URL`), when that is an origin of its own.
 fn on_pay_site(env: &Env, url: &worker::Url) -> bool {
-    let host = |v: Option<String>| v.and_then(|v| worker::Url::parse(v.trim()).ok()).and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let host = |v: Option<String>| {
+        v.and_then(|v| worker::Url::parse(v.trim()).ok())
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    };
     match (host(var(env, "PAY_BASE_URL")), host(var(env, "BASE_URL"))) {
-        (Some(pay), base) if base.as_deref() != Some(pay.as_str()) => url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&pay)),
+        (Some(pay), base) if base.as_deref() != Some(pay.as_str()) => {
+            url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&pay))
+        }
         _ => false,
     }
 }
@@ -698,7 +709,10 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
     match service(&env) {
-        Ok(svc) => svc.tick(now(), &azlin_token::SchedulerToken::scheduler()).await,
+        Ok(svc) => {
+            svc.tick(now(), &azlin_token::SchedulerToken::scheduler())
+                .await
+        }
         // a configuration the server cannot start with: every tick says so (RCONTROL17 RC6)
         Err(e) => console_sink(&format!("the periodic work did not run: {e}")),
     }

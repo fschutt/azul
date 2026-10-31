@@ -110,12 +110,11 @@ impl ProviderAdapter for Fake {
         if !signature_ok(&s.webhook_secrets, &req.body, req.header(SIGNATURE_HEADER)) {
             return Err(WebhookError::BadSignature);
         }
-        let json: serde_json::Value = serde_json::from_slice(&req.body)
-            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         let created_at = webhook_event_time(&json)
             .ok_or_else(|| WebhookError::Malformed("created_at".into()))?;
-        let b: Body =
-            serde_json::from_value(json).map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let b: Body = serde_json::from_value(json).map_err(WebhookError::malformed)?;
         let id = clean_id(Some(&b.event_id))
             .ok_or_else(|| WebhookError::Malformed("event_id".into()))?;
         let checkout = clean_id(b.checkout_id.as_deref());

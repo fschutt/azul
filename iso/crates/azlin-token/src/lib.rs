@@ -1304,14 +1304,33 @@ pub fn hello_note(req: &Request) -> Option<String> {
 }
 
 pub fn log_err(msg: &str) {
+    let msg = scrubbed(msg);
     if let Some(sink) = LOG_SINK.get() {
-        sink(msg);
+        sink(&msg);
         return;
     }
     #[cfg(not(target_family = "wasm"))]
     eprintln!("token: {msg}");
     #[cfg(target_family = "wasm")]
     let _ = msg;
+}
+
+/// `msg` through the log scrubber (ARCH27 RF10): the token server's log leaves the machine (the
+/// Worker's console), so no secret, no object key, no e-mail address and no customer address
+/// reaches it. A customer address becomes a tag keyed for this process (isolate), so one
+/// client's lines still belong together.
+fn scrubbed(msg: &str) -> String {
+    static TAG_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    let key = TAG_KEY.get_or_init(|| {
+        let mut k = [0u8; 32];
+        azlin_proto::random_bytes(&mut k);
+        k
+    });
+    let tag = |bytes: &[u8]| {
+        let h = blake3::keyed_hash(key, bytes);
+        azlin_proto::hex(h.as_bytes().get(..3).unwrap_or_default())
+    };
+    azlin_proto::scrub::scrub(msg, &|_| false, &tag)
 }
 
 pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {

@@ -296,8 +296,7 @@ impl ProviderAdapter for DLocal {
             let v = self
                 .send(http, s, "POST", "/payments", Some(body), req.now)
                 .await?;
-            let o: Object =
-                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let o: Object = serde_json::from_value(v).map_err(AdapterError::answer)?;
             let id = clean_id(o.id.as_deref())
                 .ok_or_else(|| AdapterError::Answer("a payment without an id".into()))?;
             let url = o
@@ -386,8 +385,7 @@ impl ProviderAdapter for DLocal {
         // the delivery's own time: dLocal retries a notification for days, each delivery signed
         let created = azlin_proto::time::parse_iso(date)
             .ok_or_else(|| WebhookError::Malformed("X-Date".into()))?;
-        let o: Object = serde_json::from_slice(&req.body)
-            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let o: Object = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         Ok(Verified {
             events: vec![event_of(&o, created, "")?],
             hints: Vec::new(),
@@ -410,9 +408,8 @@ impl ProviderAdapter for DLocal {
                 format!("/payments/{id}")
             };
             let v = self.send(http, s, "GET", &path, None, now).await?;
-            let o: Object =
-                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
-            event_of(&o, now, "fetch:").map_err(|e| AdapterError::Answer(e.to_string()))
+            let o: Object = serde_json::from_value(v).map_err(AdapterError::answer)?;
+            event_of(&o, now, "fetch:").map_err(AdapterError::answer)
         })
     }
 

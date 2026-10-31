@@ -550,13 +550,14 @@ impl NodeToml {
 }
 
 /// A TOML error in `s` as [`ParseError`]: where it is and what is wrong, never the text around
-/// it (node.toml holds the seed and the control token, ARCH27 K11-1).
+/// it nor a value it quotes (node.toml holds the seed and the control token, ARCH27 K11-1, RF10:
+/// a value of the wrong type is named by serde with the value).
 fn de_error(s: &str, e: &toml::de::Error) -> ParseError {
     let (line, column) = e.span().map_or((0, 0), |at| line_column(s, at.start));
     ParseError {
         line,
         column,
-        message: e.message().trim().to_string(),
+        message: crate::scrub::serde_message(e.message().trim()),
     }
 }
 
@@ -688,6 +689,24 @@ mod tests {
                 "the error quotes node.toml: {shown}"
             );
             assert!(shown.contains("line "), "the error says where: {shown}");
+        }
+    }
+
+    /// ARCH27 RF10 (K11-1's sibling): a value of the wrong type was named by toml's message with
+    /// the value itself - a seed or a token pasted under the wrong key reached init's log. The
+    /// error says where and what was expected, never the value.
+    #[test]
+    fn k11_a_node_toml_value_of_the_wrong_type_is_never_quoted() {
+        let secret = "c2VjcmV0LXRva2VuLWluLXRoZS13cm9uZy1wbGFjZQ";
+        for text in [
+            format!("node_id = \"{secret}\"\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"x\"\n"),
+            "node_id = 1\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = 424242424242\n".to_string(),
+        ] {
+            let e = NodeToml::parse(&text).expect_err("does not parse");
+            let shown = format!("{e} {e:?}");
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(!shown.contains("424242424242"), "{shown}");
+            assert!(shown.contains("expected"), "it says what was expected: {shown}");
         }
     }
 

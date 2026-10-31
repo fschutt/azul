@@ -1138,3 +1138,32 @@ fn a_new_years_sales_count_last_years_total_as_last_years() {
         vec![(Scheme::Oss, 200), (Scheme::Oss, 200)]
     );
 }
+
+/// ARCH27 K11-3 (D37): a tax-evidence write that failed was logged naming its checkout; a log
+/// line with the checkout beside the payment's time ties the payer to the drive. The failure is
+/// still logged, without the checkout.
+#[test]
+fn k11_3_a_failed_tax_evidence_write_is_logged_without_its_checkout() {
+    let logs = crate::tests::captured_logs();
+    let db = Client::new(
+        crate::tests::Scripted::new(vec![]).fail_at("insert or ignore into tax_evidence", 1),
+        "http://127.0.0.1:1",
+        None,
+    );
+    let checkout = "ck_k11x3neverinalogline";
+    ready(on_webhook(
+        &db,
+        checkout,
+        &json!({"instrument_country": "DE"}),
+        1_790_000_000,
+    ));
+    let lines = logs.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert!(
+        lines.iter().any(|l| l.contains("tax evidence")),
+        "the failure is logged: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains(checkout)),
+        "a log line names the checkout: {lines:?}"
+    );
+}

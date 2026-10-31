@@ -135,3 +135,52 @@ fn the_token_worker_keeps_no_request_logs() {
     // no environment turns either back on
     assert!(!toml.contains("logpush = true") && !toml.contains("enabled = true"));
 }
+
+/// ARCH27 RF10: the token server's log leaves the machine (the Worker's console). Every line
+/// goes through the scrubber: a bearer, a token in a URL, a customer's address and e-mail are
+/// gone, and the rest of the line stays.
+#[test]
+fn rf10_the_token_servers_log_goes_through_the_scrubber() {
+    let logs = captured_logs();
+    let marker = "rf10-log-marker";
+    log_err(&format!(
+        "{marker}: libsql://db.example.net?authToken=eyJhbGciOiJFZERTQSJ9.eyJhIjoicnciLCJleHAiOjE3NjB9.c2lnbmF0dXJl from 84.23.4.5 for a.b@example.org; sent Bearer s3cr3t-t0k3n-rf10"
+    ));
+    let lines = logs.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let line = lines
+        .iter()
+        .find(|l| l.contains(marker))
+        .expect("the line is logged");
+    for secret in [
+        "c2lnbmF0dXJl",
+        "84.23.4.5",
+        "a.b@example.org",
+        "s3cr3t-t0k3n-rf10",
+    ] {
+        assert!(!line.contains(secret), "{secret} in {line}");
+    }
+    assert!(line.contains("db.example.net"), "{line}");
+}
+
+/// ARCH27 K11 (provider serde errors): an answer of the wrong shape was logged with serde's
+/// message, which quotes the value - a client secret, a payer's name. The error names what was
+/// expected, never the value.
+#[test]
+fn k11_a_providers_answer_of_the_wrong_shape_is_named_without_its_values() {
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Session {
+        amount: u64,
+    }
+    let secret = "pi_3Qk11_secret_neverlogged";
+    let e = serde_json::from_value::<Session>(serde_json::json!({ "amount": secret }))
+        .map_err(crate::providers::AdapterError::answer)
+        .expect_err("the wrong shape");
+    let shown = format!("{e} {e:?}");
+    assert!(!shown.contains(secret), "{shown}");
+    assert!(shown.contains("expected u64"), "{shown}");
+    let w = serde_json::from_slice::<Session>(format!("{{\"amount\":\"{secret}\"}}").as_bytes())
+        .map_err(crate::providers::WebhookError::malformed)
+        .expect_err("the wrong shape");
+    assert!(!format!("{w} {w:?}").contains(secret), "{w}");
+}

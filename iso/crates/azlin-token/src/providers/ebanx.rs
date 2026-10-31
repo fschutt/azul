@@ -264,7 +264,7 @@ impl Ebanx {
                 status: reply.status,
             }),
             200..=299 if v.get("status").and_then(Value::as_str) == Some("SUCCESS") => {
-                serde_json::from_value(v.clone()).map_err(|e| AdapterError::Answer(e.to_string()))
+                serde_json::from_value(v.clone()).map_err(AdapterError::answer)
             }
             200..=299 => Err(refused(400)),
             status => Err(refused(status)),

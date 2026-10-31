@@ -1244,6 +1244,14 @@ pub enum WebhookError {
     Malformed(String),
 }
 
+impl WebhookError {
+    /// A body that does not read as the provider's: serde's description without the values it
+    /// quotes (a webhook carries the payer's name and address, ARCH27 RF10).
+    pub fn malformed(e: impl std::fmt::Display) -> WebhookError {
+        WebhookError::Malformed(azlin_proto::scrub::serde_message(&e.to_string()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AdapterError {
     /// No answer at all.
@@ -1262,6 +1270,12 @@ pub enum AdapterError {
 }
 
 impl AdapterError {
+    /// An answer that does not read as the provider's: serde's description without the values
+    /// it quotes (an answer carries client secrets and the payer's details, ARCH27 RF10).
+    pub fn answer(e: impl std::fmt::Display) -> AdapterError {
+        AdapterError::Answer(azlin_proto::scrub::serde_message(&e.to_string()))
+    }
+
     /// Whether the same call may work later.
     pub fn retryable(&self) -> bool {
         matches!(

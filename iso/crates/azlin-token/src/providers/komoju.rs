@@ -232,7 +232,7 @@ impl Komoju {
         let v = self
             .send(http, s, "GET", &format!("/payments/{id}"), None, None)
             .await?;
-        serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))
+        serde_json::from_value(v).map_err(AdapterError::answer)
     }
 }
 
@@ -313,8 +313,7 @@ impl ProviderAdapter for Komoju {
                     Some(format!("{}/session", req.provider_ref)),
                 )
                 .await?;
-            let o: SessionObj =
-                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let o: SessionObj = serde_json::from_value(v).map_err(AdapterError::answer)?;
             let id = clean_id(o.id.as_deref())
                 .ok_or_else(|| AdapterError::Answer("a session without an id".into()))?;
             let url = o
@@ -399,8 +398,7 @@ impl ProviderAdapter for Komoju {
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        let e: Envelope = serde_json::from_slice(&req.body)
-            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let e: Envelope = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         let id =
             clean_id(Some(&e.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
         // `ping` (the endpoint's test) and what is not about a payment change nothing
@@ -436,8 +434,7 @@ impl ProviderAdapter for Komoju {
                 .await
             {
                 Ok(v) => {
-                    let o: SessionObj = serde_json::from_value(v)
-                        .map_err(|e| AdapterError::Answer(e.to_string()))?;
+                    let o: SessionObj = serde_json::from_value(v).map_err(AdapterError::answer)?;
                     let status = o.status.clone().unwrap_or_default();
                     let mut p = o.payment.unwrap_or_default();
                     p.session = p.session.or(o.id.clone());

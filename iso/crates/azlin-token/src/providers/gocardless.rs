@@ -427,8 +427,7 @@ fn resource(v: &Value, wrapper: &str) -> Result<Resource, AdapterError> {
         .get(wrapper)
         .cloned()
         .ok_or_else(|| AdapterError::Answer(format!("no {wrapper} in the answer")))?;
-    let r: Resource =
-        serde_json::from_value(inner).map_err(|e| AdapterError::Answer(e.to_string()))?;
+    let r: Resource = serde_json::from_value(inner).map_err(AdapterError::answer)?;
     if clean_id(r.id.as_deref()).is_none() {
         return Err(AdapterError::Answer(format!("{wrapper} without an id")));
     }
@@ -531,8 +530,7 @@ impl ProviderAdapter for GoCardless {
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        let batch: Batch = serde_json::from_slice(&req.body)
-            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let batch: Batch = serde_json::from_slice(&req.body).map_err(WebhookError::malformed)?;
         if batch.events.len() > MAX_EVENTS {
             return Err(WebhookError::Malformed(format!(
                 "more than {MAX_EVENTS} events"
