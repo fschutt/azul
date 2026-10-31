@@ -5535,6 +5535,76 @@ async fn quota_overwrite_and_multipart(
             },
         )
         .await;
+    // TESTREVIEW27 (report 5): a completion that would take the bucket past its quota (lowered
+    // while the upload was open) is refused and makes no object; the upload's parts hold their
+    // bytes until it is aborted, and then a write of just under them fits
+    let held = quota as usize - 24 * 1024;
+    suite
+        .run(
+            "quota_overwrite_and_multipart: a completion past the quota is refused and the abort frees its parts",
+            || async {
+                let part_size = 20 * 1024;
+                let created = send(&t.http, c.create_multipart((t.now)(), "mp2.bin", ""))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let id = azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&created.2), "UploadId")
+                    .ok_or("no UploadId")?
+                    .to_string();
+                let part = send(
+                    &t.http,
+                    c.upload_part((t.now)(), "mp2.bin", &id, 1, pattern("mp2.bin", part_size)),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                if part.0 != 200 {
+                    return Err(format!("part 1 of {part_size} B: {}", part.0));
+                }
+                let etag = super::header(&part.1, "etag").unwrap_or("").to_string();
+                // the bucket holds `held` and the part: the quota drops to one byte under that
+                let lowered = (held + part_size - 1) as i64;
+                r.dev()
+                    .ctl()
+                    .bucket_set(&c.bucket, None, None, Some(lowered), None)
+                    .await
+                    .map_err(|e| format!("lowering the quota: {e:#}"))?;
+                // the nodes learn of it on their next poll
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let done = send(
+                    &t.http,
+                    c.complete_multipart((t.now)(), "mp2.bin", &id, &[(1, etag)], vec![]),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                let code = super::header(&done.1, "x-azlin-error").unwrap_or("");
+                if done.0 < 400 || code != "quota_exceeded" {
+                    return Err(format!("a completion past the quota: {} {code}", done.0));
+                }
+                let got = send(&t.http, c.get_object((t.now)(), "mp2.bin", None, vec![]))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if got.0 != 404 {
+                    return Err(format!("the refused completion made an object: GET {}", got.0));
+                }
+                // the open upload's part still holds its bytes
+                match put_on(r, c, "w.bin", part_size - 1).await? {
+                    (st, Some(code)) if st >= 400 && code == "quota_exceeded" => {}
+                    other => return Err(format!("the part's bytes were let go before the abort: {other:?}")),
+                }
+                let aborted = send(&t.http, c.abort_multipart((t.now)(), "mp2.bin", &id))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if aborted.0 != 204 && aborted.0 != 200 {
+                    return Err(format!("abort: {}", aborted.0));
+                }
+                match put_on(r, c, "w.bin", part_size - 1).await? {
+                    (200, _) => Ok(format!(
+                        "refused at {lowered} B; the abort freed the part's {part_size} B"
+                    )),
+                    other => Err(format!("after the abort the part's bytes are still held: {other:?}")),
+                }
+            },
+        )
+        .await;
 }
 
 async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
