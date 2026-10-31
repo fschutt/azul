@@ -51,6 +51,7 @@ reqwest = { workspace = true }
 s3s = { workspace = true }
 openraft = { workspace = true }
 rustls = { workspace = true }
+tokio-rustls = { workspace = true }
 aws-lc-rs = { workspace = true }
 rcgen = { workspace = true }
 rusqlite = { workspace = true }

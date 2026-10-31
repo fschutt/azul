@@ -402,6 +402,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "toml 1.1.6+spec-1.1.0",
  "turmoil",
  "windows-sys 0.61.2",

@@ -433,7 +433,7 @@ fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
     let over = retained_over(Q as i64, db.retained(B).unwrap());
     let stamped = |key: &str, size: u64| {
         let mut req = put(key, size, QuotaCheck::Enforce(StoredBytes(u64::MAX)));
-        super::super::super::stamp_quota(&mut req, &snap, over).expect("a known bucket");
+        super::super::super::stamp_quota(&mut req, &snap, over, false).expect("a known bucket");
         req
     };
     let mut probe = stamped("p", 1);

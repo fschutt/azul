@@ -196,7 +196,7 @@ fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
         writes("d-a", PROPOSED)
             .into_iter()
             .map(|mut req| {
-                stamp_quota(&mut req, &st, orphaned).expect("a known bucket");
+                stamp_quota(&mut req, &st, orphaned, false).expect("a known bucket");
                 stamped(&mut req)
             })
             .collect::<Vec<_>>()
@@ -213,7 +213,7 @@ fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
     let over = super::meta::db::retained_over(64 * MIB as i64, 80 * MIB);
     assert_eq!(over, 16 * MIB);
     for mut req in writes("d-r", PROPOSED) {
-        stamp_quota(&mut req, &st, over).expect("a known bucket");
+        stamp_quota(&mut req, &st, over, false).expect("a known bucket");
         assert_eq!(
             stamped(&mut req),
             QuotaCheck::Enforce(StoredBytes(48 * MIB))
@@ -221,7 +221,7 @@ fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
     }
     let restore = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
     for mut req in writes("d-a", restore) {
-        stamp_quota(&mut req, &st, 900).expect("an exemption");
+        stamp_quota(&mut req, &st, 900, false).expect("an exemption");
         assert_eq!(stamped(&mut req), restore, "{req:?}");
     }
 }
