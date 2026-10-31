@@ -72,9 +72,30 @@ pub fn persist_request(token: &str) -> ConfigRequest {
     }
 }
 
-/// One look: the newest row, taken when it lasts longer and answers. `Ok(Some(exp))` when the
-/// node switched.
-async fn look(node: &Node) -> Result<Option<i64>, String> {
+/// Stores `pending` (a renewed token in use that node.toml did not take) in node.toml at `target`:
+/// none once it is there, else the same token for the next look. A reboot with the old token, which
+/// may have expired by then, would leave the node unable to read `node_tokens` (RF3: the persist was
+/// tried once, at the switch, and never again).
+pub async fn persist_pending(
+    target: &super::admin::Persist,
+    pending: Option<String>,
+) -> Option<String> {
+    let token = pending?;
+    match super::admin::persist(target, &persist_request(&token)).await {
+        Ok(()) => {
+            log::info!(target: "azlin::control_token", "the renewed token is in node.toml now");
+            None
+        }
+        Err(e) => {
+            log::warn!(target: "azlin::control_token", "the renewed token is in use but not in node.toml: {e}; again at the next look");
+            Some(token)
+        }
+    }
+}
+
+/// One look: the newest row, taken when it lasts longer and answers. `Ok(Some((exp, pending)))`
+/// when the node switched; `pending` is the token when node.toml did not take it.
+async fn look(node: &Node) -> Result<Option<(Option<i64>, Option<String>)>, String> {
     let Some(client) = node.control.client() else {
         return Ok(None);
     };
@@ -113,10 +134,8 @@ async fn look(node: &Node) -> Result<Option<i64>, String> {
         .await
         .map_err(|e| format!("the renewed token does not answer: {e}"))?;
     client.set_token(Some(candidate.clone()));
-    if let Err(e) = super::admin::persist(&node.admin.persist, &persist_request(&candidate)).await {
-        log::warn!(target: "azlin::control_token", "the renewed token is in use but not in node.toml: {e}");
-    }
-    Ok(exp)
+    let pending = persist_pending(&node.admin.persist, Some(candidate)).await;
+    Ok(Some((exp, pending)))
 }
 
 /// Whether a token the operator hands this node directly ([`give`]) checks: `sig` (base64) is a
@@ -224,11 +243,16 @@ pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin:
 pub async fn token_loop(node: Arc<Node>) {
     let mut warned_day = -1;
     let mut last_error: Option<String> = None;
+    // a renewed token in use that node.toml did not take yet
+    let mut pending: Option<String> = None;
     loop {
+        pending = persist_pending(&node.admin.persist, pending.take()).await;
         match look(&node).await {
-            Ok(Some(exp)) => {
-                let until = azlin_proto::time::rfc3339(exp);
+            Ok(Some((exp, unstored))) => {
+                let until = exp.map(azlin_proto::time::rfc3339).unwrap_or_default();
                 log::warn!(target: "azlin::control_token", "renewed Turso token in use, until {until}");
+                // a newer token supersedes an older one still waiting for node.toml
+                pending = unstored;
                 last_error = None;
             }
             Ok(None) => last_error = None,
@@ -273,6 +297,33 @@ mod tests {
             None => r#"{"iat":1,"id":"db"}"#.to_string(),
         };
         format!("h.{}.s", azlin_proto::b64url(claims.as_bytes()))
+    }
+
+    /// RF3 (a K4 pattern): a renewed token whose node.toml write failed was in use, but its store
+    /// was tried once and never again. A reboot came back with the old token, perhaps expired by
+    /// then, and the node could no longer read node_tokens. It is tried again at each look until
+    /// node.toml takes it.
+    #[tokio::test]
+    async fn rf3_a_renewed_token_node_toml_did_not_take_is_stored_at_the_next_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("esp").join("node.toml");
+        let target = crate::s3d::admin::Persist::File(path.clone());
+        let renewed = jwt(Some(2_000_000_000));
+        // node.toml cannot be written now: the token stays pending
+        let pending = persist_pending(&target, Some(renewed.clone())).await;
+        assert_eq!(
+            pending.as_deref(),
+            Some(renewed.as_str()),
+            "given up after one try"
+        );
+        // it can again: the next look stores it, and nothing is pending after
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "node_id = 3\ncontrol_token = \"old\"\n").unwrap();
+        assert_eq!(persist_pending(&target, pending).await, None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&renewed), "{text}");
+        assert!(!text.contains("\"old\""), "{text}");
+        assert_eq!(persist_pending(&target, None).await, None);
     }
 
     #[test]
