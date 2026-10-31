@@ -261,6 +261,57 @@ fn taking_a_draining_disk_out_waits_for_its_drain_to_settle() {
     assert_eq!(map::settle_wait(false, &[], &[3, 4]), None);
 }
 
+/// TESTREVIEW27 (sign_tests.rs:262): what every node refuses is never signed. A draft that drops a
+/// disk of the published epoch (it could come back "new" and be burnt in with its data), or moves
+/// one against the table (in -> burn-in), gets a plan that names it and cannot be applied; a drain
+/// of the same disk plans.
+#[test]
+fn a_draft_that_drops_a_disk_or_burns_in_one_with_data_is_never_signed() {
+    let seed = Seed([6; 32]);
+    let mut d = draft_with_server(&seed);
+    let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+    map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    for k in d.map.disks.iter_mut() {
+        k.state = DiskState::In;
+    }
+    let published = d.map.clone();
+    let disk = published.disks[2].id;
+    let plan_of = |change: &dyn Fn(&mut Draft)| {
+        let mut next = Draft::on(Some(&published), "eu1", T0);
+        change(&mut next);
+        map::plan_doc(
+            Some(&published),
+            &next,
+            &[],
+            0,
+            map::DEFAULT_LINK_BYTES_PER_SEC,
+        )
+    };
+    let dropped = plan_of(&|n: &mut Draft| n.map.disks.retain(|k| k.id != disk));
+    assert!(!dropped.ok);
+    let why = dropped.error.clone().unwrap_or_default();
+    assert!(
+        why.contains(&format!("disk {disk} (in) is no longer in the map")),
+        "{why}"
+    );
+    let burnt = plan_of(&|n: &mut Draft| {
+        if let Some(k) = n.map.disks.iter_mut().find(|k| k.id == disk) {
+            k.state = DiskState::BurnIn;
+        }
+    });
+    assert!(!burnt.ok);
+    let why = burnt.error.clone().unwrap_or_default();
+    assert!(
+        why.contains(&format!("disk {disk} cannot go from in to burn-in")),
+        "{why}"
+    );
+    // the drain the table allows plans
+    let drained = plan_of(&|n: &mut Draft| {
+        map::set_disk_state(&mut n.map, disk, DiskState::Draining).unwrap();
+    });
+    assert_eq!(drained.error, None, "{:?}", drained.warnings);
+}
+
 #[test]
 fn a_replaced_disk_drains_and_its_successor_starts_burn_in() {
     let seed = Seed([4; 32]);

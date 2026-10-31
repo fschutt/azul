@@ -255,6 +255,186 @@ fn a_key_entry_round_trips_and_its_anchor_parses() {
     );
 }
 
+/// TESTREVIEW27 (sign_tests.rs:262): a disk cannot leave the map and come back "new". A signed
+/// successor that drops a disk holding shards is refused with an alert (DroppedDisk), so the epoch
+/// after it, which lists the same disk again in burn-in (which writes the whole disk), is never
+/// reached either - whether the node sees both epochs in one poll or holds the map below and sees
+/// only the re-add. Before, the drop counted as nothing and the re-added disk as new.
+#[test]
+fn a_disk_dropped_and_readded_to_burn_in_is_refused() {
+    let key = MapKey::generate(0);
+    let trust = anchored(&key);
+    let (first, first_row) = chain(&key, 1).remove(0);
+    let held = memory(&first);
+    let disk = first.disks[3].clone();
+    assert_eq!(disk.state, DiskState::In, "the disk holds shards");
+    let mut dropped = first.successor(T0);
+    dropped.disks.retain(|k| k.id != disk.id);
+    let dropped_row = key.sign(&dropped).expect("signs");
+    let mut back = dropped.successor(T0);
+    let mut again = disk.clone();
+    again.state = DiskState::BurnIn;
+    back.disks.push(again);
+    let back_row = key.sign(&back).expect("signs");
+    let want = Refusal::DroppedDisk {
+        disk: disk.id,
+        was: DiskState::In,
+    };
+    // the whole chain in one poll: refused at the drop, nothing above it taken
+    let rows = [first_row.clone(), dropped_row.clone(), back_row.clone()];
+    let out = accept(&trust, Some(&held), "eu1", &rows, T0);
+    assert!(out.take.is_none(), "taken: {:?}", out.take.map(|(r, _)| r.epoch));
+    assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+    assert_eq!((out.refused[0].epoch, &out.refused[0].refusal), (2, &want));
+    assert!(out.refused[0].refusal.alerts(), "the operator is paged");
+    // the held epoch's row gone from Turso: the node checks the drop against the map it holds
+    let out = accept_over(
+        &trust,
+        Some(&held),
+        Some(&first),
+        "eu1",
+        &[dropped_row.clone(), back_row.clone()],
+        T0,
+    );
+    assert!(out.take.is_none());
+    assert_eq!(out.refused[0].refusal, want);
+    // only the re-add listed (the drop's row deleted): In -> burn-in across the gap is refused
+    let out = accept_over(
+        &trust,
+        Some(&held),
+        Some(&first),
+        "eu1",
+        std::slice::from_ref(&back_row),
+        T0,
+    );
+    assert!(out.take.is_none(), "the re-add was taken across the gap");
+    assert_eq!(
+        out.refused[0].refusal,
+        Refusal::BadTransition {
+            disk: disk.id,
+            from: DiskState::In,
+            to: DiskState::BurnIn,
+        }
+    );
+    // an Out disk dropped is refused too: its id is never reused
+    let mut gone = first.successor(T0);
+    gone.disks[3].state = DiskState::Out;
+    let gone_row = key.sign(&gone).expect("signs");
+    let mut pruned = gone.successor(T0);
+    pruned.disks.retain(|k| k.id != disk.id);
+    let pruned_row = key.sign(&pruned).expect("signs");
+    let out = accept(
+        &trust,
+        Some(&held),
+        "eu1",
+        &[first_row, gone_row, pruned_row],
+        T0,
+    );
+    assert_eq!(out.take.map(|(r, _)| r.epoch), Some(2), "out is a move the table allows");
+    assert_eq!(
+        out.refused[0].refusal,
+        Refusal::DroppedDisk {
+            disk: disk.id,
+            was: DiskState::Out,
+        }
+    );
+}
+
+/// TESTREVIEW27 (sign_tests.rs:262): a node holding epoch 1 while Turso lists only epoch 3 (it
+/// was more than a poll behind, or epoch 2's row was deleted) checks epoch 3 against the map it
+/// holds. A move no chain of allowed moves reaches (a disk with data back to burn-in or new, a
+/// disk back from Out) is refused, and nothing is taken; a move two allowed steps make (burn-in ->
+/// in -> draining) is taken. Before, a gap skipped the check.
+#[test]
+fn a_successor_after_an_epoch_gap_is_checked_against_the_held_map() {
+    let key = MapKey::generate(0);
+    let trust = anchored(&key);
+    let (mut first, _) = chain(&key, 1).remove(0);
+    first.disks[5].state = DiskState::BurnIn;
+    first.disks[6].state = DiskState::Out;
+    let held = memory(&first);
+    let third = |change: &dyn Fn(&mut ClusterMap)| {
+        let mut second = first.successor(T0);
+        change(&mut second);
+        key.sign(&second.successor(T0)).expect("signs")
+    };
+    let gap = |row: &MapRow| {
+        accept_over(
+            &trust,
+            Some(&held),
+            Some(&first),
+            "eu1",
+            std::slice::from_ref(row),
+            T0,
+        )
+    };
+    let id = |i: usize| first.disks[i].id;
+    // allowed over two steps: burn-in -> in -> draining
+    let fine = third(&|m: &mut ClusterMap| m.disks[5].state = DiskState::Draining);
+    let out = gap(&fine);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(out.take.map(|(r, _)| r.epoch), Some(3));
+    for (i, to) in [
+        (3, DiskState::BurnIn),
+        (3, DiskState::New),
+        (6, DiskState::In),
+        (6, DiskState::BurnIn),
+    ] {
+        let from = first.disks[i].state;
+        let out = gap(&third(&|m: &mut ClusterMap| m.disks[i].state = to));
+        assert!(out.take.is_none(), "disk {} {from:?} -> {to:?} taken over the gap", id(i));
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        assert_eq!(
+            (out.refused[0].epoch, &out.refused[0].refusal),
+            (
+                3,
+                &Refusal::BadTransition {
+                    disk: id(i),
+                    from,
+                    to,
+                }
+            )
+        );
+        assert!(out.refused[0].refusal.alerts());
+    }
+    // a disk gone over the gap
+    let out = gap(&third(&|m: &mut ClusterMap| m.disks.retain(|k| k.id != id(3))));
+    assert!(out.take.is_none());
+    assert_eq!(
+        out.refused[0].refusal,
+        Refusal::DroppedDisk {
+            disk: id(3),
+            was: DiskState::In,
+        }
+    );
+}
+
+/// Every pair of states: a move across any number of epochs is allowed exactly when a chain of
+/// single moves the table allows makes it (TESTREVIEW27, the gap check's table).
+#[test]
+fn a_state_is_reachable_only_through_moves_the_table_allows() {
+    use DiskState::*;
+    let reach = [
+        (New, vec![New, BurnIn, In, Draining, Out]),
+        (BurnIn, vec![New, BurnIn, In, Draining, Out]),
+        (In, vec![In, Draining, Out]),
+        (Draining, vec![In, Draining, Out]),
+        (Out, vec![Out]),
+    ];
+    for (from, to) in &reach {
+        for next in [New, BurnIn, In, Draining, Out] {
+            assert_eq!(
+                from.may_reach(next),
+                to.contains(&next),
+                "{from:?} -> {next:?}"
+            );
+            if from.may_become(next) {
+                assert!(from.may_reach(next), "one step is a chain: {from:?} -> {next:?}");
+            }
+        }
+    }
+}
+
 /// TESTREVIEW27 (place_tests:298): a signed successor that sends a disk with data back to burn-in
 /// is refused with an alert, whether the epoch below comes in the same poll or only as the map
 /// the node holds; the same successor with the disk draining is taken (the check is the table's).

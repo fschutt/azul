@@ -694,9 +694,16 @@ pub fn plan_doc(
         })
         .collect();
     let mut warnings = Vec::new();
-    let (plan, error) = match new.validate() {
-        Err(e) => (None, Some(e.to_string())),
-        Ok(()) => match diff::plan(published, new) {
+    // what every node refuses is never signed: a disk moved against the table or dropped
+    // (TESTREVIEW27 sign_tests.rs:262)
+    let moved = published.and_then(|m| sign::bad_transition(m, new));
+    let (plan, error) = match (new.validate(), moved) {
+        (Err(e), _) => (None, Some(e.to_string())),
+        (Ok(()), Some(r)) => (
+            None,
+            Some(format!("against epoch {}: {r}", published.map(|m| m.epoch).unwrap_or(0))),
+        ),
+        (Ok(()), None) => match diff::plan(published, new) {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e.to_string())),
         },

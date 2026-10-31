@@ -271,6 +271,25 @@ impl DiskState {
                 | (_, Out)
         ) && self != Out
     }
+
+    /// Whether `next` follows in any number of moves [`DiskState::may_become`] allows: what a node
+    /// that missed epochs checks between the map it holds and the newest (TESTREVIEW27). A disk
+    /// with data never reaches burn-in or new again, and nothing leaves `Out`.
+    pub fn may_reach(self, next: DiskState) -> bool {
+        use DiskState::*;
+        let all = [New, BurnIn, In, Draining, Out];
+        let mut seen = vec![self];
+        let mut i = 0;
+        while let Some(&at) = seen.get(i) {
+            i += 1;
+            for n in all {
+                if at.may_become(n) && !seen.contains(&n) {
+                    seen.push(n);
+                }
+            }
+        }
+        seen.contains(&next)
+    }
 }
 
 impl Disk {

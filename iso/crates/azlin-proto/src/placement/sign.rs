@@ -301,6 +301,13 @@ pub enum Refusal {
         from: DiskState,
         to: DiskState,
     },
+    /// A disk of the epoch below is not in the map any more. A map never drops a disk (`Out`
+    /// keeps its seat, its id is never reused): a dropped disk could come back in a later epoch
+    /// as a new one and be sent to burn-in with its data (TESTREVIEW27).
+    DroppedDisk {
+        disk: DiskId,
+        was: DiskState,
+    },
 }
 
 impl Refusal {
@@ -314,6 +321,7 @@ impl Refusal {
                 | Refusal::BadSignature { .. }
                 | Refusal::Older { .. }
                 | Refusal::BadTransition { .. }
+                | Refusal::DroppedDisk { .. }
         )
     }
 }
@@ -354,6 +362,11 @@ impl std::fmt::Display for Refusal {
                 "disk {disk} cannot go from {} to {} (new -> burn-in -> in -> draining -> out; out is final)",
                 from.as_str(),
                 to.as_str()
+            ),
+            Refusal::DroppedDisk { disk, was } => write!(
+                f,
+                "disk {disk} ({}) is no longer in the map; a map never drops a disk (out keeps its seat, its id is never reused)",
+                was.as_str()
             ),
         }
     }
@@ -437,16 +450,39 @@ pub struct Outcome {
     pub refused: Vec<MapRefusal>,
 }
 
-/// The first disk of `next` whose change from `below` [`DiskState::may_become`] does not allow:
-/// its id, its state in `below` and in `next`. A disk `below` does not have is new and may enter
-/// in any state the operator gave it.
-pub fn bad_transition(
+/// The first disk of `below` that `next`, the epoch right after it, moves in a way
+/// [`DiskState::may_become`] does not allow ([`Refusal::BadTransition`]) or no longer lists
+/// ([`Refusal::DroppedDisk`]). A disk `below` does not have is new and may enter in any state the
+/// operator gave it.
+pub fn bad_transition(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    disk_moves(below, next, DiskState::may_become)
+}
+
+/// [`bad_transition`] between `below` and a `next` any number of epochs later, whose epochs
+/// between the node does not have (it was more than one poll behind, or rows were deleted): each
+/// disk's state must be reachable in moves the table allows ([`DiskState::may_reach`]), and no
+/// disk may be gone. A disk dropped and added back in the epochs between is caught here too.
+pub fn bad_transition_across(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    disk_moves(below, next, DiskState::may_reach)
+}
+
+fn disk_moves(
     below: &ClusterMap,
     next: &ClusterMap,
-) -> Option<(DiskId, DiskState, DiskState)> {
-    next.disks.iter().find_map(|k| {
-        let was = below.disks.iter().find(|b| b.id == k.id)?;
-        (!was.state.may_become(k.state)).then_some((k.id, was.state, k.state))
+    allowed: fn(DiskState, DiskState) -> bool,
+) -> Option<Refusal> {
+    let listed: BTreeMap<DiskId, DiskState> = next.disks.iter().map(|k| (k.id, k.state)).collect();
+    below.disks.iter().find_map(|was| match listed.get(&was.id) {
+        None => Some(Refusal::DroppedDisk {
+            disk: was.id,
+            was: was.state,
+        }),
+        Some(&to) if !allowed(was.state, to) => Some(Refusal::BadTransition {
+            disk: was.id,
+            from: was.state,
+            to,
+        }),
+        Some(_) => None,
     })
 }
 
@@ -465,8 +501,10 @@ pub fn accept(
 /// ([`verify_row`]); a different map at an epoch already held, or two different good maps at one
 /// epoch, is a fork; a row whose `prev` does not match the epoch below it (when that one is
 /// known) breaks the chain, and so does a disk that changes state in a way the table forbids
-/// against the map below it ([`bad_transition`]; `held_map` is the held epoch's map, when the node
-/// has it): nothing at or above either is taken. When every good row is below the held epoch,
+/// against the map below it, or is dropped ([`bad_transition`]; `held_map` is the held epoch's
+/// map, when the node has it). When the epoch below is missing, the newest map the node knows
+/// below is the reference, over any number of moves ([`bad_transition_across`]): nothing at or
+/// above a refusal is taken. When every good row is below the held epoch,
 /// the newest of them is reported as older (the newer rows were deleted). The newest row left
 /// above the held epoch is taken.
 pub fn accept_over(
@@ -544,6 +582,8 @@ pub fn accept_over(
     }
     let floor = held.map(|h| h.epoch).unwrap_or(0);
     let mut take: Option<u64> = None;
+    // the newest map this node knows below the epoch being judged: the held one, then each taken
+    let mut last_known: Option<&ClusterMap> = held_map;
     for (&epoch, (_, map, _)) in good.range(floor.saturating_add(1)..) {
         // the hash of the epoch below, when this node knows it
         let below = epoch.saturating_sub(1);
@@ -565,14 +605,18 @@ pub fn accept_over(
             Some(m) if m.epoch == below => Some(m),
             _ => good.get(&below).map(|(_, m, _)| m),
         };
-        if let Some((disk, from, to)) = below_map.and_then(|b| bad_transition(b, map)) {
-            out.refused.push(MapRefusal {
-                epoch,
-                refusal: Refusal::BadTransition { disk, from, to },
-            });
+        let moved = match below_map {
+            Some(b) => bad_transition(b, map),
+            // the epochs between are missing (TESTREVIEW27): the newest map known below, over
+            // any number of moves, so a gap is no way around the table
+            None => last_known.and_then(|k| bad_transition_across(k, map)),
+        };
+        if let Some(refusal) = moved {
+            out.refused.push(MapRefusal { epoch, refusal });
             break;
         }
         take = Some(epoch);
+        last_known = Some(map);
     }
     if let Some(e) = take {
         if let Some((row, map, _)) = good.remove(&e) {

@@ -137,6 +137,58 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
 /// disk holding shards back to burn-in (a burn-in writes the whole disk), with an alerting event,
 /// and keeps the map it has; also when Turso lists only the successor (the node checks it
 /// against the map it holds). A drain of the same disk is taken.
+/// TESTREVIEW27 (sign_tests.rs:262), on the node's own judge: holding epoch 1, it sees only
+/// epoch 3, whose epoch 2 dropped a disk with data and which lists it again in burn-in. The node
+/// checks epoch 3 against the map it holds: refused with an alert, epoch 1 stays in use and the
+/// disk keeps its shards. Before, the gap skipped the check and the disk counted as new.
+#[test]
+fn a_node_refuses_a_disk_dropped_and_readded_across_an_epoch_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(1, &key);
+    let keys = vec![key.root_row(T0)];
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(s.judge(&keys, &[maps[0].1.clone()], T0).took, Some(1));
+    let disk = maps[0].0.disks[2].clone();
+    let mut dropped = maps[0].0.successor(T0);
+    dropped.disks.retain(|k| k.id != disk.id);
+    let mut back = dropped.successor(T0);
+    let mut again = disk.clone();
+    again.state = DiskState::BurnIn;
+    back.disks.push(again);
+    let report = s.judge(&keys, &[key.sign(&back).unwrap()], T0);
+    assert_eq!(report.took, None, "{:?}", report.refused);
+    assert_eq!(
+        report.refused.iter().map(|r| (r.epoch, r.refusal.clone())).collect::<Vec<_>>(),
+        vec![(
+            3,
+            Refusal::BadTransition {
+                disk: disk.id,
+                from: DiskState::In,
+                to: DiskState::BurnIn,
+            }
+        )]
+    );
+    assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+    assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
+    // the drop itself, when its row is there, is refused at epoch 2
+    let report = s.judge(&keys, &[key.sign(&dropped).unwrap()], T0);
+    assert_eq!(report.took, None);
+    assert_eq!(
+        report.refused[0].refusal,
+        Refusal::DroppedDisk {
+            disk: disk.id,
+            was: DiskState::In,
+        }
+    );
+    assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+}
+
 #[test]
 fn a_node_refuses_a_successor_map_that_burns_in_a_disk_with_data() {
     let dir = tempfile::tempdir().unwrap();
