@@ -446,7 +446,7 @@ async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Co
 /// sale whose euros are not known yet is left for a later run.
 const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
     pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
-    fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
+    c.provider as checkout_provider, fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
     left join payment_fx fx on fx.event_id = pe.id \
     where pe.id > ? and pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') \
@@ -530,20 +530,21 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
             continue;
         }
         let at = (oss_since, &registered[..]);
-        let Some(draft) = draft_of(db, ev, &mut totals, at, None).await? else {
+        let Some(draft) = draft_of(db, ev, &mut totals, at).await? else {
             continue;
         };
         let entry = append(db, &insert, draft, &mut chain, &mut totals).await?;
         posted += 1;
         if is_sale {
             // reversals recorded before their sale (a refund's webhook ahead of the payment's)
-            // waited for it, below the cursor: booked right after it, taking it back
+            // waited for it, below the cursor: booked right after it, taking it back (the
+            // checkout's ledger holds it now)
             let id = ev.i64("id");
             let earlier = db
                 .query(EARLIER_REVERSALS_SQL, args![entry.checkout_id.clone(), id])
                 .await?;
             for r in earlier.iter() {
-                if let Some(draft) = draft_of(db, r, &mut totals, at, Some(&entry)).await? {
+                if let Some(draft) = draft_of(db, r, &mut totals, at).await? {
                     append(db, &insert, draft, &mut chain, &mut totals).await?;
                     posted += 1;
                 }
@@ -557,7 +558,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
 /// payment's), that the journal has not booked: they waited for that sale.
 const EARLIER_REVERSALS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
     pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
-    fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
+    c.provider as checkout_provider, fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
     left join payment_fx fx on fx.event_id = pe.id \
     where pe.checkout_id = ? and pe.id < ? and pe.kind in ('sepa_return', 'chargeback', 'refund') \
@@ -565,14 +566,13 @@ const EARLIER_REVERSALS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kin
     order by pe.id";
 
 /// Event `ev` as its journal entry, not sealed yet: `None` while it waits (a reversal whose sale
-/// waits for its euros). `at`: the OSS registration's day and the registrations; `sale`: the sale
-/// a reversal recorded before it takes back, booked just now.
+/// waits for its euros). `at`: the OSS registration's day and the registrations. A reversal takes
+/// back the sale its checkout's [`Ledger`] picks, at most what earlier reversals left of that sale.
 async fn draft_of<H: HttpPost>(
     db: &Client<H>,
     ev: Row<'_>,
     totals: &mut BTreeMap<i64, YearTotals>,
     at: (Option<Day>, &[(Country, u32)]),
-    sale: Option<&Entry>,
 ) -> Result<Option<Entry>, HranaError> {
     let (oss_since, registered) = at;
     let eur = ev.opt_i64("fx_eur_cents");
@@ -590,12 +590,14 @@ async fn draft_of<H: HttpPost>(
         return Ok(Some(booking::book_sale_with(&input, &ctx, registered)));
     }
     let checkout = ev.str("checkout_id");
-    let reversed = reversed_sale(db, &checkout, ev.opt_str("provider_ref"), ev.i64("id"));
-    let (sale, booked) = match (reversed.await?, sale) {
-        (Some(found), _) => (found, true),
-        (None, Some(sale)) => (sale.clone(), true),
-        (None, None) => {
-            // its sale waits for its euros: the reversal waits with it
+    let named = ev.opt_str("provider_ref");
+    let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
+    let ledger = Ledger::read(db, &checkout).await?;
+    let picked = match ledger.pick_sure(named.as_deref(), event) {
+        Some(i) => Some(i),
+        None => {
+            // no sale before it with anything left: its sale may wait for its euros, and the
+            // reversal waits with it
             if !db
                 .query(UNBOOKED_SALE_SQL, args![checkout.clone()])
                 .await?
@@ -603,16 +605,21 @@ async fn draft_of<H: HttpPost>(
             {
                 return Ok(None);
             }
-            // a sale from before the journal existed: reversed as it would have been booked
-            let input = sale_input(db, ev, day).await?;
-            (booking::book_sale_with(&input, &ctx, registered), false)
+            ledger.pick_rest(event)
         }
     };
-    // never more back than the sale, whatever reversed it before (a refund, then a
-    // chargeback; an event recorded twice)
-    let before = reversed_before(db, &sale, booked).await?;
-    let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
-    let named = ev.opt_str("provider_ref");
+    // never more back than the sale, whatever reversed it before (a refund, then a chargeback of
+    // the same payment; an event recorded twice) - per sale, so a monthly plan's month reversed
+    // twice is taken back once and its other months stay sold
+    let (sale, before) = match picked {
+        Some(i) => (ledger.sales[i].sale.clone(), ledger.sales[i].back),
+        None => {
+            // a sale from before the journal existed: reversed as it would have been booked
+            let input = sale_input(db, ev, day).await?;
+            let sale = booking::book_sale_with(&input, &ctx, registered);
+            (sale, ledger.unbooked)
+        }
+    };
     Ok(Some(booking::book_reversal_after(
         &sale, before, day, amount, eur, event, named,
     )))
@@ -682,7 +689,9 @@ async fn sale_input<H: HttpPost>(
         kind: Kind::Sale,
         checkout_id,
         event_id: Some(ev.i64("id")),
-        provider: None,
+        // the provider that took the money: the books' clearing account (DATEV) and the receipt's
+        // source of the euros of a sale in another currency
+        provider: ev.opt_str("checkout_provider"),
         method: ev.opt_str("method"),
         provider_ref: ev
             .opt_str("provider_ref")
@@ -696,62 +705,137 @@ async fn sale_input<H: HttpPost>(
     })
 }
 
-/// The sale entry a reversal (event `event_id`, naming `provider_ref`) takes back: the checkout's
-/// sale whose provider reference it names (a renewal's period, the payment a SEPA return names),
-/// else the newest sale booked from an event before it. A monthly plan books every month as a
-/// sale under one checkout: a September return that arrives after October's sale mirrors
-/// September's (its quarter, rate and country), never the newest.
-async fn reversed_sale<H: HttpPost>(
-    db: &Client<H>,
-    checkout_id: &str,
-    provider_ref: Option<String>,
-    event_id: i64,
-) -> Result<Option<Entry>, HranaError> {
-    if let Some(named) = provider_ref {
-        let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
-                   and provider_ref = ? order by seq desc limit 1";
-        let rows = db.query(sql, args![checkout_id, named]).await?;
-        if let Some(sale) = rows.first().and_then(entry_of) {
-            return Ok(Some(sale));
-        }
-    }
-    let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
-               and (event_id is null or event_id < ?) order by event_id desc, seq desc limit 1";
-    let rows = db.query(sql, args![checkout_id, event_id]).await?;
-    Ok(rows.first().and_then(entry_of))
+/// A checkout's journal in order, each entry with the provider reference its event named
+/// (`payment_events.provider_ref`; a reversal's entry keeps the sale's when it named none): what
+/// [`Ledger::read`] replays.
+const CHECKOUT_JOURNAL_SQL: &str = "select tj.*, pe.provider_ref as named_ref from tax_journal tj \
+    left join payment_events pe on pe.id = tj.event_id where tj.checkout_id = ? order by tj.seq";
+
+/// A sale of a checkout's journal and what the reversals booked after it took back of it.
+#[derive(Debug, Clone)]
+struct Taken {
+    sale: Entry,
+    back: booking::Reversed,
 }
 
-/// A checkout's sales and reversals in the journal: euros, and cents of its charged currency.
-const REVERSED_SQL: &str = "select \
-    coalesce(sum(case when kind != 'reversal' then gross_cents else 0 end), 0) as sold, \
-    coalesce(sum(case when kind = 'reversal' then -gross_cents else 0 end), 0) as reversed, \
-    coalesce(sum(case when kind != 'reversal' then coalesce(charged_cents, 0) else 0 end), 0) \
-    as sold_charged, \
-    coalesce(sum(case when kind = 'reversal' then -coalesce(charged_cents, 0) else 0 end), 0) \
-    as reversed_charged \
-    from tax_journal where checkout_id = ?";
+impl Taken {
+    /// Whether its reversals left something of it, in euros or in its charged currency.
+    fn has_left(&self) -> bool {
+        let charged = self.sale.charged.as_ref().map_or(0, |c| c.gross.abs());
+        self.sale.gross.abs() > self.back.euros || charged > self.back.charged
+    }
+}
 
-/// What the checkout's reversals in the journal took back of `sale` already: what they reversed
-/// beyond the checkout's other sales (of a checkout with one sale, all of it). `booked`: `sale` is
-/// in the journal; else it is a sale from before the journal, and every sale there is another.
-async fn reversed_before<H: HttpPost>(
-    db: &Client<H>,
-    sale: &Entry,
-    booked: bool,
-) -> Result<booking::Reversed, HranaError> {
-    let rows = db
-        .query(REVERSED_SQL, args![sale.checkout_id.clone()])
-        .await?;
-    let row = rows.first();
-    let sum = |column: &str| row.map_or(0, |r| r.i64(column));
-    let others = |sold: i64, own: i64| if booked { (sold - own).max(0) } else { sold };
-    let sold = others(sum("sold"), sale.gross.abs());
-    let own_charged = sale.charged.as_ref().map_or(0, |c| c.gross.abs());
-    let sold_charged = others(sum("sold_charged"), own_charged);
-    Ok(booking::Reversed {
-        euros: (sum("reversed") - sold).max(0),
-        charged: (sum("reversed_charged") - sold_charged).max(0),
-    })
+/// A checkout's sales in the journal, each with what its reversals took back, replayed in the
+/// journal's order with the rule a reversal is booked by ([`Ledger::pick`]): the same reversal
+/// always lands on the same sale, so each sale's reversals together take back at most the sale.
+/// Before (TESTREVIEW27 tax_tests.rs:946) the cap was the checkout's reversals beyond its other
+/// sales: a monthly plan's September reversed twice booked its 5.99 back twice while October,
+/// still sold, absorbed the difference.
+#[derive(Debug, Clone, Default)]
+struct Ledger {
+    sales: Vec<Taken>,
+    /// What reversals of no sale in the journal took back (a sale from before the journal).
+    unbooked: booking::Reversed,
+}
+
+impl Ledger {
+    /// The ledger of `checkout` as the journal holds it. A journal row that does not read is an
+    /// error: a cap from part of the journal could take back more than was sold.
+    async fn read<H: HttpPost>(
+        db: &Client<H>,
+        checkout: &str,
+    ) -> Result<Ledger, HranaError> {
+        let rows = db.query(CHECKOUT_JOURNAL_SQL, args![checkout]).await?;
+        let mut ledger = Ledger::default();
+        for r in rows.iter() {
+            let Some(e) = entry_of(r) else {
+                let seq = r.i64("seq");
+                return Err(HranaError::Protocol(format!(
+                    "tax journal entry {seq} does not read: no reversal is booked against its checkout"
+                )));
+            };
+            ledger.add(e, r.opt_str("named_ref").as_deref());
+        }
+        Ok(ledger)
+    }
+
+    /// Entry `e` (its event having named `named`) after the entries added before it.
+    fn add(&mut self, e: Entry, named: Option<&str>) {
+        if e.kind != Kind::Reversal {
+            self.sales.push(Taken {
+                sale: e,
+                back: booking::Reversed::default(),
+            });
+            return;
+        }
+        let euros = e.gross.abs();
+        let charged = e.charged.as_ref().map_or(0, |c| c.gross.abs());
+        let back = match self.pick(named, e.event_id) {
+            Some(i) => &mut self.sales[i].back,
+            None => &mut self.unbooked,
+        };
+        back.euros += euros;
+        back.charged += charged;
+    }
+
+    /// The sale a reversal of event `event`, naming `named`, takes back: [`Ledger::pick_sure`],
+    /// else [`Ledger::pick_rest`]. [`draft_of`] books a reversal by it (waiting in between while
+    /// the checkout has a sale not booked yet), and [`Ledger::add`] replays it.
+    fn pick(&self, named: Option<&str>, event: Option<i64>) -> Option<usize> {
+        self.pick_sure(named, event)
+            .or_else(|| self.pick_rest(event))
+    }
+
+    /// The newest sale whose provider reference it names (a period's payment), whatever is left
+    /// of it - a month reversed twice is taken back once; else the newest sale from an event
+    /// before it with something left - a reversal naming no period (a card refund) takes back a
+    /// month still sold, never one taken back already.
+    fn pick_sure(&self, named: Option<&str>, event: Option<i64>) -> Option<usize> {
+        if let Some(n) = named {
+            let by_name = self
+                .sales
+                .iter()
+                .rposition(|t| t.sale.provider_ref.as_deref() == Some(n));
+            if by_name.is_some() {
+                return by_name;
+            }
+        }
+        self.older(event)
+            .into_iter()
+            .find(|&i| self.sales[i].has_left())
+    }
+
+    /// No sale before it has anything left: a sale recorded after it (its webhook came first)
+    /// with something left; else, all taken back, the newest sale before it (booked at zero, so
+    /// its event is booked once), else the newest sale; `None` when the checkout has no sale in
+    /// the journal.
+    fn pick_rest(&self, event: Option<i64>) -> Option<usize> {
+        let older = self.older(event);
+        (0..self.sales.len())
+            .rev()
+            .filter(|i| !older.contains(i))
+            .find(|&i| self.sales[i].has_left())
+            .or_else(|| older.first().copied())
+            .or_else(|| self.sales.len().checked_sub(1))
+    }
+
+    /// The sales from an event before `event` (and those of no event), newest first: by event,
+    /// then by their place in the journal.
+    fn older(&self, event: Option<i64>) -> Vec<usize> {
+        let before = |t: &Taken| match (t.sale.event_id, event) {
+            (Some(sale), Some(reversal)) => sale < reversal,
+            _ => true,
+        };
+        let mut older: Vec<usize> = (0..self.sales.len())
+            .filter(|&i| before(&self.sales[i]))
+            .collect();
+        older.sort_by_key(|&i| {
+            let s = &self.sales[i].sale;
+            std::cmp::Reverse((s.event_id, s.seq))
+        });
+        older
+    }
 }
 
 /// The newest sale entry of a checkout.

@@ -155,219 +155,14 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     }
 }
 
-// ---- payments in other currencies into the journal ----
 
-use crate::tests::{ready, scripted_sent, Row};
+// ---- the journal on Turso's SQL --------------------------------------------------------------
 
-/// A payment event as the journal's query reads it, with its currency and euros where it has
-/// them (`payment_fx`).
-fn event(
-    id: i64,
-    kind: &str,
-    checkout: &str,
-    currency: Option<&str>,
-    charged: i64,
-    eur: Option<i64>,
-) -> Row {
-    let day = Day::parse("2026-10-20").expect("a day").unix();
-    vec![
-        ("id", json!(id)),
-        ("at", json!(day)),
-        ("checkout_id", json!(checkout)),
-        ("kind", json!(kind)),
-        ("amount_cents", json!(charged)),
-        ("provider_ref", serde_json::Value::Null),
-        ("tier", json!("1TB")),
-        ("method", json!("card")),
-        ("months", json!(12)),
-        ("business_vat_id", serde_json::Value::Null),
-        ("checkout_ref", serde_json::Value::Null),
-        (
-            "fx_currency",
-            currency.map_or(serde_json::Value::Null, |c| json!(c)),
-        ),
-        (
-            "fx_eur_cents",
-            eur.map_or(serde_json::Value::Null, |e| json!(e)),
-        ),
-    ]
-}
+use crate::drives::pending_tests::{body_of, call};
+use crate::sqlite_db::{sqlite_service, Sqlite};
+use crate::tests::ready;
 
-/// The arguments of every journal insert, as JSON values in [`JOURNAL_COLUMNS`] order.
-fn journal_inserts(
-    sent: &std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-) -> Vec<Vec<serde_json::Value>> {
-    sent.lock()
-        .unwrap()
-        .iter()
-        .filter(|s| {
-            s["sql"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with("insert into tax_journal")
-        })
-        .map(|s| s["args"].as_array().cloned().unwrap_or_default())
-        .collect()
-}
-
-fn column(args: &[serde_json::Value], name: &str) -> String {
-    let at = JOURNAL_COLUMNS
-        .iter()
-        .position(|c| *c == name)
-        .expect("a column");
-    args.get(at)
-        .map(|a| a["value"].as_str().unwrap_or("").to_string())
-        .unwrap_or_default()
-}
-
-#[test]
-fn a_payment_in_another_currency_is_booked_at_its_settled_euros_and_waits_until_they_are_known() {
-    let events = vec![
-        event(1, "paid", "ck_pl", Some("PLN"), 26_199, None),
-        event(2, "paid", "ck_ch", Some("CHF"), 5_590, Some(5_994)),
-        event(3, "paid", "ck_de", None, 4_990, None),
-    ];
-    let (svc, _, sent) = scripted_sent(vec![("from payment_events pe", events)]);
-    let booked = ready(post(
-        &svc.db,
-        Day::parse("2026-10-21").expect("a day").unix(),
-    ))
-    .expect("posted");
-    assert_eq!(booked, 2, "the zloty payment waits for its euros");
-    let rows = journal_inserts(&sent);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(column(&rows[0], "checkout_id"), "ck_ch");
-    assert_eq!(
-        column(&rows[0], "gross_cents"),
-        "5994",
-        "the euros the provider settled"
-    );
-    assert_eq!(column(&rows[0], "currency"), "CHF");
-    assert_eq!(column(&rows[0], "charged_cents"), "5590");
-    assert_eq!(column(&rows[1], "checkout_id"), "ck_de");
-    assert_eq!(column(&rows[1], "gross_cents"), "4990");
-    assert_eq!(
-        column(&rows[1], "currency"),
-        "",
-        "a euro sale has no other currency"
-    );
-}
-
-#[test]
-fn a_refund_in_francs_without_its_euros_mirrors_its_sale_in_proportion() {
-    let mut sale = book_sale(
-        &SaleInput {
-            gross: 5_994,
-            checkout_id: "ck_ch".into(),
-            evidence: Evidence::decode("CH,CH,CH").expect("evidence"),
-            charged: Some(azlin_tax::journal::Charged {
-                currency: "CHF".into(),
-                gross: 5_590,
-            }),
-            ..sale_input_fr()
-        },
-        &Context::default(),
-    );
-    sale = seal(sale, 1, GENESIS);
-    let (svc, _, sent) = scripted_sent(vec![
-        (
-            "from payment_events pe",
-            vec![event(5, "refund", "ck_ch", Some("CHF"), 2_000, None)],
-        ),
-        (
-            "from tax_journal where checkout_id = ? and kind != 'reversal'",
-            vec![journal_row(&sale)],
-        ),
-        (
-            "select seq, hash from tax_journal",
-            vec![vec![("seq", json!(1)), ("hash", json!(sale.hash))]],
-        ),
-    ]);
-    let booked = ready(post(
-        &svc.db,
-        Day::parse("2026-10-21").expect("a day").unix(),
-    ))
-    .expect("posted");
-    assert_eq!(booked, 1);
-    let rows = journal_inserts(&sent);
-    // 5994 x 2000 / 5590 = 2144.54 euros of the sale's own
-    assert_eq!(column(&rows[0], "gross_cents"), "-2145");
-    assert_eq!(column(&rows[0], "charged_cents"), "-2000");
-    assert_eq!(column(&rows[0], "currency"), "CHF");
-}
-
-fn sale_input_fr() -> SaleInput {
-    SaleInput {
-        day: Day::parse("2026-10-10").expect("a day"),
-        kind: Kind::Sale,
-        checkout_id: "ck_x".into(),
-        event_id: Some(7),
-        provider: None,
-        method: Some("card".into()),
-        provider_ref: Some("pi_1".into()),
-        gross: 4990,
-        tier: "1TB".into(),
-        months: 12,
-        evidence: Evidence::decode("FR,FR,FR").expect("evidence"),
-        business_vat_id: None,
-        charged: None,
-    }
-}
-
-/// A journal row as the database lists it.
-fn journal_row(e: &Entry) -> Row {
-    let opt = |o: &Option<String>| o.as_ref().map_or(serde_json::Value::Null, |s| json!(s));
-    vec![
-        ("seq", json!(e.seq)),
-        ("day", json!(e.day.0)),
-        ("kind", json!(e.kind.as_str())),
-        ("checkout_id", json!(e.checkout_id)),
-        (
-            "event_id",
-            e.event_id.map_or(serde_json::Value::Null, |i| json!(i)),
-        ),
-        ("provider", opt(&e.provider)),
-        ("method", opt(&e.method)),
-        ("provider_ref", opt(&e.provider_ref)),
-        ("country", json!(e.country.as_str())),
-        ("scheme", json!(e.scheme.as_str())),
-        ("rate_permille", json!(e.rate_permille)),
-        ("gross_cents", json!(e.gross)),
-        ("net_cents", json!(e.net)),
-        ("vat_cents", json!(e.vat)),
-        ("month", json!(e.month.to_string())),
-        ("quarter", json!(e.quarter.to_string())),
-        ("corrects_period", serde_json::Value::Null),
-        ("evidence", json!(e.evidence.encode())),
-        ("rule", json!(e.rule.as_str())),
-        ("conflict", json!(if e.conflict { 1 } else { 0 })),
-        ("service", json!(e.service)),
-        ("vat_id", opt(&e.vat_id)),
-        (
-            "currency",
-            e.charged
-                .as_ref()
-                .map_or(serde_json::Value::Null, |c| json!(c.currency)),
-        ),
-        (
-            "charged_cents",
-            e.charged
-                .as_ref()
-                .map_or(serde_json::Value::Null, |c| json!(c.gross)),
-        ),
-        ("prev_hash", json!(e.prev_hash)),
-        ("hash", json!(e.hash)),
-    ]
-}
-
-// ---- a journal database that keeps its tables between runs ----
-
-use azlin_proto::hrana::{Client, HttpPost, Row as DbRow};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-
-/// One payment event of [`Books`]: its `payment_events` row and its `payment_fx` row.
+/// One payment event: its `payment_events` row and, in another currency, its `payment_fx` row.
 #[derive(Clone, Debug)]
 struct Paid {
     id: i64,
@@ -404,438 +199,214 @@ fn paid(
     }
 }
 
-/// What [`Books`] holds.
-#[derive(Default)]
-struct Tables {
-    events: Vec<Paid>,
-    /// Every checkout's evidence: `(checkout, item, country)`.
-    evidence: Vec<(&'static str, &'static str, &'static str)>,
-    settings: Vec<(&'static str, String)>,
-    /// The journal, each row in [`JOURNAL_COLUMNS`] order.
-    journal: Vec<Vec<Value>>,
-    /// The cursor (`pe.id > ?`) of every events query, in order.
-    cursors: Vec<i64>,
-}
-
-impl Tables {
-    fn cell<'a>(row: &'a [Value], column: &str) -> &'a Value {
-        let at = JOURNAL_COLUMNS
-            .iter()
-            .position(|c| *c == column)
-            .expect("a journal column");
-        &row[at]
-    }
-
-    fn booked(&self, id: i64) -> bool {
-        self.journal
-            .iter()
-            .any(|r| Self::cell(r, "event_id").as_i64() == Some(id))
-    }
-
-    /// A sale in another currency whose euros are not known yet.
-    fn waits(p: &Paid) -> bool {
-        p.kind == "paid" && p.currency.is_some() && p.eur.is_none()
-    }
-
-    /// The journal as entries, in order.
-    fn entries(&self) -> Vec<Entry> {
-        let cols: Vec<String> = JOURNAL_COLUMNS.iter().map(|c| c.to_string()).collect();
-        self.journal
-            .iter()
-            .map(|r| {
-                entry_of(DbRow {
-                    cols: &cols,
-                    values: r,
-                })
-                .expect("a journal row parses")
-            })
-            .collect()
-    }
-
-    /// A journal row with its column names, as `select *` gives it.
-    fn journal_row(row: &[Value]) -> Answer {
-        (JOURNAL_COLUMNS.to_vec(), vec![row.to_vec()])
-    }
-}
-
-/// A statement's answer: its columns and rows.
-type Answer = (Vec<&'static str>, Vec<Vec<Value>>);
-
-/// A database holding the journal's tables that answers the statements [`post`] sends as SQLite
-/// does, where [`Scripted`](crate::tests::Scripted) gives the same rows whatever the arguments:
-/// the events query gives only the events after its cursor (`pe.id > ?`), of the four kinds, not
-/// in the journal and not a sale still waiting for its euros; the waiting query names the oldest
-/// sale in another currency the journal has not booked (only one without its euros when its SQL
-/// asks `fx.eur_cents is null`); a journal insert is kept for the next run. A statement it does
-/// not know fails the test.
-#[derive(Clone, Default)]
-struct Books(Arc<Mutex<Tables>>);
-
-impl Books {
-    /// The event each journal entry books, in the journal's order.
-    fn booked_events(&self) -> Vec<i64> {
-        let t = self.0.lock().unwrap();
-        t.journal
-            .iter()
-            .filter_map(|r| Tables::cell(r, "event_id").as_i64())
-            .collect()
-    }
-
-    fn entries(&self) -> Vec<Entry> {
-        self.0.lock().unwrap().entries()
-    }
-
-    fn answer(&self, sql: &str, args: &[Value]) -> Answer {
-        let mut t = self.0.lock().unwrap();
-        let int = |i: usize| args.get(i).and_then(Value::as_i64).unwrap_or(0);
-        let text = |i: usize| {
-            args.get(i)
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        };
-        let one = |col: &'static str, v: Value| (vec![col], vec![vec![v]]);
-        if sql.starts_with("create table") {
-            return (vec![], vec![]);
-        }
-        if sql.starts_with("insert into tax_journal") {
-            t.journal.push(args.to_vec());
-            return (vec![], vec![]);
-        }
-        if sql.contains("coalesce(max(event_id), 0) as n from tax_journal") {
-            let max = t
-                .journal
-                .iter()
-                .filter_map(|r| Tables::cell(r, "event_id").as_i64())
-                .max()
-                .unwrap_or(0);
-            return one("n", Value::Integer(max));
-        }
-        if sql.contains("select settled_day from payment_fx where event_id") {
-            let id = int(0);
-            let day = t
-                .events
-                .iter()
-                .find(|p| p.id == id && p.eur.is_some())
-                .map(day_of);
-            return one("settled_day", day.map_or(Value::Null, Value::Integer));
-        }
-        if sql.contains("select min(fx.event_id) as n from payment_fx") {
-            let only_without_euros = sql.contains("fx.eur_cents is null");
-            let first = t
-                .events
-                .iter()
-                .filter(|p| p.kind == "paid" && p.currency.is_some() && !t.booked(p.id))
-                .filter(|p| !only_without_euros || p.eur.is_none())
-                .map(|p| p.id)
-                .min();
-            return one("n", first.map_or(Value::Null, Value::Integer));
-        }
-        if sql.contains("select count(*) as n from payment_fx") {
-            let before = int(0);
-            let n = t
-                .events
-                .iter()
-                .filter(|p| Tables::waits(p) && day_of(p) < before && !t.booked(p.id))
-                .count();
-            return one("n", Value::Integer(n as i64));
-        }
-        if sql.contains("from payment_events pe left join checkouts") {
-            let kinds = ["paid", "sepa_return", "chargeback", "refund"];
-            let mut due: Vec<&Paid> = if sql.contains("pe.checkout_id = ? and pe.id < ?") {
-                // the reversals of checkout `?` recorded before its sale, event `?`
-                let (checkout, before) = (text(0), int(1));
-                t.events
-                    .iter()
-                    .filter(|p| p.checkout == checkout && p.id < before)
-                    .filter(|p| p.kind != "paid" && kinds.contains(&p.kind))
-                    .filter(|p| !t.booked(p.id))
-                    .collect()
-            } else {
-                let after = int(0);
-                t.cursors.push(after);
-                t.events
-                    .iter()
-                    .filter(|p| p.id > after && kinds.contains(&p.kind))
-                    .filter(|p| !Tables::waits(p) && !t.booked(p.id))
-                    .collect()
-            };
-            due.sort_by_key(|p| p.id);
-            let rows = due
-                .iter()
-                .take(500)
-                .map(|p| {
-                    vec![
-                        Value::Integer(p.id),
-                        Value::Integer(day_of(p)),
-                        Value::from(p.checkout),
-                        Value::from(p.kind),
-                        Value::Integer(p.charged),
-                        Value::from(p.provider_ref),
-                        Value::from("1TB"),
-                        Value::from("card"),
-                        Value::Integer(12),
-                        Value::Null,
-                        Value::Null,
-                        Value::from(p.currency),
-                        Value::from(p.eur),
-                    ]
-                })
-                .collect();
-            let cols = vec![
-                "id",
-                "at",
-                "checkout_id",
-                "kind",
-                "amount_cents",
-                "provider_ref",
-                "tier",
-                "method",
-                "months",
-                "business_vat_id",
-                "checkout_ref",
-                "fx_currency",
-                "fx_eur_cents",
-            ];
-            return (cols, rows);
-        }
-        if sql.contains("select seq, hash from tax_journal order by seq desc limit 1") {
-            let rows = t
-                .journal
-                .last()
-                .map(|r| {
-                    vec![
-                        Tables::cell(r, "seq").clone(),
-                        Tables::cell(r, "hash").clone(),
-                    ]
-                })
-                .into_iter()
-                .collect();
-            return (vec!["seq", "hash"], rows);
-        }
-        if sql.contains("from tax_settings where key like 'registered:%'") {
-            let rows = t
-                .settings
-                .iter()
-                .filter(|(k, _)| k.starts_with(REGISTERED_PREFIX))
-                .map(|(k, v)| vec![Value::from(*k), Value::from(v.as_str())])
-                .collect();
-            return (vec!["key", "value"], rows);
-        }
-        if sql.contains("select value from tax_settings where key = ?") {
-            let key = text(0);
-            let rows = t
-                .settings
-                .iter()
-                .filter(|(k, _)| *k == key)
-                .map(|(_, v)| vec![Value::from(v.as_str())])
-                .collect();
-            return (vec!["value"], rows);
-        }
-        if sql.contains("as previous") && sql.contains("from tax_journal") {
-            let (previous_from, from, to) = (int(0), int(1), int(3));
-            let mut sums = (0, 0);
-            for r in &t.journal {
-                let scheme = Tables::cell(r, "scheme").as_str().unwrap_or("");
-                let country = Tables::cell(r, "country").as_str().unwrap_or("");
-                if !matches!(scheme, "domestic" | "oss") || country == "DE" {
-                    continue;
-                }
-                let day = Tables::cell(r, "day").as_i64().unwrap_or(0);
-                let net = Tables::cell(r, "net_cents").as_i64().unwrap_or(0);
-                if (previous_from..from).contains(&day) {
-                    sums.0 += net;
-                }
-                if (from..to).contains(&day) {
-                    sums.1 += net;
-                }
-            }
-            let row = vec![Value::Integer(sums.0), Value::Integer(sums.1)];
-            return (vec!["previous", "current"], vec![row]);
-        }
-        if sql.contains("select item, country from tax_evidence where checkout_id = ?") {
-            let checkout = text(0);
-            let rows = t
-                .evidence
-                .iter()
-                .filter(|(c, _, _)| *c == checkout)
-                .map(|(_, item, country)| vec![Value::from(*item), Value::from(*country)])
-                .collect();
-            return (vec!["item", "country"], rows);
-        }
-        if sql.contains("select * from tax_journal where checkout_id = ? and kind != 'reversal'") {
-            // the newest sale of the checkout; the one naming `provider_ref = ?`; the newest
-            // booked from an event before `event_id < ?`
-            let checkout = text(0);
-            let named = sql.contains("provider_ref = ?").then(|| text(1));
-            let before = sql.contains("event_id < ?").then(|| int(1));
-            let by_event = sql.contains("order by event_id desc");
-            let newest = t
-                .journal
-                .iter()
-                .filter(|r| Tables::cell(r, "checkout_id").as_str() == Some(checkout.as_str()))
-                .filter(|r| Tables::cell(r, "kind").as_str() != Some("reversal"))
-                .filter(|r| {
-                    named
-                        .as_deref()
-                        .is_none_or(|n| Tables::cell(r, "provider_ref").as_str() == Some(n))
-                })
-                .filter(|r| {
-                    let event = Tables::cell(r, "event_id").as_i64();
-                    before.is_none_or(|b| event.is_none_or(|e| e < b))
-                })
-                .max_by_key(|r| {
-                    let event = Tables::cell(r, "event_id").as_i64().unwrap_or(-1);
-                    let seq = Tables::cell(r, "seq").as_i64().unwrap_or(0);
-                    (if by_event { event } else { 0 }, seq)
-                });
-            return match newest {
-                Some(r) => Tables::journal_row(r),
-                None => (JOURNAL_COLUMNS.to_vec(), vec![]),
-            };
-        }
-        if sql.contains("as reversed_charged")
-            && sql.contains("from tax_journal where checkout_id = ?")
-        {
-            // a checkout's sales and reversals
-            let checkout = text(0);
-            let mut sums = [0i64; 4];
-            for r in &t.journal {
-                if Tables::cell(r, "checkout_id").as_str() != Some(checkout.as_str()) {
-                    continue;
-                }
-                let gross = Tables::cell(r, "gross_cents").as_i64().unwrap_or(0);
-                let charged = Tables::cell(r, "charged_cents").as_i64().unwrap_or(0);
-                if Tables::cell(r, "kind").as_str() == Some("reversal") {
-                    sums[1] -= gross;
-                    sums[3] -= charged;
-                } else {
-                    sums[0] += gross;
-                    sums[2] += charged;
-                }
-            }
-            let cols = vec!["sold", "reversed", "sold_charged", "reversed_charged"];
-            return (
-                cols,
-                vec![sums.iter().map(|n| Value::Integer(*n)).collect()],
-            );
-        }
-        if sql.contains("select 1 as w from payment_events p where p.checkout_id = ?") {
-            let checkout = text(0);
-            let waits = t
-                .events
-                .iter()
-                .any(|p| p.checkout == checkout && p.kind == "paid" && !t.booked(p.id));
-            let rows = if waits {
-                vec![vec![Value::Integer(1)]]
-            } else {
-                vec![]
-            };
-            return (vec!["w"], rows);
-        }
-        panic!("the journal's fake does not know this statement: {sql}");
-    }
-}
-
 /// An event's day, as `payment_events.at` holds it.
 fn day_of(p: &Paid) -> i64 {
     Day::parse(p.day).expect("a day").unix()
 }
 
-impl HttpPost for Books {
-    fn post_json<'a>(
-        &'a self,
-        _: &'a str,
-        _: Option<&'a str>,
-        body: Vec<u8>,
-    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
-        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-        let mut results = Vec::new();
-        for r in v["requests"].as_array().cloned().unwrap_or_default() {
-            if r["type"].as_str() != Some("execute") {
-                results.push(json!({"type": "ok", "response": {"type": "close"}}));
-                continue;
-            }
-            let sql = r["stmt"]["sql"].as_str().unwrap_or("");
-            let args: Vec<Value> = r["stmt"]["args"]
-                .as_array()
-                .map(|a| a.iter().map(Value::from_json).collect())
-                .unwrap_or_default();
-            let (cols, rows) = self.answer(sql, &args);
-            let result = json!({
-                "cols": cols.iter().map(|c| json!({ "name": c })).collect::<Vec<_>>(),
-                "rows": rows
-                    .iter()
-                    .map(|r| r.iter().map(Value::to_json).collect::<Vec<_>>())
-                    .collect::<Vec<_>>(),
-                "affected_row_count": 1,
-            });
-            results.push(json!({"type": "ok", "response": {"type": "execute", "result": result}}));
+/// The token server's database as [`post`] meets it: a real SQLite with control.sql and tax.sql
+/// (`tests/sqlite_db.rs`), where the journal's queries run as written - the events' cursor, the
+/// joins, the totals' four arguments, the ledger a reversal is capped by. TESTREVIEW27
+/// tax_tests.rs:472: the `Books` fake before it re-implemented each query by the words of its
+/// SQL, the very clauses the fixes changed, and ignored the totals' third argument.
+struct Journal {
+    svc: crate::Service<Sqlite>,
+    db: Sqlite,
+}
+
+impl Journal {
+    fn new() -> Journal {
+        let (svc, db) = sqlite_service();
+        Journal { svc, db }
+    }
+
+    /// Checkout `id` of the 1 TB tier for `months` at Stripe, its payer declaring `declared`
+    /// and ordering from `ip` (its evidence rows).
+    fn checkout(&self, id: &str, months: i64, declared: &str, ip: &str) {
+        self.db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider) values('{id}', '1TB', 'card', {months}, 0, 'approved', 0, 'EUR', 'stripe')"
+        ));
+        for (item, country) in [("declared", declared), ("ip", ip)] {
+            self.db.exec(&format!(
+                "insert into tax_evidence(checkout_id, item, country, day) values('{id}', '{item}', '{country}', 0)"
+            ));
         }
-        let body = serde_json::to_vec(&json!({ "results": results })).unwrap_or_default();
-        Box::pin(async move { Ok((200, body)) })
+    }
+
+    fn setting(&self, key: &str, value: &str) {
+        self.db.exec(&format!(
+            "insert into tax_settings(key, value, day) values('{key}', '{value}', 0)"
+        ));
+    }
+
+    /// `p` as the payment side records it: its `payment_events` row under its id and, in another
+    /// currency, its `payment_fx` row (with its euros when known, settled on its own day).
+    fn record(&self, p: Paid) {
+        let text = |v: Option<&str>| v.map_or_else(|| "null".to_string(), |s| format!("'{s}'"));
+        self.db.exec(&format!(
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values({}, {}, '{}', '{}', {}, {})",
+            p.id,
+            day_of(&p),
+            p.checkout,
+            p.kind,
+            p.charged,
+            text(p.provider_ref)
+        ));
+        if let Some(currency) = p.currency {
+            let eur = p.eur.map_or_else(|| "null".to_string(), |e| e.to_string());
+            let settled = p
+                .eur
+                .map_or_else(|| "null".to_string(), |_| day_of(&p).to_string());
+            self.db.exec(&format!(
+                "insert into payment_fx(event_id, currency, charged_cents, eur_cents, settled_day) values({}, '{currency}', {}, {eur}, {settled})",
+                p.id, p.charged
+            ));
+        }
+    }
+
+    fn record_all(&self, events: Vec<Paid>) {
+        for p in events {
+            self.record(p);
+        }
+    }
+
+    /// The euros of event `id` became known on `day` (`providers::routes` settlement).
+    fn settle(&self, id: i64, eur: i64, day: &str) {
+        let at = Day::parse(day).expect("a day").unix();
+        self.db.exec(&format!(
+            "update payment_fx set eur_cents = {eur}, settled_day = {at} where event_id = {id}"
+        ));
+    }
+
+    /// [`post`] on `day`: the number of entries it booked.
+    fn post_on(&self, day: &str) -> usize {
+        let now = Day::parse(day).expect("a day").unix();
+        ready(post(&self.svc.db, now)).expect("posted")
+    }
+
+    /// The journal as entries, in order.
+    fn entries(&self) -> Vec<Entry> {
+        let sql = "select * from tax_journal order by seq";
+        let rows = ready(self.svc.db.query(sql, vec![])).expect("the journal reads");
+        rows.iter()
+            .map(|r| entry_of(r).expect("a journal row parses"))
+            .collect()
+    }
+
+    /// The event each journal entry books, in the journal's order.
+    fn booked_events(&self) -> Vec<i64> {
+        self.entries().iter().filter_map(|e| e.event_id).collect()
+    }
+
+    /// The sum of every entry's gross: what the books hold as sold.
+    fn sold(&self) -> i64 {
+        self.entries().iter().map(|e| e.gross).sum()
     }
 }
 
-/// [`post`] on `books` on `day`: the number of entries it booked.
-fn post_on(books: &Books, day: &str) -> usize {
-    let db = Client::new(books.clone(), "http://127.0.0.1:1", None);
-    ready(post(&db, Day::parse(day).expect("a day").unix())).expect("posted")
+#[test]
+fn a_payment_in_another_currency_is_booked_at_its_settled_euros_and_waits_until_they_are_known() {
+    let j = Journal::new();
+    j.checkout("ck_pl", 12, "PL", "PL");
+    j.checkout("ck_ch", 12, "CH", "CH");
+    j.checkout("ck_de", 12, "DE", "DE");
+    j.record_all(vec![
+        Paid {
+            currency: Some("PLN"),
+            ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+        },
+        Paid {
+            currency: Some("CHF"),
+            eur: Some(5_994),
+            ..paid(2, "2026-10-20", "paid", "ck_ch", 5_590)
+        },
+        paid(3, "2026-10-20", "paid", "ck_de", 4_990),
+    ]);
+    assert_eq!(
+        j.post_on("2026-10-21"),
+        2,
+        "the zloty payment waits for its euros"
+    );
+    let e = j.entries();
+    assert_eq!(e[0].checkout_id, "ck_ch");
+    assert_eq!(e[0].gross, 5_994, "the euros the provider settled");
+    assert_eq!(
+        e[0].charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        Some(("CHF", 5_590))
+    );
+    assert_eq!(e[1].checkout_id, "ck_de");
+    assert_eq!(e[1].gross, 4_990);
+    assert_eq!(e[1].charged, None, "a euro sale has no other currency");
+    // the books name the provider that took the money (DATEV's clearing account)
+    assert_eq!(e[1].provider.as_deref(), Some("stripe"));
+}
+
+#[test]
+fn a_refund_in_francs_without_its_euros_mirrors_its_sale_in_proportion() {
+    let j = Journal::new();
+    j.checkout("ck_ch", 12, "CH", "CH");
+    j.record_all(vec![
+        Paid {
+            currency: Some("CHF"),
+            eur: Some(5_994),
+            ..paid(1, "2026-10-10", "paid", "ck_ch", 5_590)
+        },
+        Paid {
+            currency: Some("CHF"),
+            ..paid(5, "2026-10-20", "refund", "ck_ch", 2_000)
+        },
+    ]);
+    assert_eq!(j.post_on("2026-10-21"), 2);
+    let back = &j.entries()[1];
+    assert_eq!(back.kind, Kind::Reversal);
+    // 5994 x 2000 / 5590 = 2144.54 euros of the sale's own
+    assert_eq!(back.gross, -2_145);
+    assert_eq!(
+        back.charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        Some(("CHF", -2_000))
+    );
 }
 
 #[test]
 fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
-    let books = Books::default();
-    {
-        let mut t = books.0.lock().unwrap();
-        t.events = vec![
-            Paid {
-                currency: Some("PLN"),
-                ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
-            },
-            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
-            Paid {
-                currency: Some("PLN"),
-                ..paid(3, "2026-10-21", "refund", "ck_pl", 26_199)
-            },
-        ];
-        t.evidence = vec![
-            ("ck_pl", "declared", "PL"),
-            ("ck_pl", "ip", "PL"),
-            ("ck_de", "declared", "DE"),
-            ("ck_de", "ip", "DE"),
-        ];
-    }
+    let j = Journal::new();
+    j.checkout("ck_pl", 12, "PL", "PL");
+    j.checkout("ck_de", 12, "DE", "DE");
+    j.record_all(vec![
+        Paid {
+            currency: Some("PLN"),
+            ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+        },
+        paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+        Paid {
+            currency: Some("PLN"),
+            ..paid(3, "2026-10-21", "refund", "ck_pl", 26_199)
+        },
+    ]);
     // the zloty sale waits for its euros, its refund with it; the euro sale after it is booked
-    assert_eq!(post_on(&books, "2026-10-22"), 1);
-    assert_eq!(books.booked_events(), vec![2]);
-    // its euros arrive after the euro sale was booked (providers::routes record_settlement)
-    books.0.lock().unwrap().events[0].eur = Some(6_150);
+    assert_eq!(j.post_on("2026-10-22"), 1);
+    assert_eq!(j.booked_events(), vec![2]);
+    // its euros arrive after the euro sale was booked (providers::routes settlement): the run's
+    // cursor stayed before it, so the next run books it
+    j.settle(1, 6_150, "2026-10-23");
     assert_eq!(
-        post_on(&books, "2026-10-23"),
+        j.post_on("2026-10-23"),
         2,
         "the sale and the refund that waited for it are booked"
     );
-    assert_eq!(books.booked_events(), vec![2, 1, 3]);
-    let entries = books.entries();
-    assert_eq!(entries[1].kind, Kind::Sale);
-    assert_eq!(entries[1].gross, 6_150, "at the euros the provider settled");
+    assert_eq!(j.booked_events(), vec![2, 1, 3]);
+    let e = j.entries();
+    assert_eq!(e[1].kind, Kind::Sale);
+    assert_eq!(e[1].gross, 6_150, "at the euros the provider settled");
     assert_eq!(
-        entries[1]
-            .charged
-            .as_ref()
-            .map(|c| (c.currency.as_str(), c.gross)),
+        e[1].charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
         Some(("PLN", 26_199))
     );
-    assert_eq!(entries[2].kind, Kind::Reversal);
-    assert_eq!(entries[2].gross, -6_150, "the whole sale back");
-    // while the sale was not booked, every run's cursor stayed before it
-    let cursors = books.0.lock().unwrap().cursors.clone();
-    assert_eq!(cursors.len(), 2, "{cursors:?}");
-    assert!(cursors.iter().all(|c| *c < 1), "{cursors:?}");
+    assert_eq!(e[2].kind, Kind::Reversal);
+    assert_eq!(e[2].gross, -6_150, "the whole sale back");
     // and nothing is booked twice
-    assert_eq!(post_on(&books, "2026-10-24"), 0);
-    assert_eq!(books.booked_events(), vec![2, 1, 3]);
+    assert_eq!(j.post_on("2026-10-24"), 0);
+    assert_eq!(j.booked_events(), vec![2, 1, 3]);
 }
 
 /// TESTREVIEW27 (purchase.rs:153, out of order): a refund recorded before its sale (its webhook
@@ -844,48 +415,38 @@ fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
 /// sale, and its cursor passed the refund for good: the books kept a sale whose money went back.
 #[test]
 fn a_refund_recorded_before_its_sale_is_booked_right_after_it() {
-    let books = Books::default();
-    {
-        let mut t = books.0.lock().unwrap();
-        t.events = vec![
-            Paid {
-                provider_ref: Some("re_1"),
-                ..paid(1, "2026-10-20", "refund", "ck_de", 4_990)
-            },
-            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
-        ];
-        t.evidence = vec![("ck_de", "declared", "DE"), ("ck_de", "ip", "DE")];
-    }
-    assert_eq!(post_on(&books, "2026-10-21"), 2);
-    assert_eq!(
-        books.booked_events(),
-        vec![2, 1],
-        "the sale, then its refund"
-    );
-    let e = books.entries();
+    let j = Journal::new();
+    j.checkout("ck_de", 12, "DE", "DE");
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("re_1"),
+            ..paid(1, "2026-10-20", "refund", "ck_de", 4_990)
+        },
+        paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+    ]);
+    assert_eq!(j.post_on("2026-10-21"), 2);
+    assert_eq!(j.booked_events(), vec![2, 1], "the sale, then its refund");
+    let e = j.entries();
     assert_eq!((e[0].kind, e[1].kind), (Kind::Sale, Kind::Reversal));
     assert_eq!(e[0].gross, 4_990);
     assert_eq!(e[1].gross, -4_990, "the whole sale back");
     assert_eq!(e[1].vat, -e[0].vat);
     assert_eq!(e[1].seq, e[0].seq + 1, "chained after it");
-    assert_eq!(post_on(&books, "2026-10-22"), 0, "nothing twice");
+    assert_eq!(j.post_on("2026-10-22"), 0, "nothing twice");
 }
 
-/// A monthly plan in France under the OSS: one checkout, a sale every month.
-fn french_plan(events: Vec<Paid>) -> Books {
-    let books = Books::default();
-    {
-        let mut t = books.0.lock().unwrap();
-        t.events = events;
-        t.evidence = vec![("ck_m", "declared", "FR"), ("ck_m", "ip", "FR")];
-        t.settings = vec![(OSS_SINCE, "2021-07-01".to_string())];
-    }
-    books
+/// A monthly plan in France under the OSS: checkout `ck_m`, a sale every month.
+fn french_plan() -> Journal {
+    let j = Journal::new();
+    j.checkout("ck_m", 1, "FR", "FR");
+    j.setting(OSS_SINCE, "2021-07-01");
+    j
 }
 
 #[test]
 fn a_reversal_mirrors_the_payment_it_reverses_not_the_newest() {
-    let books = french_plan(vec![
+    let j = french_plan();
+    j.record_all(vec![
         Paid {
             provider_ref: Some("PM_SEP"),
             ..paid(1, "2026-09-05", "paid", "ck_m", 599)
@@ -900,13 +461,13 @@ fn a_reversal_mirrors_the_payment_it_reverses_not_the_newest() {
             ..paid(3, "2026-10-12", "sepa_return", "ck_m", 599)
         },
     ]);
-    assert_eq!(post_on(&books, "2026-10-13"), 3);
-    let e = books.entries();
+    assert_eq!(j.post_on("2026-10-13"), 3);
+    let e = j.entries();
     assert_eq!(
         (e[0].quarter, e[1].quarter),
         (Quarter::new(2026, 3), Quarter::new(2026, 4))
     );
-    assert_eq!(e[0].scheme, azlin_tax::journal::Scheme::Oss);
+    assert_eq!(e[0].scheme, Scheme::Oss);
     let back = &e[2];
     assert_eq!(back.kind, Kind::Reversal);
     assert_eq!(back.gross, -599);
@@ -918,59 +479,226 @@ fn a_reversal_mirrors_the_payment_it_reverses_not_the_newest() {
     assert_eq!(back.provider_ref.as_deref(), Some("PM_SEP"));
 }
 
+/// TESTREVIEW27 (tax_tests.rs:922): a refund naming no payment mirrors the newest sale before it
+/// by its event - also when a later month's sale is the journal's newest by the time it is
+/// booked. A zloty sale of another checkout waits for its euros and holds every run's cursor
+/// before it, so a refund recorded between September and October is read by a run after both
+/// were booked: it takes September back (its quarter, its reference), not October. Before (the
+/// test booked the refund before October existed), taking the checkout's newest sale passed too.
 #[test]
 fn a_reversal_naming_no_payment_mirrors_the_newest_sale_before_it() {
-    let books = french_plan(vec![
+    let j = french_plan();
+    j.checkout("ck_pl", 12, "PL", "PL");
+    j.record_all(vec![
+        Paid {
+            currency: Some("PLN"),
+            ..paid(1, "2026-09-01", "paid", "ck_pl", 26_199)
+        },
         Paid {
             provider_ref: Some("PM_SEP"),
-            ..paid(1, "2026-09-05", "paid", "ck_m", 599)
+            ..paid(2, "2026-09-05", "paid", "ck_m", 599)
         },
-        paid(2, "2026-09-20", "refund", "ck_m", 599),
         Paid {
             provider_ref: Some("PM_OCT"),
-            ..paid(3, "2026-10-05", "paid", "ck_m", 599)
+            ..paid(4, "2026-10-05", "paid", "ck_m", 599)
         },
     ]);
-    assert_eq!(post_on(&books, "2026-10-06"), 3);
-    let e = books.entries();
-    assert_eq!(e[1].kind, Kind::Reversal);
-    assert_eq!(e[1].quarter, Quarter::new(2026, 3));
+    assert_eq!(j.post_on("2026-10-06"), 2, "September and October");
+    j.record(paid(3, "2026-09-20", "refund", "ck_m", 599));
+    assert_eq!(j.post_on("2026-10-07"), 1, "the refund, below the newest event");
+    let back = &j.entries()[2];
+    assert_eq!(back.kind, Kind::Reversal);
+    assert_eq!(back.event_id, Some(3));
     assert_eq!(
-        e[1].corrects_period, None,
+        back.provider_ref.as_deref(),
+        Some("PM_SEP"),
+        "September's, not the journal's newest"
+    );
+    assert_eq!(back.quarter, Quarter::new(2026, 3));
+    assert_eq!(
+        back.corrects_period, None,
         "the September sale it reverses is of its own quarter"
     );
-    assert_eq!(e[1].provider_ref.as_deref(), Some("PM_SEP"), "the sale's");
+}
+
+/// A refund naming no payment whose sale before it waits for its euros waits with it, though a
+/// later month is booked meanwhile: a zloty plan's September is not settled yet when its refund
+/// and October's payment (settled) arrive. The first run books October alone; once September's
+/// euros are known the refund takes September back, at September's euros - never October, the
+/// only sale the journal held when the refund was first read.
+#[test]
+fn a_refund_whose_month_waits_for_its_euros_waits_though_a_later_month_is_booked() {
+    let j = Journal::new();
+    j.checkout("ck_m", 1, "PL", "PL");
+    j.setting(OSS_SINCE, "2021-07-01");
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            currency: Some("PLN"),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 2_600)
+        },
+        Paid {
+            currency: Some("PLN"),
+            ..paid(2, "2026-09-20", "refund", "ck_m", 2_600)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            currency: Some("PLN"),
+            eur: Some(610),
+            ..paid(3, "2026-10-05", "paid", "ck_m", 2_600)
+        },
+    ]);
+    assert_eq!(
+        j.post_on("2026-10-06"),
+        1,
+        "October alone: the refund waits for September"
+    );
+    assert_eq!(j.booked_events(), vec![3]);
+    j.settle(1, 615, "2026-10-07");
+    assert_eq!(j.post_on("2026-10-08"), 2);
+    assert_eq!(j.booked_events(), vec![3, 1, 2]);
+    let back = &j.entries()[2];
+    assert_eq!(back.kind, Kind::Reversal);
+    assert_eq!(back.provider_ref.as_deref(), Some("PM_SEP"), "September's");
+    assert_eq!(back.gross, -615, "September's euros, not October's");
+    assert_eq!(
+        back.charged.as_ref().map(|c| (c.currency.as_str(), c.gross)),
+        Some(("PLN", -2_600))
+    );
+    assert_eq!(j.sold(), 610, "October stays sold");
 }
 
 #[test]
 fn a_refund_then_a_chargeback_reverse_at_most_the_sale_in_total() {
-    let books = french_plan(vec![
+    let j = french_plan();
+    j.record_all(vec![
         paid(1, "2026-10-05", "paid", "ck_m", 4_990),
         paid(2, "2026-10-08", "refund", "ck_m", 3_000),
         // the payer's bank takes the whole payment back after the refund
         paid(3, "2026-10-20", "chargeback", "ck_m", 4_990),
-        // and the same chargeback recorded twice (payment_events has no unique index)
+        // and a chargeback naming no provider id recorded twice
         paid(4, "2026-10-20", "chargeback", "ck_m", 4_990),
     ]);
-    assert_eq!(post_on(&books, "2026-10-21"), 4);
-    let e = books.entries();
+    assert_eq!(j.post_on("2026-10-21"), 4);
+    let e = j.entries();
     let back: Vec<i64> = e.iter().skip(1).map(|e| e.gross).collect();
     assert_eq!(
         back,
         vec![-3_000, -1_990, 0],
         "the books never take back more than was sold"
     );
-    assert_eq!(e[0].gross + back.iter().sum::<i64>(), 0);
+    assert_eq!(j.sold(), 0);
+    assert_eq!(j.booked_events(), vec![1, 2, 3, 4], "each event booked once");
+}
+
+/// TESTREVIEW27 (tax_tests.rs:946, a bug): a monthly plan's September is reversed twice - its
+/// SEPA debit returned, then charged back by the payer's bank. It is taken back once: the
+/// second reversal is booked at zero and October stays sold. October's own refund later takes
+/// October back whole. Before, the cap was the checkout's reversals beyond its other sales:
+/// September's second reversal booked -5.99 again (October's money, at September's quarter) and
+/// October's real refund was then booked at zero.
+#[test]
+fn a_plans_month_reversed_twice_takes_back_that_month_once() {
+    let j = french_plan();
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            ..paid(2, "2026-10-05", "paid", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(3, "2026-10-12", "sepa_return", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(4, "2026-10-20", "chargeback", "ck_m", 599)
+        },
+    ]);
+    assert_eq!(j.post_on("2026-10-21"), 4);
+    let e = j.entries();
     assert_eq!(
-        books.booked_events(),
-        vec![1, 2, 3, 4],
-        "each event booked once"
+        (e[2].gross, e[2].corrects_period),
+        (-599, Some(Quarter::new(2026, 3))),
+        "September back, in its own quarter"
+    );
+    assert_eq!(e[3].gross, 0, "September is all back already");
+    assert_eq!(e[3].vat, 0);
+    assert_eq!(j.sold(), 599, "October stays sold");
+    // October's refund, booked by a later run: the ledger it is capped by is the journal's
+    j.record(Paid {
+        provider_ref: Some("PM_OCT"),
+        ..paid(5, "2026-10-25", "refund", "ck_m", 599)
+    });
+    assert_eq!(j.post_on("2026-10-26"), 1);
+    let e = j.entries();
+    assert_eq!(e[4].gross, -599, "October back whole");
+    assert_eq!(e[4].provider_ref.as_deref(), Some("PM_OCT"));
+    assert_eq!(e[4].corrects_period, None, "October's own quarter");
+    assert_eq!(j.sold(), 0);
+    assert_eq!(j.booked_events(), vec![1, 2, 3, 4, 5]);
+}
+
+/// The same per sale, for reversals naming no month (a card refund names its own id): each takes
+/// back the newest month before it that is still sold, so two refunds of a two-month plan take
+/// back October and then September - September's in its own quarter - and a third finds nothing
+/// left. Before, both took October (the newest), September was never corrected in its quarter.
+#[test]
+fn refunds_naming_no_month_take_back_the_months_still_sold() {
+    let j = french_plan();
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("in_sep"),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("in_oct"),
+            ..paid(2, "2026-10-05", "paid", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("re_1"),
+            ..paid(3, "2026-10-10", "refund", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("re_2"),
+            ..paid(4, "2026-10-11", "refund", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("re_3"),
+            ..paid(5, "2026-10-12", "refund", "ck_m", 599)
+        },
+    ]);
+    assert_eq!(j.post_on("2026-10-13"), 5);
+    let e = j.entries();
+    let back: Vec<(i64, Option<Quarter>)> = e[2..]
+        .iter()
+        .map(|e| (e.gross, e.corrects_period))
+        .collect();
+    assert_eq!(
+        back,
+        vec![
+            (-599, None),
+            (-599, Some(Quarter::new(2026, 3))),
+            (0, None)
+        ],
+        "October, then September in its quarter, then nothing left (at zero, on October)"
+    );
+    assert_eq!(j.sold(), 0);
+    // each refund names its own id in the books
+    let refs: Vec<_> = e[2..].iter().map(|e| e.provider_ref.clone()).collect();
+    assert_eq!(
+        refs,
+        vec![Some("re_1".into()), Some("re_2".into()), Some("re_3".into())]
     );
 }
 
 #[test]
 fn a_reversal_in_another_currency_takes_back_at_most_what_is_left_in_both() {
-    let books = french_plan(vec![
+    let j = french_plan();
+    j.record_all(vec![
         Paid {
             currency: Some("CHF"),
             eur: Some(5_994),
@@ -985,8 +713,8 @@ fn a_reversal_in_another_currency_takes_back_at_most_what_is_left_in_both() {
             ..paid(3, "2026-10-20", "chargeback", "ck_m", 5_590)
         },
     ]);
-    assert_eq!(post_on(&books, "2026-10-21"), 3);
-    let e = books.entries();
+    assert_eq!(j.post_on("2026-10-21"), 3);
+    let e = j.entries();
     let charged = |e: &Entry| e.charged.as_ref().map_or(0, |c| c.gross);
     assert_eq!((e[1].gross, charged(&e[1])), (-2_145, -2_000));
     assert_eq!(
@@ -996,29 +724,31 @@ fn a_reversal_in_another_currency_takes_back_at_most_what_is_left_in_both() {
     );
 }
 
+/// A zloty sale whose euros became known five days after it, and a euro sale, booked.
+fn receipts() -> Journal {
+    let j = Journal::new();
+    j.checkout("ck_pl", 12, "PL", "PL");
+    j.checkout("ck_de", 12, "DE", "DE");
+    j.record_all(vec![
+        Paid {
+            currency: Some("PLN"),
+            ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+        },
+        paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+    ]);
+    j.settle(1, 6_150, "2026-10-25");
+    assert_eq!(j.post_on("2026-10-26"), 2);
+    j
+}
+
+/// TESTREVIEW27 (tax_tests.rs:1000): the receipt names what the payer was charged, and for a sale
+/// in another currency the euros the books hold for it, the day they became known (the
+/// settlement's, not the sale's) and the provider they came from.
 #[test]
 fn a_receipt_names_what_was_charged() {
-    let books = Books::default();
-    {
-        let mut t = books.0.lock().unwrap();
-        t.events = vec![
-            Paid {
-                currency: Some("PLN"),
-                eur: Some(6_150),
-                ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
-            },
-            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
-        ];
-        t.evidence = vec![
-            ("ck_pl", "declared", "PL"),
-            ("ck_pl", "ip", "PL"),
-            ("ck_de", "declared", "DE"),
-            ("ck_de", "ip", "DE"),
-        ];
-    }
-    assert_eq!(post_on(&books, "2026-10-21"), 2);
-    let db = Client::new(books.clone(), "http://127.0.0.1:1", None);
-    let pl = ready(receipt(&db, "ck_pl"))
+    let j = receipts();
+    let db = &j.svc.db;
+    let pl = ready(receipt(db, "ck_pl"))
         .expect("the journal reads")
         .expect("the sale is booked");
     assert_eq!(pl["currency"], "PLN", "{pl}");
@@ -1032,16 +762,16 @@ fn a_receipt_names_what_was_charged() {
     assert_eq!((wire.currency.as_str(), wire.gross_cents), ("PLN", 26_199));
     // the euros the books hold for it, from the same booking, and the day they became known
     let eur = wire.eur.expect("a sale in zloty names its euros");
-    let booked = books
+    let booked = j
         .entries()
         .iter()
         .find(|e| e.checkout_id == "ck_pl")
         .map(|e| e.gross)
         .expect("the booking");
     assert_eq!((eur.cents, booked), (6_150, 6_150), "the booked euros");
-    assert_eq!(eur.rate_day, "2026-10-20");
-    assert!(!eur.rate_source.is_empty(), "{eur:?}");
-    let de = ready(receipt(&db, "ck_de")).unwrap().expect("booked");
+    assert_eq!(eur.rate_day, "2026-10-25", "the day the provider settled it");
+    assert_eq!(eur.rate_source, "stripe", "the provider that settled it");
+    let de = ready(receipt(db, "ck_de")).unwrap().expect("booked");
     assert_eq!(
         (de["currency"].as_str(), de["gross_cents"].as_i64()),
         (Some("EUR"), Some(4_990))
@@ -1049,31 +779,42 @@ fn a_receipt_names_what_was_charged() {
     let de_wire: azlin_contract::ReceiptWire = serde_json::from_value(de).expect("a receipt");
     assert_eq!(de_wire.eur, None, "a euro sale names no other euros");
     assert_eq!(
-        ready(receipt(&db, "ck_none")).unwrap(),
+        ready(receipt(db, "ck_none")).unwrap(),
         None,
         "no sale, no receipt"
     );
     // a database that fails is an error, never "no receipt"
-    let (svc, _, _, _) = crate::tests::scripted_failing(vec![], vec!["from tax_journal"]);
-    assert!(ready(receipt(&svc.db, "ck_pl")).is_err());
+    j.db.fail_once("from tax_journal where checkout_id");
+    assert!(ready(receipt(db, "ck_pl")).is_err());
 }
 
-/// A French consumer's card payments under one checkout, before any OSS registration: what the
-/// EUR 10,000 threshold decides (TAX-PLAN.md §2).
-fn french_consumer(events: Vec<Paid>) -> Books {
-    let books = Books::default();
-    {
-        let mut t = books.0.lock().unwrap();
-        t.events = events;
-        t.evidence = vec![("ck_fr", "declared", "FR"), ("ck_fr", "ip", "FR")];
-    }
-    books
+/// TESTREVIEW27 (tax_tests.rs:1000): `GET /v1/checkout/{id}` carries the receipt, and a journal
+/// that does not answer is a 503 for the app to poll again - never an answer without its receipt.
+#[test]
+fn the_checkout_answer_carries_its_receipt_and_a_failing_journal_is_a_503() {
+    let j = receipts();
+    let r = ready(j.svc.handle(call("GET", "/v1/checkout/ck_pl", ""), 0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let body = body_of(&r);
+    assert_eq!(body["receipt"]["currency"], "PLN", "{body}");
+    assert_eq!(body["receipt"]["eur"]["rate_day"], "2026-10-25", "{body}");
+    j.db.fail_once("from tax_journal where checkout_id");
+    let r = ready(j.svc.handle(call("GET", "/v1/checkout/ck_pl", ""), 0));
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+}
+
+/// A French consumer's card payments under checkout `ck_fr`, before any OSS registration: what
+/// the EUR 10,000 threshold decides (TAX-PLAN.md §2).
+fn french_consumer(events: Vec<Paid>) -> Journal {
+    let j = Journal::new();
+    j.checkout("ck_fr", 12, "FR", "FR");
+    j.record_all(events);
+    j
 }
 
 /// Each entry's scheme and rate, in the journal's order.
-fn schemes(books: &Books) -> Vec<(Scheme, u32)> {
-    books
-        .entries()
+fn schemes(j: &Journal) -> Vec<(Scheme, u32)> {
+    j.entries()
         .iter()
         .map(|e| (e.scheme, e.rate_permille))
         .collect()
@@ -1083,15 +824,15 @@ fn schemes(books: &Books) -> Vec<(Scheme, u32)> {
 fn a_run_whose_sales_cross_eur_10000_books_the_crossing_sale_through_the_oss() {
     // nets at German VAT: 5,000 + 4,000 = 9,000 under the line; the third sale's 2,000 crosses
     // it; the fourth is in a new year whose previous year is over it. All in one run.
-    let books = french_consumer(vec![
+    let j = french_consumer(vec![
         paid(1, "2026-12-01", "paid", "ck_fr", 595_000),
         paid(2, "2026-12-02", "paid", "ck_fr", 476_000),
         paid(3, "2026-12-03", "paid", "ck_fr", 238_000),
         paid(4, "2027-01-02", "paid", "ck_fr", 11_900),
     ]);
-    assert_eq!(post_on(&books, "2027-01-03"), 4);
+    assert_eq!(j.post_on("2027-01-03"), 4);
     assert_eq!(
-        schemes(&books),
+        schemes(&j),
         vec![
             (Scheme::Domestic, 190),
             (Scheme::Domestic, 190),
@@ -1100,7 +841,7 @@ fn a_run_whose_sales_cross_eur_10000_books_the_crossing_sale_through_the_oss() {
         ],
         "the crossing sale and every one after it through the OSS at the French rate"
     );
-    let e = books.entries();
+    let e = j.entries();
     assert_eq!(e[0].net + e[1].net, 900_000);
     assert!(e.iter().all(|e| e.country == c("FR")));
 }
@@ -1111,32 +852,59 @@ fn a_new_years_sales_count_last_years_total_as_last_years() {
     // before counts against "previous", never as this year's (which would cross 10,000). Once
     // with both sales in one run, once with last year's booked by an earlier run.
     for earlier_run in [false, true] {
-        let books = french_consumer(vec![paid(1, "2026-12-30", "paid", "ck_fr", 1_071_000)]);
+        let j = french_consumer(vec![paid(1, "2026-12-30", "paid", "ck_fr", 1_071_000)]);
         let mut booked = 0;
         if earlier_run {
-            booked += post_on(&books, "2026-12-31");
+            booked += j.post_on("2026-12-31");
         }
-        let next = paid(2, "2027-01-02", "paid", "ck_fr", 238_000);
-        books.0.lock().unwrap().events.push(next);
-        booked += post_on(&books, "2027-01-03");
+        j.record(paid(2, "2027-01-02", "paid", "ck_fr", 238_000));
+        booked += j.post_on("2027-01-03");
         assert_eq!(booked, 2, "earlier run: {earlier_run}");
         assert_eq!(
-            schemes(&books),
+            schemes(&j),
             vec![(Scheme::Domestic, 190), (Scheme::Domestic, 190)],
             "earlier run: {earlier_run}"
         );
     }
     // a sale of 11,000 net crosses the line itself; the next year sees it as previous and
     // its first sale goes through the OSS at once
-    let books = french_consumer(vec![paid(1, "2026-11-30", "paid", "ck_fr", 1_309_000)]);
-    assert_eq!(post_on(&books, "2026-12-01"), 1);
-    let next = paid(2, "2027-01-02", "paid", "ck_fr", 11_900);
-    books.0.lock().unwrap().events.push(next);
-    assert_eq!(post_on(&books, "2027-01-03"), 1);
+    let j = french_consumer(vec![paid(1, "2026-11-30", "paid", "ck_fr", 1_309_000)]);
+    assert_eq!(j.post_on("2026-12-01"), 1);
+    j.record(paid(2, "2027-01-02", "paid", "ck_fr", 11_900));
+    assert_eq!(j.post_on("2027-01-03"), 1);
+    assert_eq!(schemes(&j), vec![(Scheme::Oss, 200), (Scheme::Oss, 200)]);
+}
+
+/// TESTREVIEW27 (tax_tests.rs:472): the thresholds' totals as the journal's SQL sums them, with
+/// its four arguments bound - last year from its first day to this year's, this year from its
+/// first day to the next's. A year's sales are never counted in another year's place, and a sale
+/// two years back in neither.
+#[test]
+fn the_totals_bind_last_year_and_this_year() {
+    let j = french_consumer(vec![
+        // nets at German VAT: 200, 1,000 and 500 euros
+        paid(1, "2025-05-01", "paid", "ck_fr", 23_800),
+        paid(2, "2026-06-01", "paid", "ck_fr", 119_000),
+        paid(3, "2027-02-01", "paid", "ck_fr", 59_500),
+        // a German consumer's sale counts in neither (no cross-border supply)
+        paid(4, "2027-02-02", "paid", "ck_de", 59_500),
+    ]);
+    j.checkout("ck_de", 12, "DE", "DE");
+    assert_eq!(j.post_on("2027-02-03"), 4);
+    let totals = |day: &str| {
+        let day = Day::parse(day).expect("a day");
+        ready(context(&j.svc.db, day)).expect("the totals").totals
+    };
+    let in_2027 = totals("2027-03-01");
     assert_eq!(
-        schemes(&books),
-        vec![(Scheme::Oss, 200), (Scheme::Oss, 200)]
+        (in_2027.previous, in_2027.current),
+        (100_000, 50_000),
+        "2026 as last year, 2027 as this year"
     );
+    let in_2026 = totals("2026-07-01");
+    assert_eq!((in_2026.previous, in_2026.current), (20_000, 100_000));
+    let in_2028 = totals("2028-01-01");
+    assert_eq!((in_2028.previous, in_2028.current), (50_000, 0));
 }
 
 /// ARCH27 K11-3 (D37): a tax-evidence write that failed was logged naming its checkout; a log
