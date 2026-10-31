@@ -22,6 +22,7 @@ pub mod meta;
 pub mod netops;
 pub mod node_token;
 pub mod offsite;
+pub mod owner;
 pub mod pg;
 pub mod placed;
 pub mod platform;
@@ -1525,12 +1526,18 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         "no data directories (node.toml data_dirs or --data-dir)"
     );
     let dirs = usable_data_dirs(dirs)?;
+    // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
+    let dirs = owner::owned_dirs(dirs, cfg.node_id)?;
     // process mode's disk size, read once (store::disk_total)
     store::disk_totals_from_env(&dirs);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first
-    let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
+    let meta_cfg = mounted_meta(&cfg.meta);
+    if let Some(ssd) = meta_cfg.dir.as_deref().filter(|d| !d.trim().is_empty()) {
+        owner::check_meta(std::path::Path::new(ssd), cfg.node_id)?;
+    }
+    let meta_paths = placed::meta_paths(&meta_cfg, &dirs);
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
     let newcomer = settle_disks(&home, &meta_paths, &dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
