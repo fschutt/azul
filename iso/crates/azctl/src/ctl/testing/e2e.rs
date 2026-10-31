@@ -611,6 +611,74 @@ pub async fn metadata_repo_profile(t: &Target) -> Suite {
         },
     )
     .await;
+
+    // TESTREVIEW27 (e2e.rs:427): If-Match on a key that does not exist, or no longer does, is
+    // 412 and creates nothing: a CAS on a deleted manifest must not recreate it
+    let gone = format!("e2e/{}/.azlin/meta/gone", azlin_proto::random_id(""));
+    s.run("if_match_on_a_missing_key_is_412_and_creates_nothing", || async {
+        let put = |key: String, extra: Vec<(String, String)>| {
+            send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &key,
+                    b"{\"seq\":1}".to_vec(),
+                    "application/json",
+                    extra,
+                ),
+            )
+        };
+        let r = put(gone.clone(), vec![("if-match".into(), "\"0123\"".into())])
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(r.0 == 412, format!("never written: status {}", r.0))?;
+        let g = send(&t.http, t.client.get_object((t.now)(), &gone, None, vec![]))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(g.0 == 404, format!("never written: GET {}", g.0))?;
+        // written, then deleted: its old ETag no longer matches anything
+        let w = put(gone.clone(), vec![]).await.map_err(|e| e.to_string())?;
+        expect(w.0 == 200, format!("write {}", w.0))?;
+        let old = header(&w.1, "etag").unwrap_or("").to_string();
+        let d = send(&t.http, t.client.delete_object((t.now)(), &gone))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(d.0 == 204 || d.0 == 200, format!("delete {}", d.0))?;
+        let r = put(gone.clone(), vec![("if-match".into(), old)])
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(r.0 == 412, format!("deleted: status {}", r.0))?;
+        let g = send(&t.http, t.client.get_object((t.now)(), &gone, None, vec![]))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(g.0 == 404, format!("deleted: GET {} (the CAS recreated it)", g.0))?;
+        Ok("412 on a missing and on a deleted key; GET stays 404".into())
+    })
+    .await;
+
+    // TESTREVIEW27: two creates of one key at once with If-None-Match: * have one winner
+    let raced = format!("e2e/{}/.azlin/meta/raced", azlin_proto::random_id(""));
+    s.run("two_concurrent_creates_have_one_winner", || async {
+        let create = |seq: u8| {
+            send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &raced,
+                    format!("{{\"seq\":{seq}}}").into_bytes(),
+                    "application/json",
+                    vec![("if-none-match".into(), "*".into())],
+                ),
+            )
+        };
+        let (a, b) = tokio::join!(create(1), create(2));
+        let (a, b) = (a.map_err(|e| e.to_string())?, b.map_err(|e| e.to_string())?);
+        let mut got = [a.0, b.0];
+        got.sort_unstable();
+        expect(got == [200, 412], format!("statuses {got:?}"))?;
+        Ok("one 200, one 412".into())
+    })
+    .await;
     s
 }
 
