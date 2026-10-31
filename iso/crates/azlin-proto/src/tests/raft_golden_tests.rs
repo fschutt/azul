@@ -557,7 +557,11 @@ fn rf4_the_fingerprint_is_what_the_entry_asks_for() {
         cap_bytes: cap,
         inner: Box::new(put()),
     };
-    assert_eq!(charged(1).fingerprint(), charged(2).fingerprint(), "the cap");
+    assert_eq!(
+        charged(1).fingerprint(),
+        charged(2).fingerprint(),
+        "the cap"
+    );
     let commit = examples()
         .into_iter()
         .find(|(n, _)| *n == "commit")
@@ -569,7 +573,11 @@ fn rf4_the_fingerprint_is_what_the_entry_asks_for() {
         proof.missing.clear();
         proof.shards.clear();
     }
-    assert_eq!(unchecked.fingerprint(), commit.fingerprint(), "the leader's check");
+    assert_eq!(
+        unchecked.fingerprint(),
+        commit.fingerprint(),
+        "the leader's check"
+    );
     // every example differs from every other
     let mut fps: Vec<[u8; 32]> = examples().iter().map(|(_, r)| r.fingerprint()).collect();
     let n = fps.len();

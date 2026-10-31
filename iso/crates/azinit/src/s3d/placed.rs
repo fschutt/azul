@@ -558,11 +558,7 @@ fn end_unknown_open(node: &Node, session: [u8; 16]) {
         };
         let speaks = || {
             let node = node.clone();
-            async move {
-                node.raft
-                    .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
-                    .await
-            }
+            async move { node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await }
         };
         if !end_session(session, propose, speaks, END_TRIES).await {
             crate::event!(

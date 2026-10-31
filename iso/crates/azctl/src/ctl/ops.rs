@@ -267,9 +267,8 @@ impl Ops {
         // the public halves: reading a node's state unlocks no master
         let (newest, next) = self.ctl.master_pins();
         let pins: Vec<_> = newest.into_iter().chain(next).collect();
-        admin_row_trusted(&pins, !gens.is_empty(), &row, &sig).map_err(|why| {
-            format!("{}: {why}", n.name)
-        })?;
+        admin_row_trusted(&pins, !gens.is_empty(), &row, &sig)
+            .map_err(|why| format!("{}: {why}", n.name))?;
         AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey)
     }
 

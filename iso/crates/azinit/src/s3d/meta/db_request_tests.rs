@@ -536,7 +536,10 @@ fn rf4_a_request_id_answers_only_the_entry_it_was_drawn_for() {
         matches!(r, RaftResponse::Error(_)),
         "RF4: the restore under a taken id is answered as the other entry: {r:?}"
     );
-    assert!(db.object(B, "a", false).unwrap().is_none(), "nothing applied");
+    assert!(
+        db.object(B, "a", false).unwrap().is_none(),
+        "nothing applied"
+    );
     // the entry the id was drawn for, proposed again (another time stamped), gets its answer
     let again = RaftRequest::Proposed {
         id: rid,

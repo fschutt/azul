@@ -681,7 +681,11 @@ async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
         let r = if calls.get() == 1 {
             Err(NodeError::Unavailable("the leader's wait ran out".into()))
         } else {
-            Ok(apply(&db, 10 + u64::from(calls.get()), &under(calls.get() as u8, req)))
+            Ok(apply(
+                &db,
+                10 + u64::from(calls.get()),
+                &under(calls.get() as u8, req),
+            ))
         };
         std::future::ready(r)
     };

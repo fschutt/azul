@@ -549,5 +549,8 @@ async fn every_shard_rpc_refuses_a_request_that_speaks_for_another_node() {
             );
         }
     }
-    assert!(svc.store.has(None, &key).await.unwrap().is_none(), "nothing stored");
+    assert!(
+        svc.store.has(None, &key).await.unwrap().is_none(),
+        "nothing stored"
+    );
 }

@@ -206,7 +206,10 @@ fn k12_1_every_charged_write_kind_is_held_to_the_grant() {
         refused(w, "outside the prefix");
     }
     for w in writes("owner", "shared/x", "u-gone") {
-        if matches!(w, RaftRequest::PartPut { .. } | RaftRequest::PartCommit { .. }) {
+        if matches!(
+            w,
+            RaftRequest::PartPut { .. } | RaftRequest::PartCommit { .. }
+        ) {
             refused(w, "of an upload the bucket does not have");
         }
     }
@@ -230,7 +233,11 @@ fn k8_8_the_leader_s_seal_stamps_no_earlier_than_the_group_s_time() {
         if_match: None,
     };
     let sealed = seal(&db, &snap, 900, delete.clone(), ME, Some([2; 16])).unwrap();
-    assert_eq!(sealed.time(), Some(1000), "K8-8: stamped before the last entry");
+    assert_eq!(
+        sealed.time(),
+        Some(1000),
+        "K8-8: stamped before the last entry"
+    );
     assert_eq!(sealed.uncharged().time(), Some(1000));
     let later = seal(&db, &snap, 1100, delete, ME, Some([3; 16])).unwrap();
     assert_eq!(later.time(), Some(1100));
@@ -338,7 +345,10 @@ fn rf4_the_leader_s_seal_scopes_a_server_s_request_id() {
         group_speaks_6: false,
     };
     assert!(
-        matches!(seal_entry(&v, delete, 2, Some(rid)), Ok(RaftRequest::Delete { .. })),
+        matches!(
+            seal_entry(&v, delete, 2, Some(rid)),
+            Ok(RaftRequest::Delete { .. })
+        ),
         "as it is before protocol 6"
     );
 }

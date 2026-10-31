@@ -2455,19 +2455,31 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
     let (old_a, b) = (payload("old a", 2_000), payload("b", 3_000));
     lost.put("a", &old_a, 100);
     lost.put("b", &b, 101);
-    let mut g = open_group(&lost, &c, None).await.unwrap().expect("the lost group");
+    let mut g = open_group(&lost, &c, None)
+        .await
+        .unwrap()
+        .expect("the lost group");
     round(&lost, &g.dav, &mut g.state, 200).await.unwrap();
     let new = group_src(Some("1f2e3d4c5b6a7980"), 0);
     let (new_a, cc) = (payload("new a", 4_000), payload("c", 1_000));
     new.put("a", &new_a, 300);
     new.put("c", &cc, 301);
-    let mut n = open_group(&new, &c, None).await.unwrap().expect("the new group");
+    let mut n = open_group(&new, &c, None)
+        .await
+        .unwrap()
+        .expect("the new group");
     round(&new, &n.dav, &mut n.state, 400).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dst = Mem::new();
-    let report = restore_with(&dst, &c, None, dir.path(), &|_| {}).await.unwrap();
+    let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(report["done"], 3, "{report}");
-    assert_eq!(stored(&dst, "a"), Some(new_a.clone()), "the newer generation's a");
+    assert_eq!(
+        stored(&dst, "a"),
+        Some(new_a.clone()),
+        "the newer generation's a"
+    );
     assert_eq!(stored(&dst, "b"), Some(b));
     assert_eq!(stored(&dst, "c"), Some(cc.clone()));
     let only = Mem::new();
@@ -2500,7 +2512,9 @@ async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
     let dst = Mem::new();
     *dst.before_commit.lock().unwrap() = Some("k".into());
     let dir = tempfile::tempdir().unwrap();
-    let report = restore_with(&dst, &c, None, dir.path(), &|_| {}).await.unwrap();
+    let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
+        .await
+        .unwrap();
     assert_eq!(report["kept"], 1, "{report}");
     assert_eq!(
         stored(&dst, "k"),

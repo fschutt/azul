@@ -1179,8 +1179,16 @@ mod tests {
         assert_eq!(scoped_request_id(rid, 1, &restore), rid, "the leader's own");
         let by2 = scoped_request_id(rid, 2, &write);
         assert_ne!(by2, rid, "a server cannot take the restore's id");
-        assert_ne!(by2, scoped_request_id(rid, 3, &write), "nor another server's");
-        assert_eq!(by2, scoped_request_id(rid, 2, &write), "its own, every time");
+        assert_ne!(
+            by2,
+            scoped_request_id(rid, 3, &write),
+            "nor another server's"
+        );
+        assert_eq!(
+            by2,
+            scoped_request_id(rid, 2, &write),
+            "its own, every time"
+        );
     }
 
     /// K8-8: a leader stamps its clock, never earlier than the group's leader time while that is

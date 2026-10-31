@@ -919,10 +919,16 @@ mod tests {
             at: now,
             sig: master.sign_row(&renewal_message(3, &renewed, now)),
         };
-        admin.renew(&renewed, &good, 3, &trust, 0, now).await.unwrap();
+        admin
+            .renew(&renewed, &good, 3, &trust, 0, now)
+            .await
+            .unwrap();
         admin.rotate_at(&hash("newer"), now + 60).await.unwrap();
         let replay = admin.renew(&renewed, &good, 3, &trust, 0, now + 120).await;
-        assert!(replay.is_err(), "the renewal sent again brought the older token back");
+        assert!(
+            replay.is_err(),
+            "the renewal sent again brought the older token back"
+        );
         assert!(matches!(
             admin.check(Some("newer"), now + 121),
             Check::Allowed { .. }

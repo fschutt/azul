@@ -495,10 +495,7 @@ impl Node {
             }
         }
         // the rest is the leader's own seal over its state machine and control rows (seal_entry)
-        let speaks = self
-            .raft
-            .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
-            .await;
+        let speaks = self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
         let sealed = self.seal(req.clone(), from, id, speaks);
         let sealed = match sealed {
             Err(SealRefusal::UnknownBucket(_)) => {
@@ -2819,10 +2816,9 @@ pub fn seal_entry(
                 raft::MAX_CHUNKS_PER_ENTRY
             )));
         }
-        let in_use = v
-            .db
-            .nonce_in_use(nonce, session)
-            .map_err(|e| SealRefusal::Failed(e.to_string()))?;
+        let in_use =
+            v.db.nonce_in_use(nonce, session)
+                .map_err(|e| SealRefusal::Failed(e.to_string()))?;
         if in_use {
             return Err(SealRefusal::Refused(
                 "an upload session under a nonce another write holds".into(),
@@ -2844,9 +2840,8 @@ pub fn seal_entry(
                 "share {share}: revoked or read-only"
             )));
         };
-        let upload_key = |bucket: &str, upload: &str| {
-            v.db.upload(bucket, upload).ok().flatten().map(|u| u.key)
-        };
+        let upload_key =
+            |bucket: &str, upload: &str| v.db.upload(bucket, upload).ok().flatten().map(|u| u.key);
         share_write_fits(g, inner, &upload_key).map_err(SealRefusal::Refused)?;
         *cap_bytes = g.cap_bytes.max(0) as u64;
     }
@@ -3262,13 +3257,18 @@ mod tests {
                     .map(|at| &code[at..])
                     .map(|a| &a[..a.find("(\"POST\", \"/rpc/meta/get\")").unwrap_or(a.len())]);
                 let checked = arm.is_some_and(|a| {
-                    match (a.find("cluster::caller::authorize("), a.find(".propose_local(")) {
+                    match (
+                        a.find("cluster::caller::authorize("),
+                        a.find(".propose_local("),
+                    ) {
                         (Some(auth), Some(local)) => auth < local,
                         _ => false,
                     }
                 });
                 if !checked {
-                    out.push("mod.rs: /rpc/propose proposes without the authority check first".into());
+                    out.push(
+                        "mod.rs: /rpc/propose proposes without the authority check first".into(),
+                    );
                 }
             }
         }
@@ -3277,13 +3277,20 @@ mod tests {
 
     /// Every `.rs` file below `dir`, as (path below the s3d directory, source).
     fn rf4_sources(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, String)>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         entries.sort();
         for p in entries {
             if p.is_dir() {
                 rf4_sources(&p, base, out);
             } else if p.extension().is_some_and(|e| e == "rs") {
-                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.push((rel, std::fs::read_to_string(&p).unwrap()));
             }
         }
@@ -3302,7 +3309,10 @@ mod tests {
         assert!(files.len() > 50, "s3d's sources: {}", files.len());
         assert!(files.iter().any(|(p, _)| p == "mod.rs"));
         let found = rf4_bypasses(&files);
-        assert!(found.is_empty(), "RF4: entries reach the log past the leader's checks: {found:?}");
+        assert!(
+            found.is_empty(),
+            "RF4: entries reach the log past the leader's checks: {found:?}"
+        );
     }
 
     /// The gate's self-test: one planted line per needle is found, a comment or a test module
@@ -3312,25 +3322,52 @@ mod tests {
     fn rf4_the_bypass_gate_finds_every_planted_bypass() {
         let file = |p: &str, s: &str| (p.to_string(), s.to_string());
         let arm_ok = "(\"POST\", \"/rpc/propose\") => { cluster::caller::authorize(x)?; self.propose_local(r, f, i) } (\"POST\", \"/rpc/meta/get\")\n fn propose() { self.propose_local(r, f, i) }\n fn propose_local() { self.raft.propose(req) }";
-        assert!(rf4_bypasses(&[file("mod.rs", arm_ok)]).is_empty(), "the allowed shape");
+        assert!(
+            rf4_bypasses(&[file("mod.rs", arm_ok)]).is_empty(),
+            "the allowed shape"
+        );
         for (path, planted, what) in [
-            ("placed.rs", "fn x() { node.raft.propose(req) }", "raft.propose("),
-            ("compaction.rs", "fn y() { r.handle().client_write(e) }", "client_write("),
-            ("repair.rs", "fn z() { node.propose_local(req, 1, None) }", ".propose_local("),
+            (
+                "placed.rs",
+                "fn x() { node.raft.propose(req) }",
+                "raft.propose(",
+            ),
+            (
+                "compaction.rs",
+                "fn y() { r.handle().client_write(e) }",
+                "client_write(",
+            ),
+            (
+                "repair.rs",
+                "fn z() { node.propose_local(req, 1, None) }",
+                ".propose_local(",
+            ),
         ] {
             let found = rf4_bypasses(&[file("mod.rs", arm_ok), file(path, planted)]);
             assert_eq!(found.len(), 1, "{path} {what}: {found:?}");
             assert!(found[0].contains(what), "{found:?}");
         }
         let extra = format!("{arm_ok}\n fn more() {{ self.raft.propose(x) }}");
-        assert_eq!(rf4_bypasses(&[file("mod.rs", &extra)]).len(), 1, "a second raft.propose in mod.rs");
+        assert_eq!(
+            rf4_bypasses(&[file("mod.rs", &extra)]).len(),
+            1,
+            "a second raft.propose in mod.rs"
+        );
         let unchecked = arm_ok.replace("cluster::caller::authorize(x)?;", "");
-        assert_eq!(rf4_bypasses(&[file("mod.rs", &unchecked)]).len(), 1, "no authority check");
+        assert_eq!(
+            rf4_bypasses(&[file("mod.rs", &unchecked)]).len(),
+            1,
+            "no authority check"
+        );
         let late = arm_ok.replace(
             "cluster::caller::authorize(x)?; self.propose_local(r, f, i)",
             "self.propose_local(r, f, i); cluster::caller::authorize(x)?;",
         );
-        assert_eq!(rf4_bypasses(&[file("mod.rs", &late)]).len(), 1, "the check after the proposal");
+        assert_eq!(
+            rf4_bypasses(&[file("mod.rs", &late)]).len(),
+            1,
+            "the check after the proposal"
+        );
         let quiet = "// node.raft.propose(req)\n#[cfg(test)]\nfn t() { node.raft.propose(req) }";
         assert!(
             rf4_bypasses(&[file("mod.rs", arm_ok), file("gc.rs", quiet)]).is_empty(),
