@@ -983,7 +983,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::BLOCKS));
     let Some(Body::Status(st)) = slot(s, app, "status", "azctl-overview-status", &mut col).map(|d| &d.body) else {
         // no data: on dev the sidebar's light says why and starts it; elsewhere how far Setup is
-        if s.env_or_dev() == "dev" {
+        if s.env_kind().is_dev() {
             col.add_child(pending(s, "status", "azctl-overview-status"));
         } else {
             col.add_child(overview_env(s, app));

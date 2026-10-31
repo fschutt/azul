@@ -317,19 +317,31 @@ pub fn env_name(name: &str) -> String {
     )
 }
 
-/// The secret `name`: its environment variable, else the key store (a signing key unlocked
-/// for an operation that signs).
+/// The variable that stands in for the keychain's `name` ([`env_name`]); none for a live entry
+/// (`live/...`, K10-4): live reads its own store, its signing keys behind the unlock prompt.
+fn stand_in(name: &str) -> Option<String> {
+    let live = name
+        .split_once('/')
+        .is_some_and(|(env, _)| super::env::Env::of(env).is_live());
+    if live {
+        return None;
+    }
+    crate::ctx::var(env_name(name)).ok()
+}
+
+/// The secret `name`: its environment variable (not live's, [`stand_in`]), else the key store (a
+/// signing key unlocked for an operation that signs).
 pub fn get(name: &str) -> Option<String> {
-    if let Ok(v) = crate::ctx::var(env_name(name)) {
+    if let Some(v) = stand_in(name) {
         return Some(v);
     }
     keyring().get(name)
 }
 
-/// The public half of the signing key `name` (from its environment variable, else the key
-/// store), never asking anyone: what checks a signature.
+/// The public half of the signing key `name` (from its environment variable, not live's, else the
+/// key store), never asking anyone: what checks a signature.
 pub fn public(name: &str) -> Option<String> {
-    if let Ok(v) = crate::ctx::var(env_name(name)) {
+    if let Some(v) = stand_in(name) {
         return public_half(name, &v);
     }
     keyring().public(name)

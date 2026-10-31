@@ -82,7 +82,8 @@ impl Channels {
     /// The channels of `env` on this machine.
     pub fn for_env(cfg: &CtlConfig, env: &str) -> Channels {
         let get = |s: Source<'_>| match s {
-            Source::Env(var) => crate::ctx::var(var).ok(),
+            // live's channels are its own, never a stand-in from the shell
+            Source::Env(var) => super::env::var(super::env::Env::of(env), var),
             Source::Keychain(name) => keychain::get(&secret_name(env, name)),
             Source::Secret(file, key) => secrets::provider(cfg, env, file, key),
             Source::Config => cfg.envs.get(env).and_then(|e| e.healthchecks_ping.clone()),

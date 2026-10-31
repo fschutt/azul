@@ -18,6 +18,8 @@ pub use super::archive::{ArchiveRow, ReviewDoc, ReviewRow, VerifiedExport, CONTA
 pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
+/// The kind of environment a run acts on (dev, trial, live): what every decision asks.
+pub use super::env::Env;
 /// `block placement`: every block's (or one block's) placement and its warnings.
 pub use super::fleet::{BlockPlacement, PlacementDoc};
 /// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
@@ -128,7 +130,7 @@ where
         super::http::init()?;
         super::dev::check_port_base()?;
         let cfg = super::config::CtlConfig::load()?;
-        let env = super::env_of(&cfg, &env);
+        let env = super::env_of(&cfg, &env)?;
         f(cfg, env).await
     });
     answer.map_err(|h| match h {
@@ -182,7 +184,7 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
 /// The secrets the commands on `env` use: the local environment's are its own throwaway repo and
 /// test identity, as the CLI's `secrets` commands take them.
 pub(super) fn secrets_env(env: &str) {
-    if super::dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         super::dev::dev_secret_env_public();
     }
 }
@@ -385,9 +387,6 @@ pub fn setup_turso_create(
 ) -> Result<Action, Failure> {
     let (org, database, group) = (org.to_string(), database.to_string(), group.to_string());
     call(io, env, move |mut cfg, env| async move {
-        if let Some(m) = super::config::live_turso_vars_refusal(&env) {
-            return Err(super::out::err(super::out::USAGE, m));
-        }
         let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         if api_token.trim().is_empty() && !dry_run {
             return Err(super::out::err(
@@ -400,7 +399,7 @@ pub fn setup_turso_create(
             org: org.trim().to_string(),
             database: database.trim().to_string(),
             // a stand-in for Turso's Platform API (the tests', a local one)
-            base: super::config::turso_var(&env, "AZLIN_TURSO_PLATFORM_API"),
+            base: super::env::var(super::env::Env::of(&env), "AZLIN_TURSO_PLATFORM_API"),
         };
         super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
     })
@@ -969,7 +968,7 @@ pub fn map_key(io: Io, env: Option<&str>, create: bool) -> Result<KeyState, Fail
 /// servers' heartbeats. The caller keeps a [`Tracker`] for the rate and the time to go.
 pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> {
     call(io, env, |cfg, env| async move {
-        if super::dev::is_dev(&env) {
+        if super::env::Env::of(&env).is_dev() {
             return super::rebalance::rebalance().await;
         }
         let ctl = super::ctl_for(&cfg, &env).await?;

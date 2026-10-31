@@ -299,7 +299,7 @@ async fn gate_with(ctl: &Ctl, applying: bool) -> anyhow::Result<Gated> {
 /// later epoch's (the squash's path before there is one).
 pub(crate) async fn gate_at(ctl: &Ctl, applying: bool, ours: (i64, i64)) -> anyhow::Result<Gated> {
     let found = found(ctl).await?;
-    let local = super::dev::is_dev(&ctl.env);
+    let local = super::env::Env::of(&ctl.env).is_dev();
     if found == Found::Empty {
         if local {
             ctl.apply_schema().await?;

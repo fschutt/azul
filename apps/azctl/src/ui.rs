@@ -923,7 +923,7 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
 /// `true` = alert.
 fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
     // a stopped local environment is no error: the light says it, and nothing of it can load
-    let resting = s.env_or_dev() == "dev" && !s.light().state.runs();
+    let resting = s.env_kind().is_dev() && !s.light().state.runs();
     let failed = !resting && page.fetches(&s.filters).iter().any(|f| {
         s.slots
             .get(&f.key)

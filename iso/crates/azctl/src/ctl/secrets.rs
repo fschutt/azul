@@ -807,7 +807,7 @@ pub async fn push(
     target: PushTarget,
     dry_run: bool,
 ) -> anyhow::Result<()> {
-    if super::dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         return Err(out::err(
             out::REFUSED,
             "the local environment runs its own token server and watcher: nothing to send to Cloudflare",
@@ -1186,7 +1186,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     let gens = ctl.generations().await.unwrap_or_default();
     let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS;
     let generations = generation_states(&gens, t, overlap);
-    let pending = !super::dev::is_dev(env) && next.is_some();
+    let pending = !super::env::Env::of(env).is_dev() && next.is_some();
     let mut block_secrets = Vec::new();
     for b in ctl.blocks().await? {
         let rows = ctl
@@ -1586,7 +1586,7 @@ pub async fn rotate(
             format!("{name}: rotate it at the provider, then `azctl secrets set {env}/<file>.<key> <value>`"),
         ));
     }
-    let dev = super::dev::is_dev(env);
+    let dev = super::env::Env::of(env).is_dev();
     let ctl = if dev {
         super::dev::dev_ctl(&super::dev::load_dev()?)
     } else {
@@ -1798,7 +1798,7 @@ pub async fn issuer_keys(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let year = year.unwrap_or_else(this_year);
-    let dev = super::dev::is_dev(env);
+    let dev = super::env::Env::of(env).is_dev();
     let token_json = super::dev::state_dir().join("token").join("token.json");
     let (mut state, store) = if dev {
         super::dev::load_dev()?;
@@ -1909,7 +1909,8 @@ pub async fn issuer_keys(
     Ok(a)
 }
 
-/// A provider secret for `ctl` commands: the secrets repo first, then `AZLIN_SECRET_<ENV>_<FILE>_<KEY>`.
+/// A provider secret for `ctl` commands: `AZLIN_SECRET_<ENV>_<FILE>_<KEY>` outside live (CI, the
+/// tests), then the secrets repo. Live reads only its secrets repo (K10-4).
 pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<String> {
     let var = format!(
         "AZLIN_SECRET_{}_{}_{}",
@@ -1917,8 +1918,10 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
         file.to_ascii_uppercase().replace('-', "_"),
         key.to_ascii_uppercase()
     );
-    if let Ok(v) = crate::ctx::var(&var) {
-        return Some(v);
+    if !super::env::Env::of(env).is_live() {
+        if let Ok(v) = crate::ctx::var(&var) {
+            return Some(v);
+        }
     }
     get(cfg, &format!("{env}/{file}.{key}"))
         .ok()

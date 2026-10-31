@@ -201,12 +201,13 @@ impl Drop for HeldLease {
 impl Ctl {
     /// Connects with the environment's Turso URL and the ctl token from the keychain (or the env vars).
     pub fn connect(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
-        // live takes no AZLIN_TURSO_* variable, and says so (n10)
-        if let Some(m) = super::config::live_turso_vars_refusal(env) {
+        // live takes no AZLIN_TURSO_* variable, and says so (n10, [`super::env::live_refusal`])
+        let kind = super::env::Env::of(env);
+        if let Some(m) = super::env::live_refusal(kind) {
             return Err(super::out::err(super::out::USAGE, m));
         }
         let url = cfg.turso_url(env).ok_or_else(|| {
-            let or_var = if env == "live" {
+            let or_var = if kind.is_live() {
                 ""
             } else {
                 " or set AZLIN_TURSO_URL"
@@ -1007,8 +1008,10 @@ impl Ctl {
     /// adoption. Also whether this is dev.
     fn adoption(&self, first: bool) -> (bool, bool) {
         let marker = secret_name(&self.env, ROWS_ADOPTED);
-        let dev = super::dev::is_dev(&self.env);
-        let forced = crate::ctx::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
+        let dev = super::env::Env::of(&self.env).is_dev();
+        // live never adopts on a variable left in a shell (K10-6)
+        let forced = super::env::var(super::env::Env::of(&self.env), "AZLIN_ADOPT_ROWS")
+            .is_some_and(|v| v == "1");
         (
             first || dev || forced || keychain::get(&marker).is_none(),
             dev,
@@ -1099,7 +1102,7 @@ impl Ctl {
         // activation (a pool refill, an approval) lands with the previous generation's signature
         // after the pass above; the keychain keeps only the new master, so no later signing could
         // take it, and the nodes would refuse it once the previous generation retires
-        let wait = sign_again_secs(super::dev::is_dev(&self.env));
+        let wait = sign_again_secs(super::env::Env::of(&self.env).is_dev());
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
         let late = self.sign_rows(&held, next, false).await?;
         let macs = &late.token_rows;

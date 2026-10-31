@@ -115,7 +115,7 @@ fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
 pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Result<Action> {
     let r = remote(cfg, env, &o)?;
     let (k, m) = super::control::parse_layout(&o.layout)?;
-    let in_dev = dev::is_dev(env);
+    let in_dev = super::env::Env::of(env).is_dev();
     // the provider that creates the block's servers, with their type and location (the dev
     // environment starts local processes instead)
     let servers = if in_dev {
@@ -374,11 +374,13 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
     {
         ctl.bucket_create(&bucket, &block, 10_000_000_000, false, 14)
             .await?;
-        tokio::time::sleep(std::time::Duration::from_secs(if dev::is_dev(&ctl.env) {
-            3
-        } else {
-            20
-        }))
+        tokio::time::sleep(std::time::Duration::from_secs(
+            if super::env::Env::of(&ctl.env).is_dev() {
+                3
+            } else {
+                20
+            },
+        ))
         .await;
     }
     let master = ctl.token_master()?;

@@ -68,7 +68,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     };
     // the local environment's servers all stand on this computer: there is no datacenter to
     // spread over, so its placement is no warning
-    let local = s.env_or_dev() == "dev";
+    let local = s.env_kind().is_dev();
     let warnings = if local { Vec::new() } else { placement_warnings(st, p) };
     let mut head = Vec::new();
     if local {

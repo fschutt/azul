@@ -190,7 +190,7 @@ pub async fn cert_state(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         .first()
         .map(|r| r.str("value"))
         .filter(|v| !v.trim().is_empty());
-    let zone_token = super::dev::is_dev(env)
+    let zone_token = super::env::Env::of(env).is_dev()
         || super::secrets::provider(cfg, env, "token-server", "challenge_zone_token")
             .is_some_and(|t| !t.trim().is_empty());
     Ok(CertState {
@@ -224,7 +224,7 @@ pub async fn cert_zone_set(cfg: &mut CtlConfig, env: &str, zone: &str) -> anyhow
     }
     let key = |name: &str| format!("envs.{env}.worker_vars.token-server.{name}");
     cfg.set(&key("CHALLENGE_ZONE"), &zone)?;
-    if !super::dev::is_dev(env) {
+    if !super::env::Env::of(env).is_dev() {
         let api = super::providers::Api::new(cfg.clone(), env.to_string(), false);
         let found = api
             .call(

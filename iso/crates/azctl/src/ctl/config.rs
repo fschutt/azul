@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::env::Env;
 use super::keychain;
 
 /// Writes a file only its owner reads (created 0600 on unix, before its first byte): a new file
@@ -235,23 +236,25 @@ impl CtlConfig {
         self.envs.get(env).cloned().unwrap_or_default()
     }
 
-    /// `AZLIN_TURSO_URL` wins (CI) outside live ([`turso_var`]), then the environment's config.
+    /// `AZLIN_TURSO_URL` wins (CI) outside live ([`super::env::var`]), then the environment's
+    /// config.
     pub fn turso_url(&self, env: &str) -> Option<String> {
-        turso_var(env, "AZLIN_TURSO_URL").or_else(|| self.env_config(env).turso_url)
+        super::env::var(Env::of(env), "AZLIN_TURSO_URL").or_else(|| self.env_config(env).turso_url)
     }
 
     pub fn turso_token(&self, env: &str) -> Option<String> {
-        turso_var(env, "AZLIN_TURSO_TOKEN")
+        super::env::var(Env::of(env), "AZLIN_TURSO_TOKEN")
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
 
     /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
-    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then the built-in
-    /// [`default_domain`]. One answer for every command (`node provision`, `overflow up`,
-    /// `lb sync`, `dns rdns`, `cert status`).
+    /// `AZLIN_DOMAIN` wins (CI, a local stack) outside live (K10-3: never a live node's hostname
+    /// or DNS records), then the environment's `domain`, then the built-in [`default_domain`]. One
+    /// answer for every command (`node provision`, `overflow up`, `lb sync`, `dns rdns`,
+    /// `cert status`).
     pub fn domain(&self, env: &str) -> String {
         domain_from(
-            crate::ctx::var("AZLIN_DOMAIN").ok().as_deref(),
+            super::env::var(Env::of(env), "AZLIN_DOMAIN").as_deref(),
             self.env_config(env).domain.as_deref(),
             env,
         )
@@ -421,10 +424,10 @@ fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String
 /// nodes get their own certificates, so no production name shows in a local log), or the trial's
 /// for every other one.
 pub fn default_domain(env: &str) -> &'static str {
-    match env {
-        "live" => "s3.azlin.io",
-        super::dev::DEV_ENV => super::testing::acme_mock::LOCAL_DOMAIN,
-        _ => "s3-trial.azlin.io",
+    match Env::of(env) {
+        Env::Live => "s3.azlin.io",
+        Env::Dev => super::testing::acme_mock::LOCAL_DOMAIN,
+        Env::Trial => "s3-trial.azlin.io",
     }
 }
 
@@ -470,45 +473,6 @@ pub fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
     Ok(matches!(a.as_str(), "y" | "Y" | "yes"))
 }
 
-/// The variables that point a run at another control database or another Turso Platform API.
-pub const TURSO_VARS: [&str; 3] = [
-    "AZLIN_TURSO_URL",
-    "AZLIN_TURSO_TOKEN",
-    "AZLIN_TURSO_PLATFORM_API",
-];
-
-/// `name` (one of [`TURSO_VARS`]) for a run of `env`: every environment but live takes it (CI,
-/// the tests, a local sqld). Live connects only to what its configuration and keychain hold, so a
-/// variable left in a shell cannot point it elsewhere unnoticed (ENTERPRISE27 n10); a live run
-/// that finds one set refuses ([`live_turso_vars_refusal`]). `azctl init live --non-interactive`
-/// still reads them: it stores them where `config show` names them.
-pub fn turso_var(env: &str, name: &str) -> Option<String> {
-    if env == "live" {
-        return None;
-    }
-    crate::ctx::var(name).ok()
-}
-
-/// Why a live run refuses: one of [`TURSO_VARS`] is set. Said, not passed over in silence: whoever
-/// set it meant something else to happen.
-pub fn live_turso_vars_refusal(env: &str) -> Option<String> {
-    if env != "live" {
-        return None;
-    }
-    let set: Vec<&str> = TURSO_VARS
-        .into_iter()
-        .filter(|v| crate::ctx::var(v).is_ok())
-        .collect();
-    if set.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{} set: live connects only to the control database its configuration names, with the \
-         keychain's token. Unset it for live; `azctl init live` changes what live uses",
-        set.join(", ")
-    ))
-}
-
 /// `azctl init`: the interactive first-time setup. Asks for everything the Turso setup needs and stores
 /// the secrets in the keychain, the rest in `ctl.toml`.
 pub async fn init_interactive(
@@ -524,7 +488,7 @@ pub async fn init_interactive(
         None => prompt("Environment to set up (trial | live)", Some(&cfg.env))?,
     };
     anyhow::ensure!(
-        env == "trial" || env == "live",
+        [super::env::TRIAL, super::env::LIVE].contains(&env.as_str()),
         "environment must be trial or live"
     );
     let mut e = cfg.env_config(&env);
@@ -664,7 +628,7 @@ pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
         token_url: d.token_url.clone(),
         state_dir: super::dev::state_dir().to_string_lossy().to_string(),
     });
-    let turso_url = if super::dev::is_dev(env) {
+    let turso_url = if Env::of(env).is_dev() {
         dev.as_ref().map(|d| d.control_url.clone())
     } else {
         cfg.turso_url(env)

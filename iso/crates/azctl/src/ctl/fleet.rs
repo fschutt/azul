@@ -1401,7 +1401,7 @@ async fn provision_steps(
     let net = server_net(api, &provider, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
     let platform = super::secrets::turso_platform(cfg, env);
-    let local = local_sqld(cfg.turso_url(env).as_deref()) || super::dev::is_dev(env);
+    let local = local_sqld(cfg.turso_url(env).as_deref()) || super::env::Env::of(env).is_dev();
     let has_seed = local && super::control::jwt_seed(env).is_some();
     let node_token = match node_token_source(platform.is_some(), has_seed) {
         Ok(TokenSource::Platform) => match &platform {
@@ -2180,7 +2180,7 @@ pub fn copied_headers(got: &[(String, String)]) -> (String, Vec<(String, String)
 /// default elsewhere), so every node refuses writes, plus the time a write that began before may
 /// take to commit. ARCH27 K1-7: it said 30 s for "two polls of 10 s" while nodes poll every 30 s.
 pub fn freeze_secs(env: &str) -> u64 {
-    if super::dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         2 * super::dev::DEV_POLL_SECS + 2
     } else {
         2 * azinit::s3d::poll_interval(None).as_secs() + 10
@@ -3260,7 +3260,7 @@ pub fn provision_firewall(
 ) -> Result<azlin_proto::node_toml::Firewall, String> {
     // an empty admin_from opens the admin port to everyone in a dev build, to nobody in a release
     // build (which also keeps the firewall on, OD6): never written outside the local stack
-    if admin_from.is_empty() && (enabled || !super::dev::is_dev(env)) {
+    if admin_from.is_empty() && (enabled || !super::env::Env::of(env).is_dev()) {
         return Err(format!(
             "no envs.{env}.admin_from: a node's admin port is open only to the operator's ranges, \
              and a release build keeps its firewall on. Name where the operator works from \

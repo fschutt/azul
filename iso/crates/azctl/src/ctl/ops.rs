@@ -201,12 +201,12 @@ fn opt_str(r: &BTreeMap<String, String>, c: &str) -> Option<String> {
 
 impl Ops {
     pub fn new(cfg: CtlConfig, env: String) -> anyhow::Result<Ops> {
-        let ctl = if dev::is_dev(&env) {
+        let ctl = if super::env::Env::of(&env).is_dev() {
             dev::dev_ctl(&dev::load_dev()?)
         } else {
             Ctl::connect(&cfg, &env)?
         };
-        let down_secs = if dev::is_dev(&env) {
+        let down_secs = if super::env::Env::of(&env).is_dev() {
             30
         } else {
             HEARTBEAT_DOWN_SECS
@@ -223,7 +223,7 @@ impl Ops {
     /// The admin endpoint of a node: the dev environment knows its ports; elsewhere `<host>:9100`.
     /// Always `https://`: the admin port speaks TLS only (ENTERPRISE27 B01).
     pub fn admin_url(&self, n: &Node) -> String {
-        if dev::is_dev(&self.env) {
+        if super::env::Env::of(&self.env).is_dev() {
             if let Ok(d) = dev::load_dev() {
                 if let Some(dn) = d.nodes.iter().find(|x| x.name == n.name) {
                     return format!("https://127.0.0.1:{}", dn.admin);
@@ -253,7 +253,7 @@ impl Ops {
     /// address or key does not collect the token. The address and the key the TLS connection must
     /// meet are the row's as read and checked here. Any row while Turso has no generation yet.
     pub async fn checked_admin(&self, n: &Node) -> Result<AdminEndpoint, String> {
-        if dev::is_dev(&self.env) {
+        if super::env::Env::of(&self.env).is_dev() {
             return AdminEndpoint::new(self.admin_url(n), &n.sign_pubkey);
         }
         let sql = "select * from nodes where id = ?";
@@ -273,7 +273,7 @@ impl Ops {
     }
 
     pub fn admin_token(&self, n: &Node) -> Option<String> {
-        if dev::is_dev(&self.env) {
+        if super::env::Env::of(&self.env).is_dev() {
             if let Ok(d) = dev::load_dev() {
                 return d
                     .nodes

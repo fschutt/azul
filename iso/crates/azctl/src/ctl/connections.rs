@@ -205,7 +205,7 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
             },
         });
     }
-    let lb = if dev::is_dev(&ops.env) {
+    let lb = if super::env::Env::of(&ops.env).is_dev() {
         dev_lb(&ops.http).await
     } else {
         Lb {

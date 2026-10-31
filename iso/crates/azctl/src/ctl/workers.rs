@@ -521,7 +521,7 @@ fn result(v: &Value) -> &Value {
 pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
     let mut doc = WorkersDoc {
         env: env.to_string(),
-        local: super::dev::is_dev(env),
+        local: super::env::Env::of(env).is_dev(),
         ..WorkersDoc::default()
     };
     if doc.local {
@@ -625,7 +625,7 @@ pub fn deployed_build(settings: &Value) -> Option<String> {
 /// What a change needs from the secrets store: Cloudflare's account id (the token comes with
 /// each call).
 fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
-    if super::dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         return Err(out::err(
             out::REFUSED,
             "the local environment runs its own token server and watcher: nothing to deploy",
@@ -732,7 +732,7 @@ pub async fn deploy(
     })?;
     // the token server's limits across isolates (M03): live is not deployed without them
     let missing = missing_rate_limits(worker, &c);
-    if env == "live" && !missing.is_empty() {
+    if super::env::Env::of(env).is_live() && !missing.is_empty() {
         return Err(out::err(
             out::NOT_CONFIGURED,
             format!(
@@ -862,8 +862,8 @@ async fn upload(
         )
     })?;
     let path = format!("/accounts/{acct}/workers/scripts/{}", c.script);
-    let mock = crate::ctx::var("AZLIN_PROVIDER_API")
-        .ok()
+    // live never uploads to a stand-in from the shell (K10-2)
+    let mock = super::env::var(super::env::Env::of(env), "AZLIN_PROVIDER_API")
         .filter(|m| !m.trim().is_empty());
     let url = super::providers::call_url(&cloudflare(), mock.as_deref(), &path);
     let boundary = format!("azctl-{build}");

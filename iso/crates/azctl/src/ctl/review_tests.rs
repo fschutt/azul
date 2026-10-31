@@ -980,7 +980,7 @@ fn creds_mint_from_the_environment_the_document_names() {
         !a.contains("dev::dev_json_path().exists() && env.is_none()"),
         "a running dev stack must not stand in for trial or live: {a}"
     );
-    assert!(a.contains("dev::is_dev(&e)"), "{a}");
+    assert!(a.contains("env::Env::of(&e).is_dev()"), "{a}");
 }
 
 #[test]

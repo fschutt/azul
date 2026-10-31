@@ -277,7 +277,7 @@ pub fn statuses(s: &AzCtl) -> Vec<(Screen, StepStatus)> {
 /// One screen's status from what the window holds.
 #[must_use]
 pub fn status_of(s: &AzCtl, sc: Screen) -> StepStatus {
-    let local = s.env_or_dev() == "dev";
+    let local = s.env_kind().is_dev();
     match sc {
         Screen::Boot => crate::golive_boot::status(boot_doc(s)),
         Screen::Certs => crate::golive_certs::status(cert_state(s)),

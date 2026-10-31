@@ -635,7 +635,7 @@ pub fn is_stop(label: &str) -> bool {
 /// something to write, and the way back nothing to undo).
 #[must_use]
 pub fn everywhere(env: Option<&str>, quick: Option<&DevStatusDoc>) -> bool {
-    env == Some("dev")
+    env.is_some_and(|e| azctl::api::Env::of(e).is_dev())
         && quick
             .and_then(|d| d.apps_config.as_ref())
             .is_some_and(|a| a.names_local)

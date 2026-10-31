@@ -214,9 +214,11 @@ struct Creds {
 
 impl Api {
     pub fn new(cfg: CtlConfig, env: String, dry_run: bool) -> Api {
-        let fixtures = crate::ctx::var("AZLIN_PROVIDER_FIXTURES").ok();
-        let mock = crate::ctx::var("AZLIN_PROVIDER_API").ok();
-        let dev = super::dev::is_dev(&env);
+        // live never sends its credentials to a stand-in from the shell (K10-2)
+        let kind = super::env::Env::of(&env);
+        let fixtures = super::env::var(kind, "AZLIN_PROVIDER_FIXTURES");
+        let mock = super::env::var(kind, "AZLIN_PROVIDER_API");
+        let dev = kind.is_dev();
         let pick = pick_transport(fixtures, mock.clone(), dry_run, dev);
         let reads = if pick == Pick::DryRun && dry_run {
             read_through(mock, dev).map(transport_of)
@@ -1722,6 +1724,27 @@ mod tests {
             "no challenge zone: the operator's CNAMEs stay"
         );
         assert!(same_name("N1.s3.example.", "n1.s3.example"));
+    }
+
+    /// K10-2: `AZLIN_PROVIDER_API` or `AZLIN_PROVIDER_FIXTURES` left in a shell never takes a
+    /// live run's calls (and the credentials they carry); trial and dev still take them.
+    #[test]
+    fn k10_2_a_live_run_never_sends_to_a_stand_in_from_the_shell() {
+        azinit::util::install_crypto_provider();
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_PROVIDER_API", MOCK)
+            .with_var("AZLIN_PROVIDER_FIXTURES", "fx");
+        let (_run, _entered) = crate::ctx::begin(io);
+        let live = Api::new(CtlConfig::default(), "live".into(), false);
+        assert!(
+            matches!(live.transport, Transport::Live { .. }),
+            "live calls its providers"
+        );
+        let trial = Api::new(CtlConfig::default(), "trial".into(), false);
+        assert!(
+            matches!(&trial.transport, Transport::Fixtures { dir } if dir == &PathBuf::from("fx")),
+            "trial takes the fixtures"
+        );
     }
 
     #[test]

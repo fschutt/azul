@@ -28,6 +28,8 @@ pub use super::paysetup::{
 pub use super::workers::{
     SecretRow as WorkerSecret, Worker, WorkerState, WorkersDoc, DOMAIN_KEY as WORKER_DOMAIN_KEY,
 };
+/// A payment provider's mode (`test`, `live`): its own switch, not the environment's.
+pub use azlin_token::providers::Mode as PayMode;
 
 use super::api::{call, secrets_env, Action, Failure};
 use crate::ctx::Io;

@@ -30,6 +30,7 @@ use azinit::util::now;
 
 use super::config::{config_dir, secret_name};
 use super::control::Ctl;
+use super::env::Env;
 use super::keychain;
 use super::out::{self, Action};
 
@@ -1392,7 +1393,7 @@ pub async fn apply(
         ));
     }
     let (ev, mut promoted, waits) = promote_waiting(ctl, env, &mut d).await?;
-    if dev_skip_burnin && env == "dev" {
+    if dev_skip_burnin && Env::of(env).is_dev() {
         // the dev stack's process-mode "disks" are directories: nothing to burn in
         for k in d
             .map
@@ -1406,11 +1407,11 @@ pub async fn apply(
     }
     let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
     // the disks the skip did not take in say why they stay in burn-in
-    if !(dev_skip_burnin && env == "dev") {
+    if !(dev_skip_burnin && Env::of(env).is_dev()) {
         plan.warnings.extend(waits);
     }
     if dev_skip_burnin {
-        if env != "dev" {
+        if !Env::of(env).is_dev() {
             return Err(out::err(
                 out::REFUSED,
                 "--dev-skip-burnin is for the dev environment's process-mode disks only",
@@ -1476,7 +1477,7 @@ pub async fn apply(
     }
     let key = match map_key(env) {
         Some(k) => k,
-        None if env == "dev" => key_init(ctl, env).await?.0,
+        None if Env::of(env).is_dev() => key_init(ctl, env).await?.0,
         None => return Err(out::err(out::NOT_CONFIGURED, "no map key in this keychain: `azctl map key init` (or copy it from the machine that has it)")),
     };
     if key_rows(ctl).await?.is_empty() {

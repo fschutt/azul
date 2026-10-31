@@ -84,7 +84,7 @@ async fn sites(
     }
     let all_nodes = ops.ctl.nodes(None).await?;
     let master = ops.ctl.token_master()?;
-    let dev_env = if dev::is_dev(&ops.env) {
+    let dev_env = if super::env::Env::of(&ops.env).is_dev() {
         dev::load_dev().ok()
     } else {
         None

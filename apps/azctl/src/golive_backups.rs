@@ -30,7 +30,7 @@ pub fn status(doc: Option<&BackupsDoc>, now: i64) -> StepStatus {
     let Some(d) = doc else {
         return golive::unread();
     };
-    if d.env == "dev" {
+    if azctl::api::Env::of(&d.env).is_dev() {
         return StepStatus::not_needed(t("azctl-golive-backups-status-local"));
     }
     if !d.schedule.installed {

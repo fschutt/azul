@@ -93,7 +93,7 @@ fn edit_dev_node(node: &str, change: impl FnOnce(&mut dev::DevNode)) -> anyhow::
 
 /// A second token an unfinished rotation left for `node`.
 pub fn pending_token(env: &str, node: &str) -> Option<String> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         let d = dev::load_dev().ok()?;
         let nd = d.nodes.into_iter().find(|n| n.name == node)?;
         return nd
@@ -106,7 +106,7 @@ pub fn pending_token(env: &str, node: &str) -> Option<String> {
 
 /// Keeps `token` as `node`'s pending token (none: drops it).
 pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result<()> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         let token = token.map(azlin_proto::Secret::from);
         return edit_dev_node(node, |n| n.admin_token_next = token);
     }
@@ -121,7 +121,7 @@ pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result
 /// node.toml (`~/.config/azlin/nodes/<node>.toml`, what `node move` writes back) keeps the hash in
 /// step.
 pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         let token = azlin_proto::Secret::from(token);
         return edit_dev_node(node, |n| {
             n.admin_token = token;
@@ -252,7 +252,7 @@ pub async fn rotate(
     let ops = Ops::new(cfg.clone(), env.to_string())?;
     let nodes = pick_nodes(&ops, node, all).await?;
     let names = names_of(&nodes);
-    let in_dev = dev::is_dev(env);
+    let in_dev = super::env::Env::of(env).is_dev();
     let summary = format!("Rotate the admin token of {names} ({env})");
     let mut a = Action::new("secrets rotate", dry_run, summary);
     a.destructive = true;
@@ -433,7 +433,7 @@ pub async fn anchor(
         let token = if present { "present" } else { "missing" };
         planned.push(json!({"node": name, "admin_url": url, "token": token}));
     }
-    if !dev::is_dev(env) {
+    if !super::env::Env::of(env).is_dev() {
         let copies = "update the copies in ~/.config/azlin/nodes/ (node move writes them back)";
         a.steps.push(copies.into());
     }
@@ -549,7 +549,7 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
     let status = r.status();
     let body: Value = r.json().await.unwrap_or_default();
     anyhow::ensure!(status.is_success(), "{status}: {}", body["error"]);
-    if !dev::is_dev(env) {
+    if !super::env::Env::of(env).is_dev() {
         let keys = toml::Value::Array(vec![toml::Value::String(anchor.to_string())]);
         copy_set(&n.name, "master_keys", keys)?;
     }

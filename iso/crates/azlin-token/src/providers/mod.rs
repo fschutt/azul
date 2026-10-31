@@ -93,6 +93,13 @@ impl Mode {
             Mode::Live => "live",
         }
     }
+
+    /// The mode `name` names (`test`, `live`), as `PROVIDERS` and `azctl payments mode` write it.
+    pub fn parse(name: &str) -> Option<Mode> {
+        [Mode::Test, Mode::Live]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
 }
 
 /// One provider's settings and secrets. Never written to `token.json` and never shown: the secret
@@ -227,15 +234,12 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             format!("PROVIDERS: {item} names no mode (stripe:test or stripe:live)")
         })?;
         let id = id.trim().to_ascii_lowercase();
-        let mode = match mode.trim() {
-            "test" => Mode::Test,
-            "live" => Mode::Live,
-            other => {
-                return Err(format!(
-                    "PROVIDERS: {id}: the mode is test or live, not {other}"
-                ))
-            }
-        };
+        let mode = Mode::parse(mode.trim()).ok_or_else(|| {
+            format!(
+                "PROVIDERS: {id}: the mode is test or live, not {}",
+                mode.trim()
+            )
+        })?;
         let name = |what: &str| format!("PROVIDER_{}_{what}", env_name(&id));
         let secret_key: Secret<String> = set(&name("SECRET_KEY"))
             .ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?

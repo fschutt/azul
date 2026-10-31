@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::control::{self, Ctl};
 
-pub const DEV_ENV: &str = "dev";
+pub const DEV_ENV: &str = super::env::DEV;
 
 /// How often a dev node polls the control database (`[dev] poll_interval_secs`): what the dev
 /// environment's waits on a poll count with (a bucket move's write freeze).
@@ -3030,10 +3030,6 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
     dev_secret_env(&state_dir());
     let jwt = std::fs::read_to_string(state_dir().join("admin.jwt")).ok();
     Ctl::with_token(&dev.control_url, jwt, DEV_ENV)
-}
-
-pub fn is_dev(env: &str) -> bool {
-    env == DEV_ENV
 }
 
 #[cfg(test)]

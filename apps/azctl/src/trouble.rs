@@ -61,7 +61,7 @@ pub fn page_wide(f: &Failure, env: &str) -> bool {
     if outdated(&f.message) {
         return true;
     }
-    let dev = env == "dev";
+    let dev = azctl::api::Env::of(env).is_dev();
     match f.kind.as_str() {
         kinds::NO_ENVIRONMENT => dev,
         kinds::UNREACHABLE => f.peer == Some(Peer::ControlDb) || (dev && f.peer.is_none()),
@@ -76,7 +76,7 @@ pub fn page_wide(f: &Failure, env: &str) -> bool {
 /// The banner of `f` on `env`; `what` names what could not be loaded (a key of the resources).
 #[must_use]
 pub fn banner(what: &str, f: &Failure, env: &str) -> Banner {
-    let dev = env == "dev";
+    let dev = azctl::api::Env::of(env).is_dev();
     let address = f.address.clone().filter(|a| !a.trim().is_empty());
     let host = [("host", Arg::from(address.clone().unwrap_or_default()))];
     let named = [("what", Arg::from(t_label(what)))];

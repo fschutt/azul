@@ -75,7 +75,7 @@ pub fn is_next(st: &DrillState, step: DrillStep, round: usize) -> bool {
 /// The drill's status: passed (the last one, or the one under way), under way, or never run.
 #[must_use]
 pub fn status(doc: Option<&DrillDoc>, env: &str) -> StepStatus {
-    if env == "dev" {
+    if azctl::api::Env::of(env).is_dev() {
         return StepStatus::not_needed(t("azctl-golive-drill-status-local"));
     }
     let Some(d) = doc else {
@@ -259,7 +259,7 @@ fn start_card(s: &AzCtl, app: &RefAny, doc: Option<&DrillDoc>) -> Dom {
 
 /// The screen: the drill under way, else the start.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    if s.env_or_dev() == "dev" {
+    if s.env_kind().is_dev() {
         col.add_child(note(tr("azctl-golive-drill-status-local"), Tone::Muted));
     }
     let _ = golive::slot(s, app, golive::DRILL_KEY, "azctl-golive-section-drill", col);

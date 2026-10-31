@@ -264,7 +264,7 @@ pub fn setups(
 /// The payment providers' setup of `env`. Changes nothing.
 #[must_use]
 pub fn doc(cfg: &CtlConfig, env: &str) -> PaymentsDoc {
-    let local = super::dev::is_dev(env);
+    let local = super::env::Env::of(env).is_dev();
     let vars = workers::config_of(cfg, env, Worker::TokenServer)
         .map(|c| c.vars)
         .unwrap_or_default();
@@ -324,7 +324,7 @@ pub fn set_mode(
     let p = provider(id)
         .ok_or_else(|| out::err(out::USAGE, format!("{id:?} is no payment provider")))?;
     if let Some(m) = mode {
-        if m != "test" && m != "live" {
+        if azlin_token::providers::Mode::parse(m).is_none() {
             return Err(out::err(
                 out::USAGE,
                 format!("the mode is test or live, not {m:?}"),

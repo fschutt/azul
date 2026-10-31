@@ -295,7 +295,7 @@ pub const LOCAL_STEPS: [&str; 9] =
 /// The environment `env` is the local test environment, which sets itself up when it starts.
 #[must_use]
 pub fn sets_itself_up(env: &str) -> bool {
-    env == "dev"
+    azctl::api::Env::of(env).is_dev()
 }
 
 /// The checklist's lines on `env`: on the local test environment the ones it sets up itself.

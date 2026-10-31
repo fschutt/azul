@@ -191,7 +191,7 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
 async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Option<u32>) {
     let configured = cfg.turso_url(env);
     let mut c = ControlState {
-        local: super::fleet::local_sqld(configured.as_deref()) || super::dev::is_dev(env),
+        local: super::fleet::local_sqld(configured.as_deref()) || super::env::Env::of(env).is_dev(),
         token: cfg.turso_token(env).is_some(),
         url: configured,
         ..ControlState::default()
@@ -1056,7 +1056,7 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
         node_tokens: counts.map(|(nodes, tokens, _, _, _)| (tokens, nodes)),
         block_keys: counts.map(|(nodes, _, keys, _, _)| (keys, nodes)),
         block_secrets: counts.map(|(_, _, _, blocks, secrets)| (secrets, blocks)),
-        local: super::dev::is_dev(env),
+        local: super::env::Env::of(env).is_dev(),
     };
     EncryptionDoc {
         env: env.to_string(),

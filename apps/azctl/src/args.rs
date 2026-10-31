@@ -12,7 +12,7 @@
 use azul_appkit::{args::help, AppArgs};
 
 /// The environments azctl knows by itself; its configuration may name more.
-pub const ENVS: [&str; 3] = ["dev", "trial", "live"];
+pub const ENVS: [&str; 3] = [azctl::api::Env::Dev.name(), azctl::api::Env::Trial.name(), azctl::api::Env::Live.name()];
 
 /// Whether `name` can name an environment: letters, digits, `-` and `_`, at most 32.
 #[must_use]

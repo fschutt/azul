@@ -312,7 +312,7 @@ pub fn dashboard_url(
     period: Option<&str>,
     objects: &[String],
 ) -> Option<String> {
-    let live = env == "live";
+    let live = super::env::Env::of(env).is_live();
     let pick = |prefix: &str| {
         period
             .filter(|p| p.starts_with(prefix))
@@ -785,7 +785,7 @@ fn provider_keys(
     env: &str,
     provider: &str,
 ) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
-    if super::dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         let sandbox = super::dev::load_dev()
             .ok()
             .and_then(|d| d.pay_sandbox)
@@ -818,7 +818,7 @@ pub(crate) fn secrets_of(
             format!("no {env}/token-server.provider_{id}_secret_key in the secrets repo"),
         )
     })?;
-    let mode = if env == "live" {
+    let mode = if super::env::Env::of(env).is_live() {
         azlin_token::providers::Mode::Live
     } else {
         azlin_token::providers::Mode::Test
@@ -897,7 +897,7 @@ pub async fn refund(
         )));
     }
     let keys = provider_keys(cfg, env, &provider)?;
-    let providers = Providers::build(keys, super::dev::is_dev(env), "http://127.0.0.1")
+    let providers = Providers::build(keys, super::env::Env::of(env).is_dev(), "http://127.0.0.1")
         .map_err(|e| {
             out::err(
                 out::NOT_CONFIGURED,

@@ -370,7 +370,7 @@ pub async fn add(
     let key = inventory_key_announced(ctl, env).await?;
     let map_key = match map::map_key(env) {
         Some(k) => k,
-        None if env == "dev" || env == "trial" => map::key_init(ctl, env).await?.0,
+        None if !super::env::Env::of(env).is_live() => map::key_init(ctl, env).await?.0,
         None => {
             return Err(out::err(
                 out::NOT_CONFIGURED,

@@ -942,15 +942,22 @@ pub fn local_section(current: Option<&Value>, token: &str, s3: &str, relay: Opti
     Value::Object(map)
 }
 
+/// The apps' profiles (azul-appkit's `Profile::default_for`) by their names, and the token server
+/// each names. AzDrive's names, not azctl's environments ([`super::env`]).
+const PROFILE_TOKENS: [(&[&str], &str); 3] = [
+    (&["local", "dev"], "http://127.0.0.1:8081"),
+    (&["trial"], "https://token-trial.azlin.io"),
+    (&["production", "prod", "live"], "https://token.azlin.io"),
+];
+
 /// The token server a profile names (azul-appkit's `Profile::default_for`); `None`: no profile of
 /// that name.
 pub fn profile_token(profile: &str) -> Option<&'static str> {
-    match profile.trim().to_ascii_lowercase().as_str() {
-        "local" | "dev" => Some("http://127.0.0.1:8081"),
-        "trial" => Some("https://token-trial.azlin.io"),
-        "production" | "prod" | "live" => Some("https://token.azlin.io"),
-        _ => None,
-    }
+    let name = profile.trim().to_ascii_lowercase();
+    PROFILE_TOKENS
+        .iter()
+        .find(|(names, _)| names.contains(&name.as_str()))
+        .map(|(_, token)| *token)
 }
 
 /// The token server the apps use after the file's `section` (its `token`, else its profile's, else

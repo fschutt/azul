@@ -227,7 +227,7 @@ pub fn reason_ok(reason: &str) -> Result<String, String> {
 /// The cash key of `env`: the dev state's `token-cash-key`, else the secrets repo's
 /// `<env>/token-server.cash_key` (what `secrets push token-server` gives the Worker as `CASH_KEY`).
 fn cash_key(cfg: &CtlConfig, env: &str) -> Option<String> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         return dev::cash_key();
     }
     let v = secrets::get(cfg, &format!("{env}/token-server.cash_key")).ok()?;
@@ -236,7 +236,7 @@ fn cash_key(cfg: &CtlConfig, env: &str) -> Option<String> {
 
 /// The webhook secret of `env` (the token server checks `x-provider-signature` with it).
 fn webhook_secret(cfg: &CtlConfig, env: &str) -> Option<String> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         return dev::webhook_secret();
     }
     let v = secrets::get(cfg, &format!("{env}/token-server.webhook_secret")).ok()?;
@@ -245,7 +245,7 @@ fn webhook_secret(cfg: &CtlConfig, env: &str) -> Option<String> {
 
 /// Where `env`'s token server answers: the dev one's address, else `envs.<env>.token_server`.
 fn token_url(cfg: &CtlConfig, env: &str) -> Option<String> {
-    if dev::is_dev(env) {
+    if super::env::Env::of(env).is_dev() {
         return dev::load_dev().ok().map(|d| d.token_url);
     }
     cfg.env_config(env)

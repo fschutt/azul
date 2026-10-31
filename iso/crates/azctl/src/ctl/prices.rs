@@ -1310,7 +1310,7 @@ async fn operator_key(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
             map::key_init(ctl, env).await?;
             Ok(k)
         }
-        None if super::dev::is_dev(env) => Ok(map::key_init(ctl, env).await?.0),
+        None if super::env::Env::of(env).is_dev() => Ok(map::key_init(ctl, env).await?.0),
         None => Err(out::err(
             out::NOT_CONFIGURED,
             "no operator key in this keychain: `azctl map key init` (or copy it from the machine that has it)",
@@ -1407,7 +1407,7 @@ pub async fn apply(
         "hash": row.hash,
         "key_gen": row.key_gen,
         "issuer_keys": keys,
-        "next": (!super::dev::is_dev(env)).then_some("azctl secrets push token-server"),
+        "next": (!super::env::Env::of(env).is_dev()).then_some("azctl secrets push token-server"),
     }));
     Ok(a)
 }

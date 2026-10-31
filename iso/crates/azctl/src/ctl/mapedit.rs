@@ -1298,7 +1298,7 @@ pub fn editor_doc(
         can_undo,
         problems: problems(published, draft, None),
         refused,
-        local: super::dev::is_dev(env),
+        local: super::env::Env::of(env).is_dev(),
     }
 }
 
@@ -1506,7 +1506,7 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
     let cluster = cluster_of(map::load_draft(env)?.as_ref());
     let (mut d, published) = map::draft(ctl, env, &cluster).await?;
     let fingerprint = map::draft_hash(&d);
-    let local = env == super::dev::DEV_ENV;
+    let local = super::env::Env::of(env).is_dev();
     let (ev, mut promoted, _) = map::promote_waiting(ctl, env, &mut d).await?;
     if local {
         for k in d
@@ -1562,7 +1562,7 @@ pub async fn apply(
         link,
         true,
         false,
-        env == super::dev::DEV_ENV,
+        super::env::Env::of(env).is_dev(),
         planned,
     )
     .await

@@ -20,12 +20,11 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
         anyhow::anyhow!("no off-site target: --to, or {env}/offsite.url in the secrets repo")
     })?;
-    let user = crate::ctx::var("AZLIN_OFFSITE_USER")
-        .ok()
-        .or_else(|| from_repo("user"));
-    let password = crate::ctx::var("AZLIN_OFFSITE_PASSWORD")
-        .ok()
-        .or_else(|| from_repo("password"));
+    // live takes its own secrets repo's, never a stand-in from the shell
+    let kind = super::env::Env::of(env);
+    let user = super::env::var(kind, "AZLIN_OFFSITE_USER").or_else(|| from_repo("user"));
+    let password =
+        super::env::var(kind, "AZLIN_OFFSITE_PASSWORD").or_else(|| from_repo("password"));
     // a target under another CA than DigiCert names its roots here (PEM)
     let roots = from_repo("roots").map(|pem| vec![pem]).unwrap_or_default();
     Ok(OffsiteToml {

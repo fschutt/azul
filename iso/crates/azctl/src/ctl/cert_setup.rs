@@ -314,7 +314,7 @@ pub async fn setup(
     let key_b64 = azlin_proto::b64(key.pkcs8());
     let stored = super::secrets::provider(cfg, env, "token-server", "acme_account_key");
     let mut key_set = stored.as_deref() == Some(key_b64.as_str());
-    if !key_set && !o.dry_run && env != super::dev::DEV_ENV {
+    if !key_set && !o.dry_run && !super::env::Env::of(env).is_dev() {
         let path = format!("{env}/token-server.acme_account_key");
         match super::secrets::set(cfg, &path, &key_b64) {
             Ok(()) => {
@@ -325,10 +325,10 @@ pub async fn setup(
         }
     }
     // the dev environment hands its secrets over itself
-    if env == super::dev::DEV_ENV {
+    if super::env::Env::of(env).is_dev() {
         key_set = true;
     }
-    let token_set = env == super::dev::DEV_ENV
+    let token_set = super::env::Env::of(env).is_dev()
         || super::secrets::provider(cfg, env, "token-server", "challenge_zone_token")
             .is_some_and(|t| !t.trim().is_empty());
     let secrets = vec![

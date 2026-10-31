@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::ops::Ops;
 use super::providers::{cloudflare, Api};
-use super::{dev, secrets};
+use super::secrets;
 
 /// One probe: whether it answered and in how many ms.
 #[derive(Debug, Clone, Serialize)]
@@ -480,7 +480,7 @@ pub async fn report(ops: &Ops, o: &NetOpts) -> anyhow::Result<NetDoc> {
     let domain = ops.cfg.domain(&ops.env);
     let mut names = Vec::new();
     let mut reverse_checks = Vec::new();
-    if !dev::is_dev(&ops.env) && !o.no_dns {
+    if !super::env::Env::of(&ops.env).is_dev() && !o.no_dns {
         let cf = cloudflare_records(ops).await;
         if o.node.is_none() {
             for b in &blocks {

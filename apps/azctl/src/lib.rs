@@ -566,10 +566,17 @@ impl AzCtl {
             .unwrap_or(0)
     }
 
+    /// The kind of the environment AzCtl works with (dev until it is known): what every
+    /// decision that differs between dev, trial and live asks, never the name.
+    #[must_use]
+    pub fn env_kind(&self) -> azctl::api::Env {
+        azctl::api::Env::of(self.env_or_dev())
+    }
+
     /// Whether commands run against the live environment.
     #[must_use]
     pub fn is_live(&self) -> bool {
-        self.env.as_deref() == Some("live")
+        self.env.as_deref().is_some_and(|e| azctl::api::Env::of(e).is_live())
     }
 
     /// The slot `key`'s document, if any.
@@ -1665,8 +1672,8 @@ fn after_local_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, kind
     let kit_ref = s.kit.clone();
     match kind {
         ActionKind::DevUseLocal => {
-            if s.env.as_deref() != Some("dev") {
-                let before = s.env.clone().unwrap_or_else(|| "dev".to_string());
+            if !s.env.as_deref().is_some_and(|e| azctl::api::Env::of(e).is_dev()) {
+                let before = s.env_or_dev().to_string();
                 kit::set_value(&kit_ref, info, ENV_BEFORE_LOCAL_KEY, &before);
                 s.env_before_local = Some(before);
             }
@@ -1682,7 +1689,7 @@ fn after_local_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, kind
             let before = s
                 .env_before_local
                 .take()
-                .filter(|e| e != "dev" && args::env_name_ok(e));
+                .filter(|e| !azctl::api::Env::of(e).is_dev() && args::env_name_ok(e));
             if let Some(env) = before {
                 kit::set_value(&kit_ref, info, ENV_KEY, &env);
                 set_env(app, s, info, &env, EnvSource::Setting);

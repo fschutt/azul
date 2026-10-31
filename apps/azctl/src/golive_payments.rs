@@ -5,7 +5,7 @@
 //! and a test of that address. A change takes effect when the token server is deployed again
 //! (Cloud services).
 
-use azctl::api::{PaymentsDoc, ProviderSetup, WebhookTest, WebhookVerdict, PAY_PROVIDERS};
+use azctl::api::{PayMode, PaymentsDoc, ProviderSetup, WebhookTest, WebhookVerdict, PAY_PROVIDERS};
 use azul::prelude::*;
 
 use crate::golive::{self, field, secret_field, Call, GAct, GField, Reply, Screen, StepStatus};
@@ -117,8 +117,8 @@ pub fn public_input(typed: &str) -> Result<String, String> {
 /// A mode in words.
 #[must_use]
 pub fn mode_words(mode: &str) -> String {
-    t(match mode {
-        "live" => "azctl-golive-pay-mode-live",
+    t(match PayMode::parse(mode) {
+        Some(PayMode::Live) => "azctl-golive-pay-mode-live",
         _ => "azctl-golive-pay-mode-test",
     })
 }
@@ -181,7 +181,7 @@ fn provider_card(s: &AzCtl, app: &RefAny, id: &'static str, what: &'static [&'st
     let mode = p.and_then(|p| p.mode.as_deref());
     let mut body = vcol("gap: 8px; min-width: 0px;", Vec::new());
     let mode_badge = match mode {
-        Some(m) => badge(mode_words(m), if m == "live" { Tone::Ok } else { Tone::Warn }),
+        Some(m) => badge(mode_words(m), if PayMode::parse(m) == Some(PayMode::Live) { Tone::Ok } else { Tone::Warn }),
         None => badge(t("azctl-golive-pay-off"), Tone::Muted),
     };
     body.add_child(form_row(vec![

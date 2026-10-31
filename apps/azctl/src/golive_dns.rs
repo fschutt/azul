@@ -84,7 +84,7 @@ fn rdns_card(s: &AzCtl, app: &RefAny) -> Dom {
 
 /// The screen: the records, the reverse DNS.
 pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    if s.env_or_dev() == "dev" {
+    if s.env_kind().is_dev() {
         col.add_child(note(tr("azctl-golive-dns-status-local"), Tone::Muted));
         return;
     }
