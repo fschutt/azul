@@ -1,6 +1,6 @@
 //! [`super::Platform`]: decided once, and the only place that asks the probes.
 
-use std::path::{Path, PathBuf};
+use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
 
 use super::{Decided, Platform};
 
@@ -49,104 +49,88 @@ fn k10_platform_is_decided_once_for_the_whole_run() {
     assert_eq!(first, Platform::Process);
 }
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
-            sources(&p, out);
-        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
-            out.push(p);
-        }
-    }
-}
-
-/// The probe a line of source asks itself, if any: whether s3d runs under init (its own
-/// `under_init()`, the parent's pid, init's request directory), whether this process is PID 1,
-/// whether the disks are virtual.
-fn probes_the_platform(code: &str) -> Option<&'static str> {
-    let bare_under_init = code
-        .match_indices("under_init()")
-        .any(|(at, _)| !code[..at].ends_with('.') && !code[..at].ends_with("fn "));
-    if bare_under_init {
-        return Some("under_init()");
-    }
-    [
-        "virtual_disks()",
-        "set_virtual_disks(",
-        "parent_id()",
-        "process::id() == 1",
-        "CONFIG_DIR).is_dir()",
+/// The platform probes, each with the lines it must find and the lines it must not (the shared
+/// gate of `azlin_proto::pins::gate`).
+fn probes() -> Vec<Needle> {
+    vec![
+        Needle::line(
+            "under_init()",
+            |l| {
+                // a free call: no method (`.under_init()`), no longer name (`probe_under_init()`),
+                // no declaration
+                l.match_indices("under_init()")
+                    .filter(|(at, _)| {
+                        let before = &l[..*at];
+                        !before.ends_with(|c: char| c == '.' || c == '_' || c.is_alphanumeric())
+                            && !before.ends_with("fn ")
+                    })
+                    .count()
+            },
+            &[
+                "    if under_init() {}",
+                "    if super::upgrade::under_init() {}",
+            ],
+            &[
+                "    if Platform::current().under_init() {}",
+                "    pub fn under_init() -> bool { false }",
+                "    fn probe_under_init() -> bool { false }",
+            ],
+        ),
+        Needle::line(
+            "virtual disks",
+            |l| l.matches("virtual_disks()").count() + l.matches("set_virtual_disks(").count(),
+            &[
+                "    let v = virtual_disks();",
+                "    set_virtual_disks(true);",
+            ],
+            &["    let v = Platform::current().disks_are_hardware();"],
+        ),
+        Needle::text(
+            "parent_id()",
+            &["    if std::os::unix::process::parent_id() != 1 {}"],
+            &["    let me = std::process::id();"],
+        ),
+        Needle::text(
+            "process::id() == 1",
+            &["    if std::process::id() == 1 {}"],
+            &["    if super::platform::this_process_is_init() {}"],
+        ),
+        Needle::text(
+            "CONFIG_DIR).is_dir()",
+            &["    let i = std::path::Path::new(super::admin::CONFIG_DIR).is_dir();"],
+            &["    let p = std::path::Path::new(super::admin::CONFIG_DIR).join(\"x\");"],
+        ),
     ]
-    .into_iter()
-    .find(|n| code.contains(n))
 }
 
-/// The gate's own needles: one planted line each is found, the platform's own answers are not.
-#[test]
-fn k10_platform_grep_gate_finds_every_needle_it_names() {
-    for planted in [
-        "if !upgrade::under_init() {",
-        "let p = under_init();",
-        "if health::virtual_disks() {",
-        "health::set_virtual_disks(true);",
-        "if std::os::unix::process::parent_id() != 1 {",
-        "if std::process::id() == 1 {",
-        "std::path::Path::new(super::admin::CONFIG_DIR).is_dir()",
-    ] {
-        assert!(probes_the_platform(planted).is_some(), "{planted}");
-    }
-    for fine in [
-        "if Platform::current().under_init() {",
-        "let under_init = platform.under_init();",
-        "virtual_disks: platform.is_vm(),",
-        "fn under_init(self) -> bool {",
-    ] {
-        assert_eq!(probes_the_platform(fine), None, "{fine}");
-    }
-}
+/// platform.rs, the one module that holds the probes.
+const PLATFORM_RS: &str = "iso/crates/azinit/src/s3d/platform.rs";
 
-/// The grep gate of the platform half of K10 (ARCH27 RF7): no code asks the probes itself; it
-/// asks [`Platform`] (or `this_process_is_init`), whose module alone holds them. Bypass count 0.
+/// The grep gate of the platform half of K10 (ARCH27 RF7): no code asks the probes itself (whether
+/// s3d runs under init, whether its disks are virtual); it asks [`Platform`], which asks once
+/// (platform.rs, each probe there once). It reads every file azinit compiles (test items and comments left out by the
+/// lexer, a file it cannot read fails it). Bypass count 0.
 #[test]
 fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
-    let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    assert!(
-        files.iter().any(|f| f.ends_with("util/logging.rs")) && files.len() > 50,
-        "the gate reads azinit's sources"
-    );
-    let mut found = Vec::new();
-    for f in files {
-        if f.ends_with("s3d/platform.rs") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        for (i, line) in text.lines().enumerate() {
-            if line.starts_with("mod tests {") {
-                break;
-            }
-            let code = line.trim_start();
-            if code.starts_with("//") {
-                continue;
-            }
-            if let Some(n) = probes_the_platform(code) {
-                found.push(format!("{}:{}: {n}: {code}", f.display(), i + 1));
-            }
-        }
+    Gate {
+        name: "K10: sites probe the platform themselves; ask s3d::platform::Platform",
+        roots: &[Root {
+            dir: "iso/crates/azinit/src",
+            min_files: 100,
+        }],
+        needles: probes(),
+        allows: &[
+            Allow::exactly(PLATFORM_RS, "under_init()", 1, "Decided asks its probe once"),
+            Allow::exactly(PLATFORM_RS, "parent_id()", 1, "probe_under_init"),
+            Allow::exactly(PLATFORM_RS, "CONFIG_DIR).is_dir()", 1, "probe_under_init"),
+            Allow::exactly(PLATFORM_RS, "process::id() == 1", 1, "this_process_is_init"),
+        ],
     }
-    assert!(
-        found.is_empty(),
-        "{} sites probe the platform themselves; ask s3d::platform::Platform:\n{}",
-        found.len(),
-        found.join("\n")
-    );
+    .run();
+}
+
+/// The gate's needles find their own planted probes and none of their clean lines.
+#[test]
+fn k10_the_platform_gate_finds_each_probe_and_nothing_else() {
+    azlin_proto::pins::gate::self_test(&probes());
 }

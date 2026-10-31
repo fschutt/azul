@@ -1,6 +1,6 @@
 //! [`super::Env`] and the live refusal; the gate that keeps environment names out of decisions.
 
-use std::path::{Path, PathBuf};
+use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
 
 use super::{live_refusal, var, Env, DEV, LIVE, LIVE_REFUSED, LIVE_SECRET_PREFIX, TRIAL};
 
@@ -136,31 +136,6 @@ fn k10_4_a_live_keychain_entry_takes_no_variable() {
     );
 }
 
-/// The source files that decide by environment: azctl's and AzCtl's, without their tests.
-fn sources() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                if name != "tests" {
-                    walk(&p, out);
-                }
-            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
-                out.push(p);
-            }
-        }
-    }
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut out = Vec::new();
-    walk(&crate_dir.join("src"), &mut out);
-    walk(&crate_dir.join("../../../apps/azctl/src"), &mut out);
-    out
-}
-
 /// Whether `ident` stands in `code` as a whole identifier (a path before it allowed) beside the
 /// operator `op`: `env == LIVE`, `super::env::DEV != e`; for `=>` only as a match arm's pattern
 /// (`LIVE =>`), not as an arm's value.
@@ -177,126 +152,166 @@ fn ident_beside(code: &str, ident: &str, op: &str) -> bool {
     })
 }
 
-/// The needle a line of source holds when it decides by an environment's name, if any: compares
-/// and match arms on the names, string tests of them, and compares with the name constants.
-fn decision_by_name(code: &str) -> Option<String> {
+/// What a decision by an environment's name looks like: each needle with a line it must find
+/// and lines it must not (the shared gate of `azlin_proto::pins::gate`): compares and match arms
+/// on the names, string tests of them, and compares with the name constants. What asks [`Env`],
+/// and names that only start like one, are clean.
+fn compares() -> Vec<Needle> {
+    let mut out = Vec::new();
+    let clean = [
+        "    if Env::of(&env).is_live() {}",
+        "    let label = \"dev-label\";",
+        "    let name = LIVE;",
+        "    if DEV_POLL_SECS == 2 {}",
+        "    if key.starts_with(\"live:\") {}",
+        "    if label.starts_with(\"dev \") {}",
+        "        Env::Dev => 1,",
+        "        Cmd::Dev { .. } => dev::DEV_ENV.to_string(),",
+        "    let k = format!(\"{env}/turso-token\");",
+    ];
     for n in [DEV, TRIAL, LIVE] {
+        for (p, planted) in [
+            (format!("== \"{n}\""), format!("    if env == \"{n}\" {{}}")),
+            (format!("!= \"{n}\""), format!("    if env != \"{n}\" {{}}")),
+            (format!("\"{n}\" =="), format!("    if \"{n}\" == env {{}}")),
+            (format!("\"{n}\" !="), format!("    if \"{n}\" != env {{}}")),
+            (
+                format!("== Some(\"{n}\")"),
+                format!("    if env.as_deref() == Some(\"{n}\") {{}}"),
+            ),
+            (
+                format!("!= Some(\"{n}\")"),
+                format!("    if env.as_deref() != Some(\"{n}\") {{}}"),
+            ),
+            (format!("\"{n}\" =>"), format!("        \"{n}\" => 1,")),
+            (
+                format!("| \"{n}\""),
+                format!("        \"other\" | \"{n}\" => 1,"),
+            ),
+            (
+                format!("\"{n}\" |"),
+                format!("        \"{n}\" | \"other\" => 1,"),
+            ),
+            (
+                format!("starts_with(\"{n}\")"),
+                format!("    if name.starts_with(\"{n}\") {{}}"),
+            ),
+            (
+                format!("ends_with(\"{n}\")"),
+                format!("    if name.ends_with(\"{n}\") {{}}"),
+            ),
+            (
+                format!(".eq(\"{n}\")"),
+                format!("    if name.eq(\"{n}\") {{}}"),
+            ),
+            (
+                format!("eq_ignore_ascii_case(\"{n}\")"),
+                format!("    if name.eq_ignore_ascii_case(\"{n}\") {{}}"),
+            ),
+            (
+                format!("contains(\"{n}\")"),
+                format!("    if name.contains(\"{n}\") {{}}"),
+            ),
+        ] {
+            out.push(Needle::text(&p, &[planted.as_str()], &clean));
+        }
         let quoted = format!("\"{n}\"");
-        let needles = [
-            format!("== {quoted}"),
-            format!("!= {quoted}"),
-            format!("{quoted} =="),
-            format!("{quoted} !="),
-            format!("== Some({quoted})"),
-            format!("!= Some({quoted})"),
-            format!("{quoted} =>"),
-            format!("| {quoted}"),
-            format!("{quoted} |"),
-            format!("starts_with({quoted})"),
-            format!("ends_with({quoted})"),
-            format!(".eq({quoted})"),
-            format!("eq_ignore_ascii_case({quoted})"),
-            format!("contains({quoted})"),
-        ];
-        if let Some(found) = needles.into_iter().find(|p| code.contains(p.as_str())) {
-            return Some(found);
-        }
-        if code.contains("matches!(") && code.contains(&quoted) {
-            return Some(format!("matches!(.., {quoted})"));
+        let planted = format!("    if matches!(env, {quoted}) {{}}");
+        out.push(Needle::line(
+            &format!("matches!(.., {quoted})"),
+            move |l| usize::from(l.contains("matches!(") && l.contains(quoted.as_str())),
+            &[planted.as_str()],
+            &clean,
+        ));
+    }
+    for (ident, planted) in [
+        (
+            "DEV",
+            [
+                "    if env == DEV {}",
+                "    if env != super::env::DEV {}",
+                "        DEV => 1,",
+            ],
+        ),
+        (
+            "TRIAL",
+            [
+                "    if TRIAL == name {}",
+                "    if TRIAL != name {}",
+                "        TRIAL => 1,",
+            ],
+        ),
+        (
+            "LIVE",
+            [
+                "    if env == LIVE {}",
+                "    if LIVE != env {}",
+                "        LIVE => 2,",
+            ],
+        ),
+        (
+            "DEV_ENV",
+            [
+                "    if e == dev::DEV_ENV {}",
+                "    if env != DEV_ENV {}",
+                "        DEV_ENV => 1,",
+            ],
+        ),
+    ] {
+        for (op, planted) in ["==", "!=", "=>"].into_iter().zip(planted) {
+            out.push(Needle::line(
+                &format!("{ident} {op}"),
+                move |l| usize::from(ident_beside(l, ident, op)),
+                &[planted],
+                &clean,
+            ));
         }
     }
-    for ident in ["DEV", "TRIAL", "LIVE", "DEV_ENV"] {
-        for op in ["==", "!=", "=>"] {
-            if ident_beside(code, ident, op) {
-                return Some(format!("{ident} {op}"));
-            }
-        }
-    }
-    code.contains("dev::is_dev(")
-        .then(|| "dev::is_dev(".to_string())
+    out.push(Needle::text(
+        "dev::is_dev(",
+        &["    if dev::is_dev(&env) {}"],
+        &clean,
+    ));
+    out
 }
 
-/// The gate's own needles (TESTREVIEW27): one planted line each is found; what asks [`Env`], and
-/// names that only start like one, are not.
-#[test]
-fn k10_grep_gate_finds_every_needle_it_names() {
-    for planted in [
-        r#"if env == "live" {"#,
-        r#"if env != "dev" {"#,
-        r#"if "trial" == env {"#,
-        r#"if "live" != e {"#,
-        r#"let live = s.env.as_deref() == Some("live");"#,
-        r#"if env != Some("dev") {"#,
-        r#""live" => "s3.azlin.io","#,
-        r#"Some(x) | "dev" => 1,"#,
-        r#""trial" | "staging" => 2,"#,
-        r#"if name.starts_with("live") {"#,
-        r#"if name.ends_with("dev") {"#,
-        r#"if name.eq("trial") {"#,
-        r#"if name.eq_ignore_ascii_case("live") {"#,
-        r#"if name.contains("dev") {"#,
-        r#"if matches!(env, "live") {"#,
-        "if env == LIVE {",
-        "if env != super::env::DEV {",
-        "if TRIAL == name {",
-        "if e == dev::DEV_ENV {",
-        "DEV_ENV => 1,",
-        "LIVE => 2,",
-        "if dev::is_dev(&e) {",
-    ] {
-        assert!(decision_by_name(planted).is_some(), "not found: {planted}");
-    }
-    for fine in [
-        "if Env::of(env).is_live() {",
-        "let name = LIVE;",
-        "if DEV_POLL_SECS == 2 {",
-        r#"if key.starts_with("live:") {"#,
-        r#"if label.starts_with("dev ") {"#,
-        "Env::Dev => 1,",
-        "Cmd::Dev { .. } => dev::DEV_ENV.to_string(),",
-        r#"format!("{env}/turso-token")"#,
-    ] {
-        assert_eq!(decision_by_name(fine), None, "flagged: {fine}");
-    }
-}
+/// env.rs, the one module that maps the names.
+const ENV_RS: &str = "iso/crates/azctl/src/ctl/env.rs";
 
-/// The grep gate of K10 (ARCH27 RF7): no decision compares an environment's name outside this
-/// module; it asks [`Env`]. Its bypass count is 0: a site that means another name (a payment mode,
-/// an apps profile, a slot key) says so with its own type, table or constant.
+/// The grep gate of K10 (ARCH27 RF7): no decision compares an environment's name; it asks
+/// [`Env`] (env.rs maps the names through its constants, its four sites allowed by count). It
+/// reads every file azctl and AzCtl compile (test items and comments left out by the lexer, a
+/// file it cannot read fails it); its bypass count is 0: a site that means another name (a
+/// payment mode, an apps profile) says so with its own type or table.
 #[test]
 fn k10_grep_gate_no_decision_compares_an_environment_name_outside_the_env_type() {
-    let files = sources();
-    assert!(
-        files.iter().any(|f| f.ends_with("ctl/mod.rs"))
-            && files.iter().any(|f| f.ends_with("ui.rs")),
-        "the gate reads azctl's and AzCtl's sources"
-    );
-    let mut found = Vec::new();
-    for f in files {
-        if f.ends_with("ctl/env.rs") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        for (i, line) in text.lines().enumerate() {
-            // an inline test module ends the code the gate reads
-            if line.starts_with("mod tests {") {
-                break;
-            }
-            let code = line.trim_start();
-            if code.starts_with("//") {
-                continue;
-            }
-            if let Some(p) = decision_by_name(code) {
-                found.push(format!("{}:{}: {p}: {}", f.display(), i + 1, code));
-            }
-        }
+    Gate {
+        name: "K10: decisions by an environment's name; ask super::env::Env",
+        roots: &[
+            Root {
+                dir: "iso/crates/azctl/src",
+                min_files: 120,
+            },
+            Root {
+                dir: "apps/azctl/src",
+                min_files: 50,
+            },
+        ],
+        needles: compares(),
+        allows: &[
+            Allow::exactly(ENV_RS, "DEV =>", 1, "Env::of maps the name"),
+            Allow::exactly(ENV_RS, "LIVE =>", 1, "Env::of maps the name"),
+            Allow::exactly(ENV_RS, "LIVE ==", 1, "Env::parse: a name that says production"),
+            Allow::exactly(ENV_RS, "LIVE !=", 1, "Env::parse: other than live itself"),
+        ],
     }
-    assert!(
-        found.is_empty(),
-        "{} decisions by an environment's name; ask super::env::Env:\n{}",
-        found.len(),
-        found.join("\n")
-    );
+    .run();
+}
+
+/// The gate's needles: one per shape and name, each with its own cases.
+#[test]
+fn k10_the_env_gate_finds_each_comparison_and_nothing_else() {
+    let needles = compares();
+    assert_eq!(needles.len(), 3 * 15 + 4 * 3 + 1);
+    azlin_proto::pins::gate::self_test(&needles);
 }
