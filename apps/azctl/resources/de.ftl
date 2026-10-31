@@ -3956,6 +3956,7 @@ azctl-setup-alert-class-move-frozen = Ein Bucket-Umzug ist stehen geblieben, wä
 azctl-setup-alert-class-s3-errors = Uploads und Downloads der Kunden scheitern auf einem Block
 azctl-setup-alert-class-s3-latency = Ein Block antwortet den Kunden langsam
 azctl-setup-alert-class-endpoint-unreachable = Die Adresse eines Blocks antwortet aus dem Internet nicht
+azctl-setup-alert-class-token-server-unreachable = Der Token-Server antwortet unter seiner Adresse nicht
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

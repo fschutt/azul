@@ -106,11 +106,12 @@ pub enum Class {
     S3Errors,
     S3Latency,
     EndpointUnreachable,
+    TokenServerUnreachable,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 54] = [
+    pub const ALL: [Class; 56] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -166,6 +167,7 @@ impl Class {
         Class::S3Errors,
         Class::S3Latency,
         Class::EndpointUnreachable,
+        Class::TokenServerUnreachable,
     ];
 
     /// The class's entry in the text table.
@@ -306,7 +308,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 54] = [
+pub static RULES: [Rule; 56] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1022,6 +1024,19 @@ pub static RULES: [Rule; 54] = [
         clear_secs: 0,
         event: false,
     },
+    Rule {
+        class: Class::TokenServerUnreachable,
+        id: "token-server-unreachable",
+        severity: Severity::Critical,
+        subject: SubjectKind::None,
+        title: "the token server does not answer at its address",
+        cleared: "the token server answers at its address again",
+        todo: "Devices cannot refresh their credentials (they last 6-12 hours), sign up or buy storage. Check the token Worker's route and its errors (`npx wrangler tail` in iso/azworker/token), and Cloudflare's status; if Cloudflare is down for long, see the runbook's token server on a VM.",
+        when: "the watcher's GET of the token server's /v1/tiers (its TOKEN_URL) failed in two runs in a row (4 minutes or more)",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1427,6 +1442,11 @@ pub struct ServiceFacts {
     pub operator_credential_at: Option<i64>,
     /// When the newest `daily-report` page opened (the watcher's own notice of the day).
     pub daily_report_at: Option<i64>,
+    /// This run's outside-in probe of the token server's address: answered or not; none when
+    /// not probed (M40).
+    pub token_probe: Option<bool>,
+    /// Since when the token server's address has not answered ([`advance_marks`]).
+    pub token_unreachable_since: Option<i64>,
 }
 
 /// The daily report's notice goes out once a day from this second of the day (07:00 UTC,
@@ -1508,6 +1528,8 @@ pub const MORE_MARK: &str = "more";
 /// The key prefix of a block's outside-in probe mark (`probe:b<block>`): since when its address
 /// has not answered (ENTERPRISE27 M40).
 pub const PROBE_MARK: &str = "probe:b";
+/// The key of the token server's outside-in probe mark (M40).
+pub const TOKEN_PROBE_MARK: &str = "probe:token";
 /// A block address that has not answered the watcher this long pages (`endpoint-unreachable`):
 /// two runs in a row of the 5-minute cron, so one lost request pages nobody.
 pub const PROBE_FAIL_SECS: i64 = 4 * 60;
@@ -1523,14 +1545,14 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
             !m.key.starts_with(DROPPED_MARK)
                 && !m.key.starts_with(REPAIR_MARK)
                 && !m.key.starts_with(PROBE_MARK)
+                && m.key != TOKEN_PROBE_MARK
         })
         .cloned()
         .collect();
-    for b in facts.blocks.iter_mut() {
-        // the outside-in probe (M40): since when it fails; an answer ends it, no probe keeps it
-        let key = format!("{PROBE_MARK}{}", b.id);
+    // the outside-in probes (M40): since when one fails; an answer ends it, no probe keeps it
+    let mut probed = |key: String, probe: Option<bool>| -> Option<i64> {
         let prev = find(&key);
-        let since = match b.probe {
+        let since = match probe {
             Some(true) => None,
             Some(false) => Some(prev.map_or(now, |p| p.at)),
             None => prev.map(|p| p.at),
@@ -1543,8 +1565,13 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
                 at,
             });
         }
-        b.unreachable_since = since;
+        since
+    };
+    for b in facts.blocks.iter_mut() {
+        b.unreachable_since = probed(format!("{PROBE_MARK}{}", b.id), b.probe);
     }
+    facts.service.token_unreachable_since =
+        probed(TOKEN_PROBE_MARK.to_string(), facts.service.token_probe);
     for n in facts.nodes.iter_mut() {
         // the boot's dropped log lines only ever grow within a boot; growth since the last run is
         // a fresh drop, and the first look at a node only remembers its count
@@ -1863,6 +1890,12 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS)
     {
         out.push(Alert::plain(Class::CanaryFailed));
+    }
+    // M40: the token server's address from the internet, after two failed runs in a row
+    if s.token_unreachable_since
+        .is_some_and(|t| now.saturating_sub(t) >= PROBE_FAIL_SECS)
+    {
+        out.push(Alert::plain(Class::TokenServerUnreachable));
     }
     // ENTERPRISE27 n19: the daily report's notice, once a day from 07:00 UTC while there are
     // servers to report on

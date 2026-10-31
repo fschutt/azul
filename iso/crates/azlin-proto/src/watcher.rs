@@ -618,6 +618,8 @@ pub fn facts_from(
             ),
             operator_credential_at: t.credentials.first().and_then(|r| r.opt_i64("at")),
             daily_report_at: t.daily.first().and_then(|r| r.opt_i64("at")),
+            token_probe: None,
+            token_unreachable_since: None,
         },
     }
 }
@@ -870,7 +872,20 @@ pub async fn run_once<H: HttpPost>(
     now: i64,
     down_secs: Option<i64>,
 ) -> Result<Outcome, HranaError> {
-    run_once_probed(db, now, down_secs, &[]).await
+    run_once_probed(db, now, down_secs, &Probes::default()).await
+}
+
+/// One run's outside-in probes (M40): each block's address (`(block id, answered)`) and the
+/// token server's (none: not probed).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Probes {
+    pub blocks: Vec<(i64, bool)>,
+    pub token_server: Option<bool>,
+}
+
+/// The URL the token server's outside-in probe asks: its public tiers (`<TOKEN_URL>/v1/tiers`).
+pub fn token_probe_url(token_url: &str) -> String {
+    format!("{}/v1/tiers", token_url.trim().trim_end_matches('/'))
 }
 
 /// The blocks' addresses the watcher probes from outside (M40): `(block id, endpoint)` of every
@@ -893,13 +908,13 @@ pub fn probe_url(endpoint: &str) -> String {
     format!("{}/health", endpoint.trim().trim_end_matches('/'))
 }
 
-/// [`run_once`] with this run's outside-in probes (`(block id, answered)`, M40): a block's
-/// address that did not answer in two runs in a row pages `endpoint-unreachable`.
+/// [`run_once`] with this run's outside-in probes (M40): a block's address that did not answer in
+/// two runs in a row pages `endpoint-unreachable`, the token server's `token-server-unreachable`.
 pub async fn run_once_probed<H: HttpPost>(
     db: &Client<H>,
     now: i64,
     down_secs: Option<i64>,
-    probes: &[(i64, bool)],
+    probes: &Probes,
 ) -> Result<Outcome, HranaError> {
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let mut out = Outcome::default();
@@ -909,8 +924,13 @@ pub async fn run_once_probed<H: HttpPost>(
     let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
     let mut facts = facts_from(&tables, now, down_secs, own_token);
     for b in facts.blocks.iter_mut() {
-        b.probe = probes.iter().find(|(id, _)| *id == b.id).map(|(_, ok)| *ok);
+        b.probe = probes
+            .blocks
+            .iter()
+            .find(|(id, _)| *id == b.id)
+            .map(|(_, ok)| *ok);
     }
+    facts.service.token_probe = probes.token_server;
     let sql = "select key, tag, value, at from alert_marks";
     let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let new_marks = alerts::advance_marks(&mut facts, &marks);

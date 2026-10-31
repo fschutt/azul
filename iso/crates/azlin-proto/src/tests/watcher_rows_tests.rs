@@ -958,3 +958,13 @@ fn m40_a_blocks_probe_asks_its_endpoint_health() {
         "http://127.0.0.1:9000/health"
     );
 }
+
+/// M40: the token server's probe asks its public tiers at its TOKEN_URL.
+#[test]
+fn m40_the_token_servers_probe_asks_its_tiers() {
+    assert_eq!(
+        token_probe_url("https://token.azlin.io/"),
+        "https://token.azlin.io/v1/tiers"
+    );
+    assert_eq!(Probes::default().token_server, None, "not asked by default");
+}

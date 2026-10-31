@@ -73,6 +73,8 @@ fn healthy(k: u32, m: u32) -> Facts {
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
             daily_report_at: None,
+            token_probe: None,
+            token_unreachable_since: None,
         },
     }
 }
@@ -303,6 +305,8 @@ fn everything_wrong() -> Facts {
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
         daily_report_at: None,
+        token_probe: None,
+        token_unreachable_since: None,
     };
     f
 }
@@ -1794,4 +1798,32 @@ fn m40_a_block_address_that_does_not_answer_from_outside_pages() {
         !k.iter().any(|x| x.starts_with("endpoint-unreachable")),
         "{k:?}"
     );
+}
+
+/// M40: the token server's own address, asked from outside each run (its TOKEN_URL): two
+/// failed runs in a row page critical, an answer ends it, not asked keeps what was found.
+#[test]
+fn m40_a_token_server_that_does_not_answer_at_its_address_pages() {
+    let mut f = healthy(2, 1);
+    f.service.token_probe = Some(false);
+    let marks = advance_marks(&mut f, &[]);
+    assert!(keys(&f).is_empty(), "one failed run");
+    let mut g = later(&f, 5 * MIN);
+    g.service.token_probe = Some(false);
+    let marks = advance_marks(&mut g, &marks);
+    assert_eq!(g.service.token_unreachable_since, Some(NOW));
+    assert_eq!(keys(&g), strings(&["token-server-unreachable"]));
+    assert_eq!(
+        Class::TokenServerUnreachable.rule().severity,
+        Severity::Critical
+    );
+    let mut h = later(&g, 5 * MIN);
+    h.service.token_probe = None;
+    let marks = advance_marks(&mut h, &marks);
+    assert_eq!(keys(&h), strings(&["token-server-unreachable"]));
+    let mut k = later(&h, 5 * MIN);
+    k.service.token_probe = Some(true);
+    let marks = advance_marks(&mut k, &marks);
+    assert!(keys(&k).is_empty());
+    assert!(!marks.iter().any(|m| m.key == TOKEN_PROBE_MARK));
 }

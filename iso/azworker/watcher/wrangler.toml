@@ -20,6 +20,9 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 [vars]
 # seconds without a heartbeat that count as down (120 in production)
 DOWN_SECS = "120"
+# the token server's public address, asked from outside each run (`token-server-unreachable`,
+# ENTERPRISE27 M40); empty: not asked
+TOKEN_URL = ""
 
 [triggers]
 crons = ["*/5 * * * *"]
@@ -32,12 +35,12 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-watcher-trial"
-vars = { DOWN_SECS = "120" }
+vars = { DOWN_SECS = "120", TOKEN_URL = "https://token-trial.azlin.io" }
 routes = [{ pattern = "status-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-watcher"
-vars = { DOWN_SECS = "120" }
+vars = { DOWN_SECS = "120", TOKEN_URL = "https://token.azlin.io" }
 routes = [{ pattern = "status.azlin.io", custom_domain = true }]
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8788`;
@@ -46,4 +49,4 @@ routes = [{ pattern = "status.azlin.io", custom_domain = true }]
 # `azctl --env dev watch`.
 [env.local]
 name = "azlin-watcher-local"
-vars = { DOWN_SECS = "30" }
+vars = { DOWN_SECS = "30", TOKEN_URL = "" }
