@@ -96,6 +96,63 @@ pub async fn run(view: &DevView) -> Suite {
     };
     let st = &stack;
 
+    // 0. TESTREVIEW27 (hrana.rs:1032): the control database itself refuses a transaction whose
+    // check does not hold, and writes nothing of it - what every money guard of the token server
+    // stands on (an approval held while the checkout still waits, a reversal's count, a kept
+    // answer). Asked of the database the stack runs (sqld), not of a script or the stand-in's
+    // own reading of the check.
+    s.run(
+        "the control database refuses a transaction whose check fails and writes nothing of it",
+        || async {
+            use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
+            let ctl = crate::ctl::dev::dev_ctl(&view.dev);
+            let c = &ctl.client;
+            let err = |e: &dyn std::fmt::Display| e.to_string();
+            c.execute("drop table if exists moneytest_guard", vec![])
+                .await
+                .map_err(|e| err(&e))?;
+            c.execute(
+                "create table moneytest_guard (id integer primary key, v integer not null)",
+                vec![],
+            )
+            .await
+            .map_err(|e| err(&e))?;
+            let count = || async {
+                let rows = c
+                    .query("select count(*) as n from moneytest_guard", vec![])
+                    .await
+                    .map_err(|e| err(&e))?;
+                Ok::<i64, String>(rows.first().map_or(-1, |r| r.i64("n")))
+            };
+            let mut refused = Tx::new();
+            refused
+                .push(Stmt::new("insert into moneytest_guard(v) values(1)", vec![]))
+                .check(
+                    Check::Exists("select 1 from moneytest_guard where v = 2".into(), vec![]),
+                    "no row of 2",
+                );
+            match c.commit(&refused).await {
+                Err(TxError::Refused(why)) if why == "no row of 2" => {}
+                other => return Err(format!("a failing check: {other:?}")),
+            }
+            expect(count().await? == 0, "the refused transaction wrote its row".into())?;
+            // the control: the check holding, the same transaction commits
+            let mut held = Tx::new();
+            held.push(Stmt::new("insert into moneytest_guard(v) values(2)", vec![]))
+                .check(
+                    Check::Exists("select 1 from moneytest_guard where v = 2".into(), vec![]),
+                    "no row of 2",
+                );
+            c.commit(&held).await.map_err(|e| format!("a check that holds: {e}"))?;
+            expect(count().await? == 1, "the transaction whose check held".into())?;
+            c.execute("drop table moneytest_guard", vec![])
+                .await
+                .map_err(|e| err(&e))?;
+            Ok("refused with its reason and nothing written; the control committed".into())
+        },
+    )
+    .await;
+
     // 1. a card declined twice, each reason said, then paid
     let paid = std::sync::Mutex::new(None::<(Purchase, Value)>);
     s.run(
