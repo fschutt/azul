@@ -230,6 +230,32 @@ fn a_voucher_s_days_are_added_by_the_database_too() {
     );
 }
 
+/// K10: the well-known test vouchers (`AZLIN-TEST-1M`, `AZLIN-TEST-EUR10`) redeem only on a dev
+/// server; on any other they are codes like the rest, looked up and unknown: 400 voucher_invalid
+/// and no day added.
+#[test]
+fn k10_the_test_vouchers_are_invalid_on_a_server_that_is_no_dev_server() {
+    for code in [
+        azlin_proto::voucher::TEST_ONE_MONTH,
+        azlin_proto::voucher::TEST_EUR10,
+        "azlin-test-1m",
+    ] {
+        let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+        let (svc, _, sent, _) = scripted_failing(answers(T + 75 * 86_400), vec![]);
+        assert!(!svc.config().dev, "the scripted server is no dev server");
+        let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+        assert_eq!(r.status, 400, "{code}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "voucher_invalid", "{code}");
+        let sent = sent.lock().unwrap();
+        let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
+        assert!(
+            !sql.iter()
+                .any(|q| q.starts_with("update drives set period_until")),
+            "{code}: no day added: {sql:?}"
+        );
+    }
+}
+
 /// A real voucher code on `d_x`, not redeemed yet, and what the database answers for it.
 fn voucher_answers(until: i64) -> (String, Vec<(&'static str, Vec<Row>)>) {
     let code = azlin_proto::voucher::generate();
