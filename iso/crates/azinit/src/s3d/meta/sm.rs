@@ -1493,6 +1493,26 @@ mod tests {
         out
     }
 
+    /// TESTREVIEW27 (RF4: an entry applies once): a Raft core that stopped is started anew on
+    /// the same state machine ([`StateMachine::fenced`]). A batch the old core's worker still
+    /// had queued must not apply after the new core read where meta.db stands, or it applies
+    /// twice. The old clone applies nothing more and keeps nothing of the batch; the new one
+    /// goes on.
+    #[tokio::test]
+    async fn a_fenced_state_machine_applies_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = open(dir.path());
+        old.apply(vec![entry(1, "k1")]).await.unwrap();
+        let mut new = old.fenced().await;
+        let before = dump(&new);
+        let late = old.apply(vec![entry(2, "k2")]).await;
+        assert!(late.is_err(), "the old core's batch applied after the fence");
+        assert_eq!(dump(&new), before, "nothing of the late batch was kept");
+        new.apply(vec![entry(2, "k2")]).await.unwrap();
+        assert_ne!(dump(&new), before, "the new core goes on");
+        assert!(new.lock().object("b", "k2", false).unwrap().is_some());
+    }
+
     fn delete(index: u64, key: &str) -> Entry {
         Entry {
             log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), index),

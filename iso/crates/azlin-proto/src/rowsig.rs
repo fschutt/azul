@@ -355,6 +355,14 @@ pub struct Sticky {
     /// The highest version accepted per row key (`nodes`, `buckets`, `node_config`).
     #[serde(default)]
     pub versions: BTreeMap<String, i64>,
+    /// Each block's box key as its newest accepted row names it. A `blocks` row has no version;
+    /// a rekey gives it a new key, and the one it replaced never comes back.
+    #[serde(default)]
+    pub block_keys: BTreeMap<i64, String>,
+    /// Box keys a block's rekey replaced (key -> block): a signed row that names one again is
+    /// the older row put back.
+    #[serde(default)]
+    pub retired_block_keys: BTreeMap<String, i64>,
 }
 
 /// How a node judges a snapshot.
@@ -399,10 +407,11 @@ pub fn verify_snapshot(
         sticky: &mut sticky,
         refused: &mut refused,
     };
-    // rows that grant: signed, by a live trusted generation, and no replay
+    // rows that grant: signed, by a live trusted generation, and no replay (a block row by its
+    // box key: one a rekey replaced does not come back)
     if let Some(b) = snap.block.take() {
         let what = format!("block {}", b.id);
-        if j.grant(&block_key(b.id), &block_msg(&b), false, &what) {
+        if j.grant(&block_key(b.id), &block_msg(&b), false, &what) && j.block_key_current(&b) {
             snap.block = Some(b);
         }
     }
@@ -410,7 +419,9 @@ pub fn verify_snapshot(
     // match, so only a signed one counts
     for c in std::mem::take(&mut snap.cluster_blocks) {
         let what = format!("block {}", c.block.id);
-        if j.grant(&block_key(c.block.id), &block_msg(&c.block), false, &what) {
+        if j.grant(&block_key(c.block.id), &block_msg(&c.block), false, &what)
+            && j.block_key_current(&c.block)
+        {
             snap.cluster_blocks.push(c);
         }
     }
@@ -548,6 +559,25 @@ impl Judge<'_> {
                 return false;
             }
             self.sticky.versions.insert(key.to_string(), version);
+        }
+        true
+    }
+
+    /// Whether a signed `blocks` row names its block's current box key: not one a rekey replaced
+    /// (that is the older row put back, which would have this node take a key a fenced node
+    /// still holds). A new key retires the one before it.
+    fn block_key_current(&mut self, b: &Block) -> bool {
+        if self.sticky.retired_block_keys.contains_key(&b.box_pubkey) {
+            self.refused.push(format!(
+                "block {}: a box key its rekey replaced (a signed row put back)",
+                b.id
+            ));
+            return false;
+        }
+        if let Some(before) = self.sticky.block_keys.insert(b.id, b.box_pubkey.clone()) {
+            if before != b.box_pubkey {
+                self.sticky.retired_block_keys.insert(before, b.id);
+            }
         }
         true
     }
@@ -2413,6 +2443,91 @@ mod tests {
         assert_eq!(replay.refused.len(), 1);
         let next = verify_snapshot(snap_at(4, false), &t, &v.sticky, &policy(T0));
         assert_eq!(next.snap.buckets.len(), 1, "a newer version");
+    }
+
+    /// TESTREVIEW27 (K12): a `node_config` value (a remote backend's endpoint, a bucket move's
+    /// knob) and a `nodes` row are versioned like a bucket row: the value signed at an older
+    /// version, put back after a newer one was taken, is refused and listed.
+    #[test]
+    fn an_older_signed_node_config_or_node_row_is_a_replay() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let config_at = |version: i64, value: &str| {
+            let mut snap = ControlSnapshot::default();
+            snap.node_config
+                .insert("remote_s3:9:endpoint".into(), value.into());
+            let msg = config_msg("remote_s3:9:endpoint", value, version);
+            snap.sigs
+                .insert(config_key("remote_s3:9:endpoint"), sig(&m0, msg, version));
+            snap
+        };
+        let v = verify_snapshot(config_at(2, "https://new"), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(
+            v.snap.node_config.get("remote_s3:9:endpoint").map(String::as_str),
+            Some("https://new")
+        );
+        let replay = verify_snapshot(config_at(1, "https://old"), &t, &v.sticky, &policy(T0));
+        assert!(
+            replay.snap.node_config.is_empty(),
+            "a node_config value signed at version 1 after version 2"
+        );
+        assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+        assert!(replay.refused[0].contains("node_config"), "{:?}", replay.refused);
+        let node_at = |version: i64, addr: &str| {
+            let n = Node {
+                cluster_addr: addr.into(),
+                ..node(2)
+            };
+            let mut snap = ControlSnapshot {
+                nodes: vec![n.clone()],
+                ..Default::default()
+            };
+            snap.sigs
+                .insert(node_key(2), sig(&m0, node_msg(&n, version), version));
+            snap
+        };
+        let v = verify_snapshot(node_at(5, "10.0.0.9:7000"), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.nodes.len(), 1);
+        let replay = verify_snapshot(node_at(4, "10.0.0.2:7000"), &t, &v.sticky, &policy(T0));
+        assert!(replay.snap.nodes.is_empty(), "a nodes row at version 4 after 5");
+        assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+    }
+
+    /// TESTREVIEW27 (K12): a `blocks` row has no version, so the decision is pinned by its box
+    /// key. After a rekey (a new box key, the old one held by a fenced node), the older signed
+    /// row put back is refused: its key was replaced. The current row keeps counting, and a
+    /// node that never saw the newer row takes the older one (it knows nothing newer).
+    #[test]
+    fn a_block_row_whose_box_key_a_rekey_replaced_is_a_replay() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let block_with = |key: &str| {
+            let b = Block {
+                box_pubkey: key.into(),
+                ..block()
+            };
+            let mut snap = ControlSnapshot {
+                block: Some(b.clone()),
+                ..Default::default()
+            };
+            snap.sigs
+                .insert(block_key(b.id), sig(&m0, block_msg(&b), 0));
+            snap
+        };
+        let first = verify_snapshot(block_with("old-key"), &t, &Sticky::default(), &policy(T0));
+        assert!(first.snap.block.is_some());
+        let rekeyed = verify_snapshot(block_with("new-key"), &t, &first.sticky, &policy(T0));
+        assert!(rekeyed.snap.block.is_some(), "the rekey's row");
+        let replay = verify_snapshot(block_with("old-key"), &t, &rekeyed.sticky, &policy(T0));
+        assert!(
+            replay.snap.block.is_none(),
+            "the older signed block row (a key a fenced node holds) put back"
+        );
+        assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+        let again = verify_snapshot(block_with("new-key"), &t, &replay.sticky, &policy(T0));
+        assert!(again.snap.block.is_some(), "the current row still counts");
+        let fresh = verify_snapshot(block_with("old-key"), &t, &Sticky::default(), &policy(T0));
+        assert!(fresh.snap.block.is_some(), "nothing newer known");
     }
 
     #[test]
