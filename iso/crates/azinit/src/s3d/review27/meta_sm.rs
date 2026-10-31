@@ -27,21 +27,15 @@ fn entry(index: u64, key: &str) -> Entry {
     }
 }
 
-#[cfg(unix)]
-fn set_mode(dir: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
 /// R35: `install_snapshot` swaps meta.db for an in-memory placeholder under the lock, then
 /// removes the WAL, renames the received file over meta.db and opens it. Any error on that way
 /// (the WAL removal, the rename, `MetaDb::open` on ENOSPC) returned with the placeholder still in
 /// place: Raft went fatal (R04) and every local read (`uploads_list`, `usage`, `held`, the PG
 /// engine's and the admin reads) answered from an empty database. Fixed by abd59771 (the file as
-/// it is opens again after a failed install). Here meta.db's directory turns read-only (a file
-/// system remounted read-only after an error), so the install cannot replace meta.db: it fails,
-/// and the state machine still answers from the old file.
-#[cfg(unix)]
+/// it is opens again after a failed install). Here the rename over meta.db fails (an injected
+/// fault, keyed by the follower's path: a read-only directory does not stop root, so the test
+/// runs in CI's containers too): the install fails, and the state machine still answers from the
+/// old file.
 #[tokio::test]
 async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
     let dir = tempfile::tempdir().unwrap();
@@ -54,7 +48,8 @@ async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
     let snap = leader.build_snapshot().await.unwrap();
     // the follower's meta.db in a directory of its own, its snapshots elsewhere
     let fdir = dir.path().join("f");
-    let mut follower = StateMachine::open(&fdir.join("f.db"), &dir.path().join("fs")).unwrap();
+    let fdb = fdir.join("f.db");
+    let mut follower = StateMachine::open(&fdb, &dir.path().join("fs")).unwrap();
     follower.apply(vec![entry(1, "old")]).await.unwrap();
     let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
     let mut from = snap.snapshot;
@@ -62,25 +57,26 @@ async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
     tokio::io::AsyncWriteExt::shutdown(&mut incoming)
         .await
         .unwrap();
-    set_mode(&fdir, 0o555);
-    if std::fs::write(fdir.join("probe"), b"x").is_ok() {
-        // root ignores the mode: the install cannot be made to fail this way here
-        set_mode(&fdir, 0o755);
-        eprintln!("r35: skipped, the directory stays writable (running as root)");
-        return;
-    }
+    *crate::s3d::meta::sm::FAIL_INSTALL_AT.lock().unwrap() = Some(fdb.clone());
     let installed = follower.install_snapshot(&snap.meta, incoming).await;
-    set_mode(&fdir, 0o755);
     assert!(
-        installed.is_err(),
-        "the install cannot replace meta.db in a read-only directory"
+        crate::s3d::meta::sm::FAIL_INSTALL_AT
+            .lock()
+            .unwrap()
+            .is_none(),
+        "the fault never fired: the install did not reach its rename"
     );
+    assert!(installed.is_err(), "the rename over meta.db failed");
     let db = follower.lock();
     let old = db.object("b", "old", false);
     assert!(
         matches!(old, Ok(Some(_))),
         "R35: after a failed snapshot install the state machine answers from an empty in-memory \
          placeholder instead of the old meta.db: object b/old = {old:?}"
+    );
+    assert!(
+        matches!(db.object("b", "k1", false), Ok(None)),
+        "the snapshot was installed after all"
     );
 }
 
@@ -95,57 +91,54 @@ fn code(src: &str) -> String {
         .join("\n")
 }
 
-/// Whether a line starts a function.
-fn starts_fn(line: &str) -> bool {
-    let t = line.trim_start();
-    [
-        "fn ",
-        "pub fn ",
-        "async fn ",
-        "pub async fn ",
-        "pub(crate) fn ",
-    ]
-    .iter()
-    .any(|p| t.starts_with(p))
-}
-
 /// R36: meta.db, the snapshots and raft.db are put in place by `rename` (the mirror's snapshot,
 /// the heal, the restore of meta.db, the snapshot install over meta.db, `rebuild_broken`), and
-/// no rename is followed by an fsync of its directory. A power cut right after one can bring the
-/// old name back or lose the new file, although the node went on as if it were there.
+/// the snapshot pointers `current.json`/`previous.json` are replaced. No rename was followed by an
+/// fsync of its directory. A power cut right after one can bring the old name back or lose the new
+/// file, although the node went on as if it were there: `current.json` pointing at an older
+/// snapshot whose log entries were purged already.
 ///
-/// No fault layer models directory entries, so this checks the code itself, as
-/// `util::safe_fs`'s test does for unsynced renames: after every `std::fs::rename(` in
-/// meta/sm.rs and meta/logstore.rs, the rest of its function syncs (a directory fsync, or a
-/// helper whose name says it syncs). A rename through a helper that syncs the directory itself
-/// passes too: it is no raw `std::fs::rename(` here.
+/// No fault layer models directory entries, so this checks the code itself: nothing in meta/
+/// renames, writes or replaces a file raw (`fs::rename(`, `tokio::fs::rename(`, `fs::write(`,
+/// `write_atomic(`); every rename goes through `util::durable::rename_synced` and every replace
+/// through `DurableFile`, whose own test (`k3_11_a_replace_syncs_the_file_then_renames_then_syncs_
+/// the_directory`) proves the directory sync, and meta uses them.
 #[test]
 fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
     let sources = [
         ("meta/sm.rs", include_str!("../meta/sm.rs")),
         ("meta/logstore.rs", include_str!("../meta/logstore.rs")),
+        ("meta/db.rs", include_str!("../meta/db.rs")),
+        ("meta/mod.rs", include_str!("../meta/mod.rs")),
     ];
-    let mut unsynced = Vec::new();
+    let mut raw = Vec::new();
     for (name, src) in sources {
         let code = code(src);
-        let lines: Vec<&str> = code.lines().collect();
-        for (i, line) in lines.iter().enumerate() {
-            if !line.contains("std::fs::rename(") {
-                continue;
-            }
-            let synced = lines
-                .iter()
-                .skip(i + 1)
-                .take_while(|l| !starts_fn(l))
-                .any(|l| l.replace("async", "").contains("sync"));
-            if !synced {
-                unsynced.push(format!("{name}:{} {}", i + 1, line.trim()));
+        for (i, line) in code.lines().enumerate() {
+            for pat in [
+                "fs::rename(",
+                "fs::write(",
+                "write_atomic(",
+                "fn rename_synced",
+            ] {
+                if line.contains(pat) {
+                    raw.push(format!("{name}:{} {}", i + 1, line.trim()));
+                }
             }
         }
     }
     assert!(
-        unsynced.is_empty(),
-        "R36: these renames put meta files in place with no directory fsync after them, so a power \
-         cut can undo them: {unsynced:#?}"
+        raw.is_empty(),
+        "R36: these put meta files in place around util::durable, with no directory fsync after \
+         them, so a power cut can undo them: {raw:#?}"
+    );
+    let sm = code(include_str!("../meta/sm.rs"));
+    assert!(
+        sm.contains("use crate::util::durable::rename_synced;"),
+        "meta/sm.rs renames through the helper that syncs the directory"
+    );
+    assert!(
+        sm.contains("DurableFile::new(&snap_dir.join(CURRENT))"),
+        "current.json is replaced durably"
     );
 }

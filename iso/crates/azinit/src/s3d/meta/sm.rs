@@ -58,6 +58,23 @@ pub struct StateMachine {
 
 use crate::util::durable::rename_synced;
 
+/// Tests: the meta.db whose next snapshot install fails at its rename over meta.db (R35, as root
+/// too, where a read-only directory does not stop the rename). Keyed by the path, so a test
+/// running beside it never sees the fault.
+#[cfg(test)]
+pub(crate) static FAIL_INSTALL_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Whether the install over `db_path` fails now (taking the fault: it fires once).
+#[cfg(test)]
+fn fail_install_here(db_path: &Path) -> bool {
+    let mut at = FAIL_INSTALL_AT.lock().unwrap_or_else(|p| p.into_inner());
+    if at.as_deref() == Some(db_path) {
+        *at = None;
+        return true;
+    }
+    false
+}
+
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
@@ -838,6 +855,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(e),
                     }
+                }
+                #[cfg(test)]
+                if fail_install_here(&me.db_path) {
+                    return Err(io_err("injected: the rename over meta.db failed"));
                 }
                 rename_synced(&incoming, &me.db_path)?;
                 let db = MetaDb::open(&me.db_path).map_err(io_err)?;
