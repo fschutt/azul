@@ -1863,10 +1863,30 @@ impl Offsite {
     /// The node's: [`Offsite::tried`] as the previous run left it in `file` (K4-6). A file that is
     /// not there or does not read starts empty (every lost chunk is asked again, as before).
     pub fn kept_in(file: Option<std::path::PathBuf>) -> Offsite {
-        let tried = file
-            .as_deref()
-            .and_then(|p| crate::util::safe_fs::read_regular(p, TRIED_FILE_MAX).ok())
-            .and_then(|b| serde_json::from_slice::<TriedFile>(&b).ok())
+        let read: Option<Result<TriedFile, String>> = file.as_deref().and_then(|p| {
+            match crate::util::safe_fs::read_regular(p, TRIED_FILE_MAX) {
+                Ok(b) => Some(
+                    serde_json::from_slice::<TriedFile>(&b)
+                        .map_err(|e| format!("{}: does not decode: {e}", p.display())),
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => Some(Err(format!("{}: {e}", p.display()))),
+            }
+        });
+        let kept = match read {
+            Some(Ok(f)) => Some(f),
+            Some(Err(why)) => {
+                // never a silent empty list: every gone chunk is asked of the copy again
+                crate::event!(
+                    log::Level::Warn,
+                    "offsite_error",
+                    "{why}: the lost chunks asked of the copy before the restart are asked again"
+                );
+                None
+            }
+            None => None,
+        };
+        let tried = kept
             .map(|f| {
                 f.tried
                     .into_iter()
