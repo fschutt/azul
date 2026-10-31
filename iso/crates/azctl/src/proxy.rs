@@ -1,7 +1,9 @@
 //! `azctl proxy`: the fault proxy of §16.4. Every cluster connection of the local environment passes a
 //! listener here (`--route <listen>=<target>`), so partitions, latency, loss and bandwidth limits are one
 //! admin call away: `POST /rule/<listen port>` with `{"block": true, "latency_ms": 200, "jitter_ms": 50,
-//! "loss_pct": 5, "bandwidth_bps": 1000000}`; `POST /clear`; `GET /status`.
+//! "loss_pct": 5, "bandwidth_bps": 1000000}`; `POST /clear`; `GET /status`, with each port's `hits`:
+//! the connections and transfers its rule acted on since it was set, what a scenario proves its
+//! network fault fired by (ARCH27 RF11). A rule with a field it does not know is refused.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -11,29 +13,30 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Rule {
-    #[serde(default)]
-    pub block: bool,
-    #[serde(default)]
-    pub latency_ms: u64,
-    #[serde(default)]
-    pub jitter_ms: u64,
-    /// Per-chunk probability (percent) of resetting the connection.
-    #[serde(default)]
-    pub loss_pct: u32,
-    #[serde(default)]
-    pub bandwidth_bps: u64,
-}
+pub use crate::proxy_doc::{ProxyStatus, Rule};
 
 struct State {
     rules: RwLock<HashMap<u16, Rule>>,
     routes: HashMap<u16, String>,
+    /// Per listen port: connections and transfers the port's rule acted on since it was set.
+    hits: RwLock<HashMap<u16, u64>>,
 }
+
+impl State {
+    /// The rule of `port` acted on one connection or transfer.
+    fn hit(&self, port: u16) {
+        *self
+            .hits
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(port)
+            .or_insert(0) += 1;
+    }
+}
+
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let mut admin = "127.0.0.1:9095".to_string();
@@ -67,6 +70,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let state = Arc::new(State {
         rules: RwLock::new(HashMap::new()),
         routes: routes.clone(),
+        hits: RwLock::new(HashMap::new()),
     });
     for (port, target) in routes {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
@@ -87,7 +91,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-async fn pipe(state: Arc<State>, port: u16, target: String, mut client: TcpStream) {
+async fn pipe(state: Arc<State>, port: u16, target: String, client: TcpStream) {
     let rule = state
         .rules
         .read()
@@ -96,16 +100,15 @@ async fn pipe(state: Arc<State>, port: u16, target: String, mut client: TcpStrea
         .cloned()
         .unwrap_or_default();
     if rule.block {
+        state.hit(port);
         return;
     }
-    let Ok(mut upstream) = TcpStream::connect(&target).await else {
+    let Ok(upstream) = TcpStream::connect(&target).await else {
         return;
     };
-    if rule.latency_ms == 0 && rule.loss_pct == 0 && rule.bandwidth_bps == 0 {
-        // Fast path; the rule is re-read per connection, so a later `block` cuts new connections only.
-        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-        return;
-    }
+    // every connection goes through `shape`, which reads the port's rule at each transfer: a rule
+    // set later acts on the connections already open (the cluster's are long-lived; a fast path
+    // that copied them unshaped let a latency or loss scenario run with no fault on them)
     let (mut cr, mut cw) = client.into_split();
     let (mut ur, mut uw) = upstream.into_split();
     let s1 = state.clone();
@@ -137,13 +140,18 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
             .cloned()
             .unwrap_or_default();
         if rule.block {
+            state.hit(port);
             break;
         }
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         if rule.loss_pct > 0 && (seed % 100) < rule.loss_pct as u64 {
+            state.hit(port);
             break;
+        }
+        if rule.latency_ms > 0 || rule.bandwidth_bps > 0 {
+            state.hit(port);
         }
         if rule.latency_ms > 0 {
             let jitter = if rule.jitter_ms > 0 {
@@ -186,17 +194,32 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                         .map(|b| b.to_bytes())
                         .unwrap_or_default();
                     let (status, out) = match (method.as_str(), path.as_str()) {
-                        ("GET", "/status") => (StatusCode::OK, serde_json::json!({"routes": state.routes, "rules": *state.rules.read().unwrap_or_else(|p| p.into_inner())}).to_string()),
+                        ("GET", "/status") => {
+                            let doc = ProxyStatus {
+                                routes: state.routes.clone(),
+                                rules: state.rules.read().unwrap_or_else(|p| p.into_inner()).clone(),
+                                hits: state.hits.read().unwrap_or_else(|p| p.into_inner()).clone(),
+                            };
+                            (StatusCode::OK, serde_json::to_string(&doc).unwrap_or_default())
+                        }
                         ("POST", "/clear") => {
                             state.rules.write().unwrap_or_else(|p| p.into_inner()).clear();
+                            state.hits.write().unwrap_or_else(|p| p.into_inner()).clear();
                             (StatusCode::OK, "ok".into())
                         }
                         ("POST", p) if p.starts_with("/rule/") => match (p[6..].parse::<u16>(), serde_json::from_slice::<Rule>(&body)) {
+                            // a port without a route would be a rule that acts on nothing
+                            (Ok(port), Ok(_)) if !state.routes.contains_key(&port) => {
+                                (StatusCode::NOT_FOUND, format!("no route on port {port}"))
+                            }
                             (Ok(port), Ok(rule)) => {
                                 state.rules.write().unwrap_or_else(|p| p.into_inner()).insert(port, rule);
+                                // the new rule's hits count from now
+                                state.hits.write().unwrap_or_else(|p| p.into_inner()).insert(port, 0);
                                 (StatusCode::OK, "ok".into())
                             }
-                            _ => (StatusCode::BAD_REQUEST, "bad rule".into()),
+                            (_, Err(e)) => (StatusCode::BAD_REQUEST, format!("bad rule: {e}")),
+                            (Err(e), _) => (StatusCode::BAD_REQUEST, format!("bad port: {e}")),
                         },
                         _ => (StatusCode::NOT_FOUND, "not found".into()),
                     };

@@ -186,6 +186,34 @@ fn the_injected_faults_answer_late_or_with_their_status_and_clear() {
     assert_eq!(d.admin("GET", "/elsewhere", b"").status, 404);
 }
 
+/// TESTREVIEW27 r15_client_write_during_the_restores_get_of_that_key: one object's GET is held
+/// and counted once it started, so a test writes its key while the restore reads it.
+#[test]
+fn a_slow_get_holds_only_its_path_and_counts_once_started() {
+    let (_dir, d) = dav();
+    assert_eq!(d.handle("PUT", "/a-11.obj", &[], b"one").status, 201);
+    assert_eq!(d.handle("PUT", "/b-22.obj", &[], b"two").status, 201);
+    d.admin(
+        "POST",
+        "/_fault",
+        br#"{"slow_get": {"suffix": "-22.obj", "ms": 300}}"#,
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(d.handle("GET", "/a-11.obj", &[], b"").status, 200);
+    assert!(started.elapsed() < std::time::Duration::from_millis(300));
+    let stats = |d: &Dav| -> serde_json::Value {
+        serde_json::from_slice(&d.admin("GET", "/_stats", b"").body).unwrap()
+    };
+    assert_eq!(stats(&d)["slow_gets"], 0, "another path is not held");
+    let started = std::time::Instant::now();
+    let got = d.handle("GET", "/b-22.obj", &[], b"");
+    assert_eq!(got.body, b"two");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+    assert_eq!(stats(&d)["slow_gets"], 1);
+    d.admin("POST", "/_fault", b"{}");
+    assert_eq!(stats(&d)["slow_gets"], 0, "a new fault counts afresh");
+}
+
 #[test]
 fn a_lying_target_acknowledges_puts_it_never_stores() {
     let (_dir, d) = dav();

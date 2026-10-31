@@ -12,6 +12,8 @@
 //! - `POST /_fault {"full_after_bytes": N}`: PUTs past N more bytes are answered 507;
 //! - `POST /_fault {"drop_puts": N}`: every Nth PUT is answered as stored and is not (a lying or
 //!   failing provider); the stats list them as `dropped`;
+//! - `POST /_fault {"slow_get": {"suffix": "-0a1b.obj", "ms": 6000}}`: a GET of a path ending so
+//!   waits that long, counted as `slow_gets` once it started (a test acts while it is in flight);
 //! - `POST /_fault {}`: healthy again;
 //! - `POST /_damage {"path": "/a/b", "mode": "delete" | "flip"}` or `{"suffix": ".obj", "nth": K,
 //!   "mode": ...}`: a stored file lost or rotted at the provider after the copier wrote it;
@@ -73,6 +75,10 @@ struct Faults {
     puts: u64,
     /// The paths of the PUTs acknowledged and not stored.
     dropped: Vec<String>,
+    /// GETs of a path with this suffix wait this many ms (after `latency_ms`).
+    slow_get: Option<(String, u64)>,
+    /// The slow GETs that started.
+    slow_gets: u64,
     /// Requests by method.
     counts: BTreeMap<String, u64>,
 }
@@ -275,6 +281,9 @@ impl Dav {
         if let Some(r) = self.gate(method, headers) {
             return r;
         }
+        if method == "GET" {
+            self.slow_get(target);
+        }
         match method {
             "OPTIONS" => Reply::text(200, "").with("dav", "1, 2").with(
                 "allow",
@@ -294,6 +303,24 @@ impl Dav {
             "MOVE" => self.move_to(target, header(headers, "destination").unwrap_or_default()),
             "PROPFIND" => self.propfind(target, header(headers, "depth")),
             _ => Reply::text(501, "not implemented\n"),
+        }
+    }
+
+    /// Holds a GET of a path the `slow_get` fault names, counted before it waits.
+    fn slow_get(&self, target: &str) {
+        let wait = {
+            let mut f = self.faults();
+            match &f.slow_get {
+                Some((suffix, ms)) if url_path(target).ends_with(suffix.as_str()) => {
+                    let ms = *ms;
+                    f.slow_gets += 1;
+                    Some(ms)
+                }
+                _ => None,
+            }
+        };
+        if let Some(ms) = wait {
+            std::thread::sleep(Duration::from_millis(ms));
         }
     }
 
@@ -488,8 +515,10 @@ impl Dav {
                 "status": f.status,
                 "full_after_bytes": f.full_after,
                 "drop_puts": f.drop_puts,
+                "slow_get": f.slow_get.as_ref().map(|(s, ms)| json!({"suffix": s, "ms": ms})),
             },
             "dropped": f.dropped,
+            "slow_gets": f.slow_gets,
         })
     }
 
@@ -505,6 +534,12 @@ impl Dav {
             .get("drop_puts")
             .and_then(Value::as_u64)
             .filter(|n| *n > 0);
+        f.slow_get = v.get("slow_get").and_then(|s| {
+            let suffix = s.get("suffix").and_then(Value::as_str)?;
+            let ms = s.get("ms").and_then(Value::as_u64)?;
+            Some((suffix.to_string(), ms))
+        });
+        f.slow_gets = 0;
         f.puts = 0;
     }
 

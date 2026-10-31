@@ -103,6 +103,8 @@ mod pay_sandbox;
 #[cfg(feature = "dev")]
 mod proxy;
 #[cfg(feature = "host")]
+mod proxy_doc;
+#[cfg(feature = "host")]
 mod token_native;
 
 pub use ctx::{Io, SelfCommand, CANCELLED};
