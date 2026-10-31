@@ -736,17 +736,9 @@ impl Job {
         if self.p.target == 0 {
             let (avail, total) = fs_space(&self.disk.dir)
                 .map_err(|e| End::Fail(format!("the free space is unknown ({e})")))?;
-            let reserve = cfg
-                .reserve_min
-                .max(total / 1000 * cfg.reserve_permille.min(1000));
-            let mut target = avail.saturating_sub(reserve);
-            if let Some(m) = cfg.max_bytes {
-                target = target.min(m);
-            }
-            target = target / ALIGN as u64 * ALIGN as u64;
-            if target == 0 {
+            let Some(target) = write_target(&cfg, avail, total) else {
                 return Err(End::Fail("the disk has no free space to write".into()));
-            }
+            };
             self.p.target = target;
             self.persist();
         }
@@ -1048,6 +1040,22 @@ fn remove_pattern_files(dir: &Path) {
             }
         }
     }
+}
+
+/// What the write pass fills on a file system with `avail` of `total` bytes free: the free space
+/// less the reserve the node's own files keep (at least `reserve_min`, and `reserve_permille` of
+/// the file system: on the disk that holds the metadata group, meta.db and raft.db grow into it),
+/// at most `max_bytes`, aligned. None when nothing is left to write.
+pub fn write_target(cfg: &Config, avail: u64, total: u64) -> Option<u64> {
+    let reserve = cfg
+        .reserve_min
+        .max(total / 1000 * cfg.reserve_permille.min(1000));
+    let mut target = avail.saturating_sub(reserve);
+    if let Some(m) = cfg.max_bytes {
+        target = target.min(m);
+    }
+    target = target / ALIGN as u64 * ALIGN as u64;
+    (target > 0).then_some(target)
 }
 
 /// Opens a pattern file to write (created, emptied) or to read, past the page cache when

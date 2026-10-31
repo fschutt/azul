@@ -896,7 +896,7 @@ impl Node {
             draining: self.draining.load(Ordering::Relaxed),
             // a core a storage failure stopped keeps its last leader in the metrics: not ready
             // until it runs again (R04)
-            leader: m.current_leader.is_some() && m.running_state.is_ok(),
+            leader: raft_leader_ok(&m),
             caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
                 (Some(l), Some(a)) => a.index + 64 >= l,
                 (None, _) => true,
@@ -907,6 +907,12 @@ impl Node {
             starting: self.startup.not_serving(),
         }
     }
+}
+
+/// Whether Raft has a leader this node serves under: a core a storage failure stopped keeps its
+/// last leader in the metrics, so the leader counts only while the core runs (R04).
+fn raft_leader_ok(m: &raft::Metrics) -> bool {
+    m.current_leader.is_some() && m.running_state.is_ok()
 }
 
 /// What a node's readiness is judged from.
@@ -2798,6 +2804,28 @@ mod tests {
                 "{name} is not carried to the state home (the state::StateFile registry)"
             );
         }
+    }
+
+    /// R04: a core a storage failure stopped keeps its last leader in the metrics; `/health`
+    /// counts no leader until the core runs again.
+    #[test]
+    fn a_stopped_raft_core_with_a_stale_leader_is_not_ready() {
+        let mut m = raft::Metrics::new_initial(1);
+        m.current_leader = Some(1);
+        assert!(raft_leader_ok(&m), "a running core with a leader");
+        m.running_state = Err(openraft::error::Fatal::Panicked);
+        assert!(!raft_leader_ok(&m), "the stopped core's leader is stale");
+        let stopped = Readiness {
+            loaded: true,
+            leader: raft_leader_ok(&m),
+            caught_up: true,
+            fresh: true,
+            ..Default::default()
+        };
+        assert_eq!(stopped.serves(), (false, "no raft leader".to_string()));
+        m.running_state = Ok(());
+        m.current_leader = None;
+        assert!(!raft_leader_ok(&m), "no leader at all");
     }
 
     /// A node whose control cache went stale (Turso unreachable for a day) refuses writes, each

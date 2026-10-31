@@ -262,6 +262,10 @@ impl FakeInit {
             while !s.load(Ordering::Relaxed) {
                 for e in std::fs::read_dir(&req).unwrap().flatten() {
                     let name = e.file_name().to_string_lossy().to_string();
+                    // a request still being written is not one yet, as for the real init
+                    if crate::util::durable::is_staging(&name) {
+                        continue;
+                    }
                     let _ = std::fs::remove_file(e.path());
                     seen.lock().unwrap().push(name.clone());
                     let Some(r) = HealthRequest::parse(&name) else {
@@ -447,4 +451,43 @@ fn a_disk_init_never_reads_fails_before_anything_is_written() {
 fn process_mode_writes_the_small_pass_and_a_server_the_whole_disk() {
     assert_eq!(config_for(true), Config::process());
     assert_eq!(config_for(false).max_bytes, None);
+}
+
+/// The write pass leaves the node's reserve free: on the first data disk of a server without a
+/// metadata SSD, meta.db and raft.db grow into it while the pattern files fill the rest. Every
+/// other burn-in test runs with no reserve at all, so this half was never run.
+#[test]
+fn the_write_pass_leaves_the_reserve_free() {
+    const GIB: u64 = 1 << 30;
+    let cfg = Config {
+        reserve_min: GIB,
+        reserve_permille: 5,
+        max_bytes: None,
+        ..small()
+    };
+    // a 16 TB disk with 100 GiB free: 5 per mille of it (80 GB) is more than the 1 GiB minimum
+    let total = 16_000_000_000_000u64;
+    let avail = 100 * GIB;
+    let reserve = (total / 1000 * 5).max(GIB);
+    let want = (avail - reserve) / ALIGN as u64 * ALIGN as u64;
+    assert_eq!(write_target(&cfg, avail, total), Some(want));
+    assert!(
+        want <= avail - reserve,
+        "the pattern files take the reserve"
+    );
+    // a small disk: the minimum holds
+    let small_total = 100 * GIB;
+    assert_eq!(
+        write_target(&cfg, 10 * GIB, small_total),
+        Some((10 * GIB - GIB) / ALIGN as u64 * ALIGN as u64)
+    );
+    // nothing above the reserve: the run fails, it never writes into it
+    assert_eq!(write_target(&cfg, reserve, total), None);
+    assert_eq!(write_target(&cfg, reserve - 1, total), None);
+    // max_bytes still caps it
+    let capped = Config {
+        max_bytes: Some(8 << 20),
+        ..cfg.clone()
+    };
+    assert_eq!(write_target(&capped, avail, total), Some(8 << 20));
 }

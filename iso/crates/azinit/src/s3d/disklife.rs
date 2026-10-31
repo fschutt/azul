@@ -766,11 +766,26 @@ async fn stored_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) 
 /// or the Raft log's mirror: the node's paths lie on it, or a `meta/` or `meta-mirror/` directory
 /// is there (left by another configuration of the node, it may still be the only copy).
 fn holds_meta(node: &Node, dir: &Path) -> bool {
-    let paths = &node.meta_paths;
+    holds_meta_at(&node.meta_paths, dir)
+}
+
+/// [`holds_meta`] for the node's metadata paths `paths`.
+fn holds_meta_at(paths: &super::placed::MetaPaths, dir: &Path) -> bool {
     paths.dir.starts_with(dir)
         || paths.mirror.as_ref().is_some_and(|m| m.starts_with(dir))
         || dir.join("meta").is_dir()
         || dir.join("meta-mirror").is_dir()
+}
+
+/// The files a burn-in's wipe takes from the disk at `dir`: its shard directory (volumes, index,
+/// map id), nothing else. The metadata group's files beside it stay.
+fn remove_shard_dir(dir: &Path) -> Result<(), String> {
+    let shards = super::store::shard::volume::shard_dir(dir);
+    match std::fs::remove_dir_all(&shards) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", shards.display())),
+    }
 }
 
 /// 1 when the disk's shard directory holds volumes (or cannot be listed), else 0: shards the
@@ -854,12 +869,7 @@ fn wipe(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> Result<(), 
     if let (Some(svc), Some((id, _))) = (node.shards.get(), map) {
         svc.store.close(id);
     }
-    let shards = super::store::shard::volume::shard_dir(&d.dir);
-    match std::fs::remove_dir_all(&shards) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", shards.display())),
-    }
+    remove_shard_dir(&d.dir)?;
     if let Some(v1) = node.store.disk(&d.label) {
         v1.evacuating.store(true, Ordering::Relaxed);
         node.disklife

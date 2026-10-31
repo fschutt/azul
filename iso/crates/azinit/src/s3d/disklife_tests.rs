@@ -529,3 +529,50 @@ fn the_read_timeouts_of_the_last_hour_come_from_the_store_s_count() {
         "a new reader's count adds on: 3 -> 4, then 1 and 2 of the new one"
     );
 }
+
+/// R01 / e33cbd7a / 178f26fb: a disk that holds the metadata group (`meta/` with raft.db and
+/// meta.db, or the log's mirror) is never offered for pulling, and its burn-in's wipe takes the
+/// shard directory alone: meta.db and raft.db stay byte for byte. No test covered it.
+#[test]
+fn a_disk_holding_the_metadata_group_is_burned_in_but_never_offered_for_pulling() {
+    let root = tempfile::tempdir().unwrap();
+    let data0 = root.path().join("azlin-data0");
+    let data1 = root.path().join("azlin-data1");
+    let data2 = root.path().join("azlin-data2");
+    let meta = data0.join("meta");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("raft.db"), b"the log").unwrap();
+    std::fs::write(meta.join("meta.db"), b"the metadata").unwrap();
+    std::fs::create_dir_all(data1.join("meta-mirror")).unwrap();
+    std::fs::write(data1.join("meta-mirror").join("raft.db"), b"the mirror").unwrap();
+    std::fs::create_dir_all(&data2).unwrap();
+    let paths = crate::s3d::placed::MetaPaths {
+        dir: meta.clone(),
+        mirror: Some(data1.join("meta-mirror")),
+        indexes: None,
+    };
+    // never empty, so never offered for pulling: the group's disk and the mirror's
+    assert!(holds_meta_at(&paths, &data0));
+    assert!(holds_meta_at(&paths, &data1));
+    assert!(!holds_meta_at(&paths, &data2), "a plain data disk");
+    // a meta/ another configuration left counts too: it may be the only copy
+    let elsewhere = crate::s3d::placed::MetaPaths {
+        dir: root.path().join("ssd").join("meta"),
+        mirror: None,
+        indexes: None,
+    };
+    assert!(holds_meta_at(&elsewhere, &data0));
+    // the wipe before its burn-in takes the shard directory and nothing else
+    let shards = crate::s3d::store::shard::volume::shard_dir(&data0);
+    std::fs::create_dir_all(&shards).unwrap();
+    std::fs::write(shards.join("v00000001.dat"), b"old shards").unwrap();
+    remove_shard_dir(&data0).unwrap();
+    assert!(!shards.exists(), "the shard directory stayed");
+    assert_eq!(std::fs::read(meta.join("raft.db")).unwrap(), b"the log");
+    assert_eq!(
+        std::fs::read(meta.join("meta.db")).unwrap(),
+        b"the metadata"
+    );
+    // a disk without a shard directory wipes to nothing
+    remove_shard_dir(&data2).unwrap();
+}
