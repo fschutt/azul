@@ -841,7 +841,7 @@ async fn up_inner(
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
         cfg!(feature = "dev"),
-        "`azctl dev` needs the dev build: cargo build -p azctl -p azinit --features azctl/dev,azinit/dev"
+        "`azctl dev` needs the dev build: cargo build -p azctl -p azinit --features azctl/dev,azinit/dev (AzCtl: cargo build -p AzCtl --features dev)"
     );
     let vm_target = if opts.processes {
         None

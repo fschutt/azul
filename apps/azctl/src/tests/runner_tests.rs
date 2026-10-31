@@ -417,3 +417,40 @@ fn startup_and_the_read_only_pages_never_unlock_and_a_signature_unlocks_once() {
     assert_eq!(store.confirms.load(std::sync::atomic::Ordering::SeqCst), 1, "a burst asks once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// K10-1: AzCtl as shipped (`cargo build -r -p AzCtl`, no feature named) is no dev build.
+/// `default = ["dev"]` made it one: the shipped window trusted the local dev release key and the
+/// run key as release keys for image checks, approval chains and downgrade permissions.
+#[test]
+fn k10_1_the_shipped_build_names_no_dev_feature() {
+    let manifest = include_str!("../../Cargo.toml");
+    let features = &manifest[manifest.find("[features]").expect("a [features] table")..];
+    let default = features
+        .lines()
+        .find(|l| l.trim_start().starts_with("default"))
+        .expect("a default line");
+    assert!(
+        !default.contains("dev"),
+        "AzCtl's default features name dev: {default}"
+    );
+}
+
+/// K10-1, from the library AzCtl links: the shipped build's azctl is no dev build, so it
+/// neither makes nor trusts the local dev release key and the run key (`dev_build` is the
+/// cfg(feature = "dev") that azctl's `trusted_pubkeys` follows too). AzCtl's tests run as it is
+/// shipped, without features.
+#[test]
+#[cfg_attr(feature = "dev", ignore = "checks the shipped build: run it without --features dev")]
+fn k10_1_the_linked_azctl_is_no_dev_build() {
+    let dir = std::env::temp_dir().join(format!("azctl-k10-1-{}", std::process::id()));
+    let keys = std::sync::Arc::new(azctl::api::Keyring::new(std::sync::Arc::new(CountingKeys::default())));
+    let io = azctl::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(keys)
+        .with_var("HOME", dir.join("home"))
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_DEV_STATE", dir.join("dev"))
+        .with_var("AZLIN_TURSO_URL", "http://127.0.0.1:9");
+    let doc = azctl::api::release_keys(io, Some("trial")).expect("the release keys document");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!doc.dev_build, "{doc:?}");
+}

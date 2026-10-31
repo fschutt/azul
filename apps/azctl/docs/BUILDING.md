@@ -39,7 +39,23 @@ otool -L target/release/AzCtl | grep -i libazul   # prints nothing
 
 While working on AzCtl, a debug build against the shared library relinks in seconds:
 `AZ_LINK_PATH=$PWD/../azul/target/azul-lib cargo build -p AzCtl` (the folder azul's README
-copies `libazul.dylib` into).
+copies `libazul.dylib` into). Add `--features dev` for the local test environment (below).
+
+## The dev feature: the local test environment, never shipped
+
+AzCtl builds without azctl's `dev` feature unless it is named (`default = []`). A dev build runs
+the local test environment (`dev up`, and the servers it starts as `AzCtl --cli`: the load
+balancer, the fault proxy, the mock CA, the payment sandbox), and it trusts the local dev release
+key and the run key as release keys. What is signed and shipped is built as above, without it.
+Every build that runs the local stack names it:
+
+```sh
+AZ_LINK_PATH=$PWD/../azul/target/release/libazul.a cargo build -r -p AzCtl --features dev
+AZ_LINK_PATH=$PWD/../azul/target/azul-lib cargo build -p AzCtl --features dev   # debug, quick relink
+```
+
+`AzCtl --cli version` says which one it is: `(host, dev)` for a dev build, `(host)` for the
+release.
 
 The archive and the bindings have to come from the same azul commit: AzCtl's calls are checked
 against the bindings at compile time and resolved against the archive at link time, so an

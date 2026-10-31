@@ -79,7 +79,7 @@ target/release/AzDrive --data-dir /tmp/azdrive-try           # its own data fold
 5. **Copy files and folders into it** (paste or drop). *Proves:* every file is compressed and
    encrypted before it leaves; the bucket holds random names only.
 
-AzCtl, the operator's window (`AZ_LINK_PATH=../azul/target/azul-lib cargo build -p AzCtl` in this
+AzCtl, the operator's window (`AZ_LINK_PATH=../azul/target/azul-lib cargo build -p AzCtl --features dev` in this
 repository; `local/fullsim.sh` starts it when it is built): Customers > Payments shows the
 checkout and the payment, Finance the journal entry and the VAT, Servers & disks and Health the
 server's 12 disks, its placement groups and the stored bytes, Alerts what the watcher opened,

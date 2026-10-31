@@ -76,7 +76,8 @@ and "Use this environment in my apps" are planned and declined).
 AzCtl must be built in the azul-apps checkout (the workspace finds azul at ../azul):
 
     cd azul-apps && AZ_LINK_PATH=<azul>/target/release/libazul.a cargo build --release -p AzCtl
-    (libazul linked in, apps/azctl/docs/BUILDING.md; --features dynamic-dev loads it instead)
+    (libazul linked in, apps/azctl/docs/BUILDING.md; --features dynamic-dev loads it instead;
+    --real needs the local stack's commands too: --features dev, never in what is shipped)
     python3 apps/azctl/e2e/azctl_gui_e2e.py [--bin target/release/AzCtl] [--debug-port 8805]
         [--timeout 240] [--out <dir>] [--keep] [--real]
 

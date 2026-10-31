@@ -21,9 +21,12 @@ description = """
 """
 
 [features]
-default = ["dev"]
+# What is shipped has no `dev`: a dev build trusts the local dev release key and the run key as
+# release keys (azctl's ctl/release.rs), so `cargo build -r -p AzCtl` must never include it (K10-1).
+default = []
 # The local test environment's commands (`dev up` and the servers it starts as `AzCtl --cli`:
-# the load balancer, the fault proxy, the mock CA, the payment sandbox).
+# the load balancer, the fault proxy, the mock CA, the payment sandbox), named on every build that
+# runs the local stack: `cargo build -p AzCtl --features dev` (docs/BUILDING.md).
 dev = ["azctl/dev"]
 # A release that loads libazul.dylib at run time instead of linking it in (build.rs): quick to
 # relink while working on AzCtl, never what is signed and shipped.
