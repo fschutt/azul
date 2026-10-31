@@ -505,15 +505,54 @@ impl Store {
     }
 }
 
-/// `(used, total)` bytes of the filesystem a data disk is, as `df` counts them (statvfs). Process mode
-/// sets `AZLIN_DISK_TOTAL`: its "disks" are directories on the developer's own filesystem, so the
-/// directory's size is what it uses.
+/// Process mode's disk sizes, by data directory: its "disks" are directories on the developer's
+/// own filesystem, so the directory's size is what it uses and the size is given. Set once at
+/// s3d's start from `AZLIN_DISK_TOTAL` ([`disk_totals_from_env`]), or by a test for its own
+/// directory; never read from the environment at each call (ARCH27 K10: a test that set the
+/// variable changed every other test's disks).
+static DISK_TOTALS: Mutex<std::collections::BTreeMap<PathBuf, u64>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Gives the disk at `dir` the size `total` (none: its filesystem's again).
+pub fn set_disk_total(dir: &Path, total: Option<u64>) {
+    let mut m = DISK_TOTALS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut names = vec![dir.to_path_buf()];
+    names.extend(dir.canonicalize().ok());
+    for name in names {
+        match total {
+            Some(t) => m.insert(name, t),
+            None => m.remove(&name),
+        };
+    }
+}
+
+/// The size given to the disk `path` is on (the directory or one above it), if any.
+pub fn disk_total(path: &Path) -> Option<u64> {
+    let m = DISK_TOTALS.lock().unwrap_or_else(|p| p.into_inner());
+    if m.is_empty() {
+        return None;
+    }
+    path.ancestors().find_map(|a| m.get(a).copied())
+}
+
+/// At s3d's start, once: `AZLIN_DISK_TOTAL` (the dev stack's size of a process-mode disk) for
+/// every data directory.
+pub fn disk_totals_from_env(dirs: &[PathBuf]) {
+    let total = std::env::var("AZLIN_DISK_TOTAL")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    if let Some(t) = total {
+        for d in dirs {
+            set_disk_total(d, Some(t));
+        }
+    }
+}
+
+/// `(used, total)` bytes of the filesystem a data disk is, as `df` counts them (statvfs), or a
+/// process-mode disk's given size ([`disk_total`]).
 #[cfg(unix)]
 pub fn fs_usage(path: &Path) -> (u64, u64) {
-    if let Some(total) = std::env::var("AZLIN_DISK_TOTAL")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-    {
+    if let Some(total) = disk_total(path) {
         let used = dir_size(path);
         return (used, total.max(used));
     }
@@ -537,7 +576,10 @@ pub fn fs_usage(path: &Path) -> (u64, u64) {
 #[cfg(not(unix))]
 pub fn fs_usage(path: &Path) -> (u64, u64) {
     let used = dir_size(path);
-    (used, used.max(1) * 8)
+    match disk_total(path) {
+        Some(total) => (used, total.max(used)),
+        None => (used, used.max(1) * 8),
+    }
 }
 
 pub fn dir_size(path: &Path) -> u64 {
@@ -557,15 +599,30 @@ pub fn dir_size(path: &Path) -> u64 {
 mod tests {
     use super::*;
 
+    /// K10 (TESTREVIEW27 review27/pg.rs:89): a process-mode disk's given size belongs to its own
+    /// directory (and those below it); another disk, another test's, keeps its filesystem's.
+    #[cfg(unix)]
+    #[test]
+    fn k10_a_given_disk_size_is_its_own_directory_s_only() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(a.path().join("shards")).unwrap();
+        set_disk_total(a.path(), Some(1_000_000));
+        assert_eq!(fs_usage(&a.path().join("shards")).1, 1_000_000);
+        let (_, other) = fs_usage(b.path());
+        assert!(
+            other != 1_000_000 && other > 64 * 1024 * 1024,
+            "another disk keeps its filesystem: {other}"
+        );
+        set_disk_total(a.path(), None);
+        assert_ne!(fs_usage(a.path()).1, 1_000_000);
+    }
+
     /// A data disk's total is its filesystem's size, not a multiple of the bytes in the directory.
     /// Otherwise a node's fill would look the same whatever it held, and capacity planning and the
     /// full-disk refusal would never see a disk fill up.
     #[cfg(unix)]
     #[test]
     fn a_disk_reports_its_filesystem_not_a_multiple_of_its_files() {
-        if std::env::var_os("AZLIN_DISK_TOTAL").is_some() {
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("f"), vec![0u8; 4096]).unwrap();
         let (used, total) = fs_usage(dir.path());

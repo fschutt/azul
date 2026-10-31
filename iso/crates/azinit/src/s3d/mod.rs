@@ -1427,6 +1427,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         "no data directories (node.toml data_dirs or --data-dir)"
     );
     let dirs = usable_data_dirs(dirs)?;
+    // process mode's disk size, read once (store::disk_total)
+    store::disk_totals_from_env(&dirs);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first

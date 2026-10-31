@@ -1108,15 +1108,12 @@ fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
 /// dev stack gives it (as `store::fs_usage` counts it).
 #[cfg(not(unix))]
 fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
-    let total = std::env::var("AZLIN_DISK_TOTAL")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this system has no statvfs and AZLIN_DISK_TOTAL is not set",
-            )
-        })?;
+    let total = super::store::disk_total(dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this system has no statvfs and AZLIN_DISK_TOTAL is not set",
+        )
+    })?;
     let used = super::store::dir_size(dir);
     Ok((total.saturating_sub(used), total))
 }

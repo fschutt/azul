@@ -81,24 +81,21 @@ async fn r08_orphan_shards_of_a_failed_write_are_not_counted_lost() {
     );
 }
 
-/// The environment variable process mode uses for a disk's size (`store::fs_usage`): the test
-/// makes its disk full with it and puts back what was there when it ends.
-struct DiskTotal(Option<std::ffi::OsString>);
+/// The size process mode gives a disk (`store::disk_total`), for this test's own disk only: it
+/// makes the disk full and gives it its filesystem back when it ends. Other tests running at the
+/// same time keep theirs (it once set the process's `AZLIN_DISK_TOTAL`).
+struct DiskTotal(std::path::PathBuf);
 
 impl DiskTotal {
-    fn set(bytes: u64) -> DiskTotal {
-        let old = std::env::var_os("AZLIN_DISK_TOTAL");
-        std::env::set_var("AZLIN_DISK_TOTAL", bytes.to_string());
-        DiskTotal(old)
+    fn set(dir: &std::path::Path, bytes: u64) -> DiskTotal {
+        crate::s3d::store::set_disk_total(dir, Some(bytes));
+        DiskTotal(dir.to_path_buf())
     }
 }
 
 impl Drop for DiskTotal {
     fn drop(&mut self) {
-        match self.0.take() {
-            Some(v) => std::env::set_var("AZLIN_DISK_TOTAL", v),
-            None => std::env::remove_var("AZLIN_DISK_TOTAL"),
-        }
+        crate::s3d::store::set_disk_total(&self.0, None);
     }
 }
 
@@ -168,7 +165,7 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
     };
     let res = {
         // the disk is full: half a volume free, less than the 2-volume reserve
-        let _full = DiskTotal::set(used + 32 * 1024);
+        let _full = DiskTotal::set(&dir, used + 32 * 1024);
         compact(&w, &mut f)
     };
     assert_eq!(
