@@ -359,3 +359,418 @@ fn journal_row(e: &Entry) -> Row {
         ("hash", json!(e.hash)),
     ]
 }
+
+// ---- a journal database that keeps its tables between runs ----
+
+use azlin_proto::hrana::{Client, HttpPost, Row as DbRow};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+/// One payment event of [`Books`]: its `payment_events` row and its `payment_fx` row.
+#[derive(Clone, Debug)]
+struct Paid {
+    id: i64,
+    day: &'static str,
+    kind: &'static str,
+    checkout: &'static str,
+    /// The amount in the charged currency.
+    charged: i64,
+    /// The provider's id of what the event is about (a period's payment, a refund).
+    provider_ref: Option<&'static str>,
+    /// The charged currency when it is not the euro (`payment_fx.currency`).
+    currency: Option<&'static str>,
+    /// The euros its provider settled it for, once known (`payment_fx.eur_cents`).
+    eur: Option<i64>,
+}
+
+/// A payment event in euros.
+fn paid(
+    id: i64,
+    day: &'static str,
+    kind: &'static str,
+    checkout: &'static str,
+    charged: i64,
+) -> Paid {
+    Paid {
+        id,
+        day,
+        kind,
+        checkout,
+        charged,
+        provider_ref: None,
+        currency: None,
+        eur: None,
+    }
+}
+
+/// What [`Books`] holds.
+#[derive(Default)]
+struct Tables {
+    events: Vec<Paid>,
+    /// Every checkout's evidence: `(checkout, item, country)`.
+    evidence: Vec<(&'static str, &'static str, &'static str)>,
+    settings: Vec<(&'static str, String)>,
+    /// The journal, each row in [`JOURNAL_COLUMNS`] order.
+    journal: Vec<Vec<Value>>,
+    /// The cursor (`pe.id > ?`) of every events query, in order.
+    cursors: Vec<i64>,
+}
+
+impl Tables {
+    fn cell<'a>(row: &'a [Value], column: &str) -> &'a Value {
+        let at = JOURNAL_COLUMNS
+            .iter()
+            .position(|c| *c == column)
+            .expect("a journal column");
+        &row[at]
+    }
+
+    fn booked(&self, id: i64) -> bool {
+        self.journal
+            .iter()
+            .any(|r| Self::cell(r, "event_id").as_i64() == Some(id))
+    }
+
+    /// A sale in another currency whose euros are not known yet.
+    fn waits(p: &Paid) -> bool {
+        p.kind == "paid" && p.currency.is_some() && p.eur.is_none()
+    }
+
+    /// The journal as entries, in order.
+    fn entries(&self) -> Vec<Entry> {
+        let cols: Vec<String> = JOURNAL_COLUMNS.iter().map(|c| c.to_string()).collect();
+        self.journal
+            .iter()
+            .map(|r| {
+                entry_of(DbRow {
+                    cols: &cols,
+                    values: r,
+                })
+                .expect("a journal row parses")
+            })
+            .collect()
+    }
+
+    /// A journal row with its column names, as `select *` gives it.
+    fn journal_row(row: &[Value]) -> Answer {
+        (JOURNAL_COLUMNS.to_vec(), vec![row.to_vec()])
+    }
+}
+
+/// A statement's answer: its columns and rows.
+type Answer = (Vec<&'static str>, Vec<Vec<Value>>);
+
+/// A database holding the journal's tables that answers the statements [`post`] sends as SQLite
+/// does, where [`Scripted`](crate::tests::Scripted) gives the same rows whatever the arguments:
+/// the events query gives only the events after its cursor (`pe.id > ?`), of the four kinds, not
+/// in the journal and not a sale still waiting for its euros; the waiting query names the oldest
+/// sale in another currency the journal has not booked (only one without its euros when its SQL
+/// asks `fx.eur_cents is null`); a journal insert is kept for the next run. A statement it does
+/// not know fails the test.
+#[derive(Clone, Default)]
+struct Books(Arc<Mutex<Tables>>);
+
+impl Books {
+    /// The event each journal entry books, in the journal's order.
+    fn booked_events(&self) -> Vec<i64> {
+        let t = self.0.lock().unwrap();
+        t.journal
+            .iter()
+            .filter_map(|r| Tables::cell(r, "event_id").as_i64())
+            .collect()
+    }
+
+    fn entries(&self) -> Vec<Entry> {
+        self.0.lock().unwrap().entries()
+    }
+
+    fn answer(&self, sql: &str, args: &[Value]) -> Answer {
+        let mut t = self.0.lock().unwrap();
+        let int = |i: usize| args.get(i).and_then(Value::as_i64).unwrap_or(0);
+        let text = |i: usize| {
+            args.get(i)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let one = |col: &'static str, v: Value| (vec![col], vec![vec![v]]);
+        if sql.starts_with("create table") {
+            return (vec![], vec![]);
+        }
+        if sql.starts_with("insert into tax_journal") {
+            t.journal.push(args.to_vec());
+            return (vec![], vec![]);
+        }
+        if sql.contains("coalesce(max(event_id), 0) as n from tax_journal") {
+            let max = t
+                .journal
+                .iter()
+                .filter_map(|r| Tables::cell(r, "event_id").as_i64())
+                .max()
+                .unwrap_or(0);
+            return one("n", Value::Integer(max));
+        }
+        if sql.contains("select min(fx.event_id) as n from payment_fx") {
+            let only_without_euros = sql.contains("fx.eur_cents is null");
+            let first = t
+                .events
+                .iter()
+                .filter(|p| p.kind == "paid" && p.currency.is_some() && !t.booked(p.id))
+                .filter(|p| !only_without_euros || p.eur.is_none())
+                .map(|p| p.id)
+                .min();
+            return one("n", first.map_or(Value::Null, Value::Integer));
+        }
+        if sql.contains("select count(*) as n from payment_fx") {
+            let before = int(0);
+            let n = t
+                .events
+                .iter()
+                .filter(|p| Tables::waits(p) && day_of(p) < before && !t.booked(p.id))
+                .count();
+            return one("n", Value::Integer(n as i64));
+        }
+        if sql.contains("from payment_events pe left join checkouts") {
+            let after = int(0);
+            t.cursors.push(after);
+            let kinds = ["paid", "sepa_return", "chargeback", "refund"];
+            let mut due: Vec<&Paid> = t
+                .events
+                .iter()
+                .filter(|p| p.id > after && kinds.contains(&p.kind))
+                .filter(|p| !Tables::waits(p) && !t.booked(p.id))
+                .collect();
+            due.sort_by_key(|p| p.id);
+            let rows = due
+                .iter()
+                .take(500)
+                .map(|p| {
+                    vec![
+                        Value::Integer(p.id),
+                        Value::Integer(day_of(p)),
+                        Value::from(p.checkout),
+                        Value::from(p.kind),
+                        Value::Integer(p.charged),
+                        Value::from(p.provider_ref),
+                        Value::from("1TB"),
+                        Value::from("card"),
+                        Value::Integer(12),
+                        Value::Null,
+                        Value::Null,
+                        Value::from(p.currency),
+                        Value::from(p.eur),
+                    ]
+                })
+                .collect();
+            let cols = vec![
+                "id",
+                "at",
+                "checkout_id",
+                "kind",
+                "amount_cents",
+                "provider_ref",
+                "tier",
+                "method",
+                "months",
+                "business_vat_id",
+                "checkout_ref",
+                "fx_currency",
+                "fx_eur_cents",
+            ];
+            return (cols, rows);
+        }
+        if sql.contains("select seq, hash from tax_journal order by seq desc limit 1") {
+            let rows = t
+                .journal
+                .last()
+                .map(|r| {
+                    vec![
+                        Tables::cell(r, "seq").clone(),
+                        Tables::cell(r, "hash").clone(),
+                    ]
+                })
+                .into_iter()
+                .collect();
+            return (vec!["seq", "hash"], rows);
+        }
+        if sql.contains("from tax_settings where key like 'registered:%'") {
+            let rows = t
+                .settings
+                .iter()
+                .filter(|(k, _)| k.starts_with(REGISTERED_PREFIX))
+                .map(|(k, v)| vec![Value::from(*k), Value::from(v.as_str())])
+                .collect();
+            return (vec!["key", "value"], rows);
+        }
+        if sql.contains("select value from tax_settings where key = ?") {
+            let key = text(0);
+            let rows = t
+                .settings
+                .iter()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| vec![Value::from(v.as_str())])
+                .collect();
+            return (vec!["value"], rows);
+        }
+        if sql.contains("as previous") && sql.contains("from tax_journal") {
+            let (previous_from, from, to) = (int(0), int(1), int(3));
+            let mut sums = (0, 0);
+            for r in &t.journal {
+                let scheme = Tables::cell(r, "scheme").as_str().unwrap_or("");
+                let country = Tables::cell(r, "country").as_str().unwrap_or("");
+                if !matches!(scheme, "domestic" | "oss") || country == "DE" {
+                    continue;
+                }
+                let day = Tables::cell(r, "day").as_i64().unwrap_or(0);
+                let net = Tables::cell(r, "net_cents").as_i64().unwrap_or(0);
+                if (previous_from..from).contains(&day) {
+                    sums.0 += net;
+                }
+                if (from..to).contains(&day) {
+                    sums.1 += net;
+                }
+            }
+            let row = vec![Value::Integer(sums.0), Value::Integer(sums.1)];
+            return (vec!["previous", "current"], vec![row]);
+        }
+        if sql.contains("select item, country from tax_evidence where checkout_id = ?") {
+            let checkout = text(0);
+            let rows = t
+                .evidence
+                .iter()
+                .filter(|(c, _, _)| *c == checkout)
+                .map(|(_, item, country)| vec![Value::from(*item), Value::from(*country)])
+                .collect();
+            return (vec!["item", "country"], rows);
+        }
+        if sql.contains("select * from tax_journal where checkout_id = ? and kind != 'reversal'") {
+            let checkout = text(0);
+            let newest = t
+                .journal
+                .iter()
+                .filter(|r| Tables::cell(r, "checkout_id").as_str() == Some(checkout.as_str()))
+                .filter(|r| Tables::cell(r, "kind").as_str() != Some("reversal"))
+                .max_by_key(|r| Tables::cell(r, "seq").as_i64().unwrap_or(0));
+            return match newest {
+                Some(r) => Tables::journal_row(r),
+                None => (JOURNAL_COLUMNS.to_vec(), vec![]),
+            };
+        }
+        if sql.contains("select 1 as w from payment_events p where p.checkout_id = ?") {
+            let checkout = text(0);
+            let waits = t
+                .events
+                .iter()
+                .any(|p| p.checkout == checkout && p.kind == "paid" && !t.booked(p.id));
+            let rows = if waits {
+                vec![vec![Value::Integer(1)]]
+            } else {
+                vec![]
+            };
+            return (vec!["w"], rows);
+        }
+        panic!("the journal's fake does not know this statement: {sql}");
+    }
+}
+
+/// An event's day, as `payment_events.at` holds it.
+fn day_of(p: &Paid) -> i64 {
+    Day::parse(p.day).expect("a day").unix()
+}
+
+impl HttpPost for Books {
+    fn post_json<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+        let mut results = Vec::new();
+        for r in v["requests"].as_array().cloned().unwrap_or_default() {
+            if r["type"].as_str() != Some("execute") {
+                results.push(json!({"type": "ok", "response": {"type": "close"}}));
+                continue;
+            }
+            let sql = r["stmt"]["sql"].as_str().unwrap_or("");
+            let args: Vec<Value> = r["stmt"]["args"]
+                .as_array()
+                .map(|a| a.iter().map(Value::from_json).collect())
+                .unwrap_or_default();
+            let (cols, rows) = self.answer(sql, &args);
+            let result = json!({
+                "cols": cols.iter().map(|c| json!({ "name": c })).collect::<Vec<_>>(),
+                "rows": rows
+                    .iter()
+                    .map(|r| r.iter().map(Value::to_json).collect::<Vec<_>>())
+                    .collect::<Vec<_>>(),
+                "affected_row_count": 1,
+            });
+            results.push(json!({"type": "ok", "response": {"type": "execute", "result": result}}));
+        }
+        let body = serde_json::to_vec(&json!({ "results": results })).unwrap_or_default();
+        Box::pin(async move { Ok((200, body)) })
+    }
+}
+
+/// [`post`] on `books` on `day`: the number of entries it booked.
+fn post_on(books: &Books, day: &str) -> usize {
+    let db = Client::new(books.clone(), "http://127.0.0.1:1", None);
+    ready(post(&db, Day::parse(day).expect("a day").unix())).expect("posted")
+}
+
+#[test]
+fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
+    let books = Books::default();
+    {
+        let mut t = books.0.lock().unwrap();
+        t.events = vec![
+            Paid {
+                currency: Some("PLN"),
+                ..paid(1, "2026-10-20", "paid", "ck_pl", 26_199)
+            },
+            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+            Paid {
+                currency: Some("PLN"),
+                ..paid(3, "2026-10-21", "refund", "ck_pl", 26_199)
+            },
+        ];
+        t.evidence = vec![
+            ("ck_pl", "declared", "PL"),
+            ("ck_pl", "ip", "PL"),
+            ("ck_de", "declared", "DE"),
+            ("ck_de", "ip", "DE"),
+        ];
+    }
+    // the zloty sale waits for its euros, its refund with it; the euro sale after it is booked
+    assert_eq!(post_on(&books, "2026-10-22"), 1);
+    assert_eq!(books.booked_events(), vec![2]);
+    // its euros arrive after the euro sale was booked (providers::routes record_settlement)
+    books.0.lock().unwrap().events[0].eur = Some(6_150);
+    assert_eq!(
+        post_on(&books, "2026-10-23"),
+        2,
+        "the sale and the refund that waited for it are booked"
+    );
+    assert_eq!(books.booked_events(), vec![2, 1, 3]);
+    let entries = books.entries();
+    assert_eq!(entries[1].kind, Kind::Sale);
+    assert_eq!(entries[1].gross, 6_150, "at the euros the provider settled");
+    assert_eq!(
+        entries[1]
+            .charged
+            .as_ref()
+            .map(|c| (c.currency.as_str(), c.gross)),
+        Some(("PLN", 26_199))
+    );
+    assert_eq!(entries[2].kind, Kind::Reversal);
+    assert_eq!(entries[2].gross, -6_150, "the whole sale back");
+    // while the sale was not booked, every run's cursor stayed before it
+    let cursors = books.0.lock().unwrap().cursors.clone();
+    assert_eq!(cursors.len(), 2, "{cursors:?}");
+    assert!(cursors.iter().all(|c| *c < 1), "{cursors:?}");
+    // and nothing is booked twice
+    assert_eq!(post_on(&books, "2026-10-24"), 0);
+    assert_eq!(books.booked_events(), vec![2, 1, 3]);
+}

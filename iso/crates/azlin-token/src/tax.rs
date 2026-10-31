@@ -442,10 +442,13 @@ const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amoun
     and not exists (select 1 from tax_journal tj where tj.event_id = pe.id) \
     order by pe.id limit 500";
 
-/// The oldest sale in another currency still waiting for its euros: a run starts before it.
+/// The oldest sale in another currency the journal has not booked, whether its euros are known
+/// yet or not: a run starts before it. A sale whose euros arrive after a later event was booked
+/// is below `max(event_id)`; only this keeps the cursor before it (and before its reversals,
+/// which waited with it) until it is booked.
 const WAITING_SQL: &str = "select min(fx.event_id) as n from payment_fx fx \
     join payment_events p on p.id = fx.event_id \
-    where p.kind = 'paid' and fx.eur_cents is null \
+    where p.kind = 'paid' \
     and not exists (select 1 from tax_journal tj where tj.event_id = fx.event_id)";
 
 /// How many of those wait since before `?`.
