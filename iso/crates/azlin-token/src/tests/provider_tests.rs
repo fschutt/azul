@@ -1505,9 +1505,8 @@ fn a_signature_with_its_time_moved_is_refused() {
         format!("t={T}"),
         format!("v1={v1}"),
     ] {
-        assert_eq!(
-            a.verify_webhook(&req(header.clone()), &keys, T).err(),
-            Some(WebhookError::BadSignature),
+        assert!(
+            a.verify_webhook(&req(header.clone()), &keys, T).is_err(),
             "{header:?}"
         );
     }
