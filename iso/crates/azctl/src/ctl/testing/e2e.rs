@@ -367,7 +367,12 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
         );
         req.body = b"HELLO".to_vec(); // the signed hash no longer matches the body
         let r = send(&t.http, req).await.map_err(|e| e.to_string())?;
-        expect(r.0 == 400 || r.0 == 403, format!("status {}", r.0))?;
+        // named by its code, not any refusal (TESTREVIEW27 e2e.rs:360)
+        let body = String::from_utf8_lossy(&r.2).into_owned();
+        expect(
+            r.0 == 400 && body.contains("XAmzContentSHA256Mismatch"),
+            format!("status {} {body}", r.0),
+        )?;
         let (st, _, _) = get(t, &format!("{prefix}bad.bin"), None).await?;
         expect(st == 404, format!("object was stored anyway: {st}"))?;
         Ok(format!("status {}", r.0))
@@ -377,11 +382,16 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
     s.run("a bad signature is 403 SignatureDoesNotMatch", || async {
         let mut c = t.client.clone();
         c.secret_access_key.push('x');
-        let r = send(&t.http, c.head_object((t.now)(), &big_key))
+        // a GET, whose answer has a body to name the code in (a HEAD's has none)
+        let r = send(&t.http, c.get_object((t.now)(), &big_key, None, vec![]))
             .await
             .map_err(|e| e.to_string())?;
-        expect(r.0 == 403, format!("status {}", r.0))?;
-        Ok("403".into())
+        let body = String::from_utf8_lossy(&r.2).into_owned();
+        expect(
+            r.0 == 403 && body.contains("SignatureDoesNotMatch"),
+            format!("status {} {body}", r.0),
+        )?;
+        Ok("403 SignatureDoesNotMatch".into())
     })
     .await;
 
@@ -1196,15 +1206,28 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 st == 202 && p3["status"] == "pending",
                 format!("bank transfer {st} {p3}"),
             )?;
+            // pending at first, approved within 15 s: polled, not one fixed sleep (TESTREVIEW27
+            // e2e.rs:1131), and pending before its 5 s are up
+            let started = std::time::Instant::now();
             let (_, g3) = getj(format!("/v1/checkout/{id3}"), None).await?;
             expect(g3["status"] == "pending", "should still be pending".into())?;
-            tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
-            let (_, g4) = getj(format!("/v1/checkout/{id3}"), None).await?;
-            expect(
-                g4["status"] == "approved",
-                format!("after 5 s: {}", g4["status"]),
-            )?;
-            Ok("approve, decline, delayed approval".into())
+            let mut last = g3["status"].clone();
+            while started.elapsed() < std::time::Duration::from_secs(15) {
+                let (_, g) = getj(format!("/v1/checkout/{id3}"), None).await?;
+                last = g["status"].clone();
+                if last == "approved" {
+                    break;
+                }
+                if started.elapsed() < std::time::Duration::from_secs(4) {
+                    expect(last == "pending", format!("before its 5 s: {last}"))?;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            expect(last == "approved", format!("after 15 s: {last}"))?;
+            Ok(format!(
+                "approve, decline, delayed approval after {} ms",
+                started.elapsed().as_millis()
+            ))
         },
     )
     .await;
