@@ -204,6 +204,12 @@ impl Once {
         if !self.named {
             return Ok(None);
         }
+        self.lookup(svc, now).await
+    }
+
+    /// The kept answer under this request's key, named by the client or not (a key of the
+    /// server's own is this try's alone: finding it says this try's writes went in).
+    async fn lookup<H: HttpPost>(&self, svc: &Service<H>, now: i64) -> Result<Option<Kept>, Response> {
         let sql = "select answer, mac from idempotent_answers where scope = ? and key_hash = ? and caller_hash = ? and day >= ?";
         let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS;
         let which = args![
@@ -325,7 +331,33 @@ impl Once {
                     None => Err(Response::error(503, "try_again", "try the request again")),
                 }
             }
+            // ARCH27 K2-16: the answer was lost and the writes may have gone in. The kept
+            // answer is written in the same transaction, so finding this request's own says they
+            // did: answered as a repeat. Not found, it is unknown (they may still land): the
+            // caller compensates nothing ([`outcome_unknown`]).
+            Err(TxError::Failed(e)) if e.maybe_applied() => match self.lookup(svc, now).await {
+                Ok(Some(found)) if found == *kept => Ok(Committed::Repeat(found)),
+                _ => Err(unknown(db_err(e))),
+            },
             Err(TxError::Failed(e)) => Err(db_err(e)),
         }
     }
+}
+
+/// The header a response carries when the writes it answers for may have gone in although they
+/// failed (an answer lost on the way, ARCH27 K2-16): a caller undoes nothing on such an error.
+const OUTCOME_HEADER: &str = "x-azlin-outcome";
+
+/// `r` marked as an error whose writes may have gone in.
+fn unknown(mut r: Response) -> Response {
+    r.headers.push((OUTCOME_HEADER.into(), "unknown".into()));
+    r
+}
+
+/// Whether the error `r` may have left its writes in ([`unknown`]): no compensation then (a
+/// drive given back to the pool, an id forgotten) - it could hand out what was handed out.
+pub(crate) fn outcome_unknown(r: &Response) -> bool {
+    r.headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case(OUTCOME_HEADER) && v == "unknown")
 }

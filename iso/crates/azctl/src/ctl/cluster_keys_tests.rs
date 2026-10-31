@@ -238,3 +238,59 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         }
     });
 }
+
+/// ARCH27 K3-9: the cluster's block keys are sealed before the epoch that needs them is
+/// published. A seal that fails (a fault injected by a trigger) refuses the publish - nothing of
+/// the epoch is out - and the run again seals them; before, the epoch was published first, the
+/// seal's failure was a warning, and nothing redid it (a draft without a change is refused).
+#[test]
+fn k3_9_a_failed_seal_refuses_the_publish_and_the_run_again_seals() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let t = azinit::util::now();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
+        let key = MapKey::generate(0);
+        let (_, row) = map_of(&[&n1, &n3], &key, t);
+        ctl.client
+            .execute(
+                "create trigger k3_9_fault before insert on block_keys begin select raise(abort, 'injected: the seal failed'); end",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let refused = super::super::map::seal_keys_first(&ctl, &row).await;
+        let e = refused.expect_err("the injected fault fires");
+        assert!(format!("{e:#}").contains("not published"), "{e:#}");
+        let held = |c: azinit::util::http::ControlClient| async move {
+            let r = c
+                .query("select count(*) as n from block_keys", vec![])
+                .await
+                .unwrap();
+            r.first().unwrap().i64("n")
+        };
+        let before = held(ctl.client.clone()).await;
+        ctl.client
+            .execute("drop trigger k3_9_fault", vec![])
+            .await
+            .unwrap();
+        let warned = super::super::map::seal_keys_first(&ctl, &row).await.unwrap();
+        assert!(warned.is_empty(), "{warned:?}");
+        assert_eq!(
+            held(ctl.client.clone()).await,
+            before + 2,
+            "each block's key sealed to the other block's server"
+        );
+    });
+}

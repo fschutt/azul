@@ -1091,6 +1091,33 @@ pub async fn seal_keys(ctl: &Ctl, row: &MapRow) -> Vec<String> {
             )]
         }
     };
+    seal_warnings(&k)
+}
+
+/// [`seal_keys`] before the publish (ARCH27 K3-9): the epoch's servers hold every block key of
+/// the cluster before any node reads the epoch. A seal that fails refuses the publish, and the
+/// apply run again seals and publishes - a seal that failed after the publish was redone by
+/// nothing, since a draft without a change is refused. What cannot be sealed from this keychain
+/// (a block key it lacks, an unsigned node row) stays a warning.
+pub async fn seal_keys_first(ctl: &Ctl, row: &MapRow) -> anyhow::Result<Vec<String>> {
+    let map = row
+        .parse()
+        .map_err(|e| out::err(out::REFUSED, format!("epoch {}: {e}", row.epoch)))?;
+    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
+    let k = ctl.seal_cluster_keys(&ids).await.map_err(|e| {
+        out::err(
+            out::FAILED,
+            format!(
+                "the cluster's block keys were not sealed to its servers, so epoch {} was not published: {e:#}; run the apply again",
+                row.epoch
+            ),
+        )
+    })?;
+    Ok(seal_warnings(&k))
+}
+
+/// What a seal of the cluster's keys could not do, as warnings.
+fn seal_warnings(k: &super::control::ClusterKeys) -> Vec<String> {
     let mut w = Vec::new();
     if !k.missing.is_empty() {
         w.push(format!(
@@ -1425,8 +1452,9 @@ pub async fn apply(
     let row = key
         .sign(&d.map)
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    // the block keys first, then the epoch that needs them (K3-9)
+    a.warnings.extend(seal_keys_first(ctl, &row).await?);
     publish(ctl, &row).await?;
-    a.warnings.extend(seal_keys(ctl, &row).await);
     // kept on this computer too: a database restored from an older export gets it back
     if let Err(e) = keep_record(env, &row) {
         a.warnings.push(format!(

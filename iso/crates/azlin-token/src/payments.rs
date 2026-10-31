@@ -1027,7 +1027,7 @@ pub async fn approve_with<H: HttpPost>(
     let handoff_day = now.div_euclid(86_400);
     let mut stmts = vec![Stmt::new(
         "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
-        args![id, sealed, handoff_day],
+        args![id, sealed.clone(), handoff_day],
     )];
     stmts.extend(paid);
     stmts.push(Stmt::new(
@@ -1054,6 +1054,17 @@ pub async fn approve_with<H: HttpPost>(
             }
             log_err("approve: a second approval of one checkout; the first one stands");
             Ok(())
+        }
+        // ARCH27 K2-16: the answer was lost and the approval may have gone in, handing the drive
+        // out: this try's handoff (its sealed bytes are its own) says whether it did; never back
+        // to the pool on a guess - a pool drive nobody holds costs little, one handed out twice
+        // is two customers on one drive
+        Err(e) if e.maybe_applied() => {
+            let ours = "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
+            match svc.db.query(ours, args![id, sealed]).await {
+                Ok(rows) if !rows.is_empty() => Ok(()),
+                _ => Err(db_err(e)),
+            }
         }
         Err(e) => {
             if let Some((drive, token)) = &taken {
@@ -1839,19 +1850,25 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 status: 201,
                 body: json!({ "drive": drive.id }),
             };
-            // nothing written: the drive goes back to the pool
+            // nothing written: the drive goes back to the pool - never on a guess (ARCH27 K2-16):
+            // not when the repeat found is this try's own write, nor when the writes may have
+            // gone in
             match once.commit(svc, spend, guard, period, &kept, now).await {
                 Ok(Committed::Written(_)) => {}
-                Ok(Committed::Repeat(kept)) => {
-                    pool::give_back(svc, &drive, &token, now).await;
-                    return drives::signup_again(svc, &once, kept, now).await;
+                Ok(Committed::Repeat(found)) => {
+                    if found != kept {
+                        pool::give_back(svc, &drive, &token, now).await;
+                    }
+                    return drives::signup_again(svc, &once, found, now).await;
                 }
                 Ok(Committed::GuardFailed) => {
                     pool::give_back(svc, &drive, &token, now).await;
                     return Err(voucher_invalid());
                 }
                 Err(e) => {
-                    pool::give_back(svc, &drive, &token, now).await;
+                    if !crate::idempotent::outcome_unknown(&e) {
+                        pool::give_back(svc, &drive, &token, now).await;
+                    }
                     return Err(e);
                 }
             }

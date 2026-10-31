@@ -1721,9 +1721,32 @@ pub async fn replace(
     // the cluster's other blocks whose key the old node holds (REVIEW27 R03): read before its
     // rows go, rekeyed after its own block's
     let others = ctl.held_cluster_blocks(&o).await?;
-    for b in &others {
+    // ARCH27 K3-6: everything the steps after the removal need is checked before it - the
+    // token master, each rekeyed block's key in this keychain and sealable - so a missing key or
+    // a cancelled unlock stops the run while the old node is still in its slot
+    ctl.token_master()?;
+    for b in std::iter::once(&block).chain(others.iter()) {
         ctl.block_key(&b.name)?;
+        ctl.check_sealing_key(b).await?;
     }
+    // and the command that finishes the run is known before the first step that cannot be
+    // undone: a failure after the removal names the rekeys (and the blocks the old node held,
+    // which nothing could read again) and the provisioning into the freed slot
+    let rekeys: Vec<String> = std::iter::once(&block)
+        .chain(others.iter())
+        .map(|b| format!("azctl block rekey {}", b.name))
+        .collect();
+    let finish = finish_replace_command(
+        &provider.name,
+        new_server,
+        &block.name,
+        o.slot,
+        &new_name,
+        &boot,
+        &data_disks,
+        !cert,
+    );
+    p.next(format!("{} && {finish}", rekeys.join(" && ")));
     // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
     // membership change (old out, new in) once the new row fills the slot again (RC12)
     ctl.client.transaction(&remove_node_stmts(o.id)).await?;
@@ -1744,16 +1767,7 @@ pub async fn replace(
             b.name, r.nodes
         ));
     }
-    p.next(finish_replace_command(
-        &provider.name,
-        new_server,
-        &block.name,
-        o.slot,
-        &new_name,
-        &boot,
-        &data_disks,
-        !cert,
-    ));
+    p.next(finish);
     let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p).await;
     let provisioned = p.check(r)?;
     let mut cancelled = false;
@@ -3203,6 +3217,34 @@ pub fn provision_firewall(
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    /// ARCH27 K3-6: a node replace checks every key its steps after the removal need (the token
+    /// master, each rekeyed block's key and that it may be sealed to) and names the command that
+    /// finishes it - the rekeys and the provisioning - before the old node's rows are removed.
+    /// Before, the removal came first: a missing key stopped the run with the slot empty, the
+    /// re-run refused (the row was gone) and the blocks the old node held were forgotten.
+    #[test]
+    fn k3_6_a_replace_checks_its_keys_and_names_its_finish_before_the_removal() {
+        let source = include_str!("fleet.rs");
+        let start = source.find("pub async fn replace(").expect("replace");
+        let body = &source[start..];
+        let end = body[1..].find("\npub async fn ").map_or(body.len(), |n| n + 1);
+        let body = &body[..end];
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("replace no longer has {needle}"))
+        };
+        let removal = at("remove_node_stmts(o.id)");
+        for before in [
+            "ctl.token_master()?",
+            "ctl.check_sealing_key(b).await?",
+            "ctl.block_key(&b.name)?",
+            "p.next(format!(",
+        ] {
+            assert!(at(before) < removal, "{before} after the removal");
+        }
+        assert!(at("ctl.block_rekey(&block)") > removal);
+    }
 
     /// A host key the provider named for the rescue system is the only one its SSH session takes:
     /// StrictHostKeyChecking=yes against a known_hosts file that holds the named keys alone (n10).

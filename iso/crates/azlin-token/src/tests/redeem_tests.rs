@@ -420,6 +420,66 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
     assert!(taken.is_empty(), "no second drive: {taken:#?}");
 }
 
+/// ARCH27 K2-16: a new drive's voucher whose transaction went in but whose answer was lost
+/// (the database applied it, the reply never came) gives no drive back to the pool: the drive
+/// may be the customer's now, and back in the pool it would be handed out twice. Before, every
+/// error gave it back.
+#[test]
+fn k2_16_a_voucher_whose_answer_was_lost_gives_no_drive_back_to_the_pool() {
+    use crate::grant_tests::{wrote, KEY};
+    use crate::price_tests::{decided, priced_answers, prices_cfg, sold, with_price};
+    use crate::tests::{service_on, Fail, Scripted};
+    const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let code = azlin_proto::voucher::generate();
+    let voucher: Row = vec![
+        ("tier", json!("100GB")),
+        ("months", json!(1)),
+        ("value_cents", json!(0)),
+        ("redeemed", json!(0)),
+        ("voided", json!(0)),
+    ];
+    let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
+    let slot: Row = vec![
+        ("slot", json!("p_1")),
+        ("gen", json!(0)),
+        ("sealed", json!(sealed)),
+    ];
+    let ladder = with_price(decided(1, 0), "100GB", 299, 2_990);
+    let mut a = priced_answers(&[(ladder, true)]);
+    a.extend(rows("owner", false));
+    a.push(sold("100GB", 0, 0));
+    a.push(("from vouchers where code_hash", vec![voucher]));
+    a.push(("from drive_pool where tier", vec![slot]));
+    // the voucher's transaction is applied, its answer lost
+    let db = Scripted::new(a).fail_with("insert into idempotent_answers", 1, Fail::LostAnswer);
+    let probe = db.probe();
+    let svc = service_on(db);
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        let year = cfg.year;
+        for id in crate::tiers::known_tier_ids() {
+            cfg.issuer_keys
+                .insert(format!("{id}/{year}"), "a key".into());
+        }
+    }
+    let svc = svc.with_prices(prices_cfg());
+    let body = json!({ "code": code }).to_string();
+    let req = crate::grant_tests::keyed(call("POST", "/v1/vouchers/redeem", &body), KEY);
+    let r = ready(svc.handle(req, T));
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert!(
+        wrote(&probe, "update vouchers set redeemed = 1"),
+        "the fault came after the voucher's transaction went in: {:#?}",
+        probe.applied()
+    );
+    assert!(
+        !wrote(&probe, "into drive_pool"),
+        "the drive stays out of the pool: {:#?}",
+        probe.applied()
+    );
+}
+
 /// A banned drive spends no voucher either: it cannot use the days.
 #[test]
 fn a_banned_drive_spends_no_voucher() {
