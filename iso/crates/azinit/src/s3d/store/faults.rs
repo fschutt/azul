@@ -46,6 +46,7 @@ const SECTOR: u64 = 512;
 // The same numbers on Linux and macOS, the two systems nodes run on.
 const EIO: i32 = 5;
 const ENODEV: i32 = 19;
+const EMFILE: i32 = 24;
 
 /// The faults of one disk, as `/admin/fault` takes them and `/admin/status` shows them. Every
 /// field is off by default, so a request names only what it wants.
@@ -92,6 +93,9 @@ pub struct DiskFault {
     /// Seeds the generator behind the rate-based faults: the same seed and the same I/Os give
     /// the same faults.
     pub seed: u64,
+    /// Every read and every write fails with EMFILE: the process has no file descriptor left.
+    /// The server's shortage, never the disk's (R05, IoClass::Shortage): no disk may fail for it.
+    pub fd_shortage: bool,
 }
 
 /// Which I/Os of a disk fail with EIO: those touching a range, plus a random share.
@@ -542,6 +546,8 @@ impl Faults {
                 Some(eio())
             } else if l.fault.enospc {
                 Some(enospc())
+            } else if l.fault.fd_shortage {
+                Some(io::Error::from_raw_os_error(EMFILE))
             } else if l.fault.fail_writes {
                 Some(io::Error::other("write error (fault)"))
             } else {
@@ -561,6 +567,8 @@ impl Faults {
                 Some(removed_error())
             } else if l.dead {
                 Some(eio())
+            } else if l.fault.fd_shortage {
+                Some(io::Error::from_raw_os_error(EMFILE))
             } else if l.fault.fail_reads {
                 Some(io::Error::other("read error (fault)"))
             } else {

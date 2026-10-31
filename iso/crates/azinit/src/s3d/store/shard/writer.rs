@@ -560,6 +560,10 @@ fn append(
             mark_full(st, &e.to_string());
             return Err(Appended::Full);
         }
+        // the server out of file descriptors or memory: the disk is fine, the put is busy
+        if crate::util::ioclass::IoClass::of(&e).is_shortage() {
+            return Err(Appended::Busy(format!("write: {e}")));
+        }
         return Err(Appended::Failed(format!("write: {e}")));
     }
     let fits = st.current.as_ref().is_some_and(|v| v.fits(header.len));

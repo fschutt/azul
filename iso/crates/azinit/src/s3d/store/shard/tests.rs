@@ -1291,6 +1291,43 @@ async fn a_disk_with_read_errors_is_failed_only_when_probes_in_a_row_cannot_read
     assert!(store.is_failed(2));
 }
 
+/// R05 (TESTREVIEW27, K6): the server out of file descriptors (EMFILE) is never the disk's fault.
+/// The liveness probe fails no disk however often it meets it, a put is answered busy and fails
+/// no disk, and once descriptors are back the next put lands. The chaos scenario cannot reach this
+/// any more (the node raises its own limit), so it is pinned here.
+#[tokio::test]
+async fn r05_emfile_on_probe_and_write_fails_no_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let wait = Duration::from_secs(5);
+    let short = DiskFault {
+        fd_shortage: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data2", short);
+    for _ in 0..=PROBE_STREAK {
+        assert!(
+            store.probe(wait).await.is_empty(),
+            "R05: EMFILE in a probe failed the disk"
+        );
+    }
+    let bytes = payload(&chunk(50), 0, 1000);
+    let r = store
+        .put(
+            &put_req(2, chunk(50), 0, &bytes),
+            Bytes::from(bytes.clone()),
+        )
+        .await;
+    assert!(
+        matches!(r, Err(PutError::Busy(_))),
+        "R05: a put under EMFILE: {r:?}"
+    );
+    assert!(!store.is_failed(2), "R05: EMFILE failed the disk");
+    store.faults().set("azlin-data2", DiskFault::default());
+    let receipt = put(&store, 2, chunk(50), 0, 1000).await;
+    assert_eq!(receipt.disk, 2, "the next put lands on the disk");
+}
+
 /// A disk that does not answer the probe's one-page read within its time is as good as dead to
 /// its users: it is failed too, and the probe itself returns on time.
 #[tokio::test]
