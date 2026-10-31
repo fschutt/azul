@@ -109,6 +109,9 @@ mod raft_golden_tests;
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
 #[cfg(test)]
+#[path = "tests/secret_gate_tests.rs"]
+mod secret_gate_tests;
+#[cfg(test)]
 #[path = "tests/secret_tests.rs"]
 mod secret_tests;
 #[cfg(test)]
