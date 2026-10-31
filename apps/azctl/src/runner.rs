@@ -177,10 +177,16 @@ impl Backend {
         }
     }
 
-    /// [`Backend::for_build`] of this process.
+    /// [`Backend::for_build`] for this build (`cfg!(feature = "dev")`) and `fake`.
+    #[must_use]
+    pub fn of_this_build(fake: Option<OsString>) -> Backend {
+        Backend::for_build(cfg!(feature = "dev"), fake)
+    }
+
+    /// [`Backend::of_this_build`] with this process's [`FAKE_VAR`].
     #[must_use]
     pub fn of_this_process() -> Backend {
-        Backend::for_build(cfg!(feature = "dev"), std::env::var_os(FAKE_VAR))
+        Backend::of_this_build(std::env::var_os(FAKE_VAR))
     }
 
     /// The word on stdout for scripts (`AZCTL_READY <word>`): `library`, or the fake's path.

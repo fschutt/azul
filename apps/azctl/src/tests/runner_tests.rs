@@ -274,6 +274,20 @@ fn the_backend_is_the_library_unless_the_e2e_names_its_fake() {
     );
 }
 
+/// K10-5 as the window takes its backend ([`Backend::of_this_build`], what `of_this_process`
+/// asks with `AZCTL_E2E_FAKE`): this build runs the named fake exactly when it has `dev`.
+#[test]
+fn k10_5_this_build_takes_the_fake_exactly_with_dev() {
+    let fake = Some(std::ffi::OsString::from("/tmp/anything"));
+    let want = if cfg!(feature = "dev") {
+        Backend::Fake(std::path::PathBuf::from("/tmp/anything"))
+    } else {
+        Backend::Library
+    };
+    assert_eq!(Backend::of_this_build(fake), want);
+    assert_eq!(Backend::of_this_build(None), Backend::Library);
+}
+
 /// K10-5: a build without the `dev` feature (a release AzCtl) never spawns the program
 /// `AZCTL_E2E_FAKE` names; only the E2E's build does.
 #[test]
@@ -447,13 +461,13 @@ fn k10_1_the_shipped_build_names_no_dev_feature() {
     );
 }
 
-/// K10-1, from the library AzCtl links: the shipped build's azctl is no dev build, so it
-/// neither makes nor trusts the local dev release key and the run key (`dev_build` is the
-/// cfg(feature = "dev") that azctl's `trusted_pubkeys` follows too). AzCtl's tests run as it is
-/// shipped, without features.
+/// K10-1, from the library AzCtl links: the azctl in AzCtl is a dev build exactly when AzCtl is
+/// built with `dev` (its only way to name azctl/dev), so the shipped build (no feature, as
+/// azctl-standalone.yml builds and tests it) neither makes nor trusts the local dev release key and
+/// the run key (`dev_build` is the cfg(feature = "dev") azctl's `trusted_pubkeys` follows). It
+/// holds and means something in both builds: no ignore.
 #[test]
-#[cfg_attr(feature = "dev", ignore = "checks the shipped build: run it without --features dev")]
-fn k10_1_the_linked_azctl_is_no_dev_build() {
+fn k10_1_the_linked_azctl_is_a_dev_build_exactly_when_azctl_is_built_with_dev() {
     let dir = std::env::temp_dir().join(format!("azctl-k10-1-{}", std::process::id()));
     let keys = std::sync::Arc::new(azctl::api::Keyring::new(std::sync::Arc::new(CountingKeys::default())));
     let io = azctl::Io::new(std::io::sink(), std::io::sink())
@@ -464,5 +478,5 @@ fn k10_1_the_linked_azctl_is_no_dev_build() {
         .with_var("AZLIN_TURSO_URL", "http://127.0.0.1:9");
     let doc = azctl::api::release_keys(io, Some("trial")).expect("the release keys document");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(!doc.dev_build, "{doc:?}");
+    assert_eq!(doc.dev_build, cfg!(feature = "dev"), "{doc:?}");
 }
