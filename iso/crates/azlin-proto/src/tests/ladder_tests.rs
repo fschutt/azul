@@ -27,6 +27,11 @@ fn a_size_reads_as_people_write_it() {
     assert_eq!(parse_size("TB"), None);
     assert_eq!(parse_size("0GB"), None);
     assert_eq!(parse_size("99999999999TB"), None, "no overflow");
+    // nine digits pass the length guard: the GB that do not fit a u32 are refused by the
+    // conversion itself (TESTREVIEW27 ladder_tests.rs:18), the largest that fit are read
+    assert_eq!(parse_size("4294968TB"), None, "4,294,968,000 GB is past u32");
+    assert_eq!(parse_size("4294967TB"), Some(4_294_967_000));
+    assert_eq!(parse_size("4294967295GB"), None, "ten digits");
 }
 
 #[test]
@@ -61,6 +66,32 @@ fn price_points_end_in_the_endings() {
     assert_eq!(point_down(30_000_000, &e), None, "below the first point");
     assert_eq!(point_up(29_690_000_000, &e), Some(29_699));
     assert_eq!(point_down(29_999_000_000, &e), Some(29_999));
+}
+
+/// TESTREVIEW27 (ladder_tests.rs:54): the micro-cent edges of the price points - exactly on a
+/// point, one micro-cent over or under it - and endings other than the default ones.
+#[test]
+fn price_points_at_their_micro_cent_edges_and_other_endings() {
+    let e = [49, 99];
+    assert_eq!(point_up(49_000_000, &e), Some(49), "exactly on a point");
+    assert_eq!(point_up(49_000_001, &e), Some(99), "one micro-cent over");
+    assert_eq!(point_up(48_999_999, &e), Some(49));
+    assert_eq!(point_down(49_000_000, &e), Some(49));
+    assert_eq!(point_down(48_999_999, &e), None, "one micro-cent under the first point");
+    assert_eq!(point_down(98_999_999, &e), Some(49));
+    assert_eq!(point_down(99_000_000, &e), Some(99));
+    // whole euros and halves
+    let half = [0, 50];
+    assert_eq!(point_up(1_000_001, &half), Some(50));
+    assert_eq!(point_down(149_999_999, &half), Some(100));
+    assert_eq!(point_up(150_000_001, &half), Some(200));
+    assert_eq!(point_down(0, &half), Some(0));
+    // one ending only
+    let one = [95];
+    assert_eq!(point_down(94_000_000, &one), None);
+    assert_eq!(point_down(194_000_000, &one), Some(95));
+    assert_eq!(point_up(96_000_000, &one), Some(195));
+    assert_eq!(point_up(95_000_000, &one), Some(95));
 }
 
 #[test]
@@ -268,6 +299,50 @@ fn the_frozen_tiers_are_the_table_at_the_chosen_sizes() {
     let mut odd = p.clone();
     odd.sizes_gb.push(1025);
     assert!(odd.validate().is_err(), "a tier is a whole number of steps");
+}
+
+/// TESTREVIEW27 (ladder_tests.rs:256): what `validate` refuses beyond a tier that is no step -
+/// each refusal on its own, its bound itself still taken.
+#[test]
+fn a_ladders_inputs_out_of_bounds_are_refused_each_on_its_own() {
+    let (p, c) = defaults();
+    let why = |r: Result<(), LadderError>| format!("{:?}", r.err());
+    // the competitors' table: a plan of no size (the envelope divides by it), a price past the cap
+    let mut c2 = c.clone();
+    c2.plans[0].size_gb = 0;
+    assert!(why(c2.validate()).contains("no size"), "{}", why(c2.validate()));
+    let mut c2 = c.clone();
+    c2.plans[0].month_cents = Some(MAX_CENTS + 1);
+    assert!(why(c2.validate()).contains("out of range"), "{}", why(c2.validate()));
+    let mut c2 = c.clone();
+    c2.plans[0].month_cents = Some(MAX_CENTS);
+    assert_eq!(c2.validate(), Ok(()), "the cap itself");
+    // the parameters: one step past the grid's length
+    let mut p2 = p.clone();
+    p2.step_gb = 10;
+    p2.max_gb = 10 * (MAX_STEPS + 1);
+    assert!(why(p2.validate()).contains("steps"), "{}", why(p2.validate()));
+    let mut p2 = p.clone();
+    p2.step_gb = 10;
+    p2.max_gb = 10 * MAX_STEPS;
+    assert!(!why(p2.validate()).contains("at most"), "{}", why(p2.validate()));
+    // endings out of order, or past 99 cents
+    for endings in [vec![99, 49], vec![49, 49], vec![49, 100]] {
+        let mut p2 = p.clone();
+        p2.endings = endings.clone();
+        assert!(why(p2.validate()).contains("endings"), "{endings:?}");
+    }
+    let mut p2 = p.clone();
+    p2.endings = vec![0, 99];
+    assert_eq!(p2.validate(), Ok(()), "0 and 99 are endings");
+    // an undercut of more than 90 %
+    assert!(!p.undercut.is_empty(), "the default ladder undercuts");
+    let mut p2 = p.clone();
+    p2.undercut[0].permille = 901;
+    assert!(why(p2.validate()).contains("undercut"), "{}", why(p2.validate()));
+    let mut p2 = p.clone();
+    p2.undercut[0].permille = 900;
+    assert_eq!(p2.validate(), Ok(()), "900 is the bound");
 }
 
 #[test]
