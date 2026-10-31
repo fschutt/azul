@@ -54,10 +54,11 @@ use super::Node;
 use crate::util::{now, safe_fs};
 
 /// How often every disk is looked at on the image, and in process mode.
-const LOOK_SECS: u64 = 600;
+pub const LOOK_SECS: u64 = 600;
 const LOOK_SECS_PROCESS: u64 = 60;
-/// A disk's row is written when it changes, and at least this often.
-const ROW_SECS: i64 = 3600;
+/// A disk's row is written when it changes, and at least this often (at a look: a healthy row
+/// is at most `ROW_SECS + LOOK_SECS` old; azctl's stale line is past that).
+pub const ROW_SECS: i64 = 3600;
 /// The history and totals of a disk, kept on the disk itself.
 const HISTORY_FILE: &str = "disklife.json";
 const HISTORY_MAX_BYTES: u64 = 1 << 20;

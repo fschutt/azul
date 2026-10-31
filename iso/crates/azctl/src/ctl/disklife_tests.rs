@@ -114,15 +114,37 @@ fn a_running_burn_in_shows_its_phase_share_and_time_left() {
 }
 
 #[test]
-fn a_row_not_written_for_half_an_hour_is_stale() {
+fn a_row_past_its_nodes_write_interval_is_stale() {
     let r = life_row(
+        "node-a",
+        &row(Lifecycle::Serving, Some(DiskState::In)),
+        &serials(),
+        T0 + STALE_SECS + 1,
+    );
+    assert!(r.stale);
+    assert!(life_text(&LifeDoc::from_rows(vec![r])).contains("stale"));
+}
+
+/// TESTREVIEW27 (disklife_tests.rs:117, ARCH27 K1-8): nodes write a row at least every hour, at
+/// one of their looks; a row as old as that is a healthy one, not stale.
+#[test]
+fn stale_secs_exceeds_the_nodes_write_interval() {
+    use azinit::s3d::disklife::{LOOK_SECS, ROW_SECS};
+    assert!(STALE_SECS > ROW_SECS + LOOK_SECS as i64);
+    let healthy = life_row(
+        "node-a",
+        &row(Lifecycle::Serving, Some(DiskState::In)),
+        &serials(),
+        T0 + ROW_SECS + LOOK_SECS as i64,
+    );
+    assert!(!healthy.stale, "written an hour and a look ago: on time");
+    let half = life_row(
         "node-a",
         &row(Lifecycle::Serving, Some(DiskState::In)),
         &serials(),
         T0 + 1801,
     );
-    assert!(r.stale);
-    assert!(life_text(&LifeDoc::from_rows(vec![r])).contains("stale"));
+    assert!(!half.stale, "half an hour: on time");
 }
 
 #[test]

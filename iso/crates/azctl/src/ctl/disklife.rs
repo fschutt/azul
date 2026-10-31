@@ -24,7 +24,11 @@ use super::servers;
 use super::sites::admin_post;
 
 /// A row older than this is stale: its node stopped looking at its disks (or reporting them).
-pub const STALE_SECS: i64 = 30 * 60;
+/// A node writes each row at least every [`ROW_SECS`](azinit::s3d::disklife::ROW_SECS), at
+/// one of its looks, so a healthy row is up to that and a look old; stale is a look past it
+/// (ARCH27 K1-8: at 30 minutes every healthy disk showed stale for half of each hour).
+pub const STALE_SECS: i64 =
+    azinit::s3d::disklife::ROW_SECS + 2 * azinit::s3d::disklife::LOOK_SECS as i64;
 /// At most this many rows are read (64 disks on each of 64 servers).
 const MAX_ROWS: usize = 4096;
 
