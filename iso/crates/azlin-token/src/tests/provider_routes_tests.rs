@@ -3417,3 +3417,37 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
     );
     assert_eq!(declined, vec![Some("mandate stopped".to_string())]);
 }
+
+/// TESTREVIEW27 (time.rs:160): a provider's event stamped in its local time is as old as it is.
+/// GoCardless's payment confirmed an hour ago, written at +02:00, is fresh and books its month.
+/// Before, the offset was dropped: the event read as an hour ahead - past the 300 s a provider's
+/// clock may run ahead - and was refused as stale, the month never booked.
+#[test]
+fn an_event_stamped_with_an_offset_is_as_old_as_it_is() {
+    let (svc, db) = sqlite_server();
+    checkout_at(&db, "gocardless", "sepa_debit", "approved", true);
+    // an hour before T0, as a clock two hours east of UTC writes it
+    let (y, m, d, hh, mm, ss) = azlin_proto::time::parts(T0 - 3600 + 7200);
+    let created = format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.000+02:00");
+    let body = serde_json::to_vec(&json!({"events": [{
+        "id": "EV_PM1", "created_at": created, "resource_type": "payments", "action": "confirmed",
+        "links": {"payment": "PM1"}, "resource_metadata": {"provider_ref": REF}}]}))
+    .unwrap();
+    let hook = Request {
+        headers: vec![(
+            "Webhook-Signature".into(),
+            gocardless::sign("gc-routes", &body),
+        )],
+        body,
+        ..post("/v1/webhook/gocardless", "")
+    };
+    let r = ready(svc.handle(hook, T0));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 200, "{answer}");
+    assert_eq!(
+        (answer["stale"].as_i64(), answer["applied"].as_i64()),
+        (Some(0), Some(1)),
+        "{answer}"
+    );
+    assert_eq!(months_of(&db).as_deref(), Some("2"), "its month booked");
+}
