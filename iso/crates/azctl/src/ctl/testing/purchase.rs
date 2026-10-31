@@ -395,7 +395,7 @@ impl Stack {
         };
         let (status, v, payment) = match provider {
             "fake-dlocal" => {
-                let id = id_after("/pay/", &['?', '/', '#'])?;
+                let id = id_after("/pay/", &['?', '/', '#'][..])?;
                 let date = azlin_proto::time::rfc3339_millis(azinit::util::now());
                 let login = key("login");
                 let sig =
@@ -414,7 +414,7 @@ impl Stack {
                 (status, v, payment)
             }
             "fake-ebanx" => {
-                let hash = id_after("hash=", &['&', '#'])?;
+                let hash = id_after("hash=", &['&', '#'][..])?;
                 let body = json!({"integration_key": key("secret_key"), "hash": hash});
                 let r = self.http.post(format!("{api}/ws/query")).json(&body);
                 let (status, v) = self.json(r).await?;

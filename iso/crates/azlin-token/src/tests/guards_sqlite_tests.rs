@@ -710,3 +710,123 @@ fn a_month_voucher_at_signup_needs_no_price() {
     assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
     assert_eq!(db.count("from drive_pool"), 0, "the pool's drive handed out");
 }
+
+// ---- the policy's tick on Turso's SQL (moved from the script of unpaid_tests and expiry_tests) --
+
+fn drive_status(db: &Sqlite) -> Option<String> {
+    db.column("select status from drives where id = 'd_x'")[0].clone()
+}
+
+/// The tick found an active drive unpaid past its grace, and a payment landed before its step to
+/// read-only: the step is guarded by the period the tick read, so the paid drive stays active, its
+/// bucket writable, and nothing is logged. The script answered the guarded update with no row
+/// (unpaid_tests.rs); here the database runs the guard. The control, still unpaid, turns
+/// read-only with its bucket's unpaid hold and one log line.
+#[test]
+fn a_drive_paid_while_the_tick_ran_stays_writable() {
+    let lapsed = T - 20 * DAY;
+    let paid = T + 30 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", lapsed, T);
+    db.interleave(
+        "update drives set status = 'read_only'",
+        &format!("update drives set period_until = {paid} where id = 'd_x'"),
+    );
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(period(&db), paid, "the payment landed meanwhile");
+    assert_eq!(drive_status(&db).as_deref(), Some("active"));
+    assert_eq!(bucket_state(&db).0, "0", "its bucket stays writable");
+    assert_eq!(db.count("from lockdown_log where drive = 'd_x'"), 0, "nothing logged");
+    // the control: still unpaid at the step
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", lapsed, T);
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    ready(crate::drives::read_only_lapsed(&svc, T + 60)).expect("a second tick");
+    assert_eq!(drive_status(&db).as_deref(), Some("read_only"));
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string()))
+    );
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_x' and action = 'read_only'"),
+        1,
+        "logged once over two ticks"
+    );
+}
+
+/// A drive unpaid past its read-only time is locked once by two ticks: the drive archived, one
+/// row in the archive's index locked at the end of its read-only time (no date promised), its
+/// bucket read-only for the archive and not deleted, one log line, nothing revoked. The script
+/// (expiry_tests.rs) checked the statements' words; here their effect.
+#[test]
+fn a_drive_unpaid_past_its_read_only_time_is_locked_once_and_nothing_is_deleted() {
+    let lapsed = T - 105 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Unpaid));
+    ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+    ready(crate::archive::lock_lapsed(&svc, T + 60)).expect("a second tick");
+    assert_eq!(drive_status(&db).as_deref(), Some("archived"));
+    let locked_at = lapsed + 104 * DAY;
+    assert_eq!(
+        db.column("select locked_at || ' ' || state || ' ' || coalesce(keep_until, 'none') from drive_archives where drive = 'd_x'"),
+        vec![Some(format!("{locked_at} locked none"))],
+        "one row in the archive's index, no date promised"
+    );
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("archived".to_string()))
+    );
+    assert_eq!(
+        db.column("select deleted_at from buckets where name = 'd-x'"),
+        vec![None],
+        "nothing deleted"
+    );
+    assert_eq!(
+        db.count("from drives where id = 'd_x' and deleted_at is null"),
+        1
+    );
+    let logged = db.column("select detail from lockdown_log where drive = 'd_x' and action = 'archived'");
+    assert_eq!(logged.len(), 1, "logged once: {logged:?}");
+    let detail = logged[0].clone().unwrap_or_default();
+    assert!(detail.contains("one offline copy"), "{detail}");
+    assert!(!detail.contains("kept until"), "no time is promised: {detail}");
+    assert_eq!(db.count("from revocations"), 0, "no credential is revoked");
+    // a day before the end of its read-only time it is not locked yet
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", T - 103 * DAY, T);
+    ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(drive_status(&db).as_deref(), Some("read_only"));
+    assert_eq!(db.count("from drive_archives"), 0);
+}
+
+/// A drive paid while the lock's tick ran is not locked: the lock is guarded by the period the
+/// tick read, and the archive row, the log line and the bucket's lock go only with it. The
+/// script answered the guarded update with no row (expiry_tests.rs); here the database runs it.
+#[test]
+fn a_drive_paid_while_the_tick_ran_is_not_locked() {
+    let lapsed = T - 105 * DAY;
+    let paid = T + 30 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    db.interleave(
+        "update drives set status = 'archived'",
+        &format!("update drives set status = 'active', period_until = {paid} where id = 'd_x'"),
+    );
+    ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(period(&db), paid, "the payment landed meanwhile");
+    assert_eq!(drive_status(&db).as_deref(), Some("active"));
+    assert_eq!(db.count("from drive_archives"), 0, "no archive row");
+    assert_ne!(
+        bucket_state(&db).1.as_deref(),
+        Some("archived"),
+        "its bucket is not locked"
+    );
+    assert_eq!(db.count("from lockdown_log where action = 'archived'"), 0);
+    // the control: still unpaid at the lock
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(drive_status(&db).as_deref(), Some("archived"));
+    assert_eq!(db.count("from drive_archives"), 1);
+}

@@ -96,28 +96,6 @@ fn the_tick_runs_the_read_only_step() {
 }
 
 #[test]
-fn a_drive_paid_while_the_tick_ran_stays_writable() {
-    let mut a = answers(vec![due("active", false)]);
-    // the guarded update finds no row: the period moved
-    a.insert(0, ("update drives set status = 'read_only'", vec![]));
-    let (svc, _, sent) = scripted_sent(a);
-    assert!(ready(read_only_lapsed(&svc, T)).is_ok());
-    let sent = sent.lock().unwrap().clone();
-    assert!(
-        !sent
-            .iter()
-            .any(|s| sql_of(s).starts_with("update buckets set")),
-        "its bucket stays writable"
-    );
-    // its log line is written only with the change, in the same transaction
-    let log = sent
-        .iter()
-        .find(|s| sql_of(s).starts_with("insert into lockdown_log"))
-        .expect("the log line is part of the step");
-    assert!(sql_of(log).contains("where changes() = 1"), "{log}");
-}
-
-#[test]
 fn a_read_only_drive_whose_bucket_missed_the_step_gets_it_on_the_next_tick() {
     let (svc, _, sent) = scripted_sent(answers(vec![due("read_only", false)]));
     assert!(ready(read_only_lapsed(&svc, T)).is_ok());
@@ -175,70 +153,6 @@ fn a_bucket_the_operator_froze_keeps_its_reason_while_the_drive_turns_read_only(
         bucket["args"][8]["value"],
         json!("operator"),
         "the operator's reason still names the row: {bucket}"
-    );
-}
-
-/// K2-18: the drive was paid after the tick's query found it read-only (status `read_only`, its
-/// bucket writable): the unpaid hold is written only while the drive is still unpaid as the
-/// transaction finds it, so the paid drive's bucket stays writable. Before, the hold was written
-/// from the tick's read.
-#[test]
-fn k2_18_a_drive_paid_after_the_ticks_query_gets_no_unpaid_hold() {
-    let mut a = answers(vec![due("read_only", false)]);
-    // the transaction's check finds the drive active again: the payment came first
-    a.insert(
-        0,
-        ("from drives where id = ? and status = 'read_only'", vec![]),
-    );
-    let (svc, _, sent) = scripted_sent(a);
-    assert!(ready(read_only_lapsed(&svc, T)).is_ok());
-    let sent = sent.lock().unwrap().clone();
-    let checked = sent
-        .iter()
-        .any(|s| sql_of(s).contains("from drives where id = ? and status = 'read_only'"));
-    assert!(
-        checked,
-        "the hold is checked against the drive as it is now"
-    );
-    assert!(
-        !sent
-            .iter()
-            .any(|s| sql_of(s).starts_with("update buckets set")),
-        "the paid drive's bucket stays writable"
-    );
-}
-
-/// K2-18: a refresh read the drive unpaid past its grace, and a payment came before its write.
-/// The drive's step is guarded by the period it read, and the bucket's unpaid hold goes in its
-/// transaction, only with it: the paid drive stays writable. Before, the refresh wrote the bucket
-/// read-only from its read, and a drive paid a moment ago lost its writes.
-#[test]
-fn k2_18_a_drive_paid_between_the_refreshs_read_and_its_write_stays_writable() {
-    let mut a = key_answers("active", PERIOD);
-    // the guarded step finds no row: the payment moved the period
-    a.insert(0, ("update drives set status = 'read_only'", vec![]));
-    let (svc, _, sent) = scripted_sent(a);
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let sent = sent.lock().unwrap().clone();
-    let step = sent
-        .iter()
-        .find(|s| sql_of(s).starts_with("update drives set status = 'read_only'"))
-        .expect("the refresh tries the step");
-    assert!(
-        sql_of(step).contains("period_until = ?"),
-        "guarded by the period it read: {step}"
-    );
-    assert_eq!(
-        step["args"][1]["value"],
-        json!(PERIOD.to_string()),
-        "{step}"
-    );
-    assert!(
-        !sent
-            .iter()
-            .any(|s| sql_of(s).starts_with("update buckets set")),
-        "no unpaid hold for a paid drive"
     );
 }
 

@@ -1588,7 +1588,11 @@ mod guards_sqlite_tests;
 
 #[cfg(test)]
 #[path = "tests/races_sqlite_tests.rs"]
-mod races_sqlite_tests;
+pub(crate) mod races_sqlite_tests;
+
+#[cfg(test)]
+#[path = "tests/repeats_sqlite_tests.rs"]
+mod repeats_sqlite_tests;
 
 #[cfg(test)]
 mod tests {

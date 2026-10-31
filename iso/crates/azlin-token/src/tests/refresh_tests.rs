@@ -1,19 +1,18 @@
 //! The drive token is spent once: a refresh whose answer was lost is answered again from the
 //! same token (until the new one is used), the rotation is the refresh's last write and only
 //! changes the row it saw, a refusal before it says nothing was spent, and a paid drive's
-//! family does not run out while nobody opens the app.
+//! family does not run out while nobody opens the app. The lost answers, the reuse and the
+//! rotation's compare-and-swap run on Turso's SQL in `tests/repeats_sqlite_tests.rs`.
 
 use super::*;
 use crate::drives::pending_tests::{body_of, rows_of, writes, T};
-use crate::tests::{ready, service_on, Fail, Row, Scripted};
+use crate::tests::{ready, service_on, Row, Scripted};
 
 const DAY: i64 = 86_400;
 /// The token the device holds (the answer of its last refresh, or its first).
 const HELD: &str = "dt_f_r.1.held-token";
 /// The one it rotated from before.
 const OLDER: &str = "dt_f_r.0.older-token";
-/// The answer of a refresh with [`HELD`].
-const NEXT: &str = "dt_f_r.2.next-token";
 
 fn master() -> MasterKey {
     MasterKey::new(0, [7; 32])
@@ -112,28 +111,6 @@ fn int_of(v: &J) -> i64 {
         .unwrap_or(-1)
 }
 
-/// The family as the rotation `sent` left it: `rowsig::family_rotate` sets `current_hash`,
-/// `generation`, `used_hashes`, `last_used_at`, `mac`, `current_used`, in this order.
-fn rotated(sent: &[J], before: &FamilyRow) -> FamilyRow {
-    let update = sent
-        .iter()
-        .find(|s| {
-            s["sql"]
-                .as_str()
-                .is_some_and(|q| q.starts_with("update drive_tokens set current_hash"))
-        })
-        .expect("the family was rotated");
-    let a = &update["args"];
-    FamilyRow {
-        current_hash: text_of(&a[0]),
-        generation: int_of(&a[1]),
-        used_hashes: text_of(&a[2]),
-        last_used_at: Some(int_of(&a[3])),
-        current_used: int_of(&a[5]) != 0,
-        ..before.clone()
-    }
-}
-
 /// One refresh with `token` of the family `f` (an active drive paid for a month): the answer,
 /// every statement it sent (with arguments) and the SQL it ran.
 fn refresh_once(f: &FamilyRow, token: &str) -> (Response, Vec<J>, Vec<String>) {
@@ -142,107 +119,6 @@ fn refresh_once(f: &FamilyRow, token: &str) -> (Response, Vec<J>, Vec<String>) {
     let svc = service_on(db);
     let r = ready(svc.handle(refresh_with(token), T));
     (r, probe.sent(), probe.seen())
-}
-
-#[test]
-fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
-    let start = held_family(true);
-    let (r, sent, seen) = refresh_once(&start, HELD);
-    let body = body_of(&r);
-    assert_eq!(r.status, 200, "{body}");
-    let lost = body["drive_token"]
-        .as_str()
-        .expect("the next token")
-        .to_string();
-    let after = rotated(&sent, &start);
-    assert!(!after.current_used, "nobody presented the new token yet");
-    assert!(!revoked(&seen));
-    // the answer never arrived: the device asks again with the token it still holds
-    let (r, sent, seen) = refresh_once(&after, HELD);
-    let body = body_of(&r);
-    assert_eq!(r.status, 200, "a lost answer, not a reuse: {body}");
-    assert!(!revoked(&seen), "the family stays");
-    let next = body["drive_token"]
-        .as_str()
-        .expect("a new token")
-        .to_string();
-    assert_ne!(next, lost);
-    let again = rotated(&sent, &after);
-    assert_eq!(again.current_hash, token_hash(&next));
-    assert_eq!(
-        again.used_hashes.rsplit(',').next(),
-        Some(token_hash(HELD).as_str()),
-        "the held token stays the one rotated from last"
-    );
-    assert!(
-        again.used_hashes.contains(&token_hash(&lost)),
-        "the lost one is spent"
-    );
-    // lost twice: still the same token
-    let (r, _, seen) = refresh_once(&again, HELD);
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert!(!revoked(&seen));
-    // whoever presents the lost token had an answer the device never got: a leak
-    let (r, _, seen) = refresh_once(&again, &lost);
-    assert_eq!(r.status, 401, "{}", body_of(&r));
-    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body_of(&r)).unwrap();
-    assert_eq!(said, azlin_contract::RefreshRefusal::TokenReuse);
-    assert!(revoked(&seen));
-}
-
-#[test]
-fn once_the_new_token_was_used_the_old_one_is_a_reuse() {
-    // the device got the answer: the new token, not presented yet
-    let fresh = FamilyRow {
-        current_hash: token_hash(NEXT),
-        generation: 2,
-        used_hashes: format!("{},{}", token_hash(OLDER), token_hash(HELD)),
-        current_used: false,
-        ..held_family(true)
-    };
-    // its first use, a read of the drive's status, marks it used
-    let db = Scripted::new(answers(&fresh, "active", T + 30 * DAY));
-    let probe = db.probe();
-    let svc = service_on(db);
-    let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", NEXT), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let marked = probe
-        .seen()
-        .iter()
-        .any(|s| s.starts_with("update drive_tokens set current_used = 1"));
-    assert!(marked, "{:#?}", probe.seen());
-    // from then on the token before it is a reuse
-    let used = FamilyRow {
-        current_used: true,
-        ..fresh
-    };
-    let (r, _, seen) = refresh_once(&used, HELD);
-    assert_eq!(r.status, 401, "{}", body_of(&r));
-    assert_eq!(body_of(&r)["error"], "token_reuse");
-    assert!(revoked(&seen));
-}
-
-#[test]
-fn a_grant_with_the_token_of_a_lost_refresh_is_no_reuse() {
-    let start = held_family(true);
-    let (_, sent, _) = refresh_once(&start, HELD);
-    let after = rotated(&sent, &start);
-    let db = Scripted::new(answers(&after, "active", T + 30 * DAY));
-    let probe = db.probe();
-    let svc = service_on(db);
-    let caller = ready(crate::drives::authenticate(
-        &svc,
-        "d_x",
-        &refresh_with(HELD),
-        T,
-    ));
-    let refused = caller.as_ref().err().map(body_of);
-    assert_eq!(
-        caller.as_ref().map(|(f, m)| (f.as_str(), m.as_str())).ok(),
-        Some(("f_r", "owner")),
-        "{refused:?}"
-    );
-    assert!(!revoked(&probe.seen()));
 }
 
 #[test]
@@ -270,72 +146,6 @@ fn the_rotation_is_the_refresh_s_last_write() {
         last.starts_with("update drive_tokens set current_hash"),
         "the rotation comes last: {written:#?}"
     );
-}
-
-#[test]
-fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
-    let f = held_family(true);
-    let db = Scripted::new(answers(&f, "pool", T + 30 * DAY))
-        .fail_at("update drives set status = 'active'", 1);
-    let probe = db.probe();
-    let svc = service_on(db);
-    let r = ready(svc.handle(refresh_with(HELD), T));
-    let body = body_of(&r);
-    assert_eq!(r.status, 503, "{body}");
-    assert_eq!(body["spent"], json!(false), "{body}");
-    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
-    assert!(
-        said.spent_nothing(),
-        "the contract reads it as not spent: {said:?}"
-    );
-    let rotated = probe
-        .seen()
-        .iter()
-        .any(|s| s.starts_with("update drive_tokens set current_hash"));
-    assert!(!rotated, "the token was not spent: {:#?}", probe.seen());
-}
-
-#[test]
-fn a_rotation_whose_answer_the_database_lost_is_retried_with_the_same_token() {
-    let f = held_family(true);
-    let db = Scripted::new(answers(&f, "active", T + 30 * DAY)).fail_with(
-        "update drive_tokens set current_hash",
-        1,
-        Fail::LostAnswer,
-    );
-    let probe = db.probe();
-    let svc = service_on(db);
-    let r = ready(svc.handle(refresh_with(HELD), T));
-    let body = body_of(&r);
-    assert_eq!(r.status, 503, "{body}");
-    assert_ne!(
-        body["spent"],
-        json!(false),
-        "it may have been spent: {body}"
-    );
-    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
-    assert!(!said.spent_nothing(), "{said:?}");
-    // it was: the device's next refresh with the same token is answered
-    let after = rotated(&probe.sent(), &f);
-    let (r, _, seen) = refresh_once(&after, HELD);
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert!(!revoked(&seen));
-}
-
-#[test]
-fn a_rotation_that_finds_the_row_changed_spends_nothing() {
-    // another refresh rotated the family between this one's check and its write: the
-    // compare-and-swap changes no row
-    let f = held_family(true);
-    let mut a = answers(&f, "active", T + 30 * DAY);
-    a.insert(0, ("update drive_tokens set current_hash", vec![]));
-    let (svc, seen) = crate::tests::scripted(a);
-    let r = ready(svc.handle(refresh_with(HELD), T));
-    let body = body_of(&r);
-    assert_eq!(r.status, 503, "{body}");
-    assert_eq!(body["error"], "try_again", "{body}");
-    assert_eq!(body["spent"], json!(false), "{body}");
-    assert!(!revoked(&seen.lock().unwrap()));
 }
 
 /// A refresh at `T` of a family last used 91 days before, its drive paid until `period_until`.

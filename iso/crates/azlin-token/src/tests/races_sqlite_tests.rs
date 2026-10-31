@@ -18,18 +18,18 @@ use azlin_proto::rowsig;
 
 const DAY: i64 = 86_400;
 
-fn master() -> MasterKey {
+pub(crate) fn master() -> MasterKey {
     MasterKey::new(0, [7; 32])
 }
 
 /// A paid, active drive `d_x` with its owner's device.
-fn paid_drive() -> (crate::Service<Sqlite>, Sqlite) {
+pub(crate) fn paid_drive() -> (crate::Service<Sqlite>, Sqlite) {
     let (svc, db) = sqlite_service();
     seed_drive(&db, "active", T + 30 * DAY, T);
     (svc, db)
 }
 
-fn one(db: &Sqlite, sql: &str) -> Option<String> {
+pub(crate) fn one(db: &Sqlite, sql: &str) -> Option<String> {
     db.column(sql).first().cloned().flatten()
 }
 
@@ -450,16 +450,16 @@ fn k2_15_a_device_added_by_a_device_revoked_meanwhile_is_not_added() {
 
 // ---- K2-24: the recovery key replaced ----------------------------------------------------------
 
-fn key(n: u8) -> SigningKey {
+pub(crate) fn key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])
 }
 
-fn public(k: &SigningKey) -> String {
+pub(crate) fn public(k: &SigningKey) -> String {
     azlin_proto::b64(k.verifying_key().as_bytes())
 }
 
 /// A `recovery_keys` row of `d_x`, MAC'd as the server writes it.
-fn recovery_key(id: &str, k: &SigningKey, label: &str) -> String {
+pub(crate) fn recovery_key(id: &str, k: &SigningKey, label: &str) -> String {
     let pk = public(k);
     let mac = rowsig::row_mac(&master(), &rowsig::recovery_key_msg(id, "d_x", &pk, label));
     format!(
@@ -512,10 +512,10 @@ fn k2_24_a_replacement_consented_by_a_key_removed_meanwhile_changes_nothing() {
 
 // ---- the claim race ------------------------------------------------------------------------
 
-const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
+pub(crate) const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
 
 /// Drive `d_x` picked up `claims` times, its claim ticket's row MAC'd, the window open.
-fn claimable(claims: i64) -> (crate::Service<Sqlite>, Sqlite) {
+pub(crate) fn claimable(claims: i64) -> (crate::Service<Sqlite>, Sqlite) {
     let (svc, db) = paid_drive();
     let hash = crate::token_hash(&crate::pool::claim_ticket(FIRST));
     let mac = rowsig::row_mac(&master(), &rowsig::claim_msg("d_x", &hash));
