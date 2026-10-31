@@ -1472,7 +1472,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's TLS key, ...), never on whichever data disk happened to mount first
     let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
-    settle_disks(&home, &meta_paths, &dirs)?;
+    let newcomer = settle_disks(&home, &meta_paths, &dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1624,21 +1624,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving).
     // The log and meta.db live on the SSD when node.toml names one, the log mirrored on a data
     // disk; a broken meta.db comes back from the newest verified snapshot.
+    // (whether this node is a newcomer was read with the disks, before the log exists)
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
-    let fresh_log =
-        !meta_dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
-    // K4-1: kept in the state home before the log exists, so a restart in the middle of the
-    // newcomer's first slot audit is still a newcomer's
-    let audit_path = home.file(state::StateFile::Audit);
-    let newcomer = repair::newcomer_at_start(&audit_path, fresh_log).map_err(|e| {
-        crate::event!(
-            log::Level::Error,
-            "meta_corrupt",
-            "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
-        );
-        anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display())
-    })?;
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
@@ -1985,22 +1973,34 @@ fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<Path
         .ok_or_else(|| anyhow::anyhow!("no usable data directory"))
 }
 
-/// Settles the node's own state into its home at start ([`state::settle`]): the newest home's set
-/// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
-/// problem is an event, and the next start tries again.
 /// What a start does with the disks before anything reads them: settles the state home (or
-/// refuses the start) and removes the staging files a crash left outside it.
+/// refuses the start), removes the staging files a crash left outside it, and reads whether this
+/// node is a newcomer in its slot (a node without a Raft log yet: it audits before serving), or
+/// refuses the start when that mark does not read. Whether it is one.
 fn settle_disks(
     home: &state::StateHome,
     meta: &placed::MetaPaths,
     dirs: &[PathBuf],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     settle_state_home(home, dirs)?;
     let gone = remove_staging_left(&staging_dirs(meta, dirs));
     if !gone.is_empty() {
         log::warn!(target: "azlin::meta", "{} staging file(s) a crash left removed: {gone:?}", gone.len());
     }
-    Ok(())
+    let mirror_log = meta.mirror.as_ref().map(|m| m.join("raft.db"));
+    let fresh_log =
+        !meta.dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
+    // K4-1: kept in the state home before the log exists, so a restart in the middle of the
+    // newcomer's first slot audit is still a newcomer's
+    let audit_path = home.file(state::StateFile::Audit);
+    repair::newcomer_at_start(&audit_path, fresh_log).map_err(|e| {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
+        );
+        anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display())
+    })
 }
 
 /// The directories outside the state home whose files the node replaces through a staging file
@@ -2030,6 +2030,9 @@ fn remove_staging_left(dirs: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Settles the node's own state into its home at start ([`state::settle`]): the newest home's set
+/// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
+/// problem is an event, and the next start tries again.
 fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) -> anyhow::Result<()> {
     let s = state::settle(home, dirs, now());
     if !s.damaged.is_empty() {
@@ -3071,6 +3074,88 @@ mod tests {
         let leader = || async move { (tokio::time::Instant::now() >= elected).then_some(2) };
         assert_eq!(wait_for_leader(leader, &mut budget).await, Some(2));
         assert!(budget >= Duration::from_millis(1400), "{budget:?} left");
+    }
+
+    /// A node.toml for a start in a test: no control plane, no metadata SSD.
+    fn start_cfg() -> NodeToml {
+        NodeToml {
+            node_id: 3,
+            seed: azlin_proto::keys::Seed::generate(),
+            control_token: "eyJ".into(),
+            control_url: None,
+            admin_token_sha256: None,
+            admin_token_set_at: None,
+            master_keys: vec![],
+            net: vec![],
+            dns: vec![],
+            dns_fallback: vec![],
+            ntp: vec![],
+            ports: Default::default(),
+            data_dirs: vec![],
+            bind: Some("127.0.0.1".into()),
+            dev: Default::default(),
+            iroh: Default::default(),
+            tls: Default::default(),
+            firewall: Default::default(),
+            vswitch: None,
+            map: Default::default(),
+            meta: Default::default(),
+            offsite: Default::default(),
+            memory: Default::default(),
+        }
+    }
+
+    /// DURABLE27 round 2 (test review: the start's refusals were tested through `settle` and
+    /// `newcomer_at_start` alone, never through the start): a start on a state-home marker that
+    /// does not read, or on a newcomer's audit mark that does not read, stops before the control
+    /// plane, the listeners and the log, and says why as a `meta_corrupt` event.
+    #[tokio::test]
+    async fn round2_a_start_on_a_damaged_marker_or_audit_mark_refuses_with_an_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = |d: &PathBuf| Args {
+            node_toml: PathBuf::new(),
+            data_dirs: vec![d.clone()],
+            fast_raft: true,
+            max_volume_bytes: 1 << 20,
+        };
+        let refused = |r: anyhow::Result<Arc<Node>>| match r {
+            Ok(_) => panic!("the start went on"),
+            Err(e) => e.to_string(),
+        };
+        // the state home's marker torn
+        let d1 = dir.path().join("azlin-data0");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::write(d1.join(state::MARKER), b"{torn").unwrap();
+        crate::util::logging::tap();
+        let e = refused(start(start_cfg(), args(&d1)).await);
+        let ev = crate::util::logging::tapped();
+        assert!(e.contains("a state-home marker does not read"), "{e}");
+        assert!(
+            ev.iter().any(|x| x.kind == "meta_corrupt"
+                && x.message.contains("does not start")
+                && x.message.contains(state::MARKER)),
+            "{ev:?}"
+        );
+        // a node with a Raft log whose newcomer mark is torn
+        let d2 = dir.path().join("azlin-data1");
+        std::fs::create_dir_all(d2.join("meta")).unwrap();
+        std::fs::write(d2.join("meta").join("raft.db"), b"a log").unwrap();
+        let audit = state::StateHome::at(&d2).file(state::StateFile::Audit);
+        std::fs::write(&audit, b"{torn").unwrap();
+        crate::util::logging::tap();
+        let e = refused(start(start_cfg(), args(&d2)).await);
+        let ev = crate::util::logging::tapped();
+        assert!(e.contains("the newcomer's audit mark"), "{e}");
+        assert!(
+            ev.iter().any(|x| x.kind == "meta_corrupt"
+                && x.message.contains("its slot audit's mark does not read")),
+            "{ev:?}"
+        );
+        assert_eq!(
+            std::fs::read(&audit).unwrap(),
+            b"{torn",
+            "the mark was rewritten"
+        );
     }
 
     /// DURABLE27 round 2: a crash between a staging file's write and its rename leaves it for good

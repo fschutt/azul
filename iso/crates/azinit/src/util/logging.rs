@@ -133,13 +133,20 @@ impl Log for Logger {
                 .strip_prefix("azlin::")
                 .unwrap_or("log")
                 .to_string();
+            let e = Event {
+                at: now,
+                level: record.level(),
+                kind,
+                message: record.args().to_string(),
+            };
+            #[cfg(test)]
+            TAP.with(|t| {
+                if let Some(v) = t.borrow_mut().as_mut() {
+                    v.push(e.clone());
+                }
+            });
             if let Ok(mut ev) = self.events.lock() {
-                ev.push(Event {
-                    at: now,
-                    level: record.level(),
-                    kind,
-                    message: record.args().to_string(),
-                });
+                ev.push(e);
             }
         }
     }
@@ -212,6 +219,27 @@ impl Default for Scrubber {
 
 /// s3d's scrubber for `node_events`: every event passes it before it is queued for Turso.
 pub static EVENT_SCRUB: Scrubber = Scrubber::new();
+
+#[cfg(test)]
+thread_local! {
+    /// The events this thread logged since [`tap`], for its test.
+    static TAP: std::cell::RefCell<Option<Vec<Event>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test seam: installs the logger (once per process) and from now on keeps the events this
+/// thread logs for [`tapped`]. The buffer [`take_events`] drains is shared by every test of the
+/// process; this one is the thread's own.
+#[cfg(test)]
+pub fn tap() {
+    init("", LevelFilter::Info, false);
+    TAP.with(|t| *t.borrow_mut() = Some(Vec::new()));
+}
+
+/// The events [`tap`] kept on this thread; the tap is off again.
+#[cfg(test)]
+pub fn tapped() -> Vec<Event> {
+    TAP.with(|t| t.borrow_mut().take().unwrap_or_default())
+}
 
 /// Installs the logger once. `prefix` is printed before every line (`[n1] `).
 pub fn init(prefix: &str, level: LevelFilter, to_stderr: bool) {
