@@ -72,9 +72,9 @@ pub fn plan(node: &NodeToml) -> Plan {
 }
 
 /// [`plan`] in a `release` build or not: a release build opens the admin port to `admin_from`
-/// only, none when it is empty (OD6), and never to a range of the whole internet (`0.0.0.0/0`:
-/// left out, with a warning). A list whose every entry is refused opens it to nobody in either
-/// build.
+/// only, none when it is empty (OD6), and never to half the internet or more (`0.0.0.0/0`, or
+/// `0.0.0.0/1` with `128.0.0.0/1`: the ranges left out, with a warning). A list whose every entry
+/// is refused opens it to nobody in either build.
 pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     let policy = node.firewall.policy(release);
     let mut warnings = Vec::new();
@@ -98,16 +98,25 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     let mut admin_from = Vec::new();
     for c in node.firewall.admin_from.iter().take(MAX_ADMIN_FROM) {
         match parse_cidr4(c) {
-            Some((_, 0)) if release => warnings.push(format!(
-                "[firewall] admin_from {c:?} is everyone: a release build leaves it out (name the \
-                 operator's own ranges)"
-            )),
             Some(net) if !admin_from.contains(&net) => admin_from.push(net),
             Some(_) => {}
             None => warnings.push(format!(
                 "[firewall] admin_from {c:?} is no IPv4 range: left out"
             )),
         }
+    }
+    // the addresses the ranges cover together (overlaps counted twice: an upper bound)
+    let covered: u64 = admin_from
+        .iter()
+        .map(|(_, len)| 1u64 << (32 - u32::from(*len)))
+        .sum();
+    if release && covered >= 1 << 31 {
+        warnings.push(format!(
+            "[firewall] admin_from {:?} covers half the internet or more: a release build opens the \
+             admin port to none of it (name the operator's own ranges)",
+            node.firewall.admin_from
+        ));
+        admin_from.clear();
     }
     if node.firewall.admin_from.len() > MAX_ADMIN_FROM {
         warnings.push(format!(
@@ -954,6 +963,17 @@ mod tests {
             1,
             "a dev build takes it"
         );
+        // TESTREVIEW27: two halves are the whole internet too; a /2 and smaller pass
+        let halves = plan_for(&with(&["0.0.0.0/1", "128.0.0.0/1"]), true);
+        assert!(halves.admin_from.is_empty() && admin_rules(&halves).is_empty());
+        assert!(halves
+            .warnings
+            .iter()
+            .any(|w| w.contains("half the internet")));
+        let one_half = plan_for(&with(&["128.0.0.0/1"]), true);
+        assert!(one_half.admin_from.is_empty(), "a /1 alone is half");
+        let quarter = plan_for(&with(&["64.0.0.0/2", "198.51.100.0/24"]), true);
+        assert_eq!(quarter.admin_from.len(), 2, "{:?}", quarter.warnings);
     }
 
     /// The messages of a batch: `(nf_tables message type, attributes)`.
