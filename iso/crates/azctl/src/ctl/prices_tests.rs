@@ -450,12 +450,14 @@ fn prices_apply_signs_the_planned_draft() {
         .await;
         let why = run.err().map(|e| format!("{e:#}")).unwrap_or_default();
         assert!(why.contains("changed after it was previewed"), "{why}");
+        // counted, not taken for none when the count fails (TESTREVIEW27 prices_tests.rs:458)
         let signed = ctl
             .client
             .query("select count(*) as n from price_ladders", vec![])
-            .await;
-        let n = signed.ok().and_then(|r| r.first().map(|r| r.i64("n")));
-        assert!(n.unwrap_or(0) == 0, "nothing signed: {n:?}");
+            .await
+            .expect("the ladders are counted");
+        let n = signed.first().map(|r| r.i64("n"));
+        assert_eq!(n, Some(0), "nothing signed");
         // the plan of the draft as it is now names its fingerprint, or is refused for another
         // reason than the draft
         match super::prices::apply(

@@ -1212,10 +1212,12 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let (_, g3) = getj(format!("/v1/checkout/{id3}"), None).await?;
             expect(g3["status"] == "pending", "should still be pending".into())?;
             let mut last = g3["status"].clone();
+            let mut approved_after = None;
             while started.elapsed() < std::time::Duration::from_secs(15) {
                 let (_, g) = getj(format!("/v1/checkout/{id3}"), None).await?;
                 last = g["status"].clone();
                 if last == "approved" {
+                    approved_after = Some(started.elapsed());
                     break;
                 }
                 if started.elapsed() < std::time::Duration::from_secs(4) {
@@ -1224,6 +1226,13 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
             expect(last == "approved", format!("after 15 s: {last}"))?;
+            // an approval seen within the first 4 s broke the loop before the check above: it is
+            // checked here (TESTREVIEW27 e2e.rs:1218)
+            let after = approved_after.unwrap_or_default();
+            expect(
+                after >= std::time::Duration::from_secs(4),
+                format!("approved after {} ms, before its 5 s", after.as_millis()),
+            )?;
             Ok(format!(
                 "approve, decline, delayed approval after {} ms",
                 started.elapsed().as_millis()
@@ -1295,10 +1304,13 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         let (_, other) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
         let b = other["drive"]["id"].as_str().unwrap_or("").to_string();
         let b_token = other["drive_token"].as_str().unwrap_or("").to_string();
-        let (_, before) = getj(format!("/v1/drives/{b}"), Some(b_token.clone())).await?;
+        // both reads answered (TESTREVIEW27 e2e.rs:1298: a failing read compared null with null)
+        let (st_before, before) = getj(format!("/v1/drives/{b}"), Some(b_token.clone())).await?;
+        expect(st_before == 200, format!("the drive before: {st_before} {before}"))?;
         let (st3, used) = post(format!("/v1/drives/{b}/redeem"), body, Some(b_token.clone())).await?;
         expect(st3 == 409 && used["error"] == "token_used", format!("a spent token on another drive: {st3} {used}"))?;
-        let (_, after) = getj(format!("/v1/drives/{b}"), Some(b_token)).await?;
+        let (st_after, after) = getj(format!("/v1/drives/{b}"), Some(b_token)).await?;
+        expect(st_after == 200, format!("the drive after: {st_after} {after}"))?;
         expect(after["period_until"] == before["period_until"], format!("its period moved: {} -> {}", before["period_until"], after["period_until"]))?;
         Ok("1 of 3 issued, the next not due, redeemed once, refused on another drive".into())
     })

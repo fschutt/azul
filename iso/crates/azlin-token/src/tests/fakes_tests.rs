@@ -724,6 +724,64 @@ fn the_dev_switches_drop_repeat_and_delay_webhooks() {
     assert_eq!(ids.len(), unique.len() + 1, "one event sent twice: {ids:?}");
 }
 
+/// TESTREVIEW27 (fakes_tests.rs:675): the sandbox's duplicated delivery, sent to the token server
+/// (on the real SQLite stand-in) as the sandbox sends it. The charge's event is lost and the
+/// payment's success comes twice: the checkout is approved with one sale, and the second
+/// delivery is answered as a duplicate by its event id. Before, only the sandbox's switches were
+/// counted; nothing reached the token server.
+#[test]
+fn a_duplicated_sandbox_delivery_books_one_sale() {
+    let local = Local::new();
+    let reference = "pr_duplicateduplicateduplica";
+    // a development server, the only one that takes a local stand-in
+    let (svc, db) = crate::sqlite_db::sqlite_service();
+    svc.cfg.lock().unwrap().dev = true;
+    let list = crate::providers::Providers::build(vec![stripe_keys()], true, TOKEN)
+        .expect("the providers");
+    let svc = svc.with_providers(list, Some(Box::new(local.clone())));
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method) values('ck_dup', '1TB', 'card', 12, 5999, 'DE', 190, 'pending', {}, 'EUR', 'fake-stripe', '{reference}', 'card')",
+        T - 86_400
+    ));
+    local.switch("drop_next_webhook");
+    local.switch("duplicate_next_webhook");
+    let s = ready(stripe().create_session(
+        &local,
+        &stripe_keys(),
+        &SessionRequest {
+            provider_ref: reference,
+            ..request("card", SurfaceKind::Page, false)
+        },
+    ))
+    .expect("a session");
+    local.submit(&hosted(&s), &card("4242424242424242"));
+    let mut answers = Vec::new();
+    for d in local.due().iter().filter(|d| d.provider == "fake-stripe") {
+        let req = Request {
+            method: "POST".into(),
+            path: d.url.strip_prefix(TOKEN).unwrap_or(&d.url).to_string(),
+            query: None,
+            headers: d.headers.clone(),
+            body: d.body.clone(),
+            client_ip: None,
+        };
+        let r = ready(svc.handle(req, T));
+        let answer: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        assert_eq!(r.status, 200, "{answer}");
+        answers.push(answer);
+    }
+    let count = |field: &str| -> i64 { answers.iter().map(|a| a[field].as_i64().unwrap_or(0)).sum() };
+    assert!(count("applied") >= 1, "{answers:?}");
+    assert_eq!(count("duplicates"), 1, "the second delivery is a duplicate: {answers:?}");
+    let status = db.column("select status from checkouts where id = 'ck_dup'");
+    assert_eq!(status[0].as_deref(), Some("approved"));
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
+}
+
 // ---- the local methods through the adapter ----
 
 /// A one-off session of a local method as the token server asks for it: the route's own type,
