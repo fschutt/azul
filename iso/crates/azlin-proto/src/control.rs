@@ -174,6 +174,125 @@ fn default_retention() -> i64 {
     14
 }
 
+/// Who holds a bucket read-only (ARCH27 K1-1): each owner of a reason sets and lifts only its own
+/// - the operator's freeze ([`ReadOnlyWhy::Operator`]), the unpaid period
+/// ([`ReadOnlyWhy::Unpaid`]), a pending recovery lockdown ([`ReadOnlyWhy::LockdownPending`]) and
+/// the lock of an unpaid drive ([`ReadOnlyWhy::Archived`]) - so a payment never lifts an
+/// operator's freeze, nor a lockdown's end an unpaid period. The row's signed `read_only` and
+/// `read_only_reason` are what the holds add up to ([`Holds::effective`]); the holds themselves
+/// are the writers' bookkeeping (`buckets.read_only_holds`), which no node reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Holds(Vec<ReadOnlyWhy>);
+
+impl Holds {
+    /// The order [`Holds::effective`] names a reason in: the one that allows least first (a
+    /// locked drive serves nothing; a pending lockdown takes no deletes either; an operator's
+    /// freeze and an unpaid period allow the same), so the row never allows more than any hold.
+    pub const ORDER: [ReadOnlyWhy; 5] = [
+        ReadOnlyWhy::Archived,
+        ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Operator,
+        ReadOnlyWhy::Unpaid,
+        ReadOnlyWhy::Moving,
+    ];
+
+    /// The holds of a bucket row: its `read_only_holds` column (`column`, reasons comma-separated)
+    /// when they add up to the row's signed `read_only` and `reason`, else the signed reason
+    /// alone. That reads a row from before the column, and one a writer of an older build changed
+    /// (it wrote no holds), as its signed state says; a column a database writer changed against
+    /// the signed state is not believed either.
+    pub fn of_row(read_only: bool, reason: ReadOnlyWhy, column: Option<&str>) -> Holds {
+        let signed = if read_only {
+            Holds(vec![reason])
+        } else {
+            Holds::default()
+        };
+        let Some(text) = column else {
+            return signed;
+        };
+        let mut listed = Holds::default();
+        for word in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            listed.hold(ReadOnlyWhy::from_wire(word));
+        }
+        let effective = if read_only { Some(reason) } else { None };
+        if listed.effective() == effective {
+            listed
+        } else {
+            signed
+        }
+    }
+
+    /// `why` holds it read-only (again: once only).
+    pub fn hold(&mut self, why: ReadOnlyWhy) {
+        if !self.0.contains(&why) {
+            self.0.push(why);
+            self.0.sort_by_key(|w| Self::rank(*w));
+        }
+    }
+
+    /// `why` holds it no longer; every other hold stays.
+    pub fn lift(&mut self, why: ReadOnlyWhy) {
+        self.0.retain(|w| *w != why);
+    }
+
+    /// `why` held (`true`) or lifted.
+    pub fn set(&mut self, why: ReadOnlyWhy, on: bool) {
+        if on {
+            self.hold(why);
+        } else {
+            self.lift(why);
+        }
+    }
+
+    /// Whether `why` holds it.
+    pub fn has(&self, why: ReadOnlyWhy) -> bool {
+        self.0.contains(&why)
+    }
+
+    /// What the row says: read-only for the hold that allows least, or writable (`None`).
+    pub fn effective(&self) -> Option<ReadOnlyWhy> {
+        self.0.iter().copied().min_by_key(|w| Self::rank(*w))
+    }
+
+    /// Whether a reason of a newer build is among them ([`ReadOnlyWhy::Unknown`]): this build
+    /// must not write such a row, it would lose it.
+    pub fn has_unknown(&self) -> bool {
+        self.0.contains(&ReadOnlyWhy::Unknown)
+    }
+
+    /// The `read_only_holds` column: the reasons comma-separated, none when nothing holds it.
+    pub fn column(&self) -> Option<String> {
+        (!self.0.is_empty()).then(|| {
+            self.0
+                .iter()
+                .map(|w| w.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
+
+    /// `b`'s `read_only` and `read_only_reason` as these holds add them up.
+    pub fn apply_to(&self, b: &mut Bucket) {
+        match self.effective() {
+            Some(why) => {
+                b.read_only = true;
+                b.read_only_reason = why;
+            }
+            None => {
+                b.read_only = false;
+                b.read_only_reason = ReadOnlyWhy::default();
+            }
+        }
+    }
+
+    fn rank(why: ReadOnlyWhy) -> usize {
+        Self::ORDER
+            .iter()
+            .position(|w| *w == why)
+            .unwrap_or(Self::ORDER.len())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BlockSecret {
     pub block_id: i64,
@@ -1063,6 +1182,69 @@ mod tests {
         b.unlock_archived();
         assert!(b.read_only);
         assert_eq!(b.read_only_reason, ReadOnlyWhy::Operator);
+    }
+
+    /// ARCH27 K1-1: an operator's freeze is lifted by nothing but the operator. Before the holds,
+    /// the customer's next payment (`set_read_only(None)` on the paid path) made the bucket
+    /// writable again under the operator's freeze; now each writer lifts its own hold only.
+    #[test]
+    fn k1_1_a_payment_lifts_only_the_unpaid_hold_and_the_operators_freeze_stays() {
+        let mut b = bucket("d-x");
+        let mut holds = Holds::default();
+        holds.hold(ReadOnlyWhy::Unpaid);
+        holds.hold(ReadOnlyWhy::Operator);
+        holds.apply_to(&mut b);
+        assert!(b.read_only);
+        assert_eq!(
+            b.read_only_reason,
+            ReadOnlyWhy::Operator,
+            "the hold that allows least names the row"
+        );
+        // the payment's writer lifts its own hold
+        holds.lift(ReadOnlyWhy::Unpaid);
+        holds.apply_to(&mut b);
+        assert!(b.read_only, "the operator's freeze holds on: {holds:?}");
+        assert_eq!(b.read_only_reason, ReadOnlyWhy::Operator);
+        // a lockdown that ends lifts its own, never the operator's either
+        holds.hold(ReadOnlyWhy::LockdownPending);
+        holds.apply_to(&mut b);
+        assert_eq!(b.read_only_reason, ReadOnlyWhy::LockdownPending);
+        holds.lift(ReadOnlyWhy::LockdownPending);
+        holds.apply_to(&mut b);
+        assert_eq!(
+            (b.read_only, b.read_only_reason),
+            (true, ReadOnlyWhy::Operator)
+        );
+        // only the operator's own lift opens it
+        holds.lift(ReadOnlyWhy::Operator);
+        holds.apply_to(&mut b);
+        assert!(!b.read_only, "{holds:?}");
+        assert_eq!(holds.column(), None, "nothing holds it: the column is null");
+    }
+
+    /// The holds a row's column lists count only while they add up to its signed state: a row
+    /// from before the column, or one an older build wrote (no holds), reads as its signed
+    /// reason; a column a database writer changed against the signature is not believed.
+    #[test]
+    fn k1_1_the_holds_column_counts_only_while_it_adds_up_to_the_signed_row() {
+        let both = "operator,unpaid";
+        let kept = Holds::of_row(true, ReadOnlyWhy::Operator, Some(both));
+        assert!(kept.has(ReadOnlyWhy::Operator) && kept.has(ReadOnlyWhy::Unpaid));
+        assert_eq!(kept.column().as_deref(), Some("operator,unpaid"));
+        // no column: the signed reason alone
+        let old = Holds::of_row(true, ReadOnlyWhy::Unpaid, None);
+        assert_eq!(old.effective(), Some(ReadOnlyWhy::Unpaid));
+        assert!(!old.has(ReadOnlyWhy::Operator));
+        // an older build made the row writable without touching the column: writable
+        let lifted = Holds::of_row(false, ReadOnlyWhy::Unpaid, Some(both));
+        assert_eq!(lifted.effective(), None, "{lifted:?}");
+        // a writer dropped the operator's hold from the column: the signed reason wins
+        let forged = Holds::of_row(true, ReadOnlyWhy::Operator, Some("unpaid"));
+        assert!(forged.has(ReadOnlyWhy::Operator), "{forged:?}");
+        assert_eq!(forged.effective(), Some(ReadOnlyWhy::Operator));
+        // a reason of a newer build is kept, and no writer of this build writes over it
+        let newer = Holds::of_row(true, ReadOnlyWhy::Unknown, Some("thawing"));
+        assert!(newer.has_unknown());
     }
 
     fn revocation(drive: &str) -> Revocation {

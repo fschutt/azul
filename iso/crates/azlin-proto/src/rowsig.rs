@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::args;
 use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_revocation};
-use crate::control::{Block, Bucket, ControlSnapshot, LinkBlock, Node, Revocation};
-use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt, Value};
+use crate::control::{Block, Bucket, ControlSnapshot, Holds, LinkBlock, Node, Revocation};
+use crate::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx, TxError, Value};
 use crate::master::{MasterKey, Trust};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
@@ -626,10 +626,12 @@ fn same_revocation(a: &Revocation, b: &Revocation) -> bool {
 
 // ---- writing signed rows (`azctl`, the token server) -------------------------------------------
 
-/// How often a compare-and-swap write re-reads a row a concurrent writer changed.
-const CAS_TRIES: usize = 5;
+/// How often a compare-and-set write re-reads a row a concurrent writer changed (RF5): the
+/// writers that loop over [`read_bucket`] themselves stop after as many tries too.
+pub const CAS_TRIES: usize = 5;
 
-fn conflict(what: &str) -> HranaError {
+/// The error of a compare-and-set that lost [`CAS_TRIES`] times in a row.
+pub fn conflict(what: &str) -> HranaError {
     HranaError::Protocol(format!(
         "{what}: changed by others {CAS_TRIES} times in a row"
     ))
@@ -731,37 +733,69 @@ pub async fn update_share_grant<H: HttpPost>(
     Err(conflict(&format!("share grant {id}")))
 }
 
-/// Changes a bucket row and signs it at the next version: compare-and-swap on the version, so a
-/// concurrent writer's change is neither lost nor left with a signature over other values. `false`
-/// when there is no such bucket.
-pub async fn update_bucket<H: HttpPost>(
-    db: &Client<H>,
-    master: &MasterKey,
-    name: &str,
-    change: impl Fn(&mut Bucket),
-) -> Result<bool, HranaError> {
-    for _ in 0..CAS_TRIES {
-        let rows = db
-            .query("select * from buckets where name = ?", args![name])
-            .await?;
-        let Some(r) = rows.first() else {
-            return Ok(false);
-        };
-        // a database before `buckets.ban_until` (CONTRACT ban v1) or `read_only_reason` keeps
-        // rows without them as before
-        let has_ban = r.cols.iter().any(|c| c == "ban_until");
-        let has_reason = r.cols.iter().any(|c| c == "read_only_reason");
-        let (mut b, version) = (row_bucket(r), r.i64("version"));
-        change(&mut b);
-        if b.ban_until.is_some() && !has_ban {
+/// A `buckets` row as read for a compare-and-set (RF5): what it says, its version, who holds it
+/// read-only (K1-1) and which of the newer columns its table has.
+#[derive(Debug, Clone)]
+pub struct BucketRow {
+    pub bucket: Bucket,
+    pub version: i64,
+    pub holds: Holds,
+    has_ban: bool,
+    has_reason: bool,
+    has_holds: bool,
+}
+
+impl BucketRow {
+    /// The row `r` of `select * from buckets`.
+    pub fn of(r: &Row<'_>) -> BucketRow {
+        // a database before `buckets.ban_until` (CONTRACT ban v1), `read_only_reason` or
+        // `read_only_holds` keeps rows without them as before
+        let has = |c: &str| r.cols.iter().any(|x| x == c);
+        let bucket = row_bucket(*r);
+        let holds = Holds::of_row(
+            bucket.read_only,
+            bucket.read_only_reason,
+            r.opt_str("read_only_holds").as_deref(),
+        );
+        BucketRow {
+            version: r.i64("version"),
+            holds,
+            has_ban: has("ban_until"),
+            has_reason: has("read_only_reason"),
+            has_holds: has("read_only_holds"),
+            bucket,
+        }
+    }
+
+    /// The row changed by `change`, signed at the next version, as the update that applies only
+    /// while the row is still at the version read (push it with [`Tx::cas`]), and the row it
+    /// writes. Its read-only state comes from the holds alone ([`Holds::apply_to`]): a change sets
+    /// or lifts its own hold, never `read_only` itself. A change that changes nothing signs the
+    /// row as it is again.
+    pub fn change(
+        &self,
+        master: &MasterKey,
+        change: impl FnOnce(&mut Bucket, &mut Holds),
+    ) -> Result<(Bucket, Stmt), HranaError> {
+        let (mut b, mut holds) = (self.bucket.clone(), self.holds.clone());
+        change(&mut b, &mut holds);
+        holds.apply_to(&mut b);
+        if holds.has_unknown() {
+            let why = format!(
+                "bucket {}: a read-only reason of a newer build: update first",
+                b.name
+            );
+            return Err(HranaError::Protocol(why));
+        }
+        if b.ban_until.is_some() && !self.has_ban {
             let why = "buckets has no ban_until column yet: `azctl schema apply`";
             return Err(HranaError::Protocol(why.to_string()));
         }
-        if b.read_only_reason != crate::control::ReadOnlyWhy::Unpaid && !has_reason {
+        if b.read_only_reason != crate::control::ReadOnlyWhy::Unpaid && !self.has_reason {
             let why = "buckets has no read_only_reason column yet: `azctl schema apply`";
             return Err(HranaError::Protocol(why.to_string()));
         }
-        let next = version + 1;
+        let next = self.version + 1;
         let sig = master.sign_row(&bucket_msg(&b, next));
         let mut sets = String::from("block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?");
         let mut values = args![
@@ -773,20 +807,104 @@ pub async fn update_bucket<H: HttpPost>(
             b.lockdown_until,
             b.deleted_at
         ];
-        if has_ban {
+        if self.has_ban {
             sets.push_str(", ban_until = ?");
             values.push(crate::hrana::Value::from(b.ban_until));
         }
-        if has_reason {
+        if self.has_reason {
             sets.push_str(", read_only_reason = ?");
             values.push(crate::hrana::Value::from(b.read_only_reason.as_str()));
         }
-        values.extend(args![next, sig, name, version]);
+        if self.has_holds {
+            sets.push_str(", read_only_holds = ?");
+            values.push(crate::hrana::Value::from(holds.column()));
+        }
+        values.extend(args![next, sig, b.name.clone(), self.version]);
         let statement = format!(
             "update buckets set {sets}, version = ?, sig = ? where name = ? and version = ?"
         );
-        if db.execute(&statement, values).await? == 1 {
-            return Ok(true);
+        Ok((b, Stmt::new(statement, values)))
+    }
+
+    /// The check that the row is still at the version read, for a transaction that depends on
+    /// the row without changing it.
+    pub fn unchanged(&self) -> Check {
+        Check::Exists(
+            "select 1 from buckets where name = ? and version = ?".into(),
+            args![self.bucket.name.clone(), self.version],
+        )
+    }
+}
+
+/// The bucket `name` as it is now, for a compare-and-set; none when there is no such bucket.
+pub async fn read_bucket<H: HttpPost>(
+    db: &Client<H>,
+    name: &str,
+) -> Result<Option<BucketRow>, HranaError> {
+    let rows = db
+        .query("select * from buckets where name = ?", args![name])
+        .await?;
+    Ok(rows.first().map(|r| BucketRow::of(&r)))
+}
+
+/// Changes a bucket row and signs it at the next version: compare-and-set on the version, so a
+/// concurrent writer's change is neither lost nor left with a signature over other values. The
+/// change sets or lifts its own read-only hold (K1-1), and the row says what the holds add up to.
+/// `false` when there is no such bucket.
+pub async fn update_bucket<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    name: &str,
+    change: impl Fn(&mut Bucket, &mut Holds),
+) -> Result<bool, HranaError> {
+    match update_bucket_with(db, master, name, &Tx::new(), change).await? {
+        BucketWrite::Written { .. } => Ok(true),
+        BucketWrite::NoBucket => Ok(false),
+        // the empty transaction has no check of its own
+        BucketWrite::Refused(why) => Err(HranaError::Protocol(why)),
+    }
+}
+
+/// What [`update_bucket_with`] did.
+#[derive(Debug)]
+pub enum BucketWrite {
+    /// Written: the bucket row as signed, and the rows of the transaction's own statements in
+    /// order, the bucket's update last.
+    Written {
+        bucket: Bucket,
+        rows: Vec<crate::hrana::Rows>,
+    },
+    /// No such bucket: nothing written.
+    NoBucket,
+    /// A check of the transaction did not hold: nothing written. The check's reason.
+    Refused(String),
+}
+
+/// [`update_bucket`] in one transaction with `with` (RF5): its statements and checks first, then
+/// the row's compare-and-set, so the bucket changes only together with them and only while every
+/// check holds - never a write decided on a read from before (check-then-act, K2/K3). A row a
+/// writer changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of
+/// `with` that does not hold is [`BucketWrite::Refused`].
+pub async fn update_bucket_with<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    name: &str,
+    with: &Tx,
+    change: impl Fn(&mut Bucket, &mut Holds),
+) -> Result<BucketWrite, HranaError> {
+    let mine = format!("bucket {name}: changed by another writer");
+    for _ in 0..CAS_TRIES {
+        let Some(row) = read_bucket(db, name).await? else {
+            return Ok(BucketWrite::NoBucket);
+        };
+        let (bucket, stmt) = row.change(master, &change)?;
+        let mut tx = with.clone();
+        tx.cas(stmt, mine.clone());
+        match db.commit(&tx).await {
+            Ok(rows) => return Ok(BucketWrite::Written { bucket, rows }),
+            Err(TxError::Refused(why)) if why == mine => continue,
+            Err(TxError::Refused(why)) => return Ok(BucketWrite::Refused(why)),
+            Err(TxError::Failed(e)) => return Err(e),
         }
     }
     Err(conflict(&format!("bucket {name}")))
@@ -924,6 +1042,57 @@ pub async fn revoke_keys<H: HttpPost>(
         db.execute_many(chunk).await?;
     }
     Ok(n)
+}
+
+/// [`revoke_keys`] as part of the transaction `tx` (RF5): the revocation of every unrevoked
+/// long-lived key `filter` selects now, each signed, and the check that none is left unrevoked
+/// when `tx` commits - a key made after this read would outlive the revocation, so `tx` is
+/// refused with `why` and planned again. How many it revokes.
+pub async fn revoke_keys_in<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    revoked_at: i64,
+    tx: &mut Tx,
+    why: &str,
+) -> Result<usize, HranaError> {
+    let select = format!("select id from access_keys where revoked_at is null and ({filter})");
+    let rows = db.query(&select, filter_args.clone()).await?;
+    let sql = "update access_keys set revoked_at = ?, revoked_sig = ? where id = ? and revoked_at is null";
+    for r in rows.iter() {
+        let id = r.str("id");
+        let sig = master.sign_row(&key_revocation_msg(&id, revoked_at));
+        tx.push(Stmt::new(sql, args![revoked_at, sig, id]));
+    }
+    tx.check(Check::Absent(select, filter_args), why);
+    Ok(rows.len())
+}
+
+/// [`lift_link_blocks`] as part of the transaction `tx` (RF5): every unlifted link block `filter`
+/// selects now, each re-signed with its `lifted_at`, and the check that none is left unlifted
+/// when `tx` commits (one added after this read is refused with `why`). How many it lifts.
+pub async fn lift_link_blocks_in<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    lifted_at: i64,
+    tx: &mut Tx,
+    why: &str,
+) -> Result<usize, HranaError> {
+    let select = format!("select * from link_blocks where lifted_at is null and ({filter})");
+    let rows = db.query(&select, filter_args.clone()).await?;
+    let sql = "update link_blocks set lifted_at = ?, sig = ? where id = ? and lifted_at is null";
+    for r in rows.iter() {
+        let mut l = row_link_block(r);
+        l.lifted_at = Some(lifted_at);
+        let sig = master.sign_row(&link_block_msg(&l));
+        tx.push(Stmt::new(sql, args![lifted_at, sig, l.id]));
+    }
+    let left = format!("select 1 from link_blocks where lifted_at is null and ({filter})");
+    tx.check(Check::Absent(left, filter_args), why);
+    Ok(rows.len())
 }
 
 /// A new `link_blocks` row, signed (its id is the database's).

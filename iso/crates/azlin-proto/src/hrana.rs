@@ -252,6 +252,157 @@ pub enum HranaError {
     Protocol(String),
 }
 
+impl HranaError {
+    /// Whether the database may have run the request although this came back (RF5, K6): the
+    /// request went out and no answer said what became of it - a transport failure, a 5xx, an
+    /// answer that does not read. A compensation (a drive given back, an id forgotten, a row
+    /// undone) runs only when this is `false`: a statement that failed (its transaction rolled
+    /// back) or a 4xx (refused before anything ran) wrote nothing.
+    pub fn maybe_applied(&self) -> bool {
+        match self {
+            HranaError::Transport(_) | HranaError::Protocol(_) => true,
+            HranaError::Http(status, _) => *status >= 500,
+            HranaError::Stmt(..) => false,
+        }
+    }
+}
+
+/// What the statement of a [`Check`] that does not hold fails with: `json()` of a text that is no
+/// JSON. A check reads only (no table of its own, no write grant, `changes()` left as it was).
+const GUARD_FAILED: &str = "malformed JSON";
+
+/// A precondition checked inside a transaction (RF5): a write that depends on what was read holds
+/// only together with what it read, never on a read from before (check-then-act, K2/K3).
+#[derive(Debug, Clone)]
+pub enum Check {
+    /// The statement just before it changed exactly this many rows: a compare-and-set on a
+    /// version, a status or a time held.
+    Changed(u64),
+    /// The statement just before it changed a row (one or more).
+    ChangedAny,
+    /// The query (a `select`, with its arguments) finds a row.
+    Exists(String, Vec<Value>),
+    /// The query finds no row.
+    Absent(String, Vec<Value>),
+}
+
+impl Check {
+    /// The statement that fails, rolling the transaction back, when the check does not hold.
+    fn stmt(&self) -> Stmt {
+        match self {
+            Check::Changed(n) => Stmt::new(
+                "select json(case when changes() = ? then '0' else 'tx check failed' end) as tx_check",
+                vec![Value::from(*n)],
+            ),
+            Check::ChangedAny => Stmt::new(
+                "select json(case when changes() > 0 then '0' else 'tx check failed' end) as tx_check",
+                vec![],
+            ),
+            Check::Exists(q, a) => Stmt::new(
+                format!("select json(case when exists ({q}) then '0' else 'tx check failed' end) as tx_check"),
+                a.clone(),
+            ),
+            Check::Absent(q, a) => Stmt::new(
+                format!("select json(case when exists ({q}) then 'tx check failed' else '0' end) as tx_check"),
+                a.clone(),
+            ),
+        }
+    }
+}
+
+/// One step of a [`Tx`].
+#[derive(Debug, Clone)]
+enum Step {
+    Write(Stmt),
+    /// A check and what [`TxError::Refused`] says when it does not hold.
+    Check(Check, String),
+}
+
+impl Step {
+    fn stmt(&self) -> Stmt {
+        match self {
+            Step::Write(s) => s.clone(),
+            Step::Check(c, _) => c.stmt(),
+        }
+    }
+}
+
+/// A transaction of writes and the checks they depend on (RF5): [`Client::commit`] runs it whole
+/// or not at all. A compare-and-set joins it with [`Tx::cas`], a precondition with [`Tx::check`].
+/// A check reads `changes()` only through [`Check::Changed`], right after its write, and changes
+/// nothing a later statement reads.
+#[derive(Debug, Clone, Default)]
+pub struct Tx {
+    steps: Vec<Step>,
+}
+
+impl Tx {
+    pub fn new() -> Tx {
+        Tx::default()
+    }
+
+    /// A statement; its rows come back from [`Client::commit`] in order.
+    pub fn push(&mut self, s: Stmt) -> &mut Tx {
+        self.steps.push(Step::Write(s));
+        self
+    }
+
+    /// Statements, in order.
+    pub fn extend(&mut self, stmts: impl IntoIterator<Item = Stmt>) -> &mut Tx {
+        self.steps.extend(stmts.into_iter().map(Step::Write));
+        self
+    }
+
+    /// `s` as a compare-and-set: it must change exactly one row (the row is still as it was
+    /// read), else nothing of the transaction is written and the commit is refused with `why`.
+    pub fn cas(&mut self, s: Stmt, why: impl Into<String>) -> &mut Tx {
+        self.push(s);
+        self.check(Check::Changed(1), why)
+    }
+
+    /// The precondition `c`, checked where it stands: else nothing is written and the commit is
+    /// refused with `why`.
+    pub fn check(&mut self, c: Check, why: impl Into<String>) -> &mut Tx {
+        self.steps.push(Step::Check(c, why.into()));
+        self
+    }
+
+    /// Whether it writes nothing.
+    pub fn is_empty(&self) -> bool {
+        !self.steps.iter().any(|s| matches!(s, Step::Write(_)))
+    }
+
+    /// How many statements it writes (checks not counted).
+    pub fn len(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|s| matches!(s, Step::Write(_)))
+            .count()
+    }
+}
+
+/// How a [`Tx`] did not commit.
+#[derive(Debug, thiserror::Error)]
+pub enum TxError {
+    /// A check did not hold: nothing was written. What the check said.
+    #[error("changed meanwhile: {0}")]
+    Refused(String),
+    /// The database did not take it; [`HranaError::maybe_applied`] tells whether it may have.
+    #[error(transparent)]
+    Failed(#[from] HranaError),
+}
+
+impl TxError {
+    /// Whether it may have been written although this came back ([`HranaError::maybe_applied`]);
+    /// a refusal wrote nothing.
+    pub fn maybe_applied(&self) -> bool {
+        match self {
+            TxError::Refused(_) => false,
+            TxError::Failed(e) => e.maybe_applied(),
+        }
+    }
+}
+
 /// One HTTP POST with a JSON body. Implemented over reqwest (native) and `fetch` (Workers).
 #[cfg(not(target_family = "wasm"))]
 pub trait HttpPost: Send + Sync + 'static {
@@ -428,6 +579,33 @@ impl<H: HttpPost> Client<H> {
     /// locked" (FULLFLOW26: a renewal's token issue beside the drive pool's refill); an immediate
     /// one waits for the other's lock instead.
     pub async fn transaction(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        self.batch(stmts).await.map_err(|(_, e)| e)
+    }
+
+    /// The transaction `tx` (RF5): its statements and its [`Check`]s hold together or not at all.
+    /// The rows of its statements in order (none for a check). A check that did not hold is
+    /// [`TxError::Refused`] with its reason, and nothing was written; read again and plan again.
+    pub async fn commit(&self, tx: &Tx) -> Result<Vec<Rows>, TxError> {
+        let stmts: Vec<Stmt> = tx.steps.iter().map(Step::stmt).collect();
+        match self.batch(&stmts).await {
+            Ok(rows) => Ok(rows
+                .into_iter()
+                .zip(&tx.steps)
+                .filter(|(_, s)| matches!(s, Step::Write(_)))
+                .map(|(r, _)| r)
+                .collect()),
+            Err((Some(i), HranaError::Stmt(msg, sql))) => match tx.steps.get(i) {
+                Some(Step::Check(_, why)) if msg.contains(GUARD_FAILED) => {
+                    Err(TxError::Refused(why.clone()))
+                }
+                _ => Err(TxError::Failed(HranaError::Stmt(msg, sql))),
+            },
+            Err((_, e)) => Err(TxError::Failed(e)),
+        }
+    }
+
+    /// [`Client::transaction`], with the index of the statement that failed where one did.
+    async fn batch(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, (Option<usize>, HranaError)> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
@@ -445,7 +623,8 @@ impl<H: HttpPost> Client<H> {
                 vec![json!({"type": "batch", "batch": {"steps": steps}})],
                 vec!["batch".into()],
             )
-            .await?;
+            .await
+            .map_err(|e| (None, e))?;
         // one request, one answer (pipeline checks it); never an index that could panic (ST-16)
         let result = responses
             .first()
@@ -465,27 +644,34 @@ impl<H: HttpPost> Client<H> {
         for (i, s) in stmts.iter().enumerate() {
             if let Some(e) = step_errors.get(i + 1).filter(|e| !e.is_null()) {
                 let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("error");
-                return Err(HranaError::Stmt(
-                    msg.to_string(),
-                    s.sql
-                        .split_whitespace()
-                        .take(12)
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                return Err((
+                    Some(i),
+                    HranaError::Stmt(
+                        msg.to_string(),
+                        s.sql
+                            .split_whitespace()
+                            .take(12)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
                 ));
             }
         }
         if let Some(e) = step_errors.get(n + 1).filter(|e| !e.is_null()) {
-            return Err(HranaError::Stmt(
-                e.get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("commit failed")
-                    .into(),
-                "COMMIT".into(),
+            return Err((
+                None,
+                HranaError::Stmt(
+                    e.get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("commit failed")
+                        .into(),
+                    "COMMIT".into(),
+                ),
             ));
         }
         if step_results.get(n + 1).map(|r| r.is_null()).unwrap_or(true) {
-            return Err(HranaError::Protocol("transaction did not commit".into()));
+            let e = HranaError::Protocol("transaction did not commit".into());
+            return Err((None, e));
         }
         Ok((1..=n)
             .map(|i| Self::parse_result(step_results.get(i).unwrap_or(&serde_json::Value::Null)))

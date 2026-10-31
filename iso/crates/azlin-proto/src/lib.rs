@@ -45,6 +45,7 @@ pub mod ingest;
 pub mod inventory;
 pub mod keys;
 pub mod ladder;
+pub mod lease;
 pub mod master;
 pub mod needle;
 pub mod netops;

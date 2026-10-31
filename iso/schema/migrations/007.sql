@@ -1,0 +1,10 @@
+-- Schema version 7 (TURSO27, ARCH27 RF5): Turso write discipline. Additive: control.sql's apply
+-- makes all of it, so nothing runs here.
+-- - buckets.read_only_holds: who holds a bucket read-only (K1-1); a row without it reads as its
+--   signed read_only_reason alone, so no row needs filling.
+-- - leases: one holder at a time for a long operation (K2-8, K2-9).
+-- - master_generations: written once, never deleted (triggers; K2-9).
+-- - payment_events_once: a provider's event counts once (K2-17). The apply refuses a database
+--   that holds the same event twice already: find them with
+--   `select checkout_id, kind, provider_ref, count(*) from payment_events where provider_ref is
+--   not null group by 1, 2, 3 having count(*) > 1` and book the duplicates' correction first.

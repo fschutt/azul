@@ -48,6 +48,7 @@ create table if not exists buckets (
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
   ban_until integer,                    -- CONTRACT ban v1: no writes, no presigned links; nothing after it
   read_only_reason text,                -- why read_only: unpaid (also null) | lockdown_pending | operator | archived (locked: no reads either)
+  read_only_holds text,                 -- K1-1: every reason holding it, comma-separated; each writer lifts only its own, read_only/read_only_reason are their sum (rowsig::Holds); writers only, no node reads it
   created_at integer not null, deleted_at integer,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text);                            -- a token-master generation's signature (rowsig.rs)
@@ -63,6 +64,8 @@ create table if not exists master_generations (  -- token-master generations (§
   pubkey text not null,                 -- the generation's Ed25519 public key, derived from its master
   vouched_by integer, vouch text,       -- the previous generation's signature over this one (null: the root)
   activated_at integer not null, created_at integer not null);
+create trigger if not exists master_generations_insert_only before update on master_generations begin select raise(abort, 'a token-master generation is written once: rotate to the next'); end;
+create trigger if not exists master_generations_never_deleted before delete on master_generations begin select raise(abort, 'token-master generations are never deleted: nodes check the chain'); end;
 create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
   id integer primary key,
   drive text not null, member text, not_before integer not null, created_at integer not null,
@@ -538,6 +541,11 @@ create table if not exists token_rate_limits ( -- per-IP windows for signups (S1
   bucket text primary key, window_start integer not null, count integer not null);
 create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
   event_id text primary key, day integer not null);   -- day = unix seconds / 86400 (retention only)
+create table if not exists leases (            -- RF5: one holder at a time for a long operation (a bucket move, a rotation, a rekey, a replace, the token server's tick)
+  name text primary key,                -- what it guards: bucket-move:<bucket>, token-master, block-rekey:<block>, ...
+  holder text not null,                 -- the run that holds it (random per run)
+  until integer not null,               -- unix seconds: past it, another run may take it (a crashed run's)
+  taken_at integer not null);
 -- REVIEW-INIT-2026-10.md I6: what init and `azinit logship` report before and besides s3d. Each node
 -- writes only its own rows and deletes them after their retention (`node_logs` 7 days, `node_boot`
 -- 90 days); `azctl node logs` reads them.
@@ -631,6 +639,7 @@ create index if not exists drives_ban_due on drives(ban_until) where ban_until i
 create index if not exists drive_tokens_drive on drive_tokens(drive);          -- lockdowns, reuse, MACs
 create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
 create index if not exists payment_events_checkout on payment_events(checkout_id);  -- reversals
+create unique index if not exists payment_events_once on payment_events(checkout_id, kind, provider_ref) where provider_ref is not null;  -- RF5: a provider's event counts once, also two deliveries at once
 create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates
 create index if not exists checkouts_provider_ref on checkouts(provider_ref);  -- a provider's events name our reference
 create index if not exists provider_objects_checkout on provider_objects(checkout_id);  -- a checkout's provider objects

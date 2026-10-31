@@ -57,6 +57,16 @@ pub fn payment_declined(day: i64, checkout_id: &str, reason: &str, attempt: Opti
 /// A long-lived S3 key's `access_keys` row (§4.9): `sig` is the token master's signature over
 /// `fields` ([`crate::master::MasterKey::sign_access_key`]); `None` writes an unsigned row (a
 /// keychain without a master), which nodes that know generations refuse.
+/// A block's box secret sealed to node `node_id` (`block_keys`), written only while the node is
+/// there with the box key `box_pubkey` it was sealed to (ARCH27 K2-11): a node fenced or given
+/// another key after the read gets nothing.
+pub fn block_key_sealed(block_id: i64, node_id: i64, box_pubkey: &str, sealed: &str) -> Stmt {
+    Stmt::new(
+        "insert or replace into block_keys(block_id, node_id, sealed_key) select ?, ?, ? where exists (select 1 from nodes where id = ? and box_pubkey = ?)",
+        args![block_id, node_id, sealed, node_id, box_pubkey],
+    )
+}
+
 pub fn access_key(fields: &crate::master::AccessKeyFields<'_>, sig: Option<&str>) -> Stmt {
     Stmt::new(
         "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
