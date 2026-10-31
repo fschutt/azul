@@ -144,7 +144,7 @@ fn rf5_a_check_rolls_back_the_writes_before_it_and_a_failing_query_is_no_refusal
         let open = || {
             (
                 "select 1 from t where id = ? and state = 'open'".to_string(),
-                args![1],
+                args![1i64],
             )
         };
         // absent while it is there: refused, nothing written

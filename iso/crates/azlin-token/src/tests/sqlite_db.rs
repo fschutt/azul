@@ -258,7 +258,7 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
     let (svc, db) = sqlite_service();
     db.exec("create table t (id integer primary key, v integer not null); insert into t values (1, 1);");
-    let ready = crate::tests::ready;
+    use crate::tests::ready;
     let mut tx = Tx::new();
     tx.push(Stmt::new("update t set v = 2 where id = 1", vec![]));
     tx.cas(Stmt::new("update t set v = 3 where id = 1 and v = 9", vec![]), "stale");
@@ -267,7 +267,7 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     assert_eq!(db.column("select v from t"), vec![Some("1".into())], "rolled back");
     let mut tx = Tx::new();
     tx.check(
-        Check::Exists("select 1 from t where v = ?".into(), azlin_proto::args![1]),
+        Check::Exists("select 1 from t where v = ?".into(), azlin_proto::args![1i64]),
         "there",
     )
     .push(Stmt::new("update t set v = 5 where id = 1", vec![]));
