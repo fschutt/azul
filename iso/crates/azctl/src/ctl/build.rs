@@ -576,11 +576,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             }
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
-            let control_url = crate::ctx::var("AZLIN_CONTROL_URL")
-                .ok()
-                .filter(|s| !s.is_empty());
+            let (args, control_url) = image_build(target);
             let mut cmd = crate::ctx::command(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            cmd.args(image_cargo_args(target, control_url.is_some()));
+            cmd.args(args);
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
@@ -627,7 +625,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         }
         run_image_build(&iso, &cache, &args, &env)?;
         for line in &lines {
-            let release_build = crate::ctx::var("AZLIN_CONTROL_URL").is_ok_and(|u| !u.is_empty());
+            let release_build = image_control_url().is_some();
             let m = write_image_manifest(&out, &iso, line, sde, release_build)?;
             say!(
                 "   {}/images/{line}/manifest.json: {} {}",
@@ -639,6 +637,21 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     }
     say!("done: {}", out.display());
     Ok(())
+}
+
+/// The control URL an image build compiles in (`AZLIN_CONTROL_URL`, empty counts as none): with
+/// one the build is a release build, without one a dev build ([`image_cargo_args`]).
+pub fn image_control_url() -> Option<String> {
+    crate::ctx::var("AZLIN_CONTROL_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// What `azctl build --image-binaries` runs for `target`: the cargo arguments of its kind as this
+/// run's [`image_control_url`] decides it, and that URL.
+pub fn image_build(target: &str) -> (Vec<String>, Option<String>) {
+    let url = image_control_url();
+    (image_cargo_args(target, url.is_some()), url)
 }
 
 /// The cargo arguments of the image binary for `target`: azinit with the `image` profile
@@ -1107,7 +1120,7 @@ pub fn write_image_manifest(
 #[cfg(test)]
 mod tests {
     use super::{
-        image_binary, image_c_env, image_cargo_args, image_line_machine, image_lines,
+        image_binary, image_build, image_c_env, image_cargo_args, image_line_machine, image_lines,
         image_rustflags, manifest_inputs, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS,
         RUST_VERSION,
     };
@@ -1566,6 +1579,41 @@ mod tests {
             };
             assert_eq!(features(true), "iroh");
             assert_eq!(features(false), "iroh,dev");
+        }
+    }
+
+    /// K10 (TESTREVIEW27): the image build reads its kind from AZLIN_CONTROL_URL as the build
+    /// runs it: a URL set builds azinit without dev and compiles the URL in; none (or an empty
+    /// one) builds the dev image.
+    #[test]
+    fn k10_the_image_build_reads_the_control_url_for_its_kind() {
+        let features = |args: &[String]| {
+            let at = args
+                .iter()
+                .position(|a| a == "--features")
+                .expect("features");
+            args.get(at + 1).cloned().unwrap_or_default()
+        };
+        let t = "x86_64-unknown-linux-musl";
+        for (url, release) in [("https://control.example", true), ("", false), (" ", false)] {
+            let io =
+                crate::Io::new(std::io::sink(), std::io::sink()).with_var("AZLIN_CONTROL_URL", url);
+            let (_run, _entered) = crate::ctx::begin(io);
+            let (args, compiled) = image_build(t);
+            assert_eq!(
+                features(&args),
+                if release { "iroh" } else { "iroh,dev" },
+                "{url:?}"
+            );
+            assert_eq!(compiled.is_some(), release, "{url:?}");
+        }
+        let (_run, _entered) = crate::ctx::begin(crate::Io::new(std::io::sink(), std::io::sink()));
+        if crate::ctx::var("AZLIN_CONTROL_URL").is_err() {
+            assert_eq!(
+                features(&image_build(t).0),
+                "iroh,dev",
+                "unset: a dev image"
+            );
         }
     }
 
