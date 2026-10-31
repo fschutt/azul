@@ -185,9 +185,31 @@ struct Extra {
     content_encoding: Option<String>,
 }
 
-/// Keys above `prefix` sort after `prefix + U+10FFFF`: used to skip a whole common prefix.
-pub fn after_prefix(p: &str) -> String {
-    format!("{p}\u{10FFFF}")
+/// The least string above every string that starts with `p`, or none when no string is (`p`
+/// empty, or only U+10FFFF). Keys compare as UTF-8 bytes, which is code point order: `p` with its
+/// last character one code point up, after dropping the trailing U+10FFFF characters, which have
+/// none above them. `p + U+10FFFF` is no such bound: `a/` U+10FFFF `x` starts with `a/` and sorts
+/// above `a/` U+10FFFF, so a listing that skipped a common prefix to there got the same row back
+/// and looped for good under the state machine's lock, and a prefix range left the key out.
+pub fn prefix_end(p: &str) -> Option<String> {
+    let mut s = p.to_string();
+    while let Some(c) = s.pop() {
+        // the surrogates are no characters: U+D7FF's next is U+E000
+        let next = match c {
+            '\u{D7FF}' => Some('\u{E000}'),
+            c => char::from_u32(u32::from(c) + 1),
+        };
+        if let Some(n) = next {
+            s.push(n);
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// The least key above `key` (byte order): `key` and a NUL.
+fn key_after(key: &str) -> String {
+    format!("{key}\0")
 }
 
 /// Adds the columns a meta.db from before placed chunks, and from before shares, lacks.
@@ -801,13 +823,22 @@ impl MetaDb {
                 as_of,
                 at,
             } => {
-                let keys: Vec<String> = {
-                    let mut st = tx.prepare("select distinct key from objects where bucket=?1 and key >= ?2 and key < ?3")?;
-                    let rows = st
-                        .query_map(params![bucket, prefix, after_prefix(prefix)], |r| {
-                            r.get::<_, String>(0)
-                        })?;
-                    rows.collect::<std::result::Result<Vec<_>, _>>()?
+                // every key that starts with the prefix ([`prefix_end`])
+                let keys: Vec<String> = match prefix_end(prefix) {
+                    Some(end) => {
+                        let mut st = tx.prepare("select distinct key from objects where bucket=?1 and key >= ?2 and key < ?3")?;
+                        let rows =
+                            st.query_map(params![bucket, prefix, end], |r| r.get::<_, String>(0))?;
+                        rows.collect::<std::result::Result<Vec<_>, _>>()?
+                    }
+                    None => {
+                        let mut st = tx.prepare(
+                            "select distinct key from objects where bucket=?1 and key >= ?2",
+                        )?;
+                        let rows =
+                            st.query_map(params![bucket, prefix], |r| r.get::<_, String>(0))?;
+                        rows.collect::<std::result::Result<Vec<_>, _>>()?
+                    }
                 };
                 let mut restored = 0u64;
                 for key in keys {
@@ -1118,6 +1149,11 @@ impl MetaDb {
         Ok(out)
     }
 
+    /// One page of `bucket`'s current keys that start with `prefix`, after `start_after`, at
+    /// most `max_keys` (1..=1000) entries and common prefixes together. With a delimiter, the keys
+    /// whose rest after the prefix holds it roll up into one common prefix each, which is skipped
+    /// in one step ([`prefix_end`]); a common prefix the start is inside of (or is) was on an
+    /// earlier page and is not shown again. `next_token` is the page's last key or common prefix.
     pub fn list(
         &self,
         bucket: &str,
@@ -1127,86 +1163,85 @@ impl MetaDb {
         max_keys: u32,
     ) -> Result<ListPage> {
         let max = max_keys.clamp(1, 1000) as usize;
+        let delimiter = delimiter.filter(|d| !d.is_empty());
         let mut page = ListPage::default();
-        let mut after: String = start_after.map(String::from).unwrap_or_default();
-        if after.is_empty() && !prefix.is_empty() {
-            // keys >= prefix: start just below the prefix
-            after = String::new();
-        }
-        let end = after_prefix(prefix);
-        let mut st = self.conn.prepare(
-            "select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key > ?2 and key >= ?3 and key < ?4 order by key limit ?5",
-        )?;
-        let mut count = 0usize;
-        let mut last_key = String::new();
-        loop {
-            let rows: Vec<ListEntry> = st
-                .query_map(
-                    params![bucket, after, prefix, end, (max - count + 1) as i64],
-                    |r| {
-                        Ok(ListEntry {
-                            key: r.get(0)?,
-                            size: r.get::<_, i64>(1)? as u64,
-                            etag: r.get(2)?,
-                            last_modified: r.get(3)?,
-                        })
-                    },
-                )?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+        // the keys from `from` on: past `start_after`, and starting with `prefix` up to `end`
+        let mut from = match start_after {
+            Some(m) => key_after(m).max(prefix.to_string()),
+            None => prefix.to_string(),
+        };
+        let end = prefix_end(prefix);
+        let entry = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ListEntry> {
+            Ok(ListEntry {
+                key: r.get(0)?,
+                size: r.get::<_, i64>(1)? as u64,
+                etag: r.get(2)?,
+                last_modified: r.get(3)?,
+            })
+        };
+        let fetch = |from: &str, limit: usize| -> Result<Vec<ListEntry>> {
+            let rows = match &end {
+                Some(end) => {
+                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 order by key limit ?4")?;
+                    let rows = st.query_map(params![bucket, from, end, limit as i64], entry)?;
+                    rows.collect::<std::result::Result<Vec<_>, _>>()?
+                }
+                None => {
+                    let mut st = self.conn.prepare("select key, size, etag, created_at from objects where bucket=?1 and deleted_at is null and key >= ?2 order by key limit ?3")?;
+                    let rows = st.query_map(params![bucket, from, limit as i64], entry)?;
+                    rows.collect::<std::result::Result<Vec<_>, _>>()?
+                }
+            };
+            Ok(rows)
+        };
+        let mut last: Option<String> = None;
+        'fill: while page.entries.len() + page.common_prefixes.len() < max {
+            let room = max - page.entries.len() - page.common_prefixes.len();
+            let rows = fetch(&from, room)?;
             if rows.is_empty() {
-                break;
+                return Ok(page);
             }
-            let mut jumped = false;
             for row in rows {
-                if count >= max {
-                    page.is_truncated = true;
-                    page.next_token = Some(last_key.clone());
-                    return Ok(page);
-                }
-                last_key = row.key.clone();
-                if let Some(d) = delimiter.filter(|d| !d.is_empty()) {
-                    // the range [prefix, prefix + U+10FFFF) holds only keys that start with prefix
-                    // (BINARY collation compares UTF-8 bytes), so strip_prefix always succeeds
-                    let rest = row.key.strip_prefix(prefix).unwrap_or_default();
-                    if let Some((head, _)) = rest.split_once(d) {
-                        let cp = format!("{prefix}{head}{d}");
-                        if page.common_prefixes.last() != Some(&cp) {
-                            page.common_prefixes.push(cp.clone());
-                            count += 1;
-                        }
-                        last_key = after_prefix(&cp);
-                        after = last_key.clone();
-                        jumped = true;
-                        break;
+                // the range holds only keys that start with the prefix
+                let rest = row.key.strip_prefix(prefix).unwrap_or_default();
+                let common = delimiter.and_then(|d| {
+                    rest.split_once(d)
+                        .map(|(head, _)| format!("{prefix}{head}{d}"))
+                });
+                if let Some(cp) = common {
+                    if start_after.is_none_or(|m| cp.as_str() > m) {
+                        page.common_prefixes.push(cp.clone());
+                        last = Some(cp.clone());
                     }
+                    match prefix_end(&cp) {
+                        Some(next) => from = next,
+                        // nothing sorts above it
+                        None => return Ok(page),
+                    }
+                    continue 'fill;
                 }
+                from = key_after(&row.key);
+                last = Some(row.key.clone());
                 page.entries.push(row);
-                count += 1;
-            }
-            if !jumped {
-                after = last_key.clone();
-                if count < max {
-                    continue;
-                }
-                // Full page: is there anything after it?
-                let more: Option<String> =
-                    self.conn.query_row("select key from objects where bucket=?1 and deleted_at is null and key > ?2 and key < ?3 limit 1", params![bucket, after, end], |r| r.get(0)).optional()?;
-                if more.is_some() {
-                    page.is_truncated = true;
-                    page.next_token = Some(after.clone());
-                }
-                break;
             }
         }
-        if page.common_prefixes.last().map(|cp| after_prefix(cp)) == Some(after.clone())
-            && count >= max
-        {
-            let more: Option<String> =
-                self.conn.query_row("select key from objects where bucket=?1 and deleted_at is null and key > ?2 and key < ?3 limit 1", params![bucket, after, end], |r| r.get(0)).optional()?;
-            if more.is_some() {
-                page.is_truncated = true;
-                page.next_token = Some(after);
-            }
+        // a full page: truncated when anything follows
+        let more: Option<i64> = match &end {
+            Some(end) => self.conn.query_row(
+                "select 1 from objects where bucket=?1 and deleted_at is null and key >= ?2 and key < ?3 limit 1",
+                params![bucket, from, end],
+                |r| r.get(0),
+            ),
+            None => self.conn.query_row(
+                "select 1 from objects where bucket=?1 and deleted_at is null and key >= ?2 limit 1",
+                params![bucket, from],
+                |r| r.get(0),
+            ),
+        }
+        .optional()?;
+        if more.is_some() {
+            page.is_truncated = true;
+            page.next_token = last;
         }
         Ok(page)
     }
@@ -1227,12 +1262,22 @@ impl MetaDb {
         prefix: &str,
         max: usize,
     ) -> Result<Vec<(String, String, i64)>> {
-        let mut st = self.conn.prepare("select upload_id, key, created_at from uploads where bucket=?1 and key >= ?2 and key < ?3 order by key, upload_id limit ?4")?;
-        let rows = st.query_map(
-            params![bucket, prefix, after_prefix(prefix), max as i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        let row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, i64)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        };
+        let found = match prefix_end(prefix) {
+            Some(end) => {
+                let mut st = self.conn.prepare("select upload_id, key, created_at from uploads where bucket=?1 and key >= ?2 and key < ?3 order by key, upload_id limit ?4")?;
+                let rows = st.query_map(params![bucket, prefix, end, max as i64], row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut st = self.conn.prepare("select upload_id, key, created_at from uploads where bucket=?1 and key >= ?2 order by key, upload_id limit ?3")?;
+                let rows = st.query_map(params![bucket, prefix, max as i64], row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(found)
     }
 
     pub fn chunk(&self, id: &[u8; 16]) -> Result<Option<ChunkRef>> {
@@ -3771,6 +3816,332 @@ mod tests {
         assert!(!p2.is_truncated);
         let empty = db.list("b", "zz", None, None, 10).unwrap();
         assert!(empty.entries.is_empty() && !empty.is_truncated);
+    }
+
+    /// Runs `f` on a thread and fails when it has not returned within 20 s: a listing that loops
+    /// never returns (it held the state machine's lock while it did).
+    fn within_deadline<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok(v) => v,
+            Err(e) => panic!("{what} did not return within 20 s: {e}"),
+        }
+    }
+
+    /// `key` written (or written over) at entry `index`, created at `at`.
+    fn put_key(db: &mut MetaDb, index: u64, key: &str, at: i64) {
+        let mut m = meta("e", (index % 250) as u8 + 1);
+        m.created_at = at;
+        let r = apply(
+            db,
+            index,
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: key.into(),
+                meta: m,
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            },
+        );
+        assert!(matches!(r, RaftResponse::Written { .. }), "{key:?}: {r:?}");
+    }
+
+    /// Every page of a listing from `start_after` on, page size `per_page`: the keys and common
+    /// prefixes in order, and whether each page but the last was full and truncated.
+    fn walk(
+        db: &MetaDb,
+        prefix: &str,
+        delimiter: Option<&str>,
+        start_after: Option<&str>,
+        per_page: u32,
+    ) -> Vec<String> {
+        let mut items: Vec<String> = Vec::new();
+        let mut token = start_after.map(String::from);
+        for _ in 0..1000 {
+            let p = db
+                .list("b", prefix, delimiter, token.as_deref(), per_page)
+                .unwrap();
+            let mut page: Vec<String> = p.entries.iter().map(|e| e.key.clone()).collect();
+            page.extend(p.common_prefixes.iter().cloned());
+            page.sort();
+            assert!(
+                page.len() <= per_page as usize,
+                "{prefix:?} {delimiter:?}: {} items on a page of {per_page}",
+                page.len()
+            );
+            if p.is_truncated {
+                assert_eq!(page.len(), per_page as usize, "a truncated page is full");
+                assert_eq!(
+                    p.next_token.as_ref(),
+                    page.last(),
+                    "the token is the page's last item"
+                );
+            }
+            items.extend(page);
+            if !p.is_truncated {
+                return items;
+            }
+            token = p.next_token;
+        }
+        panic!("{prefix:?} {delimiter:?} {per_page}: no last page after 1000 pages");
+    }
+
+    /// What a listing of `keys` shows, worked out by brute force: each key past `start_after`
+    /// that starts with the prefix, as itself or as its common prefix (shown once, and never
+    /// one that is not past `start_after`), in byte order.
+    fn expected_listing(
+        keys: &[&str],
+        prefix: &str,
+        delimiter: Option<&str>,
+        start_after: Option<&str>,
+    ) -> Vec<String> {
+        let mut sorted = keys.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        let mut out: Vec<String> = Vec::new();
+        for k in sorted {
+            if start_after.is_some_and(|m| k <= m) {
+                continue;
+            }
+            let Some(rest) = k.strip_prefix(prefix) else {
+                continue;
+            };
+            let common = delimiter
+                .filter(|d| !d.is_empty())
+                .and_then(|d| rest.split_once(d).map(|(h, _)| format!("{prefix}{h}{d}")));
+            let item = match common {
+                Some(cp) if start_after.is_some_and(|m| cp.as_str() <= m) => continue,
+                Some(cp) => cp,
+                None => k.to_string(),
+            };
+            if out.last() != Some(&item) {
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_end_of_a_prefix_is_above_every_key_that_starts_with_it() {
+        assert_eq!(prefix_end("a").as_deref(), Some("b"));
+        assert_eq!(prefix_end("a/").as_deref(), Some("a0"));
+        assert_eq!(prefix_end("a\u{10FFFF}").as_deref(), Some("b"));
+        assert_eq!(prefix_end("a\u{10FFFF}\u{10FFFF}").as_deref(), Some("b"));
+        assert_eq!(prefix_end("\u{D7FF}").as_deref(), Some("\u{E000}"));
+        assert_eq!(prefix_end("é").as_deref(), Some("ê"));
+        assert_eq!(prefix_end("\u{FFFF}").as_deref(), Some("\u{10000}"));
+        assert_eq!(
+            prefix_end(""),
+            None,
+            "every string starts with the empty one"
+        );
+        assert_eq!(prefix_end("\u{10FFFF}\u{10FFFF}"), None);
+        for p in ["a/", "a\u{10FFFF}", "日", "\u{D7FF}", "x\u{7F}"] {
+            let end = prefix_end(p).expect("an end");
+            for tail in [
+                "",
+                "\0",
+                "\u{10FFFF}",
+                "\u{10FFFF}x",
+                "\u{10FFFF}\u{10FFFF}\u{10FFFF}",
+                "zzz",
+            ] {
+                let k = format!("{p}{tail}");
+                assert!(k.as_str() < end.as_str(), "{k:?} < {end:?}");
+            }
+            assert!(!end.starts_with(p), "{end:?} itself is past {p:?}");
+        }
+        assert!(key_after("a").as_str() > "a");
+        assert!(key_after("a").as_str() < "a\u{1}");
+    }
+
+    /// TESTREVIEW27 (new, meta/db.rs:1129): `a/` U+10FFFF `x` starts with `a/` but sorts above
+    /// `a/` + U+10FFFF, the old skip of a common prefix: a listing with "/" got the same row back
+    /// for good while it held `sm.lock()`, and a prefix listing, a prefix restore and the
+    /// multipart listing left the key out.
+    #[test]
+    fn a_key_with_u10ffff_after_a_delimiter_is_listed_once_and_restored() {
+        within_deadline("the listing", || {
+            let odd = "a/\u{10FFFF}x";
+            let mut db = MetaDb::open_memory().unwrap();
+            put_key(&mut db, 1, "a/b", 10);
+            put_key(&mut db, 2, odd, 10);
+            put_key(&mut db, 3, "c", 10);
+            let p = db.list("b", "", Some("/"), None, 1000).unwrap();
+            assert_eq!(p.common_prefixes, vec!["a/"]);
+            let keys = |p: &ListPage| p.entries.iter().map(|e| e.key.clone()).collect::<Vec<_>>();
+            assert_eq!(keys(&p), vec!["c"]);
+            assert!(!p.is_truncated);
+            let p = db.list("b", "a/", None, None, 1000).unwrap();
+            assert_eq!(keys(&p), vec!["a/b", odd], "both keys of the prefix");
+            let p = db.list("b", "a/", Some("/"), None, 1000).unwrap();
+            assert_eq!(keys(&p), vec!["a/b", odd]);
+            assert!(p.common_prefixes.is_empty());
+            let p = db.list("b", "a/\u{10FFFF}", None, None, 1000).unwrap();
+            assert_eq!(keys(&p), vec![odd]);
+            // one item a page: the common prefix once, then the key after it
+            assert_eq!(walk(&db, "", Some("/"), None, 1), vec!["a/", "c"]);
+            assert_eq!(walk(&db, "a/", None, None, 1), vec!["a/b", odd]);
+            // both deleted, then restored to before the deletion
+            for (i, k) in ["a/b", odd].into_iter().enumerate() {
+                let del = RaftRequest::Delete {
+                    bucket: "b".into(),
+                    key: k.into(),
+                    at: 30,
+                    if_match: None,
+                };
+                assert_eq!(
+                    apply(&mut db, 10 + i as u64, del),
+                    RaftResponse::Deleted { existed: true }
+                );
+            }
+            assert!(db
+                .list("b", "a/", None, None, 1000)
+                .unwrap()
+                .entries
+                .is_empty());
+            let restore = RaftRequest::Restore {
+                bucket: "b".into(),
+                prefix: "a/".into(),
+                as_of: 20,
+                at: 50,
+            };
+            assert_eq!(
+                apply(&mut db, 20, restore),
+                RaftResponse::Restored { objects: 2 },
+                "the restore of the prefix takes both keys"
+            );
+            assert!(db.object("b", odd, false).unwrap().is_some());
+            assert!(db.object("b", "a/b", false).unwrap().is_some());
+            assert_eq!(db.usage("b").unwrap(), (300, 3));
+            // an unfinished upload of the key is listed under its prefix too
+            let create = RaftRequest::MultipartCreate {
+                bucket: "b".into(),
+                key: odd.into(),
+                upload_id: "u1".into(),
+                content_type: None,
+                user_meta: vec![],
+                at: 60,
+            };
+            apply(&mut db, 30, create);
+            let ups = db.uploads("b", "a/", 100).unwrap();
+            assert_eq!(ups.len(), 1, "{ups:?}");
+            assert_eq!(ups[0].1, odd);
+        });
+    }
+
+    /// Odd keys (TESTREVIEW27 meta/db.rs:1129): empty segments, a key that is its own common
+    /// prefix, a delimiter at the end, multi-byte characters beside the delimiter, a delimiter of
+    /// several characters or of a multi-byte one, U+10FFFF and U+D7FF next to a delimiter, and
+    /// prefixes with no end above them. Every page size walks to exactly the brute-force listing:
+    /// each key or common prefix once, in order, a full page whenever one is truncated.
+    #[test]
+    fn odd_keys_are_listed_once_each_on_every_page_size() {
+        within_deadline("the listings", || {
+            let keys = [
+                "a",
+                "a/",
+                "a//b",
+                "a/b/",
+                "a/b/c",
+                "a/\u{10FFFF}",
+                "a/\u{10FFFF}/x",
+                "a/\u{10FFFF}\u{10FFFF}",
+                "a\u{10FFFF}/y",
+                "é/1",
+                "é/2",
+                "é",
+                "日/本",
+                "日本",
+                "日本/語",
+                "q::r::s",
+                "q::r",
+                "q:x",
+                "\u{D7FF}/1",
+                "\u{E000}",
+                "\u{10FFFF}",
+                "\u{10FFFF}/z",
+                "\u{10FFFF}\u{10FFFF}",
+                "z",
+            ];
+            let mut db = MetaDb::open_memory().unwrap();
+            for (i, k) in keys.iter().enumerate() {
+                put_key(&mut db, i as u64 + 1, k, 10);
+            }
+            let prefixes = [
+                "",
+                "a",
+                "a/",
+                "a/\u{10FFFF}",
+                "é",
+                "日",
+                "q::",
+                "\u{D7FF}",
+                "\u{10FFFF}",
+                "\u{10FFFF}\u{10FFFF}",
+                "nothing",
+            ];
+            let delimiters = [
+                None,
+                Some("/"),
+                Some("::"),
+                Some("本"),
+                Some("\u{10FFFF}"),
+                Some(""),
+            ];
+            for prefix in prefixes {
+                for d in delimiters {
+                    let want = expected_listing(&keys, prefix, d, None);
+                    for per_page in [1, 2, 3, 1000] {
+                        assert_eq!(
+                            walk(&db, prefix, d, None, per_page),
+                            want,
+                            "prefix {prefix:?}, delimiter {d:?}, {per_page} a page"
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                expected_listing(&keys, "", Some("/"), None).len(),
+                walk(&db, "", Some("/"), None, 1).len()
+            );
+            // a start inside a common prefix, at one, between keys, and past every key
+            for m in ["a/", "a//b", "a/b", "é", "日本", "q::r", "\u{10FFFF}", "zz"] {
+                for d in [None, Some("/"), Some("::")] {
+                    let want = expected_listing(&keys, "", d, Some(m));
+                    for per_page in [1, 2, 1000] {
+                        assert_eq!(
+                            walk(&db, "", d, Some(m), per_page),
+                            want,
+                            "start after {m:?}, delimiter {d:?}, {per_page} a page"
+                        );
+                    }
+                }
+            }
+            // the brute force is not empty where it matters
+            assert_eq!(
+                expected_listing(&keys, "a/", Some("/"), None),
+                vec![
+                    "a/",
+                    "a//",
+                    "a/b/",
+                    "a/\u{10FFFF}",
+                    "a/\u{10FFFF}/",
+                    "a/\u{10FFFF}\u{10FFFF}"
+                ]
+            );
+            assert_eq!(
+                expected_listing(&keys, "", Some("/"), Some("a/"))
+                    .first()
+                    .map(String::as_str),
+                Some("a\u{10FFFF}/"),
+                "a start at a common prefix skips the whole of it"
+            );
+        });
     }
 
     // ---- shares (S14) ------------------------------------------------------------------------
