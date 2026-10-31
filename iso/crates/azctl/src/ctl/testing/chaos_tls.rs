@@ -103,6 +103,51 @@ async fn renew_errors(ctl: &Ctl, t: i64) -> i64 {
         .unwrap_or(0)
 }
 
+/// When the token server last ticked (its `service_status` row), none before its first tick.
+async fn tick_at(ctl: &Ctl) -> Option<i64> {
+    ctl.client
+        .query(
+            "select reported_at from service_status where service = ?",
+            args![azlin_proto::watcher::SERVICE_TOKEN_SERVER],
+        )
+        .await
+        .ok()
+        .and_then(|r| r.first().and_then(|r| r.opt_i64("reported_at")))
+}
+
+/// The `tls_renew` errors since `t` are one, and stay one while the token server ticks twice more
+/// after it showed: what "said once" means, checked by the ticks that could have said it again
+/// instead of a fixed wait (TESTREVIEW27 chaos_tls.rs:334, :462).
+async fn said_once(ctl: &Ctl, t: i64, secs: u64) -> Result<String, String> {
+    within(secs, || async {
+        match renew_errors(ctl, t).await {
+            0 => Err("no tls_renew error yet".to_string()),
+            k => Ok(format!("{k}")),
+        }
+    })
+    .await?;
+    let mut seen = tick_at(ctl).await;
+    let mut ticks = 0;
+    let until = Instant::now() + Duration::from_secs(secs);
+    while ticks < 2 {
+        if Instant::now() >= until {
+            return Err(format!(
+                "the token server ticked {ticks} times in {secs} s after the error"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = tick_at(ctl).await;
+        if now != seen {
+            ticks += 1;
+            seen = now;
+        }
+    }
+    match renew_errors(ctl, t).await {
+        1 => Ok("one tls_renew error, none more over two ticks".into()),
+        k => Err(format!("{k} tls_renew errors")),
+    }
+}
+
 /// The fingerprint of the certificate a node serves as its own, from `/admin/status`.
 async fn served_own(n: &DevNode) -> Option<String> {
     let st = dh::admin_json(n, "/admin/status").await;
@@ -330,13 +375,7 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
     suite
         .run(
             "it is said once, as the token server's tls_renew error",
-            || async {
-                tokio::time::sleep(Duration::from_secs(12)).await;
-                match renew_errors(&ctl, t0).await {
-                    1 => Ok("one".into()),
-                    k => Err(format!("{k} tls_renew errors")),
-                }
-            },
+            || async { said_once(&ctl, t0, 60).await },
         )
         .await;
     suite
@@ -459,11 +498,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
                 }
             })
             .await?;
-            tokio::time::sleep(Duration::from_secs(12)).await;
-            match renew_errors(&ctl, t0).await {
-                1 => Ok("one tls_renew error".into()),
-                k => Err(format!("{k} tls_renew errors")),
-            }
+            said_once(&ctl, t0, 60).await
         })
         .await;
     suite
