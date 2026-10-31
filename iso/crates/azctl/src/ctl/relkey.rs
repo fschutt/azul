@@ -848,6 +848,21 @@ mod tests {
         assert!(!release.contains(&format!("var(\"{env_name}\")")));
     }
 
+    /// K10 (BuildKind, TESTREVIEW27): the dev key signs exactly in a dev build. A release build
+    /// refuses before it opens the sealed key (the file there, a passphrase handed over); a dev
+    /// build gets as far as opening it.
+    #[test]
+    fn k10_a_release_build_never_signs_with_the_dev_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DEV_SEALED), b"not a sealed key").unwrap();
+        let why = signer_with(dir.path(), true, Passphrase::Stdin, Some("a passphrase"))
+            .unwrap_err()
+            .to_string();
+        let dev = cfg!(feature = "dev");
+        assert_eq!(why.contains("only in a dev build"), !dev, "{why}");
+        assert_eq!(why.contains("the dev release key"), dev, "{why}");
+    }
+
     #[test]
     fn the_chaos_suites_sign_with_a_key_of_their_own_run() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

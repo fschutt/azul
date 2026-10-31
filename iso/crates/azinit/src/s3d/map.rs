@@ -155,6 +155,12 @@ impl MapState {
     /// The state from the files on the first data disk. A cached map whose body no longer
     /// matches its hash is dropped with an event (the disk changed under us); its memory is
     /// kept, so the node still refuses anything older.
+    /// [`MapState::load`] as this build allows it: a dev build may pin the first map key it
+    /// meets, a release build never ([`super::BUILD`], ARCH27 RF7). What `start` loads.
+    pub fn load_as_built(cluster: &str, anchors: Vec<Pin>, dir: Option<PathBuf>) -> MapState {
+        MapState::load(cluster, anchors, super::dev_build(), dir)
+    }
+
     pub fn load(
         cluster: &str,
         anchors: Vec<Pin>,

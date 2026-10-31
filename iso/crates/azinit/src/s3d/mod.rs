@@ -1320,7 +1320,6 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         crate::util::logging::level_from_env(),
         true,
     );
-    crate::util::logging::tail_kmsg();
     // R05: the shard store's volume and index files and every S3 connection need more than the
     // inherited 1024 (under init, PID 1 raised the hard limit already)
     match crate::util::raise_nofile(crate::util::NOFILE) {
@@ -1331,11 +1330,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     }
     // A release build takes none of `[dev]`: no extra release keys, no short
     // retention, overlap or intervals, no clock offset
-    let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), dev_build());
+    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
     if dropped {
         log::warn!("node.toml [dev] ignored: this is a release build");
     }
     cfg.dev = knobs;
+    // where this node runs, decided once from the knobs this build kept (`start` asks the same);
+    // the kernel log joins the ring under init only
+    platform::Platform::init(cfg.dev.virtual_disks);
+    crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
     disks::resume(&node);
@@ -1517,11 +1520,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         max_age,
     )
     .with_trust(anchors, pins, overlap)
-    .allow_tofu(dev_build())
-    .with_map(Arc::new(map::MapState::load(
+    .allow_tofu_as_built()
+    .with_map(Arc::new(map::MapState::load_as_built(
         &cfg.map.cluster,
         map::anchors(&cfg.map.keys),
-        dev_build(),
         Some(home.dir().to_path_buf()),
     )));
     let control = Arc::new(control);
@@ -1873,6 +1875,11 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
         }
     }
     anchors
+}
+
+/// [`dev_knobs`] for this build ([`BUILD`]): what `run` takes from node.toml's `[dev]`.
+pub fn dev_knobs_as_built(dev: Dev) -> (Dev, bool) {
+    dev_knobs(dev, dev_build())
 }
 
 /// node.toml's `[dev]` as this build takes it: a dev build ([`dev_build`]) all of it, a release
@@ -3667,6 +3674,32 @@ mod tests {
         assert_eq!(dev_knobs(knobs.clone(), false), (Dev::default(), true));
         assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
         assert_eq!(dev_knobs(Dev::default(), false), (Dev::default(), false));
+    }
+
+    /// K10 (BuildKind, TESTREVIEW27): what `run` and `start` take from node.toml's `[dev]` in
+    /// this build: a dev build every knob, its short generation overlap and admin-token
+    /// lifetime; a release build none, the overlap and the lifetime at their defaults.
+    #[test]
+    fn k10_a_release_node_takes_no_dev_knob_short_overlap_or_short_admin_token() {
+        let dev = cfg!(feature = "dev");
+        let knobs = Dev {
+            release_pubkeys: vec!["their release key".into()],
+            admin_token_lifetime_secs: Some(60),
+            generation_overlap_secs: Some(1),
+            ..Default::default()
+        };
+        let (taken, dropped) = dev_knobs_as_built(knobs.clone());
+        assert_eq!(dropped, !dev);
+        assert_eq!(taken == knobs, dev);
+        assert_eq!(taken == Dev::default(), !dev);
+        let overlap = generation_overlap(Some(1));
+        let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+        assert_eq!(overlap, if dev { 1 } else { default });
+        let lifetime = admin_token_lifetime(Some(60));
+        let short = 60i64.max(azlin_proto::admin_token::MIN_LIFETIME_SECS);
+        let full = azlin_proto::admin_token::LIFETIME_SECS;
+        assert_eq!(lifetime, if dev { short } else { full });
+        assert_ne!(short, full, "the knob shortens it");
     }
 
     /// K10 (BuildKind): the test hooks (the wildcard key, CreateBucket, faults) as the node takes

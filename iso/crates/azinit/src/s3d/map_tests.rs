@@ -93,6 +93,22 @@ fn a_forged_map_is_refused_and_the_node_keeps_the_one_it_has() {
     assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
 }
 
+/// K10 (BuildKind, TESTREVIEW27): the map state `start` loads pins the first map key it meets
+/// exactly in a dev build; a release image without an anchored key takes no map at all.
+#[test]
+fn k10_a_release_image_never_pins_a_map_key_on_first_use() {
+    let key = MapKey::generate(0);
+    let maps = map(1, &key);
+    let dir = tempfile::tempdir().unwrap();
+    let s = MapState::load_as_built("eu1", Vec::new(), Some(dir.path().to_path_buf()));
+    let report = s.judge(&[key.root_row(T0)], &[maps[0].1.clone()], T0);
+    let dev = cfg!(feature = "dev");
+    assert_eq!(report.took == Some(1), dev, "{:?}", report.took);
+    if !dev {
+        assert_eq!(report.refused[0].refusal, Refusal::NoTrustedKey);
+    }
+}
+
 #[test]
 fn a_release_build_without_an_anchored_key_takes_no_map() {
     let key = MapKey::generate(0);

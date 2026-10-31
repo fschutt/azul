@@ -458,6 +458,12 @@ impl Control {
         self
     }
 
+    /// Trust on first use as this build allows it: a dev build ([`super::BUILD`]) may, a release
+    /// build never (ARCH27 RF7): what `start` gives every node.
+    pub fn allow_tofu_as_built(self) -> Self {
+        self.allow_tofu(super::dev_build())
+    }
+
     /// Whether this node may trust on first use (dev builds only).
     pub fn allow_tofu(self, allow: bool) -> Self {
         self.trust_cfg
@@ -1834,6 +1840,27 @@ mod tests {
         assert!(st.trust.is_legacy());
         assert!(st.epoch_secret(f.epoch, f.now).is_some());
         assert_eq!(c.trust_json()["mode"], "legacy");
+    }
+
+    /// K10 (BuildKind, TESTREVIEW27): the Control `start` builds trusts a token-master root it
+    /// meets first exactly in a dev build; a release node pins nothing and trusts no root it was
+    /// not given.
+    #[test]
+    fn k10_a_release_node_never_trusts_a_token_master_on_first_use() {
+        let f = fx();
+        let dir = tempfile::tempdir().unwrap();
+        let pins = dir.path().join(PINS_FILE);
+        let m0 = master(0, 1);
+        let c = control(&f, vec![], Some(pins.clone()), master::DEFAULT_OVERLAP_SECS)
+            .allow_tofu_as_built();
+        let gens = vec![GenerationRow::root(&m0, f.now - 60)];
+        c.install(snapshot(&f, vec![row(&f, &m0, Some(&m0))], gens));
+        let dev = cfg!(feature = "dev");
+        assert_eq!(c.trust_json()["mode"] == "tofu", dev, "{}", c.trust_json());
+        assert_eq!(pins.exists(), dev, "pinned exactly in a dev build");
+        if dev {
+            assert!(c.get().epoch_secret(f.epoch, f.now).is_some());
+        }
     }
 
     #[test]
