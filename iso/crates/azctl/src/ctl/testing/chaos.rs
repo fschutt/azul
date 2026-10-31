@@ -3041,9 +3041,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(2)).await;
             let Some(token_url) = cx.target.token_url.clone() else {
+                // TESTREVIEW27 (chaos.rs:3046): a lockdown is the token server's; a target
+                // without one tested nothing, which is no pass
                 suite
                     .run("token server", || async {
-                        Ok("skipped: no token server".into())
+                        Err("no token server in this target: the lockdown was not tested".into())
                     })
                     .await;
                 finish(
@@ -3102,7 +3104,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"member": "second device"}), Some(owner_token.clone())).await?;
                     expect(st == 200 || st == 201, format!("add member {st} {inv}"))?;
                     let member_token = inv["drive_token"].as_str().ok_or("no member drive_token")?.to_string();
-                    let (st, mc_v) = post(format!("/v1/drives/{id}/credentials"), json!({}), Some(member_token)).await?;
+                    let (st, mc_v) = post(format!("/v1/drives/{id}/credentials"), json!({}), Some(member_token.clone())).await?;
                     expect(st == 200, format!("member credentials {st} {mc_v}"))?;
                     let other = creds_of(&mc_v).ok_or("no member credentials")?;
                     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -3127,6 +3129,12 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         }
                     }
                     expect(cut, "the second device still reads 40 s after the lockdown".into())?;
+                    // TESTREVIEW27 (chaos.rs:3104): nor does its drive token mint new credentials
+                    let (st, again) = post(format!("/v1/drives/{id}/credentials"), json!({}), Some(member_token)).await?;
+                    expect(
+                        (st == 401 || st == 403) && again["credentials"].is_null(),
+                        format!("the second device's refresh after the lockdown: {st} {again}"),
+                    )?;
                     let r = send(&cx.target.http, oc2.get_object((cx.target.now)(), "owner.txt", None, vec![])).await.map_err(|e| e.to_string())?;
                     expect(r.0 == 200 && r.2 == b"mine", format!("owner read after lockdown {}", r.0))?;
                     Ok("second device out, owner reading".into())

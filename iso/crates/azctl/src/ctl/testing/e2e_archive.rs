@@ -207,6 +207,54 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     })
     .await;
 
+    // TESTREVIEW27 (e2e_archive.rs:210): the one offline copy is checked before the live one
+    // goes. Release-live is refused before any verify; a byte flipped in an object file on the
+    // disk fails the verify, which then leaves the archive unverified. The file put back as it
+    // was, the next step verifies the copy.
+    s.run(
+        "archive verify rejects a damaged copy, and release-live waits for a verify",
+        || async {
+            let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+            let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
+            let early = archive::release_live(&ops, &id, true, false).await;
+            expect(early.is_err(), "release-live ran before any verify".into())?;
+            let live = archive::live_keys(&ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            expect(
+                !live.is_empty(),
+                "the live copy went before a verify".into(),
+            )?;
+            let root = archived_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let file = root.join(archive::object_file(1));
+            let original = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let mut damaged = original.clone();
+            let at = damaged.len() / 2;
+            match damaged.get_mut(at) {
+                Some(b) => *b ^= 0xff,
+                None => damaged.push(0),
+            }
+            std::fs::write(&file, &damaged).map_err(|e| e.to_string())?;
+            let verified = archive::verify(&ctl, &id, None).await;
+            // the copy as it was, whatever the verify said
+            std::fs::write(&file, &original).map_err(|e| e.to_string())?;
+            expect(verified.is_err(), "a damaged copy verified".into())?;
+            let f = archive::facts(&ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let at = f.archive.as_ref().and_then(|a| a.verified_at);
+            expect(
+                at.is_none(),
+                format!("verified_at {at:?} after a failed verify"),
+            )?;
+            Ok("refused before a verify; a flipped byte fails the verify".into())
+        },
+    )
+    .await;
+
     s.run("archive verify reads the copy back whole", || async {
         let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
         archive::verify(&ctl, &id, None)
