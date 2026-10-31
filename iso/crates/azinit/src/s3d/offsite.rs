@@ -2973,36 +2973,54 @@ async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<()
     f.sync_all().await.map_err(|e| e.to_string())
 }
 
-/// The sidecars of the bucket directory `b` in one group's copy.
-async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<Vec<Sidecar>, String> {
-    let mut sides = Vec::new();
+/// The sidecars of the bucket directory `b` in one group's copy, read [`RESTORE_PARALLEL`] at once
+/// (R44: one GET at a time is a day's restore for a million objects), and the sidecars that
+/// could not be read as `path: why`: each one costs its object, which the restore's report counts
+/// as failed (ARCH27 K5-10: they were logged and passed over, and the report said 0 failed).
+async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<(Vec<Sidecar>, Vec<String>), String> {
+    let mut paths = Vec::new();
     for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
         let dir = format!("objects/{b}/{group}/");
         for name in dav.list(&dir).await.map_err(dav_err)? {
-            if !name.ends_with(".json") {
-                continue;
-            }
-            let raw = match dav.get_meta(&format!("{dir}{name}"), SIDECAR_MAX).await {
-                Ok(Some(raw)) => raw,
-                Ok(None) => continue,
-                // one damaged sidecar costs its object, not the restore (it is in the log)
-                Err(DavError::Damaged(e)) => {
-                    crate::event!(
-                        log::Level::Error,
-                        "offsite_error",
-                        "the restore passes over {dir}{name}: {e}"
-                    );
-                    continue;
-                }
-                Err(e) => return Err(dav_err(e)),
-            };
-            match serde_json::from_slice::<Sidecar>(&raw) {
-                Ok(s) => sides.push(s),
-                Err(e) => log::warn!(target: "azlin::offsite", "{dir}{name}: {e}"),
+            if name.ends_with(".json") {
+                paths.push(format!("{dir}{name}"));
             }
         }
     }
-    Ok(sides)
+    let mut reads = futures::stream::iter(paths.into_iter().map(|path| async move {
+        let got = dav.get_meta(&path, SIDECAR_MAX).await;
+        (path, got)
+    }))
+    .buffered(RESTORE_PARALLEL);
+    let (mut sides, mut unread) = (Vec::new(), Vec::new());
+    while let Some((path, got)) = reads.next().await {
+        let raw = match got {
+            Ok(Some(raw)) => raw,
+            Ok(None) => continue,
+            Err(DavError::Damaged(e)) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "the restore passes over {path}: {e}"
+                );
+                unread.push(format!("{path}: {e}"));
+                continue;
+            }
+            Err(e) => return Err(dav_err(e)),
+        };
+        match serde_json::from_slice::<Sidecar>(&raw) {
+            Ok(s) => sides.push(s),
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "the restore passes over {path}: it does not read as a sidecar: {e}"
+                );
+                unread.push(format!("{path}: not a sidecar: {e}"));
+            }
+        }
+    }
+    Ok((sides, unread))
 }
 
 /// Objects a restore writes at once (R44): the round trips to the provider and the writes here
@@ -3087,7 +3105,8 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     for (di, b) in dirs.iter().enumerate() {
         let mut all = Vec::new();
         for g in &gs {
-            let mut sides = bucket_sidecars(&g.dav, b).await?;
+            let (mut sides, unread) = bucket_sidecars(&g.dav, b).await?;
+            failed.extend(unread);
             apply_tombstones(&g.snapshot, &mut sides).await?;
             all.extend(sides.into_iter().map(|s| (g.generation, s)));
         }
