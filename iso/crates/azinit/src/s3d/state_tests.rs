@@ -471,6 +471,22 @@ fn k1_2_every_file_written_in_the_state_home_is_a_registry_file() {
         },
     );
     o.save_tried();
+    // the heartbeat's events not sent at a stop, and the resolver's last good answers (with the
+    // operator's forget requests) (TESTREVIEW27: these two writers were never run against a home)
+    let mut q = crate::s3d::status::EventQueue::new();
+    q.push(crate::util::logging::Event {
+        at: 1,
+        level: log::Level::Warn,
+        kind: "test".into(),
+        message: "not sent before the stop".into(),
+    });
+    assert_eq!(q.save(&home.file(StateFile::EventsUnsent)).unwrap(), 1);
+    let dns = crate::util::dns::NodeResolver::with_options(
+        Vec::new(),
+        Some(home.file(StateFile::DnsCache)),
+        crate::util::dns::Options::default(),
+    );
+    assert_eq!(dns.forget_request("gone.example", 5), Some(false));
     settle(&home, &[], 1_000);
     let left = crate::s3d::state::unregistered_files(d.path());
     assert!(
@@ -482,6 +498,8 @@ fn k1_2_every_file_written_in_the_state_home_is_a_registry_file() {
         StateFile::Audit,
         StateFile::TlsKey,
         StateFile::OffsiteTried,
+        StateFile::EventsUnsent,
+        StateFile::DnsCache,
     ] {
         assert!(
             home.file(f).exists(),
