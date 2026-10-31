@@ -29,8 +29,9 @@ use super::Node;
 
 /// How often the node looks for a renewed token.
 pub const LOOK_EVERY_SECS: u64 = 600;
-/// A token this close to its end is reported every day.
-pub const WARN_BEFORE_SECS: i64 = 7 * 86_400;
+/// A token this close to its end is reported every day: its renewal (4 days ahead, hourly) has
+/// failed for a day. Node tokens live 7 days (ARCH27 C17).
+pub const WARN_BEFORE_SECS: i64 = 3 * 86_400;
 
 /// How loud a token ending at `ends` is at `now`: a warning within [`WARN_BEFORE_SECS`], an error
 /// on its last day. An expired token cannot read `node_tokens`, so the node can no longer take a
@@ -386,7 +387,11 @@ mod tests {
         // renewal by itself: the last day must page, not just warn.
         let day = 86_400;
         assert_eq!(expiry_level(100 * day, 0), None);
-        assert_eq!(expiry_level(6 * day, 0), Some(log::Level::Warn));
+        // C17: a week-long token is renewed with 4 days left; a fresh one or one due for its
+        // renewal is no warning, one whose renewal failed for a day is
+        assert_eq!(expiry_level(6 * day, 0), None);
+        assert_eq!(expiry_level(4 * day, 0), None);
+        assert_eq!(expiry_level(3 * day - 1, 0), Some(log::Level::Warn));
         assert_eq!(expiry_level(day - 1, 0), Some(log::Level::Error));
         assert_eq!(expiry_level(-5, 0), Some(log::Level::Error), "ended");
     }

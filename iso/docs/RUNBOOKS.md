@@ -90,7 +90,7 @@ azctl secrets push watcher --env trial         # the watcher Worker's (watcher.y
   rows a held generation signed); never sign a row you did not write.
 - **The watcher's control-plane alerts**: `cert-expiring:b<id>` (14 days left: `azctl cert
   renew`), `secrets-ending:b<id>` (the next epoch has no sealed secret: `azctl block
-  secret-rotate <block>`), `node-token-ending:n<id>` (5 days left: `azctl node token renew`),
+  secret-rotate <block>`), `node-token-ending:n<id>` (3 days left: `azctl node token renew`),
   `token-server-errors` (`wrangler tail`), `watcher-token-ending` and
   `token-server-token-ending` (14 days left: a new Turso database token, `turso db tokens create
   <db> -e 90d`, into `<env>/watcher.control_token` or `<env>/token-server.control_token`, then `secrets push`).
@@ -251,7 +251,7 @@ monetization5 §0.3 item 7 are still open.
    (signs the draft with the map key and publishes it). The node opens its disks on its next poll.
 9. **The token server:** `azctl secrets push token-server --env trial`, then `cd iso/azworker/token && npx
    wrangler deploy --env trial`. Set `MAP_KEYS` among its vars, or it sells nothing. Its cron seals the
-   next block-secret epoch, renews every node's Turso token 10 days ahead and renews the certificates.
+   next block-secret epoch, renews every node's Turso token 4 days ahead and renews the certificates.
 10. **Prices:** `azctl prices draft seed`, `azctl prices competitors seed`, `azctl prices plan <draft>`,
     `azctl prices apply <draft>` ([PRICES.md](PRICES.md)).
 11. **Check:** `azctl check` (green), `azctl offsite status --node n1` (lag in seconds), a test drive
@@ -424,12 +424,13 @@ What is backed up, and how each part comes back:
 The daily export of the control database runs on the server(s) you name (OFFSITE.md, "The control
 database's daily export"): `azctl node-config turso_export_nodes <node id>` (the stage-0 server; two ids,
 comma-separated, for two). Within the hour the token server's upkeep seals that node a read-only token of the
-whole database (its own token reaches only the nodes' tables), renewed every 30 days; the node exports once a
+whole database (its own token reaches only the nodes' tables), two days long and renewed every day; the node exports once a
 day to the off-site `backups/`, encrypted to the operator's keys, and `backup-stale` pages when the newest
 export is over 26 hours old. The off-site copy's sidecars, cursor and snapshots are sealed with
 `<env>/offsite.key` (in every new node.toml).
 Remaining risk: a compromised export node can read the whole control database with its export token (read
-only, until the token ends, at most 30 days).
+only, until the token ends: at most two days). A fenced node's own token reaches the nodes' tables
+until it ends, at most 7 days (Turso revokes no single token).
 
 ## The control database is lost (Turso lost)
 
@@ -524,7 +525,7 @@ map apply`; `azctl server drain` and `server remove` take a server out.
 | What | Ends | Renewed by | Watch |
 |---|---|---|---|
 | Each node's own certificate | 90 days (Let's Encrypt) | the token Worker's cron, at two thirds of its life | `node-cert-expiring` (14 days left), `cert-renewal-failing`; `azctl cert status` |
-| Node Turso tokens | 30 days | the token Worker's cron (10 days ahead); `azctl node token renew` by hand | `node-token-ending`; nodes report `azlin::control_token` events from 7 days before the end |
+| Node Turso tokens | 7 days | the token Worker's cron (4 days ahead); `azctl node token renew` by hand | `node-token-ending` (3 days left); nodes report `azlin::control_token` events from 3 days before the end |
 | Block secrets (the credential epochs) | 30-day epochs | the token Worker's cron (the next epoch, sealed ahead); `azctl block secret-rotate` by hand | `secrets-ending`; credentials stop verifying about 60 days after the last sealed epoch |
 | The issuer keys of a year | 31 December | by hand, before the new year (above) | `azctl secrets status` |
 

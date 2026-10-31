@@ -16,7 +16,7 @@ Die Ausfälle, was von selbst geschieht und was Sie tun.
 | Eine Gruppe ist seit über einer Stunde ohne Reserveteil | Der Alarm „Keine Reserve mehr“ geht hinaus: Ein weiteres verlorenes Teil würde Daten verlieren. | Zustand / Reparaturen und Datenumzüge: Jetzt reparieren; die Festplatten dieser Gruppe ansehen. |
 | Chunks sind verloren | Der Alarm „Daten verloren“ geht hinaus: Ein Objekt lässt sich nicht lesen. | Kapazität / Buckets: das Kaltarchiv, und Aus der externen Kopie reparieren mit dem Server, dem Bucket und dem Objektschlüssel, die der Alarm nennt. |
 | Die externe Kopie fällt zurück | Der Alarm „Externe Kopie im Rückstand“ geht hinaus. | Netzwerk / Prüfungen für die Erreichbarkeit der Kopie; das Protokoll des Servers unter Protokolle / Server-Protokoll. |
-| Ein Zertifikat, ein Block-Geheimnis oder das Datenbank-Token eines Servers läuft ab | Der Alarmdienst warnt 14, 30 und 5 Tage vorher; der Token-Server erneuert sie von selbst. | Schlüssel & Geheimnisse: Zertifikate (Erneuerung einplanen), Schlüssel (die Block-Geheimnisse), die Datenbank-Tokens der Server. |
+| Ein Zertifikat, ein Block-Geheimnis oder das Datenbank-Token eines Servers läuft ab | Der Alarmdienst warnt 14, 30 und 3 Tage vorher; der Token-Server erneuert sie von selbst. | Schlüssel & Geheimnisse: Zertifikate (Erneuerung einplanen), Schlüssel (die Block-Geheimnisse), die Datenbank-Tokens der Server. |
 | Der Token-Server meldet Fehler | Der Alarm „Fehler im Token-Server“ geht hinaus. | Sein Protokoll steht im Cloudflare-Dashboard (Workers & Pages > der Token-Server > Logs). |
 | Ein Server lehnt eine Zeile ab | Die Ereignisse des Servers sagen „row refused“: Eine Zeile wurde in der Steuerdatenbank geändert oder noch nicht signiert. | Schlüssel & Geheimnisse / Schlüssel: Alle binden signiert die Zeilen, die eine gehaltene Generation signiert hat. Signieren Sie nie eine Zeile, die Sie nicht geschrieben haben. |
 
@@ -25,6 +25,6 @@ Die Ausfälle, was von selbst geschieht und was Sie tun.
 | Was | Endet | Erneuert durch | Beobachten |
 |---|---|---|---|
 | Das eigene Zertifikat jedes Servers | 90 Tage | den Token-Server, nach zwei Dritteln seiner Laufzeit | Schlüssel & Geheimnisse / Zertifikate |
-| Die Datenbank-Tokens der Server | 30 Tage | den Token-Server, 10 Tage vorher | Schlüssel & Geheimnisse / Datenbank-Tokens |
+| Die Datenbank-Tokens der Server | 7 Tage | den Token-Server, 4 Tage vorher | Schlüssel & Geheimnisse / Datenbank-Tokens |
 | Block-Geheimnisse (die Zeiträume der Zugangsdaten) | 30-Tage-Zeiträume | den Token-Server, der nächste Zeitraum vorab versiegelt | Schlüssel & Geheimnisse / Schlüssel |
 | Die Schlüssel für bezahlte Zeiträume eines Jahres | 31. Dezember | Sie, vor dem neuen Jahr: Schlüssel & Geheimnisse / Schlüssel, Ausstellen | Schlüssel & Geheimnisse / Schlüssel |

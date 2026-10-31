@@ -356,7 +356,7 @@ azctl node [OPTIONS] <COMMAND>
 
 Commands:
   logs              What a node reported to Turso without ssh (REVIEW-INIT I6): its log lines (the kernel's, init's, s3d's), the newest boot's; with --boot its boots (phase, release, slot, upgrade, last error)
-  token             The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 10 days of its end (the token server's upkeep does it hourly)
+  token             The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 4 days of its end (the token server's upkeep does it hourly)
   provision         Provision a provider's server into a block slot: node add, rescue, reset, the script, /health
   move              Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
   set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
@@ -398,13 +398,13 @@ Options:
 
 #### `azctl node token`
 
-The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 10 days of its end (the token server's upkeep does it hourly)
+The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 4 days of its end (the token server's upkeep does it hourly)
 
 ```
 azctl node token [OPTIONS] <COMMAND>
 
 Commands:
-  renew  A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within 10 days or that has none on record; the nodes take it within 10 minutes
+  renew  A fresh 7-day token, sealed into node_tokens, for every node whose newest one ends within 4 days or that has none on record; the nodes take it within 10 minutes
   give   A fresh token for one node, handed to it over its admin API and signed with the token master: for a node whose own token is refused (a database made again, tokens rotated)
 
 Options:
@@ -416,7 +416,7 @@ Options:
 
 ##### `azctl node token renew`
 
-A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within 10 days or that has none on record; the nodes take it within 10 minutes
+A fresh 7-day token, sealed into node_tokens, for every node whose newest one ends within 4 days or that has none on record; the nodes take it within 10 minutes
 
 ```
 azctl node token renew [OPTIONS]

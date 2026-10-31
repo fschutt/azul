@@ -876,8 +876,8 @@ pub enum FailoverCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeTokenCmd {
-    /// A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within
-    /// 10 days or that has none on record; the nodes take it within 10 minutes.
+    /// A fresh 7-day token, sealed into node_tokens, for every node whose newest one ends within
+    /// 4 days or that has none on record; the nodes take it within 10 minutes.
     Renew {
         #[arg(long)]
         dry_run: bool,
@@ -2925,7 +2925,7 @@ pub enum NodeCmd {
         limit: usize,
     },
     /// The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API
-    /// for every node within 10 days of its end (the token server's upkeep does it hourly).
+    /// for every node within 4 days of its end (the token server's upkeep does it hourly).
     Token {
         #[command(subcommand)]
         cmd: NodeTokenCmd,

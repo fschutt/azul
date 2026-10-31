@@ -23,10 +23,17 @@ use azlin_proto::rowsig::RowSig;
 use azlin_proto::units::Days;
 use serde::{Deserialize, Serialize};
 
-/// A node's token is renewed this long before it ends.
-pub const RENEW_BEFORE_SECS: i64 = 10 * 86_400;
-/// How long a node token minted here lives.
-pub const NODE_TOKEN_DAYS: Days = Days::new(30);
+/// A node's token is renewed this long before it ends: from its third day on, with four days for
+/// an upkeep that stopped to come back (`token-server-stalled` pages after 3 hours).
+pub const RENEW_BEFORE_SECS: i64 = 4 * 86_400;
+/// How long a node token minted here lives. Turso revokes no single token, so a fenced node's
+/// token reaches the nodes' tables until it ends (ARCH27 C17): a week, not a month.
+pub const NODE_TOKEN_DAYS: Days = Days::new(7);
+/// How long the daily export's read-only token of the whole database lives (B10). It reads every
+/// table, so a compromised export node keeps that for at most this long (ARCH27 C19).
+pub const EXPORT_TOKEN_DAYS: Days = Days::new(2);
+/// An export token is renewed this long before it ends: every day.
+pub const EXPORT_RENEW_BEFORE_SECS: i64 = 86_400;
 /// Turso's Platform API.
 pub const PLATFORM_API: &str = "https://api.turso.tech";
 
@@ -212,7 +219,7 @@ pub(crate) fn export_token_row(
     now: i64,
 ) -> Result<Stmt, String> {
     let not_after = azlin_proto::hrana::jwt_exp(jwt)
-        .unwrap_or(now.saturating_add(NODE_TOKEN_DAYS.secs().to_i64()));
+        .unwrap_or(now.saturating_add(EXPORT_TOKEN_DAYS.secs().to_i64()));
     let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
         .map_err(|e| format!("node {node_id}: {e}"))?;
     Ok(Stmt::new(
@@ -275,8 +282,14 @@ async fn write_sealed<H: HttpPost>(db: &Client<H>, tx: &Tx) -> Result<bool, Stri
 }
 
 /// The nodes (`(id, box_pubkey)`) whose newest token (`newest`: node -> its `not_after`) ends
-/// within [`RENEW_BEFORE_SECS`] of `now`, or that have none on record.
-pub fn due_nodes(nodes: &[(i64, String)], newest: &[(i64, i64)], now: i64) -> Vec<i64> {
+/// within `renew_before` seconds of `now` ([`RENEW_BEFORE_SECS`], [`EXPORT_RENEW_BEFORE_SECS`]),
+/// or that have none on record.
+pub fn due_nodes(
+    nodes: &[(i64, String)],
+    newest: &[(i64, i64)],
+    now: i64,
+    renew_before: i64,
+) -> Vec<i64> {
     nodes
         .iter()
         .filter(|(id, _)| {
@@ -285,7 +298,7 @@ pub fn due_nodes(nodes: &[(i64, String)], newest: &[(i64, i64)], now: i64) -> Ve
                 .filter(|(n, _)| n == id)
                 .map(|(_, t)| *t)
                 .max();
-            ends.is_none_or(|t| t - now < RENEW_BEFORE_SECS)
+            ends.is_none_or(|t| t - now < renew_before)
         })
         .map(|(id, _)| *id)
         .collect()
@@ -440,7 +453,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         .iter()
         .map(|r| (r.i64("node_id"), r.i64("not_after")))
         .collect();
-    let due = due_nodes(&nodes, &newest, now);
+    let due = due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS);
     let mut out = Renewal {
         refused,
         ..Renewal::default()
@@ -474,7 +487,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
 }
 
 /// The export tokens (B10): every node node_config's [`EXPORT_NODES_KEY`] names (and whose row a
-/// master signed) whose newest export token ends within [`RENEW_BEFORE_SECS`], or that has none,
+/// master signed) whose newest export token ends within [`EXPORT_RENEW_BEFORE_SECS`], or that has none,
 /// gets a read-only token of the whole database, sealed to it in `export_tokens`. A node no longer
 /// named loses its rows (its token itself runs to its end: Turso revokes no single token).
 pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
@@ -549,12 +562,12 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
             .collect(),
         ..Renewal::default()
     };
-    for id in due_nodes(&nodes, &newest, now) {
+    for id in due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS) {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
         // a node fenced while its token was minted gets no row (K2-11): this token reads all
-        let done = match mint_export(http, p, NODE_TOKEN_DAYS).await {
+        let done = match mint_export(http, p, EXPORT_TOKEN_DAYS).await {
             Ok(jwt) => match export_token_row(id, key, &jwt, now) {
                 Ok(row) => write_sealed(db, &sealed_to_node(row, id, key)).await,
                 Err(e) => Err(e),
@@ -1065,13 +1078,60 @@ mod tests {
         );
     }
 
+    /// ARCH27 C17/C19: Turso revokes no single token, so a fenced node keeps its token to its
+    /// end. A node's token lives a week and is renewed from its third day; the export token,
+    /// which reads every table, lives two days and is renewed every day.
     #[test]
-    fn a_node_token_is_renewed_ten_days_before_it_ends_and_a_node_without_one_gets_one() {
+    fn c17_a_node_token_lives_a_week_and_is_renewed_four_days_before_it_ends() {
         let now = 1_791_590_400;
         let day = 86_400;
-        let nodes: Vec<(i64, String)> = (1..=4).map(|i| (i, format!("key{i}"))).collect();
-        let newest = vec![(1, now + 20 * day), (2, now + 9 * day), (3, now - day)];
-        assert_eq!(due_nodes(&nodes, &newest, now), vec![2, 3, 4]);
+        assert_eq!(
+            NODE_TOKEN_DAYS.get(),
+            7,
+            "a fenced node's token reaches its tables a week at most"
+        );
+        assert!(
+            NODE_TOKEN_DAYS.secs().to_i64() > RENEW_BEFORE_SECS + 2 * day,
+            "renewed well after it was minted, not at every hourly tick"
+        );
+        let nodes: Vec<(i64, String)> = (1..=5).map(|i| (i, format!("key{i}"))).collect();
+        // a fresh one, one minted 2 days ago, one with 3 days left, an ended one, none at all
+        let newest = vec![
+            (1, now + 7 * day),
+            (2, now + 5 * day),
+            (3, now + 3 * day),
+            (4, now - day),
+        ];
+        assert_eq!(
+            due_nodes(&nodes, &newest, now, RENEW_BEFORE_SECS),
+            vec![3, 4, 5]
+        );
+        // a node's newest token counts, not an older one beside it
+        let both = vec![(3, now + day), (3, now + 6 * day)];
+        assert!(due_nodes(&nodes[2..3], &both, now, RENEW_BEFORE_SECS).is_empty());
+    }
+
+    #[test]
+    fn c19_the_export_token_lives_two_days_and_is_renewed_every_day() {
+        let now = 1_791_590_400;
+        let day = 86_400;
+        assert_eq!(
+            EXPORT_TOKEN_DAYS.get(),
+            2,
+            "the whole database, two days at most"
+        );
+        let nodes: Vec<(i64, String)> = (1..=3).map(|i| (i, format!("key{i}"))).collect();
+        let newest = vec![(1, now + 2 * day), (2, now + day - 1)];
+        assert_eq!(
+            due_nodes(&nodes, &newest, now, EXPORT_RENEW_BEFORE_SECS),
+            vec![2, 3]
+        );
+        assert!(
+            export_mint_url(&platform(), EXPORT_TOKEN_DAYS)
+                .contains("expiration=2d&authorization=read-only"),
+            "{}",
+            export_mint_url(&platform(), EXPORT_TOKEN_DAYS)
+        );
     }
 
     #[test]

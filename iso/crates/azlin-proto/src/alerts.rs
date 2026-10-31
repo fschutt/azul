@@ -264,8 +264,9 @@ pub const MOVE_FROZEN_SECS: i64 = 3600;
 /// An operator's grant on a customer's bucket in live (`operator-credential`) is told about
 /// within this long of it; each hour's grants make one notice.
 pub const OPERATOR_CREDENTIAL_WINDOW_SECS: i64 = 3600;
-/// A node's Turso token notifies this long before it ends (the upkeep renews 10 days ahead).
-pub const NODE_TOKEN_WARN_SECS: i64 = 5 * 86_400;
+/// A node's Turso token notifies this long before it ends (the upkeep renews 4 days ahead of
+/// the end of a 7-day token, every hour: a day of failed renewals).
+pub const NODE_TOKEN_WARN_SECS: i64 = 3 * 86_400;
 /// The token server's and the watcher's own Turso tokens notify this long before they end.
 pub const SERVICE_TOKEN_WARN_SECS: i64 = 14 * 86_400;
 /// Dropped log lines or events count this long.
@@ -681,10 +682,10 @@ pub static RULES: [Rule; 52] = [
         id: "node-token-ending",
         severity: Severity::Warning,
         subject: SubjectKind::Node,
-        title: "node {node} (block {block}) has a database token that ends within 5 days",
+        title: "node {node} (block {block}) has a database token that ends within 3 days",
         cleared: "node {node} (block {block}) has a renewed database token",
-        todo: "The token server renews node tokens 10 days ahead and did not renew this one. Renew it by hand (`azctl node token renew`) and read the token server's errors.",
-        when: "the node's Turso token ends within 5 days",
+        todo: "The token server renews node tokens 4 days ahead and did not renew this one. Renew it by hand (`azctl node token renew`) and read the token server's errors.",
+        when: "the node's Turso token ends within 3 days",
         dedup_secs: DAY,
         clear_secs: 0,
         event: false,

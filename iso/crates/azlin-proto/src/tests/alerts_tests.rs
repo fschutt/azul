@@ -712,8 +712,9 @@ fn the_token_server_and_the_tokens_alert_before_they_end() {
     let mut h = healthy(2, 1);
     h.service.token_server_token_until = Some(NOW + 10 * DAY);
     h.service.watcher_token_until = Some(NOW + 10 * DAY);
-    h.nodes[0].token_until = Some(NOW + 3 * DAY);
-    h.nodes[1].token_until = Some(NOW + 20 * DAY);
+    // C17: a 7-day token renewed with 4 days left; 3 days left is a day of failed renewals
+    h.nodes[0].token_until = Some(NOW + 3 * DAY - 1);
+    h.nodes[1].token_until = Some(NOW + 4 * DAY);
     h.nodes[2].token_until = None;
     assert_eq!(
         keys(&h),

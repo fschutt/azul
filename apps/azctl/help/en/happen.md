@@ -16,7 +16,7 @@ The outages, what happens by itself, and what you do.
 | A group has had no spare piece left for over an hour | The alarm "No spare left" goes out: one more lost piece would lose data. | Health / Repairs and data moves: Repair now; look at the disks of that group. |
 | Chunks are lost | The alarm "Data lost" goes out: an object cannot be read. | Capacity / Buckets: the cold archive, and Repair from the off-site copy with the server, the bucket and the object's key the alarm names. |
 | The off-site copy falls behind | The alarm "Off-site copy behind" goes out. | Network / Checks for the copy's reachability; the server's log on Logs / Server log. |
-| A certificate, a block secret or a server's database token ends | The alarm service warns 14, 30 and 5 days ahead; the token server renews them by itself. | Keys & secrets: Certificates (schedule the renewal), Keys (the block secrets), the servers' database tokens. |
+| A certificate, a block secret or a server's database token ends | The alarm service warns 14, 30 and 3 days ahead; the token server renews them by itself. | Keys & secrets: Certificates (schedule the renewal), Keys (the block secrets), the servers' database tokens. |
 | The token server reports errors | The alarm "Token server errors" goes out. | Its log is in Cloudflare's dashboard (Workers & Pages > the token server > Logs). |
 | A server refuses a row | The server's events say "row refused": a row was changed in the control database or not signed yet. | Keys & secrets / Keys: Pin all signs the rows a held generation signed. Never sign a row you did not write. |
 
@@ -25,6 +25,6 @@ The outages, what happens by itself, and what you do.
 | What | Ends | Renewed by | Watch |
 |---|---|---|---|
 | Each server's own certificate | 90 days | the token server, at two thirds of its life | Keys & secrets / Certificates |
-| The servers' database tokens | 30 days | the token server, 10 days ahead | Keys & secrets / Database tokens |
+| The servers' database tokens | 7 days | the token server, 4 days ahead | Keys & secrets / Database tokens |
 | Block secrets (the credentials' periods) | 30-day periods | the token server, the next period sealed ahead | Keys & secrets / Keys |
 | The keys for paid periods of a year | 31 December | you, before the new year: Keys & secrets / Keys, Issue | Keys & secrets / Keys |

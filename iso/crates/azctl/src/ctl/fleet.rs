@@ -311,7 +311,7 @@ pub async fn mint_node_token(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::
         .map_err(|e| anyhow::anyhow!(e))
 }
 
-/// `node token renew`: every node whose newest Turso token ends within 10 days (or that has none
+/// `node token renew`: every node whose newest Turso token ends within 4 days (or that has none
 /// on record) gets a fresh one, sealed to it in `node_tokens` - what the token server's upkeep does
 /// hourly; the nodes take it within 10 minutes.
 pub async fn token_renew(
@@ -351,7 +351,7 @@ pub async fn token_renew(
             ))
         })
         .collect();
-    let due = upkeep::due_nodes(&nodes, &newest, now);
+    let due = upkeep::due_nodes(&nodes, &newest, now, upkeep::RENEW_BEFORE_SECS);
     let mut a = Action::new(
         "node token renew",
         dry_run,
