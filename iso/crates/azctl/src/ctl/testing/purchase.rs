@@ -604,14 +604,20 @@ fn offered_surface(options: &Value, provider: &str, method: &str) -> Option<Stri
 /// What the active signed ladder sells `tier` for, a year at once in `currency`, as `GET
 /// /v1/tiers` publishes it.
 async fn ladder_year(s: &Stack, tier: &str, currency: &str) -> Result<i64, String> {
+    ladder_price(s, tier, currency, "year_cents").await
+}
+
+/// The active signed ladder's `field` (`month_cents`, `year_cents`) of `tier` in `currency`, as
+/// `GET /v1/tiers` publishes it.
+async fn ladder_price(s: &Stack, tier: &str, currency: &str, field: &str) -> Result<i64, String> {
     let (status, tiers) = s.get("/v1/tiers").await?;
     let t = tiers["tiers"]
         .as_array()
         .and_then(|a| a.iter().find(|t| t["id"] == tier))
         .ok_or_else(|| format!("{tier} is not on sale: {status} {tiers}"))?;
-    t["prices"][currency]["year_cents"]
+    t["prices"][currency][field]
         .as_i64()
-        .ok_or_else(|| format!("{tier} has no {currency} price: {t}"))
+        .ok_or_else(|| format!("{tier} has no {currency} {field}: {t}"))
 }
 
 /// A ladder for new customers at which [`TIER`] costs a year more than the active one: the
@@ -1148,7 +1154,20 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 format!("advance {status}: {v}"),
             )?;
             let poll = st.poll(&p.id, |v| v["months_paid"] == 2).await?;
-            Ok(format!("plan {}: {} months", p.id, poll["months_paid"]))
+            // TESTREVIEW27 (purchase.rs:698, the monthly plan): the plan costs the signed
+            // ladder's month, and the month the provider charged is booked once at that price
+            let month = ladder_price(st, TIER, "EUR", "month_cents").await?;
+            expect(
+                p.answer["amount_cents"].as_i64() == Some(month),
+                format!("the plan's month is {}, the ladder's {month}", p.answer["amount_cents"]),
+            )?;
+            tick(st).await?;
+            let paid = events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid");
+            expect(
+                paid.len() == 1 && paid[0]["amount_cents"].as_i64() == Some(month),
+                format!("{}: the charged month booked as {paid:?}, the ladder's month {month}", p.id),
+            )?;
+            Ok(format!("plan {}: {} months, the second at {month}", p.id, poll["months_paid"]))
         },
     )
     .await;
