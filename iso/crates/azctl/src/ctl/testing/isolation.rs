@@ -971,8 +971,10 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
         || async {
             let cur = get().map_err(|e| e.to_string())?;
             let (a, b) = (cur.a.client(), cur.b.client());
+            // what the stack had, put back afterwards (none: the row goes again, C25)
+            let before = knob(ctl, RATE_KNOB).await.map_err(|e| e.to_string())?;
             // 5 a second, 20 at once, on each node the endpoint spreads the requests over
-            ctl.node_config_set("bucket_requests_per_sec", "5")
+            ctl.node_config_set(RATE_KNOB, "5")
                 .await
                 .map_err(|e| e.to_string())?;
             let r: Result<String, String> = async {
@@ -1014,8 +1016,8 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 }
             }
             .await;
-            // the default again, before anything else runs against the nodes
-            ctl.node_config_set("bucket_requests_per_sec", "1000")
+            // as it was, before anything else runs against the nodes
+            put_back_knob(ctl, RATE_KNOB, before)
                 .await
                 .map_err(|e| e.to_string())?;
             let (ok, _) = until(
@@ -1127,9 +1129,65 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
     s
 }
 
+/// The per-bucket request rate of the nodes (M23), which the isolation suite lowers for one row.
+const RATE_KNOB: &str = "bucket_requests_per_sec";
+
+/// The value of `node_config`'s `key`, none without a row.
+async fn knob(ctl: &Ctl, key: &str) -> anyhow::Result<Option<String>> {
+    Ok(ctl
+        .client
+        .query(
+            "select value from node_config where key = ?",
+            azlin_proto::args![key],
+        )
+        .await?
+        .first()
+        .map(|r| r.str("value")))
+}
+
+/// `key` as it was before a test changed it: its value again, or no row when it had none, so a
+/// run leaves no knob behind (ARCH27 C25: the M23 row left `bucket_requests_per_sec = 1000`).
+async fn put_back_knob(ctl: &Ctl, key: &str, before: Option<String>) -> anyhow::Result<()> {
+    match before {
+        Some(v) => ctl.node_config_set(key, &v).await,
+        None => ctl
+            .client
+            .execute(
+                "delete from node_config where key = ?",
+                azlin_proto::args![key],
+            )
+            .await
+            .map(drop)
+            .map_err(anyhow::Error::from),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 C25 (TENANCY27): the M23 row lowered the nodes' request rate and then set it to
+    /// 1000, a row the stack never had, so every later run met a knob of the suite's. The knob is
+    /// put back as it was: no row when there was none, its own value when there was one.
+    #[test]
+    fn c25_a_knob_the_suite_changed_is_put_back_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+        crate::ctl::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+            ctl.apply_schema().await.unwrap();
+            assert_eq!(knob(&ctl, RATE_KNOB).await.unwrap(), None);
+            ctl.node_config_set(RATE_KNOB, "5").await.unwrap();
+            assert_eq!(knob(&ctl, RATE_KNOB).await.unwrap().as_deref(), Some("5"));
+            put_back_knob(&ctl, RATE_KNOB, None).await.unwrap();
+            assert_eq!(knob(&ctl, RATE_KNOB).await.unwrap(), None, "no row left");
+            ctl.node_config_set(RATE_KNOB, "40").await.unwrap();
+            let before = knob(&ctl, RATE_KNOB).await.unwrap();
+            ctl.node_config_set(RATE_KNOB, "5").await.unwrap();
+            put_back_knob(&ctl, RATE_KNOB, before).await.unwrap();
+            assert_eq!(knob(&ctl, RATE_KNOB).await.unwrap().as_deref(), Some("40"));
+        });
+    }
 
     /// Every operation has an answer for the drive's own credentials and every stranger's, and
     /// no stranger's answer is a success but a share's on its owner's bucket.
