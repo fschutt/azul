@@ -426,7 +426,11 @@ impl PgEngine {
                      taken back with its shards; a deep scrub of it starts now"
                 ),
             );
-            self.scrub.request(*d, true);
+            // kept in the disk's scrub file: a second restart before the run does not lose it
+            match store.paths(*d) {
+                Some((dir, _)) => self.scrub.request_deep_kept(*d, &dir),
+                None => self.scrub.request(*d, true),
+            }
             self.repair_now(Some(Focus::Disk(*d)));
         }
         // a disk closed meanwhile (taken out of the map) is neither left out nor back

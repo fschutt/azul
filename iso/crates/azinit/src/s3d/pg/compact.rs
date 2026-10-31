@@ -249,7 +249,7 @@ impl Job {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Resumed {
     /// Going on now.
-    pub launched: Vec<DiskId>,
+    pub launched: Vec<(DiskId, Partners)>,
     /// Waiting for the gate, and why.
     pub waiting: Vec<(DiskId, String)>,
 }
@@ -785,8 +785,15 @@ impl PgEngine {
                         "compaction",
                         "disk {disk}: resuming the compaction a restart interrupted"
                     );
-                    self.launch(store.clone(), spec, shard_dir, index_path, file, partners);
-                    r.launched.push(disk);
+                    self.launch(
+                        store.clone(),
+                        spec,
+                        shard_dir,
+                        index_path,
+                        file,
+                        partners.clone(),
+                    );
+                    r.launched.push((disk, partners));
                 }
                 Err(why) => r.waiting.push((disk, why)),
             }

@@ -54,6 +54,10 @@ pub struct DiskScrub {
     pub deep_done_at: Option<i64>,
     /// Bad shards found on the disk, ever.
     pub findings: u64,
+    /// A deep run is owed (a disk that failed before a restart and opens again): kept here, so a
+    /// second restart before the run does not lose it (K4-9). Taken when the run starts.
+    #[serde(default)]
+    pub deep_requested: bool,
 }
 
 impl DiskScrub {
@@ -68,7 +72,8 @@ impl DiskScrub {
 
     /// A deep run is due: none ran yet, the last ended 4 weeks ago, or the operator asked.
     pub fn deep_due(&self, now: i64) -> bool {
-        self.deep_started_at.is_some()
+        self.deep_requested
+            || self.deep_started_at.is_some()
             || self
                 .deep_done_at
                 .is_none_or(|t| now.saturating_sub(t) >= DEEP_SCRUB_SECS)
@@ -168,6 +173,15 @@ impl ScrubState {
         let mut r = self.requested.lock().unwrap_or_else(|p| p.into_inner());
         if r.len() < 256 && !r.contains(&(disk, deep)) {
             r.push((disk, deep));
+        }
+    }
+
+    /// A deep run of `disk` owed and kept in its file: it survives a restart until it starts.
+    pub fn request_deep_kept(&self, disk: DiskId, shard_dir: &Path) {
+        let mut s = self.get(disk, shard_dir);
+        if !s.deep_requested {
+            s.deep_requested = true;
+            self.put(disk, shard_dir, s);
         }
     }
 
@@ -319,6 +333,11 @@ pub async fn step(
             s.light_started_at = None;
         }
         None => {}
+    }
+    if s.deep_requested && s.deep_started_at.is_none() {
+        // the owed run starts now (kept as started below, so a restart goes on with it)
+        s.deep_requested = false;
+        s.deep_done_at = None;
     }
     let volumes = store.volumes(disk).await?;
     let deep = s.deep_due(now);

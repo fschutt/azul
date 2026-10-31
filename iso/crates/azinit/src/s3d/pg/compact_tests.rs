@@ -402,7 +402,7 @@ async fn k4_5_an_interrupted_compaction_resumes_only_through_the_gate() {
     save(&dir, &file(0, None)).unwrap();
     // nothing surveyed yet: it waits, and the disk stays in
     let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW);
-    assert_eq!(r.launched, Vec::<DiskId>::new());
+    assert!(r.launched.is_empty(), "{r:?}");
     assert!(
         r.waiting
             .iter()
@@ -431,8 +431,15 @@ async fn k4_5_an_interrupted_compaction_resumes_only_through_the_gate() {
     s.engine.resume();
     s.pass(NOW + 30).await;
     s.pass(NOW + 60).await;
+    // the partners the watch must abort on: the gate's for this disk now (K4-5's other half:
+    // the resumed job used to get none, and a partner going down never aborted it)
+    let want = s
+        .engine
+        .compaction_gate(&s.store, &s.map, 1, disk, NOW + 60)
+        .expect("the gate opens");
+    assert!(!want.disks.is_empty(), "setup: the disk shares groups");
     let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW + 60);
-    assert_eq!(r.launched, vec![disk], "{r:?}");
+    assert_eq!(r.launched, vec![(disk, want)], "{r:?}");
     let end = wait_end(&s, disk).await;
     assert!(end.status.starts_with("done"), "{end:?}");
 }

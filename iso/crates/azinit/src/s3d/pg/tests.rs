@@ -1465,3 +1465,56 @@ async fn k1_2_the_pg_engine_writes_only_registry_files_in_the_state_home() {
         assert!(home.path().join(name).exists(), "{name} was not written");
     }
 }
+
+/// Steps `disk`'s scrub with `state` until its round ends; whether the round was deep.
+async fn scrub_round(s: &Stage0, state: &scrub::ScrubState, disk: DiskId, now: i64) -> bool {
+    let mut deep = false;
+    for _ in 0..256 {
+        let st = scrub::step(&s.store, state, s.engine.budgets.clone(), disk, now)
+            .await
+            .unwrap();
+        deep |= st.deep;
+        if st.volume.is_none() {
+            return deep;
+        }
+    }
+    panic!("the round did not end");
+}
+
+/// K4-9's second half (test review 3): the deep scrub owed to a disk that failed before a restart
+/// and opened again was a request in memory, while the failed disk left the engine's file at the
+/// same look. A second restart before the scrub ran lost it for good. It is kept in the disk's
+/// scrub file until the run starts.
+#[tokio::test]
+async fn k4_9_a_restart_before_the_returned_disk_s_deep_scrub_still_runs_it() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Stage0::with_volume(64 * 1024);
+    s.engine = engine_in(home.path());
+    let c = chunk(93);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[0];
+    // a deep round just ran: no deep run is due for four weeks
+    assert!(
+        scrub_round(&s, &s.engine.scrub, disk, NOW).await,
+        "the first round is deep"
+    );
+    assert!(
+        !scrub_round(&s, &scrub::ScrubState::default(), disk, NOW + 60).await,
+        "setup: a deep run is due anyway, the test would prove nothing"
+    );
+    assert!(s.store.fail_disk(disk, "a test"));
+    s.engine.serving_disks(&s.store);
+    // the restart: the disk opens again and is welcomed back
+    s.store.rejoin(disk, Duration::from_secs(10)).await.unwrap();
+    let again = engine_in(home.path());
+    assert!(again.serving_disks(&s.store).back.contains(&disk));
+    // a second restart before the scrub ran: a fresh engine and a fresh scrub state
+    let third = engine_in(home.path());
+    assert!(third.kept.with(|k| k.failed_disks.is_empty()));
+    assert!(
+        scrub_round(&s, &third.scrub, disk, NOW + 120).await,
+        "the owed deep scrub was lost at the second restart"
+    );
+    // taken once: the next round is light again
+    assert!(!scrub_round(&s, &scrub::ScrubState::default(), disk, NOW + 180).await);
+}
