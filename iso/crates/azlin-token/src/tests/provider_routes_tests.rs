@@ -2727,31 +2727,41 @@ fn the_same_month_delivered_twice_books_one_paid_row() {
     assert_eq!(months_of(&db).as_deref(), Some("2"), "one month more");
 }
 
-/// ARCH27 K2-17: another delivery of the same event writes its month and its note between this
-/// one's "seen?" read and its write. This one's note (and the unique index on the paid row) refuse
-/// its transaction - months included - and the provider's retry is a duplicate. Before, both
-/// wrote: two paid rows and two months for one payment.
+/// ARCH27 K2-17 (TESTREVIEW27 provider_routes_tests.rs:2858): two deliveries of one event at
+/// once, for an effect with no key of its own - an underpaid session's decline, which no unique
+/// index would stop. The other delivery's decline and its note commit between this one's "seen?"
+/// read and its write: this one's note is refused by the other's, and its decline with it - one
+/// decline on record - and the provider's retry is a duplicate. Before (the note after the
+/// effect), both wrote their decline.
 #[test]
-fn k2_17_a_month_recorded_by_another_delivery_at_once_is_booked_once() {
+fn k2_17_an_effect_with_no_key_of_its_own_delivered_twice_at_once_is_recorded_once() {
     let (svc, db) = sqlite_server();
-    checkout_row(&db, "approved", true);
+    checkout_row(&db, "pending", false);
+    let day = T0.div_euclid(86_400);
     db.interleave(
-        "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)",
+        "insert into payment_events(at, checkout_id, kind, amount_cents, reason)",
         &format!(
-            "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values({T0}, 'ck_routes', 'paid', 599, 'DE', 'in_1'); update checkouts set months = months + 1 where id = 'ck_routes'; insert into webhook_events(event_id, day) values('stripe:evt_a', {});",
-            T0.div_euclid(86_400)
+            "insert into payment_events(at, checkout_id, kind, amount_cents, reason) values({T0}, 'ck_routes', 'declined', 0, 'charged 599 eur, not 5999 eur'); insert into webhook_events(event_id, day) values('stripe:evt_short', {day});"
         ),
     );
-    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    let mut session = completed();
+    session["amount_total"] = json!(599);
+    session["currency"] = json!("eur");
+    let deliver = |at: i64| {
+        ready(svc.handle(
+            stripe_event("evt_short", "checkout.session.completed", session.clone()),
+            at,
+        ))
+    };
+    let r = deliver(T0);
     assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
-    let paid = "from payment_events where kind = 'paid' and provider_ref = 'in_1'";
-    assert_eq!(db.count(paid), 1, "one paid row");
-    assert_eq!(months_of(&db).as_deref(), Some("2"), "one month");
-    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0 + 60));
-    assert_eq!(r.status, 200, "the retry: {}", body_of(&r));
+    let declines = "from payment_events where kind = 'declined'";
+    assert_eq!(db.count(declines), 1, "one decline on record");
+    let r = deliver(T0 + 60);
     assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
-    assert_eq!(db.count(paid), 1);
-    assert_eq!(months_of(&db).as_deref(), Some("2"));
+    assert_eq!(db.count(declines), 1);
+    let status = db.column("select status from checkouts where id = 'ck_routes'");
+    assert_eq!(status[0].as_deref(), Some("pending"), "nothing approved");
 }
 
 /// ARCH27 K2-17: an event's note is written in its effect's own transaction. An effect that
@@ -3257,4 +3267,125 @@ fn the_dev_webhook_fault_fails_one_delivery_and_reports_its_retry_applied() {
     let r = deliver(T0 + 4);
     assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
     assert_eq!(fault(json!({})).1["retry"], "applied");
+}
+
+/// A server with both providers on the SQLite database `db` (another server's, its tick state
+/// its own), the providers' APIs answering `api`.
+fn sqlite_server_on(
+    db: &crate::sqlite_db::Sqlite,
+    api: Vec<(&'static str, u16, Value)>,
+) -> Service<crate::sqlite_db::Sqlite> {
+    let cfg = crate::tests::service(false).config();
+    let client = azlin_proto::hrana::Client::new(db.clone(), "http://127.0.0.1:1", None);
+    let http = Api {
+        answers: api,
+        seen: Arc::default(),
+    };
+    let list = Providers::build(keys(), false, BASE).expect("the providers");
+    Service::new(client, cfg).with_providers(list, Some(Box::new(http)))
+}
+
+/// TESTREVIEW27 (provider_routes_tests.rs:1372, :2961): the hourly reconcile, run, on Turso's
+/// SQL. A Multibanco voucher's session is read as complete but unpaid at one tick and as paid an
+/// hour later: the first tick approves nothing, the later one approves the checkout - one drive
+/// handed out, one sale - and a third tick reading the same paid session is a repeat. Before, the
+/// read's id ignored the payment's state: the paid read was taken for the unpaid one's repeat for
+/// 8 days, and the checkout expired with the money taken.
+#[test]
+fn the_reconcile_approves_a_voucher_paid_after_an_earlier_tick_read_it_unpaid() {
+    let (_, db) = sqlite_server();
+    let secret = checkout_at(&db, "stripe", "multibanco", "pending", false);
+    db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
+    pool_slot(&db);
+    let session = |paid: &str| {
+        json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
+               "payment_status": paid, "client_reference_id": REF, "amount_total": 5999,
+               "currency": "eur"})
+    };
+    let tick = |paid: &str, at: i64| {
+        let svc = sqlite_server_on(&db, vec![("checkout/sessions/cs_a", 200, session(paid))]);
+        ready(crate::providers::routes::reconcile(&svc, at))
+    };
+    let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
+    let paid = "from payment_events where kind = 'paid'";
+    let problems = tick("unpaid", T0);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(status().as_deref(), Some("pending"), "not paid yet");
+    assert_eq!(db.count(paid), 0);
+    assert_eq!(db.count("from webhook_events"), 1, "the unpaid read noted");
+    let problems = tick("paid", T0 + 3600);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(status().as_deref(), Some("approved"), "the paid read approves");
+    assert_eq!(db.count(paid), 1, "one sale");
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+    // the same paid read an hour later: a repeat
+    let problems = tick("paid", T0 + 7200);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(db.count(paid), 1);
+    assert_eq!(db.count("from signup_handoff"), 1);
+    assert_eq!(db.count("from webhook_events"), 2);
+}
+
+/// A monthly plan `id` at Stripe under `reference`, approved, debited from mandate `MD1`, its
+/// PaymentIntent `pi` linked and its first month paid.
+fn plan_on_md1(db: &crate::sqlite_db::Sqlite, id: &str, reference: &str, pi: &str) {
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, mandate_ref) values('{id}', '1TB', 'sepa', 1, 599, 'DE', 190, 'approved', {}, 'EUR', 'stripe', '{reference}', 'sepa_debit', 1, 'MD1')",
+        T0 - 40 * 86_400
+    ));
+    db.exec(&format!(
+        "insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', '{pi}', '{id}', 0); insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values({}, '{id}', 'paid', 599, '{pi}')",
+        T0 - 40 * 86_400
+    ));
+}
+
+/// TESTREVIEW27 (provider_routes_tests.rs:2660, instalment_tests.rs:254), K2-22 across
+/// checkouts on Turso's SQL: one payer's two plans debited from one mandate, each charged back
+/// once. The second chargeback counts the first through the mandate (the join across the two
+/// checkouts runs) and stops the mandate; the next month the provider says was paid on that
+/// mandate is declined and adds no month. Before, the count was scripted, and a count by
+/// checkout alone never stopped a payer who charged back each plan once.
+#[test]
+fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_follows() {
+    let (svc, db) = sqlite_server();
+    plan_on_md1(&db, "ck_a", "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "pi_a");
+    plan_on_md1(&db, "ck_b", "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", "pi_b");
+    let dispute = |id: &str, pi: &str| {
+        json!({"id": id, "object": "dispute", "amount": 599, "payment_intent": pi,
+               "currency": "eur", "reason": "fraudulent", "status": "needs_response"})
+    };
+    let action = |checkout: &str| {
+        db.column(&format!(
+            "select action from payment_events where checkout_id = '{checkout}' and kind = 'chargeback'"
+        ))
+    };
+    let r = ready(svc.handle(
+        stripe_event("evt_du_a", "charge.dispute.created", dispute("du_a", "pi_a")),
+        T0,
+    ));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(action("ck_a"), vec![None], "the first stays open for the operator");
+    let r = ready(svc.handle(
+        stripe_event("evt_du_b", "charge.dispute.created", dispute("du_b", "pi_b")),
+        T0 + 60,
+    ));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(
+        action("ck_b"),
+        vec![Some(crate::payments::STOP_MANDATE.to_string())],
+        "the second on the mandate stops it"
+    );
+    // the next month of the other plan, paid at the provider: declined, no month added
+    let month = json!({"id": "in_b2", "object": "invoice", "amount_paid": 599, "currency": "eur",
+                       "billing_reason": "subscription_cycle",
+                       "parent": {"subscription_details": {"subscription": "sub_b",
+                                  "metadata": {"provider_ref": "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb"}}}});
+    let r = ready(svc.handle(stripe_event("evt_in_b2", "invoice.paid", month), T0 + 120));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let months = db.column("select months from checkouts where id = 'ck_b'");
+    assert_eq!(months[0].as_deref(), Some("1"), "no month added");
+    let declined = db.column(
+        "select reason from payment_events where checkout_id = 'ck_b' and kind = 'declined'",
+    );
+    assert_eq!(declined, vec![Some("mandate stopped".to_string())]);
 }

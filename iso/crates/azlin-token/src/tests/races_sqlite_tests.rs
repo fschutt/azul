@@ -152,6 +152,134 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     );
 }
 
+/// ARCH27 K3-3 on Turso's SQL: a restore whose bucket write fails leaves the drive locked -
+/// archived, its bucket read-only, its archive row not restored - so the next try opens it whole.
+/// Before, the drive turned active first and its bucket stayed locked for good: the next try found
+/// an open drive and returned early. A paid drive must never stay locked.
+#[test]
+fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
+    let state = |db: &Sqlite| {
+        (
+            one(db, "select status from drives where id = 'd_x'"),
+            one(db, "select read_only from buckets where name = 'd-x'"),
+            one(db, "select state from drive_archives where drive = 'd_x'"),
+        )
+    };
+    let (svc, db) = locked_drive();
+    db.fail_once("update buckets set");
+    let failed = ready(crate::archive::reopen(
+        &svc.db,
+        &master(),
+        &reopening(),
+        "policy",
+        T,
+    ));
+    assert!(failed.is_err(), "the bucket write failed: {failed:?}");
+    assert_eq!(
+        state(&db),
+        (
+            Some("archived".into()),
+            Some("1".into()),
+            Some("locked".into())
+        ),
+        "nothing of the reopen"
+    );
+    let opened = ready(crate::archive::reopen(
+        &svc.db,
+        &master(),
+        &reopening(),
+        "policy",
+        T + 60,
+    ));
+    assert_eq!(opened.ok(), Some(true), "the next try opens it");
+    assert_eq!(
+        state(&db),
+        (
+            Some("active".into()),
+            Some("0".into()),
+            Some("restored".into())
+        )
+    );
+}
+
+/// ARCH27 K3-1 on Turso's SQL (TESTREVIEW27 ban_tests.rs:259): an unban after the grace takes
+/// back the deletion the grace's end marked on the bucket (the leader would purge it 30 days
+/// later). Its bucket write failing leaves the ban whole, so the unban run again still knows the
+/// ban's end and clears the deletion. Before, the drive's ban was cleared first: the run again
+/// read no ban and could never take the deletion back.
+#[test]
+fn k3_1_an_unban_after_the_grace_whose_bucket_write_failed_clears_the_deletion_when_run_again() {
+    let until = T - 60;
+    let bucket = |db: &Sqlite| {
+        (
+            one(db, "select deleted_at from buckets where name = 'd-x'"),
+            one(db, "select ban_until from buckets where name = 'd-x'"),
+        )
+    };
+    let (svc, db) = paid_drive();
+    banned(&db, until);
+    ready(crate::ban::lock_bans(&svc, T)).expect("the grace's end");
+    assert_eq!(bucket(&db).0, Some(until.to_string()), "marked deleted");
+    db.fail_once("update buckets set");
+    let failed = ready(crate::ban::unban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "operator",
+        T + 60,
+    ));
+    assert!(failed.is_err(), "the bucket write failed");
+    assert_eq!(
+        one(&db, "select ban_until from drives where id = 'd_x'"),
+        Some(until.to_string()),
+        "the ban stays whole"
+    );
+    assert_eq!(bucket(&db).0, Some(until.to_string()));
+    ready(crate::ban::unban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "operator",
+        T + 120,
+    ))
+    .expect("the unban run again");
+    assert_eq!(bucket(&db), (None, None), "the deletion taken back");
+    assert_eq!(one(&db, "select ban_until from drives where id = 'd_x'"), None);
+}
+
+/// ARCH27 K2-16, a kept answer's found-means-repeat branch (TESTREVIEW27 redeem_tests.rs:428):
+/// a voucher redeemed under an idempotency key whose transaction went in but whose answer was
+/// lost finds its own kept answer and answers as written - the days added once, the voucher spent
+/// once - and the same request again gets the same answer and changes nothing.
+#[test]
+fn k2_16_a_redeem_whose_answer_was_lost_is_answered_as_written() {
+    let (svc, db) = paid_drive();
+    let code = azlin_proto::voucher::generate();
+    let n = azlin_proto::voucher::normalize(&code).expect("a code");
+    db.exec(&format!(
+        "insert into vouchers(code_hash, tier, months, value_cents, channel) values('{}', null, 1, 0, 'site')",
+        azlin_proto::voucher::hash(&n)
+    ));
+    let redeem = || {
+        let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+        ready(svc.handle(keyed(call("POST", "/v1/vouchers/redeem", &body), KEY), T))
+    };
+    let period = |db: &Sqlite| one(db, "select period_until from drives where id = 'd_x'");
+    db.lose_answer_once("insert into idempotent_answers");
+    let r = redeem();
+    assert_eq!(r.status, 200, "answered as written: {}", body_of(&r));
+    let added = Some((T + 60 * DAY).to_string());
+    assert_eq!(period(&db), added, "the month added once");
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
+    let again = redeem();
+    assert_eq!(again.status, 200, "{}", body_of(&again));
+    assert_eq!(body_of(&again), body_of(&r), "the same answer");
+    assert_eq!(period(&db), added, "nothing twice");
+    assert_eq!(db.count("from idempotent_answers"), 1);
+}
+
 // ---- K2-14, K2-10: a long-lived key ----------------------------------------------------------
 
 /// `POST /v1/drives/d_x/keys` of the owner's device, a key that writes.

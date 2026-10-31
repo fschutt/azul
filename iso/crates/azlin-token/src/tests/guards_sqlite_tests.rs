@@ -449,6 +449,77 @@ fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_it
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "booked once");
 }
 
+/// TESTREVIEW27 (guards_sqlite_tests.rs:391): two cash activations of one checkout at once -
+/// the other's approval and its paid row commit between this one's read of the checkout
+/// (awaiting cash) and its own approval. The approval guarded on the status changes no row and
+/// books nothing: one paid row. Before the guard (a read from before), both approved and booked.
+#[test]
+fn two_cash_activations_at_once_book_once() {
+    let (svc, db) = sqlite_service();
+    svc.cfg.lock().unwrap().webhook_secret = Some(SECRET.into());
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('ck_1', '1TB', '{}', 12, 1188, 'DE', 190, '{}', {}, 'EUR')",
+        crate::cash::METHOD,
+        crate::cash::AWAITING,
+        T - DAY
+    ));
+    db.interleave(
+        "update checkouts set status = 'approved'",
+        &format!(
+            "update checkouts set status = 'approved', approved_at = {T} where id = 'ck_1'; insert into payment_events(at, checkout_id, kind, amount_cents) values({T}, 'ck_1', 'paid', 1188);"
+        ),
+    );
+    let r = ready(svc.handle(
+        provider_event("cash-ck_1-n2", "paid", 1188, crate::cash::METHOD, T - 5, SECRET),
+        T,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let tried = db
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.starts_with("update checkouts set status = 'approved'"));
+    assert!(tried, "this one's approval reached its guarded write");
+    assert_eq!(status(&db).as_deref(), Some("approved"));
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "booked once, by the other"
+    );
+}
+
+/// TESTREVIEW27 (unpaid_tests.rs:121, ARCH27 K2-18): the tick finds a read-only drive whose
+/// bucket missed its unpaid hold; the drive is paid (active, a new period) between the tick's
+/// query and the bucket's write. The hold is written only while the drive is still unpaid: the
+/// paid drive's bucket stays writable. Before, the bucket was frozen from the stale read, and no
+/// later tick selected the active drive again. The control, still unpaid, takes the hold.
+#[test]
+fn a_read_only_drive_paid_while_the_tick_ran_keeps_its_bucket_writable() {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    db.interleave(
+        "update buckets set",
+        &format!(
+            "update drives set status = 'active', period_until = {} where id = 'd_x'",
+            T + 30 * DAY
+        ),
+    );
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(bucket_state(&db).0, "0", "the paid drive's bucket stays writable");
+    let now = db.column("select status from drives where id = 'd_x'");
+    assert_eq!(now[0].as_deref(), Some("active"));
+    // the control: still unpaid, its bucket takes the hold
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", lapsed, T);
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string()))
+    );
+}
+
 /// RF5 (ARCH27 K2 PATTERN, the Worker tick): one tick at a time across the token server's
 /// isolates. While another isolate holds the tick's lease, a tick does nothing - here the account
 /// policy's step to read-only waits - and once that lease is given back the next tick takes it.
