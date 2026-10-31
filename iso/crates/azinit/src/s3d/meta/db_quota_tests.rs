@@ -419,8 +419,8 @@ fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
         if_match: None,
     };
     apply(&mut db, 3, del);
-    assert_eq!(db.retained(B).unwrap(), 80 * MIB);
-    assert_eq!(db.held(B).unwrap(), 0, "nothing stored live");
+    assert_eq!(db.retained(B).required("retained").unwrap(), 80 * MIB);
+    assert_eq!(db.held(B).required("held").unwrap(), 0, "nothing stored live");
     let snap = azlin_proto::control::ControlSnapshot {
         // the row as Turso lists it (serde fills what it leaves out)
         buckets: vec![serde_json::from_value(serde_json::json!({
@@ -434,7 +434,7 @@ fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
         .expect("a bucket row")],
         ..Default::default()
     };
-    let over = retained_over(Q as i64, db.retained(B).unwrap());
+    let over = retained_over(Q as i64, db.retained(B).required("retained").unwrap());
     let stamped = |key: &str, size: u64| {
         let mut req = put(key, size, QuotaCheck::Enforce(StoredBytes(u64::MAX)));
         super::super::super::stamp_quota(&mut req, &snap, over, false).expect("a known bucket");

@@ -129,7 +129,7 @@ fn a_commit_whose_chunk_ids_do_not_come_from_its_session_is_refused() {
     assert_eq!(db.reserved(B).unwrap(), 0);
     assert!(db.session(&[1; 16]).unwrap().is_none());
     assert!(db.object(B, "k", false).unwrap().is_none());
-    assert!(db.chunk(&chunks(9, 1, 100)[0].id).unwrap().is_none());
+    assert!(matches!(db.chunk(&chunks(9, 1, 100)[0].id), azlin_proto::outcome::Read::Absent));
     assert_eq!(
         apply(&mut db, 3, commit(1, "k", 100, 12)),
         RaftResponse::NoSuchSession,
@@ -168,7 +168,7 @@ fn a_commit_takes_exactly_its_chunk_limit_and_not_one_more() {
     );
     assert_eq!(db.reserved(B).unwrap(), 0);
     for c in chunks(2, 5, 20) {
-        assert!(db.chunk(&c.id).unwrap().is_none(), "no chunk row of it");
+        assert!(matches!(db.chunk(&c.id), azlin_proto::outcome::Read::Absent), "no chunk row of it");
     }
 }
 
@@ -422,7 +422,7 @@ fn purging_the_source_of_a_copy_leaves_the_shared_chunk_out_of_the_gc_queue() {
         db.deletes(None, 10).unwrap().is_empty(),
         "the copy still references the chunk"
     );
-    assert_eq!(db.chunk(&id).unwrap(), Some(src.chunks[0].clone()));
+    assert_eq!(db.chunk(&id), azlin_proto::outcome::Read::Found(src.chunks[0].clone()));
     assert_eq!(
         db.object(B, "b", false).unwrap().expect("the copy").chunks,
         src.chunks
@@ -433,7 +433,7 @@ fn purging_the_source_of_a_copy_leaves_the_shared_chunk_out_of_the_gc_queue() {
     let d = db.deletes(None, 10).unwrap();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!((d[0].pg, d[0].chunk), (pg_of(&id), id));
-    assert!(db.chunk(&id).unwrap().is_none());
+    assert!(matches!(db.chunk(&id), azlin_proto::outcome::Read::Absent));
 }
 
 #[test]

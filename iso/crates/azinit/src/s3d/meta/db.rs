@@ -3605,7 +3605,7 @@ mod tests {
         };
         apply(&mut db, 1, put("k", "e1", 1));
         apply(&mut db, 2, put("k", "e2", 2));
-        assert_eq!(db.usage("b").unwrap(), (100, 1));
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (100, 1));
         // the ETag of the version before: refused, nothing changes
         assert_eq!(
             apply(&mut db, 3, delete("k", "e1")),
@@ -3617,14 +3617,14 @@ mod tests {
         );
         let cur = db.object("b", "k", false).unwrap().expect("still current");
         assert_eq!(cur.etag, "e2");
-        assert_eq!(db.usage("b").unwrap(), (100, 1), "usage unchanged");
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (100, 1), "usage unchanged");
         assert_eq!(
             db.versions("b", "k").unwrap().len(),
             2,
             "no tombstone added"
         );
         assert_eq!(
-            db.retained("b").unwrap(),
+            db.retained("b").required("retained").unwrap(),
             100,
             "only the overwritten version"
         );
@@ -3634,7 +3634,7 @@ mod tests {
             RaftResponse::Deleted { existed: true }
         );
         assert!(db.object("b", "k", false).unwrap().is_none());
-        assert_eq!(db.usage("b").unwrap(), (0, 0));
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (0, 0));
         // `*` names whatever version is current
         apply(&mut db, 6, put("j", "e3", 3));
         assert_eq!(
@@ -3647,7 +3647,7 @@ mod tests {
             apply(&mut db, 8, delete("k", "e2")),
             RaftResponse::Deleted { existed: false }
         );
-        assert_eq!(db.retained("b").unwrap(), 300);
+        assert_eq!(db.retained("b").required("retained").unwrap(), 300);
     }
 
     /// TESTREVIEW27 (new, meta/db.rs:719-727): `PieceRelocated { locator: None }` marks a piece
@@ -3670,8 +3670,8 @@ mod tests {
             },
         );
         let id = [7u8; 16];
-        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
-        assert_eq!(db.garbage_for_slot(0).unwrap(), 0);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 0);
+        assert_eq!(db.garbage_for_slot(0).required("garbage").unwrap(), 0);
         let lost = RaftRequest::PieceRelocated {
             chunk_id: id,
             slot: 0,
@@ -3679,7 +3679,7 @@ mod tests {
         };
         assert_eq!(apply(&mut db, 2, lost.clone()), RaftResponse::Ok);
         assert_eq!(
-            db.missing_count(Some(0)).unwrap(),
+            db.missing_count(Some(0)).required("count").unwrap(),
             1,
             "queued for the repair"
         );
@@ -3687,17 +3687,17 @@ mod tests {
         let needle = super::super::super::store::volume::needle_size(64) as i64;
         assert!(needle >= 64);
         assert_eq!(
-            db.garbage_for_slot(0).unwrap(),
+            db.garbage_for_slot(0).required("garbage").unwrap(),
             needle,
             "the lost piece's place on d0 is garbage"
         );
-        let pieces = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        let pieces = db.chunk(&id).required("the chunk row").unwrap().pieces;
         assert_eq!(pieces[0], None);
         assert_eq!(pieces[1].as_ref().map(|l| l.disk.as_str()), Some("d1"));
         // marked again: one missing row, no garbage counted twice
         assert_eq!(apply(&mut db, 3, lost), RaftResponse::Ok);
-        assert_eq!(db.missing_count(Some(0)).unwrap(), 1);
-        assert_eq!(db.garbage_for_slot(0).unwrap(), needle);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 1);
+        assert_eq!(db.garbage_for_slot(0).required("garbage").unwrap(), needle);
         // the repair's rebuilt piece ends the missing row and adds no garbage
         let rebuilt = Locator {
             disk: "d5".into(),
@@ -3712,11 +3712,11 @@ mod tests {
             locator: Some(rebuilt.clone()),
         };
         assert_eq!(apply(&mut db, 4, back), RaftResponse::Ok);
-        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 0);
         assert!(db.missing_for_slot(0, None, 10).unwrap().0.is_empty());
-        assert_eq!(db.garbage_for_slot(0).unwrap(), needle);
+        assert_eq!(db.garbage_for_slot(0).required("garbage").unwrap(), needle);
         assert_eq!(
-            db.chunk(&id).unwrap().expect("the chunk row").pieces[0],
+            db.chunk(&id).required("the chunk row").unwrap().pieces[0],
             Some(rebuilt)
         );
         // a chunk that is not there: nothing marked
@@ -3726,7 +3726,7 @@ mod tests {
             locator: None,
         };
         assert_eq!(apply(&mut db, 5, unknown), RaftResponse::NotFound);
-        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
+        assert_eq!(db.missing_count(Some(0)).required("count").unwrap(), 0);
     }
 
     #[test]
@@ -4504,7 +4504,7 @@ mod tests {
             );
             assert!(db.object("b", odd, false).unwrap().is_some());
             assert!(db.object("b", "a/b", false).unwrap().is_some());
-            assert_eq!(db.usage("b").unwrap(), (300, 3));
+            assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (300, 3));
             // an unfinished upload of the key is listed under its prefix too
             let create = RaftRequest::MultipartCreate {
                 bucket: "b".into(),

@@ -636,6 +636,7 @@ fn k1_2_the_map_state_writes_only_registry_files_in_the_state_home() {
     assert!(
         home.path().join(crate::s3d::map::MAP_FILE).exists(),
         "the map was not written: the check saw nothing"
+    );
 }
 
 /// K5-4: the leader judges the other servers with the maintenance flags of the committed liveness
