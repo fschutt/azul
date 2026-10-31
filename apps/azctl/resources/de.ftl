@@ -3279,6 +3279,7 @@ azctl-golive-backups-status-none = Es gibt noch keine Sicherung.
 azctl-golive-backups-status-old = Die neueste Sicherung ist vom { $date }: Die tägliche Sicherung läuft nicht.
 azctl-golive-backups-status-no-drill = Noch keine Sicherung wurde probeweise wiederhergestellt.
 azctl-golive-backups-status-drill-failed = Die letzte Probewiederherstellung ist fehlgeschlagen.
+azctl-golive-backups-status-drill-old = Die letzte Probewiederherstellung öffnete die Sicherung vom { $date }: Stellen Sie eine neuere probeweise wieder her.
 azctl-golive-backups-status-done = Täglich um { $at }; die neueste vom { $date } lässt sich wiederherstellen.
 
 ## setup-b-drill: Inbetriebnahme > Wiederherstellungsprobe (golive_drill.rs)

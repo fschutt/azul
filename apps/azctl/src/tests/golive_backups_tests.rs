@@ -23,9 +23,13 @@ fn doc(installed: bool, newest: Option<i64>, drill: Option<bool>) -> BackupsDoc 
             at: "03:30".into(),
             keep_days: 30,
         },
+        // a drill of the newest backup
         last_drill: drill.map(|ok| DrillRecord {
             ok,
-            ..DrillRecord::default()
+            at: newest.unwrap_or(0) + 3_600,
+            file: "turso-trial-x.azlb".into(),
+            made_at: newest.unwrap_or(0),
+            tables: 40,
         }),
         ..BackupsDoc::default()
     }
@@ -63,4 +67,45 @@ fn the_schedules_fields_are_a_time_of_day_and_days_and_blank_keeps_the_current()
         assert!(!why.starts_with("azctl-"), "{at} {keep}: {why}");
     }
     assert!(schedule_input("03:30", &(MAX_KEEP_DAYS + 1).to_string(), "03:30", 30).is_err());
+}
+
+/// TESTREVIEW27 (golive_backups_tests.rs:35): a default drill record (no file, made at 0) proved
+/// "the newest restores", and so did a drill of an export months older than the newest.
+#[test]
+fn a_drill_of_an_older_export_does_not_prove_the_newest() {
+    crate::l10n::in_english();
+    let now = 100 * DAY;
+    let with_drill = |drill: DrillRecord| BackupsDoc {
+        last_drill: Some(drill),
+        ..doc(true, Some(now - DAY), None)
+    };
+    let fresh = DrillRecord {
+        ok: true,
+        at: now - DAY + 3_600,
+        file: "turso-trial-x.azlb".into(),
+        made_at: now - DAY,
+        tables: 40,
+    };
+    assert_eq!(status(Some(&with_drill(fresh.clone())), now).state, StepState::Done);
+    let anonymous = DrillRecord {
+        ok: true,
+        ..DrillRecord::default()
+    };
+    assert_eq!(
+        status(Some(&with_drill(anonymous)), now).state,
+        StepState::ToDo,
+        "a record naming no export proves nothing"
+    );
+    let month = DrillRecord {
+        made_at: now - DAY - DRILL_MAX_AGE_DAYS * DAY,
+        ..fresh.clone()
+    };
+    assert_eq!(status(Some(&with_drill(month)), now).state, StepState::Done, "a monthly drill");
+    let older = DrillRecord {
+        made_at: now - DAY - (DRILL_MAX_AGE_DAYS + 1) * DAY,
+        ..fresh
+    };
+    let st = status(Some(&with_drill(older)), now);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(!st.detail.starts_with("azctl-"), "{}", st.detail);
 }

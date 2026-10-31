@@ -19,6 +19,11 @@ pub const STALE_DAYS: i64 = 2;
 /// The most days a backup may be kept.
 pub const MAX_KEEP_DAYS: u32 = 3650;
 
+/// How much older than the newest backup the export a test restore opened may be and still prove
+/// the backups restore: a monthly drill. An older one proves an older format and key, not the
+/// newest (TESTREVIEW27: a default record with no file and no time proved "the newest restores").
+pub const DRILL_MAX_AGE_DAYS: i64 = 31;
+
 /// The backups' status: scheduled here, the newest recent, and proven to restore.
 #[must_use]
 pub fn status(doc: Option<&BackupsDoc>, now: i64) -> StepStatus {
@@ -43,6 +48,15 @@ pub fn status(doc: Option<&BackupsDoc>, now: i64) -> StepStatus {
     match &d.last_drill {
         None => StepStatus::to_do(t("azctl-golive-backups-status-no-drill")),
         Some(r) if !r.ok => StepStatus::to_do(t("azctl-golive-backups-status-drill-failed")),
+        // a drill names the export it opened and when that was made: one of no export, or of
+        // one much older than the newest, proves nothing about the newest
+        Some(r) if r.file.is_empty() || r.made_at <= 0 => {
+            StepStatus::to_do(t("azctl-golive-backups-status-no-drill"))
+        }
+        Some(r) if newest.day - r.made_at > DRILL_MAX_AGE_DAYS * 86_400 => StepStatus::to_do(t_args(
+            "azctl-golive-backups-status-drill-old",
+            &[("date", Arg::from(crate::format::utc_date(r.made_at)))],
+        )),
         Some(_) => StepStatus::done(t_args(
             "azctl-golive-backups-status-done",
             &[

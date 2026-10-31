@@ -3281,6 +3281,7 @@ azctl-golive-backups-status-none = There is no backup yet.
 azctl-golive-backups-status-old = The newest backup is from { $date }: the daily backup does not run.
 azctl-golive-backups-status-no-drill = No backup has been test-restored yet.
 azctl-golive-backups-status-drill-failed = The last test restore failed.
+azctl-golive-backups-status-drill-old = The last test restore opened the backup from { $date }: test-restore a newer one.
 azctl-golive-backups-status-done = Daily at { $at }; the newest, from { $date }, restores.
 
 ## setup-b-drill: Go-live > Restore drill (golive_drill.rs)
