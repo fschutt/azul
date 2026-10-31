@@ -1333,6 +1333,18 @@ async fn servers_ahead(
     )
 }
 
+/// `--dev-skip-burnin` is for the dev environment's process-mode disks only: refused for any
+/// other environment before `map apply` reads anything, so no disk comes in past its burn-in.
+pub fn skip_burnin_allowed(env: &str, dev_skip_burnin: bool) -> anyhow::Result<()> {
+    if dev_skip_burnin && !Env::of(env).is_dev() {
+        return Err(out::err(
+            out::REFUSED,
+            "--dev-skip-burnin is for the dev environment's process-mode disks only",
+        ));
+    }
+    Ok(())
+}
+
 /// The draft's fingerprint (`draft_hash` of a preview's and a plan's document): the confirmed
 /// run publishes the draft only while it is still the one previewed (TESTREVIEW27
 /// mapedit_tests.rs:516). Taken before the burn-in gate promotes anything.
@@ -1368,6 +1380,7 @@ pub async fn apply(
     dev_skip_burnin: bool,
     planned: Option<&str>,
 ) -> anyhow::Result<Action> {
+    skip_burnin_allowed(env, dev_skip_burnin)?;
     let (mut d, published) = draft(ctl, env, cluster).await?;
     let fingerprint = draft_hash(&d);
     same_as_planned(planned, &fingerprint, "the draft")?;
@@ -1411,12 +1424,6 @@ pub async fn apply(
         plan.warnings.extend(waits);
     }
     if dev_skip_burnin {
-        if !Env::of(env).is_dev() {
-            return Err(out::err(
-                out::REFUSED,
-                "--dev-skip-burnin is for the dev environment's process-mode disks only",
-            ));
-        }
         plan.warnings
             .push("dev: the burn-in gate is skipped".to_string());
         plan.gate.clear();
