@@ -131,7 +131,7 @@ fn k2_3_a_delete_proposed_again_never_deletes_a_newer_write() {
 /// everything the drive wrote since. Under the request's own id (both leaders derive it) the
 /// second proposal gets the first answer and the newer write stays.
 #[test]
-fn k2_4_a_restore_proposed_again_by_a_new_leader_applies_once() {
+fn k2_4_a_restore_request_applied_again_by_a_new_leader_changes_nothing() {
     let mut db = MetaDb::open_memory().unwrap();
     apply(&mut db, 1, &put("a", "v1", 10));
     apply(&mut db, 2, &delete("a", 20));
@@ -151,9 +151,16 @@ fn k2_4_a_restore_proposed_again_by_a_new_leader_applies_once() {
     assert_eq!(first, RaftResponse::Restored { objects: 1 });
     // the drive writes on
     apply(&mut db, 4, &put("a", "v2", 40));
+    let retained = db.retained(B).unwrap();
     // n2 leads now and proposes the queued request again
     let again = apply_by(&mut db, 5, 2, &restore(2, 50));
     assert_eq!(again, first, "the first answer");
+    assert_eq!(
+        db.retained(B).unwrap(),
+        retained,
+        "K2-4: a restore applied again tombstones the current copy and grows the retained bytes"
+    );
+    assert_eq!(db.versions(B, "a").unwrap().len(), 3, "v1, its revived copy, v2");
     assert_eq!(
         db.object(B, "a", false).unwrap().map(|m| m.etag),
         Some("v2".to_string()),

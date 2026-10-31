@@ -554,6 +554,69 @@ mod tests {
         assert!(q.oldest.is_some(), "the orphan row is there, only not used");
     }
 
+    /// K2-2 (TESTREVIEW27): the whole way to the disks. A committed version's chunk, whose nonce
+    /// a peer's opened-and-aborted session carries into `orphans`, keeps its shards: the queues
+    /// do not name it, and a GC pass over what they name leaves them live, while an ended
+    /// session's own shard goes.
+    #[tokio::test]
+    async fn gc_never_drops_a_chunk_a_committed_version_references() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let n = [7u8; 32];
+        assert_eq!(apply(&mut db, 1, open(1, n)), RaftResponse::Ok);
+        let r = apply(&mut db, 2, commit(1, n, 1));
+        assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+        assert_eq!(apply(&mut db, 3, open(2, n)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 4, abort(2, 12)), RaftResponse::Ok);
+        let ended = [9u8; 32];
+        assert_eq!(apply(&mut db, 5, open(3, ended)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 6, abort(3, 13)), RaftResponse::Ok);
+        let live = chunk_id(&n, 0, 0);
+        let dead = chunk_id(&ended, 0, 0);
+        let q = queued(&db).unwrap();
+        assert!(
+            !q.chunks.contains(&live),
+            "K2-2: the committed chunk is queued: {q:?}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        for pos in 0..2 {
+            put(&s, live, pos).await;
+            put(&s, dead, pos).await;
+        }
+        let (dropped, errors) = drop_chunks(&s, &q.chunks).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(dropped, 2, "the ended session's two shards");
+        let held = s
+            .peek(1, vec![key(live, 0), key(live, 1), key(dead, 0), key(dead, 1)])
+            .await
+            .unwrap();
+        assert!(
+            matches!(held[0], Held::Live { .. }) && matches!(held[1], Held::Live { .. }),
+            "K2-2: the committed version's shards were dropped: {held:?}"
+        );
+        assert!(!matches!(held[2], Held::Live { .. }), "{held:?}");
+        assert!(!matches!(held[3], Held::Live { .. }), "{held:?}");
+    }
+
+    /// TESTREVIEW27 (K2-2): an ambiguous commit is followed by the writer's abort, which applies
+    /// after the commit. It changes nothing: the answer is Ok, nothing is orphaned, and the
+    /// committed chunk is never queued for the GC.
+    #[test]
+    fn a_late_abort_after_the_commit_orphans_nothing() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let n = [7u8; 32];
+        assert_eq!(apply(&mut db, 1, open(1, n)), RaftResponse::Ok);
+        let r = apply(&mut db, 2, commit(1, n, 2));
+        assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+        assert_eq!(apply(&mut db, 3, abort(1, 12)), RaftResponse::Ok);
+        assert!(db.orphans(10).unwrap().is_empty(), "nothing orphaned");
+        let q = queued(&db).unwrap();
+        assert!(q.chunks.is_empty(), "{q:?}");
+        assert!(q.oldest.is_none());
+        assert!(db.chunk(&chunk_id(&n, 0, 0)).unwrap().is_some());
+        assert!(db.object("b", "k", false).unwrap().is_some(), "the write stays");
+    }
+
     /// K2-2 at the leader: a session under a nonce that another session, an ended one or a
     /// committed chunk holds is in use; the same session asking again (a forward retried, R10)
     /// and a fresh nonce are not.

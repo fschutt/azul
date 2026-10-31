@@ -209,7 +209,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         }
         for (bucket, quota) in [("bk1", 1i64 << 30), ("bk2", 2 << 30)] {
             let mut req = session_open(bucket);
-            azinit::s3d::stamp_quota(&mut req, &st.snap, 0).expect("a bucket of the cluster");
+            azinit::s3d::stamp_quota(&mut req, &st.snap, 0, false).expect("a bucket of the cluster");
             assert_eq!(
                 req.quota_mut().map(|(_, q)| *q),
                 Some(QuotaCheck::of_quota(Some(quota)))

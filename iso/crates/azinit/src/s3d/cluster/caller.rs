@@ -320,6 +320,327 @@ mod tests {
         assert!(plain.is_ok(), "{plain:?}");
     }
 
+    /// Which variant `r` is, as a number: the match has no `_` arm, so a new variant does not
+    /// compile until it is listed here, and [`every_variant`] must then name it (the test checks).
+    fn variant_index(r: &RaftRequest) -> usize {
+        match r {
+            RaftRequest::Put { .. } => 0,
+            RaftRequest::Delete { .. } => 1,
+            RaftRequest::MultipartCreate { .. } => 2,
+            RaftRequest::PartPut { .. } => 3,
+            RaftRequest::MultipartComplete { .. } => 4,
+            RaftRequest::MultipartAbort { .. } => 5,
+            RaftRequest::PieceRelocated { .. } => 6,
+            RaftRequest::BucketPurge { .. } => 7,
+            RaftRequest::Restore { .. } => 8,
+            RaftRequest::Retention { .. } => 9,
+            RaftRequest::ColdMoved { .. } => 10,
+            RaftRequest::Noop => 11,
+            RaftRequest::SessionOpen { .. } => 12,
+            RaftRequest::SessionAbort { .. } => 13,
+            RaftRequest::Commit { .. } => 14,
+            RaftRequest::PartCommit { .. } => 15,
+            RaftRequest::Liveness { .. } => 16,
+            RaftRequest::FoundGroup { .. } => 17,
+            RaftRequest::Charged { .. } => 18,
+            RaftRequest::GcDone { .. } => 19,
+            RaftRequest::DrainAdvice { .. } => 20,
+            RaftRequest::DeleteMoved { .. } => 21,
+            RaftRequest::PutIfMoved { .. } => 22,
+            RaftRequest::Proposed { .. } => 23,
+            RaftRequest::PurgeBucketPage { .. } => 24,
+            RaftRequest::RetentionPage { .. } => 25,
+            RaftRequest::RestorePage { .. } => 26,
+        }
+    }
+
+    /// One entry of every variant, with what the authority table must say of a peer's proposal
+    /// of it: "leader" (never from a peer), "slot 3" (only slot 3's node, n13), "server 2" (only
+    /// n2), "member" (any server of the group). Written out by hand, not read from the table.
+    fn every_variant() -> Vec<(RaftRequest, &'static str)> {
+        use azlin_proto::raft::{ObjectMeta, PartMeta, Proof, QuotaCheck, StoredBytes};
+        let q = QuotaCheck::Enforce(StoredBytes(1));
+        let b = || "b".to_string();
+        let put = || RaftRequest::Put {
+            bucket: b(),
+            key: "k".into(),
+            meta: ObjectMeta::default(),
+            if_match: None,
+            if_none_match_any: false,
+            quota: q,
+        };
+        let part = || PartMeta {
+            number: 1,
+            size: 1,
+            etag: "e".into(),
+            chunks: Vec::new(),
+            at: 0,
+        };
+        let proof = || Proof {
+            session: [1; 16],
+            ..Default::default()
+        };
+        vec![
+            (put(), "member"),
+            (
+                RaftRequest::Delete {
+                    bucket: b(),
+                    key: "k".into(),
+                    at: 0,
+                    if_match: None,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::MultipartCreate {
+                    bucket: b(),
+                    key: "k".into(),
+                    upload_id: "u".into(),
+                    content_type: None,
+                    user_meta: Vec::new(),
+                    at: 0,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::PartPut {
+                    bucket: b(),
+                    upload_id: "u".into(),
+                    part: part(),
+                    quota: q,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::MultipartComplete {
+                    bucket: b(),
+                    key: "k".into(),
+                    upload_id: "u".into(),
+                    parts: Vec::new(),
+                    at: 0,
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: q,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::MultipartAbort {
+                    bucket: b(),
+                    upload_id: "u".into(),
+                    at: 0,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::PieceRelocated {
+                    chunk_id: [1; 16],
+                    slot: 3,
+                    locator: Some(loc()),
+                },
+                "slot 3",
+            ),
+            (RaftRequest::BucketPurge { bucket: b(), at: 0 }, "leader"),
+            (
+                RaftRequest::Restore {
+                    bucket: b(),
+                    prefix: String::new(),
+                    as_of: 0,
+                    at: 0,
+                },
+                "leader",
+            ),
+            (
+                RaftRequest::Retention {
+                    at: 0,
+                    uploads_before: 0,
+                    cold_before: 0,
+                    purge: vec![(b(), i64::MAX)],
+                },
+                "leader",
+            ),
+            (
+                RaftRequest::ColdMoved {
+                    slot: 3,
+                    moves: vec![([1; 16], loc())],
+                },
+                "slot 3",
+            ),
+            (RaftRequest::Noop, "leader"),
+            (
+                RaftRequest::SessionOpen {
+                    bucket: b(),
+                    session: [1; 16],
+                    nonce: [1; 32],
+                    reserved: 1,
+                    chunk_limit: 1,
+                    ttl_secs: 1,
+                    at: 0,
+                    quota: q,
+                    replaces: None,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::SessionAbort {
+                    session: [1; 16],
+                    at: 0,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::Commit {
+                    bucket: b(),
+                    key: "k".into(),
+                    meta: ObjectMeta::default(),
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: q,
+                    proof: proof(),
+                },
+                "member",
+            ),
+            (
+                RaftRequest::PartCommit {
+                    bucket: b(),
+                    upload_id: "u".into(),
+                    part: part(),
+                    quota: q,
+                    proof: proof(),
+                },
+                "member",
+            ),
+            (
+                RaftRequest::Liveness {
+                    reporter: 2,
+                    at: 0,
+                    entries: Vec::new(),
+                },
+                "server 2",
+            ),
+            (RaftRequest::FoundGroup { id: "g".into() }, "leader"),
+            (
+                RaftRequest::Charged {
+                    share: "s".into(),
+                    cap_bytes: 1,
+                    inner: Box::new(put()),
+                },
+                "member",
+            ),
+            (RaftRequest::GcDone { before: i64::MAX }, "leader"),
+            (
+                RaftRequest::DrainAdvice {
+                    reporter: 2,
+                    at: 0,
+                    disks: vec![4],
+                },
+                "server 2",
+            ),
+            (
+                RaftRequest::DeleteMoved {
+                    bucket: b(),
+                    key: "k".into(),
+                    at: 0,
+                },
+                "member",
+            ),
+            (
+                RaftRequest::PutIfMoved {
+                    inner: Box::new(put()),
+                },
+                "member",
+            ),
+            (
+                RaftRequest::Proposed {
+                    id: [1; 16],
+                    from: 2,
+                    at: 0,
+                    inner: Box::new(RaftRequest::GcDone { before: i64::MAX }),
+                },
+                "leader",
+            ),
+            (
+                RaftRequest::PurgeBucketPage {
+                    bucket: b(),
+                    at: 0,
+                    limit: 1,
+                },
+                "leader",
+            ),
+            (
+                RaftRequest::RetentionPage {
+                    at: 0,
+                    uploads_before: 0,
+                    cold_before: 0,
+                    purge: vec![(b(), i64::MAX)],
+                    limit: 1,
+                },
+                "leader",
+            ),
+            (
+                RaftRequest::RestorePage {
+                    bucket: b(),
+                    prefix: String::new(),
+                    as_of: 0,
+                    at: 0,
+                    after: None,
+                    limit: 1,
+                },
+                "leader",
+            ),
+        ]
+    }
+
+    /// K12-1 (TESTREVIEW27): every Raft entry variant says who may propose it, and
+    /// `/rpc/propose` holds a peer to it: a leader-only entry (a peer's GcDone { before:
+    /// i64::MAX }, a peer's Restore, a Retention purging everything) is refused from every peer,
+    /// a report is taken only from the server it names, a client's write only from a server of
+    /// the group; a share's write (Charged) and a move's late write (PutIfMoved) are their
+    /// inner write's. A kept quota exemption, a share's write into another bucket and an abort
+    /// of another server's session are refused where their facts are: stamp_quota
+    /// (`k12_1_a_peer_s_quota_exemption_is_not_kept`), share_write_fits
+    /// (`k12_1_a_share_s_write_stays_in_its_bucket_and_prefix`) and apply
+    /// (`k12_1_a_session_is_aborted_only_by_the_server_that_opened_it`).
+    #[test]
+    fn every_raft_entry_names_who_may_propose_it() {
+        let all = every_variant();
+        let mut seen: Vec<usize> = all.iter().map(|(r, _)| variant_index(r)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(
+            seen,
+            (0..=26).collect::<Vec<_>>(),
+            "one example of every variant"
+        );
+        for (req, who) in &all {
+            let kind = req.kind();
+            match *who {
+                "leader" => {
+                    for caller in [Some(1), Some(2), Some(3), Some(13)] {
+                        assert!(
+                            ask(caller, req).is_err(),
+                            "{kind} taken from a peer {caller:?}"
+                        );
+                    }
+                }
+                "slot 3" => {
+                    assert!(ask(Some(13), req).is_ok(), "{kind} from slot 3's node");
+                    assert!(ask(Some(2), req).is_err(), "{kind} from another node");
+                }
+                "server 2" => {
+                    assert!(ask(Some(2), req).is_ok(), "{kind} from n2 itself");
+                    assert!(ask(Some(3), req).is_err(), "{kind} from n3 about n2");
+                }
+                "member" => {
+                    assert!(ask(Some(2), req).is_ok(), "{kind} from a member");
+                    assert!(ask(Some(9), req).is_err(), "{kind} from another group's server");
+                    assert!(ask(None, req).is_err(), "{kind} from a key of no single node");
+                }
+                other => panic!("{other}"),
+            }
+        }
+    }
+
     #[test]
     fn a_flood_of_refused_requests_is_one_event_a_minute_per_caller_with_the_count() {
         let r = Refusals::default();

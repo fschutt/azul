@@ -2991,7 +2991,9 @@ impl RestoreTarget for Arc<Node> {
 
     async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
         let node: &Node = self;
-        // the operator's restore brings back what the drive held, whatever its quota is now
+        // the operator's restore brings back what the drive held, whatever its quota is now: on
+        // the leader, which keeps its own exemption; a server that is not the leader writes
+        // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
         let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
         if s.size > super::placed::ONE_ENTRY_BYTES {
             // more chunks than one Commit entry carries: written and committed in parts, as a

@@ -110,7 +110,7 @@ fn stamped(req: &mut RaftRequest) -> QuotaCheck {
 fn every_write_that_adds_bytes_is_logged_with_the_leader_s_quota() {
     let st = snap(vec![bucket("d-a", 1000), bucket("d-minus", -5)]);
     for mut req in writes("d-a", PROPOSED) {
-        stamp_quota(&mut req, &st, 0).expect("a known bucket");
+        stamp_quota(&mut req, &st, 0, false).expect("a known bucket");
         assert_eq!(
             stamped(&mut req),
             QuotaCheck::Enforce(StoredBytes(1000)),
@@ -118,7 +118,7 @@ fn every_write_that_adds_bytes_is_logged_with_the_leader_s_quota() {
         );
     }
     for mut req in writes("d-minus", PROPOSED) {
-        stamp_quota(&mut req, &st, 0).expect("a known bucket");
+        stamp_quota(&mut req, &st, 0, false).expect("a known bucket");
         assert_eq!(
             stamped(&mut req),
             QuotaCheck::Enforce(StoredBytes(0)),
@@ -133,9 +133,30 @@ fn every_write_that_adds_bytes_is_logged_with_the_leader_s_quota() {
 fn a_bucket_the_leader_does_not_know_is_refused_not_unlimited() {
     let st = snap(vec![bucket("d-a", 1000)]);
     for mut req in writes("d-gone", PROPOSED) {
-        let refused = stamp_quota(&mut req, &st, 0);
+        let refused = stamp_quota(&mut req, &st, 0, false);
         assert!(refused.is_err(), "{req:?}");
         assert!(refused.unwrap_err().contains("d-gone"));
+    }
+}
+
+/// K12-1: a write marked exempt from the quota (the off-site restore's) was logged so from any
+/// pinned server that forwarded it, so one server could write past every drive's quota. The
+/// leader keeps only its own exemption; a peer's write gets the bucket's quota.
+#[test]
+fn k12_1_a_peer_s_quota_exemption_is_not_kept() {
+    let st = snap(vec![bucket("d-a", 1000)]);
+    let restore = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    for mut req in writes("d-a", restore) {
+        stamp_quota(&mut req, &st, 0, true).expect("a known bucket");
+        assert_eq!(
+            stamped(&mut req),
+            QuotaCheck::Enforce(StoredBytes(1000)),
+            "K12-1: a peer's exemption is kept: {req:?}"
+        );
+    }
+    for mut req in writes("d-a", restore) {
+        stamp_quota(&mut req, &st, 0, false).expect("a known bucket");
+        assert_eq!(stamped(&mut req), restore, "the leader's own stays: {req:?}");
     }
 }
 
@@ -144,7 +165,7 @@ fn an_operator_s_exemption_stays_and_other_entries_carry_no_quota() {
     let st = snap(vec![bucket("d-a", 1000)]);
     let restore = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
     for mut req in writes("d-a", restore) {
-        stamp_quota(&mut req, &st, 0).expect("an exemption");
+        stamp_quota(&mut req, &st, 0, false).expect("an exemption");
         assert_eq!(stamped(&mut req), restore, "{req:?}");
     }
     let mut delete = RaftRequest::Delete {
@@ -154,7 +175,7 @@ fn an_operator_s_exemption_stays_and_other_entries_carry_no_quota() {
         if_match: None,
     };
     assert!(
-        stamp_quota(&mut delete, &st, 0).is_ok(),
+        stamp_quota(&mut delete, &st, 0, false).is_ok(),
         "a delete adds nothing"
     );
     assert!(delete.quota_mut().is_none());

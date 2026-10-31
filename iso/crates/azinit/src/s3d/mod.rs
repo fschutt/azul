@@ -547,10 +547,11 @@ impl Node {
             self.orphaned_share_bytes(bucket)
                 .saturating_add(self.retained_over(bucket))
         });
-        if stamp_quota(&mut req, &self.control.get().snap, orphaned).is_err() {
+        let from_peer = from != self.node_id;
+        if stamp_quota(&mut req, &self.control.get().snap, orphaned, from_peer).is_err() {
             // a bucket made a moment ago may be newer than this leader's last poll
             self.control.refresh_now().await;
-            stamp_quota(&mut req, &self.control.get().snap, orphaned)
+            stamp_quota(&mut req, &self.control.get().snap, orphaned, from_peer)
                 .map_err(ProposeError::Throttled)?;
         }
         // RF4: under its request id, with its proposer and the leader's time, once every node
@@ -2694,17 +2695,21 @@ async fn tls_loop(node: Arc<Node>) {
 
 /// The leader's quota stamp on a write that adds bytes: the bucket's quota from the control
 /// state less `orphaned` (what shares that are no longer live left in the bucket, the owner's
-/// now), replacing whatever the proposing node put there; an operator's exemption stays. A
-/// bucket the control state does not know is refused, never written unchecked.
+/// now), replacing whatever the proposing node put there. An operator's exemption (the
+/// off-site restore's) stays when this leader proposes the write itself; a peer's is the
+/// bucket's quota like any write (K12-1: no peer can show the leader the operator's order, and
+/// any pinned server could write past every quota with it). A bucket the control state does not
+/// know is refused, never written unchecked.
 pub fn stamp_quota(
     req: &mut RaftRequest,
     snap: &azlin_proto::control::ControlSnapshot,
     orphaned: u64,
+    from_peer: bool,
 ) -> Result<(), String> {
     let Some((bucket, quota)) = req.quota_mut() else {
         return Ok(());
     };
-    if matches!(quota, QuotaCheck::Exempt(_)) {
+    if matches!(quota, QuotaCheck::Exempt(_)) && !from_peer {
         return Ok(());
     }
     let row = snap
