@@ -14,6 +14,8 @@
 
 use std::path::Path;
 
+pub mod source;
+
 /// The command that regenerates every pin of the workspace (run in `iso/`).
 pub const REGENERATE: &str =
     "UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_";

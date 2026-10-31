@@ -47,7 +47,9 @@ pub struct TursoPlatform {
 
 /// The control tables a node reads (M10): its poll (blocks, nodes, keys, secrets, buckets, the
 /// signed rows it trusts), the release images it upgrades to, the cluster map, its TLS rows and its
-/// own renewed tokens. A statement of the node on another table is refused by Turso: add it here.
+/// own renewed tokens. A statement of the node on another table is refused by Turso. A pin (ARCH27
+/// RF12): `rf12_pin_node_token_tables` reads the tables from the node's SQL and fails until this
+/// and [`NODE_WRITES`] are exactly them; `UPDATE_PINS=1` writes both (iso/docs/TESTING.md "Pins").
 pub const NODE_READS: &[&str] = &[
     "master_generations",
     "nodes",
@@ -725,6 +727,326 @@ mod tests {
                 "{kept_away}"
             );
         }
+    }
+
+    /// The tables the node's SQL names (ARCH27 RF12, K9-11, C04's list half), read from the
+    /// node's shipped code: every string literal of azinit's modules (as the compiler walks them
+    /// from lib.rs and main.rs, `#[cfg(test)]` items left out) that starts like a statement, and
+    /// those of the azlin-proto items the node calls - a function or constant it names by its
+    /// module (`image::read_artifact`) or imports, a method it calls of a type it imports
+    /// (`TlsRequest`'s `.upsert()`). A table counts when control.sql has it.
+    mod node_sql {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::path::{Path, PathBuf};
+
+        use azlin_proto::pins::source::{self, Tok};
+
+        /// Statements of the node its token need not cover, and why: `(table, the statement's
+        /// start, why)`. Each one is still in the code (a stale line fails).
+        pub const NOT_THE_TOKENS: &[(&str, &str, &str)] = &[
+            (
+                "buckets",
+                "insert or replace into buckets(",
+                "s3-tests' CreateBucket hook: dev builds only (auth::test_hooks), whose stacks give the nodes a full token",
+            ),
+            (
+                "buckets",
+                "update buckets set deleted_at = ? where name = ?",
+                "s3-tests' DeleteBucket hook: the same",
+            ),
+        ];
+
+        pub fn iso() -> PathBuf {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+        }
+
+        /// control.sql's tables.
+        pub fn known() -> BTreeSet<String> {
+            azlin_proto::hrana::schema_columns(crate::SCHEMA_SQL)
+                .into_iter()
+                .map(|(t, _, _)| t)
+                .collect()
+        }
+
+        /// `(reads, writes)` of one statement: `into` / `update` / `delete from` a known table
+        /// write it, `from` / `join` read it. Not a statement (no select, insert, update, delete,
+        /// replace or with first): nothing.
+        pub fn tables_of(stmt: &str, known: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+            let low = stmt.trim().to_ascii_lowercase();
+            let first = low.split_whitespace().next().unwrap_or("");
+            if !["select", "insert", "update", "delete", "replace", "with"].contains(&first)
+                || low.split_whitespace().nth(1).is_none()
+            {
+                return (Vec::new(), Vec::new());
+            }
+            let words: Vec<&str> = low
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .collect();
+            let (mut reads, mut writes) = (Vec::new(), Vec::new());
+            let table = |k: usize| {
+                words
+                    .get(k)
+                    .filter(|w| known.contains(**w))
+                    .map(|w| w.to_string())
+            };
+            let mut k = 0;
+            while k < words.len() {
+                match words[k] {
+                    "into" | "update" => writes.extend(table(k + 1)),
+                    "delete" if words.get(k + 1) == Some(&"from") => {
+                        writes.extend(table(k + 2));
+                        k += 2;
+                        continue;
+                    }
+                    "from" | "join" => reads.extend(table(k + 1)),
+                    _ => {}
+                }
+                k += 1;
+            }
+            (reads, writes)
+        }
+
+        /// The node's statements: `(the statement, where it is)`.
+        pub fn statements() -> Vec<(String, String)> {
+            let iso = iso();
+            let azinit = iso.join("crates/azinit/src");
+            let mut node = source::modules(&azinit.join("lib.rs"));
+            node.extend(source::modules(&azinit.join("main.rs")));
+            let mut out = Vec::new();
+            let mut all: Vec<Tok> = Vec::new();
+            for m in &node {
+                let at = m
+                    .file
+                    .strip_prefix(&iso)
+                    .unwrap_or(&m.file)
+                    .display()
+                    .to_string();
+                for t in &m.toks {
+                    if let Tok::Str(s) = t {
+                        out.push((s.clone(), at.clone()));
+                    }
+                }
+                all.extend(m.toks.iter().cloned());
+            }
+            let known = known();
+            let is_sql = |s: &str| {
+                let (r, w) = tables_of(s, &known);
+                !r.is_empty() || !w.is_empty()
+            };
+            let uses: Vec<Vec<String>> = source::uses(&all)
+                .into_iter()
+                .filter(|u| u.first().is_some_and(|f| f == "azlin_proto"))
+                .collect();
+            let imported = |module: &[String], name: &str| {
+                uses.iter().any(|u| {
+                    module.iter().all(|seg| u.contains(seg)) && u.iter().any(|x| x == name)
+                })
+            };
+            for m in source::modules(&iso.join("crates/azlin-proto/src/lib.rs")) {
+                if m.path.first().is_some_and(|p| p == "pins") {
+                    continue;
+                }
+                let last = m.path.last().map(String::as_str).unwrap_or("azlin_proto");
+                for item in source::items(&m.toks) {
+                    if !item.strings().any(|s| is_sql(s)) {
+                        continue;
+                    }
+                    let called = match &item.owner {
+                        None => {
+                            source::has_path(&all, last, &item.name)
+                                || imported(&m.path, &item.name)
+                        }
+                        Some(ty) => {
+                            (imported(&m.path, ty) || source::has_path(&all, last, ty))
+                                && (source::calls_method(&all, &item.name)
+                                    || source::has_path(&all, ty, &item.name))
+                        }
+                    };
+                    if called {
+                        let at = format!(
+                            "azlin-proto {}::{}{}",
+                            m.path.join("::"),
+                            item.owner
+                                .as_ref()
+                                .map(|o| format!("{o}::"))
+                                .unwrap_or_default(),
+                            item.name
+                        );
+                        out.extend(item.strings().map(|s| (s.to_string(), at.clone())));
+                    }
+                }
+            }
+            out
+        }
+
+        /// What the node reads (and does not write) and what it writes, each table with where;
+        /// the statements of [`NOT_THE_TOKENS`] left out, and those found.
+        #[allow(clippy::type_complexity)]
+        pub fn node_tables() -> (
+            BTreeMap<String, BTreeSet<String>>,
+            BTreeMap<String, BTreeSet<String>>,
+            BTreeSet<usize>,
+        ) {
+            let known = known();
+            let (mut reads, mut writes) = (BTreeMap::new(), BTreeMap::new());
+            let mut exempted = BTreeSet::new();
+            for (stmt, at) in statements() {
+                let (r, w) = tables_of(&stmt, &known);
+                let low = stmt.trim().to_ascii_lowercase();
+                for t in w {
+                    if let Some(i) = NOT_THE_TOKENS
+                        .iter()
+                        .position(|(table, start, _)| *table == t && low.starts_with(start))
+                    {
+                        exempted.insert(i);
+                        continue;
+                    }
+                    writes
+                        .entry(t)
+                        .or_insert_with(BTreeSet::new)
+                        .insert(at.clone());
+                }
+                for t in r {
+                    reads
+                        .entry(t)
+                        .or_insert_with(BTreeSet::new)
+                        .insert(at.clone());
+                }
+            }
+            reads.retain(|t, _| !writes.contains_key(t));
+            (reads, writes, exempted)
+        }
+
+        /// A table list as upkeep.rs holds it (rustfmt's layout).
+        pub fn rust_list(tables: &BTreeSet<String>) -> String {
+            let mut s = String::from("&[\n");
+            for t in tables {
+                s.push_str(&format!("    {t:?},\n"));
+            }
+            s.push(']');
+            s
+        }
+
+        pub fn upkeep_rs() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/upkeep.rs")
+        }
+    }
+
+    /// The pin (ARCH27 RF12, K9-11, C04): [`NODE_READS`] and [`NODE_WRITES`] are exactly the
+    /// tables the node's SQL reads and writes. A statement on a table the token does not grant is
+    /// refused by Turso in production only (the local stack's node tokens are full ones), and a
+    /// grant no statement uses is access the node does not need. `UPDATE_PINS=1` writes both
+    /// lists, sorted.
+    #[test]
+    fn rf12_pin_node_token_tables() {
+        use std::collections::BTreeSet;
+        let (reads, writes, exempted) = node_sql::node_tables();
+        // the scan found the node's own statements (an empty scan passes nothing)
+        assert!(
+            writes.contains_key("node_status")
+                && writes.contains_key("node_events")
+                && reads.contains_key("block_secrets"),
+            "the scan of the node's code found no statements: {reads:?} {writes:?}"
+        );
+        assert_eq!(
+            exempted.len(),
+            node_sql::NOT_THE_TOKENS.len(),
+            "every line of NOT_THE_TOKENS is still a statement of the node: {exempted:?}"
+        );
+        let want_reads: BTreeSet<String> = reads.keys().cloned().collect();
+        let want_writes: BTreeSet<String> = writes.keys().cloned().collect();
+        let have_reads: BTreeSet<String> = NODE_READS.iter().map(|t| t.to_string()).collect();
+        let have_writes: BTreeSet<String> = NODE_WRITES.iter().map(|t| t.to_string()).collect();
+        if (&have_reads, &have_writes) == (&want_reads, &want_writes) {
+            return;
+        }
+        if azlin_proto::pins::updating() {
+            let file = node_sql::upkeep_rs();
+            azlin_proto::pins::rust_const(&file, "NODE_READS", &node_sql::rust_list(&want_reads));
+            azlin_proto::pins::rust_const(&file, "NODE_WRITES", &node_sql::rust_list(&want_writes));
+            return;
+        }
+        let mut why = Vec::new();
+        for (t, at) in &writes {
+            if !have_writes.contains(t) {
+                why.push(format!(
+                    "the node writes {t} ({at:?}): NODE_WRITES lacks it"
+                ));
+            }
+        }
+        for (t, at) in &reads {
+            if !have_reads.contains(t) {
+                why.push(format!("the node reads {t} ({at:?}): NODE_READS lacks it"));
+            }
+        }
+        for t in have_reads.difference(&want_reads) {
+            why.push(format!(
+                "NODE_READS grants {t}, which no statement of the node reads only"
+            ));
+        }
+        for t in have_writes.difference(&want_writes) {
+            why.push(format!(
+                "NODE_WRITES grants {t}, which no statement of the node writes"
+            ));
+        }
+        panic!(
+            "the node token's tables are not the node's SQL's (regenerate: {}):\n{}",
+            azlin_proto::pins::REGENERATE,
+            why.join("\n")
+        );
+    }
+
+    /// K9-11: a table the node's SQL writes is one its token may write. `buckets` is written by
+    /// the s3-tests hooks alone (dev builds), named in `NOT_THE_TOKENS`; any other write of a
+    /// read-only table fails here. The statement parser: writes, reads, and not a statement.
+    #[test]
+    fn k9_11_the_node_writes_only_tables_its_token_may_write() {
+        let known = node_sql::known();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            node_sql::tables_of(
+                "insert into node_events(node_id) select id from nodes where id = ?",
+                &known
+            ),
+            (s(&["nodes"]), s(&["node_events"]))
+        );
+        assert_eq!(
+            node_sql::tables_of(
+                "insert into tls_requests(node_id) values(?) on conflict(node_id) do update set names = excluded.names",
+                &known
+            ),
+            (s(&[]), s(&["tls_requests"])),
+            "an upsert's `do update set` names no table"
+        );
+        assert_eq!(
+            node_sql::tables_of("delete from node_logs where at < ?", &known),
+            (s(&[]), s(&["node_logs"])),
+            "a delete's table is a write, not a read"
+        );
+        assert_eq!(
+            node_sql::tables_of("select the newest from nodes for the page", &known).1,
+            s(&[])
+        );
+        assert_eq!(
+            node_sql::tables_of("updated from nodes", &known),
+            (s(&[]), s(&[])),
+            "not a statement"
+        );
+        let (_, writes, _) = node_sql::node_tables();
+        let refused: Vec<&String> = writes
+            .keys()
+            .filter(|t| !NODE_WRITES.contains(&t.as_str()))
+            .collect();
+        assert!(
+            refused.is_empty(),
+            "the node writes tables its token may not: {refused:?} ({writes:?})"
+        );
+        assert!(
+            !writes.contains_key("buckets"),
+            "the node writes buckets outside the dev hooks: {:?}",
+            writes.get("buckets")
+        );
     }
 
     #[test]

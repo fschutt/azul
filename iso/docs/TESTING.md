@@ -188,6 +188,7 @@ written only where the rule allows it; otherwise its test fails and says what to
 |---|---|---|---|
 | control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line |
 | the azul contract | `AZUL_CONTRACT` (`contract`, `fixtures`, `commit`) | `rf12_pin_azul_contract` (azlin-proto) | the version and fixtures digest of the contract this build compiled from `../azul`; `commit` an azul commit that holds exactly that `examples/azlin-contract` and is pushed (a remote branch holds it). The pinned commit stays while it fits; else the checkout's HEAD or upstream is taken. An unpushed contract change cannot be pinned: push it in azul first |
+| the node token's tables | `NODE_READS`, `NODE_WRITES` in `crates/azlin-token/src/upkeep.rs` | `rf12_pin_node_token_tables` (azlin-token) | exactly the control.sql tables the node's SQL reads and writes: the string literals of azinit's shipped modules and of the azlin-proto items the node calls (`azlin_proto::pins::source` reads them). A dev-only statement the token need not cover is named, with why, in the test's `NOT_THE_TOKENS` |
 
 ## CI
 

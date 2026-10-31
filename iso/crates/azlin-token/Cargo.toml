@@ -35,6 +35,8 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
+# the pins the tests regenerate with UPDATE_PINS=1 (ARCH27 RF12)
+azlin-proto = { workspace = true, features = ["pins"] }
 # the tests' RSA (EBANX's notifications and JWS), against the vectors in iso/fixtures/rsa; the hosts use
 # aws-lc natively and WebCrypto in the Worker. Already in the lock (blind-rsa-signatures uses this rsa).
 rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "encoding"] }
