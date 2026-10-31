@@ -945,3 +945,16 @@ fn n19_the_newest_daily_report_page_reaches_the_facts() {
     assert!(DAILY_SQL.contains("from pages") && DAILY_SQL.contains("kind = ?"));
     assert_eq!(Class::DailyReport.id(), "daily-report");
 }
+
+/// M40: the outside-in probe asks each block's endpoint's /health, its trailing slash or none.
+#[test]
+fn m40_a_blocks_probe_asks_its_endpoint_health() {
+    assert_eq!(
+        probe_url("https://b1.s3.azlin.io/"),
+        "https://b1.s3.azlin.io/health"
+    );
+    assert_eq!(
+        probe_url(" http://127.0.0.1:9000 "),
+        "http://127.0.0.1:9000/health"
+    );
+}

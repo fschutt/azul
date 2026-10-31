@@ -1743,3 +1743,55 @@ fn n19_the_daily_report_notice_goes_out_once_a_day_from_seven() {
     f.nodes.clear();
     assert!(!keys(&f).iter().any(|k| k == "daily-report"));
 }
+
+/// ENTERPRISE27 M40: nobody asked the blocks' addresses from outside: servers that report fine
+/// behind a broken load balancer, DNS record or firewall paged nothing. The watcher's probe of a
+/// block's address that failed in two runs in a row pages critical; one lost answer pages nobody,
+/// an answer ends it, a run without a probe keeps what the last one found.
+#[test]
+fn m40_a_block_address_that_does_not_answer_from_outside_pages() {
+    let mut f = healthy(2, 1);
+    f.blocks[0].probe = Some(false);
+    let marks = advance_marks(&mut f, &[]);
+    assert_eq!(f.blocks[0].unreachable_since, Some(NOW), "first failure");
+    assert!(keys(&f).is_empty(), "one failed run pages nobody");
+    let mut g = later(&f, 5 * MIN);
+    g.blocks[0].probe = Some(false);
+    let marks2 = advance_marks(&mut g, &marks);
+    assert_eq!(
+        g.blocks[0].unreachable_since,
+        Some(NOW),
+        "since the first failure"
+    );
+    assert_eq!(keys(&g), strings(&["endpoint-unreachable:b1"]));
+    let r = Class::EndpointUnreachable.rule();
+    assert_eq!(
+        (r.severity, r.subject),
+        (Severity::Critical, SubjectKind::Block)
+    );
+    // a run that could not probe keeps the failure
+    let mut h = later(&g, 5 * MIN);
+    h.blocks[0].probe = None;
+    let marks3 = advance_marks(&mut h, &marks2);
+    assert_eq!(keys(&h), strings(&["endpoint-unreachable:b1"]));
+    // an answer ends it, and its mark goes
+    let mut k = later(&h, 5 * MIN);
+    k.blocks[0].probe = Some(true);
+    let marks4 = advance_marks(&mut k, &marks3);
+    assert!(keys(&k).is_empty(), "{:?}", keys(&k));
+    assert!(
+        !marks4.iter().any(|m| m.key.starts_with(PROBE_MARK)),
+        "{marks4:?}"
+    );
+    // a block that is down pages block-down; its silent address says nothing more
+    let mut d = g.clone();
+    for n in d.nodes.iter_mut() {
+        n.reported_at = Some(NOW - DAY);
+    }
+    let k = keys(&d);
+    assert!(k.iter().any(|x| x == "block-down:b1"), "{k:?}");
+    assert!(
+        !k.iter().any(|x| x.starts_with("endpoint-unreachable")),
+        "{k:?}"
+    );
+}

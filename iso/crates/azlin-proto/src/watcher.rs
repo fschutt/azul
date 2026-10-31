@@ -582,6 +582,9 @@ pub fn facts_from(
                         p99_min_ms: r.opt_i64("p99_min").unwrap_or(0),
                         samples: r.i64("samples"),
                     }),
+                // the run's probes come in after the facts (run_once_probed)
+                probe: None,
+                unreachable_since: None,
             }
         })
         .collect();
@@ -867,6 +870,37 @@ pub async fn run_once<H: HttpPost>(
     now: i64,
     down_secs: Option<i64>,
 ) -> Result<Outcome, HranaError> {
+    run_once_probed(db, now, down_secs, &[]).await
+}
+
+/// The blocks' addresses the watcher probes from outside (M40): `(block id, endpoint)` of every
+/// block with one.
+pub async fn probe_targets<H: HttpPost>(db: &Client<H>) -> Result<Vec<(i64, String)>, HranaError> {
+    Ok(db
+        .query("select id, endpoint from blocks order by id", vec![])
+        .await?
+        .iter()
+        .filter_map(|r| {
+            let e = r.opt_str("endpoint")?;
+            let e = e.trim().trim_end_matches('/');
+            (!e.is_empty()).then(|| (r.i64("id"), e.to_string()))
+        })
+        .collect())
+}
+
+/// The URL a block's outside-in probe asks (`<endpoint>/health`, the S3 port's own check).
+pub fn probe_url(endpoint: &str) -> String {
+    format!("{}/health", endpoint.trim().trim_end_matches('/'))
+}
+
+/// [`run_once`] with this run's outside-in probes (`(block id, answered)`, M40): a block's
+/// address that did not answer in two runs in a row pages `endpoint-unreachable`.
+pub async fn run_once_probed<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
+    down_secs: Option<i64>,
+    probes: &[(i64, bool)],
+) -> Result<Outcome, HranaError> {
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let mut out = Outcome::default();
     let tables = read_tables(db, now).await?;
@@ -874,6 +908,9 @@ pub async fn run_once<H: HttpPost>(
     out.problems.extend(conditions_problems(&tables));
     let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
     let mut facts = facts_from(&tables, now, down_secs, own_token);
+    for b in facts.blocks.iter_mut() {
+        b.probe = probes.iter().find(|(id, _)| *id == b.id).map(|(_, ok)| *ok);
+    }
     let sql = "select key, tag, value, at from alert_marks";
     let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let new_marks = alerts::advance_marks(&mut facts, &marks);

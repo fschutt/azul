@@ -180,12 +180,45 @@ async fn send_mail(env: &Env, from: &str, to: &str, n: &Notice) -> bool {
     }
 }
 
+/// How long one outside-in probe of a block's address may take (M40).
+const PROBE_SECS: u64 = 10;
+
+/// Each block's address asked from Cloudflare's network (`GET <endpoint>/health`, ENTERPRISE27
+/// M40): whether it answered 2xx within [`PROBE_SECS`]. A block whose address did not answer in
+/// two runs in a row pages `endpoint-unreachable`. A failed read of the blocks probes nothing.
+async fn probes(db: &Client<WorkerHttp>) -> Vec<(i64, bool)> {
+    let targets = match watcher::probe_targets(db).await {
+        Ok(t) => t,
+        Err(e) => {
+            console_error!("watcher: the blocks to probe did not read: {e}");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::with_capacity(targets.len());
+    for (id, endpoint) in targets {
+        let url = watcher::probe_url(&endpoint);
+        let ask = async {
+            let req = Request::new(&url, Method::Get).ok()?;
+            let resp = Fetch::Request(req).send().await.ok()?;
+            Some((200..300).contains(&resp.status_code()))
+        };
+        let timer = Delay::from(std::time::Duration::from_secs(PROBE_SECS));
+        let ok = watcher::before(ask, timer).await.flatten().unwrap_or(false);
+        if !ok {
+            console_error!("watcher: block {id}'s address did not answer its /health");
+        }
+        out.push((id, ok));
+    }
+    out
+}
+
 /// One run: the rules, the notices, what went out. `Ok(true)` when every due notice went out and
 /// every rule could look.
 async fn run(env: &Env) -> std::result::Result<bool, String> {
     let db = db(env)?;
     let down_secs = setting(env, "DOWN_SECS").and_then(|v| v.parse().ok());
-    let out = watcher::run_once(&db, now(), down_secs)
+    let probed = probes(&db).await;
+    let out = watcher::run_once_probed(&db, now(), down_secs, &probed)
         .await
         .map_err(|e| format!("run: {e}"))?;
     for p in &out.problems {

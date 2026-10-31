@@ -105,6 +105,7 @@ pub enum Class {
     DisksMissing,
     S3Errors,
     S3Latency,
+    EndpointUnreachable,
 }
 
 impl Class {
@@ -164,6 +165,7 @@ impl Class {
         Class::DisksMissing,
         Class::S3Errors,
         Class::S3Latency,
+        Class::EndpointUnreachable,
     ];
 
     /// The class's entry in the text table.
@@ -1007,6 +1009,19 @@ pub static RULES: [Rule; 54] = [
         clear_secs: 0,
         event: false,
     },
+    Rule {
+        class: Class::EndpointUnreachable,
+        id: "endpoint-unreachable",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block}'s address does not answer from the internet",
+        cleared: "block {block}'s address answers from the internet again",
+        todo: "Customers cannot reach the block although its servers may report fine: the watcher's GET of the block's address /health failed twice in a row. Check the load balancer's pool and the DNS records (`azctl lb status`), the servers' firewall (`azctl firewall status`) and their certificates (`azctl cert status`).",
+        when: "the watcher's GET of the block's endpoint /health, from Cloudflare's network, failed in two runs in a row (4 minutes or more)",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1212,6 +1227,11 @@ pub struct BlockFacts {
     pub move_frozen_since: Option<i64>,
     /// What the block's customers saw over the last [`S3_WINDOW_SECS`]; none without a sample.
     pub s3: Option<S3Window>,
+    /// This run's outside-in probe of the block's address (`GET <endpoint>/health` from the
+    /// watcher): answered or not; none when not probed (M40).
+    pub probe: Option<bool>,
+    /// Since when the block's address has not answered ([`advance_marks`] from the probe marks).
+    pub unreachable_since: Option<i64>,
 }
 
 /// A block's S3 answers over [`S3_WINDOW_SECS`] (`block_stats`, the leader's 5-minute samples).
@@ -1485,6 +1505,12 @@ pub const DROPPED_MARK: &str = "dropped:n";
 pub const REPAIR_MARK: &str = "repair:n";
 /// The key of the mark that remembers the last [`Class::More`] notice.
 pub const MORE_MARK: &str = "more";
+/// The key prefix of a block's outside-in probe mark (`probe:b<block>`): since when its address
+/// has not answered (ENTERPRISE27 M40).
+pub const PROBE_MARK: &str = "probe:b";
+/// A block address that has not answered the watcher this long pages (`endpoint-unreachable`):
+/// two runs in a row of the 5-minute cron, so one lost request pages nobody.
+pub const PROBE_FAIL_SECS: i64 = 4 * 60;
 
 /// The marks after this run, and the times they give `facts`' nodes (`logs_dropped_at`,
 /// `repair_progress_at`). Marks of other keys pass through.
@@ -1493,9 +1519,32 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
     let find = |key: &str| marks.iter().find(|m| m.key == key);
     let mut out: Vec<Mark> = marks
         .iter()
-        .filter(|m| !m.key.starts_with(DROPPED_MARK) && !m.key.starts_with(REPAIR_MARK))
+        .filter(|m| {
+            !m.key.starts_with(DROPPED_MARK)
+                && !m.key.starts_with(REPAIR_MARK)
+                && !m.key.starts_with(PROBE_MARK)
+        })
         .cloned()
         .collect();
+    for b in facts.blocks.iter_mut() {
+        // the outside-in probe (M40): since when it fails; an answer ends it, no probe keeps it
+        let key = format!("{PROBE_MARK}{}", b.id);
+        let prev = find(&key);
+        let since = match b.probe {
+            Some(true) => None,
+            Some(false) => Some(prev.map_or(now, |p| p.at)),
+            None => prev.map(|p| p.at),
+        };
+        if let Some(at) = since {
+            out.push(Mark {
+                key,
+                tag: String::new(),
+                value: 0,
+                at,
+            });
+        }
+        b.unreachable_since = since;
+    }
     for n in facts.nodes.iter_mut() {
         // the boot's dropped log lines only ever grow within a boot; growth since the last run is
         // a fresh drop, and the first look at a node only remembers its count
@@ -1571,7 +1620,13 @@ pub fn evaluate(facts: &Facts) -> Vec<Alert> {
                 out.push(Alert::of_block(class, b.id));
             }
         }
-        out.extend(block_alerts(facts, b));
+        // a block that is down explains why its address does not answer (M40): one notice
+        let down = blocks_down.contains(&b.id);
+        out.extend(
+            block_alerts(facts, b)
+                .into_iter()
+                .filter(|a| !(down && a.class == Class::EndpointUnreachable)),
+        );
     }
     for n in &facts.nodes {
         out.extend(node_alerts(facts, n, blocks_down.contains(&n.block_id)));
@@ -1630,6 +1685,10 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     if b.s3.is_some_and(|w| w.slow()) {
         out.push(Alert::of_block(Class::S3Latency, b.id));
+    }
+    // its address from the internet (M40), after two failed runs in a row
+    if lasted(b.unreachable_since, PROBE_FAIL_SECS) {
+        out.push(Alert::of_block(Class::EndpointUnreachable, b.id));
     }
     out
 }
