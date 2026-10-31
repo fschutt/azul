@@ -33,15 +33,29 @@ enum Col {
     Revoked,
     /// B's share of A's folder `shared/`, naming A's keys outside it.
     Share,
+    /// A credential never issued: A's own with its session token rewritten to name B's bucket
+    /// (the MAC no block secret makes), asked on B's bucket.
+    Forged,
+    /// B's long-lived key (`AZK...`, a separate code path from the temporary credentials), asked
+    /// on A's bucket.
+    OtherKey,
+    /// A member's read-only credential of A: it reads, and a write is told to refresh.
+    ReadOnly,
+    /// B's share credentials after A ended the share (asked after the table, by the step that
+    /// ends it).
+    RevokedShare,
 }
 
 /// The columns a stranger asks with, in the order they run; the drive's own runs after them.
-const REFUSALS: [Col; 5] = [
+const REFUSALS: [Col; 8] = [
     Col::Other,
     Col::NoCreds,
     Col::Expired,
     Col::Revoked,
     Col::Share,
+    Col::Forged,
+    Col::OtherKey,
+    Col::ReadOnly,
 ];
 
 /// One row: an S3 operation, as the node serves it.
@@ -124,6 +138,23 @@ fn want(op: Op, col: Col) -> Option<Want> {
         Col::Other | Col::NoCreds => Want::Denied,
         Col::Expired => Want::Named("session_expired"),
         Col::Revoked => Want::Named("credentials_revoked"),
+        // "invalid session token": a token no block secret signed names nothing
+        Col::Forged => Want::Denied,
+        // another tenant's key names its own bucket; a ListBuckets of it is its own
+        Col::OtherKey if op == ListBuckets => return None,
+        Col::OtherKey => Want::Denied,
+        Col::ReadOnly => match op {
+            // the copy's source is the other drive's, and tagging is not served: neither says
+            // anything about the credential's permission
+            CopyFromElsewhere | PutObjectTagging => return None,
+            ListBuckets | HeadBucket | ListObjectsV2 | ListObjects | ListMultipartUploads
+            | HeadObject | GetObject | PresignedGet | ListParts => Want::Status(200),
+            GetObjectRange => Want::Status(206),
+            // a member's read-only credential minted while the drive took no writes: refresh
+            _ => Want::Named("credentials_stale"),
+        },
+        Col::RevokedShare if op == ListBuckets => return None,
+        Col::RevokedShare => Want::Named("credentials_revoked"),
         Col::Share => match op {
             // a share's credential names its owner's bucket; what it holds is its own
             ListBuckets | HeadBucket => Want::Status(200),
@@ -220,6 +251,14 @@ struct State {
     revoked: Option<Credentials>,
     /// B's share of A's `shared/`.
     share: Option<Credentials>,
+    /// The share's id, which the step after the table ends.
+    share_id: String,
+    /// A's credentials with a token rewritten to B's bucket ([`Col::Forged`]).
+    forged: Option<Credentials>,
+    /// B's long-lived key ([`Col::OtherKey`]): no session token.
+    other_key: Option<Credentials>,
+    /// A member's read-only credential of A ([`Col::ReadOnly`]).
+    read_only: Option<Credentials>,
 }
 
 /// The same request with no signature: the auth headers dropped, a presigned URL's query too.
@@ -355,10 +394,27 @@ fn cell(st: &State, op: Op, col: Col, now: i64) -> Result<SignedRequest, String>
             req(&c, &b.fx, (a.bucket.as_str(), &a.fx))
         }
         Col::NoCreds => anonymous(req(&own, &a.fx, (b.bucket.as_str(), &b.fx))),
-        Col::Expired | Col::Revoked | Col::Share => {
+        Col::Forged => {
+            let creds = st
+                .forged
+                .as_ref()
+                .ok_or("no forged credentials (an earlier check failed)")?;
+            let mut c = a.with(creds);
+            c.bucket = b.bucket.clone();
+            c.endpoint = b.endpoint.clone();
+            req(&c, &b.fx, (a.bucket.as_str(), &a.fx))
+        }
+        Col::Expired
+        | Col::Revoked
+        | Col::Share
+        | Col::OtherKey
+        | Col::ReadOnly
+        | Col::RevokedShare => {
             let creds = match col {
                 Col::Expired => st.expired.as_ref(),
                 Col::Revoked => st.revoked.as_ref(),
+                Col::OtherKey => st.other_key.as_ref(),
+                Col::ReadOnly => st.read_only.as_ref(),
                 _ => st.share.as_ref(),
             }
             .ok_or_else(|| format!("no {col:?} credentials (an earlier check failed)"))?;
@@ -694,13 +750,72 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             if !ok {
                 return Err(format!("the share's first write: {}", r.0));
             }
+            // a credential never issued: A's own, its token rewritten to name B's bucket
+            let own = a.creds.clone().ok_or("A has no credentials")?;
+            let (blk, word, _) = creds::parse_access_key_id(&own.access_key_id)
+                .map_err(|e| format!("A's key id: {e:?}"))?;
+            let masters = ctl.token_masters().map_err(|e| e.to_string())?;
+            let mine = masters
+                .iter()
+                .find_map(|m| {
+                    let secret = creds::derive_block_secret(&m.key, blk, word);
+                    creds::verify(&secret, &own.access_key_id, &own.session_token, now).ok()
+                })
+                .ok_or("A's credentials verify under no token master held here")?;
+            let rewritten = creds::Principal {
+                drive: b.id.clone(),
+                bucket: b.bucket.clone(),
+                ..mine
+            };
+            let fake = creds::issue(&[0x5a; 32], &rewritten);
+            let forged = Credentials {
+                session_token: fake.session_token,
+                ..own
+            };
+            // B's long-lived key, working on B's bucket before it is asked on A's
+            let path = format!("/v1/drives/{}/keys", b.id);
+            let body = json!({"perms": "rw", "expires_days": 1});
+            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(&b.token)).await?;
+            if code != 201 {
+                return Err(format!("B's long-lived key: {code} {v}"));
+            }
+            let other_key = Credentials {
+                access_key_id: v["access_key_id"].as_str().unwrap_or("").into(),
+                secret_access_key: v["secret_access_key"].as_str().unwrap_or("").into(),
+                session_token: String::new(),
+                expires_at: 0,
+            };
+            let kb = b.with(&other_key);
+            let bkey = b.fx.key("obj.txt");
+            let (ok, r) = until(t, 90, || kb.head_object((t.now)(), &bkey), |r| r.0 == 200).await?;
+            if !ok {
+                return Err(format!("B's long-lived key on B's bucket: {}", r.0));
+            }
+            // a member's read-only credential of A, reading before the table asks it to write
+            let read_only = ctl.issue_creds(
+                &master,
+                cur.block,
+                &a.bucket,
+                &a.id,
+                Perms::Ro,
+                Some("iso-read-only".into()),
+            );
+            let ro = a.with(&read_only);
+            let (ok, r) = until(t, 30, || ro.head_object((t.now)(), &key), |r| r.0 == 200).await?;
+            if !ok {
+                return Err(format!("the read-only credential reads: {}", r.0));
+            }
             // the table's listings and the untouched check see iso/ only
             if let Ok(mut g) = st.lock() {
                 g.expired = Some(expired);
                 g.revoked = Some(revoked);
                 g.share = Some(share);
+                g.share_id = sid;
+                g.forged = Some(forged);
+                g.other_key = Some(other_key);
+                g.read_only = Some(read_only);
             }
-            Ok("expired, revoked and share credentials ready".into())
+            Ok("expired, revoked, share, forged, another tenant's key and read-only credentials ready".into())
         },
     )
     .await;
@@ -717,7 +832,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 }
             }
             if wrong.is_empty() {
-                Ok("other drive, no credentials, expired, revoked, share".into())
+                Ok("other drive, no credentials, expired, revoked, share, forged, another tenant's key, read-only".into())
             } else {
                 Err(wrong.join("; "))
             }
@@ -732,6 +847,51 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             let a = untouched(t, &cur.a).await?;
             let b = untouched(t, &cur.b).await?;
             Ok(format!("{a}; {b}"))
+        },
+    )
+    .await;
+
+    s.run(
+        "a share its owner ended: its credentials are refused as revoked on every operation",
+        || async {
+            let cur = get().map_err(|e| e.to_string())?;
+            let (a, share) = (&cur.a, cur.share.as_ref().ok_or("no share credentials")?);
+            let path = format!("/v1/drives/{}/shares/{}", a.id, cur.share_id);
+            let (code, v) = call(
+                &t.http,
+                token_url,
+                "DELETE",
+                &path,
+                json!({}),
+                Some(&a.token),
+            )
+            .await?;
+            if code != 200 {
+                return Err(format!("ending the share: {code} {v}"));
+            }
+            // the nodes take the revocation at their next poll
+            let sc = a.with(share);
+            let revoked = |r: &Reply| header(&r.1, "x-azlin-error") == Some("credentials_revoked");
+            let (ok, r) = until(
+                t,
+                90,
+                || sc.head_object((t.now)(), "shared/in.txt"),
+                revoked,
+            )
+            .await?;
+            if !ok {
+                return Err(format!("the ended share still reads: {}", r.0));
+            }
+            let mut wrong = Vec::new();
+            for op in OPS {
+                if let Some(w) = ask(t, &cur, op, Col::RevokedShare).await? {
+                    wrong.push(format!("{op:?}: {w}"));
+                }
+            }
+            if !wrong.is_empty() {
+                return Err(wrong.join("; "));
+            }
+            untouched(t, &cur.a).await
         },
     )
     .await;
