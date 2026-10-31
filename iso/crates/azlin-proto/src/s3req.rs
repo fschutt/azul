@@ -7,12 +7,27 @@ use crate::creds::Credentials;
 use crate::sigv4::{self, SigningParams, EMPTY_SHA256};
 use crate::time::amz_date;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SignedRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// Shown without what signs it: the headers by name only (`authorization`, the session token in
+/// `x-amz-security-token`), the URL through the scrubber's secret rules (a presigned URL's
+/// signature and token), the body by its length (ARCH27 RF10).
+impl std::fmt::Debug for SignedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("SignedRequest")
+            .field("method", &self.method)
+            .field("url", &crate::scrub::scrub_secrets(&self.url))
+            .field("headers", &names)
+            .field("body", &self.body.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -556,6 +571,37 @@ mod tests {
             crate::hex(&md5_digest(b"The quick brown fox jumps over the lazy dog")),
             "9e107d9d372bb6826bd81d3542a419d6"
         );
+    }
+
+    /// ARCH27 RF10: a signed request's derived `Debug` printed the session token (its header)
+    /// and a presigned URL's signature and token. Neither shows now; the header names do.
+    #[test]
+    fn k11_a_signed_requests_debug_shows_no_token_and_no_signature() {
+        let creds = Credentials {
+            access_key_id: "AZTX".into(),
+            secret_access_key: "sk-k11-never".into(),
+            session_token: "tok-k11-never".into(),
+            expires_at: 0,
+        };
+        let c = S3Client::new("http://127.0.0.1:9000", "d-x", &creds);
+        let r = c.get_object(1_800_000_000, "k", None, vec![]);
+        assert!(r.headers.iter().any(|(_, v)| v == "tok-k11-never"), "sent");
+        let shown = format!("{r:?}");
+        assert!(!shown.contains("tok-k11-never"), "{shown}");
+        assert!(
+            shown.contains("x-amz-security-token") && shown.contains("authorization"),
+            "{shown}"
+        );
+        let p = SignedRequest {
+            method: "GET".into(),
+            url: c.presign_get(1_800_000_000, "k", 60),
+            headers: vec![],
+            body: vec![],
+        };
+        assert!(p.url.contains("tok-k11-never"), "{}", p.url);
+        let shown = format!("{p:?}");
+        assert!(!shown.contains("tok-k11-never"), "{shown}");
+        assert!(shown.contains("/d-x/k"), "{shown}");
     }
 
     #[test]

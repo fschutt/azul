@@ -19,4 +19,10 @@ fuzz_target!(|data: &[u8]| {
     let planted = format!("{s} 84.23.4.5 {s}");
     let out = scrub::scrub(&planted, &|_| false, &tag);
     assert!(!out.contains(" 84.23.4.5 "), "{out:?}");
+    // nor one glued to a word by a colon, nor a 0x-written hex secret (TESTREVIEW27 scrub.rs:681)
+    let hex = "3fa9c1d2e4b5a6978877665544332211aabbccddeeff00112233445566778899";
+    let glued = format!("{s} client:84.23.4.5 src:84.23.4.5 0x{hex} {s}");
+    let out = scrub::scrub(&glued, &|_| false, &tag);
+    assert!(!out.contains(":84.23.4.5"), "{out:?}");
+    assert!(!out.contains(&hex[8..]), "{out:?}");
 });

@@ -370,7 +370,14 @@ fn long_runs(s: &str) -> String {
     let mut edits = Vec::new();
     let mut i = 0;
     while i < n {
-        if !at(b, i).is_ascii_hexdigit() || (i > 0 && at(b, i - 1).is_ascii_alphanumeric()) {
+        // a run starts after a non-alphanumeric, or right after a bounded `0x` (TESTREVIEW27)
+        let after_0x = i >= 2
+            && matches!(at(b, i - 1), b'x' | b'X')
+            && at(b, i - 2) == b'0'
+            && (i == 2 || !at(b, i - 3).is_ascii_alphanumeric());
+        if !at(b, i).is_ascii_hexdigit()
+            || (i > 0 && at(b, i - 1).is_ascii_alphanumeric() && !after_0x)
+        {
             i += 1;
             continue;
         }
@@ -556,16 +563,32 @@ fn ips(s: &str, keep: &dyn Fn(IpAddr) -> bool, tag: &dyn Fn(&[u8]) -> String) ->
         while j < n && ip_char(at(b, j)) {
             j += 1;
         }
-        let bounded = (i == 0 || !is_word(at(b, i - 1))) && !is_word(at(b, j));
-        if bounded {
-            if let Some((ip, len)) = parse_ip(s.get(i..j).unwrap_or("")) {
+        // the run's address; or, glued to a word by a colon (`client:84.23.4.5`, where the run
+        // starts at the colon, or `src:84.23.4.5`, where it starts at the hex digit `c`), the
+        // address after that colon (TESTREVIEW27 scrub.rs:681)
+        let mut starts = Vec::new();
+        if (i == 0 || !is_word(at(b, i - 1))) && !is_word(at(b, j)) {
+            starts.push(i);
+        }
+        if !is_word(at(b, j)) {
+            for k in i..j {
+                let glued =
+                    at(b, k) == b':' && at(b, k + 1) != b':' && k > 0 && is_word(at(b, k - 1));
+                if glued {
+                    starts.push(k + 1);
+                }
+            }
+        }
+        for at0 in starts {
+            if let Some((ip, len)) = parse_ip(s.get(at0..j).unwrap_or("")) {
                 if !special(ip) && !keep(ip) {
                     let bytes = match ip {
                         IpAddr::V4(a) => a.octets().to_vec(),
                         IpAddr::V6(a) => a.octets().to_vec(),
                     };
-                    edits.push((i, i + len, format!("ip:{}", tag(&bytes))));
+                    edits.push((at0, at0 + len, format!("ip:{}", tag(&bytes))));
                 }
+                break;
             }
         }
         i = j;
@@ -828,6 +851,38 @@ mod tests {
             "fe80::1 is the gateway; fd00::5 too",
             "127.0.0.1:9100",
             "169.254.169.254:80",
+        ] {
+            assert_eq!(s(keep), keep, "{keep}");
+        }
+    }
+
+    /// TESTREVIEW27 (scrub.rs:681): two forms leaked - a customer address glued to a word by a
+    /// colon (`client:84.23.4.5`: the run starts at the colon after a word; `src:84.23.4.5`: it
+    /// starts at the hex digit `c`), and a hex secret written `0x` and 64 digits (the hex rule
+    /// skipped a run after an alphanumeric). Both are taken; times, MAC addresses, the node's own
+    /// and private addresses stay.
+    #[test]
+    fn a_secret_or_ip_glued_to_a_word_and_colon_does_not_survive() {
+        let t = tag(&Ipv4Addr::new(84, 23, 4, 5).octets());
+        assert_eq!(
+            s("client:84.23.4.5 refused"),
+            format!("client:ip:{t} refused")
+        );
+        assert_eq!(s("src:84.23.4.5:443"), format!("src:ip:{t}:443"));
+        let t6 = tag(&"2a02:8070:1:2::99".parse::<Ipv6Addr>().unwrap().octets());
+        assert_eq!(s("peer:2a02:8070:1:2::99 x"), format!("peer:ip:{t6} x"));
+        let hex = "3fa9c1d2e4b5a6978877665544332211aabbccddeeff00112233445566778899";
+        assert_eq!(
+            s(&format!("loaded 0x{hex} now")),
+            "loaded 0x3fa9c1d2... now"
+        );
+        for keep in [
+            "at 2026-10-10T12:00:00.123Z",
+            "mac 52:54:00:12:34:56",
+            "eth0:up",
+            "peer:95.216.1.2 up",
+            "n:10.0.2.15",
+            "x0x3fa9c1d2",
         ] {
             assert_eq!(s(keep), keep, "{keep}");
         }
