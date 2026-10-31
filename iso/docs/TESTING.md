@@ -187,6 +187,7 @@ written only where the rule allows it; otherwise its test fails and says what to
 | pin | kept in | its test | rule |
 |---|---|---|---|
 | control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line |
+| the azul contract | `AZUL_CONTRACT` (`contract`, `fixtures`, `commit`) | `rf12_pin_azul_contract` (azlin-proto) | the version and fixtures digest of the contract this build compiled from `../azul`; `commit` an azul commit that holds exactly that `examples/azlin-contract` and is pushed (a remote branch holds it). The pinned commit stays while it fits; else the checkout's HEAD or upstream is taken. An unpushed contract change cannot be pinned: push it in azul first |
 
 ## CI
 
