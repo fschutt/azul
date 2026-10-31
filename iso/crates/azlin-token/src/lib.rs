@@ -661,6 +661,13 @@ impl Config {
             .ok_or("no token master")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let p = dir.join("token.json");
+        // ENV27 leftover: an older token.json readable by others is tightened, and said
+        if let Some(mode) = tighten_state_file(&p)? {
+            log_err(&format!(
+                "{} was readable by others (mode {mode:o}): now 0600. It holds the token master and the issuer keys: rotate them if others share this machine",
+                p.display()
+            ));
+        }
         let mut cfg = if p.exists() {
             serde_json::from_slice::<Config>(&std::fs::read(&p).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?
@@ -691,13 +698,73 @@ impl Config {
 
     pub fn save(&self) -> Result<(), String> {
         if let Some(d) = &self.state_dir {
-            std::fs::write(
-                std::path::Path::new(d).join("token.json"),
-                serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+            write_state_file(
+                &std::path::Path::new(d).join("token.json"),
+                &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
+            )?;
         }
         Ok(())
+    }
+}
+
+/// Writes the native server's state file (`token.json`: the token master, the private issuer
+/// keys) whole and readable by its owner only (0600): a temporary file beside it, synced, renamed
+/// over it, the folder synced (ENV27 leftover: it was written with the default permissions, and a
+/// cut write left half a file).
+pub fn write_state_file(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    // a temporary file a cut run left keeps its mode: 0600 whatever it had
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    f.write_all(body)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            // the rename is in the folder once it is synced; a folder that cannot sync is no error
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// An existing state file readable by its group or by others is set to 0600: its old mode, none
+/// when it was owner-only already or is not there.
+pub fn tighten_state_file(path: &std::path::Path) -> Result<Option<u32>, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Ok(None);
+        };
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 == 0 {
+            return Ok(None);
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Some(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
     }
 }
 
@@ -1550,6 +1617,10 @@ mod hello_tests;
 #[cfg(test)]
 #[path = "tests/secret_tests.rs"]
 mod secret_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/state_file_tests.rs"]
+mod state_file_tests;
 
 #[cfg(test)]
 #[path = "tests/body_cap_tests.rs"]
