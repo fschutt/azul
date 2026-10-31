@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use azul_pay_methods::{Flow, Outcome, Registry, TestInput};
 
 use super::dev_helpers::DevView;
-use super::{send, Suite};
+use super::{header, send, Suite};
 use crate::ctl::dev;
 
 /// How long a webhook may take to change a checkout (the sandbox posts every quarter second).
@@ -100,7 +100,7 @@ impl Stack {
     }
 
     /// The sandbox's Stripe-shaped API with its test key, a form body.
-    async fn stripe_api(
+    pub(super) async fn stripe_api(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -150,7 +150,7 @@ impl Stack {
     }
 
     /// A dev switch of the sandbox.
-    async fn switch(&self, name: &str) -> Result<(), String> {
+    pub(super) async fn switch(&self, name: &str) -> Result<(), String> {
         let (status, v) = self
             .sandbox("/_dev/switch", json!({ "name": name }))
             .await?;
@@ -305,6 +305,87 @@ impl Stack {
     }
 }
 
+impl Stack {
+    /// The PaymentIntent the sandbox's Stripe made for `p`'s hosted page
+    /// (`.../stripe/c/pay/{session}`), once it was paid.
+    pub(super) async fn payment_intent_of(&self, p: &Purchase) -> Result<String, String> {
+        let url = p.answer["surface"]["url"]
+            .as_str()
+            .ok_or_else(|| format!("no page: {}", p.answer))?;
+        let session = url
+            .split('?')
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("no session in {url}"))?;
+        let path = format!("/v1/checkout/sessions/{session}");
+        let (status, cs) = self.stripe_api(reqwest::Method::GET, &path, &[]).await?;
+        cs["payment_intent"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("session {status}: {cs}"))
+    }
+
+    /// What the sandbox's Stripe charged for `p`'s hosted page: its PaymentIntent's amount
+    /// received and currency (lower case).
+    pub(super) async fn charged(&self, p: &Purchase) -> Result<(i64, String), String> {
+        let pi = self.payment_intent_of(p).await?;
+        let path = format!("/v1/payment_intents/{pi}");
+        let (status, intent) = self.stripe_api(reqwest::Method::GET, &path, &[]).await?;
+        let amount = intent["amount_received"]
+            .as_i64()
+            .or_else(|| intent["amount"].as_i64())
+            .ok_or_else(|| format!("payment intent {status}: {intent}"))?;
+        let currency = intent["currency"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        Ok((amount, currency))
+    }
+
+    /// The sandbox's `/_dev/state`: its webhooks' log, its switches.
+    pub(super) async fn sandbox_state(&self) -> Result<Value, String> {
+        let (status, state) = self
+            .json(self.http.get(format!("{}/_dev/state", self.sandbox)))
+            .await?;
+        expect(
+            status == 200,
+            format!("the sandbox's state: {status} {state}"),
+        )?;
+        Ok(state)
+    }
+}
+
+/// The drive's own answer (`GET /v1/drives/{id}` with its token).
+async fn drive_info(s: &Stack, drive: &str, token: &str) -> Result<Value, String> {
+    let url = format!("{}/v1/drives/{drive}", s.token);
+    let (status, info) = s.json(s.http.get(url).bearer_auth(token)).await?;
+    expect(status == 200, format!("drive {drive}: {status} {info}"))?;
+    Ok(info)
+}
+
+/// A drive answer's `period_until`, in seconds.
+fn period_of(info: &Value) -> Result<i64, String> {
+    info["period_until"]
+        .as_str()
+        .and_then(azlin_proto::time::parse_iso)
+        .ok_or_else(|| format!("no period: {info}"))
+}
+
+/// A journal entry of `checkout` of `kind` (`sale`, `reversal`), the first.
+fn entry_of(entries: &[Value], checkout: &str, kind: &str) -> Result<Value, String> {
+    entries
+        .iter()
+        .find(|e| e["checkout_id"] == checkout && e["kind"] == kind)
+        .cloned()
+        .ok_or_else(|| format!("no {kind} of {checkout} in the journal"))
+}
+
+/// An entry's cents in `column` (`gross_cents`, `vat_cents`).
+fn cents(e: &Value, column: &str) -> i64 {
+    e[column].as_i64().unwrap_or(0)
+}
+
 /// `azctl --env dev --json --yes <args>`: its document, or why it failed (an exit other than 0,
 /// a finding included).
 pub(super) fn azctl(args: &[&str]) -> Result<Value, String> {
@@ -434,7 +515,11 @@ async fn tokens_of(
 
 /// One period token of [`TIER`] asked for checkout `checkout` with its `issue_key`: the token
 /// server's status and answer (a refusal is no error here).
-async fn issue_one(s: &Stack, checkout: &str, issue_key: &str) -> Result<(u16, Value), String> {
+pub(super) async fn issue_one(
+    s: &Stack,
+    checkout: &str,
+    issue_key: &str,
+) -> Result<(u16, Value), String> {
     let (_, keys) = s.get("/v1/tokens/keys").await?;
     let k = keys["keys"]
         .as_array()
@@ -676,9 +761,39 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .ok_or_else(|| format!("{}", su["period_tokens"]))?;
             let drive = su["drive"]["id"].as_str().unwrap_or("");
             let token = su["drive_token"].as_str().unwrap_or("");
+            let before = drive_info(st, drive, token).await?;
             let until = tokens(st, &p.id, key, 1, Some((drive, token))).await?;
+            // TESTREVIEW27 (purchase.rs:607): the token adds its month to the new drive's period,
+            // and the drive is the tier bought with its quota, on the token server and on the node
+            let after = drive_info(st, drive, token).await?;
+            let added = period_of(&after)? - period_of(&before)?;
+            expect(
+                added == 30 * 86_400,
+                format!(
+                    "the token added {added} s: {} then {}",
+                    before["period_until"], after["period_until"]
+                ),
+            )?;
+            let quota = azlin_token::tiers::quota_of(TIER)
+                .map(|(_, q)| q)
+                .ok_or("no quota of the tier")?;
+            expect(
+                after["tier"] == TIER && after["quota_bytes"].as_i64() == Some(quota),
+                format!("the drive is {TIER} of {quota} bytes: {after}"),
+            )?;
+            let c = drive_client(&su);
+            let now = azinit::util::now();
+            let head = c.build(now, "HEAD", c.bucket_path(), vec![], vec![], vec![], "");
+            let head = send(&st.http, head).await.map_err(|e| e.to_string())?;
+            let on_node = header(&head.1, "x-azlin-quota-bytes")
+                .unwrap_or("")
+                .to_string();
+            expect(
+                on_node == quota.to_string(),
+                format!("the node's quota of the drive: {on_node:?}, not {quota}"),
+            )?;
             Ok(format!(
-                "1 of {MONTHS} issued, the drive runs until {until}"
+                "1 of {MONTHS} issued, the drive runs until {until}, {quota} bytes"
             ))
         },
     )
@@ -759,8 +874,29 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 format!("{renewal}"),
             )?;
             let rkey = renewal["period_tokens"]["issue_key"].as_str().unwrap_or("");
-            tokens(st, &r.id, rkey, 1, None).await?;
-            Ok(format!("renewal {} at {}", r.id, r.answer["amount_cents"]))
+            // TESTREVIEW27 (purchase.rs:698): the renewal's month goes to the same drive, and the
+            // provider charged the price the first checkout locked
+            let drive = su["drive"]["id"].as_str().unwrap_or("");
+            let token = su["drive_token"].as_str().unwrap_or("");
+            let before = period_of(&drive_info(st, drive, token).await?)?;
+            tokens(st, &r.id, rkey, 1, Some((drive, token))).await?;
+            let after = period_of(&drive_info(st, drive, token).await?)?;
+            expect(
+                after - before == 30 * 86_400,
+                format!("the renewal added {} s to {drive}", after - before),
+            )?;
+            let (amount, currency) = st.charged(&r).await?;
+            expect(
+                Some(amount) == p.answer["amount_cents"].as_i64() && currency == "eur",
+                format!(
+                    "the renewal charged {amount} {currency}, the lock says {}",
+                    p.answer["amount_cents"]
+                ),
+            )?;
+            Ok(format!(
+                "renewal {} at {}, {drive} a month longer",
+                r.id, r.answer["amount_cents"]
+            ))
         },
     )
     .await;
@@ -958,6 +1094,140 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 "checkout {} reversed; no period token for it",
                 p.id
             ))
+        },
+    )
+    .await;
+
+    // 5b. TESTREVIEW27 (purchase.rs:153): a webhook the provider delivers twice books once. The
+    // sandbox drops its next delivery (the charge's, which moves nothing) and sends the one after
+    // it (the PaymentIntent's success, which approves) twice.
+    s.run(
+        "a payment's webhook delivered twice books one sale",
+        || async {
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({}))
+                .await?;
+            st.switch("drop_next_webhook").await?;
+            st.switch("duplicate_next_webhook").await?;
+            st.pay_card_page(&p, "4242424242424242").await?;
+            st.poll(&p.id, |v| v["status"] == "approved").await?;
+            // the newest deliveries: the PaymentIntent's success answered twice
+            let twice = |state: &Value| {
+                let log = state["webhooks"]["log"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                log.iter()
+                    .rev()
+                    .take(8)
+                    .filter(|d| d["outcome"] == "200")
+                    .filter(|d| {
+                        d["events"]
+                            .as_array()
+                            .is_some_and(|e| e.iter().any(|t| t == "payment_intent.succeeded"))
+                    })
+                    .count()
+                    >= 2
+            };
+            let deadline = Instant::now() + WEBHOOK_WAIT;
+            loop {
+                let state = st.sandbox_state().await?;
+                if twice(&state) {
+                    break;
+                }
+                expect(
+                    Instant::now() < deadline,
+                    format!(
+                        "the payment's success was not delivered twice: {}",
+                        state["webhooks"]
+                    ),
+                )?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            tick(st).await?;
+            let list = azctl(&["payments", "list", "--all"])?;
+            let paid = events(&list, &p.id, "paid");
+            expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
+            let journal = azctl(&["finance", "journal"])?;
+            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let sales = entries
+                .iter()
+                .filter(|e| e["checkout_id"] == p.id.as_str() && e["kind"] == "sale")
+                .count();
+            expect(sales == 1, format!("{}: {sales} sales booked", p.id))?;
+            Ok(format!(
+                "{}: delivered twice, one paid event, one sale",
+                p.id
+            ))
+        },
+    )
+    .await;
+
+    // 5c. TESTREVIEW27 (purchase.rs:153): the refund's webhook arrives before the payment's (a
+    // provider's deliveries are not ordered): the checkout ends reversed, with one sale and one
+    // reversal booked that net to nothing, and nothing is handed out
+    s.run(
+        "a refund whose webhook arrives before its payment's ends reversed, with one sale and one reversal",
+        || async {
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({}))
+                .await?;
+            let (status, v) = st.sandbox("/_dev/delay", json!({"secs": 20})).await?;
+            expect(status == 200, format!("delay {status}: {v}"))?;
+            let paid = st.pay_card_page(&p, "4242424242424242").await;
+            // the refund's webhooks go out at once, the payment's 20 s later
+            let undo = st.sandbox("/_dev/delay", json!({"secs": 0})).await;
+            paid?;
+            let (status, v) = undo?;
+            expect(status == 200, format!("delay {status}: {v}"))?;
+            let pi = st.payment_intent_of(&p).await?;
+            let (status, refund) = st
+                .stripe_api(
+                    reqwest::Method::POST,
+                    "/v1/refunds",
+                    &[("payment_intent", pi.as_str())],
+                )
+                .await?;
+            expect(status == 200, format!("refund {status}: {refund}"))?;
+            st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            let deadline = Instant::now() + Duration::from_secs(20) + WEBHOOK_WAIT;
+            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid").is_empty() {
+                expect(
+                    Instant::now() < deadline,
+                    format!("{}: the payment's webhook booked no sale", p.id),
+                )?;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            // the session's own success after it books nothing more
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            tick(st).await?;
+            let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
+            expect(
+                poll["status"] == "reversed" && poll["sealed_signup"].is_null(),
+                format!("reversed, nothing handed out: {poll}"),
+            )?;
+            let list = azctl(&["payments", "list", "--all"])?;
+            let (sold, back) = (
+                events(&list, &p.id, "paid").len(),
+                events(&list, &p.id, "refund").len(),
+            );
+            expect(
+                (sold, back) == (1, 1),
+                format!("{}: {sold} paid, {back} refund events", p.id),
+            )?;
+            let journal = azctl(&["finance", "journal"])?;
+            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let mine: Vec<&Value> = entries
+                .iter()
+                .filter(|e| e["checkout_id"] == p.id.as_str())
+                .collect();
+            let count = |kind: &str| mine.iter().filter(|e| e["kind"] == kind).count();
+            let net: i64 = mine.iter().map(|e| cents(e, "gross_cents")).sum();
+            expect(
+                count("sale") == 1 && count("reversal") == 1 && net == 0,
+                format!("{}: the books {mine:?}", p.id),
+            )?;
+            Ok(format!("{}: reversed, a sale and its reversal booked", p.id))
         },
     )
     .await;
@@ -1185,6 +1455,31 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 of(&sepa, "reversal") == 1 && of(&back, "reversal") == 1,
                 "the SEPA return and the chargeback booked".into(),
             )?;
+            // TESTREVIEW27 (purchase.rs:1102): each reversal is booked at its own amount - the
+            // provider's refund of EUR 10 at EUR 10 with its VAT, the SEPA return and the
+            // chargeback at all of their sale
+            let refund = events(&list, &p.id, "refund");
+            expect(
+                refund[0]["amount_cents"] == 1000,
+                format!("the refund of {}: {}", p.id, refund[0]),
+            )?;
+            let back_of = entry_of(&entries, &p.id, "reversal")?;
+            let rate = back_of["rate_permille"].as_u64().unwrap_or(0) as u32;
+            let want = azlin_tax::money::split_gross(-1000, rate);
+            expect(
+                cents(&back_of, "gross_cents") == -1000 && cents(&back_of, "vat_cents") == want.vat,
+                format!("the refund's reversal: {back_of}"),
+            )?;
+            for id in [&sepa, &back] {
+                let sale = entry_of(&entries, id, "sale")?;
+                let reversal = entry_of(&entries, id, "reversal")?;
+                expect(
+                    cents(&reversal, "gross_cents") == -cents(&sale, "gross_cents")
+                        && cents(&reversal, "vat_cents") == -cents(&sale, "vat_cents")
+                        && cents(&sale, "gross_cents") > 0,
+                    format!("{id}: the sale {sale} and its reversal {reversal}"),
+                )?;
+            }
             Ok(format!("{} journal entries, chain verified", entries.len()))
         },
     )

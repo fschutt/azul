@@ -2,7 +2,8 @@
 //! operator meet them, with the payment sandbox standing in for the providers. A card declined
 //! twice (the poll and AzCtl say why) and then paid; a renewal at the price its checkout locked; a
 //! refund the operator makes with `azctl payments refund`, once, booked by the provider's webhook,
-//! and a refund of a part that leaves its checkout paid; a provider that hangs, given up after its
+//! a refund of a part that leaves its checkout paid, and the rest refunded at the provider, which
+//! reverses it and stops its months; a provider that hangs, given up after its
 //! own timeout; a sanctioned country refused before anything is ordered; and the books agreeing
 //! with themselves: the journal's chain, the UStVA's figures and the VAT per country recomputed
 //! from the journal's own entries. local/e2e.sh's check `money` then asks the watcher whether
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::dev_helpers::DevView;
-use super::purchase::{azctl, azctl_doc, expect, signup, tick, Purchase, Stack};
+use super::purchase::{azctl, azctl_doc, expect, issue_one, signup, tick, Purchase, Stack};
 use super::Suite;
 
 /// The money a payer's month or year is: what the suite buys.
@@ -154,7 +155,7 @@ pub async fn run(view: &DevView) -> Suite {
     let first = paid.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
     // 2. a renewal at the price its checkout locked
-    let renewal = std::sync::Mutex::new(None::<Purchase>);
+    let renewal = std::sync::Mutex::new(None::<(Purchase, Value)>);
     s.run("a renewal pays the price its checkout locked", || async {
         let (p, su) = first
             .clone()
@@ -187,8 +188,13 @@ pub async fn run(view: &DevView) -> Suite {
             status == 303,
             format!("the renewal's card page answered {status}: {back}"),
         )?;
-        st.poll(&r.id, |v| v["status"] == "approved").await?;
-        *renewal.lock().unwrap_or_else(|x| x.into_inner()) = Some(r.clone());
+        let poll = st
+            .poll(&r.id, |v| {
+                v["status"] == "approved" && v["sealed_signup"].is_string()
+            })
+            .await?;
+        let rsu = signup(&r, &poll)?;
+        *renewal.lock().unwrap_or_else(|x| x.into_inner()) = Some((r.clone(), rsu));
         Ok(format!("renewal {} at {}", r.id, r.answer["amount_cents"]))
     })
     .await;
@@ -244,7 +250,7 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     s.run("a refund of a part leaves its checkout paid", || async {
-        let r = renewed
+        let (r, _) = renewed
             .clone()
             .ok_or("no renewal (an earlier check failed)")?;
         let sale = until_events(st, &r.id, "paid", 1).await?;
@@ -262,6 +268,51 @@ pub async fn run(view: &DevView) -> Suite {
         )?;
         Ok(format!("{} refunded EUR 1.00, still approved", r.id))
     })
+    .await;
+
+    // TESTREVIEW27 (money.rs:246): the rest refunded at the provider (its dashboard; azctl asks a
+    // payment's refund once) - two parts that together are the whole reverse the checkout, and its
+    // payer mints no more months
+    s.run(
+        "two part refunds that reach the whole reverse the checkout and stop its months",
+        || async {
+            let (r, rsu) = renewed
+                .clone()
+                .ok_or("no renewal (an earlier check failed)")?;
+            let sale = until_events(st, &r.id, "paid", 1).await?;
+            let amount = sale[0]["amount_cents"].as_i64().ok_or("no amount")?;
+            let pi = st.payment_intent_of(&r).await?;
+            let rest = (amount - 100).to_string();
+            let (status, refund) = st
+                .stripe_api(
+                    reqwest::Method::POST,
+                    "/v1/refunds",
+                    &[("payment_intent", pi.as_str()), ("amount", rest.as_str())],
+                )
+                .await?;
+            expect(status == 200, format!("refund {status}: {refund}"))?;
+            let refunds = until_events(st, &r.id, "refund", 2).await?;
+            let total: i64 = refunds
+                .iter()
+                .filter_map(|e| e["amount_cents"].as_i64())
+                .sum();
+            expect(
+                total == amount,
+                format!("refunded {total} of {amount}: {refunds:?}"),
+            )?;
+            st.poll(&r.id, |v| v["status"] == "reversed").await?;
+            let key = rsu["period_tokens"]["issue_key"].as_str().unwrap_or("");
+            let (status, refused) = issue_one(st, &r.id, key).await?;
+            expect(
+                status == 409 && refused["error"] == "not_paid",
+                format!("a refunded checkout issued a period token: {status} {refused}"),
+            )?;
+            Ok(format!(
+                "{} refunded EUR 1.00 and the rest: reversed, no period token",
+                r.id
+            ))
+        },
+    )
     .await;
 
     // 4. a provider that takes the request and never answers
@@ -318,10 +369,27 @@ pub async fn run(view: &DevView) -> Suite {
                 of(&p.id, "sale") == 1 && of(&p.id, "reversal") == 1,
                 format!("{}: one sale, one reversal", p.id),
             )?;
-            if let Some(r) = &renewed {
+            if let Some((r, _)) = &renewed {
                 expect(
-                    of(&r.id, "sale") == 1 && of(&r.id, "reversal") == 1,
-                    format!("{}: one sale, one part reversal", r.id),
+                    of(&r.id, "sale") == 1 && of(&r.id, "reversal") == 2,
+                    format!("{}: one sale, two part reversals", r.id),
+                )?;
+                // the two parts take back the whole sale, no more
+                let gross = |kind: &str| -> i64 {
+                    entries
+                        .iter()
+                        .filter(|e| e["checkout_id"] == r.id.as_str() && e["kind"] == kind)
+                        .filter_map(|e| e["gross_cents"].as_i64())
+                        .sum()
+                };
+                expect(
+                    gross("reversal") == -gross("sale"),
+                    format!(
+                        "{}: sold {}, reversed {}",
+                        r.id,
+                        gross("sale"),
+                        gross("reversal")
+                    ),
                 )?;
             }
             Ok(format!("{} entries", entries.len()))
