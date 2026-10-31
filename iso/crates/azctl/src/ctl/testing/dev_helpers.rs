@@ -83,7 +83,7 @@ pub async fn admin_get(n: &DevNode, path: &str) -> Result<String, String> {
     let r = crate::ctl::ops::dev_admin(n)?
         .get(path)
         .timeout(Duration::from_secs(5))
-        .bearer_auth(&n.admin_token)
+        .bearer_auth(n.admin_token.expose())
         .send()
         .await
         .map_err(|e| format!("{} {path}: {e}", n.name))?;

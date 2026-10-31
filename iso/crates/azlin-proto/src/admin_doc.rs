@@ -266,8 +266,9 @@ pub enum GapKind {
 
 /// `GET /admin/status`: what the node is, how its metadata group and stores stand, and what the
 /// test hooks set. The heartbeat's `node_status` row is a different, smaller document
-/// (`control::NodeStatus`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// (`control::NodeStatus`). `Default` is a node that reports nothing, for tests to fill in; a
+/// reader never stands it in for a status it did not get.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct NodeAdminStatus {
     pub node_id: u64,
@@ -359,10 +360,11 @@ pub struct NodeAdminStatus {
 }
 
 /// A node's role in its metadata group's Raft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RaftRole {
     Leader,
+    #[default]
     Follower,
     Candidate,
     Learner,
@@ -447,6 +449,20 @@ pub struct MasterTrustStatus {
     pub refused: Vec<Refusal>,
     /// How long an older generation stays trusted after a newer one is activated, seconds.
     pub overlap_secs: i64,
+}
+
+impl Default for MasterTrustStatus {
+    /// A node that trusts nothing.
+    fn default() -> Self {
+        MasterTrustStatus {
+            mode: TrustMode::Unanchored,
+            trusted: Vec::new(),
+            newest: None,
+            keys: Vec::new(),
+            refused: Vec::new(),
+            overlap_secs: 0,
+        }
+    }
 }
 
 /// One trusted generation.
@@ -1299,4 +1315,75 @@ pub struct PgIndexDoc {
 pub struct ControlTokenAnswer {
     pub in_use: bool,
     pub until: Option<i64>,
+}
+
+/// `POST /admin/disks/rescan`: what a rescan found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct DiskRescan {
+    /// Data disks that appeared since start, by label.
+    pub added: Vec<String>,
+    /// Failed shard disks that answer again and were taken back, by map id.
+    pub returned: Vec<u32>,
+    /// Failed shard disks that were not taken back, with why (still away, another disk, still
+    /// opening: the index of a full disk takes a while to rebuild).
+    pub not_back: Vec<(u32, String)>,
+}
+
+/// `POST /admin/offsite/locate`: whether the copy holds an object's newest version (one byte of
+/// its file is asked for, in this server's group directory). `present` is None when this node
+/// has no `[offsite]` url or the target did not answer; `detail` says which.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct OffsiteLocate {
+    /// The copy's base URL; None without an `[offsite]` url.
+    pub target: Option<String>,
+    pub version: u64,
+    /// The object's file under the target's base URL.
+    pub path: Option<String>,
+    pub present: Option<bool>,
+    pub detail: String,
+}
+
+/// `POST /admin/disks/burnin`: the burn-in started, or (a blank disk, `format`) init formats the
+/// disk as the next data disk first and the burn-in starts once it is mounted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BurnInAnswer {
+    Started {
+        run_id: String,
+        label: String,
+        tag: String,
+        /// The bay the disk sits in (empty when not known).
+        slot: String,
+    },
+    Formatting {
+        /// The kernel's name of the blank disk.
+        formatting: String,
+        label: String,
+        tag: String,
+    },
+}
+
+impl BurnInAnswer {
+    /// The data label the disk has, or will have once formatted.
+    pub fn label(&self) -> &str {
+        match self {
+            BurnInAnswer::Started { label, .. } | BurnInAnswer::Formatting { label, .. } => label,
+        }
+    }
+
+    /// The disk's tag.
+    pub fn tag(&self) -> &str {
+        match self {
+            BurnInAnswer::Started { tag, .. } | BurnInAnswer::Formatting { tag, .. } => tag,
+        }
+    }
+}
+
+/// `POST /admin/disks/burnin-abort`: the burn-in of this disk stops.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct BurnInAborting {
+    pub aborting: String,
 }

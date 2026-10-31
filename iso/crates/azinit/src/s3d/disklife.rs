@@ -33,6 +33,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use azlin_proto::admin_doc::BurnInAnswer;
 use azlin_proto::args;
 use azlin_proto::disklife::burnin::{may_start, Progress, StartFacts};
 use azlin_proto::disklife::health::{admit_on_node, DiskHealth};
@@ -46,7 +47,6 @@ use azlin_proto::inventory::{BurnInResult, InvDisk};
 use azlin_proto::outcome::Read;
 use azlin_proto::placement::{ClusterMap, DiskState};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::burnin::{self, BurnInDisk, RunRecord};
 use super::health::HealthFiles;
@@ -164,7 +164,7 @@ const FORMAT_WAIT: Duration = Duration::from_secs(900);
 async fn start_format(
     node: &Arc<Node>,
     req: &BurnInRequest,
-) -> Result<serde_json::Value, (u16, String)> {
+) -> Result<BurnInAnswer, (u16, String)> {
     let seed = node.cfg.seed.clone();
     let blank = blocking(move || {
         super::inventory::blank_disks()
@@ -203,7 +203,11 @@ async fn start_format(
     let n = node.clone();
     let (d2, l2, t2) = (dev.clone(), label.clone(), tag.clone());
     tokio::spawn(async move { after_format(n, d2, l2, t2).await });
-    Ok(json!({ "formatting": dev, "label": label, "tag": tag }))
+    Ok(BurnInAnswer::Formatting {
+        formatting: dev,
+        label,
+        tag,
+    })
 }
 
 /// Waits for init's answer to a format, then picks the new disk up and starts its burn-in.
@@ -839,10 +843,7 @@ async fn uncounted_volumes(d: &DataDisk) -> u64 {
 }
 
 /// `POST /admin/disks/burnin`: the checks, the wipe, the start. Errors are (HTTP status, why).
-pub async fn start_burnin(
-    node: &Arc<Node>,
-    body: &[u8],
-) -> Result<serde_json::Value, (u16, String)> {
+pub async fn start_burnin(node: &Arc<Node>, body: &[u8]) -> Result<BurnInAnswer, (u16, String)> {
     let req: BurnInRequest =
         serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
     match burnin_data_disk(node, &req).await {
@@ -872,7 +873,7 @@ pub(crate) fn admission_reading(
 async fn burnin_data_disk(
     node: &Arc<Node>,
     req: &BurnInRequest,
-) -> Result<serde_json::Value, (u16, String)> {
+) -> Result<BurnInAnswer, (u16, String)> {
     let n = node.clone();
     let disks = blocking(move || data_disks(&n))
         .await
@@ -918,7 +919,12 @@ async fn burnin_data_disk(
             d.label, d.tag
         ),
     );
-    Ok(json!({ "run_id": run_id, "label": d.label, "tag": d.tag, "slot": d.slot }))
+    Ok(BurnInAnswer::Started {
+        run_id,
+        label: d.label,
+        tag: d.tag,
+        slot: d.slot,
+    })
 }
 
 /// What the stores left on a disk that is about to be burned in: the shard store closes it and
@@ -951,7 +957,7 @@ struct AbortRequest {
 pub async fn abort_burnin(
     node: &Arc<Node>,
     body: &[u8],
-) -> Result<serde_json::Value, (u16, String)> {
+) -> Result<azlin_proto::admin_doc::BurnInAborting, (u16, String)> {
     let req: AbortRequest =
         serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
     let n = node.clone();
@@ -962,7 +968,9 @@ pub async fn abort_burnin(
     if !node.burnins.abort(&d.label) {
         return Err((409, format!("no burn-in runs on {}", d.label)));
     }
-    Ok(json!({ "aborting": d.label }))
+    Ok(azlin_proto::admin_doc::BurnInAborting {
+        aborting: d.label.clone(),
+    })
 }
 
 /// `GET /admin/disks/life`: the rows of the last look and every burn-in.

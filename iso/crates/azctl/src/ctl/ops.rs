@@ -405,10 +405,9 @@ impl Ops {
                     let Some(n) = nodes.iter().find(|n| n.id == row.id) else {
                         continue;
                     };
-                    if let Ok(j) = self.admin_get(n, "/admin/status").await {
-                        if let Ok(v) = serde_json::from_str::<Value>(&j) {
-                            row.live = Some(live_from(&v));
-                        }
+                    match self.node_status(n).await {
+                        Ok(v) => row.live = Some(live_from(&v)),
+                        Err(e) => row.live_error = Some(e),
                     }
                 }
             }
@@ -1488,6 +1487,9 @@ pub struct NodeRow {
     pub repair_eta_secs: Option<i64>,
     pub failed_disks: Vec<String>,
     pub live: Option<LiveStatus>,
+    /// Why `live` is missing when its `/admin/status` was asked for (`status <block>`): the node
+    /// did not answer, or its answer did not read.
+    pub live_error: Option<String>,
 }
 
 /// A node's own figures from its `/admin/status` (`status <block>`).
@@ -1549,6 +1551,7 @@ pub fn node_row(n: &Node, st: Option<&NodeStatus>, now: i64, down_secs: i64) -> 
         },
         failed_disks: split_list(st.and_then(|s| s.failed_disks.as_deref())),
         live: None,
+        live_error: None,
     }
 }
 
@@ -1600,17 +1603,18 @@ pub fn block_status(
 }
 
 /// The live figures of a node's `/admin/status` answer.
-pub fn live_from(v: &Value) -> LiveStatus {
+pub fn live_from(v: &azlin_proto::admin_doc::NodeAdminStatus) -> LiveStatus {
+    let i = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
     LiveStatus {
-        uptime_secs: v["uptime_secs"].as_i64().unwrap_or(0),
-        objects: v["objects"].as_i64().unwrap_or(0),
-        stored_bytes: v["stored_bytes"].as_u64().unwrap_or(0),
-        garbage_bytes: v["garbage_bytes"].as_u64().unwrap_or(0),
-        tombstones: v["tombstones"].as_i64().unwrap_or(0),
-        requests: v["requests"].as_i64().unwrap_or(0),
-        errors: v["errors"].as_i64().unwrap_or(0),
-        control_fresh: v["control_fresh"].as_bool().unwrap_or(false),
-        s3_connections: v["s3_connections"].as_i64(),
+        uptime_secs: v.uptime_secs,
+        objects: i(v.objects),
+        stored_bytes: v.stored_bytes,
+        garbage_bytes: v.garbage_bytes,
+        tombstones: v.tombstones,
+        requests: i(v.requests),
+        errors: i(v.errors),
+        control_fresh: v.control_fresh,
+        s3_connections: Some(i(v.s3_connections)),
     }
 }
 

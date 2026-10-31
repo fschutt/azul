@@ -2,7 +2,7 @@
 //! what is left, the state, and the tracker's rate, time to go and progress over successive
 //! looks. No node is asked: the nodes' answers are the documents they send.
 
-use serde_json::json;
+use azlin_proto::admin_doc::{DiskMove, DiskUsage, DisksDoc, MoveState as AdminMove};
 
 use super::*;
 use crate::ctl::sites::disk_status_from;
@@ -66,31 +66,47 @@ fn a_failed_or_evacuating_disk_takes_no_part_in_the_spread() {
     );
 }
 
+/// One evacuation or rebalance as `GET /admin/disks` lists it.
+fn mv(label: &str, state: AdminMove, moved: u64, bytes: u64) -> DiskMove {
+    DiskMove {
+        label: label.into(),
+        moved,
+        bytes,
+        state,
+        error: None,
+        started_at: 0,
+    }
+}
+
 /// `GET /admin/disks` of a block-store node.
-fn disks_answer(
-    rebalancing: bool,
-    last: serde_json::Value,
-    evacuations: serde_json::Value,
-) -> serde_json::Value {
-    json!({
-        "disks": [
-            {"label": "azlin-data0", "used": 30 * GIB, "total": 64 * GIB, "failed": false, "evacuating": false},
-            {"label": "azlin-data1", "used": 30 * GIB, "total": 64 * GIB, "failed": false, "evacuating": false},
-            {"label": "azlin-data2", "used": 0, "total": 64 * GIB, "failed": false, "evacuating": false}
+fn disks_answer(rebalancing: bool, last: Option<DiskMove>, evacuations: Vec<DiskMove>) -> DisksDoc {
+    let usage = |label: &str, used: u64| DiskUsage {
+        label: label.into(),
+        dir: format!("/data/{label}"),
+        failed: false,
+        evacuating: false,
+        used,
+        total: 64 * GIB,
+    };
+    DisksDoc {
+        disks: vec![
+            usage("azlin-data0", 30 * GIB),
+            usage("azlin-data1", 30 * GIB),
+            usage("azlin-data2", 0),
         ],
-        "evacuations": evacuations,
-        "evacuated": [],
-        "rebalancing": rebalancing,
-        "last_rebalance": last,
-    })
+        evacuations,
+        evacuated: vec![],
+        rebalancing,
+        last_rebalance: last,
+    }
 }
 
 #[test]
 fn a_rebalancing_node_shows_its_moves_so_far_and_what_is_left() {
     let v = disks_answer(
         true,
-        json!({"state": "running", "moved": 120, "bytes": 3 * GIB}),
-        json!([]),
+        Some(mv("*", AdminMove::Running, 120, 3 * GIB)),
+        vec![],
     );
     let n = node_fill_block(&disk_status_from("n1", &v));
     assert_eq!(n.state, MoveState::Rebalancing);
@@ -110,10 +126,10 @@ fn a_rebalancing_node_shows_its_moves_so_far_and_what_is_left() {
 fn an_evacuating_node_has_the_disks_bytes_left_that_did_not_move_yet() {
     let mut v = disks_answer(
         false,
-        serde_json::Value::Null,
-        json!([{"label": "azlin-data1", "state": "running", "moved": 40, "bytes": 10 * GIB, "error": null}]),
+        None,
+        vec![mv("azlin-data1", AdminMove::Running, 40, 10 * GIB)],
     );
-    v["disks"][1]["evacuating"] = json!(true);
+    v.disks[1].evacuating = true;
     let n = node_fill_block(&disk_status_from("n1", &v));
     assert_eq!(n.state, MoveState::Evacuating);
     assert_eq!((n.moved_pieces, n.moved_bytes), (40, 10 * GIB));
@@ -125,11 +141,7 @@ fn an_evacuating_node_has_the_disks_bytes_left_that_did_not_move_yet() {
 
 #[test]
 fn an_idle_node_has_nothing_left_and_keeps_what_its_last_rebalance_moved() {
-    let v = disks_answer(
-        false,
-        json!({"state": "done", "moved": 300, "bytes": 9 * GIB}),
-        json!([]),
-    );
+    let v = disks_answer(false, Some(mv("*", AdminMove::Done, 300, 9 * GIB)), vec![]);
     let n = node_fill_block(&disk_status_from("n1", &v));
     assert_eq!(n.state, MoveState::Idle);
     assert_eq!(n.remaining_bytes, 0);
@@ -154,7 +166,7 @@ fn pg(bytes_left: u64, rate: u64, bytes_moved: u64, settled: bool) -> PgHealth {
 
 #[test]
 fn a_v1_server_moves_what_its_pg_engine_says_at_the_rate_it_says() {
-    let v = disks_answer(false, serde_json::Value::Null, json!([]));
+    let v = disks_answer(false, None, vec![]);
     let d = disk_status_from("n1", &v);
     let n = node_fill_v1(&d, Some(&pg(5 * GIB, 50 << 20, 2 * GIB, false)), &[]);
     assert_eq!(n.state, MoveState::Rebalancing);
@@ -170,7 +182,7 @@ fn a_v1_server_moves_what_its_pg_engine_says_at_the_rate_it_says() {
 
 #[test]
 fn a_v1_disk_the_map_drains_is_evacuating() {
-    let v = disks_answer(false, serde_json::Value::Null, json!([]));
+    let v = disks_answer(false, None, vec![]);
     let d = disk_status_from("n1", &v);
     let n = node_fill_v1(&d, Some(&pg(5 * GIB, 1, 0, false)), &[2]);
     assert_eq!(n.state, MoveState::Evacuating);
@@ -187,19 +199,11 @@ fn a_v1_disk_the_map_drains_is_evacuating() {
 
 #[test]
 fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
-    let v = disks_answer(
-        true,
-        json!({"state": "running", "moved": 10, "bytes": GIB}),
-        json!([]),
-    );
+    let v = disks_answer(true, Some(mv("*", AdminMove::Running, 10, GIB)), vec![]);
     let a = node_fill_block(&disk_status_from("n1", &v));
     let b = node_fill_block(&disk_status_from(
         "n2",
-        &disks_answer(
-            false,
-            json!({"state": "done", "moved": 1, "bytes": 5}),
-            json!([]),
-        ),
+        &disks_answer(false, Some(mv("*", AdminMove::Done, 1, 5)), vec![]),
     ));
     let gone = NodeFill::unanswered("n3", "connection refused");
     let doc = combine(
@@ -426,11 +430,7 @@ fn a_new_run_starts_the_tracker_again() {
 
 #[test]
 fn the_text_says_the_state_the_moves_and_each_node() {
-    let v = disks_answer(
-        true,
-        json!({"state": "running", "moved": 10, "bytes": GIB}),
-        json!([]),
-    );
+    let v = disks_answer(true, Some(mv("*", AdminMove::Running, 10, GIB)), vec![]);
     let doc = combine(
         StoreKind::Block,
         0,

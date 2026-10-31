@@ -1312,19 +1312,9 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A GET of a dev node's admin endpoint.
-async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String> {
-    let r = super::ops::dev_admin(nd)?
-        .get(path)
-        .timeout(Duration::from_secs(10))
-        .bearer_auth(nd.admin_token.expose())
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !r.status().is_success() {
-        return Err(format!("{path}: {}", r.status()));
-    }
-    r.json().await.map_err(|e| e.to_string())
+/// A dev node's `GET /admin/disks/life`.
+async fn disk_life(nd: &DevNode) -> Result<azlin_proto::admin_doc::DiskLifeDoc, String> {
+    super::testing::dev_helpers::admin_doc(nd, "/admin/disks/life").await
 }
 
 /// The size the stage-0 map gives each directory or virtual disk, the one `server confirm`
@@ -1340,29 +1330,26 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     // the disk monitor reports the disks once the node read its control rows and init mounted
     // them; a VM boots first
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let mut last = String::from("no answer yet");
     let rows: Vec<(String, String)> = loop {
-        if let Ok(v) = admin_get(nd, "/admin/disks/life").await {
-            let rows: Vec<(String, String)> = v["disks"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|d| {
-                            Some((
-                                d["label"].as_str()?.to_string(),
-                                d["tag"].as_str()?.to_string(),
-                            ))
-                        })
-                        .filter(|(_, tag)| !tag.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if rows.len() >= disks {
-                break rows;
+        match disk_life(nd).await {
+            Ok(v) => {
+                let rows: Vec<(String, String)> = v
+                    .disks
+                    .iter()
+                    .filter(|d| !d.tag.is_empty())
+                    .map(|d| (d.label.clone(), d.tag.clone()))
+                    .collect();
+                if rows.len() >= disks {
+                    break rows;
+                }
+                last = format!("{} disks reported", rows.len());
             }
+            Err(e) => last = e,
         }
         anyhow::ensure!(
             std::time::Instant::now() < deadline,
-            "{}: its disk monitor did not report {disks} disks within 5 minutes",
+            "{}: its disk monitor did not report {disks} disks within 5 minutes ({last})",
             nd.name
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1376,19 +1363,21 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     say!("{}: burning in {} disks", nd.name, rows.len());
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     loop {
-        let v = admin_get(nd, "/admin/disks/life")
+        let v = disk_life(nd)
             .await
             .map_err(|e| anyhow::anyhow!("{}: {e}", nd.name))?;
-        let runs = v["burnins"].as_array().cloned().unwrap_or_default();
-        let failed: Vec<String> = runs
+        use azlin_proto::inventory::BurnInResult;
+        let failed: Vec<String> = v
+            .burnins
             .iter()
-            .filter(|r| matches!(r["result"].as_str(), Some("failed" | "aborted")))
-            .map(|r| format!("{} ({})", r["label"], r["reason"]))
+            .filter(|r| matches!(r.result, Some(BurnInResult::Failed | BurnInResult::Aborted)))
+            .map(|r| format!("{} ({})", r.label, r.reason))
             .collect();
         anyhow::ensure!(failed.is_empty(), "burn-in failed: {}", failed.join(", "));
-        let passed = runs
+        let passed = v
+            .burnins
             .iter()
-            .filter(|r| r["result"].as_str() == Some("passed"))
+            .filter(|r| r.result == Some(BurnInResult::Passed))
             .count();
         if passed >= rows.len() {
             break;
@@ -2689,36 +2678,20 @@ pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
     let (mut nodes, services) = processes(&dev);
     for (nd, n) in dev.nodes.iter().zip(nodes.iter_mut()) {
-        let ep = match super::ops::dev_admin(nd) {
-            Ok(ep) => ep,
-            Err(e) => {
-                n.error = Some(e);
-                continue;
-            }
-        };
-        let status = ep
-            .get("/admin/status")
-            .timeout(Duration::from_secs(3))
-            .bearer_auth(nd.admin_token.expose())
-            .send()
-            .await;
-        let (admin, error) = match status {
-            Ok(r) if r.status().is_success() => {
-                let v: serde_json::Value = r.json().await.unwrap_or_default();
-                (
-                    Some(DevAdmin {
-                        role: v["role"].as_str().map(String::from),
-                        ready: v["ready"].as_bool().unwrap_or(false),
-                        leader: v["leader"].as_i64(),
-                        applied_index: v["applied_index"].as_i64(),
-                        missing_pieces: v["missing_pieces"].as_i64(),
-                        objects: v["objects"].as_i64(),
-                    }),
-                    None,
-                )
-            }
-            Ok(r) => (None, Some(format!("admin http {}", r.status()))),
-            Err(e) => (None, Some(format!("unreachable ({e})"))),
+        // a status that does not answer or read is the node's error, never "not ready, nothing"
+        let (admin, error) = match super::testing::dev_helpers::node_status(nd).await {
+            Ok(v) => (
+                Some(DevAdmin {
+                    role: Some(v.role.as_str().to_string()),
+                    ready: v.ready,
+                    leader: v.leader.and_then(|l| i64::try_from(l).ok()),
+                    applied_index: v.applied_index.and_then(|i| i64::try_from(i).ok()),
+                    missing_pieces: Some(v.missing_pieces),
+                    objects: i64::try_from(v.objects).ok(),
+                }),
+                None,
+            ),
+            Err(e) => (None, Some(e)),
         };
         n.admin = admin;
         n.error = error;

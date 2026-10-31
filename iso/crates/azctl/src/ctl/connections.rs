@@ -181,19 +181,17 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
             .find(|b| b.id == n.block_id)
             .map(|b| b.name.clone())
             .unwrap_or_default();
-        nodes.push(match ops.admin_get(&n, "/admin/status").await {
-            Ok(text) => {
-                let v: Value = serde_json::from_str(&text).unwrap_or_default();
-                NodeConnections {
-                    name: n.name.clone(),
-                    block,
-                    reachable: true,
-                    s3_connections: v["s3_connections"].as_i64(),
-                    requests: v["requests"].as_i64(),
-                    errors: v["errors"].as_i64(),
-                    error: None,
-                }
-            }
+        // a node whose status does not read is reported with why, never as zero connections
+        nodes.push(match ops.node_status(&n).await {
+            Ok(v) => NodeConnections {
+                name: n.name.clone(),
+                block,
+                reachable: true,
+                s3_connections: i64::try_from(v.s3_connections).ok(),
+                requests: i64::try_from(v.requests).ok(),
+                errors: i64::try_from(v.errors).ok(),
+                error: None,
+            },
             Err(e) => NodeConnections {
                 name: n.name.clone(),
                 block,

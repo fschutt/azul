@@ -3538,7 +3538,7 @@ pub async fn locate_object(
     node: &Node,
     bucket: &str,
     key: &str,
-) -> Result<serde_json::Value, String> {
+) -> Result<azlin_proto::admin_doc::OffsiteLocate, String> {
     let meta = node
         .sm
         .lock()
@@ -3546,13 +3546,13 @@ pub async fn locate_object(
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
     let Some(root) = client(node) else {
-        return Ok(json!({
-            "target": null,
-            "version": meta.version,
-            "path": null,
-            "present": null,
-            "detail": "this node has no [offsite] url",
-        }));
+        return Ok(azlin_proto::admin_doc::OffsiteLocate {
+            target: None,
+            version: meta.version,
+            path: None,
+            present: None,
+            detail: "this node has no [offsite] url".into(),
+        });
     };
     let path = object_path(bucket, key, meta.version);
     // a server of this release copies into its group's directory, never into the root
@@ -3575,11 +3575,11 @@ pub async fn locate_object(
         },
         Err(e) => (String::new(), None, e),
     };
-    Ok(json!({
-        "target": root.target(),
-        "version": meta.version,
-        "path": format!("{dir}{path}"),
-        "present": present,
-        "detail": detail,
-    }))
+    Ok(azlin_proto::admin_doc::OffsiteLocate {
+        target: Some(root.target().to_string()),
+        version: meta.version,
+        path: Some(format!("{dir}{path}")),
+        present,
+        detail,
+    })
 }

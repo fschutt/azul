@@ -484,10 +484,18 @@ pub async fn token_give(
     p.did(format!("{} took the token", n.name));
     let logged = ctl.log_done("ctl", "node-token-give", Some(&n.name)).await;
     a.warnings.extend(logged);
-    let until: Value = serde_json::from_str::<Value>(&answer)
-        .ok()
-        .and_then(|v| v.get("until").cloned())
-        .unwrap_or(Value::Null);
+    // the node took it; an answer that does not read is said, never shown as no end
+    let until = match serde_json::from_str::<azlin_proto::admin_doc::ControlTokenAnswer>(&answer) {
+        Ok(t) => t.until,
+        Err(e) => {
+            a.warnings.push(format!(
+                "{}: its answer does not read ({e}): {}",
+                n.name,
+                answer.trim()
+            ));
+            None
+        }
+    };
     a.finish(json!({ "node": n.name, "until": until }));
     Ok(a)
 }

@@ -411,9 +411,10 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
         AdminError::BadRequest(_) => StatusCode::BAD_REQUEST,
         AdminError::CannotPersist(_) => StatusCode::CONFLICT,
     };
-    let why = azlin_proto::scrub::scrub_secrets(&e.to_string());
-    let body = json!({ "error": why }).to_string();
-    reply(status, body, "application/json")
+    let body = azlin_proto::admin_doc::AdminRefusal {
+        error: azlin_proto::scrub::scrub_secrets(&e.to_string()),
+    };
+    reply(status, json!(body).to_string(), "application/json")
 }
 
 /// The largest image push: the kernel at its cap and its evidence.
@@ -658,9 +659,9 @@ fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<
 }
 
 /// A disk request's answer: its JSON, or its status and reason.
-fn disk_answer(r: Result<serde_json::Value, (u16, String)>) -> Response<Full<Bytes>> {
+fn disk_answer<T: serde::Serialize>(r: Result<T, (u16, String)>) -> Response<Full<Bytes>> {
     match r {
-        Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+        Ok(v) => reply(StatusCode::OK, json!(v).to_string(), "application/json"),
         Err((code, why)) => reply(
             StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
             format!("{why}\n"),
@@ -1207,7 +1208,7 @@ async fn route(
                 );
             }
             match super::offsite::locate_object(&node, bucket, key).await {
-                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+                Ok(v) => reply(StatusCode::OK, json!(v).to_string(), "application/json"),
                 Err(e) => reply(
                     StatusCode::NOT_FOUND,
                     json!({ "error": e }).to_string(),

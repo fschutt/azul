@@ -9,12 +9,13 @@
 
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{OffsiteLocate, PgDiskList, PgObjectDoc};
 use azlin_proto::control::Node;
 use azlin_proto::placement::locate::{locate as place_chunk, ChunkPlace, ChunkWhere, Spread};
 use azlin_proto::placement::{ClusterMap, Placer};
 use clap::Subcommand;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::ops::Ops;
 use super::{health, map, out, sites};
@@ -346,22 +347,16 @@ pub async fn object(
     let placer = Placer::new(&m);
     // any server of the block holds the metadata; the first that knows the object answers
     let mut errors = Vec::new();
-    let mut known: Option<(&Node, Value)> = None;
+    let mut known: Option<(&Node, PgObjectDoc)> = None;
     for n in &nodes {
         let body = json!({ "bucket": bucket, "key": key });
+        // a node that does not know the object answers 404 with why: that comes back as Err
         match sites::admin_post(ops, n, "/admin/pg/object", body).await {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(v) if v.get("version").is_some() => {
+            Ok(text) => match serde_json::from_str::<PgObjectDoc>(&text) {
+                Ok(v) => {
                     known = Some((n, v));
                     break;
                 }
-                Ok(v) => errors.push(format!(
-                    "{}: {}",
-                    n.name,
-                    v.get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("no such object")
-                )),
                 Err(e) => errors.push(format!("{}: an answer that does not parse: {e}", n.name)),
             },
             Err(e) => errors.push(format!("{}: {e}", n.name)),
@@ -374,18 +369,10 @@ pub async fn object(
         ));
     };
     let mut chunks = Vec::new();
-    for c in meta
-        .get("chunks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let id = c.get("chunk").and_then(Value::as_str).unwrap_or_default();
-        let len = c
-            .get("len")
-            .and_then(Value::as_u64)
-            .and_then(|l| u32::try_from(l).ok());
-        if c.get("placed").and_then(Value::as_bool) == Some(false) {
+    for c in &meta.chunks {
+        let id = c.chunk.as_str();
+        let len = Some(c.len);
+        if !c.placed {
             errors.push(format!(
                 "chunk {id}: a block chunk (its pieces are not placed by the map)"
             ));
@@ -404,20 +391,22 @@ pub async fn object(
     )
     .await
     {
-        Ok(text) => {
-            let v: Value = serde_json::from_str(&text).unwrap_or_default();
-            Some(OffsiteDoc {
+        Ok(text) => match serde_json::from_str::<OffsiteLocate>(&text) {
+            Ok(v) => Some(OffsiteDoc {
                 node: node.name.clone(),
-                target: v.get("target").and_then(Value::as_str).map(str::to_string),
-                version: v.get("version").and_then(Value::as_u64),
-                present: v.get("present").and_then(Value::as_bool),
-                detail: v
-                    .get("detail")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-        }
+                target: v.target,
+                version: Some(v.version),
+                present: v.present,
+                detail: v.detail,
+            }),
+            Err(e) => {
+                errors.push(format!(
+                    "{}: the off-site copy's answer does not parse: {e}",
+                    node.name
+                ));
+                None
+            }
+        },
         Err(e) => {
             errors.push(format!(
                 "{}: the off-site copy was not asked: {e}",
@@ -433,9 +422,9 @@ pub async fn object(
         rule: rule_doc(&m),
         bucket: bucket.to_string(),
         key: key.to_string(),
-        version: meta.get("version").and_then(Value::as_u64).unwrap_or(0),
-        size: meta.get("size").and_then(Value::as_u64).unwrap_or(0),
-        deleted_at: meta.get("deleted_at").and_then(Value::as_i64),
+        version: meta.version,
+        size: meta.size,
+        deleted_at: meta.deleted_at,
         node: node.name.clone(),
         chunks,
         offsite,
@@ -483,38 +472,21 @@ pub async fn disk(
             )
         })?;
     let body = json!({ "disk": d.id, "limit": limit, "after_pg": after_pg });
-    let text = sites::admin_post_with(ops, n, "/admin/pg/disk", body, LOCATE_TIMEOUT).await?;
-    let v: Value = serde_json::from_str(&text)?;
-    if let Some(e) = v.get("error").and_then(Value::as_str) {
-        return Err(out::err(out::UNREACHABLE, format!("{node}: {e}")));
-    }
+    // a refusal (no shard disks, no map) comes back as Err with the node's reason
+    let text = sites::admin_post_with(ops, n, "/admin/pg/disk", body, LOCATE_TIMEOUT)
+        .await
+        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e:#}")))?;
+    let v: PgDiskList = serde_json::from_str(&text)
+        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: /admin/pg/disk: {e}")))?;
     let entries = v
-        .get("entries")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+        .entries
+        .iter()
         .map(|e| DiskShardDoc {
-            pg: e
-                .get("pg")
-                .and_then(Value::as_u64)
-                .and_then(|x| u32::try_from(x).ok())
-                .unwrap_or(0),
-            chunk: e
-                .get("chunk")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            pos: e
-                .get("pos")
-                .and_then(Value::as_u64)
-                .and_then(|x| u8::try_from(x).ok())
-                .unwrap_or(0),
-            len: e
-                .get("len")
-                .and_then(Value::as_u64)
-                .and_then(|x| u32::try_from(x).ok())
-                .unwrap_or(0),
-            epoch: e.get("epoch").and_then(Value::as_u64).unwrap_or(0),
+            pg: e.pg,
+            chunk: e.chunk.clone(),
+            pos: e.pos,
+            len: e.len,
+            epoch: e.epoch,
         })
         .collect::<Vec<_>>();
     Ok(DiskDoc {
@@ -523,23 +495,13 @@ pub async fn disk(
         node: node.to_string(),
         disk: d.id,
         disk_tag: d.tag.clone(),
-        total_shards: v.get("total_shards").and_then(Value::as_u64).unwrap_or(0),
-        groups: v.get("groups").and_then(Value::as_u64).unwrap_or(0),
+        total_shards: v.total_shards,
+        groups: v.groups,
         shown: entries.len(),
-        more: v.get("more").and_then(Value::as_bool).unwrap_or(false),
-        next_pg: v
-            .get("next_pg")
-            .and_then(Value::as_u64)
-            .and_then(|x| u32::try_from(x).ok()),
+        more: v.more,
+        next_pg: v.next_pg,
         entries,
-        errors: v
-            .get("errors")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
+        errors: v.errors,
     })
 }
 

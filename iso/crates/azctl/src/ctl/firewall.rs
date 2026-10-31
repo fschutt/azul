@@ -10,8 +10,9 @@
 //! server, one firewall per block, its limits) is its type's adapter's
 //! ([`super::providers::Adapter::firewall_plan`]).
 
+use azlin_proto::admin_doc::FirewallState;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::config::CtlConfig;
 use super::control::Ctl;
@@ -403,20 +404,19 @@ pub async fn status_doc(
                     None => ("none".to_string(), "none".to_string(), Some(false)),
                 };
             let configured = configured(&n.name);
-            let (node_state, node_error) = match ops.admin_get(n, "/admin/status").await {
-                Ok(text) => {
-                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    (
-                        v["net"]["firewall"]["state"].as_str().map(String::from),
-                        v["net"]["firewall"]["error"].as_str().map(String::from),
-                    )
-                }
+            let (fw_state, node_error) = match ops.node_status(n).await {
+                Ok(v) => match v.net {
+                    Some(net) => (Some(net.firewall.state), net.firewall.error),
+                    // no init reports a firewall there (process mode)
+                    None => (None, None),
+                },
                 Err(e) => (None, Some(format!("not reachable: {e}"))),
             };
-            let node_on = match node_state.as_deref() {
-                Some("on") => Some(true),
-                Some("off" | "failed") => Some(false),
-                _ => configured,
+            let node_state = fw_state.map(|s| firewall_state_name(s).to_string());
+            let node_on = match fw_state {
+                Some(FirewallState::On) => Some(true),
+                Some(FirewallState::Off | FirewallState::Failed) => Some(false),
+                None => configured,
             };
             let p = protection(active, node_on);
             per_block.push((n.name.clone(), p));
@@ -608,7 +608,12 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
     if !super::config::confirm(&format!("{}?", a.summary), o.yes)? {
         anyhow::bail!("not changed");
     }
-    let want = if enabled { "on" } else { "off" };
+    let want = if enabled {
+        FirewallState::On
+    } else {
+        FirewallState::Off
+    };
+    let want_name = firewall_state_name(want);
     let mut body = json!({ "enabled": enabled });
     if let Some(list) = &admin_from {
         body["admin_from"] = json!(list);
@@ -621,7 +626,7 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
             .map_err(|e| anyhow::anyhow!("{}: {e} (done so far: {done:?})", n.name))?;
         copy_firewall(&n.name, enabled, admin_from.as_deref())?;
         done.push(format!("{}: node.toml", n.name));
-        let fw = super::netops::wait_net_state(ops, n, "firewall", want)
+        let net = super::netops::wait_net_state(ops, n, super::netops::NetWant::Firewall(want))
             .await
             .map_err(|e| {
                 // on: an admin port that stops answering may be the firewall keeping azctl out
@@ -629,15 +634,16 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
                     true => " (if this machine is not in its admin_from, the firewall keeps azctl out now)",
                     false => "",
                 };
-                anyhow::anyhow!("{}: the node firewall is not {want}: {e}{hint} (done so far: {done:?})", n.name)
+                anyhow::anyhow!("{}: the node firewall is not {want_name}: {e}{hint} (done so far: {done:?})", n.name)
             })?;
-        done.push(format!("{}: {want}", n.name));
+        done.push(format!("{}: {want_name}", n.name));
+        let fw = net.firewall;
         states.push(json!({
             "node": n.name,
-            "state": fw["state"],
-            "admin_from": fw["admin_from"],
-            "peers": fw["peers"],
-            "error": fw["error"],
+            "state": fw.state,
+            "admin_from": fw.admin_from,
+            "peers": fw.peers,
+            "error": fw.error,
         }));
     }
     // the nodes changed already: a log row that fails is a warning, not the command's error
@@ -668,6 +674,15 @@ fn copy_firewall(name: &str, enabled: bool, admin_from: Option<&[String]>) -> an
 }
 
 /// `firewall status` as text.
+/// The wire word of a firewall state (`on`), as `firewall status` shows it.
+pub fn firewall_state_name(s: FirewallState) -> &'static str {
+    match s {
+        FirewallState::Off => "off",
+        FirewallState::On => "on",
+        FirewallState::Failed => "failed",
+    }
+}
+
 pub fn status_text(d: &StatusDoc) -> String {
     let mut out = String::new();
     for n in &d.nodes {

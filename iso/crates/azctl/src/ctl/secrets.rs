@@ -1069,33 +1069,24 @@ pub struct NodeTrust {
     pub mode: Option<String>,
     pub trusted: Vec<u32>,
     pub newest: Option<u32>,
-    pub refused: Vec<Value>,
+    pub refused: Vec<azlin_proto::master::Refusal>,
     pub error: Option<String>,
 }
 
-/// A node's `/admin/status` `master_trust` (an older release has none: `mode` stays empty).
-pub fn node_trust_from(node: &str, status: &Value) -> NodeTrust {
-    let t = &status["master_trust"];
+/// A node's `/admin/status` `master_trust`.
+pub fn node_trust_from(node: &str, t: &azlin_proto::admin_doc::MasterTrustStatus) -> NodeTrust {
+    // the wire word of the mode (`anchored`), as the GUI and the text show it
+    let mode = serde_json::to_value(t.mode)
+        .ok()
+        .and_then(|m| m.as_str().map(String::from));
     NodeTrust {
         node: node.to_string(),
-        mode: t["mode"].as_str().map(String::from),
-        trusted: gens_of(&t["trusted"]),
-        newest: t["newest"].as_u64().map(|g| g as u32),
-        refused: t["refused"].as_array().cloned().unwrap_or_default(),
+        mode,
+        trusted: t.trusted.clone(),
+        newest: t.newest,
+        refused: t.refused.clone(),
         error: None,
     }
-}
-
-/// The generation numbers of a JSON array.
-fn gens_of(v: &Value) -> Vec<u32> {
-    let Some(items) = v.as_array() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|g| g.as_u64())
-        .map(|g| g as u32)
-        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1181,11 +1172,9 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .collect();
     let mut node_trust = Vec::new();
     for n in &nodes {
-        node_trust.push(match ops.admin_get(n, "/admin/status").await {
-            Ok(text) => {
-                let v: Value = serde_json::from_str(&text).unwrap_or_default();
-                node_trust_from(&n.name, &v)
-            }
+        // a status that does not read is the node's error, never "trusts nothing"
+        node_trust.push(match ops.node_status(n).await {
+            Ok(v) => node_trust_from(&n.name, &v.master_trust),
             Err(e) => NodeTrust {
                 node: n.name.clone(),
                 mode: None,

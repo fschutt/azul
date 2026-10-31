@@ -10,8 +10,10 @@
 
 use std::time::Duration;
 
+use azlin_proto::admin_doc::MasterTrustStatus;
 use azlin_proto::control::Node;
-use serde_json::{json, Value};
+use azlin_proto::master::TrustMode;
+use serde_json::json;
 
 use super::config::{self, secret_name, CtlConfig};
 use super::dev;
@@ -493,26 +495,25 @@ pub enum AnchorDecision {
 
 /// The decision from a node's `/admin/status` `master_trust` and the keychain's master.
 pub fn anchor_decision(
-    master_trust: &Value,
+    master_trust: &MasterTrustStatus,
     master: &azlin_proto::master::MasterKey,
     now: i64,
 ) -> AnchorDecision {
     let ours = azlin_proto::master::key_id(&master.public_b64());
-    let keys = master_trust["keys"].as_array().cloned().unwrap_or_default();
-    let gen = u64::from(master.gen);
-    let is_ours = |k: &Value| k["gen"].as_u64() == Some(gen) && k["key_id"] == ours.as_str();
-    if !keys.iter().any(is_ours) {
+    let gen = master.gen;
+    let keys = &master_trust.keys;
+    if !keys.iter().any(|k| k.gen == gen && k.key_id == ours) {
         return AnchorDecision::Anchor;
     }
-    if master_trust["mode"] == "anchored" {
+    if master_trust.mode == TrustMode::Anchored {
         return AnchorDecision::Skip;
     }
-    let older = |k: &&Value| k["gen"].as_u64().is_some_and(|g| g < gen);
-    let live = |k: &&Value| k["retires_at"].as_i64().is_some_and(|t| t > now);
-    match keys.iter().filter(older).find(live) {
+    let live = |t: Option<i64>| t.is_some_and(|t| t > now);
+    match keys.iter().find(|k| k.gen < gen && live(k.retires_at)) {
         Some(k) => AnchorDecision::Later(format!(
             "generation {} is in its overlap until {}",
-            k["gen"], k["retires_at"]
+            k.gen,
+            k.retires_at.unwrap_or_default()
         )),
         None => AnchorDecision::Anchor,
     }
@@ -522,9 +523,10 @@ pub fn anchor_decision(
 /// [`anchor_decision`] says so; what happened, for the rollout's report.
 pub async fn anchor_after_upgrade(ops: &Ops, n: &Node) -> Result<String, String> {
     let master = ops.ctl.token_master().map_err(|e| e.to_string())?;
-    let status = ops.admin_get(n, "/admin/status").await?;
-    let status: Value = serde_json::from_str(&status).unwrap_or(Value::Null);
-    match anchor_decision(&status["master_trust"], &master, azinit::util::now()) {
+    // a status that does not answer or read is no decision: anchoring blind would cut a node's
+    // older generation off in its overlap (it was read as null, and null anchors)
+    let status = ops.node_status(n).await?;
+    match anchor_decision(&status.master_trust, &master, azinit::util::now()) {
         AnchorDecision::Skip => Ok(format!("anchored to generation {} already", master.gen)),
         AnchorDecision::Later(why) => Ok(format!("not anchored now: {why} (secrets anchor later)")),
         AnchorDecision::Anchor => {
@@ -549,8 +551,14 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
         .send()
         .await?;
     let status = r.status();
-    let body: Value = r.json().await.unwrap_or_default();
-    anyhow::ensure!(status.is_success(), "{status}: {}", body["error"]);
+    let text = r.text().await?;
+    if !status.is_success() {
+        // the node's refusal names why; any other body is shown as it came
+        let why = serde_json::from_str::<azlin_proto::admin_doc::AdminRefusal>(&text)
+            .map(|r| r.error)
+            .unwrap_or(text);
+        anyhow::bail!("{status}: {}", why.trim());
+    }
     if !super::env::Env::of(env).is_dev() {
         let keys = toml::Value::Array(vec![toml::Value::String(anchor.to_string())]);
         copy_set(&n.name, "master_keys", keys)?;
@@ -565,12 +573,20 @@ mod tests {
 
     const NOW: i64 = 1_791_255_600;
 
-    fn trust(mode: &str, keys: &[(u32, &str, Option<i64>)]) -> Value {
-        let keys: Vec<Value> = keys
-            .iter()
-            .map(|(gen, kid, retires)| json!({"gen": gen, "key_id": kid, "retires_at": retires}))
-            .collect();
-        json!({"mode": mode, "keys": keys})
+    fn trust(mode: TrustMode, keys: &[(u32, &str, Option<i64>)]) -> MasterTrustStatus {
+        MasterTrustStatus {
+            mode,
+            keys: keys
+                .iter()
+                .map(|(gen, kid, retires)| azlin_proto::admin_doc::TrustedKey {
+                    gen: *gen,
+                    key_id: kid.to_string(),
+                    activated_at: 0,
+                    retires_at: *retires,
+                })
+                .collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -578,25 +594,23 @@ mod tests {
         let m1 = MasterKey::new(1, [5; 32]);
         let ours = key_id(&m1.public_b64());
         let ours = ours.as_str();
-        let decide = |v: &Value| anchor_decision(v, &m1, NOW);
+        let decide = |v: &MasterTrustStatus| anchor_decision(v, &m1, NOW);
         let retired = Some(NOW - 10);
-        let done = trust("anchored", &[(0, "aaaaaaaa", retired), (1, ours, None)]);
-        assert_eq!(decide(&done), AnchorDecision::Skip);
-        let other = trust("anchored", &[(1, "bbbbbbbb", None)]);
-        assert_eq!(decide(&other), AnchorDecision::Anchor, "another key");
-        let first_use = trust("tofu", &[(1, ours, None)]);
-        assert_eq!(decide(&first_use), AnchorDecision::Anchor);
-        let pinned = trust("pinned", &[(1, ours, None)]);
-        assert_eq!(decide(&pinned), AnchorDecision::Anchor);
-        let nothing = trust("unanchored", &[]);
-        assert_eq!(decide(&nothing), AnchorDecision::Anchor);
-        let legacy = trust("legacy", &[]);
-        assert_eq!(decide(&legacy), AnchorDecision::Anchor);
-        assert_eq!(
-            decide(&json!(null)),
-            AnchorDecision::Anchor,
-            "a release from before"
+        let done = trust(
+            TrustMode::Anchored,
+            &[(0, "aaaaaaaa", retired), (1, ours, None)],
         );
+        assert_eq!(decide(&done), AnchorDecision::Skip);
+        let other = trust(TrustMode::Anchored, &[(1, "bbbbbbbb", None)]);
+        assert_eq!(decide(&other), AnchorDecision::Anchor, "another key");
+        let first_use = trust(TrustMode::Tofu, &[(1, ours, None)]);
+        assert_eq!(decide(&first_use), AnchorDecision::Anchor);
+        let pinned = trust(TrustMode::Pinned, &[(1, ours, None)]);
+        assert_eq!(decide(&pinned), AnchorDecision::Anchor);
+        let nothing = trust(TrustMode::Unanchored, &[]);
+        assert_eq!(decide(&nothing), AnchorDecision::Anchor);
+        let legacy = trust(TrustMode::Legacy, &[]);
+        assert_eq!(decide(&legacy), AnchorDecision::Anchor);
     }
 
     #[test]
@@ -604,15 +618,18 @@ mod tests {
         let m1 = MasterKey::new(1, [5; 32]);
         let ours = key_id(&m1.public_b64());
         let ours = ours.as_str();
-        let decide = |v: &Value| anchor_decision(v, &m1, NOW);
+        let decide = |v: &MasterTrustStatus| anchor_decision(v, &m1, NOW);
         let live = Some(NOW + 3600);
-        let overlap = trust("pinned", &[(0, "aaaaaaaa", live), (1, ours, None)]);
+        let overlap = trust(TrustMode::Pinned, &[(0, "aaaaaaaa", live), (1, ours, None)]);
         let later = decide(&overlap);
         assert!(matches!(later, AnchorDecision::Later(_)), "{later:?}");
-        let over = trust("pinned", &[(0, "aaaaaaaa", Some(NOW - 1)), (1, ours, None)]);
+        let over = trust(
+            TrustMode::Pinned,
+            &[(0, "aaaaaaaa", Some(NOW - 1)), (1, ours, None)],
+        );
         assert_eq!(decide(&over), AnchorDecision::Anchor);
         // a node that does not trust our generation at all gets its anchor at once
-        let behind = trust("tofu", &[(0, "aaaaaaaa", live)]);
+        let behind = trust(TrustMode::Tofu, &[(0, "aaaaaaaa", live)]);
         assert_eq!(decide(&behind), AnchorDecision::Anchor);
     }
 }

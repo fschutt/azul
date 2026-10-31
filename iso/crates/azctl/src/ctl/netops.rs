@@ -5,10 +5,11 @@
 //! and `azctl vswitch set|status` (the opt-in vSwitch: node.toml `[vswitch]` through each node's
 //! admin port, then the signed `vswitch_addr:<id>` rows that move the cluster traffic onto it).
 
+use azlin_proto::admin_doc::{FirewallState, NetStatus, NodeAdminStatus, VlanState};
 use azlin_proto::control::Node;
 use azlin_proto::netops::{normalize_name, valid_dns_name, DnsForget};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::control::Ctl;
 use super::ops::Ops;
@@ -159,27 +160,20 @@ pub struct StaleDoc {
 const MAX_ROWS: usize = 256;
 
 /// The stale names in a node's `/admin/status` (`dns.stale_names`).
-pub fn stale_rows(status: &Value) -> Vec<StaleRow> {
-    status["dns"]["stale_names"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+pub fn stale_rows(status: &NodeAdminStatus) -> Vec<StaleRow> {
+    status
+        .dns
+        .stale_names
         .iter()
         .take(MAX_ROWS)
-        .filter_map(|r| {
-            Some(StaleRow {
-                name: r["name"].as_str()?.to_string(),
-                addrs: r["addrs"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(|a| a.as_str().map(String::from))
-                    .collect(),
-                answered_at: r["answered_at"].as_i64()?,
-                stale_since: r["stale_since"].as_i64()?,
-                nxdomain: r["nxdomain"].as_bool().unwrap_or(false),
-                own: r["own"].as_bool().unwrap_or(false),
-                error: r["error"].as_str().unwrap_or("").to_string(),
-            })
+        .map(|r| StaleRow {
+            name: r.name.clone(),
+            addrs: r.addrs.iter().map(ToString::to_string).collect(),
+            answered_at: r.answered_at,
+            stale_since: r.stale_since,
+            nxdomain: r.nxdomain,
+            own: r.own,
+            error: r.error.clone(),
         })
         .collect()
 }
@@ -194,24 +188,15 @@ pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
     };
     let mut out_nodes = Vec::new();
     for n in nodes {
-        out_nodes.push(match ops.admin_get(n, "/admin/status").await {
-            Ok(text) => {
-                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                NodeStale {
-                    node: n.name.clone(),
-                    node_id: n.id,
-                    reachable: true,
-                    error: None,
-                    own_zones: v["dns"]["own_zones"]
-                        .as_array()
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[])
-                        .iter()
-                        .filter_map(|z| z.as_str().map(String::from))
-                        .collect(),
-                    names: stale_rows(&v),
-                }
-            }
+        out_nodes.push(match ops.node_status(n).await {
+            Ok(v) => NodeStale {
+                node: n.name.clone(),
+                node_id: n.id,
+                reachable: true,
+                error: None,
+                own_zones: v.dns.own_zones.clone(),
+                names: stale_rows(&v),
+            },
             Err(e) => NodeStale {
                 node: n.name.clone(),
                 node_id: n.id,
@@ -415,28 +400,44 @@ pub struct VswitchRow {
     pub in_use: bool,
 }
 
-/// A node's line from its row and its `/admin/status` (`status`: none when it did not answer).
-pub fn vswitch_row(n: &Node, row: Option<String>, status: Option<&Value>) -> VswitchRow {
-    let v = status.map(|s| &s["net"]["vswitch"]);
-    let text = |k: &str| v.and_then(|v| v[k].as_str()).map(String::from);
-    let num = |k: &str| v.and_then(|v| v[k].as_u64());
-    let state = text("state");
-    let address = text("address");
+/// A node's line from its row and its `/admin/status` (`status`: an error when it did not answer
+/// or its answer did not read, which the line names).
+pub fn vswitch_row(
+    n: &Node,
+    row: Option<String>,
+    status: Result<&NodeAdminStatus, &str>,
+) -> VswitchRow {
     let row = row.filter(|r| !r.trim().is_empty());
-    let in_use = state.as_deref() == Some("up")
+    let (v, error) = match status {
+        // a node without `net` (process mode, no init) has no VLAN to report
+        Ok(s) => (s.net.as_ref().map(|net| &net.vswitch), None),
+        Err(e) => (None, Some(format!("no status: {e}"))),
+    };
+    let state = v.map(|v| v.state);
+    let address = v.and_then(|v| v.address.clone());
+    let in_use = state == Some(VlanState::Up)
         && row.is_some()
         && address.as_deref().and_then(|a| a.split('/').next()) == row.as_deref();
     VswitchRow {
         node: n.name.clone(),
         node_id: n.id,
         row,
-        state,
-        iface: text("iface"),
+        state: state.map(|s| vlan_state_name(s).to_string()),
+        iface: v.and_then(|v| v.iface.clone()),
         address,
-        vlan_id: num("vlan_id"),
-        mtu: num("mtu"),
-        error: text("error"),
+        vlan_id: v.and_then(|v| v.vlan_id).map(u64::from),
+        mtu: v.and_then(|v| v.mtu).map(u64::from),
+        error: v.and_then(|v| v.error.clone()).or(error),
         in_use,
+    }
+}
+
+/// The wire word of a VLAN state (`up`), as `vswitch status` shows it.
+pub fn vlan_state_name(s: VlanState) -> &'static str {
+    match s {
+        VlanState::Off => "off",
+        VlanState::Up => "up",
+        VlanState::Failed => "failed",
     }
 }
 
@@ -477,12 +478,9 @@ pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vs
     let nodes = block_nodes(ops, block).await?;
     let mut out = Vec::new();
     for n in &nodes {
-        let status = ops
-            .admin_get(n, "/admin/status")
-            .await
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        out.push(vswitch_row(n, rows.get(&n.id).cloned(), status.as_ref()));
+        let status = ops.node_status(n).await;
+        let status = status.as_ref().map_err(String::as_str);
+        out.push(vswitch_row(n, rows.get(&n.id).cloned(), status));
     }
     let ok = out.iter().all(|r| r.row.is_none() || r.in_use);
     Ok(VswitchDoc { nodes: out, ok })
@@ -729,43 +727,74 @@ pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Re
 
 /// Until node `n` reports its VLAN up.
 async fn wait_up(ops: &Ops, n: &Node) -> Result<(), String> {
-    wait_net_state(ops, n, "vswitch", "up")
+    wait_net_state(ops, n, NetWant::Vlan(VlanState::Up))
         .await
         .map(|_| ())
         .map_err(|e| format!("the VLAN did not come up: {e}"))
 }
 
-/// Until node `n`'s `/admin/status` says `net.<part>.state` is `want` (60 s at most; a `failed`
-/// state that lasts 10 s ends it with the node's reason). Answers `net.<part>` as the node said
-/// it last. A node without `net` (no init runs it, or a release before the network extras)
-/// ends it at once: nothing there applies node.toml's change.
-pub async fn wait_net_state(ops: &Ops, n: &Node, part: &str, want: &str) -> Result<Value, String> {
+/// The state of one part of init's network status a change waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetWant {
+    Firewall(FirewallState),
+    Vlan(VlanState),
+}
+
+impl NetWant {
+    /// Whether `net` is there yet, whether that part failed, and its error.
+    fn judge(self, net: &NetStatus) -> (bool, bool, Option<String>) {
+        match self {
+            NetWant::Firewall(want) => (
+                net.firewall.state == want,
+                net.firewall.state == FirewallState::Failed,
+                net.firewall.error.clone(),
+            ),
+            NetWant::Vlan(want) => (
+                net.vswitch.state == want,
+                net.vswitch.state == VlanState::Failed,
+                net.vswitch.error.clone(),
+            ),
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            NetWant::Firewall(s) => format!("{s:?}").to_lowercase(),
+            NetWant::Vlan(s) => vlan_state_name(s).to_string(),
+        }
+    }
+}
+
+/// Until node `n`'s `/admin/status` says the part `want` names is in that state (60 s at most; a
+/// `failed` state that lasts 10 s ends it with the node's reason). Answers init's status as the
+/// node said it last. A node without `net` (no init runs it, or a release before the network
+/// extras) ends it at once: nothing there applies node.toml's change.
+pub async fn wait_net_state(ops: &Ops, n: &Node, want: NetWant) -> Result<NetStatus, String> {
     let started = std::time::Instant::now();
     let mut failed_since: Option<std::time::Instant> = None;
     let mut unanswered = String::new();
     loop {
-        match ops.admin_get(n, "/admin/status").await {
-            Ok(text) => {
-                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                if v["net"].is_null() {
+        match ops.node_status(n).await {
+            Ok(v) => {
+                let Some(net) = v.net else {
                     return Err("the node reports no network status: no init applies it".into());
-                }
-                let section = v["net"][part].clone();
-                match section["state"].as_str() {
-                    Some(s) if s == want => return Ok(section),
-                    Some("failed") => {
+                };
+                match want.judge(&net) {
+                    (true, _, _) => return Ok(net),
+                    (false, true, error) => {
                         let since = *failed_since.get_or_insert_with(std::time::Instant::now);
                         if since.elapsed() >= std::time::Duration::from_secs(10) {
-                            let why = section["error"].as_str().unwrap_or("no reason given");
+                            let why = error.unwrap_or_else(|| "no reason given".into());
                             return Err(format!("failed: {why}"));
                         }
                     }
-                    _ => failed_since = None,
+                    (false, false, _) => failed_since = None,
                 }
             }
             Err(e) => unanswered = e,
         }
         if started.elapsed() >= std::time::Duration::from_secs(60) {
+            let want = want.name();
             return Err(match unanswered.as_str() {
                 "" => format!("not {want} within 60 s"),
                 e => format!("not {want} within 60 s; the admin port did not answer: {e}"),
@@ -778,6 +807,7 @@ pub async fn wait_net_state(ops: &Ops, n: &Node, part: &str, want: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azlin_proto::admin_doc::DnsStatus;
 
     fn node(id: i64) -> Node {
         Node {
@@ -824,20 +854,33 @@ mod tests {
         assert_eq!(find_node(&nodes, "3").map(|n| n.id), Some(3));
     }
 
+    /// A node's `/admin/status` with nothing but `dns` and `net` set.
+    fn status_with(dns: DnsStatus, net: Option<NetStatus>) -> NodeAdminStatus {
+        NodeAdminStatus {
+            dns,
+            net,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_node_s_status_lists_the_names_it_serves_stale() {
-        let status = json!({"dns": {"stale_names": [
-            {"name": "n3.s3.azlin.io", "addrs": ["203.0.113.12"], "answered_at": 1000,
-             "stale_since": 4600, "nxdomain": true, "own": true,
-             "error": "n3.s3.azlin.io: primary: NXDOMAIN (the name does not exist)"},
-            {"name": "broken"}
-        ], "own_zones": ["s3.azlin.io"]}});
+        let dns = DnsStatus {
+            stale_names: vec![azlin_proto::admin_doc::StaleName {
+                name: "n3.s3.azlin.io".into(),
+                addrs: vec!["203.0.113.12".parse().unwrap()],
+                answered_at: 1000,
+                stale_since: 4600,
+                nxdomain: true,
+                own: true,
+                error: "n3.s3.azlin.io: primary: NXDOMAIN (the name does not exist)".into(),
+            }],
+            own_zones: vec!["s3.azlin.io".into()],
+            ..Default::default()
+        };
+        let status = status_with(dns, None);
         let rows = stale_rows(&status);
-        assert_eq!(
-            rows.len(),
-            1,
-            "a row without its fields is skipped: {rows:?}"
-        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
         let r = &rows[0];
         assert_eq!(r.name, "n3.s3.azlin.io");
         assert_eq!(r.addrs, vec!["203.0.113.12".to_string()]);
@@ -846,8 +889,8 @@ mod tests {
             (1000, 4600, true, true)
         );
         assert!(
-            stale_rows(&json!({})).is_empty(),
-            "a release from before lists nothing"
+            stale_rows(&status_with(DnsStatus::default(), None)).is_empty(),
+            "no stale name: nothing"
         );
         let doc = StaleDoc {
             nodes: vec![NodeStale {
@@ -953,26 +996,67 @@ mod tests {
         assert_eq!(off.len(), 4);
     }
 
+    fn vlan(state: VlanState, error: Option<&str>) -> NetStatus {
+        NetStatus {
+            vswitch: azlin_proto::admin_doc::VswitchStatus {
+                state,
+                iface: Some("vlan4000".into()),
+                uplink: None,
+                vlan_id: Some(4000),
+                address: Some("10.42.0.3/24".into()),
+                mtu: Some(1400),
+                error: error.map(String::from),
+            },
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_node_is_on_the_vswitch_when_its_row_names_the_address_its_vlan_is_up_with() {
         let n = node(3);
-        let up = json!({"net": {"vswitch": {"state": "up", "iface": "vlan4000", "address": "10.42.0.3/24", "vlan_id": 4000, "mtu": 1400}}});
-        let r = vswitch_row(&n, Some("10.42.0.3".into()), Some(&up));
+        let up = status_with(DnsStatus::default(), Some(vlan(VlanState::Up, None)));
+        let r = vswitch_row(&n, Some("10.42.0.3".into()), Ok(&up));
         assert_eq!(
             (r.state.as_deref(), r.iface.as_deref(), r.vlan_id, r.mtu),
             (Some("up"), Some("vlan4000"), Some(4000), Some(1400))
         );
         assert!(r.in_use);
-        let other = vswitch_row(&n, Some("10.42.0.9".into()), Some(&up));
+        let other = vswitch_row(&n, Some("10.42.0.9".into()), Ok(&up));
         assert!(
             !other.in_use,
             "the row names another address than the VLAN has"
         );
-        let failed =
-            json!({"net": {"vswitch": {"state": "failed", "error": "rtnetlink refused the link"}}});
-        let r = vswitch_row(&n, Some("10.42.0.3".into()), Some(&failed));
+        let failed = status_with(
+            DnsStatus::default(),
+            Some(vlan(VlanState::Failed, Some("rtnetlink refused the link"))),
+        );
+        let r = vswitch_row(&n, Some("10.42.0.3".into()), Ok(&failed));
         assert!(!r.in_use && r.error.as_deref() == Some("rtnetlink refused the link"));
-        let r = vswitch_row(&n, None, None);
+        let r = vswitch_row(&n, None, Err("connection refused"));
         assert_eq!((r.state, r.in_use), (None, false));
+        // RF1: a node that does not answer says why on its line, it is not a node without a VLAN
+        assert!(
+            r.error
+                .as_deref()
+                .is_some_and(|e| e.contains("connection refused")),
+            "{:?}",
+            r.error
+        );
+    }
+
+    /// ARCH27 K9-6 (azctl's side): the firewall's `on` never stands for the VLAN; a wait for the
+    /// VLAN is met by its `up` alone.
+    #[test]
+    fn k9_6_the_vlan_wait_is_met_by_up_and_the_firewall_wait_by_on() {
+        let mut net = vlan(VlanState::Up, None);
+        net.firewall.state = FirewallState::Failed;
+        assert_eq!(
+            NetWant::Vlan(VlanState::Up).judge(&net),
+            (true, false, None)
+        );
+        let (met, failed, _) = NetWant::Firewall(FirewallState::On).judge(&net);
+        assert!(!met && failed);
+        net.vswitch.state = VlanState::Off;
+        assert!(!NetWant::Vlan(VlanState::Up).judge(&net).0);
     }
 }

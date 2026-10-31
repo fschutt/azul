@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use azlin_proto::admin_doc::DisksDoc;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_site;
 use azlin_proto::control::{Block, Bucket, Node, Site};
@@ -572,65 +573,59 @@ pub struct Rebalance {
     pub bytes: u64,
 }
 
+/// The wire word of a move's state (`running`), as `disk status` shows it.
+pub fn move_state_name(s: azlin_proto::admin_doc::MoveState) -> &'static str {
+    use azlin_proto::admin_doc::MoveState;
+    match s {
+        MoveState::Running => "running",
+        MoveState::Done => "done",
+        MoveState::Error => "error",
+    }
+}
+
 /// The node's `/admin/disks` answer as a document.
-pub fn disk_status_from(node: &str, v: &Value) -> DiskStatusDoc {
-    let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("?").to_string();
+pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
     DiskStatusDoc {
         node: node.to_string(),
-        disks: v["disks"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        disks: v
+            .disks
             .iter()
             .map(|d| DiskState {
-                label: s(d, "label"),
-                used: d["used"].as_u64().unwrap_or(0),
-                total: d["total"].as_u64().unwrap_or(0),
-                failed: d["failed"].as_bool().unwrap_or(false),
-                evacuating: d["evacuating"].as_bool().unwrap_or(false),
+                label: d.label.clone(),
+                used: d.used,
+                total: d.total,
+                failed: d.failed,
+                evacuating: d.evacuating,
             })
             .collect(),
-        evacuations: v["evacuations"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        evacuations: v
+            .evacuations
             .iter()
             .map(|e| Evacuation {
-                label: s(e, "label"),
-                state: s(e, "state"),
-                moved: e["moved"].as_u64().unwrap_or(0),
-                bytes: e["bytes"].as_u64().unwrap_or(0),
-                error: e["error"].as_str().map(String::from),
+                label: e.label.clone(),
+                state: move_state_name(e.state).to_string(),
+                moved: e.moved,
+                bytes: e.bytes,
+                error: e.error.clone(),
             })
             .collect(),
-        evacuated: v["evacuated"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        rebalancing: v["rebalancing"].as_bool().unwrap_or(false),
-        last_rebalance: v
-            .get("last_rebalance")
-            .filter(|r| !r.is_null())
-            .map(|r| Rebalance {
-                state: s(r, "state"),
-                moved: r["moved"].as_u64().unwrap_or(0),
-                bytes: r["bytes"].as_u64().unwrap_or(0),
-            }),
+        evacuated: v.evacuated.clone(),
+        rebalancing: v.rebalancing,
+        last_rebalance: v.last_rebalance.as_ref().map(|r| Rebalance {
+            state: move_state_name(r.state).to_string(),
+            moved: r.moved,
+            bytes: r.bytes,
+        }),
     }
 }
 
 /// `disk status <node>`.
 pub async fn disk_status_doc(ops: &Ops, node: &str) -> anyhow::Result<DiskStatusDoc> {
     let n = ops.ctl.node_by_name(node).await?;
-    let v: Value = serde_json::from_str(
-        &ops.admin_get(&n, "/admin/disks")
-            .await
-            .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e}")))?,
-    )?;
+    let v: DisksDoc = ops
+        .admin_doc(&n, "/admin/disks")
+        .await
+        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e}")))?;
     Ok(disk_status_from(node, &v))
 }
 
@@ -801,15 +796,9 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
         std::time::Duration::from_secs(90),
     )
     .await?;
-    let v: Value = serde_json::from_str(&r)?;
-    let added: Vec<String> = v["added"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let v: azlin_proto::admin_doc::DiskRescan = serde_json::from_str(&r)
+        .map_err(|e| anyhow::anyhow!("{node}: /admin/disks/rescan: {e}"))?;
+    let added = v.added.clone();
     if !added.is_empty() {
         ops.ctl
             .log_done(
@@ -820,18 +809,12 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
             .await;
     }
     // failed disks the map still places that answer again (plugged back) are taken back
-    let returned: Vec<u64> = v["returned"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
-        .unwrap_or_default();
-    let not_back: Vec<String> = v["not_back"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| Some(format!("disk {}: {}", x.get(0)?, x.get(1)?.as_str()?)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let returned = v.returned.clone();
+    let not_back: Vec<String> = v
+        .not_back
+        .iter()
+        .map(|(d, why)| format!("disk {d}: {why}"))
+        .collect();
     if !returned.is_empty() {
         let ids: Vec<String> = returned.iter().map(|d| d.to_string()).collect();
         ops.ctl
@@ -866,7 +849,7 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
         },
     );
     a.details = json!({ "node": node });
-    a.finish(json!({ "added": added, "returned": returned, "not_back": v["not_back"] }));
+    a.finish(json!({ "added": added, "returned": returned, "not_back": v.not_back }));
     Ok(a)
 }
 

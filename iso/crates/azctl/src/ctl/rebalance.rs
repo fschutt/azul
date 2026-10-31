@@ -13,10 +13,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use azinit::util::{human_bytes, human_secs};
+use azlin_proto::admin_doc::DisksDoc;
 use azlin_proto::pghealth::{eta_secs, PgHealth};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::dev::{self, DevNode};
 use super::devsim::StoreKind;
@@ -548,12 +548,10 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// A node's `GET path` answer; `Err` with why when it gave none.
-async fn ask(nd: &DevNode, path: &str) -> Result<Value, String> {
-    match dh::admin_json(nd, path).await {
-        Value::Null => Err(format!("{path}: no answer")),
-        v => Ok(v),
-    }
+/// A node's `GET path` answer as its document type; `Err` with why when it gave none or one that
+/// does not read.
+async fn ask<T: serde::de::DeserializeOwned>(nd: &DevNode, path: &str) -> Result<T, String> {
+    dh::admin_doc(nd, path).await
 }
 
 /// `dev rebalance`: one look at every node of the running environment.
@@ -583,7 +581,7 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
     let mut reports = std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
     for nd in &dev.nodes {
-        let disks = match ask(nd, "/admin/disks").await {
+        let disks = match ask::<DisksDoc>(nd, "/admin/disks").await {
             Ok(v) => super::sites::disk_status_from(&nd.name, &v),
             Err(why) => {
                 nodes.push(NodeFill::unanswered(&nd.name, &why));
@@ -593,11 +591,15 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
         let fill = match store {
             StoreKind::Block => node_fill_block(&disks),
             StoreKind::V1 => {
-                // a server the map does not list yet has no PG engine: its fills alone
-                let pg = ask(nd, "/admin/pg/status")
-                    .await
-                    .ok()
-                    .and_then(|v| serde_json::from_value::<PgHealth>(v).ok());
+                // a report that does not answer or read is a node that did not answer (it was its
+                // fills alone, as if it had no PG engine)
+                let pg = match ask::<PgHealth>(nd, "/admin/pg/status").await {
+                    Ok(h) => Some(h),
+                    Err(why) => {
+                        nodes.push(NodeFill::unanswered(&nd.name, &why));
+                        continue;
+                    }
+                };
                 let server = map
                     .as_ref()
                     .and_then(|m| m.servers.iter().find(|s| s.name == nd.name));

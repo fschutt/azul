@@ -14,7 +14,7 @@ use azinit::util::{human_bytes, now};
 use azlin_proto::disklife::burnin::Progress;
 use azlin_proto::disklife::{DiskRow, Lifecycle, SignedRow};
 use azlin_proto::placement::DiskState;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::config;
@@ -484,20 +484,11 @@ pub async fn life(ops: &Ops, env: &str, node: Option<&str>) -> anyhow::Result<Li
     Ok(LifeDoc::from_rows(disks))
 }
 
-/// What a node's `GET /admin/disks/life` says.
-#[derive(Debug, Deserialize)]
-struct NodeLife {
-    #[serde(default)]
-    disks: Vec<DiskRow>,
-}
-
 async fn node_rows(ops: &Ops, n: &azlin_proto::control::Node) -> anyhow::Result<Vec<DiskRow>> {
-    let text = ops
-        .admin_get(n, "/admin/disks/life")
+    let life: azlin_proto::admin_doc::DiskLifeDoc = ops
+        .admin_doc(n, "/admin/disks/life")
         .await
-        .map_err(|e| anyhow::anyhow!("{}: /admin/disks/life: {e}", n.name))?;
-    let life: NodeLife = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("{}: /admin/disks/life: {e}", n.name))?;
+        .map_err(|e| anyhow::anyhow!(e))?;
     Ok(life.disks)
 }
 

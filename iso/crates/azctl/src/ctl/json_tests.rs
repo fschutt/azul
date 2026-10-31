@@ -387,18 +387,22 @@ fn the_status_text_still_reads_as_before() {
 
 #[test]
 fn the_live_figures_come_from_the_nodes_admin_status() {
-    let live = ops::live_from(&json!({
-        "uptime_secs": 60, "objects": 7, "stored_bytes": 4096, "garbage_bytes": 0,
-        "tombstones": 1, "requests": 120, "errors": 2, "control_fresh": true, "s3_connections": 3
-    }));
+    let live = ops::live_from(&azlin_proto::admin_doc::NodeAdminStatus {
+        uptime_secs: 60,
+        objects: 7,
+        stored_bytes: 4096,
+        garbage_bytes: 0,
+        tombstones: 1,
+        requests: 120,
+        errors: 2,
+        control_fresh: true,
+        s3_connections: 3,
+        ..Default::default()
+    });
     assert_eq!(live.objects, 7);
     assert_eq!(live.s3_connections, Some(3));
+    assert_eq!((live.requests, live.errors, live.uptime_secs), (120, 2, 60));
     assert!(live.control_fresh);
-    let old_release = ops::live_from(&json!({"uptime_secs": 60}));
-    assert_eq!(
-        old_release.s3_connections, None,
-        "a node without the counter says nothing, not 0"
-    );
 }
 
 // ---- capacity ----------------------------------------------------------------------------------------

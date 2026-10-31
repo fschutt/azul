@@ -5476,21 +5476,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     // the first node's iroh id is its Ed25519 identity (sign_pubkey), reported by /admin/status
                     let ops = ops_for(&cfg, dev::DEV_ENV).await?;
                     if let Some(n) = ops.ctl.nodes(None).await?.first() {
-                        if let Ok(st) = ops.admin_get(n, "/admin/status").await {
-                            let v: serde_json::Value =
-                                serde_json::from_str(&st).unwrap_or_default();
-                            if let Some(id) = v["iroh_id"].as_str() {
-                                cmd.env("AZLIN_IROH_NODE", id);
-                            }
-                            // the bound UDP socket, so the test dials directly instead of through discovery
-                            if let Some(a) = v["iroh_addrs"].as_array().and_then(|a| {
-                                a.iter()
-                                    .filter_map(|x| x.as_str())
-                                    .find(|x| x.contains('.'))
-                            }) {
-                                let port = a.rsplit(':').next().unwrap_or("0");
-                                cmd.env("AZLIN_IROH_ADDR", format!("127.0.0.1:{port}"));
-                            }
+                        // the iroh tests need the node's id: a status that does not read stops
+                        // here, not in a test that dials nothing
+                        let v = ops
+                            .node_status(n)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{}: {e}", n.name))?;
+                        if let Some(id) = &v.iroh_id {
+                            cmd.env("AZLIN_IROH_NODE", id);
+                        }
+                        // the bound UDP socket, so the test dials directly instead of through discovery
+                        if let Some(a) = v.iroh_addrs.iter().find(|x| x.contains('.')) {
+                            let port = a.rsplit(':').next().unwrap_or("0");
+                            cmd.env("AZLIN_IROH_ADDR", format!("127.0.0.1:{port}"));
                         }
                     }
                 }

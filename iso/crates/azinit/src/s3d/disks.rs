@@ -451,17 +451,8 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
     Ok(())
 }
 
-/// What a rescan found.
-#[derive(Debug, Default, Serialize)]
-pub struct Rescanned {
-    /// Data disks that appeared since start, by label.
-    pub added: Vec<String>,
-    /// Failed shard disks that answer again and were taken back, by map id.
-    pub returned: Vec<u32>,
-    /// Failed shard disks that were not taken back, with why (still away, another disk, still
-    /// opening: the index of a full disk takes a while to rebuild).
-    pub not_back: Vec<(u32, String)>,
-}
+/// What a rescan found: the admin document's type.
+pub use azlin_proto::admin_doc::DiskRescan as Rescanned;
 
 /// How long a rescan waits for one returning disk: the check of its id file and the end of its
 /// failed instance's last request. The open after it runs to its end even past the answer.

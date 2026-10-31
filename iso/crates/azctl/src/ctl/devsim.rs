@@ -28,7 +28,7 @@ use azlin_proto::placement::map::{ClusterMap, DcId, DiskId, DiskState, Server, S
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::placement::SHARDS;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::localcfg::LocalConfig;
 pub use crate::localcfg::{Preset, StoreKind};
@@ -873,17 +873,6 @@ fn unplug(p: &DiskAddPlan) {
     }
 }
 
-/// The strings of a JSON array.
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// A node's disk rescan: the data labels it opened.
 async fn rescan(nd: &DevNode) -> anyhow::Result<Vec<String>> {
     let r = dh::admin_post_with(nd, "/admin/disks/rescan", json!({}), RESCAN_WAIT)
@@ -894,29 +883,35 @@ async fn rescan(nd: &DevNode) -> anyhow::Result<Vec<String>> {
                 format!("{}: the disk rescan: {e}", nd.name),
             )
         })?;
-    let v: Value = serde_json::from_str(&r)?;
-    Ok(strings(&v["added"]))
+    let v: azlin_proto::admin_doc::DiskRescan = serde_json::from_str(&r)
+        .map_err(|e| anyhow::anyhow!("{}: the disk rescan's answer: {e}", nd.name))?;
+    Ok(v.added)
+}
+
+/// The disk monitor's row of `label` on `nd`; None while it does not report the disk (an error
+/// when the node does not answer or its answer does not read).
+async fn life_row(
+    nd: &DevNode,
+    label: &str,
+) -> Result<Option<azlin_proto::disklife::DiskRow>, String> {
+    let v: azlin_proto::admin_doc::DiskLifeDoc = dh::admin_doc(nd, "/admin/disks/life").await?;
+    Ok(v.disks.into_iter().find(|d| d.label == label))
 }
 
 /// The tag the disk monitor reports `label` by, once it does. A process node's monitor looks on
 /// a slow beat: each round asks it to look now (the test hooks every process node has).
 async fn wait_reported(nd: &DevNode, label: &str) -> anyhow::Result<String> {
     let deadline = Instant::now() + REPORT_WAIT;
+    let mut last = String::from("not reported");
     loop {
-        let v = dh::admin_json(nd, "/admin/disks/life").await;
-        let tag = v["disks"].as_array().and_then(|a| {
-            a.iter()
-                .find(|d| d["label"] == label)
-                .and_then(|d| d["tag"].as_str())
-                .filter(|t| !t.is_empty())
-                .map(String::from)
-        });
-        if let Some(t) = tag {
-            return Ok(t);
+        match life_row(nd, label).await {
+            Ok(Some(row)) if !row.tag.is_empty() => return Ok(row.tag),
+            Ok(_) => last = "not reported".into(),
+            Err(e) => last = e,
         }
         anyhow::ensure!(
             Instant::now() < deadline,
-            "{}: its disk monitor did not report {label} within {} s",
+            "{}: its disk monitor did not report {label} within {} s ({last})",
             nd.name,
             REPORT_WAIT.as_secs()
         );
@@ -927,7 +922,12 @@ async fn wait_reported(nd: &DevNode, label: &str) -> anyhow::Result<String> {
 
 /// Starts a burn-in on `nd` with the wipe confirmed (`format`: a blank disk, formatted first);
 /// the node's answer.
-async fn burnin(nd: &DevNode, disk: &str, confirm: &str, format: bool) -> anyhow::Result<Value> {
+async fn burnin(
+    nd: &DevNode,
+    disk: &str,
+    confirm: &str,
+    format: bool,
+) -> anyhow::Result<azlin_proto::admin_doc::BurnInAnswer> {
     let body = json!({ "disk": disk, "confirm": confirm, "wipe": true, "format": format });
     let r = dh::admin_post(nd, "/admin/disks/burnin", body)
         .await
@@ -937,7 +937,16 @@ async fn burnin(nd: &DevNode, disk: &str, confirm: &str, format: bool) -> anyhow
                 format!("{}: the burn-in of {disk}: {e}", nd.name),
             )
         })?;
-    Ok(serde_json::from_str(&r).unwrap_or(Value::Null))
+    serde_json::from_str(&r).map_err(|e| {
+        out::err(
+            out::FAILED,
+            format!(
+                "{}: the burn-in's answer does not read ({e}): {}",
+                nd.name,
+                r.trim()
+            ),
+        )
+    })
 }
 
 /// Waits until the newest burn-in of `label` passed.
@@ -945,28 +954,37 @@ async fn burnin(nd: &DevNode, disk: &str, confirm: &str, format: bool) -> anyhow
 /// # Errors
 /// It failed or was aborted, or it did not end within [`BURNIN_WAIT`].
 async fn wait_passed(nd: &DevNode, label: &str) -> anyhow::Result<()> {
+    use azlin_proto::inventory::BurnInResult;
     let deadline = Instant::now() + BURNIN_WAIT;
+    let mut last = String::from("no burn-in listed");
     loop {
-        let v = dh::admin_json(nd, "/admin/disks/life").await;
-        let result = v["burnins"].as_array().and_then(|runs| {
-            runs.iter()
-                .filter(|b| b["label"] == label)
-                .filter_map(|b| b["result"].as_str().map(String::from))
-                .next_back()
-        });
-        match result.as_deref() {
-            Some("passed") => return Ok(()),
-            Some(r @ ("failed" | "aborted")) => {
-                return Err(out::err(
-                    out::FAILED,
-                    format!("{}: the burn-in of {label} {r}", nd.name),
-                ))
-            }
-            _ => {}
+        // the newest run of the disk, ended or not: an earlier run that passed is not this one
+        // (the last run with a result was taken, so a running burn-in read as passed)
+        let newest = dh::admin_doc::<azlin_proto::admin_doc::DiskLifeDoc>(nd, "/admin/disks/life")
+            .await
+            .map(|v| {
+                v.burnins
+                    .into_iter()
+                    .filter(|b| b.label == label)
+                    .next_back()
+            });
+        match newest {
+            Ok(Some(b)) => match b.result {
+                Some(BurnInResult::Passed) => return Ok(()),
+                Some(r @ (BurnInResult::Failed | BurnInResult::Aborted)) => {
+                    return Err(out::err(
+                        out::FAILED,
+                        format!("{}: the burn-in of {label} {r:?}: {}", nd.name, b.reason),
+                    ))
+                }
+                None => last = format!("{} at {} per mille", b.phase.as_str(), b.permille),
+            },
+            Ok(None) => last = "no burn-in listed".into(),
+            Err(e) => last = e,
         }
         anyhow::ensure!(
             Instant::now() < deadline,
-            "{}: the burn-in of {label} did not end within {} s",
+            "{}: the burn-in of {label} did not end within {} s ({last})",
             nd.name,
             BURNIN_WAIT.as_secs()
         );
@@ -990,25 +1008,18 @@ fn server_id(nd: &DevNode) -> anyhow::Result<ServerId> {
 
 /// The disk monitor's tag of `label` on `nd`.
 async fn tag_of(nd: &DevNode, label: &str) -> anyhow::Result<String> {
-    let v = dh::admin_json(nd, "/admin/disks/life").await;
-    v["disks"]
-        .as_array()
-        .and_then(|a| {
-            a.iter()
-                .find(|d| d["label"] == label)
-                .and_then(|d| d["tag"].as_str())
-                .filter(|t| !t.is_empty())
-                .map(String::from)
-        })
-        .ok_or_else(|| {
-            out::err(
-                out::NOT_FOUND,
-                format!(
-                    "{}: no disk {label} (or its disk monitor does not answer)",
-                    nd.name
-                ),
-            )
-        })
+    let row = life_row(nd, label)
+        .await
+        .map_err(|e| out::err(out::UNREACHABLE, format!("{}: {e}", nd.name)))?;
+    row.map(|r| r.tag).filter(|t| !t.is_empty()).ok_or_else(|| {
+        out::err(
+            out::NOT_FOUND,
+            format!(
+                "{}: no disk {label} (or its disk monitor does not answer)",
+                nd.name
+            ),
+        )
+    })
 }
 
 /// `dev disk add`: the disk in, picked up by the node, and taken in as its store takes a disk.
@@ -1050,10 +1061,8 @@ pub async fn disk_add(node: &str, size: Option<u64>) -> anyhow::Result<DiskAdded
         // a blank disk: the node has init format it as its next data disk, then burns it in
         let serial = p.serial.clone().unwrap_or_default();
         let answer = burnin(&nd, &serial, &serial, true).await?;
-        if let Some(l) = answer["label"].as_str() {
-            added.label = l.to_string();
-        }
-        added.tag = answer["tag"].as_str().map(String::from);
+        added.label = answer.label().to_string();
+        added.tag = Some(answer.tag().to_string());
         say!(
             "{node}: formatting {serial} as {} for its burn-in",
             added.label
