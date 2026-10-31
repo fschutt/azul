@@ -1,0 +1,13 @@
+{
+  "approvers": null,
+  "at": 1759900000,
+  "command": "setup release-keys",
+  "contract": 1,
+  "current": null,
+  "dev_build": false,
+  "dev_key": null,
+  "env": "dev",
+  "keychain": false,
+  "next": null,
+  "problem": null
+}

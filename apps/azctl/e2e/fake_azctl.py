@@ -216,6 +216,13 @@ READS = [
     (("check",), "check.json"),
     (("repair", "status"), "repair-status.json"),
     (("build", "check-inputs"), "build-check-inputs.json"),
+    # the Setup page's typed calls (AzCtl answers them in-process; the fake prints their
+    # documents): a dev environment nothing is set up in yet
+    (("setup", "status"), "setup-status.json"),
+    (("setup", "encryption"), "setup-encryption.json"),
+    (("setup", "release-keys"), "setup-release-keys.json"),
+    (("setup", "approvers"), "setup-approvers.json"),
+    (("setup", "profiles"), "setup-profiles.json"),
 ]
 
 
@@ -635,6 +642,11 @@ def main(argv):
                           "%r is not the serial %s: nothing was started" % (typed, d["serial"]))
             doc["env"] = env
             emit(doc)
+
+    # the Go-live screens' reads under Setup (typed calls in AzCtl): an envelope with nothing
+    # found, so the screens show their empty state rather than a usage error
+    if words[:1] == ["golive"] and "--yes" not in flags:
+        emit({"contract": 1, "command": " ".join(words[:2]), "env": env, "at": 1759900000})
 
     if words[:1] == ["status"]:
         doc = load("status-b1.json" if len(words) > 1 else "status.json")

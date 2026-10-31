@@ -185,6 +185,14 @@ GUESTS = {
 }
 
 
+def into_view(app, selector):
+    """Scrolls the sidebar so `selector`'s row shows, as a person scrolls before a click: every
+    page's sub-pages are listed, so the sidebar is taller than the window and a click at a row
+    below its end would land on whatever is painted there."""
+    app.op("scroll_into_view", selector=selector, block="center", behavior="instant")
+    app.settle(limit=2.0)
+
+
 def page(app, name, *markers):
     """Clicks page `name` in the sidebar (a part of another page: its host's row, then its own
     under it) and waits until its markers (`LOADED <slot>`, `FINDINGS <slot>`, `ERROR <kind>`)
@@ -192,11 +200,13 @@ def page(app, name, *markers):
     nothing new)."""
     if name in GUESTS:
         host, row, (key, said), marked = GUESTS[name]
+        into_view(app, P + "nav-" + host)
         app.click(selector=P + "nav-" + host)
         app.frame(2)
     else:
         row, key, said, marked = "nav-" + name, "AZCTL_PAGE", name, name
     shown = len(app.printed(key, re_escape(said)))
+    into_view(app, P + row)
     app.click(selector=P + row)
     app.until("%s %s" % (key, said), lambda: len(app.printed(key, re_escape(said))) > shown)
     for m in markers:
@@ -208,7 +218,14 @@ def sub(app, page, name, title):
     """Clicks the sub-page `title` of `page` in the sidebar (its row stands inside the page's
     group `<page>-tab`) and waits until AzCtl says it shows it (`AZCTL_SECTION <page> <name>`)."""
     shown = app.count("AZCTL_SECTION", re_escape("%s %s" % (page, name)))
-    app.click_within(P + "%s-tab" % page, title)
+    row = P + "nav-%s-%s" % (page, name)
+    # the row says its title in the page's group
+    app.until('the text "%s" in the %s group' % (title, page),
+              lambda: app.has(row) and title in app.texts_within(P + "%s-tab" % page))
+    into_view(app, row)
+    # by its id, which the app resolves when the click lands: the sidebar is rebuilt every second
+    # (the status light's poll), and a node's number taken before may name a later row by then
+    app.click(selector=row)
     app.until("the sub-page %s of %s" % (name, page),
               lambda: app.count("AZCTL_SECTION", re_escape("%s %s" % (page, name))) > shown)
     app.frame(2)
@@ -762,7 +779,12 @@ def fake_body(args, logs, out):
         if ready != FAKE:
             raise Failure("AzCtl's jobs run %r, not the fake %r" % (ready, FAKE))
         app.until("dev when nothing names an environment", lambda: app.last("AZCTL_ENV") == "dev fallback")
-        app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
+        # the first start (no environment chosen yet, none asked for) opens Setup and its checklist
+        app.until("Setup on the first start", lambda: app.last("AZCTL_PAGE") == "setup")
+        app.until("the setup checklist", lambda: count(app, "LOADED setup-status", "setup") > 0)
+        app.frame(2)
+        app.screenshot(os.path.join(out, "00-setup.png"))
+        page(app, "overview", "LOADED status")
         app.frame(3)
         must_show(app, "Block b1", "leader", "DOWN", "node-down")
         app.screenshot(os.path.join(out, "01-overview.png"))
@@ -794,6 +816,7 @@ def fake_body(args, logs, out):
         # Locate: where the object's chunks lie, the spread, the copy
         # Locate: a row under Servers & disks, the Disks page's second sub-page
         shown = app.count("AZCTL_SECTION", re_escape("disks locate"))
+        into_view(app, P + "nav-disks-locate")
         app.click(selector=P + "nav-disks-locate")
         app.until("the sub-page Locate",
                   lambda: app.count("AZCTL_SECTION", re_escape("disks locate")) > shown)
@@ -812,7 +835,7 @@ def fake_body(args, logs, out):
         app.click(selector=P + "net-run")
         app.until("the network check", lambda: count(app, "FINDINGS net", "network") > 0)
         app.frame(2)
-        must_show(app, "azctl found problems", "connection refused")
+        must_show(app, "some checks need your attention", "connection refused")
         app.screenshot(os.path.join(out, "06-network.png"))
         page(app, "selftest")
         app.click(selector=P + "selftest-run")
