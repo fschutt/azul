@@ -709,3 +709,85 @@ fn finish_never_deletes_on_the_block_the_row_names() {
         assert!(held.is_empty(), "the run gave its lease back");
     });
 }
+
+/// ARCH27 K3-5 (RF5 stash then publish, `node add`): a node's seed is kept before its row names
+/// its public keys. A run that stopped after the row (its seed kept, no node.toml written) is
+/// finished by `node add` run again - the same row, the kept seed in the node.toml it answers -
+/// and a name taken by a row whose seed is not the kept one is refused.
+#[test]
+fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
+    use azlin_proto::keys::Seed;
+    use azlin_proto::node_toml::{Dev, Ports};
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        // the stopped run: its seed kept, its row in, nothing after
+        let seed = Seed::generate();
+        let (sign_pub, box_pub) = seed.public_keys();
+        let pending = super::super::config::secret_name("trial", "node/n1/seed-pending");
+        super::super::keychain::set(&pending, &seed.to_b64()).unwrap();
+        ctl.client
+            .execute(
+                "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(?, 0, 'n1', ?, ?, '10.0.0.1:7000', 'http://n1.test', 1)",
+                args![block.id, sign_pub.clone(), box_pub],
+            )
+            .await
+            .unwrap();
+        let (node, toml) = ctl
+            .node_add(
+                &block,
+                &key,
+                0,
+                "n1",
+                "10.0.0.1:7000",
+                "http://n1.test",
+                None,
+                None,
+                Some("a token".into()),
+                Ports::default(),
+                Vec::new(),
+                None,
+                Dev::default(),
+            )
+            .await
+            .expect("finished from the kept seed");
+        assert_eq!(node.sign_pubkey, sign_pub, "the same row");
+        assert_eq!(
+            toml.seed.public_keys().0,
+            sign_pub,
+            "the kept seed in its node.toml"
+        );
+        assert!(
+            super::super::keychain::get(&pending).is_none(),
+            "the kept seed is gone"
+        );
+        let n = ctl
+            .client
+            .query("select count(*) as n from nodes where name = 'n1'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(n.first().unwrap().i64("n"), 1, "one row");
+        // run again with nothing kept: the name is taken
+        let again = ctl
+            .node_add(
+                &block,
+                &key,
+                0,
+                "n1",
+                "10.0.0.1:7000",
+                "http://n1.test",
+                None,
+                None,
+                Some("a token".into()),
+                Ports::default(),
+                Vec::new(),
+                None,
+                Dev::default(),
+            )
+            .await;
+        assert!(again.is_err(), "a node named n1 exists");
+    });
+}

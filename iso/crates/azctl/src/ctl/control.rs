@@ -1151,15 +1151,39 @@ impl Ctl {
             block.m,
             block.slots().saturating_sub(1)
         );
-        let seed = Seed::generate();
-        let (sign_pub, box_pub) = seed.public_keys();
-        self.client
-            .execute(
-                "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
-                args![block.id, slot, name, sign_pub, box_pub.clone(), cluster_addr, public_url, ipv4, ipv6, now()],
-            )
-            .await?;
-        let mut node = self.node_by_name(name).await?;
+        // the node's identity is kept before its row names its public keys (ARCH27 K3-5, stash
+        // then publish): a run that stops after the row is finished by the same `node add` run
+        // again from the kept seed, never left with a row whose seed exists nowhere
+        let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
+        let resumed = match self.node_by_name(name).await {
+            Ok(existing) => {
+                let kept = keychain::get(&pending).and_then(|s| Seed::from_b64(&s).ok());
+                match kept {
+                    Some(seed) if seed.public_keys().0 == existing.sign_pubkey => {
+                        Some((seed, existing))
+                    }
+                    _ => anyhow::bail!("a node named {name} exists already"),
+                }
+            }
+            Err(_) => None,
+        };
+        let (seed, mut node) = match resumed {
+            Some(found) => found,
+            None => {
+                let seed = Seed::generate();
+                let (sign_pub, box_pub) = seed.public_keys();
+                keychain::set(&pending, &seed.to_b64())
+                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                self.client
+                    .execute(
+                        "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
+                        args![block.id, slot, name, sign_pub, box_pub, cluster_addr, public_url, ipv4, ipv6, now()],
+                    )
+                    .await?;
+                (seed, self.node_by_name(name).await?)
+            }
+        };
+        let box_pub = seed.public_keys().1;
         // signed (AZLINSEC17 fix 5): peers and the node itself refuse an unsigned row
         let master = self.token_master()?;
         rowsig::update_node(&self.client, &master, node.id, now(), |_| {}).await?;
@@ -1215,6 +1239,8 @@ impl Ctl {
             offsite: Default::default(),
             memory: Default::default(),
         };
+        // the caller writes the node.toml it gets back (its seed with it) now
+        let _ = keychain::delete(&pending);
         Ok((node, toml))
     }
 
