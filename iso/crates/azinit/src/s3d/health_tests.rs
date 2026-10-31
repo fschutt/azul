@@ -161,6 +161,29 @@ fn the_hourly_row_takes_its_values_from_the_reading() {
     assert_eq!(none.pending, None);
 }
 
+/// K5 (TESTREVIEW27 health_tests.rs:138): the hourly `disk_health` row of a disk whose reading
+/// exists but does not read is not healthy. Before the fix it went down the "no reading" path
+/// (`to_smart(None)`, healthy) and the row said "healthy" for a disk nobody could read. No reading
+/// yet still says nothing against the disk.
+#[test]
+fn a_reading_that_failed_is_not_reported_healthy() {
+    use crate::s3d::repair::smart_of;
+    let health = tempfile::tempdir().unwrap();
+    let req = tempfile::tempdir().unwrap();
+    let files = HealthFiles::at(health.path(), req.path());
+    let data = Path::new("/data/azlin-data3");
+    assert!(
+        smart_of(files.read(data)).healthy,
+        "setup: no reading yet is no word against the disk"
+    );
+    std::fs::write(health.path().join("azlin-data3.json"), b"{broken").unwrap();
+    let read = files.read(data);
+    assert!(read.is_failed(), "setup: the broken file fails (the fault fired)");
+    let s = smart_of(read);
+    assert!(!s.healthy, "K5: a reading that did not read is reported healthy");
+    assert_eq!(s.pending, None, "and with no counters");
+}
+
 /// A local VM's data disks are a hypervisor's virtual disks: no firmware answers SMART, and no
 /// model is on the enterprise list. node.toml's `[dev] virtual_disks` has s3d judge them the way
 /// it judges process mode's directories (admitted as they are, burned in without self-tests, a

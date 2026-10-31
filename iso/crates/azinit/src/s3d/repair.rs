@@ -1125,7 +1125,8 @@ pub async fn cold_move(node: &Node) {
 /// hourly `disk_health` report. None means the disk did not say.
 #[derive(Debug, Clone, Default)]
 pub struct Smart {
-    /// The disk's own verdict (SMART RETURN STATUS). True when it gave none.
+    /// The disk's own verdict (SMART RETURN STATUS). True when it gave none; false when init's
+    /// reading of it did not read (K5: no word is no clean bill of health).
     pub healthy: bool,
     /// Reallocated sectors (attribute 5).
     pub reallocated: Option<i64>,
@@ -1141,13 +1142,23 @@ pub struct Smart {
 
 pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
     // init reads the disk (s3d may not talk to its firmware) and leaves the reading for us
-    match super::health::HealthFiles::detect().read(dir) {
+    smart_of(super::health::HealthFiles::detect().read(dir))
+}
+
+/// The hourly row's SMART values from init's reading. No reading yet says nothing against the
+/// disk; a reading that does not read is reported apart from it: not healthy, with no counters,
+/// the reason in the log (K5, TESTREVIEW27 health_tests.rs:138: it was reported as a healthy
+/// disk nobody could read).
+pub(crate) fn smart_of(read: Read<azlin_proto::disklife::health::DiskHealth>) -> Smart {
+    match read {
         Read::Found(h) => super::health::to_smart(Some(&h)),
         Read::Absent => super::health::to_smart(None),
-        // the heartbeat's disk row: shown as no reading, the reason in the log
         Read::Failed(e) => {
             log::warn!(target: "azlin::disk_health", "{e}");
-            super::health::to_smart(None)
+            Smart {
+                healthy: false,
+                ..Smart::default()
+            }
         }
     }
 }
