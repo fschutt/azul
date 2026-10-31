@@ -716,22 +716,62 @@ pub fn retention_cutoffs(
 /// R03). Once every node reads protocol 6 it goes in pages (K7-2); a leader whose clock sync
 /// fails runs none.
 pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
-    let t = now();
-    let flag = node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS);
     let st = node.control.get();
-    let buckets: Vec<(String, i64)> = st
-        .snap
-        .buckets
-        .iter()
-        .map(|b| (b.name.clone(), b.retention_days))
-        .collect();
-    let time_sync_failed = super::netops::init_conditions().1.is_some();
-    let Some(purge) = retention_cutoffs(
+    let t = now();
+    let inputs = RetentionInputs {
         t,
-        &buckets,
-        node.cfg.dev.delete_purge_secs,
-        time_sync_failed,
-    ) else {
+        flag: node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS),
+        buckets: st
+            .snap
+            .buckets
+            .iter()
+            .map(|b| (b.name.clone(), b.retention_days))
+            .collect(),
+        cancelled: st
+            .snap
+            .buckets
+            .iter()
+            .filter(|b| b.deleted_at.is_some_and(|d| t - d > CANCELLED_BUCKET_SECS))
+            .map(|b| b.name.clone())
+            .collect(),
+        dev_window: node.cfg.dev.delete_purge_secs,
+        init_status: super::netops::status_json(),
+        paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
+        limit: PURGE_PAGE_ROWS,
+    };
+    retention_run(&inputs, |req| node.propose(req)).await
+}
+
+/// What a retention tick works from ([`retention_tick`] reads it off the leader): its clock,
+/// the cold flag's delay, each bucket's retention days, the buckets cancelled long enough to
+/// purge, a dev build's window, init's status document (whose clock sync may fail), whether every
+/// node reads the paged entries, and a page's rows.
+pub struct RetentionInputs {
+    pub t: i64,
+    pub flag: i64,
+    pub buckets: Vec<(String, i64)>,
+    pub cancelled: Vec<String>,
+    pub dev_window: Option<i64>,
+    pub init_status: serde_json::Value,
+    pub paged: bool,
+    pub limit: u32,
+}
+
+/// The retention tick's loop over `propose` (the node's, or a test's): nothing at all while
+/// init's status says the clock sync fails (a clock ahead would purge versions inside their
+/// window); else the tick in pages until one says nothing is left (or whole, before protocol 6),
+/// then each cancelled bucket's purge. The tick's answer.
+pub async fn retention_run<P, F>(
+    i: &RetentionInputs,
+    mut propose: P,
+) -> Result<RaftResponse, NodeError>
+where
+    P: FnMut(RaftRequest) -> F,
+    F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+{
+    let t = i.t;
+    let time_sync_failed = super::netops::time_sync_failed_since(&i.init_status).is_some();
+    let Some(purge) = retention_cutoffs(t, &i.buckets, i.dev_window, time_sync_failed) else {
         crate::event!(
             log::Level::Warn,
             "retention",
@@ -742,18 +782,18 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             bytes: 0,
         });
     };
-    let r = if node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await {
+    let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
         let mut done = false;
         for _ in 0..PAGES_MAX {
             let page = RaftRequest::RetentionPage {
                 at: t,
                 uploads_before: t - UPLOAD_EXPIRY_SECS,
-                cold_before: t - flag,
+                cold_before: t - i.flag,
                 purge: purge.clone(),
-                limit: PURGE_PAGE_ROWS,
+                limit: i.limit,
             };
-            match node.propose(page).await? {
+            match propose(page).await? {
                 RaftResponse::PurgedPage {
                     objects: o,
                     bytes: b,
@@ -774,21 +814,17 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
         }
         RaftResponse::Purged { objects, bytes }
     } else {
-        node.propose(RaftRequest::Retention {
+        propose(RaftRequest::Retention {
             at: t,
             uploads_before: t - UPLOAD_EXPIRY_SECS,
-            cold_before: t - flag,
+            cold_before: t - i.flag,
             purge,
         })
         .await?
     };
-    for b in st.snap.buckets.iter().filter(|b| {
-        b.deleted_at
-            .map(|d| t - d > CANCELLED_BUCKET_SECS)
-            .unwrap_or(false)
-    }) {
-        if let Err(e) = purge_bucket(node, &b.name, t).await {
-            log::warn!(target: "azlin::retention", "purging the cancelled bucket {}: {e} (the next tick tries again)", b.name);
+    for b in &i.cancelled {
+        if let Err(e) = purge_bucket_with(&mut propose, i.paged, b, t, i.limit).await {
+            log::warn!(target: "azlin::retention", "purging the cancelled bucket {b}: {e} (the next tick tries again)");
         }
     }
     Ok(r)
@@ -798,12 +834,36 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
 /// a moved-away copy, an archived drive's live copy): in pages of [`PURGE_PAGE_ROWS`] once every
 /// node reads protocol 6 (K7-2), in one entry before. The versions and bytes purged.
 pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u64), NodeError> {
-    if !node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await {
+    let paged = node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await;
+    purge_bucket_with(
+        &mut |req| node.propose(req),
+        paged,
+        bucket,
+        at,
+        PURGE_PAGE_ROWS,
+    )
+    .await
+}
+
+/// [`purge_bucket`] over `propose` (the node's, or a test's), in pages of `limit` rows when
+/// `paged`.
+pub async fn purge_bucket_with<P, F>(
+    propose: &mut P,
+    paged: bool,
+    bucket: &str,
+    at: i64,
+    limit: u32,
+) -> Result<(u64, u64), NodeError>
+where
+    P: FnMut(RaftRequest) -> F,
+    F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+{
+    if !paged {
         let whole = RaftRequest::BucketPurge {
             bucket: bucket.to_string(),
             at,
         };
-        return match node.propose(whole).await? {
+        return match propose(whole).await? {
             RaftResponse::Purged { objects, bytes } => Ok((objects, bytes)),
             other => Err(NodeError::Internal(format!("purging {bucket}: {other:?}"))),
         };
@@ -813,9 +873,9 @@ pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u6
         let page = RaftRequest::PurgeBucketPage {
             bucket: bucket.to_string(),
             at,
-            limit: PURGE_PAGE_ROWS,
+            limit,
         };
-        match node.propose(page).await? {
+        match propose(page).await? {
             RaftResponse::PurgedPage {
                 objects: o,
                 bytes: b,
@@ -1232,17 +1292,108 @@ mod tests {
     }
 
     /// The tick's cutoff is the leader's clock less the window: a leader whose clock runs ahead
-    /// (its sync fails) purged deleted versions still inside their window. Such a leader runs
-    /// no retention tick; one whose clock is synced does.
-    #[test]
-    fn a_retention_tick_from_a_leader_clock_ahead_purges_nothing_inside_the_window() {
-        let buckets = [("b".to_string(), 30)];
+    /// (its sync fails) purged deleted versions still inside their window. TESTREVIEW27 (report
+    /// 5, P3): the leader's own loop (`retention_run`, what `retention_tick` runs) over a meta.db,
+    /// its clock sync read from init's status document as the node reads it. While the sync
+    /// fails it proposes nothing and purges nothing; once it works the tick goes in pages,
+    /// purges only the version past its window, and purges the cancelled bucket in pages too.
+    #[tokio::test]
+    async fn a_retention_tick_from_a_leader_clock_ahead_purges_nothing_inside_the_window() {
+        use crate::s3d::meta::db::MetaDb;
+        use crate::s3d::netops::{SYNC_FAILED_SINCE, TIME_KEY};
+        use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
+        use std::cell::{Cell, RefCell};
+        const DAY: i64 = 86_400;
+        let t = 100 * DAY;
+        let db = RefCell::new(MetaDb::open_memory().unwrap());
+        let index = Cell::new(0u64);
+        let apply = |req: RaftRequest| {
+            index.set(index.get() + 1);
+            let mut db = db.borrow_mut();
+            let tx = db.conn.transaction().unwrap();
+            let r = MetaDb::apply(&tx, index.get(), &req).unwrap();
+            tx.commit().unwrap();
+            r
+        };
+        let put = |bucket: &str, key: &str| RaftRequest::Put {
+            bucket: bucket.into(),
+            key: key.into(),
+            meta: ObjectMeta {
+                size: 10,
+                etag: "e".into(),
+                created_at: 1,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        };
+        let delete = |bucket: &str, key: &str, at: i64| RaftRequest::Delete {
+            bucket: bucket.into(),
+            key: key.into(),
+            at,
+            if_match: None,
+        };
+        // b keeps 30 days: "old" was deleted 40 days ago, "young" 10 days ago
+        apply(put("b", "old"));
+        apply(delete("b", "old", t - 40 * DAY));
+        apply(put("b", "young"));
+        apply(delete("b", "young", t - 10 * DAY));
+        // a cancelled drive's bucket of three versions
+        for k in ["x", "y", "z"] {
+            apply(put("gone", k));
+        }
+        let rows = |bucket: &str| -> i64 {
+            db.borrow()
+                .conn
+                .query_row(
+                    "select count(*) from objects where bucket=?1",
+                    [bucket],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let mut inputs = RetentionInputs {
+            t,
+            flag: DELETE_FLAG_SECS,
+            buckets: vec![("b".into(), 30), ("gone".into(), 30)],
+            cancelled: vec!["gone".into()],
+            dev_window: None,
+            init_status: serde_json::json!({ TIME_KEY: { SYNC_FAILED_SINCE: t - 60 } }),
+            paged: true,
+            limit: 2,
+        };
+        let proposed = Cell::new(0u32);
+        let propose = |req: RaftRequest| {
+            proposed.set(proposed.get() + 1);
+            std::future::ready(Ok(apply(req)))
+        };
+        let r = retention_run(&inputs, propose).await.unwrap();
         assert_eq!(
-            retention_cutoffs(2_000_000_000, &buckets, None, true),
-            None,
-            "a leader whose clock sync fails purges nothing"
+            proposed.get(),
+            0,
+            "a leader whose clock sync fails proposed {r:?}"
         );
-        assert!(retention_cutoffs(2_000_000_000, &buckets, None, false).is_some());
+        assert_eq!(rows("b"), 2, "nothing purged");
+        assert_eq!(rows("gone"), 3);
+        // the sync works again
+        inputs.init_status = serde_json::json!({ TIME_KEY: { SYNC_FAILED_SINCE: null } });
+        let propose = |req: RaftRequest| {
+            proposed.set(proposed.get() + 1);
+            std::future::ready(Ok(apply(req)))
+        };
+        let r = retention_run(&inputs, propose).await.unwrap();
+        assert_eq!(
+            r,
+            RaftResponse::Purged {
+                objects: 1,
+                bytes: 10
+            },
+            "only the old version"
+        );
+        assert_eq!(rows("b"), 1, "the version inside its window stays");
+        assert_eq!(rows("gone"), 0, "the cancelled bucket is purged");
+        assert!(proposed.get() >= 3, "pages of 2 rows: {}", proposed.get());
     }
 
     /// K2-4, K7-2: every leader derives the same request id for a restore request's page, from
