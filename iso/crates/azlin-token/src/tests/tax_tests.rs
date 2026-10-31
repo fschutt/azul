@@ -511,6 +511,15 @@ impl Books {
                 .unwrap_or(0);
             return one("n", Value::Integer(max));
         }
+        if sql.contains("select settled_day from payment_fx where event_id") {
+            let id = int(0);
+            let day = t
+                .events
+                .iter()
+                .find(|p| p.id == id && p.eur.is_some())
+                .map(day_of);
+            return one("settled_day", day.map_or(Value::Null, Value::Integer));
+        }
         if sql.contains("select min(fx.event_id) as n from payment_fx") {
             let only_without_euros = sql.contains("fx.eur_cents is null");
             let first = t
@@ -978,11 +987,24 @@ fn a_receipt_names_what_was_charged() {
     // it reads as the contract's receipt
     let wire: azlin_contract::ReceiptWire = serde_json::from_value(pl).expect("a contract receipt");
     assert_eq!((wire.currency.as_str(), wire.gross_cents), ("PLN", 26_199));
+    // the euros the books hold for it, from the same booking, and the day they became known
+    let eur = wire.eur.expect("a sale in zloty names its euros");
+    let booked = books
+        .entries()
+        .iter()
+        .find(|e| e.checkout_id == "ck_pl")
+        .map(|e| e.gross)
+        .expect("the booking");
+    assert_eq!((eur.cents, booked), (6_150, 6_150), "the booked euros");
+    assert_eq!(eur.rate_day, "2026-10-20");
+    assert!(!eur.rate_source.is_empty(), "{eur:?}");
     let de = ready(receipt(&db, "ck_de")).unwrap().expect("booked");
     assert_eq!(
         (de["currency"].as_str(), de["gross_cents"].as_i64()),
         (Some("EUR"), Some(4_990))
     );
+    let de_wire: azlin_contract::ReceiptWire = serde_json::from_value(de).expect("a receipt");
+    assert_eq!(de_wire.eur, None, "a euro sale names no other euros");
     assert_eq!(
         ready(receipt(&db, "ck_none")).unwrap(),
         None,

@@ -703,9 +703,10 @@ async fn last_sale<H: HttpPost>(
 
 /// The receipt's fields of an approved checkout (TAX-PLAN.md §7), once its sale is booked: the
 /// small-amount invoice's content without a VAT amount, or a payment receipt above EUR 250. It
-/// names what the payer was charged: a sale in another currency in that currency (the books keep
-/// its euros; the contract's receipt has no field for them yet). A database error is an error,
-/// never "no receipt".
+/// names what the payer was charged: a sale in another currency in that currency, with the euros
+/// the books hold for it (`eur`: the booking's euro cents, where they came from - the provider
+/// that settled it - and the day they did). A euro sale has no `eur`. A database error is an
+/// error, never "no receipt".
 pub async fn receipt<H: HttpPost>(
     db: &Client<H>,
     checkout_id: &str,
@@ -717,7 +718,30 @@ pub async fn receipt<H: HttpPost>(
         Some(c) => (c.gross, c.currency.clone()),
         None => (e.gross, BOOKS_CURRENCY.to_string()),
     };
-    Ok(Some(json!({
+    // a sale in another currency: the euros of its booking, the same the books and returns read
+    let eur = match (&e.charged, e.event_id) {
+        (Some(_), event) => {
+            let settled = match event {
+                Some(id) => {
+                    let sql = "select settled_day from payment_fx where event_id = ?";
+                    let rows = query(db, sql, args![id]).await?;
+                    rows.first().and_then(|r| r.opt_i64("settled_day"))
+                }
+                None => None,
+            };
+            let rate_day = settled.map_or_else(
+                || e.day.to_string(),
+                |d| azlin_proto::time::rfc3339(d).chars().take(10).collect(),
+            );
+            Some(json!({
+                "cents": e.gross,
+                "rate_source": e.provider.clone().unwrap_or_else(|| "provider".to_string()),
+                "rate_day": rate_day,
+            }))
+        }
+        (None, _) => None,
+    };
+    let mut out = json!({
         "issue_day": e.day.to_string(),
         "service": e.service,
         "gross_cents": gross,
@@ -728,7 +752,11 @@ pub async fn receipt<H: HttpPost>(
         "checkout_id": e.checkout_id,
         // the small-amount threshold (§ 33 UStDV) is in euros
         "kind": if e.gross <= 25_000 { "small_amount_invoice" } else { "payment_receipt" },
-    })))
+    });
+    if let Some(eur) = eur {
+        out["eur"] = eur;
+    }
+    Ok(Some(out))
 }
 
 #[cfg(test)]

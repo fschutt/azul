@@ -1289,9 +1289,18 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         let (st, r) = post(format!("/v1/drives/{drive}/redeem"), body.clone(), Some(token.clone())).await?;
         expect(st == 200 && !r["period_until"].is_null(), format!("redeem {st} {r}"))?;
         // the same token again from the same drive (a lost answer): the same period, not a second month
-        let (st2, r2) = post(format!("/v1/drives/{drive}/redeem"), body, Some(token.clone())).await?;
+        let (st2, r2) = post(format!("/v1/drives/{drive}/redeem"), body.clone(), Some(token.clone())).await?;
         expect(st2 == 200 && r2["period_until"] == r["period_until"], format!("the same token again {st2} {r2}"))?;
-        Ok("1 of 3 issued, the next not due, redeemed once".into())
+        // TESTREVIEW27 (e2e.rs:1198): the same token on another drive buys nothing there
+        let (_, other) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+        let b = other["drive"]["id"].as_str().unwrap_or("").to_string();
+        let b_token = other["drive_token"].as_str().unwrap_or("").to_string();
+        let (_, before) = getj(format!("/v1/drives/{b}"), Some(b_token.clone())).await?;
+        let (st3, used) = post(format!("/v1/drives/{b}/redeem"), body, Some(b_token.clone())).await?;
+        expect(st3 == 409 && used["error"] == "token_used", format!("a spent token on another drive: {st3} {used}"))?;
+        let (_, after) = getj(format!("/v1/drives/{b}"), Some(b_token)).await?;
+        expect(after["period_until"] == before["period_until"], format!("its period moved: {} -> {}", before["period_until"], after["period_until"]))?;
+        Ok("1 of 3 issued, the next not due, redeemed once, refused on another drive".into())
     })
     .await;
 
@@ -1319,6 +1328,44 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 format!("{st} {bad}"),
             )?;
             Ok("test voucher accepted, bad code rejected".into())
+        },
+    )
+    .await;
+
+    // TESTREVIEW27 (e2e.rs:1205): a real voucher redeems once - two claimants at the same moment
+    // get one drive between them, and a later one none
+    s.run(
+        "vouchers: a real code redeems once, also asked twice at once",
+        || async {
+            let issued = super::purchase::azctl(&[
+                "voucher", "issue", "--tier", "100GB", "--months", "1", "--count", "1",
+            ])?;
+            let code = issued["codes"][0]
+                .as_str()
+                .ok_or_else(|| format!("no code: {issued}"))?
+                .to_string();
+            let body = json!({"code": code, "tier": "100GB"});
+            let (a, b) = tokio::join!(
+                post("/v1/vouchers/redeem".into(), body.clone(), None),
+                post("/v1/vouchers/redeem".into(), body.clone(), None)
+            );
+            let (a, b) = (a?, b?);
+            let made = [&a, &b].iter().filter(|(st, _)| *st == 201).count();
+            expect(
+                made == 1,
+                format!("two at once: {} {} / {} {}", a.0, a.1, b.0, b.1),
+            )?;
+            let refused = if a.0 == 201 { &b } else { &a };
+            expect(
+                refused.0 == 400 && refused.1["error"] == "voucher_invalid",
+                format!("the second: {} {}", refused.0, refused.1),
+            )?;
+            let (st, late) = post("/v1/vouchers/redeem".into(), body, None).await?;
+            expect(
+                st == 400 && late["error"] == "voucher_invalid",
+                format!("a later claimant: {st} {late}"),
+            )?;
+            Ok("one drive for one voucher".into())
         },
     )
     .await;
