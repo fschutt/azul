@@ -214,6 +214,99 @@ fn smr_desktop_and_failing_disks_are_refused_with_the_reason() {
     assert_eq!(age_weight_milli(200_000), 500, "age is never a refusal");
 }
 
+/// TESTREVIEW27 (inventory_tests.rs:184): each SMART refusal fires exactly at its limit and says
+/// why - overall health failed, SMART not readable, more than 10 reallocated sectors (10 is
+/// admitted, 11 is not), any pending, reported uncorrectable or offline uncorrectable sector -
+/// so a limit raised or a check dropped is seen.
+#[test]
+fn each_smart_refusal_fires_at_its_limit_with_its_reason() {
+    let seed = Seed([3; 32]);
+    let good = hdd(&seed, 0, "WDC WUH721816ALE6L4");
+    let with = |change: &dyn Fn(&mut SmartSummary)| {
+        let mut d = good.clone();
+        change(d.smart.as_mut().expect("smart"));
+        admit(&d, false)
+    };
+    let refused_for = |v: Verdict| match v {
+        Verdict::Refuse { why } => why,
+        other => panic!("admitted: {other:?}"),
+    };
+    let cases: Vec<(&str, Box<dyn Fn(&mut SmartSummary)>, &str)> = vec![
+        ("health", Box::new(|s| s.passed = Some(false)), "sda: SMART overall health failed"),
+        ("unreadable", Box::new(|s| s.readable = false), "SMART is not readable on sda"),
+        ("reallocated 11", Box::new(|s| s.reallocated = Some(11)), "sda: 11 reallocated sectors"),
+        ("pending 1", Box::new(|s| s.pending = Some(1)), "sda: 1 pending sectors"),
+        (
+            "uncorrectable 1",
+            Box::new(|s| s.uncorrectable = Some(1)),
+            "sda: 1 reported uncorrectable errors",
+        ),
+        (
+            "offline uncorrectable 1",
+            Box::new(|s| s.offline_uncorrectable = Some(1)),
+            "sda: 1 offline uncorrectable sectors",
+        ),
+    ];
+    for (name, change, why) in &cases {
+        let got = refused_for(with(change.as_ref()));
+        assert!(got.contains(why), "{name}: {got}");
+    }
+    // at the limits: admitted, at the weight its age gives
+    let weight = Verdict::Admit {
+        weight_milli: age_weight_milli(20_000),
+    };
+    assert_eq!(with(&|s: &mut SmartSummary| s.reallocated = Some(10)), weight, "10 reallocated sectors");
+    assert_eq!(with(&|s: &mut SmartSummary| s.pending = Some(0)), weight);
+    assert_eq!(with(&|s: &mut SmartSummary| s.uncorrectable = Some(0)), weight);
+    assert_eq!(with(&|s: &mut SmartSummary| s.offline_uncorrectable = Some(0)), weight);
+    assert_eq!(with(&|s: &mut SmartSummary| s.passed = None), weight, "a health it did not report is no refusal");
+}
+
+/// TESTREVIEW27 (inventory_tests.rs:162): a signed report that names another node than its row,
+/// a report over the 64 KiB cap, and one with more disks than a report holds are refused, each
+/// signed by the right key (so only the check named refuses it).
+#[test]
+fn a_report_naming_another_node_too_long_or_too_many_disks_is_refused() {
+    let seed = Seed([7; 32]);
+    let pubkey = crate::b64(seed.identity().verifying_key().as_bytes());
+    let inv = t640(&seed);
+    // the body names node 5, the row node 4: signed as such by node 4's key
+    let mut other = inv.clone();
+    other.node_id = 5;
+    let mut row = InventoryRow::sign(&seed, &other, None).expect("signs");
+    row.node_id = 4;
+    let body = row.body.clone();
+    row.sig = crate::keys::ed::sign_b64(
+        &seed.identity(),
+        &crate::inventory::inventory_msg(4, row.reported_at, &body, None),
+    );
+    assert_eq!(
+        row.verify(&pubkey).unwrap_err(),
+        "the report names another node"
+    );
+    // more disks than a report holds, signed
+    let mut many = inv.clone();
+    while many.disks.len() <= crate::inventory::MAX_INV_DISKS {
+        let i = many.disks.len();
+        many.disks.push(hdd(&seed, i % 20, "WDC WUH721816ALE6L4"));
+    }
+    let row = InventoryRow::sign(&seed, &many, None).expect("signs");
+    if row.body.len() <= crate::inventory::MAX_INVENTORY_BYTES {
+        let why = row.verify(&pubkey).unwrap_err();
+        assert!(why.contains("disks"), "{why}");
+    }
+    assert!(many.bounded().is_err(), "the bound itself");
+    let mut fits = inv.clone();
+    fits.disks.truncate(crate::inventory::MAX_INV_DISKS);
+    assert!(fits.bounded().is_ok());
+    // over the byte cap, signed
+    let mut long = inv.clone();
+    long.release = "v".repeat(crate::inventory::MAX_INVENTORY_BYTES);
+    let row = InventoryRow::sign(&seed, &long, None).expect("signs");
+    let why = row.verify(&pubkey).unwrap_err();
+    assert!(why.contains("longer than"), "{why}");
+}
+
 #[test]
 fn the_configuration_check_is_green_for_the_box_the_design_assumes() {
     let seed = Seed([4; 32]);
