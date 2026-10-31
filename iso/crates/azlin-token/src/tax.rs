@@ -530,7 +530,8 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
             booking::book_sale_with(&sale_input(db, ev, day).await?, &ctx, &registered)
         } else {
             let checkout = ev.str("checkout_id");
-            let sale = match last_sale(db, &checkout).await? {
+            let reversed = reversed_sale(db, &checkout, ev.opt_str("provider_ref"), ev.i64("id"));
+            let sale = match reversed.await? {
                 Some(sale) => sale,
                 None => {
                     // its sale waits for its euros: the reversal waits with it
@@ -617,6 +618,31 @@ async fn sale_input<H: HttpPost>(
         business_vat_id: ev.opt_str("business_vat_id"),
         charged,
     })
+}
+
+/// The sale entry a reversal (event `event_id`, naming `provider_ref`) takes back: the checkout's
+/// sale whose provider reference it names (a renewal's period, the payment a SEPA return names),
+/// else the newest sale booked from an event before it. A monthly plan books every month as a
+/// sale under one checkout: a September return that arrives after October's sale mirrors
+/// September's (its quarter, rate and country), never the newest.
+async fn reversed_sale<H: HttpPost>(
+    db: &Client<H>,
+    checkout_id: &str,
+    provider_ref: Option<String>,
+    event_id: i64,
+) -> Result<Option<Entry>, HranaError> {
+    if let Some(named) = provider_ref {
+        let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
+                   and provider_ref = ? order by seq desc limit 1";
+        let rows = db.query(sql, args![checkout_id, named]).await?;
+        if let Some(sale) = rows.first().and_then(entry_of) {
+            return Ok(Some(sale));
+        }
+    }
+    let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
+               and (event_id is null or event_id < ?) order by event_id desc, seq desc limit 1";
+    let rows = db.query(sql, args![checkout_id, event_id]).await?;
+    Ok(rows.first().and_then(entry_of))
 }
 
 /// The newest sale entry of a checkout.

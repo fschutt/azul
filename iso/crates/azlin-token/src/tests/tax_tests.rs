@@ -645,13 +645,31 @@ impl Books {
             return (vec!["item", "country"], rows);
         }
         if sql.contains("select * from tax_journal where checkout_id = ? and kind != 'reversal'") {
+            // the newest sale of the checkout; the one naming `provider_ref = ?`; the newest
+            // booked from an event before `event_id < ?`
             let checkout = text(0);
+            let named = sql.contains("provider_ref = ?").then(|| text(1));
+            let before = sql.contains("event_id < ?").then(|| int(1));
+            let by_event = sql.contains("order by event_id desc");
             let newest = t
                 .journal
                 .iter()
                 .filter(|r| Tables::cell(r, "checkout_id").as_str() == Some(checkout.as_str()))
                 .filter(|r| Tables::cell(r, "kind").as_str() != Some("reversal"))
-                .max_by_key(|r| Tables::cell(r, "seq").as_i64().unwrap_or(0));
+                .filter(|r| {
+                    named
+                        .as_deref()
+                        .is_none_or(|n| Tables::cell(r, "provider_ref").as_str() == Some(n))
+                })
+                .filter(|r| {
+                    let event = Tables::cell(r, "event_id").as_i64();
+                    before.is_none_or(|b| event.is_none_or(|e| e < b))
+                })
+                .max_by_key(|r| {
+                    let event = Tables::cell(r, "event_id").as_i64().unwrap_or(-1);
+                    let seq = Tables::cell(r, "seq").as_i64().unwrap_or(0);
+                    (if by_event { event } else { 0 }, seq)
+                });
             return match newest {
                 Some(r) => Tables::journal_row(r),
                 None => (JOURNAL_COLUMNS.to_vec(), vec![]),
@@ -773,4 +791,75 @@ fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
     // and nothing is booked twice
     assert_eq!(post_on(&books, "2026-10-24"), 0);
     assert_eq!(books.booked_events(), vec![2, 1, 3]);
+}
+
+/// A monthly plan in France under the OSS: one checkout, a sale every month.
+fn french_plan(events: Vec<Paid>) -> Books {
+    let books = Books::default();
+    {
+        let mut t = books.0.lock().unwrap();
+        t.events = events;
+        t.evidence = vec![("ck_m", "declared", "FR"), ("ck_m", "ip", "FR")];
+        t.settings = vec![(OSS_SINCE, "2021-07-01".to_string())];
+    }
+    books
+}
+
+#[test]
+fn a_reversal_mirrors_the_payment_it_reverses_not_the_newest() {
+    let books = french_plan(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 599)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            ..paid(2, "2026-10-05", "paid", "ck_m", 599)
+        },
+        // September's debit comes back after October's was booked
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(3, "2026-10-12", "sepa_return", "ck_m", 599)
+        },
+    ]);
+    assert_eq!(post_on(&books, "2026-10-13"), 3);
+    let e = books.entries();
+    assert_eq!(
+        (e[0].quarter, e[1].quarter),
+        (Quarter::new(2026, 3), Quarter::new(2026, 4))
+    );
+    assert_eq!(e[0].scheme, azlin_tax::journal::Scheme::Oss);
+    let back = &e[2];
+    assert_eq!(back.kind, Kind::Reversal);
+    assert_eq!(back.gross, -599);
+    assert_eq!(
+        back.corrects_period,
+        Some(Quarter::new(2026, 3)),
+        "September's OSS sale is corrected in its own quarter"
+    );
+    assert_eq!(back.provider_ref.as_deref(), Some("PM_SEP"));
+}
+
+#[test]
+fn a_reversal_naming_no_payment_mirrors_the_newest_sale_before_it() {
+    let books = french_plan(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 599)
+        },
+        paid(2, "2026-09-20", "refund", "ck_m", 599),
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            ..paid(3, "2026-10-05", "paid", "ck_m", 599)
+        },
+    ]);
+    assert_eq!(post_on(&books, "2026-10-06"), 3);
+    let e = books.entries();
+    assert_eq!(e[1].kind, Kind::Reversal);
+    assert_eq!(e[1].quarter, Quarter::new(2026, 3));
+    assert_eq!(
+        e[1].corrects_period, None,
+        "the September sale it reverses is of its own quarter"
+    );
+    assert_eq!(e[1].provider_ref.as_deref(), Some("PM_SEP"), "the sale's");
 }
