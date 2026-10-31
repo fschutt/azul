@@ -1919,7 +1919,18 @@ pub struct Offsite {
     pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
     /// Where [`Offsite::tried`] is kept.
     tried_file: Option<crate::util::durable::DurableFile>,
+    /// Where [`Offsite::restore`] is kept ([`RESTORE_FILE`]), and the state and time of its last
+    /// write.
+    restore_file: Option<crate::util::durable::DurableFile>,
+    restore_saved: Mutex<(String, i64)>,
 }
+
+/// The running or last restore's state on this server, in its state home: a restart in the middle
+/// of one no longer forgets it (`azctl offsite restore --wait` waited for a `done` that never came,
+/// DURABLE27 round 2). A restore the start finds unfinished is `done` with an error that says so.
+pub const RESTORE_FILE: &str = "offsite-restore.json";
+/// A running restore's progress is written at most this often; a change of its state at once.
+const RESTORE_SAVE_SECS: i64 = 5;
 
 /// [`TRIED_FILE`].
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -2003,6 +2014,68 @@ impl Offsite {
     pub async fn repair_view(&self, dav: &DavClient, needed: bool) -> Option<CopyState> {
         let own = self.copy.lock().unwrap_or_else(|p| p.into_inner()).clone();
         copier_state(own, dav, needed).await
+    }
+
+    /// Keeps [`Offsite::restore`] in `file`: what it holds is read now, and a restore it says was
+    /// running is ended with an error (the restart cut it off; started again it goes on where it
+    /// stood).
+    pub fn with_restore_file(mut self, file: std::path::PathBuf) -> Offsite {
+        let kept = crate::util::safe_fs::read_regular(&file, SMALL_MAX.get())
+            .ok()
+            .map(|b| serde_json::from_slice::<serde_json::Value>(&b));
+        let found = match kept {
+            Some(Ok(v)) => Some(v),
+            Some(Err(e)) => {
+                crate::event!(
+                    log::Level::Warn,
+                    "offsite_error",
+                    "{}: does not decode ({e}): the last restore's state is not known",
+                    file.display()
+                );
+                None
+            }
+            None => None,
+        };
+        let state = found.map(|v| {
+            if v.get("state").and_then(|s| s.as_str()) == Some("done") {
+                v
+            } else {
+                json!({
+                    "state": "done",
+                    "error": "the restore was cut off by a restart of this server; started again it goes on where it stood",
+                    "before": v,
+                })
+            }
+        });
+        self.restore_file = Some(crate::util::durable::DurableFile::new(file));
+        if let Some(v) = state {
+            self.set_restore(v);
+        }
+        self
+    }
+
+    /// Sets the restore's state ([`Offsite::restore`]) and keeps it ([`RESTORE_FILE`]): a change
+    /// of its `state` at once, its progress at most every [`RESTORE_SAVE_SECS`].
+    pub fn set_restore(&self, v: serde_json::Value) {
+        let state = v
+            .get("state")
+            .and_then(|s| s.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let body = v.to_string();
+        *self.restore.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+        let Some(f) = &self.restore_file else {
+            return;
+        };
+        let t = now();
+        let mut saved = self.restore_saved.lock().unwrap_or_else(|p| p.into_inner());
+        if saved.0 == state && t.saturating_sub(saved.1) < RESTORE_SAVE_SECS {
+            return;
+        }
+        match f.replace(body.as_bytes()) {
+            Ok(()) => *saved = (state, t),
+            Err(e) => log::warn!(target: "azlin::offsite", "{}: {e}", f.path().display()),
+        }
     }
 
     /// This server no longer copies (it does not lead, drains or was fenced): its copier's state,
@@ -2881,13 +2954,7 @@ const RESTORE_PARALLEL: usize = 8;
 pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     let root = client(&node).ok_or("no [offsite] url")?;
     root.ready().await.map_err(dav_err)?;
-    let progress = |v: serde_json::Value| {
-        *node
-            .offsite
-            .restore
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(v);
-    };
+    let progress = |v: serde_json::Value| node.offsite.set_restore(v);
     let from = node.cfg.offsite.restore_from.clone();
     let dir = node.meta_paths.dir.clone();
     restore_with(&node, &root, from.as_deref(), &dir, &progress).await
@@ -3058,12 +3125,14 @@ pub fn start_restore(node: &Arc<Node>) -> bool {
     if !claim_restore(&node.offsite.restore) {
         return false;
     }
+    // kept at once: a restart from here on ends it with an error instead of forgetting it
+    node.offsite.set_restore(json!({ "state": "starting" }));
     let n = node.clone();
     tokio::spawn(async move {
         if let Err(e) = restore(n.clone()).await {
             crate::event!(log::Level::Error, "offsite_error", "restore: {e}");
-            *n.offsite.restore.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(json!({ "state": "done", "error": e }));
+            n.offsite
+                .set_restore(json!({ "state": "done", "error": e }));
         }
     });
     true

@@ -101,6 +101,8 @@ registry! {
     OffsiteTried => super::offsite::TRIED_FILE, Move;
     /// The chunks whose shards the garbage collection dropped here.
     GcDone => super::gc::DONE_FILE, Move;
+    /// The running or last off-site restore's state.
+    OffsiteRestore => super::offsite::RESTORE_FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).

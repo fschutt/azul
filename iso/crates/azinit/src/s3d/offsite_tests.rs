@@ -3186,3 +3186,36 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
         .expect("the empty object");
     assert_eq!(m.size, 0);
 }
+
+/// DURABLE27 round 2 (a K4 pattern): a restore's progress lived in memory. A restart in the middle
+/// of one answered `restore: null`, and `azctl offsite restore --wait` (and the drill) waited for a
+/// `done` that never came. It is kept in the state home; one the start finds unfinished is `done`
+/// with an error that says the restart cut it off, and a new one may start.
+#[test]
+fn round2_a_restore_cut_off_by_a_restart_is_done_with_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(RESTORE_FILE);
+    let o = Offsite::default().with_restore_file(p.clone());
+    o.set_restore(json!({ "state": "writing", "written": 3 }));
+    drop(o);
+    let again = Offsite::default().with_restore_file(p.clone());
+    let st = again
+        .restore
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the restore was forgotten");
+    assert_eq!(st["state"], "done");
+    assert!(
+        st["error"].as_str().unwrap_or_default().contains("cut off"),
+        "{st}"
+    );
+    assert!(claim_restore(&again.restore), "a new restore may start");
+    // a finished one reads as it was
+    again.set_restore(json!({ "state": "done", "objects": 5 }));
+    drop(again);
+    let third = Offsite::default().with_restore_file(p);
+    let st = third.restore.lock().unwrap().clone().unwrap();
+    assert_eq!(st["objects"], 5);
+    assert!(st.get("error").is_none());
+}
