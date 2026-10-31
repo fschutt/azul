@@ -309,6 +309,33 @@ fn k10_a_run_refuses_an_unknown_keychain_name() {
     assert!(f.message.contains("AZLIN_KEYCHAIN"), "{}", f.message);
 }
 
+/// K10 (TESTREVIEW27): a run whose environment is named like production but is not `live`, or
+/// another spelling of live, is refused where the run takes its name: a typed call and a command
+/// line alike, before anything connects.
+#[test]
+fn k10_a_run_on_a_production_named_env_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = || {
+        let mut io = azctl::Io::new(Sink::default(), Sink::default());
+        for (k, v) in isolated(dir.path()) {
+            io = io.with_var(k, v);
+        }
+        io
+    };
+    for name in ["prod", "live-eu", "LIVE"] {
+        let f = azctl::api::status(io(), Some(name), None).expect_err("refused");
+        assert_eq!(f.kind, "usage", "{name}: {f:?}");
+        assert!(f.message.contains(name), "{name}: {}", f.message);
+    }
+    let (code, out, err) = run(
+        &["--json", "--env", "LIVE", "status"],
+        &isolated(dir.path()),
+    );
+    assert_ne!(code, 0);
+    let doc = document(&out);
+    assert_eq!(doc["error"]["kind"], "usage", "{doc} {err}");
+}
+
 #[test]
 fn a_cancelled_typed_call_says_so() {
     let (out, err) = (Sink::default(), Sink::default());
