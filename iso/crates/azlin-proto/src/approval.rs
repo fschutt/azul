@@ -598,6 +598,19 @@ mod tests {
         approver: &str,
         key: &p256::ecdsa::SigningKey,
     ) -> String {
+        approval_by(m, bytes, kid, approver, key, "face", "strong")
+    }
+
+    /// [`approval`] made with `method` at `tier`, signed by the approver's own key.
+    fn approval_by(
+        m: &ImageManifest,
+        bytes: &[u8],
+        kid: &str,
+        approver: &str,
+        key: &p256::ecdsa::SigningKey,
+        method: &str,
+        tier: &str,
+    ) -> String {
         let unsigned = statement(&[
             ("image_slug", m.image_slug.clone()),
             ("version", m.version.clone()),
@@ -613,8 +626,8 @@ mod tests {
             ("requester", "mac-1".into()),
             ("approver", approver.into()),
             ("approver_set", "1".into()),
-            ("method", "face".into()),
-            ("tier", "strong".into()),
+            ("method", method.into()),
+            ("tier", tier.into()),
             ("approved_at", "1010".into()),
         ]);
         sign_activation(key, &unsigned)
@@ -667,6 +680,36 @@ mod tests {
         assert!(check_activation(&[forged], &bytes, &m, "5c1e0000", &set, 1500).is_err());
         let touch = a.replace("method=face", "method=passcode");
         assert!(check_activation(&[touch], &bytes, &m, "5c1e0000", &set, 1500).is_err());
+    }
+
+    /// TESTREVIEW27 (approval.rs:668): the edited statement also broke its signature, so the
+    /// biometric rule was never what refused it. Signed whole by the approver's own key, an
+    /// approval by passcode, or by a biometric at a weaker tier, is refused by that rule; a
+    /// fingerprint at the strong tier is taken.
+    #[test]
+    fn only_a_biometric_at_the_strong_tier_approves_even_when_signed() {
+        let p = phone(7);
+        let (g, keys) = genesis(&[("phone-1", &p)]);
+        let set = walk_chain(None, &[g], &keys, 1).unwrap();
+        let m = manifest();
+        let bytes = m.to_bytes();
+        let check = |method: &str, tier: &str| {
+            let a = approval_by(&m, &bytes, "5c1e0000", "phone-1", &p, method, tier);
+            check_activation(&[a], &bytes, &m, "5c1e0000", &set, 1500)
+        };
+        assert_eq!(check("fingerprint", "strong"), Ok("phone-1".into()));
+        for (method, tier) in [
+            ("passcode", "knowledge"),
+            ("passcode", "strong"),
+            ("face", "weak"),
+            ("fingerprint", "knowledge"),
+        ] {
+            let why = check(method, tier).unwrap_err();
+            assert!(
+                why.contains("a biometric at the strong tier"),
+                "{method}/{tier}: {why}"
+            );
+        }
     }
 
     #[test]
