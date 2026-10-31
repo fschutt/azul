@@ -274,3 +274,25 @@ fn rf12_e2e_sh_takes_its_check_names_from_its_check_lines() {
     }
     assert!(apps.iter().any(|c| c == "conformance"), "{apps:?}");
 }
+
+/// C29: the Workers are workspaces of their own, which iso's fmt job does not reach: the workers
+/// job checks their formatting.
+#[test]
+fn c29_the_workers_formatting_is_checked() {
+    let iso = read(".github/workflows/iso.yml");
+    let workers = iso
+        .split("\n  workers:\n")
+        .nth(1)
+        .and_then(|j| j.split("\n  # ").next())
+        .expect("iso.yml has its workers job");
+    assert!(
+        workers.contains("working-directory: iso/azworker/${{ matrix.worker }}"),
+        "the job runs in each Worker"
+    );
+    assert!(
+        run_lines(workers)
+            .iter()
+            .any(|l| l == "cargo fmt -- --check"),
+        "{workers}"
+    );
+}

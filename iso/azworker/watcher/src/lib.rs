@@ -96,7 +96,9 @@ async fn post(what: &str, url: &str, body: &serde_json::Value) -> bool {
     match WorkerHttp.post_json(url, None, bytes).await {
         Ok((status, _)) if (200..300).contains(&status) => true,
         Ok((status, _)) => {
-            console_error!("watcher: {what} answered HTTP {status}; the notice is tried again next run");
+            console_error!(
+                "watcher: {what} answered HTTP {status}; the notice is tried again next run"
+            );
             false
         }
         Err(_) => {
@@ -164,11 +166,15 @@ async fn send_mail(env: &Env, from: &str, to: &str, n: &Notice) -> bool {
         return false;
     };
     let (subject, body) = alerts::mail(n);
-    let message = SendEmailBuilder::builder(from, to, &subject).text(&body).build();
+    let message = SendEmailBuilder::builder(from, to, &subject)
+        .text(&body)
+        .build();
     match mail.send_with_builder(&message).await {
         Ok(_) => true,
         Err(_) => {
-            console_error!("watcher: the alert e-mail was refused; the notice is tried again next run");
+            console_error!(
+                "watcher: the alert e-mail was refused; the notice is tried again next run"
+            );
             false
         }
     }
@@ -246,10 +252,15 @@ async fn ct_check(env: &Env) -> std::result::Result<(), String> {
     use azlin_proto::ct;
     let db = db(env)?;
     let now = now();
-    let Some(baseline) = ct::due(&db, now).await.map_err(|e| format!("ct_state: {e}"))? else {
+    let Some(baseline) = ct::due(&db, now)
+        .await
+        .map_err(|e| format!("ct_state: {e}"))?
+    else {
         return Ok(());
     };
-    let domains = ct::domains(&db).await.map_err(|e| format!("tls_domains: {e}"))?;
+    let domains = ct::domains(&db)
+        .await
+        .map_err(|e| format!("tls_domains: {e}"))?;
     let ours = ct::our_serials(&db)
         .await
         .map_err(|e| format!("our certificates: {e}"))?;
