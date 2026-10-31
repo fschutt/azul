@@ -657,6 +657,18 @@ fn an_event_seen_before_changes_nothing() {
     assert!(!sqls(&sent)
         .iter()
         .any(|s| s.starts_with("update checkouts set status")));
+    // TESTREVIEW27 (provider_routes_tests.rs:590): nothing at all is written for it - no link,
+    // no mandate, no tax evidence, no note - only the seen-check's table and read
+    let written: Vec<String> = sqls(&sent)
+        .into_iter()
+        .filter(|s| {
+            let s = s.trim_start().to_ascii_lowercase();
+            ["insert", "update", "delete"]
+                .iter()
+                .any(|w| s.starts_with(w))
+        })
+        .collect();
+    assert!(written.is_empty(), "a seen event wrote: {written:#?}");
 }
 
 /// A server with both providers on `db`, its providers' APIs answering nothing.

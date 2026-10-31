@@ -131,13 +131,25 @@ fn a_long_lived_key_is_not_sealed_to_a_block_row_no_master_signed() {
 
 /// Generation 0 (the scripted server's master, root since `T` - 10 days) and generation 1
 /// (`[8; 32]`), vouched for by 0 and activated `ago` seconds before `T`.
-fn rotated(ago: i64) -> (MasterKey, MasterKey, Vec<GenerationRow>) {
+pub(crate) fn rotated(ago: i64) -> (MasterKey, MasterKey, Vec<GenerationRow>) {
     let (g0, g1) = (master(), MasterKey::new(1, [8; 32]));
     let rows = vec![
         GenerationRow::root(&g0, T - 10 * 86_400),
         GenerationRow::vouched(&g0, &g1, T - ago),
     ];
     (g0, g1, rows)
+}
+
+/// A `master_generations` row as the database answers it.
+pub(crate) fn generation(g: &GenerationRow) -> Row {
+    vec![
+        ("gen", json!(g.gen)),
+        ("pubkey", json!(g.pubkey)),
+        ("vouched_by", json!(g.vouched_by)),
+        ("vouch", json!(g.vouch)),
+        ("activated_at", json!(g.activated_at)),
+        ("created_at", json!(g.activated_at)),
+    ]
 }
 
 fn gens(m: &[MasterKey]) -> Vec<u32> {
@@ -196,16 +208,6 @@ fn a_writer_cannot_retire_a_generation_or_bring_in_one_the_server_does_not_hold(
 /// whose generation 1 was activated `ago` seconds before `T`.
 fn refresh_after_rotation(ago: i64) -> crate::Response {
     let (g0, g1, gens_rows) = rotated(ago);
-    let generation = |g: &GenerationRow| -> Row {
-        vec![
-            ("gen", json!(g.gen)),
-            ("pubkey", json!(g.pubkey)),
-            ("vouched_by", json!(g.vouched_by)),
-            ("vouch", json!(g.vouch)),
-            ("activated_at", json!(g.activated_at)),
-            ("created_at", json!(g.activated_at)),
-        ]
-    };
     // with generations the drive's block counts only signed (the first matching answer wins)
     let mut answers = vec![
         (

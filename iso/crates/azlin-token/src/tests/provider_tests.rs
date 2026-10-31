@@ -1006,9 +1006,12 @@ fn stripe_refunds_name_the_payment_intent_and_cancelling_deletes_the_subscriptio
     let f = sent[0].form();
     assert_eq!(f["payment_intent"], "pi_3Q1");
     assert_eq!(f["amount"], "1000");
-    assert!(sent[0]
-        .header("Idempotency-Key")
-        .is_some_and(|k| k.starts_with(REF)));
+    // TESTREVIEW27 (provider_tests.rs:986): the key names the payment and the amount, so two
+    // refunds of one payment are two, and none collides with the session's key
+    assert_eq!(
+        sent[0].header("Idempotency-Key"),
+        Some(format!("{REF}/refund/pi_3Q1/1000").as_str())
+    );
     assert_eq!(sent[1].method, "DELETE");
     assert_eq!(sent[1].url, "https://api.stripe.com/v1/subscriptions/sub_1");
 }

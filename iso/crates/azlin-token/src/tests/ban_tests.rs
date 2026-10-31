@@ -405,3 +405,42 @@ fn the_end_of_the_grace_answers_its_reason_and_its_end() {
     let message = body["message"].as_str().unwrap_or("");
     assert!(message.contains(REASON), "{message}");
 }
+
+/// What [`lock_bans`] sends for the drive `d_x`, whose grace ended and whose ban generation 0
+/// MAC'd, on a server holding generations 1 and 0, with 1 activated `ago` seconds before `T`.
+fn lock_after_rotation(ago: i64) -> Vec<String> {
+    let (g0, g1, generations) = crate::control_tests::rotated(ago);
+    let until = T - 60;
+    let mut a = rows("owner", false);
+    a.insert(0, ("from drives d join buckets", vec![due(until, true)]));
+    let found = generations
+        .iter()
+        .map(crate::control_tests::generation)
+        .collect();
+    a.insert(0, ("from master_generations", found));
+    let (svc, seen) = scripted(a);
+    svc.cfg.lock().unwrap().token_masters = vec![g1.entry(), g0.entry()];
+    let done = ready(lock_bans(&svc, T));
+    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    let sent = seen.lock().unwrap().clone();
+    sent
+}
+
+/// TESTREVIEW27 (ban_tests.rs:155): only a ban a generation that is not retired MAC'd marks a
+/// bucket deleted (RCONTROL17 RC3). A MAC by a generation past its successor's overlap is one
+/// anybody holding the old master could have written: it marks nothing. Inside the overlap the
+/// same ban does.
+#[test]
+fn a_ban_macd_by_a_retired_generation_marks_no_bucket_deleted() {
+    let marked = |seen: &[String]| seen.iter().any(|s| s.starts_with("update buckets set"));
+    let cut = |seen: &[String]| seen.iter().any(|s| s.contains("insert into revocations"));
+    let retired = lock_after_rotation(2 * azlin_proto::master::DEFAULT_OVERLAP_SECS);
+    assert!(!marked(&retired), "{retired:#?}");
+    assert!(!cut(&retired), "{retired:#?}");
+    let overlap = lock_after_rotation(3600);
+    assert!(
+        marked(&overlap),
+        "inside the overlap it counts: {overlap:#?}"
+    );
+    assert!(cut(&overlap), "{overlap:#?}");
+}
