@@ -18,7 +18,7 @@ use super::firewall::{self, Firewall, Kernel};
 
 /// The extras' status for s3d (`{"firewall": {...}, "vswitch": {...}}`), defined with its reader.
 pub use crate::s3d::netops::STATUS_FILE;
-use crate::s3d::netops::TIME_KEY;
+use crate::s3d::netops::{FIREWALL_FAILED_SINCE_KEY, TIME_KEY};
 
 /// The extras of this boot.
 pub struct NetExtras {
@@ -26,8 +26,11 @@ pub struct NetExtras {
     pub firewall: Firewall,
     /// The vSwitch VLAN's state; its status goes to the status file.
     pub vlan: super::vlan::Vlan,
-    /// The status last written (without its time).
+    /// The status last written (without its times).
     written: Option<Value>,
+    /// Since when the firewall is `failed` (unix seconds), kept by init, which outlives s3d: a
+    /// restart of s3d no longer starts the `firewall` alert's 10 minutes over (K4-10).
+    firewall_failed_since: Option<i64>,
     /// Why the peers file was last refused (said once).
     peers_error: Option<String>,
     /// Why the status file was last not written (said once).
@@ -63,6 +66,7 @@ impl NetExtras {
             firewall,
             vlan,
             written: None,
+            firewall_failed_since: None,
             peers_error: None,
             status_error: None,
             node_seen: seen(Path::new(super::NODE_TOML)),
@@ -171,9 +175,23 @@ impl NetExtras {
         if self.written.as_ref() == Some(&now) {
             return;
         }
+        let t = crate::util::now();
+        let failed = now
+            .get("firewall")
+            .and_then(|f| f.get("state"))
+            .and_then(Value::as_str)
+            == Some("failed");
+        self.firewall_failed_since =
+            azlin_proto::alerts::since(self.firewall_failed_since, failed, t);
         let mut doc = now.clone();
+        if let Some(fw) = doc.get_mut("firewall").and_then(Value::as_object_mut) {
+            fw.insert(
+                FIREWALL_FAILED_SINCE_KEY.to_string(),
+                json!(self.firewall_failed_since),
+            );
+        }
         if let Some(o) = doc.as_object_mut() {
-            o.insert("at".to_string(), json!(crate::util::now()));
+            o.insert("at".to_string(), json!(t));
         }
         let body = doc.to_string();
         match crate::util::durable::DurableFile::new(Path::new(STATUS_FILE))

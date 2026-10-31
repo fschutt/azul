@@ -42,10 +42,22 @@ pub fn firewall_failed_since(
     status: &serde_json::Value,
     now: i64,
 ) -> Option<i64> {
-    let state = status.get("firewall").and_then(|f| f.get("state"));
+    let fw = status.get("firewall");
+    let state = fw.and_then(|f| f.get("state"));
     let failed = state.and_then(serde_json::Value::as_str) == Some("failed");
-    azlin_proto::alerts::since(prev, failed, now)
+    // init's own time first: it outlives s3d, whose restart would start the 10 minutes over (K4-10)
+    let by_init = fw
+        .and_then(|f| f.get(FIREWALL_FAILED_SINCE_KEY))
+        .and_then(serde_json::Value::as_i64)
+        .filter(|t| *t > 0);
+    match (failed, by_init) {
+        (true, Some(t)) => Some(t),
+        _ => azlin_proto::alerts::since(prev, failed, now),
+    }
 }
+
+/// The key of init's status (`firewall`) that says since when the firewall failed.
+pub const FIREWALL_FAILED_SINCE_KEY: &str = "failed_since";
 
 /// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
 pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
@@ -404,6 +416,26 @@ mod tests {
             None,
             "no status: no claim"
         );
+    }
+
+    /// K4-10: the firewall's failure counted from when this s3d first saw it, so an s3d that
+    /// restarted more often than every 10 minutes never paged. init keeps the time, and a restarted
+    /// s3d (no time of its own) takes it.
+    #[test]
+    fn k4_10_a_restarted_s3d_counts_the_firewall_failure_from_inits_time() {
+        let failed = json!({"firewall": {"state": "failed", FIREWALL_FAILED_SINCE_KEY: 1_000}});
+        assert_eq!(
+            firewall_failed_since(None, &failed, 5_000),
+            Some(1_000),
+            "the restart started the 10 minutes over"
+        );
+        assert_eq!(
+            firewall_failed_since(Some(3_000), &failed, 5_000),
+            Some(1_000)
+        );
+        // init's time stays when the firewall is up again: nothing is failed
+        let on = json!({"firewall": {"state": "on", FIREWALL_FAILED_SINCE_KEY: null}});
+        assert_eq!(firewall_failed_since(Some(1_000), &on, 5_000), None);
     }
 
     #[test]
