@@ -85,15 +85,26 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// The question every panic hook of the binary asks first (ARCH27 C15): a guarded request's panic
+/// (this thread is polling a [`guard`]ed future) is recorded for its guard and left to unwind
+/// there, `true`; any other is the process's own (`false`: abort, or init's re-exec). Since both
+/// hooks ([`install`]'s and init's, which replaces it in PID 1) ask it, the order they are put in
+/// changes nothing.
+pub fn catch_for_guard(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    if !in_request() {
+        return false;
+    }
+    LAST.with(|l| *l.borrow_mut() = Some(info.to_string()));
+    true
+}
+
 /// Puts the process's first panic hook in place: the default report, then an abort unless the
-/// panic is a guarded request's. `main` calls it before any role starts.
+/// panic is a guarded request's ([`catch_for_guard`]). `main` calls it before any role starts.
 pub fn install() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         report(info);
-        if in_request() {
-            LAST.with(|l| *l.borrow_mut() = Some(info.to_string()));
-        } else {
+        if !catch_for_guard(info) {
             std::process::abort();
         }
     }));
@@ -154,6 +165,92 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The variable that makes [`c15_hook_child`] act: the test runs in a process of its own,
+    /// since the hook it installs aborts any other panic of the process.
+    const CHILD: &str = "AZLIN_PANICS_TEST_CHILD";
+
+    /// The child half of [`c15_with_the_hook_a_guarded_request_answers_and_any_other_panic_aborts`]:
+    /// nothing unless [`CHILD`] says what to do.
+    #[test]
+    fn c15_hook_child() {
+        let Ok(what) = std::env::var(CHILD) else {
+            return;
+        };
+        install();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        match what.as_str() {
+            "guarded" => {
+                let got = rt.block_on(guard(async {
+                    if in_request() {
+                        panic!("boom in a guarded request");
+                    }
+                    1
+                }));
+                match got {
+                    Err(Panicked(why)) => println!("survived: {why}"),
+                    Ok(v) => println!("not caught: {v}"),
+                }
+                println!("after the guarded panic");
+            }
+            "loose" => {
+                // a background loop's panic: never caught, the process ends
+                let ends = what.len() == 5;
+                rt.block_on(async {
+                    if ends {
+                        panic!("boom in a loop");
+                    }
+                });
+                println!("after the loose panic");
+            }
+            _ => {}
+        }
+    }
+
+    /// ARCH27 C15 (M05): "a panic answers 500, anything else aborts" held only by the order the
+    /// hooks went in, and no test ever installed them. With [`install`]'s hook in place (in a
+    /// process of its own), a guarded request's panic comes back as `Err` and the process goes on;
+    /// any other aborts it.
+    #[test]
+    fn c15_with_the_hook_a_guarded_request_answers_and_any_other_panic_aborts() {
+        let exe = std::env::current_exe().unwrap();
+        let run = |what: &str| {
+            std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "util::panics::tests::c15_hook_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, what)
+                .output()
+                .unwrap()
+        };
+        let guarded = run("guarded");
+        let out = String::from_utf8_lossy(&guarded.stdout);
+        assert!(guarded.status.success(), "{:?}: {out}", guarded.status);
+        assert!(
+            out.contains("survived: ") && out.contains("boom in a guarded request"),
+            "{out}"
+        );
+        assert!(out.contains("after the guarded panic"), "{out}");
+        let loose = run("loose");
+        let out = String::from_utf8_lossy(&loose.stdout);
+        assert!(!loose.status.success(), "the process went on: {out}");
+        assert!(!out.contains("after the loose panic"), "{out}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                loose.status.signal(),
+                Some(6),
+                "SIGABRT: {:?}",
+                loose.status
+            );
+        }
+    }
 
     /// A request that panics comes back as `Err`, the thread goes on and is no longer in a
     /// request; a nested guard catches its own and leaves the outer one running.

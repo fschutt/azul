@@ -64,6 +64,10 @@ fn kmsg(line: &str) {
 }
 
 fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
+    // a guarded request's panic unwinds to its guard, whichever hook was put in last (C15)
+    if crate::util::panics::catch_for_guard(info) {
+        return;
+    }
     let run = RUN.load(Ordering::Relaxed);
     let msg = format!("init panicked (run {run}): {info}");
     kmsg(&msg);
@@ -92,4 +96,28 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     }
     // the re-exec did not happen: PID 1 ends here, it never unwinds
     std::process::abort();
+}
+
+#[cfg(test)]
+mod tests {
+    /// ARCH27 C15: init's hook replaces the one `main` put first, so it asks the guard's question
+    /// itself before it records, kills and re-executes anything.
+    #[test]
+    fn c15_inits_hook_leaves_a_guarded_request_to_its_guard_before_anything_else() {
+        let src = include_str!("panic.rs");
+        let body = src
+            .split("fn on_panic(")
+            .nth(1)
+            .and_then(|b| b.split("\n}\n").next())
+            .unwrap();
+        let ask = body
+            .find("catch_for_guard(info)")
+            .expect("on_panic asks the guard");
+        for later in ["kmsg(", "kill(", "execv(", "abort()"] {
+            let at = body
+                .find(later)
+                .unwrap_or_else(|| panic!("{later} in on_panic"));
+            assert!(ask < at, "the guard is asked before {later}");
+        }
+    }
 }
