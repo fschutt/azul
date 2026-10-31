@@ -552,29 +552,58 @@ const END_TRIES: u32 = 6;
 fn end_unknown_open(node: &Node, session: [u8; 16]) {
     let node = node.self_arc();
     tokio::spawn(async move {
-        let mut wait = Duration::from_secs(2);
-        for _ in 0..END_TRIES {
-            let req = RaftRequest::SessionAbort { session, at: 0 };
-            match node.propose(req).await {
-                Ok(RaftResponse::Ok) => return,
-                Ok(RaftResponse::NoSuchSession)
-                    if node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await =>
-                {
-                    return
-                }
-                _ => {}
+        let propose = |req: RaftRequest| {
+            let node = node.clone();
+            async move { node.propose(req).await }
+        };
+        let speaks = || {
+            let node = node.clone();
+            async move {
+                node.raft
+                    .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
+                    .await
             }
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(Duration::from_secs(60));
+        };
+        if !end_session(session, propose, speaks, END_TRIES).await {
+            crate::event!(
+                log::Level::Warn,
+                "ingest",
+                "session {}: its open answered with an error and it was not ended in {END_TRIES} tries; if it opened, it holds its bytes until it expires in {} days",
+                azlin_proto::hex(&session),
+                SESSION_SECS / 86_400
+            );
         }
-        crate::event!(
-            log::Level::Warn,
-            "ingest",
-            "session {}: its open answered with an error and it was not ended in {END_TRIES} tries; if it opened, it holds its bytes until it expires in {} days",
-            azlin_proto::hex(&session),
-            SESSION_SECS / 86_400
-        );
     });
+}
+
+/// [`end_unknown_open`]'s loop, over `propose` (the node's) and `speaks` (whether every node of
+/// the group reads protocol 6): the abort is proposed until it is answered Ok, or NoSuchSession
+/// under protocol 6 (the session is ended for good then), at most `tries` times, waiting 2 s,
+/// then twice as long each time up to a minute. Whether the session was ended.
+pub async fn end_session<P, PF, S, SF>(
+    session: [u8; 16],
+    mut propose: P,
+    mut speaks: S,
+    tries: u32,
+) -> bool
+where
+    P: FnMut(RaftRequest) -> PF,
+    PF: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+    S: FnMut() -> SF,
+    SF: std::future::Future<Output = bool>,
+{
+    let mut wait = Duration::from_secs(2);
+    for _ in 0..tries {
+        let req = RaftRequest::SessionAbort { session, at: 0 };
+        match propose(req).await {
+            Ok(RaftResponse::Ok) => return true,
+            Ok(RaftResponse::NoSuchSession) if speaks().await => return true,
+            _ => {}
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+    false
 }
 
 /// Writes a request body: placed when this server runs placed storage, else through the block

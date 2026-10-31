@@ -638,3 +638,83 @@ fn k1_2_the_map_state_writes_only_registry_files_in_the_state_home() {
         "the map was not written: the check saw nothing"
     );
 }
+
+/// K2-1 (TESTREVIEW27 report 2, P4): the loop that ends an open which answered with an error
+/// ([`end_session`], what `end_unknown_open` runs), over a meta.db. Under protocol 6 the first
+/// abort's answer is lost and the second ends the session before its open applied: the open,
+/// applying late, holds nothing. Below protocol 6 an abort that finds no session is tried again
+/// and ends the late open once it applied. An abort never answered gives up after its tries.
+#[tokio::test(start_paused = true)]
+async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
+    use crate::s3d::meta::db::MetaDb;
+    use azlin_proto::raft::{RaftResponse, StoredBytes};
+    use std::cell::{Cell, RefCell};
+    let apply = |db: &RefCell<MetaDb>, index: u64, req: &RaftRequest| {
+        let mut db = db.borrow_mut();
+        let tx = db.conn.transaction().unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), req).unwrap();
+        tx.commit().unwrap();
+        r
+    };
+    let open = RaftRequest::SessionOpen {
+        bucket: "b".into(),
+        session: [5; 16],
+        nonce: [5; 32],
+        reserved: 1_000_000,
+        chunk_limit: 1,
+        ttl_secs: 3600,
+        at: 10,
+        quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        replaces: None,
+    };
+    let under = |id: u8, inner: RaftRequest| RaftRequest::Proposed {
+        id: [id; 16],
+        from: 3,
+        at: 10,
+        inner: Box::new(inner),
+    };
+    // protocol 6: the first answer is lost, the second ends the session
+    let db = RefCell::new(MetaDb::open_memory().unwrap());
+    let calls = Cell::new(0u32);
+    let propose = |req: RaftRequest| {
+        calls.set(calls.get() + 1);
+        let r = if calls.get() == 1 {
+            Err(NodeError::Unavailable("the leader's wait ran out".into()))
+        } else {
+            Ok(apply(&db, 10 + u64::from(calls.get()), &under(calls.get() as u8, req)))
+        };
+        std::future::ready(r)
+    };
+    let ended = end_session([5; 16], propose, || std::future::ready(true), 6).await;
+    assert!(ended, "K2-1: the session was not ended");
+    assert_eq!(calls.get(), 2);
+    let late = apply(&db, 20, &under(9, open.clone()));
+    assert!(matches!(late, RaftResponse::Error(_)), "{late:?}");
+    assert_eq!(
+        db.borrow().reserved("b").unwrap(),
+        0,
+        "K2-1: the late open holds the drive's quota"
+    );
+    // below protocol 6: no session yet, then the late open applies, then the abort ends it
+    let db = RefCell::new(MetaDb::open_memory().unwrap());
+    let calls = Cell::new(0u32);
+    let propose = |req: RaftRequest| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            apply(&db, 30, &open);
+        }
+        std::future::ready(Ok(apply(&db, 40 + u64::from(calls.get()), &req)))
+    };
+    let ended = end_session([5; 16], propose, || std::future::ready(false), 6).await;
+    assert!(ended);
+    assert_eq!(calls.get(), 2, "the second abort found the late open");
+    assert_eq!(db.borrow().reserved("b").unwrap(), 0);
+    // an abort never answered gives up after its tries
+    let tries = Cell::new(0u32);
+    let lost = |_: RaftRequest| {
+        tries.set(tries.get() + 1);
+        std::future::ready(Err(NodeError::Unavailable("no leader".into())))
+    };
+    assert!(!end_session([5; 16], lost, || std::future::ready(true), 6).await);
+    assert_eq!(tries.get(), 6);
+}

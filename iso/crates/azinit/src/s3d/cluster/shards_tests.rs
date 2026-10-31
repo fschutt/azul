@@ -473,3 +473,81 @@ async fn a_server_answers_many_digests_and_peeks_for_its_disks_at_once() {
     let r = call(&svc, Some(3), shard::DIGESTS, rpc::encode(&none)).await;
     assert_eq!(r.unwrap_err().0, StatusCode::NOT_FOUND, "no such disk");
 }
+
+/// TESTREVIEW27 (report 2): the sender's identity holds on every shard RPC, not only PUT, GET
+/// and PEEK: each of the seven paths refuses a request that names node 4 from node 3, and one
+/// over a connection that proves nobody, with 403.
+#[tokio::test]
+async fn every_shard_rpc_refuses_a_request_that_speaks_for_another_node() {
+    use azlin_proto::shard::{DigestMany, DigestPg, Peek};
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path(), Arc::default());
+    let bytes = vec![7u8; 100];
+    let put = put_req(4, 1, 9, 0, &bytes);
+    let key = put.key;
+    let bodies: Vec<(&str, Vec<u8>)> = vec![
+        (shard::PUT, frame(&put, &bytes)),
+        (
+            shard::GET,
+            rpc::encode(&GetShard {
+                from: 4,
+                disk: None,
+                key,
+                range: None,
+            }),
+        ),
+        (
+            shard::HAS,
+            rpc::encode(&HasShard {
+                from: 4,
+                disk: None,
+                key,
+            }),
+        ),
+        (
+            shard::LIST,
+            rpc::encode(&ListPg {
+                from: 4,
+                disk: 1,
+                pg: key.pg,
+                after: None,
+                limit: 10,
+            }),
+        ),
+        (
+            shard::DIGEST,
+            rpc::encode(&DigestPg {
+                from: 4,
+                disk: 1,
+                pg: key.pg,
+            }),
+        ),
+        (
+            shard::DIGESTS,
+            rpc::encode(&DigestMany {
+                from: 4,
+                disk: 1,
+                pgs: vec![key.pg],
+            }),
+        ),
+        (
+            shard::PEEK,
+            rpc::encode(&Peek {
+                from: 4,
+                disk: 1,
+                keys: vec![key],
+            }),
+        ),
+    ];
+    for (path, body) in bodies {
+        for caller in [Some(3), None] {
+            let r = call(&svc, caller, path, body.clone()).await;
+            assert!(
+                matches!(r, Err((StatusCode::FORBIDDEN, _))),
+                "{path} from {caller:?} speaking for n4: {:?}",
+                r.map(|b| b.len())
+            );
+        }
+    }
+    assert!(svc.store.has(None, &key).await.unwrap().is_none(), "nothing stored");
+}
