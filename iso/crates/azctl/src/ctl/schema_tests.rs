@@ -505,8 +505,9 @@ async fn ids(ctl: &Ctl, sql: &str) -> Vec<i64> {
 
 /// K2-17 / TURSO27's `payment_events_once`: a version 6 database may hold a provider's event
 /// twice (two deliveries at once), and the unique index could not be made over it, so `schema
-/// apply` failed. Migration 007 keeps the earliest row of each event (the lowest id) with its fx
-/// row; another kind, another checkout and the events without a provider reference all stay.
+/// apply` failed. Migration 007 keeps the earliest row of each event (the lowest id, none booked
+/// here) with its fx row; another kind, another checkout and the events without a provider
+/// reference all stay.
 #[test]
 fn k2_17_a_version_6_database_holding_an_event_twice_keeps_the_earliest_and_gets_the_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -556,6 +557,86 @@ fn k2_17_a_version_6_database_holding_an_event_twice_keeps_the_earliest_and_gets
             .await;
         assert!(again.is_err(), "the index holds now: {again:?}");
         assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
+    });
+}
+
+/// A tax journal booking of event `event` of `checkout` at `seq` (a sale, every column it needs).
+fn booking(seq: i64, checkout: &str, event: i64) -> String {
+    format!(
+        "insert into tax_journal(seq, day, kind, checkout_id, event_id, country, scheme, rate_permille, gross_cents, net_cents, vat_cents, month, quarter, evidence, rule, service, prev_hash, hash, booked_day) values({seq}, 20390, 'sale', '{checkout}', {event}, 'DE', 'domestic', 190, 500, 420, 80, '2025-10', '2025-Q4', 'declared', 'r', 's', '', 'h{seq}', 20390)"
+    )
+}
+
+/// TESTREVIEW (report 3) on migration 007: what the books hold after the dedupe. The journal
+/// books every event it has not booked yet and never deletes a booking (append-only):
+/// - it booked a later copy only (c3: 9 of 8 and 9): that copy stays, the unbooked earlier one
+///   goes, so the next journal run books nothing again;
+/// - it booked two copies (c1: 1 and 2 of 1, 2, 3): the earliest booked stays, both bookings
+///   stay, and the dropped copy's booking is the one the step's query finds for a correction.
+#[test]
+fn k2_17_the_copy_the_tax_journal_booked_stays_and_its_bookings_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let mut sqls: Vec<String> = vec!["drop index payment_events_once".to_string()];
+        for (id, checkout) in [(1, "c1"), (2, "c1"), (3, "c1"), (8, "c3"), (9, "c3")] {
+            sqls.push(format!(
+                "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values({id}, {}, '{checkout}', 'paid', 500, 'pi_{checkout}')",
+                100 + id
+            ));
+        }
+        for event in [1, 2, 8, 9] {
+            sqls.push(format!("insert into payment_fx(event_id, currency, charged_cents, eur_cents) values({event}, 'PLN', 2100, 500)"));
+        }
+        sqls.push(booking(1, "c1", 1));
+        sqls.push(booking(2, "c1", 2));
+        sqls.push(booking(3, "c3", 9));
+        sqls.push("update schema_meta set version = 6".to_string());
+        for sql in &sqls {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 6 });
+        assert_eq!(
+            ids(&ctl, "select id from payment_events order by id").await,
+            vec![1, 9],
+            "c1: the earliest booked copy; c3: the booked later copy, not the unbooked earlier one"
+        );
+        assert_eq!(
+            ids(
+                &ctl,
+                "select event_id as id from payment_fx order by event_id"
+            )
+            .await,
+            vec![1, 9],
+            "each kept copy keeps its fx row"
+        );
+        assert_eq!(
+            ids(&ctl, "select seq as id from tax_journal order by seq").await,
+            vec![1, 2, 3],
+            "no booking is deleted (the journal is append-only)"
+        );
+        let unbooked = ctl
+            .client
+            .query(
+                "select count(*) as n from payment_events p where p.kind = 'paid' and not exists (select 1 from tax_journal tj where tj.event_id = p.id)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unbooked.first().unwrap().i64("n"),
+            0,
+            "no kept sale waits to be booked a second time"
+        );
+        assert_eq!(
+            ids(
+                &ctl,
+                "select seq as id from tax_journal where event_id is not null and event_id not in (select id from payment_events)"
+            )
+            .await,
+            vec![2],
+            "the booking of the dropped copy is the one the step's query names for its correction"
+        );
     });
 }
 

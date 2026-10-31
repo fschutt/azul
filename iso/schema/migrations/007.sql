@@ -6,11 +6,14 @@
 -- - master_generations: written once, never deleted (triggers; K2-9).
 -- - payment_events_once: a provider's event counts once (K2-17). A database from before it may
 --   hold the same event twice (two deliveries at once), and the index could not be made over it:
---   `schema apply` failed. As migration 001 did for recovery keys, the earliest row of each event
---   (the lowest id) stays, and the later copies go, each with its payment_fx row. A copy the tax
---   journal booked already keeps its booking (the journal is append-only); those bookings name an
---   event that is gone: `select seq, event_id from tax_journal where event_id is not null and
---   event_id not in (select id from payment_events)`, and each needs its correction booked.
---   A second run finds nothing to delete.
-delete from payment_fx where event_id in (select id from payment_events where provider_ref is not null and id not in (select min(id) from payment_events where provider_ref is not null group by checkout_id, kind, provider_ref));
-delete from payment_events where provider_ref is not null and id not in (select min(id) from payment_events where provider_ref is not null group by checkout_id, kind, provider_ref);
+--   `schema apply` failed. One row of each event stays, the others go, each with its payment_fx
+--   row. As migration 001 did for recovery keys, the earliest (lowest id) stays - unless the tax
+--   journal booked a copy: then the earliest booked one stays, because the journal books every
+--   event it has not booked, and a deleted booked copy beside a kept unbooked one would be the
+--   same sale booked twice. The journal is append-only: when it booked two copies, both bookings
+--   stay, and the dropped copy's names an event that is gone; find those with
+--   `select seq, event_id from tax_journal where event_id is not null and event_id not in
+--   (select id from payment_events)` and book each one's correction. A second run deletes nothing.
+-- (migrate() makes tax.sql's tables before the steps, so tax_journal is there to read.)
+delete from payment_fx where event_id in (select p.id from payment_events p where p.provider_ref is not null and p.id != coalesce((select min(b.id) from payment_events b where b.checkout_id = p.checkout_id and b.kind = p.kind and b.provider_ref = p.provider_ref and exists (select 1 from tax_journal tj where tj.event_id = b.id)), (select min(e.id) from payment_events e where e.checkout_id = p.checkout_id and e.kind = p.kind and e.provider_ref = p.provider_ref)));
+delete from payment_events where id in (select p.id from payment_events p where p.provider_ref is not null and p.id != coalesce((select min(b.id) from payment_events b where b.checkout_id = p.checkout_id and b.kind = p.kind and b.provider_ref = p.provider_ref and exists (select 1 from tax_journal tj where tj.event_id = b.id)), (select min(e.id) from payment_events e where e.checkout_id = p.checkout_id and e.kind = p.kind and e.provider_ref = p.provider_ref)));

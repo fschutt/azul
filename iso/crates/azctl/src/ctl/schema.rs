@@ -30,7 +30,7 @@ use std::sync::Mutex;
 
 use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt};
 
-use super::control::{Ctl, SCHEMA_SQL};
+use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 
 /// The schema this build writes and expects. Bump it with every change of control.sql, add
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
@@ -330,13 +330,17 @@ pub(crate) async fn gate_at(ctl: &Ctl, applying: bool, ours: (i64, i64)) -> anyh
 }
 
 /// An older trial or live database: the steps after `from` (each in a transaction, after
-/// control.sql's tables and columns so a step may fill a new column), then control.sql applied
-/// whole, which records [`VERSION`]. A failure leaves the version as it was: the next connect
-/// runs the steps again (each written so a second run changes nothing).
+/// control.sql's tables and columns and tax.sql's tables, so a step may fill a new column or read
+/// the books), then control.sql applied whole, which records [`VERSION`]. A failure leaves the
+/// version as it was: the next connect runs the steps again (each written so a second run changes
+/// nothing).
 pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     let steps = steps_after(from, STEPS, VERSION).map_err(|e| anyhow::Error::new(Mismatch(e)))?;
+    // control.sql's tables and tax.sql's (a step may read the books: 007 keeps the copy of a
+    // payment event the tax journal booked)
     let tables: Vec<Stmt> = split_sql(SCHEMA_SQL)
         .into_iter()
+        .chain(split_sql(TAX_SQL))
         .filter(|s| table_of(s).is_some())
         .map(|s| Stmt::new(s, vec![]))
         .collect();
