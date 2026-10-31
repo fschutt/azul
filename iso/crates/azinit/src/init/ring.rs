@@ -392,37 +392,43 @@ fn cost(r: &Record) -> usize {
 pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>) {
     let at_ms = wall_ms();
     let boot_us = boot_us.unwrap_or_else(super::sys::boottime_us);
-    let mut message = message;
-    if message.len() > LINE_BYTES {
-        let mut cut = LINE_BYTES;
-        while !message.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        message.truncate(cut);
-        message.push_str(" [cut]");
-    }
-    let mut q = queue();
-    q.next_seq += 1;
-    let rec = Record {
-        seq: q.next_seq,
-        at_ms,
-        boot_us,
-        source,
-        level,
-        message,
-    };
-    let size = cost(&rec);
-    while q.bytes + size > QUEUE_BYTES {
-        let Some(old) = q.recs.pop_front() else {
-            break;
-        };
-        q.bytes = q.bytes.saturating_sub(cost(&old));
-        q.dropped += 1;
-    }
-    q.bytes += size;
-    q.recs.push_back(rec);
-    drop(q);
+    queue().push_rec(source, level, message, at_ms, boot_us);
     WAKE.notify_one();
+}
+
+impl Queue {
+    /// [`push`] into this queue: the line cut to [`LINE_BYTES`], numbered, and the oldest lines
+    /// dropped (and counted) until it fits [`QUEUE_BYTES`].
+    fn push_rec(&mut self, source: Source, level: Level, message: String, at_ms: i64, boot_us: u64) {
+        let mut message = message;
+        if message.len() > LINE_BYTES {
+            let mut cut = LINE_BYTES;
+            while !message.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            message.truncate(cut);
+            message.push_str(" [cut]");
+        }
+        self.next_seq += 1;
+        let rec = Record {
+            seq: self.next_seq,
+            at_ms,
+            boot_us,
+            source,
+            level,
+            message,
+        };
+        let size = cost(&rec);
+        while self.bytes + size > QUEUE_BYTES {
+            let Some(old) = self.recs.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(cost(&old));
+            self.dropped += 1;
+        }
+        self.bytes += size;
+        self.recs.push_back(rec);
+    }
 }
 
 /// What the queue holds now (the tests look into it; nothing drains it there).
@@ -908,8 +914,17 @@ mod tests {
         let big = "y".repeat(4000);
         let recs: Vec<Record> = (1..=1000).map(|i| rec(i, Level::Info, &big)).collect();
         let lost = store.append(&recs, Some(10)).unwrap();
-        assert!(
-            lost > 0,
+        // exactly the unshipped lines dropped: those before the first kept segment, past line
+        // 10 (TESTREVIEW27 ring.rs:901)
+        let first_kept = segments(store.dir())
+            .iter()
+            .map(|s| s.0)
+            .min()
+            .expect("a segment is kept");
+        assert!(first_kept > 11, "the cap pushed lines out: {first_kept}");
+        assert_eq!(
+            lost,
+            first_kept - 1 - 10,
             "lines past what was shipped were dropped uncounted"
         );
         let mut store = Store::open(d.path(), "boot-b", 2 * SEGMENT_BYTES).unwrap();
@@ -968,6 +983,46 @@ mod tests {
             .collect();
         assert_eq!(back, vec![1, 2, 3]);
         assert!(read_dir_records(t.dir()).is_empty(), "moved, not copied");
+    }
+
+    #[test]
+    /// TESTREVIEW27 (ring.rs:970): on a queue of the test's own (the static one is shared with
+    /// log.rs's test, which reads it), a full queue drops exactly its oldest lines past
+    /// QUEUE_BYTES and counts each, keeps the newest, numbers every line, and no push waits.
+    #[test]
+    fn a_full_queue_of_its_own_drops_exactly_its_oldest_lines_and_never_waits() {
+        let mut q = Queue {
+            recs: VecDeque::new(),
+            bytes: 0,
+            next_seq: 0,
+            dropped: 0,
+        };
+        let line = "q".repeat(LINE_BYTES * 2);
+        let n = QUEUE_BYTES / LINE_BYTES + 50;
+        let mut slowest = std::time::Duration::ZERO;
+        for i in 0..n {
+            let started = std::time::Instant::now();
+            q.push_rec(Source::Init, Level::Info, format!("{i:06}{line}"), 1, 1);
+            slowest = slowest.max(started.elapsed());
+        }
+        let each = LINE_BYTES + " [cut]".len() + 64;
+        let fits = QUEUE_BYTES / each;
+        assert_eq!(q.next_seq, n as u64, "every line numbered");
+        assert_eq!(q.recs.len(), fits);
+        assert_eq!(q.dropped, (n - fits) as u64, "each dropped line counted");
+        assert_eq!(q.bytes, fits * each);
+        assert!(q.bytes <= QUEUE_BYTES);
+        assert_eq!(
+            q.recs.front().map(|r| r.seq),
+            Some((n - fits + 1) as u64),
+            "the oldest went"
+        );
+        assert_eq!(q.recs.back().map(|r| r.seq), Some(n as u64));
+        assert!(q.recs.iter().all(|r| r.message.len() == LINE_BYTES + 6), "a line is cut");
+        assert!(
+            slowest < std::time::Duration::from_millis(50),
+            "a push waited {slowest:?}"
+        );
     }
 
     #[test]
