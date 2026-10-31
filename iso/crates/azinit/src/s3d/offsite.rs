@@ -95,6 +95,12 @@ const REPAIR_PER_CALL: usize = 16;
 pub const REPAIR_AGAIN_SECS: i64 = 600;
 /// Entries [`Offsite::tried`] keeps at most.
 const REPAIR_TRIED_MAX: usize = 4096;
+/// [`Offsite::tried`] on this server, in its state home: a restart does not search the metadata
+/// for every lost chunk again, nor fill the repair's slots with chunks the copy cannot give back
+/// (K4-6).
+pub const TRIED_FILE: &str = "offsite-tried.json";
+/// The longest [`TRIED_FILE`] read ([`REPAIR_TRIED_MAX`] entries of about 100 bytes).
+const TRIED_FILE_MAX: u64 = 4 << 20;
 /// Rows of `objects` one page of the search for a lost chunk's object reads under the metadata
 /// lock; the search yields between pages.
 const SCAN_PAGE: usize = 2000;
@@ -1821,11 +1827,87 @@ pub struct Offsite {
     pub restore: Mutex<Option<serde_json::Value>>,
     /// Lost chunks the PG engine's repair asked the copy for, when, and what came of it
     /// ([`ask_again`]), so a chunk the copy cannot give back is not fetched every pass. At most
-    /// [`REPAIR_TRIED_MAX`] entries.
+    /// [`REPAIR_TRIED_MAX`] entries. Kept in [`TRIED_FILE`] (none in tests).
     pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
+    /// Where [`Offsite::tried`] is kept.
+    tried_file: Option<crate::util::durable::DurableFile>,
+}
+
+/// [`TRIED_FILE`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TriedFile {
+    v: u32,
+    tried: Vec<TriedEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TriedEntry {
+    /// The chunk id, hex.
+    chunk: String,
+    at: i64,
+    outcome: Outcome,
 }
 
 impl Offsite {
+    /// The node's: [`Offsite::tried`] as the previous run left it in `file` (K4-6). A file that is
+    /// not there or does not read starts empty (every lost chunk is asked again, as before).
+    pub fn kept_in(file: Option<std::path::PathBuf>) -> Offsite {
+        let tried = file
+            .as_deref()
+            .and_then(|p| crate::util::safe_fs::read_regular(p, TRIED_FILE_MAX).ok())
+            .and_then(|b| serde_json::from_slice::<TriedFile>(&b).ok())
+            .map(|f| {
+                f.tried
+                    .into_iter()
+                    .filter_map(|e| {
+                        let id: [u8; 16] = azlin_proto::hex_decode(&e.chunk)?.try_into().ok()?;
+                        Some((
+                            id,
+                            Asked {
+                                at: e.at,
+                                outcome: e.outcome,
+                            },
+                        ))
+                    })
+                    .take(REPAIR_TRIED_MAX)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Offsite {
+            tried: Mutex::new(tried),
+            tried_file: file.map(crate::util::durable::DurableFile::new),
+            ..Offsite::default()
+        }
+    }
+
+    /// Writes [`Offsite::tried`] to its file; a failure is logged (a restart asks those chunks
+    /// again, as before RF3).
+    fn save_tried(&self) {
+        let Some(f) = &self.tried_file else {
+            return;
+        };
+        let file = TriedFile {
+            v: 1,
+            tried: self
+                .tried
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|(c, a)| TriedEntry {
+                    chunk: azlin_proto::hex(c),
+                    at: a.at,
+                    outcome: a.outcome,
+                })
+                .collect(),
+        };
+        let res = serde_json::to_vec(&file)
+            .map_err(std::io::Error::other)
+            .and_then(|b| f.replace(&b));
+        if let Err(e) = res {
+            log::warn!(target: "azlin::offsite", "{}: {e}", f.path().display());
+        }
+    }
+
     /// The lost chunks the copy can never give back ([`Outcome::Gone`]): no object version holds
     /// them, or only versions the copier set aside as unreadable here. The PG engine leaves them
     /// out when it picks the lost chunks of a pass (R14), so the ones the copy holds come first.
@@ -2227,14 +2309,15 @@ async fn repair_chunk(
 }
 
 /// When a lost chunk was asked of the copy, and what came of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub at: i64,
     pub outcome: Outcome,
 }
 
 /// What asking the copy for a lost chunk came to, and so when it is asked again (R14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// The fetch failed (the target, a range that did not match its hash): asked again after
     /// [`REPAIR_AGAIN_SECS`].
@@ -2287,6 +2370,28 @@ pub fn outcome_of(
     Some(Outcome::Failed)
 }
 
+/// Where the group's copier stands, for the repair of lost chunks on any server: this server's
+/// copier's state (`own`) when it copies and finished a round, else the cursor the copier keeps in
+/// the copy (`dav`, the group's directory), read only when there is something to ask (`needed`).
+/// None when neither is known: every holder then counts as not copied yet.
+pub async fn copier_state(
+    own: Option<CopyState>,
+    dav: &DavClient,
+    needed: bool,
+) -> Option<CopyState> {
+    match own {
+        Some(c) => Some(c),
+        None if !needed => None,
+        None => match load_remote_state(dav).await {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!(target: "azlin::offsite", "the copier's cursor in the copy: {e}");
+                None
+            }
+        },
+    }
+}
+
 /// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object
 /// versions that hold them are found in the metadata, each chunk's range is fetched from the
 /// copy and written as six new shards. At most [`REPAIR_PER_CALL`] chunks a call, each asked for
@@ -2305,12 +2410,18 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
         }
     };
     let t = now();
-    // where the copier stands, and the versions it set aside as unreadable here (never copied)
-    let (copied_through, set_aside): (u64, Vec<u64>) = node
+    // where the copier stands, and the versions it set aside as unreadable here (never copied):
+    // this server's copier's state when it copies, else the copier's in the copy (K4-6: every
+    // other server, and the leader before its first round, classed the set-aside versions' chunks
+    // "not yet" instead of gone, and they took the lost slots of every pass)
+    let own = node
         .offsite
         .copy
         .lock()
         .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let copier = copier_state(own, &dav, !lost.is_empty()).await;
+    let (copied_through, set_aside): (u64, Vec<u64>) = copier
         .as_ref()
         .map(|c| {
             (
@@ -2342,6 +2453,7 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
         wanted
     };
     if wanted.is_empty() {
+        node.offsite.save_tried();
         hand_unrecoverable(node);
         return 0;
     }
@@ -2426,6 +2538,7 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
             );
         }
     }
+    node.offsite.save_tried();
     hand_unrecoverable(node);
     back
 }

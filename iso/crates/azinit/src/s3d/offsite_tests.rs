@@ -2244,3 +2244,99 @@ async fn k4_14_a_server_that_leads_again_goes_on_from_the_copy_s_newer_cursor() 
         .unwrap();
     assert_eq!(mine.state.cursor, ahead.cursor);
 }
+
+/// K4-6 (one half): what came of asking the copy for each lost chunk lived in memory. After a
+/// restart every chunk the copy can never give back was searched in the metadata again and took
+/// the repair's lost slots until it was classed again. The list is kept in the state home.
+#[test]
+fn k4_6_the_chunks_asked_of_the_copy_survive_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(TRIED_FILE);
+    let o = Offsite::kept_in(Some(p.clone()));
+    o.tried.lock().unwrap().insert(
+        [1; 16],
+        Asked {
+            at: 1000,
+            outcome: Outcome::Gone,
+        },
+    );
+    o.tried.lock().unwrap().insert(
+        [2; 16],
+        Asked {
+            at: 1000,
+            outcome: Outcome::NotYet { version: 60 },
+        },
+    );
+    o.save_tried();
+    drop(o);
+    let again = Offsite::kept_in(Some(p));
+    assert_eq!(
+        again.unrecoverable(),
+        vec![[1u8; 16]],
+        "the restart forgot the gone chunk"
+    );
+    assert_eq!(
+        again.tried.lock().unwrap().get(&[2; 16]).copied(),
+        Some(Asked {
+            at: 1000,
+            outcome: Outcome::NotYet { version: 60 }
+        })
+    );
+    // none kept, or a damaged file: an empty list, as before
+    assert!(Offsite::kept_in(None).tried.lock().unwrap().is_empty());
+    std::fs::write(d.path().join("torn.json"), b"{torn").unwrap();
+    assert!(Offsite::kept_in(Some(d.path().join("torn.json")))
+        .tried
+        .lock()
+        .unwrap()
+        .is_empty());
+}
+
+/// K4-6 (the other half): only the leader's copier knew where the copy stood and which versions
+/// it set aside, and every server repairs. On the others (and on the leader before its first
+/// round) a chunk held only by set-aside versions counted as "not copied yet" instead of gone, and
+/// such chunks filled the 16 lost slots of every pass (R14's starvation). They read the copier's
+/// cursor from the copy now.
+#[tokio::test]
+async fn k4_6_a_server_that_does_not_copy_reads_where_the_copier_stands_from_the_copy() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let copier = CopyState {
+        cursor: VersionCursor {
+            version: 90,
+            bucket: "b".into(),
+            key: "k".into(),
+        },
+        unreadable: vec![SetAside {
+            bucket: "b".into(),
+            key: "old".into(),
+            version: 60,
+            size: 10,
+            created_at: 1000,
+            error: "a lost chunk".into(),
+            since: 1000,
+            tries: 1,
+            next_at: 0,
+            refused: false,
+        }],
+        ..CopyState::default()
+    };
+    c.put_bytes(CURSOR, Bytes::from(serde_json::to_vec(&copier).unwrap()))
+        .await
+        .unwrap();
+    let seen = copier_state(None, &c, true)
+        .await
+        .expect("the copy's cursor");
+    let set_aside: Vec<u64> = seen.unreadable.iter().map(|a| a.version).collect();
+    assert_eq!(seen.cursor.version, 90);
+    // a chunk held only by the set-aside version is gone, not "not yet"
+    assert_eq!(
+        outcome_of(false, &[60], &set_aside, seen.cursor.version),
+        Some(Outcome::Gone)
+    );
+    // nothing to ask: nothing read
+    assert_eq!(copier_state(None, &c, false).await, None);
+    // the server's own copier state wins when it has one
+    let own = CopyState::default();
+    assert_eq!(copier_state(Some(own.clone()), &c, true).await, Some(own));
+}

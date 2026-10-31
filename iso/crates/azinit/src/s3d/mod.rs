@@ -1644,6 +1644,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         store.faults.clone(),
         burnin_cfg,
     );
+    let offsite_tried = home.file(state::StateFile::OffsiteTried);
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1699,7 +1700,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         placed: OnceLock::new(),
         meta_log: log,
         meta_paths,
-        offsite: offsite::Offsite::default(),
+        offsite: offsite::Offsite::kept_in(Some(offsite_tried)),
         memory: budget,
         cache,
         pressure: memory::pressure::Guard::new(budget.available_floor),

@@ -55,6 +55,8 @@ pub enum StateFile {
     DnsCache,
     /// The node's TLS key.
     TlsKey,
+    /// The lost chunks asked of the off-site copy, and what came of it.
+    OffsiteTried,
 }
 
 /// How a start carries a file when the home moved.
@@ -69,7 +71,7 @@ pub enum Carry {
 
 impl StateFile {
     /// The registry: every file of the node's state in its home.
-    pub const ALL: [StateFile; 14] = [
+    pub const ALL: [StateFile; 15] = [
         StateFile::ControlCache,
         StateFile::ControlSticky,
         StateFile::MasterPins,
@@ -84,6 +86,7 @@ impl StateFile {
         StateFile::EventsUnsent,
         StateFile::DnsCache,
         StateFile::TlsKey,
+        StateFile::OffsiteTried,
     ];
 
     /// Its name in the home (the owning module's constant).
@@ -103,6 +106,7 @@ impl StateFile {
             StateFile::EventsUnsent => super::status::UNSENT_FILE,
             StateFile::DnsCache => crate::util::dns::CACHE_FILE,
             StateFile::TlsKey => super::tls_node::KEY_FILE,
+            StateFile::OffsiteTried => super::offsite::TRIED_FILE,
         }
     }
 
