@@ -117,14 +117,27 @@ fn r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer() {
         .min()
         .unwrap_or(rest.len());
     let arm = &rest[..end];
-    // the functions the arm calls count as the arm's code
+    // the functions the arm calls count as the arm's code, and the ones they call (RF4 moved
+    // the leader-only list into the authority table, `RaftRequest::origin`, which the arm's
+    // `authorize` reads)
     let mut seen = arm.to_string();
-    for name in called(arm) {
-        for src in &sources {
-            if let Some(text) = fn_text(src, &name) {
-                seen.push_str(text);
+    let mut frontier = arm.to_string();
+    let mut expanded: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let mut next = String::new();
+        for name in called(&frontier) {
+            if expanded.contains(&name) {
+                continue;
+            }
+            expanded.push(name.clone());
+            for src in &sources {
+                if let Some(text) = fn_text(src, &name) {
+                    next.push_str(text);
+                }
             }
         }
+        seen.push_str(&next);
+        frontier = next;
     }
     let unchecked: Vec<&str> = ["Retention", "BucketPurge", "FoundGroup"]
         .into_iter()

@@ -377,6 +377,16 @@ impl RaftNode {
         self.handle().current_leader().await
     }
 
+    /// The nodes of this metadata group as this node's membership has them: voters and
+    /// learners, each of which applies the log.
+    pub fn members(&self) -> std::collections::BTreeSet<u64> {
+        self.metrics()
+            .membership_config
+            .nodes()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     #[allow(deprecated)]
     pub async fn is_leader(&self) -> bool {
         self.handle().is_leader().await.is_ok()

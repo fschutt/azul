@@ -363,3 +363,85 @@ fn every_raft_entry_variant_has_a_fixture() {
         Some(PROTOCOL)
     );
 }
+
+/// The authority table's row of `req` as this test names it.
+fn authority(req: &RaftRequest) -> String {
+    match req.origin() {
+        Origin::Leader => "leader".into(),
+        Origin::Operator => "operator".into(),
+        Origin::Reporter(Speaker::Slot(s)) => format!("slot {s}"),
+        Origin::Reporter(Speaker::Server(n)) => format!("server {n}"),
+        Origin::Opener(session) => format!("opener {}", crate::hex(&session[..2])),
+        Origin::Member => "member".into(),
+    }
+}
+
+/// RF4 (K12-1): every Raft entry variant has its row in the authority table
+/// ([`RaftRequest::origin`]), as this list pins it. Every variant has an example above (the
+/// fixture test checks that), so a variant added without a row here fails. Only the leader's
+/// own ticks and the operator's orders are leader-only; a report speaks for the server it
+/// names; a session's commit and abort belong to the server that opened it.
+#[test]
+fn k12_1_every_raft_entry_variant_has_an_authority_row() {
+    let rows: &[(&str, &str)] = &[
+        ("put", "member"),
+        ("delete", "member"),
+        ("multipart_create", "member"),
+        ("part_put", "member"),
+        ("multipart_complete", "member"),
+        ("multipart_abort", "member"),
+        ("piece_relocated", "slot 1"),
+        ("bucket_purge", "leader"),
+        ("restore", "operator"),
+        ("retention", "leader"),
+        ("cold_moved", "slot 2"),
+        ("noop", "leader"),
+        ("session_open", "member"),
+        ("session_abort", "opener 0303"),
+        ("commit", "opener 0303"),
+        ("part_commit", "opener 0303"),
+        ("liveness", "server 2"),
+        ("found_group", "leader"),
+        ("charged", "member"),
+        ("gc_done", "leader"),
+        ("drain_advice", "server 2"),
+        ("delete_moved", "member"),
+        ("put_if_moved", "member"),
+    ];
+    let mut wrong = Vec::new();
+    for (name, req) in examples() {
+        let Some((_, want)) = rows.iter().find(|(n, _)| *n == name) else {
+            panic!("{name} has no row in the authority table this test pins");
+        };
+        let got = authority(&req);
+        if got != *want {
+            wrong.push(format!("{name}: {got}, the table says {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(rows.len(), examples().len(), "one row per variant");
+    // a missing mark is any reader's, a rebuilt piece only its slot's server's
+    let missing = RaftRequest::PieceRelocated {
+        chunk_id: [1; 16],
+        slot: 4,
+        locator: None,
+    };
+    assert_eq!(authority(&missing), "member");
+    // a share's write and a move's late write are the write's
+    let charged_commit = RaftRequest::Charged {
+        share: "s".into(),
+        cap_bytes: 1,
+        inner: Box::new(examples().into_iter().find(|(n, _)| *n == "commit").unwrap().1),
+    };
+    assert_eq!(authority(&charged_commit), "opener 0303");
+}
+
+/// Every variant has a name of its own ([`RaftRequest::kind`]), which refusals and events use.
+#[test]
+fn every_raft_entry_variant_has_a_name_of_its_own() {
+    let mut names: Vec<&str> = examples().iter().map(|(_, r)| r.kind()).collect();
+    let n = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), n, "{names:?}");
+}

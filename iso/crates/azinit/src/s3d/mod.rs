@@ -502,7 +502,9 @@ impl Node {
         // a write through a share fits the cap its signed grant names; a share revoked or
         // read-only meanwhile writes nothing (S14)
         if let RaftRequest::Charged {
-            share, cap_bytes, ..
+            share,
+            cap_bytes,
+            inner,
         } = &mut req
         {
             let st = self.control.get();
@@ -511,6 +513,7 @@ impl Node {
                     "share {share}: revoked or read-only"
                 )));
             };
+            share_write_fits(g, inner).map_err(ProposeError::Throttled)?;
             *cap_bytes = g.cap_bytes.max(0) as u64;
         }
         // the state machine leaves every share's bytes out of the owner's; those of a share that
@@ -1051,36 +1054,35 @@ impl Node {
                 }
             }
             ("POST", "/rpc/piece/garbage") => {
+                // garbage notes steer the block store's compaction: only a node of the block
+                // sends them (K12-1)
+                if matches!(peer, cluster::Peer::Key(_)) && self.caller_node(peer).is_none() {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "a garbage note from a key no node of the block has".into(),
+                    ));
+                }
                 let loc: Locator = rpc::decode(&body).map_err(bad)?;
                 self.store.add_garbage(&loc);
                 Ok(Bytes::from(rpc::encode(&())))
             }
             ("POST", "/rpc/propose") => {
                 let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
-                // REVIEW27 R29: only the leader's own ticks propose these. From a peer (any pinned
-                // key, another block's or a non-voter's, a deposed leader whose clock runs ahead)
-                // a Retention { purge: [(b, i64::MAX)] } would purge every deleted version now and
-                // a BucketPurge wipe a live bucket: refused, never applied as sent
-                if matches!(
-                    p.request,
-                    RaftRequest::Retention { .. }
-                        | RaftRequest::BucketPurge { .. }
-                        | RaftRequest::FoundGroup { .. }
-                ) {
-                    return Err((
-                        StatusCode::FORBIDDEN,
-                        "Retention, BucketPurge and FoundGroup come from the leader's own ticks, never from a peer".into(),
-                    ));
-                }
-                if let Some(slot) = cluster::caller::slot_claim(&p.request) {
-                    self.speaks_for_itself(peer, "propose", self.node_for_slot(slot))?;
-                }
-                if let RaftRequest::Liveness { reporter, .. } = &p.request {
-                    self.speaks_for_itself(peer, "liveness", Some(u64::from(*reporter)))?;
-                }
-                if let RaftRequest::DrainAdvice { reporter, .. } = &p.request {
-                    self.speaks_for_itself(peer, "drain advice", Some(u64::from(*reporter)))?;
-                }
+                // RF4 (K12-1, R29): the authority table says who may have the leader log each
+                // entry. The leader's own ticks and the operator's orders never come from a peer
+                // (a forwarded Retention { purge: [(b, i64::MAX)] } would purge every deleted
+                // version now, a GcDone { before: i64::MAX } empty every delete queue, a
+                // Restore tombstone a drive's newer writes), a server's report only from that
+                // server, anything else only from a server of this group
+                let members = self.raft.members();
+                cluster::caller::authorize(
+                    &self.refusals,
+                    self.caller_node(peer),
+                    matches!(peer, cluster::Peer::Key(_)),
+                    &p.request,
+                    |n| members.contains(&n),
+                    |slot| self.node_for_slot(slot),
+                )?;
                 let reply = if self.raft.leader().await != Some(self.node_id) {
                     ProposeReply::NotLeader {
                         leader: self.raft.leader().await,
@@ -2614,6 +2616,30 @@ pub fn stamp_quota(
     Ok(())
 }
 
+/// Whether a write charged to share `g` stays in what the share grants (K12-1): its bucket is the
+/// grant's, and the key it names (if it names one) is under the grant's prefix. The S3 front
+/// checks the credential's prefix; the leader checks the entry, whoever forwarded it.
+pub fn share_write_fits(
+    g: &azlin_proto::control::ShareGrant,
+    inner: &RaftRequest,
+) -> Result<(), String> {
+    if inner.bucket() != Some(g.bucket.as_str()) {
+        return Err(format!(
+            "share {}: a write to {:?}, the share is in {}",
+            g.id,
+            inner.bucket(),
+            g.bucket
+        ));
+    }
+    match inner.key() {
+        Some(key) if !key.starts_with(&g.prefix) => Err(format!(
+            "share {}: a write to {key}, outside its prefix {}",
+            g.id, g.prefix
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Attempts of a request at the leader (a forward, or a read-index check): one more after an
 /// election or a refused forward.
 const PROPOSE_ATTEMPTS: u32 = 4;
@@ -2837,6 +2863,111 @@ mod tests {
         );
         assert!(!s3::auth::is_presigned(Some("list-type=2&prefix=a")));
         assert!(!s3::auth::is_presigned(None));
+    }
+
+    /// RF4's gate (bypass count 0): a peer's proposal reaches the leader's log only through the
+    /// `/rpc/propose` arm, which checks the authority table (`cluster::caller::authorize`)
+    /// before `propose_local`; `propose_local` is called from that arm and from `propose` alone;
+    /// and `raft.propose` (the log itself) only from `propose_local`, where the leader stamps
+    /// and checks what it logs.
+    #[test]
+    fn rf4_every_proposal_passes_the_authority_table_and_the_leader_s_checks() {
+        let code: String = include_str!("mod.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let arm_at = code
+            .find("(\"POST\", \"/rpc/propose\")")
+            .expect("the /rpc/propose arm");
+        let arm = &code[arm_at..];
+        let arm = &arm[..arm.find("(\"POST\", \"/rpc/meta/get\")").unwrap()];
+        let auth = arm
+            .find("cluster::caller::authorize(")
+            .expect("RF4: the /rpc/propose arm checks the authority table");
+        let local = arm.find(".propose_local(").expect("the arm proposes");
+        assert!(auth < local, "RF4: the authority check comes first");
+        assert_eq!(
+            code.matches(".propose_local(").count(),
+            2,
+            "RF4: propose_local is called from /rpc/propose and from propose only"
+        );
+        let mut raw = Vec::new();
+        for (name, src) in [
+            ("mod.rs", code.as_str()),
+            ("placed.rs", include_str!("placed.rs")),
+            ("repair.rs", include_str!("repair.rs")),
+            ("status.rs", include_str!("status.rs")),
+            ("offsite.rs", include_str!("offsite.rs")),
+            ("gc.rs", include_str!("gc.rs")),
+            ("s3/mod.rs", include_str!("s3/mod.rs")),
+            ("pg/mod.rs", include_str!("pg/mod.rs")),
+            ("upgrade.rs", include_str!("upgrade.rs")),
+            ("disks.rs", include_str!("disks.rs")),
+        ] {
+            let n = src.matches("raft.propose(").count();
+            if n > 0 {
+                raw.push(format!("{name}: {n}"));
+            }
+        }
+        assert_eq!(
+            raw,
+            vec!["mod.rs: 1".to_string()],
+            "RF4: only propose_local logs an entry"
+        );
+    }
+
+    /// K12-1: a write charged to a share was checked against the share's cap only, never
+    /// matched to the grant's bucket or prefix, so a server could charge a write anywhere to any
+    /// writable share (the owner's quota never saw it). The leader keeps a share's writes in the
+    /// grant's bucket and under its prefix.
+    #[test]
+    fn k12_1_a_share_s_write_stays_in_its_bucket_and_prefix() {
+        let g = azlin_proto::control::ShareGrant {
+            id: "s1".into(),
+            bucket: "owner".into(),
+            prefix: "shared/".into(),
+            owner_drive: "d1".into(),
+            grantee_drive: "d2".into(),
+            perms: "rw".into(),
+            cap_bytes: 1 << 30,
+            created_at: 1,
+            accepted_at: Some(2),
+            revoked_at: None,
+        };
+        let put = |bucket: &str, key: &str| RaftRequest::Put {
+            bucket: bucket.into(),
+            key: key.into(),
+            meta: azlin_proto::raft::ObjectMeta::default(),
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(0)),
+        };
+        assert!(share_write_fits(&g, &put("owner", "shared/a")).is_ok());
+        let other_bucket = share_write_fits(&g, &put("victim", "shared/a"));
+        assert!(
+            other_bucket.is_err(),
+            "K12-1: a share's write into another bucket"
+        );
+        let outside = share_write_fits(&g, &put("owner", "private/a"));
+        assert!(outside.is_err(), "K12-1: a share's write outside its prefix");
+        // a session names the key it replaces, if any; a part names only its upload
+        let open = |replaces: Option<&str>| RaftRequest::SessionOpen {
+            bucket: "owner".into(),
+            session: [1; 16],
+            nonce: [2; 32],
+            reserved: 1,
+            chunk_limit: 1,
+            ttl_secs: 1,
+            at: 0,
+            quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(0)),
+            replaces: replaces.map(String::from),
+        };
+        assert!(share_write_fits(&g, &open(None)).is_ok());
+        assert!(share_write_fits(&g, &open(Some("private/x"))).is_err());
     }
 
     #[test]

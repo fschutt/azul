@@ -453,6 +453,34 @@ impl LiveFact {
     }
 }
 
+/// Who may have the leader log an entry: the authority table (RF4, K12), one row per variant
+/// ([`RaftRequest::origin`]). The leader checks it where a peer's proposal comes in
+/// (`/rpc/propose`), and apply checks it again from a [`RaftRequest::Proposed`] entry's `from`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The leader's own ticks: retention, a cancelled bucket's purge, the GC's end of its
+    /// queues, the group's founding entry, a no-op. Never from a peer.
+    Leader,
+    /// An order the operator gave and the leader carries out: a restore request the token
+    /// server signed and the leader reads from the control plane. Never from a peer.
+    Operator,
+    /// A server speaking for itself: only the server the entry names may send it.
+    Reporter(Speaker),
+    /// Only the server that opened the upload session the entry names: its commit, its abort.
+    Opener([u8; 16]),
+    /// A client's write or a reader's finding: any server of the group forwards it.
+    Member,
+}
+
+/// The server a report speaks for ([`Origin::Reporter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    /// The server in this slot of the block (the block store's slots).
+    Slot(u32),
+    /// The server with this node id.
+    Server(u32),
+}
+
 /// The Raft protocol this build speaks: every [`RaftRequest`] variant it reads, as its number.
 /// A variant's encoding never changes (the golden fixtures in `tests/raft_golden_tests.rs` pin
 /// each one); a new shape is a new variant, appended last, with this raised by one and the
@@ -518,6 +546,91 @@ impl RaftRequest {
                 inner.bucket()
             }
             _ => None,
+        }
+    }
+
+    /// The object key a write names: the key it writes or deletes, or the one an upload session
+    /// replaces. None for an entry of no single key (a part names its upload, not a key).
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            RaftRequest::Put { key, .. }
+            | RaftRequest::Delete { key, .. }
+            | RaftRequest::DeleteMoved { key, .. }
+            | RaftRequest::MultipartCreate { key, .. }
+            | RaftRequest::MultipartComplete { key, .. }
+            | RaftRequest::Commit { key, .. } => Some(key),
+            RaftRequest::SessionOpen { replaces, .. } => replaces.as_deref(),
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.key(),
+            _ => None,
+        }
+    }
+
+    /// The variant's name, for refusals and events.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RaftRequest::Put { .. } => "Put",
+            RaftRequest::Delete { .. } => "Delete",
+            RaftRequest::MultipartCreate { .. } => "MultipartCreate",
+            RaftRequest::PartPut { .. } => "PartPut",
+            RaftRequest::MultipartComplete { .. } => "MultipartComplete",
+            RaftRequest::MultipartAbort { .. } => "MultipartAbort",
+            RaftRequest::PieceRelocated { .. } => "PieceRelocated",
+            RaftRequest::BucketPurge { .. } => "BucketPurge",
+            RaftRequest::Restore { .. } => "Restore",
+            RaftRequest::Retention { .. } => "Retention",
+            RaftRequest::ColdMoved { .. } => "ColdMoved",
+            RaftRequest::Noop => "Noop",
+            RaftRequest::SessionOpen { .. } => "SessionOpen",
+            RaftRequest::SessionAbort { .. } => "SessionAbort",
+            RaftRequest::Commit { .. } => "Commit",
+            RaftRequest::PartCommit { .. } => "PartCommit",
+            RaftRequest::Liveness { .. } => "Liveness",
+            RaftRequest::FoundGroup { .. } => "FoundGroup",
+            RaftRequest::Charged { .. } => "Charged",
+            RaftRequest::GcDone { .. } => "GcDone",
+            RaftRequest::DrainAdvice { .. } => "DrainAdvice",
+            RaftRequest::DeleteMoved { .. } => "DeleteMoved",
+            RaftRequest::PutIfMoved { .. } => "PutIfMoved",
+        }
+    }
+
+    /// Who may have the leader log this entry: the authority table (RF4, K12). Every variant
+    /// has its row here; a new one does not compile until it has one. A write inside a
+    /// [`RaftRequest::Charged`] or a [`RaftRequest::PutIfMoved`] is the write's.
+    pub fn origin(&self) -> Origin {
+        match self {
+            // a client's write, which the server that took it forwards
+            RaftRequest::Put { .. }
+            | RaftRequest::Delete { .. }
+            | RaftRequest::MultipartCreate { .. }
+            | RaftRequest::PartPut { .. }
+            | RaftRequest::MultipartComplete { .. }
+            | RaftRequest::MultipartAbort { .. }
+            | RaftRequest::SessionOpen { .. }
+            | RaftRequest::DeleteMoved { .. } => Origin::Member,
+            // a rebuilt piece is recorded by the server that holds it; any reader marks one
+            // missing (the leader keeps k locators per chunk, whoever asks)
+            RaftRequest::PieceRelocated {
+                slot,
+                locator: Some(_),
+                ..
+            }
+            | RaftRequest::ColdMoved { slot, .. } => Origin::Reporter(Speaker::Slot(*slot)),
+            RaftRequest::PieceRelocated { locator: None, .. } => Origin::Member,
+            RaftRequest::Liveness { reporter, .. } | RaftRequest::DrainAdvice { reporter, .. } => {
+                Origin::Reporter(Speaker::Server(*reporter))
+            }
+            RaftRequest::SessionAbort { session, .. } => Origin::Opener(*session),
+            RaftRequest::Commit { proof, .. } | RaftRequest::PartCommit { proof, .. } => {
+                Origin::Opener(proof.session)
+            }
+            RaftRequest::BucketPurge { .. }
+            | RaftRequest::Retention { .. }
+            | RaftRequest::Noop
+            | RaftRequest::FoundGroup { .. }
+            | RaftRequest::GcDone { .. } => Origin::Leader,
+            RaftRequest::Restore { .. } => Origin::Operator,
+            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.origin(),
         }
     }
 

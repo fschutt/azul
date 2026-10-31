@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use azlin_proto::raft::RaftRequest;
+use azlin_proto::raft::{Origin, RaftRequest, Speaker};
 
 /// What a connection proved about its client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,19 +70,50 @@ pub fn admit(
     })
 }
 
-/// The slot whose own node alone may propose `req`. A rebuilt piece's new locator and cold moves
-/// are recorded by the node that holds the piece. Other entries name no sender: any node of the
-/// block forwards client writes to the leader, and any reader that finds a piece missing marks it
-/// (the leader keeps k locators per chunk, whoever asks).
-pub fn slot_claim(req: &RaftRequest) -> Option<u32> {
-    match req {
-        RaftRequest::PieceRelocated {
-            slot,
-            locator: Some(_),
-            ..
-        }
-        | RaftRequest::ColdMoved { slot, .. } => Some(*slot),
-        _ => None,
+/// Whether a peer may have the leader log `req` (RF4, K12-1, R29): the authority table
+/// ([`RaftRequest::origin`]) where a forwarded proposal comes in. `caller` is the node the
+/// connection proved to be (none: a key no single node has, or the simulation's plain
+/// connection, `tls` false); `is_member` says whether a node is in this metadata group;
+/// `node_of_slot` names a slot's node. The leader's own ticks and the operator's orders are
+/// never taken from a peer; a server's report of itself only from that server; anything else
+/// only from a server of this group. Whether a session's commit or abort comes from the server
+/// that opened it is checked at apply, where the session's row is.
+pub fn authorize(
+    refusals: &Refusals,
+    caller: Option<u64>,
+    tls: bool,
+    req: &RaftRequest,
+    is_member: impl Fn(u64) -> bool,
+    node_of_slot: impl Fn(u32) -> Option<u64>,
+) -> Result<(), (http::StatusCode, String)> {
+    let kind = req.kind();
+    match req.origin() {
+        Origin::Leader | Origin::Operator => Err((
+            http::StatusCode::FORBIDDEN,
+            format!(
+                "{kind} comes from the leader itself (its own ticks, or an operator's order it \
+                 carries out), never from a peer"
+            ),
+        )),
+        Origin::Reporter(Speaker::Slot(slot)) => admit(refusals, kind, caller, node_of_slot(slot)),
+        Origin::Reporter(Speaker::Server(n)) => admit(refusals, kind, caller, Some(u64::from(n))),
+        // the simulation's plain connections prove nobody: every caller there is the block's own
+        Origin::Opener(_) | Origin::Member if !tls => Ok(()),
+        Origin::Opener(_) | Origin::Member => match caller {
+            Some(c) if is_member(c) => Ok(()),
+            _ => {
+                let m = Mismatch {
+                    rpc: kind,
+                    caller,
+                    claimed: None,
+                };
+                refusals.report(&m);
+                Err((
+                    http::StatusCode::FORBIDDEN,
+                    format!("refused {kind}: the caller is no server of this metadata group"),
+                ))
+            }
+        },
     }
 }
 
@@ -168,44 +199,125 @@ mod tests {
         assert!(check("propose", None, None).is_err());
     }
 
-    #[test]
-    fn only_a_slot_s_own_node_records_a_rebuilt_piece_or_cold_moves_and_anyone_may_mark_a_piece_missing(
-    ) {
-        let loc = Locator {
+    /// The block in these tests: members n1-n3, slot s held by node s + 10.
+    fn ask(caller: Option<u64>, req: &RaftRequest) -> Result<(), (http::StatusCode, String)> {
+        authorize(
+            &Refusals::default(),
+            caller,
+            true,
+            req,
+            |n| (1..=3).contains(&n),
+            |slot| Some(u64::from(slot) + 10),
+        )
+    }
+
+    fn loc() -> Locator {
+        Locator {
             disk: "azlin-data0".into(),
             volume: 1,
             offset: 0,
             len: 10,
             blake3: [0; 32],
-        };
-        let rebuilt = RaftRequest::PieceRelocated {
-            chunk_id: [1; 16],
-            slot: 3,
-            locator: Some(loc.clone()),
-        };
-        assert_eq!(slot_claim(&rebuilt), Some(3));
-        let moved = RaftRequest::ColdMoved {
-            slot: 2,
-            moves: vec![([1; 16], loc)],
-        };
-        assert_eq!(slot_claim(&moved), Some(2));
-        let missing = RaftRequest::PieceRelocated {
-            chunk_id: [1; 16],
-            slot: 3,
-            locator: None,
-        };
-        assert_eq!(
-            slot_claim(&missing),
-            None,
-            "a reader marks another slot's piece missing"
-        );
+        }
+    }
+
+    /// K12-1 (R29, RF4): `/rpc/propose` takes no entry the authority table gives the leader
+    /// alone from any peer, a member of the group included: a forwarded `GcDone { before:
+    /// i64::MAX }` emptied every server's delete queues at once, a forwarded `Restore` (an
+    /// operator's order) tombstoned what a drive wrote since, a `Retention` with a window of
+    /// `i64::MAX` purged every deleted version.
+    #[test]
+    fn k12_1_a_peer_s_leader_only_entry_is_refused_at_the_propose_rpc() {
+        let leader_only = [
+            RaftRequest::GcDone { before: i64::MAX },
+            RaftRequest::Restore {
+                bucket: "b".into(),
+                prefix: String::new(),
+                as_of: 0,
+                at: 0,
+            },
+            RaftRequest::Retention {
+                at: 0,
+                uploads_before: 0,
+                cold_before: 0,
+                purge: vec![("b".into(), i64::MAX)],
+            },
+            RaftRequest::BucketPurge {
+                bucket: "b".into(),
+                at: 0,
+            },
+            RaftRequest::FoundGroup { id: "g".into() },
+            RaftRequest::Noop,
+        ];
+        for req in &leader_only {
+            let r = ask(Some(2), req);
+            assert!(
+                matches!(r, Err((http::StatusCode::FORBIDDEN, _))),
+                "K12-1: a member's {} is applied as sent: {r:?}",
+                req.kind()
+            );
+        }
+        // a client's write any member forwards still goes through
         let write = RaftRequest::Delete {
             bucket: "b".into(),
             key: "k".into(),
             at: 0,
             if_match: None,
         };
-        assert_eq!(slot_claim(&write), None, "client writes come from any node");
+        assert!(ask(Some(2), &write).is_ok(), "a member forwards a client's write");
+    }
+
+    /// K12-1 (RF4): a server reports only for itself, and only a server of this metadata group
+    /// forwards a write: a key of another block's server, or one no single node has, is refused.
+    #[test]
+    fn k12_1_a_report_speaks_only_for_its_sender_and_a_write_comes_only_from_the_group() {
+        let rebuilt = RaftRequest::PieceRelocated {
+            chunk_id: [1; 16],
+            slot: 3,
+            locator: Some(loc()),
+        };
+        assert!(ask(Some(13), &rebuilt).is_ok(), "slot 3's own node");
+        assert!(ask(Some(2), &rebuilt).is_err(), "another slot's node");
+        let moved = RaftRequest::ColdMoved {
+            slot: 2,
+            moves: vec![([1; 16], loc())],
+        };
+        assert!(ask(Some(12), &moved).is_ok());
+        assert!(ask(Some(13), &moved).is_err());
+        let missing = RaftRequest::PieceRelocated {
+            chunk_id: [1; 16],
+            slot: 3,
+            locator: None,
+        };
+        assert!(
+            ask(Some(2), &missing).is_ok(),
+            "a reader marks another slot's piece missing"
+        );
+        let report = RaftRequest::DrainAdvice {
+            reporter: 2,
+            at: 0,
+            disks: vec![4],
+        };
+        assert!(ask(Some(2), &report).is_ok());
+        assert!(ask(Some(3), &report).is_err(), "n3 speaking for n2");
+        let write = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 0,
+            if_match: None,
+        };
+        assert!(ask(Some(9), &write).is_err(), "a server of another group");
+        assert!(ask(None, &write).is_err(), "a key no single node has");
+        // the simulation's plain connections prove nobody, and its callers are the block's own
+        let plain = authorize(
+            &Refusals::default(),
+            None,
+            false,
+            &write,
+            |_| false,
+            |_| None,
+        );
+        assert!(plain.is_ok(), "{plain:?}");
     }
 
     #[test]
