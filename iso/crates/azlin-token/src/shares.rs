@@ -157,7 +157,9 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     may_share(&owner, &member)?;
     if owner.status == "read_only" {
         let why = "a read-only drive gives no new shares";
-        return Err(Response::error(403, "drive_read_only", why));
+        // a drive's `read_only` status is the unpaid one: the contract's code (K9-12)
+        let code = azlin_proto::AzlinError::ReadOnlyUnpaid.as_str();
+        return Err(Response::error(403, code, why));
     }
     let body = req.json();
     let prefix = body

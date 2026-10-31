@@ -281,7 +281,13 @@ fn a_read_only_drive_gets_no_long_lived_key_that_writes() {
         let (r, written) = create_key(key_answers(status, period), "rw");
         let out = body_of(&r);
         assert_eq!(r.status, 403, "{status}: {out}");
-        assert_eq!(out["error"], "drive_read_only", "{status}: {out}");
+        // K9-12: the contract's code, which the apps know (`drive_read_only` was none of it)
+        assert_eq!(out["error"], "read_only_unpaid", "{status}: {out}");
+        assert_eq!(
+            azlin_proto::AzlinError::parse(out["error"].as_str().unwrap_or_default()),
+            Some(azlin_proto::AzlinError::ReadOnlyUnpaid),
+            "{status}: {out}"
+        );
         assert!(written.is_empty(), "{status}: {written:#?}");
         // reading is what a read-only drive does: a key that reads is still given
         let (r, written) = create_key(key_answers(status, period), "ro");

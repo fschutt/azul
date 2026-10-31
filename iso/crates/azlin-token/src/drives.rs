@@ -2055,7 +2055,10 @@ pub async fn create_key<H: HttpPost>(
         || crate::policy::read_only_due(&drive.status, drive.period_until, now);
     if read_only && perms == "rw" {
         let why = "this drive is read-only until it is paid: only a key that reads (perms ro)";
-        return Err(Response::error(403, "drive_read_only", why));
+        // the contract's code for an unpaid drive (K9-12: `drive_read_only` was no code of it,
+        // and the apps read it as an unknown one)
+        let code = azlin_proto::AzlinError::ReadOnlyUnpaid.as_str();
+        return Err(Response::error(403, code, why));
     }
     let held = svc
         .db

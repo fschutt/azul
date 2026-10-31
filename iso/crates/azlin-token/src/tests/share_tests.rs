@@ -476,3 +476,25 @@ fn a_banned_or_locked_down_grantee_s_share_credentials_are_cut() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(!share_cut(&sent));
 }
+
+/// K9-12: an owner whose drive is read-only (unpaid) is refused a new share with the contract's
+/// code, which the apps know: `drive_read_only` was none of the contract's, so they read it as
+/// an unknown error. Nothing is written.
+#[test]
+fn k9_12_a_read_only_owner_is_refused_a_share_with_the_contract_s_code() {
+    let a = with(me_as("read_only"), PEER, vec![peer()]);
+    let (svc, _, sent) = scripted_sent(a);
+    let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "ro"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 403, "{out}");
+    assert_eq!(out["error"], "read_only_unpaid", "{out}");
+    assert_eq!(
+        azlin_proto::AzlinError::parse(out["error"].as_str().unwrap_or_default()),
+        Some(azlin_proto::AzlinError::ReadOnlyUnpaid)
+    );
+    assert!(
+        sent_stmt(&sent, "insert into share_grants").is_none(),
+        "no grant is written"
+    );
+}
