@@ -469,6 +469,20 @@ pub const FALLBACK_NTP: [&str; 4] = [
     "216.239.35.4",
 ];
 
+/// [`ntp_servers`] as a build takes it: `["off"]` is for a local VM (it keeps its host's clock),
+/// so a `release` build never turns time off: it asks the rest of the list or the defaults, and
+/// says it ignored the switch (the second value).
+pub fn ntp_servers_for(configured: &[String], release: bool) -> (Vec<String>, bool) {
+    fn off(s: &str) -> bool {
+        s.trim().eq_ignore_ascii_case("off")
+    }
+    if release && configured.iter().any(|s| off(s)) {
+        let rest: Vec<String> = configured.iter().filter(|s| !off(s)).cloned().collect();
+        return (ntp_servers(&rest), true);
+    }
+    (ntp_servers(configured), false)
+}
+
 /// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
 /// [`DEFAULT_NTP`], then [`FALLBACK_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and
 /// a node without a way out would otherwise wait for an answer at every boot.
@@ -960,6 +974,21 @@ mod tests {
             !back.tls.plain_after_cert,
             "the plain port serves until the first certificate"
         );
+    }
+
+    /// K10: a release build keeps time whatever node.toml says; a dev build (a local VM) may
+    /// switch it off.
+    #[test]
+    fn k10_a_release_build_ignores_ntp_off() {
+        let off = ["off".to_string()];
+        let mut defaults = DEFAULT_NTP.map(String::from).to_vec();
+        defaults.extend(FALLBACK_NTP.map(String::from));
+        assert_eq!(ntp_servers_for(&off, true), (defaults, true));
+        assert_eq!(ntp_servers_for(&off, false), (Vec::new(), false));
+        let named = ["off".to_string(), "10.0.2.2".to_string()];
+        let (servers, ignored) = ntp_servers_for(&named, true);
+        assert!(ignored && servers.first().map(String::as_str) == Some("10.0.2.2"));
+        assert_eq!(ntp_servers_for(&[], true), (ntp_servers(&[]), false));
     }
 
     #[test]

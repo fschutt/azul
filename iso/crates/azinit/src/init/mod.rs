@@ -502,8 +502,12 @@ pub fn main(args: &[String]) {
         logship = Some(l);
     }
 
-    // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock).
-    let ntp = azlin_proto::node_toml::ntp_servers(&ntp);
+    // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock), in a
+    // dev build only
+    let (ntp, off_ignored) = time_servers(&ntp);
+    if off_ignored {
+        initwarn!("sntp: node.toml ntp = [\"off\"] is for a local VM: a release build keeps time");
+    }
     if ntp.is_empty() {
         initlog!("sntp: off (node.toml); keeping the hardware clock");
         status::set_clock_ok();
@@ -720,9 +724,29 @@ fn shutdown(
     sys::sleep_forever();
 }
 
+/// The NTP servers init asks: node.toml's `ntp` as this build takes it (`["off"]` only in a dev
+/// build, [`crate::s3d::BUILD`]), and whether it ignored an `off`.
+fn time_servers(configured: &[String]) -> (Vec<String>, bool) {
+    azlin_proto::node_toml::ntp_servers_for(configured, !crate::s3d::dev_build())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K10 (BuildKind): the time servers init asks: `["off"]` switches time off exactly in a dev
+    /// build (a local VM); a release build asks the defaults and says it ignored the switch.
+    #[test]
+    fn k10_init_keeps_time_in_a_release_build_whatever_node_toml_says() {
+        let (servers, ignored) = time_servers(&["off".to_string()]);
+        let dev = cfg!(feature = "dev");
+        assert_eq!(servers.is_empty(), dev, "{servers:?}");
+        assert_eq!(ignored, !dev);
+        assert!(
+            !time_servers(&[]).0.is_empty(),
+            "the defaults in either build"
+        );
+    }
 
     #[test]
     fn a_second_run_of_init_mounts_nothing_twice() {
