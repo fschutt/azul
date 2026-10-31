@@ -268,29 +268,66 @@ fn k1_2_every_state_file_name_is_in_the_registry_or_lives_elsewhere() {
     );
 }
 
-/// Every variant of [`StateFile`] is in [`StateFile::ALL`], which `settle` walks: a variant left
-/// out is a file that is never carried.
+/// ARCH27 RF12 (STATE_FILES and its kind were kept by hand, and a new file took `Move` from a
+/// `_` arm): the registry is one table, the rows of `registry!` in state.rs. [`StateFile::ALL`],
+/// which `settle` walks, is those rows in order, each with the carry its row states; only the
+/// release floor's copies all count (R01). Two files never share a name.
 #[test]
-fn the_registry_walks_every_state_file() {
-    let src = include_str!("state.rs");
-    let body = src
-        .split("pub enum StateFile {")
-        .nth(1)
-        .and_then(|b| b.split("\n}").next())
-        .unwrap();
-    let variants: Vec<&str> = body
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with("//") && l.ends_with(','))
-        .map(|l| l.trim_end_matches(','))
-        .collect();
-    assert_eq!(variants.len(), StateFile::ALL.len(), "{variants:?}");
-    for v in variants {
+fn rf12_the_state_registry_is_one_table_and_each_row_states_its_carry() {
+    use azlin_proto::pins::source::{lex, Tok};
+    let toks = lex(include_str!("state.rs"));
+    let at = toks
+        .windows(3)
+        .position(|w| w[0].is_ident("registry") && w[1].is_punct('!') && w[2].is_punct('{'))
+        .expect("the registry's table, `registry! { .. }`, in state.rs");
+    // the rows: `File => <its name>, <its carry>;`
+    let body = &toks[at + 3..];
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+    while i + 2 < body.len() && !body[i].is_punct('}') {
+        let Tok::Ident(file) = &body[i] else {
+            panic!("a row starts with its file: {:?}", &body[i..]);
+        };
         assert!(
-            StateFile::ALL.iter().any(|f| format!("{f:?}") == v),
-            "{v} is not in StateFile::ALL"
+            body[i + 1].is_punct('=') && body[i + 2].is_punct('>'),
+            "{file}: `File => name, Carry;`"
+        );
+        let mut depth = 0;
+        let mut j = i + 3;
+        while j < body.len() && !(depth == 0 && body[j].is_punct(';')) {
+            if body[j].is_punct('(') {
+                depth += 1;
+            } else if body[j].is_punct(')') {
+                depth -= 1;
+            }
+            j += 1;
+        }
+        let carry = body[j - 1]
+            .ident()
+            .expect("a row ends with its carry")
+            .to_string();
+        assert!(
+            body[j - 2].is_punct(','),
+            "{file}: the carry after the name"
+        );
+        rows.push((file.clone(), carry));
+        i = j + 1;
+    }
+    assert!(rows.len() >= 15, "the table's rows: {rows:?}");
+    assert_eq!(rows.len(), StateFile::ALL.len(), "{rows:?}");
+    for ((file, carry), f) in rows.iter().zip(StateFile::ALL) {
+        assert_eq!(&format!("{f:?}"), file, "ALL is the table's order");
+        assert_eq!(
+            &format!("{:?}", f.carry()),
+            carry,
+            "{file}'s carry is its row's"
         );
     }
+    let highest: Vec<StateFile> = StateFile::ALL
+        .into_iter()
+        .filter(|f| f.carry() == Carry::Highest)
+        .collect();
+    assert_eq!(highest, vec![StateFile::ReleaseFloor]);
     let mut names: Vec<&str> = StateFile::ALL.iter().map(|f| f.name()).collect();
     names.sort_unstable();
     names.dedup();

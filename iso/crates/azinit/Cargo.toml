@@ -80,6 +80,8 @@ time = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# the pins and source scans of the tests (ARCH27 RF12)
+azlin-proto = { workspace = true, features = ["approvals", "pins"] }
 # paused time in the tests of timed waits (no new crate: a feature of the tokio above)
 tokio = { workspace = true, features = ["test-util"] }
 # Independent Reed-Solomon witness of the EC property test

@@ -24,41 +24,6 @@ pub const MARKER: &str = "state-home.json";
 /// The largest state file carried over (the control cache is the big one).
 const CARRY_MAX: u64 = 256 << 20;
 
-/// One file of the node's state in its home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum StateFile {
-    /// The control tables' cache.
-    ControlCache,
-    /// The signed rows' revocations and highest versions (K1-2: it was not carried before RF3).
-    ControlSticky,
-    /// The token-master generations pinned on first use.
-    MasterPins,
-    /// The generation rows this node trusted.
-    MasterGenerations,
-    /// The newest verified cluster map.
-    ClusterMap,
-    /// The map keys pinned on first use.
-    MapPins,
-    /// The map-key rows trusted before.
-    MapKeys,
-    /// The highest release this node ran.
-    ReleaseFloor,
-    /// The PG engine's own state (the repair pause, what must survive a restart).
-    PgEngine,
-    /// The map epochs whose holders the repair still lists.
-    PgMaps,
-    /// The slot audit's last pass, and a newcomer's audit still owed.
-    Audit,
-    /// The events the previous run did not send.
-    EventsUnsent,
-    /// The resolver's last good answers.
-    DnsCache,
-    /// The node's TLS key.
-    TlsKey,
-    /// The lost chunks asked of the off-site copy, and what came of it.
-    OffsiteTried,
-}
-
 /// How a start carries a file when the home moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carry {
@@ -69,53 +34,71 @@ pub enum Carry {
     Highest,
 }
 
-impl StateFile {
-    /// The registry: every file of the node's state in its home.
-    pub const ALL: [StateFile; 15] = [
-        StateFile::ControlCache,
-        StateFile::ControlSticky,
-        StateFile::MasterPins,
-        StateFile::MasterGenerations,
-        StateFile::ClusterMap,
-        StateFile::MapPins,
-        StateFile::MapKeys,
-        StateFile::ReleaseFloor,
-        StateFile::PgEngine,
-        StateFile::PgMaps,
-        StateFile::Audit,
-        StateFile::EventsUnsent,
-        StateFile::DnsCache,
-        StateFile::TlsKey,
-        StateFile::OffsiteTried,
-    ];
-
-    /// Its name in the home (the owning module's constant).
-    pub fn name(self) -> &'static str {
-        match self {
-            StateFile::ControlCache => super::CONTROL_CACHE_FILE,
-            StateFile::ControlSticky => super::control::STICKY_FILE,
-            StateFile::MasterPins => super::control::PINS_FILE,
-            StateFile::MasterGenerations => super::control::REMEMBERED_FILE,
-            StateFile::ClusterMap => super::map::MAP_FILE,
-            StateFile::MapPins => super::map::MAP_PINS_FILE,
-            StateFile::MapKeys => super::map::MAP_KEYS_FILE,
-            StateFile::ReleaseFloor => super::release_floor::FILE,
-            StateFile::PgEngine => super::pg::STATE_FILE,
-            StateFile::PgMaps => super::pg::MAPS_FILE,
-            StateFile::Audit => super::repair::AUDIT_FILE,
-            StateFile::EventsUnsent => super::status::UNSENT_FILE,
-            StateFile::DnsCache => crate::util::dns::CACHE_FILE,
-            StateFile::TlsKey => super::tls_node::KEY_FILE,
-            StateFile::OffsiteTried => super::offsite::TRIED_FILE,
+/// The registry is one table (`registry!` below): each row a file of the node's state, its name
+/// in the home (the owning module's constant) and how a start carries it. [`StateFile`],
+/// [`StateFile::ALL`], [`StateFile::name`] and [`StateFile::carry`] are all made from the rows, so
+/// no list can leave a file out and no file gets its kind by default (ARCH27 RF12: STATE_FILES and
+/// its kind were kept by hand).
+macro_rules! registry {
+    ($($(#[$doc:meta])* $file:ident => $name:expr, $carry:ident;)*) => {
+        /// One file of the node's state in its home.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum StateFile {
+            $($(#[$doc])* $file,)*
         }
-    }
 
-    pub fn carry(self) -> Carry {
-        match self {
-            StateFile::ReleaseFloor => Carry::Highest,
-            _ => Carry::Move,
+        impl StateFile {
+            /// The registry: every file of the node's state in its home, in the table's order.
+            pub const ALL: [StateFile; [$(stringify!($file)),*].len()] = [$(StateFile::$file),*];
+
+            /// Its name in the home (the owning module's constant).
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(StateFile::$file => $name,)*
+                }
+            }
+
+            /// How a start carries it.
+            pub fn carry(self) -> Carry {
+                match self {
+                    $(StateFile::$file => Carry::$carry,)*
+                }
+            }
         }
-    }
+    };
+}
+
+registry! {
+    /// The control tables' cache.
+    ControlCache => super::CONTROL_CACHE_FILE, Move;
+    /// The signed rows' revocations and highest versions (K1-2: it was not carried before RF3).
+    ControlSticky => super::control::STICKY_FILE, Move;
+    /// The token-master generations pinned on first use.
+    MasterPins => super::control::PINS_FILE, Move;
+    /// The generation rows this node trusted.
+    MasterGenerations => super::control::REMEMBERED_FILE, Move;
+    /// The newest verified cluster map.
+    ClusterMap => super::map::MAP_FILE, Move;
+    /// The map keys pinned on first use.
+    MapPins => super::map::MAP_PINS_FILE, Move;
+    /// The map-key rows trusted before.
+    MapKeys => super::map::MAP_KEYS_FILE, Move;
+    /// The highest release this node ran: every copy counts, the highest wins (R01).
+    ReleaseFloor => super::release_floor::FILE, Highest;
+    /// The PG engine's own state (the repair pause, what must survive a restart).
+    PgEngine => super::pg::STATE_FILE, Move;
+    /// The map epochs whose holders the repair still lists.
+    PgMaps => super::pg::MAPS_FILE, Move;
+    /// The slot audit's last pass, and a newcomer's audit still owed.
+    Audit => super::repair::AUDIT_FILE, Move;
+    /// The events the previous run did not send.
+    EventsUnsent => super::status::UNSENT_FILE, Move;
+    /// The resolver's last good answers.
+    DnsCache => crate::util::dns::CACHE_FILE, Move;
+    /// The node's TLS key.
+    TlsKey => super::tls_node::KEY_FILE, Move;
+    /// The lost chunks asked of the off-site copy, and what came of it.
+    OffsiteTried => super::offsite::TRIED_FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).
