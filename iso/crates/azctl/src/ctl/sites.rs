@@ -1273,7 +1273,7 @@ async fn move_to_server(
         boot,
         &disks,
         o.keep_data,
-        &rescue.password,
+        rescue.password.expose(),
         &rescue.host_keys,
         false,
     )?;

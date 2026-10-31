@@ -76,12 +76,17 @@ fn context() -> (Option<String>, Option<String>) {
         .unwrap_or((None, None))
 }
 
-/// A line for the person at the terminal: stdout, or stderr under `--json`.
+/// A line for the person at the terminal: stdout, or stderr under `--json`. It goes through the
+/// scrubber's secret rules first ([`azlin_proto::scrub::scrub_secrets`], ARCH27 RF10): the AzCtl
+/// GUI keeps these lines in its jobs' logs, and a token, a password or a seed in a progress line
+/// (a database URL, a provider's answer) must not reach them. A secret the operator must see
+/// goes in the command's document, never in a progress line.
 pub fn say_line(line: &str) {
+    let line = azlin_proto::scrub::scrub_secrets(line);
     if json() {
-        crate::ctx::err_line(line);
+        crate::ctx::err_line(&line);
     } else {
-        crate::ctx::out_line(line);
+        crate::ctx::out_line(&line);
     }
 }
 
@@ -338,16 +343,22 @@ pub struct ErrorFields {
     pub address: Option<String>,
 }
 
-/// `e` as an error document's body.
+/// `e` as an error document's body. Its text goes through the scrubber's secret rules
+/// ([`azlin_proto::scrub::scrub_secrets`], ARCH27 RF10): an error may quote a database URL with
+/// its token, a provider's answer or a config line, and the document reaches the AzCtl GUI and
+/// its logs.
 pub fn error_body(e: &anyhow::Error) -> ErrorBody {
+    use azlin_proto::scrub::scrub_secrets;
     let half = e.downcast_ref::<HalfDone>();
     let t = classify(e);
     ErrorBody {
         error: ErrorFields {
             kind: t.kind,
-            message: format!("{e:#}"),
-            completed: half.map(|h| h.completed.clone()).unwrap_or_default(),
-            next: half.and_then(|h| h.next.clone()),
+            message: scrub_secrets(&format!("{e:#}")),
+            completed: half
+                .map(|h| h.completed.iter().map(|c| scrub_secrets(c)).collect())
+                .unwrap_or_default(),
+            next: half.and_then(|h| h.next.as_deref().map(scrub_secrets)),
             peer: t.peer,
             address: t.address,
         },
@@ -385,7 +396,7 @@ pub fn loop_failed(
     let Some(wait) = loop_wait(failures) else {
         return Err(e.context(format!("{what}: {failures} rounds in a row failed")));
     };
-    let message = format!("{e:#}");
+    let message = azlin_proto::scrub::scrub_secrets(&format!("{e:#}"));
     say_line(&format!(
         "{what}: {message}; trying again in {} s",
         wait.as_secs()

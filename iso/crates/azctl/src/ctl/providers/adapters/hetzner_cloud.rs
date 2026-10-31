@@ -283,7 +283,7 @@ impl Adapter for Cloud {
         .await?;
         // the API names no host keys: the first one the rescue system shows holds for the run
         Ok(Rescue {
-            password: r["root_password"].as_str().unwrap_or("").to_string(),
+            password: r["root_password"].as_str().unwrap_or("").into(),
             host_keys: Vec::new(),
         })
     }

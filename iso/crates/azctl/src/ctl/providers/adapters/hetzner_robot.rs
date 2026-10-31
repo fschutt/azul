@@ -438,7 +438,7 @@ impl Adapter for Robot {
         // the rescue system boots at the next start: a hardware reset
         self.reset(api, p, s, true).await?;
         Ok(Rescue {
-            password: r["rescue"]["password"].as_str().unwrap_or("").to_string(),
+            password: r["rescue"]["password"].as_str().unwrap_or("").into(),
             // Robot names the rescue system's host keys when it has them (n10)
             host_keys: named_host_keys(&r["rescue"]["host_key"]),
         })

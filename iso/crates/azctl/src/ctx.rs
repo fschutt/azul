@@ -618,7 +618,7 @@ where
 }
 
 /// [`block_on_value`] of a command: its exit code, [`CANCELLED`], or 1 with its error on the
-/// run's stderr.
+/// run's stderr, through the scrubber's secret rules as every error azctl shows (ARCH27 RF10).
 pub(crate) fn block_on<F>(f: F) -> i32
 where
     F: std::future::Future<Output = anyhow::Result<i32>>,
@@ -627,7 +627,10 @@ where
         Ok(code) => code,
         Err(Halt::Cancelled) => CANCELLED,
         Err(Halt::Failed(e)) => {
-            err_line(&format!("error: {e:#}"));
+            err_line(&format!(
+                "error: {}",
+                azlin_proto::scrub::scrub_secrets(&format!("{e:#}"))
+            ));
             1
         }
     }

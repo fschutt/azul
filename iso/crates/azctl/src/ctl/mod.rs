@@ -114,6 +114,8 @@ mod prices_tests;
 mod provider_names_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod secret_sinks_tests;
 // a stand-in HTTP server for the API clients' tests (GitHub, Cloudflare)
 #[cfg(test)]
 pub(crate) mod stub_http;

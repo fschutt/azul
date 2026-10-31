@@ -75,8 +75,9 @@ pub struct OrderRequest<'a> {
 /// A server booted into its provider's rescue system.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rescue {
-    /// The rescue system's one-time root password; empty when the key alone lets in.
-    pub password: String,
+    /// The rescue system's one-time root password; empty when the key alone lets in. Never in a
+    /// progress line (ARCH27 K11-2): `node rescue` hands it over in its document.
+    pub password: azlin_proto::Secret<String>,
     /// The rescue system's SSH host keys (`<type> <base64>`) as the provider's API names them, over
     /// its authenticated connection: the only keys the provisioning's SSH session takes
     /// (`fleet::flash`, ENTERPRISE27 n10). Empty when the provider names none.

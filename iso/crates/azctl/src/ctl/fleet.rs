@@ -1514,7 +1514,7 @@ async fn provision_steps(
         &boot,
         &disks,
         false,
-        &rescue.password,
+        rescue.password.expose(),
         &rescue.host_keys,
         false,
     )?;
@@ -1614,22 +1614,39 @@ pub async fn rescue(
     anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
     let rescue = boot_rescue(api, &provider, &server, ssh_key).await?;
     ctl.log_done("ctl", "node-rescue", Some(node)).await;
-    let how = if rescue.password.is_empty() {
-        " (your SSH key)".to_string()
-    } else {
-        format!(" (password {})", rescue.password)
-    };
-    // the host keys to check a manual login against, when the provider names them
-    let keys = if rescue.host_keys.is_empty() {
-        String::new()
-    } else {
+    answer_rescue(&ip, &rescue)
+}
+
+/// What `node rescue` answers: the address, the one-time root password (none when the SSH key
+/// alone lets in) and the fingerprints of the host keys to check a manual login against. The
+/// password is the operator's to use, so it is the command's document (stdout), never a progress
+/// line: those go through the scrubber and into the AzCtl GUI's job log (ARCH27 K11-2).
+pub fn answer_rescue(ip: &str, rescue: &providers::adapter::Rescue) -> anyhow::Result<()> {
+    let password = Some(rescue.password.expose().as_str()).filter(|p| !p.is_empty());
+    let doc = json!({
+        "ip": ip,
+        "password": password,
+        "host_keys": fingerprints(&rescue.host_keys),
+    });
+    out::emit(&doc, |d| {
+        let how = match d["password"].as_str() {
+            Some(p) => format!(" (password {p})"),
+            None => " (your SSH key)".to_string(),
+        };
+        let keys: Vec<&str> = d["host_keys"]
+            .as_array()
+            .map(|k| k.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let keys = if keys.is_empty() {
+            String::new()
+        } else {
+            format!("; its SSH host keys: {}", keys.join(", "))
+        };
         format!(
-            "; its SSH host keys: {}",
-            fingerprints(&rescue.host_keys).join(", ")
+            "rescue system on {}{how}{keys}\n",
+            d["ip"].as_str().unwrap_or("")
         )
-    };
-    say!("rescue system on {ip}{how}{keys}");
-    Ok(())
+    })
 }
 
 /// `node replace <old> <new-server>`: provisions the new server into the old slot, changes the Raft
