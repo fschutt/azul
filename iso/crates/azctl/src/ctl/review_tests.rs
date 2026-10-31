@@ -486,7 +486,8 @@ fn a_secret_file_is_private_from_its_first_byte_and_replaced_whole() {
 /// K3 (azctl's own files): the operator's node.toml copies (the node's seed), the secrets store's
 /// encrypted files, the map draft, ctl.toml and dev.json were rewritten in place or renamed
 /// without a sync: a crash, a power cut or a full disk left a torn file. Each goes through
-/// azinit's DurableFile (directly or through config::write_private) now. The raw writes left are
+/// azinit's DurableFile (directly or through config::write_private) now (dev.rs's dev.json and
+/// node.toml too: test review 3 found dev.json still raw). The raw writes left are
 /// no state: the secrets editor's scratch file (written, then wiped before it is unlinked) and the
 /// boot instructions `server provision` leaves for the operator (servers.rs `boot.txt`).
 #[test]
@@ -497,6 +498,10 @@ fn k3_azctl_state_files_are_replaced_whole() {
         ("config.rs", include_str!("config.rs"), 0),
         ("servers.rs", include_str!("servers.rs"), 1),
         ("secrets.rs", include_str!("secrets.rs"), 2),
+        // dev.json, the dev nodes' node.toml (their seeds) and admin.jwt go through
+        // write_private; left raw: the port files, the public JWT key, a byte count and
+        // relay.toml (no secret, rewritten by the next `dev up`)
+        ("dev.rs", include_str!("dev.rs"), 5),
     ] {
         let code = src.split("#[cfg(test)]").next().unwrap_or(src);
         let raw =

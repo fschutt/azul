@@ -2123,7 +2123,8 @@ impl EventQueue {
         let Ok(bytes) = crate::util::safe_fs::read_regular(path, UNSENT_MAX_BYTES) else {
             return 0;
         };
-        if let Err(e) = std::fs::remove_file(path) {
+        // removed with its directory synced: after a power cut the events are not sent again
+        if let Err(e) = crate::util::durable::DurableFile::new(path).remove() {
             log::warn!(target: "azlin::heartbeat", "{}: {e}", path.display());
         }
         let unsent: Unsent = match serde_json::from_slice(&bytes) {

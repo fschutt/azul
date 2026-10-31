@@ -423,7 +423,7 @@ async fn k4_5_an_interrupted_compaction_resumes_only_through_the_gate() {
     );
     assert!(s.store.has_disk(disk), "taken out with a group short");
     assert_eq!(
-        load(&dir).map(|f| f.status),
+        load(&dir).unwrap().map(|f| f.status),
         Some(Status::Running),
         "the job was dropped"
     );
@@ -590,4 +590,38 @@ async fn a_restart_after_a_window_relocated_settles_it_and_every_shard_reads() {
         moved.len(),
         "every moved shard reads from its new volume"
     );
+}
+
+/// Test review 3: a damaged compact.json read as "no job". The interrupted window (relocated or
+/// not) was forgotten: resume skipped it, and a new start wrote a fresh job over it. It is an error
+/// now: resume names it and launches nothing, a start is refused, and the file stays.
+#[tokio::test]
+async fn a_damaged_job_file_is_reported_and_starts_no_job_over_its_window() {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(2);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[0];
+    let (dir, _) = s.store.paths(disk).unwrap();
+    std::fs::write(dir.join(COMPACT_FILE), b"{torn").unwrap();
+    assert!(load(&dir).is_err(), "a damaged job file read as none");
+    s.pass(NOW).await;
+    let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW);
+    assert!(r.launched.is_empty(), "{r:?}");
+    assert!(
+        r.damaged
+            .iter()
+            .any(|(d, why)| *d == disk && why.contains(COMPACT_FILE)),
+        "{r:?}"
+    );
+    let refused = s
+        .engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap_err();
+    assert!(refused.contains("does not read"), "{refused}");
+    assert_eq!(
+        std::fs::read(dir.join(COMPACT_FILE)).unwrap(),
+        b"{torn",
+        "the file was replaced"
+    );
+    assert!(s.store.has_disk(disk), "the disk was taken out");
 }

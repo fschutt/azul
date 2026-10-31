@@ -978,7 +978,7 @@ async fn up_inner(
     // 2. schema, block, secrets, nodes
     let admin_jwt =
         control::mint_jwt(&seed, "rw", azinit::util::now() + 365 * 86_400, Some("ctl"))?;
-    std::fs::write(dir.join("admin.jwt"), &admin_jwt)?;
+    super::config::write_private(&dir.join("admin.jwt"), admin_jwt.as_bytes())?;
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
     say!("schema: {n_stmts} statements applied");
@@ -1212,7 +1212,7 @@ async fn up_inner(
         ok = false;
     }
     dev.nodes = nodes;
-    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     say!(
         "\nendpoint {endpoint} (load balancer), control {}, token server {}",
         dev.control_url,
@@ -1290,7 +1290,7 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
     let path = Path::new(&nd.dir).join("node.toml");
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path)?)?;
     toml.offsite.url = Some(guest_url(&url, vm));
-    std::fs::write(&path, toml.to_toml())?;
+    super::config::write_private(&path, toml.to_toml().as_bytes())?;
     Ok(())
 }
 
@@ -1576,7 +1576,7 @@ pub async fn register_node(
     // the local stack's nodes talk to each other and to azctl over QEMU's user network or
     // loopback: no firewall, the one place it is turned off on purpose
     toml.firewall.enabled = false;
-    std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+    super::config::write_private(&ndir.join("node.toml"), toml.to_toml().as_bytes())?;
     ctl.node_toml_written(&spec.name);
     Ok(DevNode {
         id: node.id,
@@ -1667,7 +1667,7 @@ async fn add_block_healthy(
         );
     }
     dev.nodes.extend(added.clone());
-    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     Ok(added)
 }
 
@@ -1733,7 +1733,7 @@ async fn join_cluster_block() -> anyhow::Result<DevNode> {
     );
     dev.nodes.push(nd.clone());
     dev.nodes.sort_by_key(|n| n.slot);
-    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     lb_follow(&dev).await;
     Ok(nd)
 }
@@ -1804,7 +1804,7 @@ pub async fn replace_node(old_name: &str, keep_old: bool) -> anyhow::Result<DevN
     }
     dev.nodes.push(nd.clone());
     dev.nodes.sort_by_key(|n| n.slot);
-    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     lb_follow(&dev).await;
     Ok(nd)
 }
@@ -1816,7 +1816,7 @@ pub async fn retire_node(old_name: &str) -> anyhow::Result<()> {
         stop(Path::new(&old.dir), "s3d");
     }
     dev.nodes.retain(|n| n.name != old_name);
-    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    super::config::write_private(&dev_json_path(), &serde_json::to_vec_pretty(&dev)?)?;
     lb_follow(&dev).await;
     Ok(())
 }

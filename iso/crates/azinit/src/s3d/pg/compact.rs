@@ -252,6 +252,8 @@ pub struct Resumed {
     pub launched: Vec<(DiskId, Partners)>,
     /// Waiting for the gate, and why.
     pub waiting: Vec<(DiskId, String)>,
+    /// Job files that do not read: no job starts on those disks until an operator looks.
+    pub damaged: Vec<(DiskId, String)>,
 }
 
 /// The node's compactions: at most one runs at a time.
@@ -283,9 +285,18 @@ fn job_path(shard_dir: &Path) -> PathBuf {
     shard_dir.join(COMPACT_FILE)
 }
 
-fn load(shard_dir: &Path) -> Option<JobFile> {
-    let b = crate::util::safe_fs::read_regular(&job_path(shard_dir), 1 << 20).ok()?;
-    serde_json::from_slice(&b).ok()
+/// The job file of `shard_dir`: none when there is none; an error when it is there and does not
+/// read. A damaged file is never taken for none: a new job over an interrupted window would forget
+/// its half-written volumes (test review 3).
+fn load(shard_dir: &Path) -> Result<Option<JobFile>, String> {
+    let path = job_path(shard_dir);
+    match crate::util::safe_fs::read_regular(&path, 1 << 20) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn save(shard_dir: &Path, f: &JobFile) -> io::Result<()> {
@@ -728,7 +739,12 @@ impl PgEngine {
             .ok_or_else(|| format!("disk {disk} is not open on this server"))?;
         // a job a restart interrupted on this disk goes on where it stood: a new one would forget
         // its window's half-written volumes
-        if let Some(file) = load(&shard_dir).filter(|f| f.status == Status::Running) {
+        let kept = load(&shard_dir).map_err(|why| {
+            format!(
+                "{why}: the place of a compaction does not read; no new one starts over its window"
+            )
+        })?;
+        if let Some(file) = kept.filter(|f| f.status == Status::Running) {
             return Ok(self.launch(store, spec, shard_dir, index_path, file, partners));
         }
         let stop_at = volume_numbers(&shard_dir)
@@ -772,8 +788,13 @@ impl PgEngine {
             else {
                 continue;
             };
-            let Some(file) = load(&shard_dir).filter(|f| f.status == Status::Running) else {
-                continue;
+            let file = match load(&shard_dir) {
+                Ok(Some(f)) if f.status == Status::Running => f,
+                Ok(_) => continue,
+                Err(why) => {
+                    r.damaged.push((disk, why));
+                    continue;
+                }
             };
             if self.compactions.running() == Some(disk) {
                 continue;
@@ -1019,7 +1040,7 @@ impl PgEngine {
 impl JobFile {
     /// What is known when the job's thread died: its file as last saved.
     fn stopped(shard_dir: &Path) -> JobFile {
-        load(shard_dir).unwrap_or(JobFile {
+        load(shard_dir).ok().flatten().unwrap_or(JobFile {
             v: 1,
             started_at: 0,
             status: Status::Failed,
@@ -1140,6 +1161,7 @@ pub async fn schedule_loop(node: Arc<Node>) {
     // starts before
     let mut interrupted = true;
     let mut said = String::new();
+    let mut said_damaged = String::new();
     loop {
         tokio::time::sleep(Duration::from_secs(if interrupted { 30 } else { 600 })).await;
         let Some(svc) = node.shards.get() else {
@@ -1164,7 +1186,21 @@ pub async fn schedule_loop(node: Arc<Node>) {
                 log::info!(target: "azlin::compaction", "an interrupted compaction waits: {why}");
             }
             said = why;
-            interrupted = !r.waiting.is_empty();
+            let damaged: Vec<String> = r
+                .damaged
+                .iter()
+                .map(|(d, w)| format!("disk {d}: {w}"))
+                .collect();
+            let damaged = damaged.join("; ");
+            if !damaged.is_empty() && damaged != said_damaged {
+                crate::event!(
+                    log::Level::Error,
+                    "compaction",
+                    "a compaction's place does not read ({damaged}): no compaction starts until an operator looks at it"
+                );
+            }
+            said_damaged = damaged;
+            interrupted = !r.waiting.is_empty() || !r.damaged.is_empty();
             continue;
         }
         let t = now();
