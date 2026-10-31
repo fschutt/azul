@@ -1413,6 +1413,40 @@ mod tests {
         Control::new(1, None, None, box_secret, poll, 86_400).with_trust(anchors, pins, overlap)
     }
 
+    /// K1-2: a node moved to a new state home (R01's metadata SSD, `node replace --meta-disk`)
+    /// still holds what it remembered of signed rows. The revoked keys and the highest row
+    /// versions it kept beside its control cache on the data disk are what `Control` loads at
+    /// the new home; the sticky file was left behind, so it started empty there and took
+    /// replays of older rows and undone revocations.
+    #[test]
+    fn k1_2_a_node_moved_to_a_new_state_home_keeps_what_it_remembered_of_signed_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (disk, ssd) = (dir.path().join("d1"), dir.path().join("ssd"));
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::create_dir_all(&ssd).unwrap();
+        let mut kept = Sticky::default();
+        kept.revoked_keys
+            .insert("AZK_REVOKED".into(), (1_700_000_000, i64::MAX));
+        kept.versions.insert("nodes:1".into(), 7);
+        save_sticky(&disk.join(STICKY_FILE), &kept);
+        super::super::move_state_home(&ssd, std::slice::from_ref(&disk));
+        let f = fx();
+        let c = Control::new(
+            1,
+            None,
+            Some(ssd.join(super::super::CONTROL_CACHE_FILE)),
+            BoxKey(f.seed.box_secret()),
+            Duration::from_secs(10),
+            86_400,
+        );
+        let loaded = c.sticky.read().unwrap().clone();
+        assert!(
+            loaded.revoked_keys.contains_key("AZK_REVOKED"),
+            "the new home forgot a revoked key: {loaded:?}"
+        );
+        assert_eq!(loaded, kept);
+    }
+
     /// `m`'s sealed secret for the current epoch, signed by `signer`.
     fn row(f: &Fx, m: &MasterKey, signer: Option<&MasterKey>) -> BlockSecret {
         let word = m.word(f.epoch);
