@@ -5,17 +5,21 @@
 //! - no tables at all (never set up): the local stack's is set up from control.sql; a trial or
 //!   live one is refused as not set up, pointing at Setup, whose `schema apply` sets it up
 //!   ([`gate_for_apply`]);
-//! - newer than this build knows: refused ("update first"), nothing is read or written;
+//! - newer than this build knows (a higher version, or a later [`EPOCH`]): refused ("update
+//!   first"), nothing is read or written;
 //! - older, on the local stack (`dev`): rebuilt from control.sql, the old file kept beside the
 //!   stack's state as `data.sqlite.old-<version>` ([`rebuild`]);
 //! - older, on trial or live: the numbered steps of `schema/migrations/NNN.sql` after its
 //!   version, each in a transaction, then control.sql's additive apply ([`migrate`]). A step
-//!   this build lacks refuses before any runs.
+//!   this build lacks refuses before any runs;
+//! - from an earlier epoch (made before a squash, [`EPOCH`]): no migration crosses a squash, so
+//!   the local stack's is rebuilt and a trial or live one refused.
 //!
-//! The version is [`VERSION`], in `schema_meta` (Turso has no `pragma user_version` to write).
-//! [`SCHEMA_SHA256`] pins control.sql at [`SCHEMA_SHA256_AT`]: changing it fails a test until the
-//! version is bumped and a migration for it added; then `UPDATE_PINS=1` writes the new hash
-//! (`repin`; never by hand: iso/docs/TESTING.md "Pins").
+//! The version is [`VERSION`], in `schema_meta` (Turso has no `pragma user_version` to write),
+//! with the epoch beside it once there was a squash. [`SCHEMA_SHA256`] pins control.sql at
+//! [`SCHEMA_SHA256_AT`] (epoch, version): changing it fails a test until the version is bumped and
+//! a migration for it added, or the epoch raised by a squash; then `UPDATE_PINS=1` writes the new
+//! hash (`repin`; never by hand: iso/docs/TESTING.md "Pins").
 //!
 //! The token server and the nodes read the database without this check, on purpose: they run
 //! older builds while a rollout moves through them (the database first), and control.sql only
@@ -34,17 +38,31 @@ use super::control::{Ctl, SCHEMA_SQL};
 /// ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
 pub const VERSION: i64 = 7;
 
+/// The schema's epoch. Epoch 0 is the lineage of migrations 001.. (its `schema_meta` has no epoch
+/// column: read as 0). A squash makes control.sql the one schema again, in one commit: `epoch`
+/// added to `schema_meta` in control.sql, EPOCH raised, [`FIRST`] and [`VERSION`] set to 1,
+/// schema/migrations and [`STEPS`] emptied (with the tests of their steps), and the pin
+/// regenerated (`UPDATE_PINS=1`, `repin` takes a higher epoch at any version). A database of an
+/// earlier epoch was made before the squash: [`Verdict::BeforeSquash`].
+pub const EPOCH: i64 = 0;
+
+/// The oldest version a database of this epoch can be at, and so where [`STEPS`] start: 0 in
+/// epoch 0 (tables from before versions), 1 after a squash (control.sql is version 1).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const FIRST: i64 = 0;
+
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
 /// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256: &str = "2987c266e834fb2f55609556678a7402a5dae80a00f303015f55ad7f30bb3644";
 
-/// The [`VERSION`] [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a higher
-/// version (`repin`, in the tests), so no change gets its pin without its version and migration.
+/// The (epoch, version) [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a
+/// higher one (`repin`, in the tests), so no change gets its pin without its version and
+/// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: i64 = 7;
+pub const SCHEMA_SHA256_AT: (i64, i64) = (0, 7);
 
-/// The numbered steps: version `n` is what a database at `n - 1` runs to get there.
+/// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
     (1, include_str!("../../../../schema/migrations/001.sql")),
     (2, include_str!("../../../../schema/migrations/002.sql")),
@@ -60,25 +78,39 @@ pub const STEPS: &[(i64, &str)] = &[
 pub enum Found {
     /// No tables yet: `schema apply` makes them.
     Empty,
-    /// Its `schema_meta` version; 0: tables from before versions.
-    At(i64),
+    /// Its `schema_meta` epoch (0 without the column) and version (0: tables from before
+    /// versions).
+    At { epoch: i64, version: i64 },
 }
 
 /// What azctl does with a database it [`Found`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Go,
+    /// This epoch, an older version: its steps bring it up.
     Older(i64),
-    Newer(i64),
+    /// A later epoch, or this one's newer version: refused.
+    Newer {
+        epoch: i64,
+        version: i64,
+    },
+    /// An earlier epoch: made before a squash, which no migration crosses.
+    BeforeSquash {
+        epoch: i64,
+        version: i64,
+    },
 }
 
-/// The verdict on `found` for a build of schema `ours`.
-pub fn verdict(found: Found, ours: i64) -> Verdict {
+/// The verdict on `found` for a build of schema `ours` (epoch, version).
+pub fn verdict(found: Found, ours: (i64, i64)) -> Verdict {
     match found {
         Found::Empty => Verdict::Go,
-        Found::At(v) if v == ours => Verdict::Go,
-        Found::At(v) if v < ours => Verdict::Older(v),
-        Found::At(v) => Verdict::Newer(v),
+        Found::At { epoch, version } if epoch < ours.0 => Verdict::BeforeSquash { epoch, version },
+        Found::At { epoch, version } if epoch > ours.0 || version > ours.1 => {
+            Verdict::Newer { epoch, version }
+        }
+        Found::At { version, .. } if version < ours.1 => Verdict::Older(version),
+        Found::At { .. } => Verdict::Go,
     }
 }
 
@@ -105,43 +137,53 @@ pub fn steps_after(
         .collect()
 }
 
-/// The statement that records [`VERSION`] once control.sql applied: never lowers it.
+/// The statement that records [`VERSION`] (and after a squash [`EPOCH`]) once control.sql
+/// applied: never lowers them. Epoch 0's `schema_meta` has no epoch column.
 pub fn record_version(now: i64) -> Stmt {
+    if EPOCH == 0 {
+        return Stmt::new(
+            "insert into schema_meta(id, version, applied_at) values(1, ?, ?) \
+             on conflict(id) do update set version = excluded.version, applied_at = excluded.applied_at \
+             where excluded.version > schema_meta.version",
+            azlin_proto::args![VERSION, now],
+        );
+    }
     Stmt::new(
-        "insert into schema_meta(id, version, applied_at) values(1, ?, ?) \
-         on conflict(id) do update set version = excluded.version, applied_at = excluded.applied_at \
-         where excluded.version > schema_meta.version",
-        azlin_proto::args![VERSION, now],
+        "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, ?, ?) \
+         on conflict(id) do update set epoch = excluded.epoch, version = excluded.version, applied_at = excluded.applied_at \
+         where (excluded.epoch, excluded.version) > (schema_meta.epoch, schema_meta.version)",
+        azlin_proto::args![EPOCH, VERSION, now],
     )
 }
 
-/// What `UPDATE_PINS=1` does with the schema pin: control.sql hashing to `now` at `version`, the
-/// pin `pinned` made at version `at`. `None`: the pin holds. `Some`: the new pin `(version, now)`.
-/// An error: why it cannot be repinned - control.sql changed and the version did not (bump it and
-/// add its migration first), or the version went down.
+/// What `UPDATE_PINS=1` does with the schema pin: control.sql hashing to `now` at `ours` (epoch,
+/// version), the pin `pinned` made at `at`. `None`: the pin holds. `Some`: the new pin `(ours,
+/// now)` - a higher version of the epoch, or a later epoch at any version (a squash). An error:
+/// why it cannot be repinned - control.sql changed and neither moved (bump the version and add
+/// its migration first), or they went down.
 #[cfg(test)]
 pub fn repin(
-    at: i64,
+    at: (i64, i64),
     pinned: &str,
-    version: i64,
+    ours: (i64, i64),
     now: &str,
-) -> Result<Option<(i64, String)>, String> {
-    if version == at && pinned == now {
+) -> Result<Option<((i64, i64), String)>, String> {
+    if ours == at && pinned == now {
         return Ok(None);
     }
-    if version < at {
+    if ours < at {
         return Err(format!(
-            "schema::VERSION is {version}, below the version {at} SCHEMA_SHA256 was made at: a version never goes down"
+            "schema::(EPOCH, VERSION) is {ours:?}, below the {at:?} SCHEMA_SHA256 was made at: neither ever goes down"
         ));
     }
-    if version == at {
-        let next = version + 1;
+    if ours == at {
+        let (version, next) = (ours.1, ours.1 + 1);
         return Err(format!(
             "control.sql's statements changed (they hash to {now}), but schema::VERSION is still {version}, the version SCHEMA_SHA256 was made at: bump VERSION to {next}, add schema/migrations/{next:03}.sql (what a database of version {version} needs beyond control.sql's additive apply; a comment when nothing) and its line in STEPS, then regenerate the pin: {}",
             azlin_proto::pins::REGENERATE
         ));
     }
-    Ok(Some((version, now.to_string())))
+    Ok(Some((ours, now.to_string())))
 }
 
 /// SHA-256 of a schema's statements as `schema apply` runs them ([`split_sql`]: `--` comments,
@@ -198,17 +240,23 @@ pub enum Gated {
     Rebuilt { from: i64, kept: PathBuf },
 }
 
-/// What `ctl`'s database says about its schema.
+/// What `ctl`'s database says about its schema. Epoch 0's `schema_meta` has no epoch column:
+/// a row without one is epoch 0.
 pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
     match ctl
         .client
-        .query("select version from schema_meta where id = 1", vec![])
+        .query("select * from schema_meta where id = 1", vec![])
         .await
     {
         Ok(rows) if !rows.is_empty() => {
-            return Ok(Found::At(
-                rows.iter().next().map(|r| r.i64("version")).unwrap_or(0),
-            ))
+            let at = rows.iter().next().map(|r| Found::At {
+                epoch: r.opt_i64("epoch").unwrap_or(0),
+                version: r.i64("version"),
+            });
+            return Ok(at.unwrap_or(Found::At {
+                epoch: 0,
+                version: 0,
+            }));
         }
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
@@ -222,7 +270,14 @@ pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
         )
         .await?;
     let n = tables.iter().next().map(|r| r.i64("n")).unwrap_or(0);
-    Ok(if n == 0 { Found::Empty } else { Found::At(0) })
+    Ok(if n == 0 {
+        Found::Empty
+    } else {
+        Found::At {
+            epoch: 0,
+            version: 0,
+        }
+    })
 }
 
 /// The check every connect runs (see the module): go on, set up, refuse, migrate or rebuild.
@@ -237,6 +292,12 @@ pub async fn gate_for_apply(ctl: &Ctl) -> anyhow::Result<Gated> {
 }
 
 async fn gate_with(ctl: &Ctl, applying: bool) -> anyhow::Result<Gated> {
+    gate_at(ctl, applying, (EPOCH, VERSION)).await
+}
+
+/// [`gate_with`] for a build of schema `ours` (epoch, version): this build's, or in the tests a
+/// later epoch's (the squash's path before there is one).
+pub(crate) async fn gate_at(ctl: &Ctl, applying: bool, ours: (i64, i64)) -> anyhow::Result<Gated> {
     let found = found(ctl).await?;
     let local = super::dev::is_dev(&ctl.env);
     if found == Found::Empty {
@@ -253,10 +314,15 @@ async fn gate_with(ctl: &Ctl, applying: bool) -> anyhow::Result<Gated> {
             ))));
         }
     }
-    match verdict(found, VERSION) {
+    let (our_epoch, our_version) = ours;
+    match verdict(found, ours) {
         Verdict::Go => Ok(Gated::Ready),
-        Verdict::Newer(v) => Err(anyhow::Error::new(Mismatch(format!(
-            "this database was made by a newer AzCtl/azctl (schema version {v}; this one knows {VERSION}): update AzCtl/azctl first; nothing was read or changed"
+        Verdict::Newer { epoch, version } => Err(anyhow::Error::new(Mismatch(format!(
+            "this database was made by a newer AzCtl/azctl (schema version {version}, epoch {epoch}; this one knows version {our_version}, epoch {our_epoch}): update AzCtl/azctl first; nothing was read or changed"
+        )))),
+        Verdict::BeforeSquash { version, .. } if local => rebuild(ctl, version).await,
+        Verdict::BeforeSquash { epoch, version } => Err(anyhow::Error::new(Mismatch(format!(
+            "this database was made before the control schema was squashed (schema version {version}, epoch {epoch}; this AzCtl/azctl knows epoch {our_epoch}): no migration crosses a squash, so nothing was read or changed. Set it up again: an empty database and `azctl schema apply`"
         )))),
         Verdict::Older(v) if local => rebuild(ctl, v).await,
         Verdict::Older(v) => migrate(ctl, v).await,

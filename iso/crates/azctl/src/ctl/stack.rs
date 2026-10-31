@@ -1136,13 +1136,14 @@ async fn control_db_unfit(devjson: &DevJson) -> anyhow::Result<Option<String>> {
     use super::schema::{self, Found, Verdict};
     let ctl = dev::dev_ctl(devjson);
     let found = schema::found(&ctl).await?;
-    match schema::verdict(found, schema::VERSION) {
-        Verdict::Newer(_) => {
+    match schema::verdict(found, (schema::EPOCH, schema::VERSION)) {
+        Verdict::Newer { .. } => {
             // refused as every connect refuses it
             schema::gate(&ctl).await?;
             Ok(None)
         }
-        Verdict::Older(v) => {
+        // a database from before a squash is one no step brings up either: made again, a copy kept
+        Verdict::Older(v) | Verdict::BeforeSquash { version: v, .. } => {
             let kept = schema::keep_copy(&ctl, v).await?;
             Ok(Some(format!(
                 "its control database is from an older AzCtl (schema {v}, this one {}); the old one is kept as {}",

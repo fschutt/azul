@@ -10,16 +10,21 @@ use crate::ctx::{self, Io};
 
 /// The pin of control.sql (ARCH27 RF12, C45): computed here, written here under `UPDATE_PINS=1`
 /// (iso/docs/TESTING.md "Pins"), never by hand or by a replica of [`schema_hash`]. A changed
-/// control.sql is repinned only at a higher [`VERSION`] than the pin's ([`repin`]).
+/// control.sql is repinned only at a higher [`VERSION`] than the pin's, or a later [`EPOCH`] (a
+/// squash: [`repin`]).
 #[test]
 fn rf12_pin_control_sql_schema_hash() {
     let now = schema_hash(SCHEMA_SQL);
-    match repin(SCHEMA_SHA256_AT, SCHEMA_SHA256, VERSION, &now) {
+    match repin(SCHEMA_SHA256_AT, SCHEMA_SHA256, (EPOCH, VERSION), &now) {
         Ok(None) => {}
-        Ok(Some((at, hash))) => {
+        Ok(Some(((epoch, version), hash))) => {
             let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl/schema.rs");
             azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256", &format!("{hash:?}"));
-            azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256_AT", &at.to_string());
+            azlin_proto::pins::rust_const(
+                &file,
+                "SCHEMA_SHA256_AT",
+                &format!("({epoch}, {version})"),
+            );
         }
         Err(why) => panic!("{why}"),
     }
@@ -27,10 +32,12 @@ fn rf12_pin_control_sql_schema_hash() {
 
 /// C45: the pin follows a control.sql change only with its version bump. The same version with
 /// another hash refuses (and says what to do), a higher one repins to it, a lower one refuses.
+/// The owner's squash (control.sql the one schema at version 1 again) is a later epoch: one
+/// `UPDATE_PINS=1` run pins version 1 of it; an epoch never goes back.
 #[test]
 fn rf12_c45_a_changed_control_sql_is_repinned_only_with_a_version_bump() {
-    assert_eq!(repin(7, "aa", 7, "aa"), Ok(None), "the pin holds");
-    let err = repin(7, "aa", 7, "bb").unwrap_err();
+    assert_eq!(repin((0, 7), "aa", (0, 7), "aa"), Ok(None), "the pin holds");
+    let err = repin((0, 7), "aa", (0, 7), "bb").unwrap_err();
     assert!(
         err.contains("bump VERSION to 8")
             && err.contains("schema/migrations/008.sql")
@@ -38,16 +45,30 @@ fn rf12_c45_a_changed_control_sql_is_repinned_only_with_a_version_bump() {
         "{err}"
     );
     assert_eq!(
-        repin(7, "aa", 8, "bb"),
-        Ok(Some((8, "bb".to_string()))),
+        repin((0, 7), "aa", (0, 8), "bb"),
+        Ok(Some(((0, 8), "bb".to_string()))),
         "bumped: the new pin"
     );
     assert_eq!(
-        repin(7, "aa", 8, "aa"),
-        Ok(Some((8, "aa".to_string()))),
+        repin((0, 7), "aa", (0, 8), "aa"),
+        Ok(Some(((0, 8), "aa".to_string()))),
         "a version without a statement change moves the pin's version"
     );
-    assert!(repin(7, "aa", 6, "aa").is_err(), "never down");
+    assert!(repin((0, 7), "aa", (0, 6), "aa").is_err(), "never down");
+    assert_eq!(
+        repin((0, 7), "aa", (1, 1), "cc"),
+        Ok(Some(((1, 1), "cc".to_string()))),
+        "the squash: epoch 1, version 1, one regeneration"
+    );
+    assert!(
+        repin((1, 1), "cc", (0, 9), "dd").is_err(),
+        "an epoch never goes back"
+    );
+    let err = repin((1, 1), "cc", (1, 1), "dd").unwrap_err();
+    assert!(
+        err.contains("bump VERSION to 2") && err.contains("002.sql"),
+        "after the squash a change is version 2 with its step: {err}"
+    );
     // the pin is written where the test reads it: the rewrite keeps everything else of the file
     let src = include_str!("schema.rs");
     let hash = format!("{:?}", "0".repeat(64));
@@ -56,22 +77,30 @@ fn rf12_c45_a_changed_control_sql_is_repinned_only_with_a_version_bump() {
         azlin_proto::pins::const_value(&new, "SCHEMA_SHA256"),
         Some(hash.as_str())
     );
+    let at = format!("({}, {})", SCHEMA_SHA256_AT.0, SCHEMA_SHA256_AT.1);
     assert_eq!(
         azlin_proto::pins::const_value(&new, "SCHEMA_SHA256_AT"),
-        Some(SCHEMA_SHA256_AT.to_string().as_str()),
-        "SCHEMA_SHA256_AT is a const of its own"
+        Some(at.as_str()),
+        "SCHEMA_SHA256_AT is a const of its own, written as the test writes it"
     );
     assert_eq!(new.len(), src.len(), "only the value changed");
 }
 
 /// Every file in schema/migrations is a step of [`STEPS`] with its number, and every step is a
-/// file there: a migration written and not listed never ran.
+/// file there: a migration written and not listed never ran. They are the versions after
+/// [`FIRST`] (none right after a squash).
 #[test]
 fn rf12_every_migration_file_is_a_step_and_every_step_a_file() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/migrations");
-    let mut files: Vec<(i64, String)> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+    // right after a squash git keeps no empty schema/migrations
+    let names: Vec<String> = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut files: Vec<(i64, String)> = names
+        .into_iter()
         .filter(|n| n.ends_with(".sql"))
         .map(|n| {
             let v: i64 = n
@@ -83,7 +112,12 @@ fn rf12_every_migration_file_is_a_step_and_every_step_a_file() {
         })
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "{} has migrations", dir.display());
+    assert_eq!(
+        files.len() as i64,
+        VERSION - FIRST,
+        "{}: a file for each version after {FIRST}",
+        dir.display()
+    );
     let steps: Vec<(i64, String)> = STEPS.iter().map(|(v, s)| (*v, s.to_string())).collect();
     assert_eq!(
         files.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
@@ -91,7 +125,11 @@ fn rf12_every_migration_file_is_a_step_and_every_step_a_file() {
         "the files and the STEPS lines"
     );
     assert_eq!(files, steps, "each step is its file");
-    assert_eq!(files.last().map(|(v, _)| *v), Some(VERSION));
+    assert_eq!(
+        files.last().map(|(v, _)| *v).unwrap_or(FIRST),
+        VERSION,
+        "the newest step is VERSION's"
+    );
 }
 
 #[test]
@@ -114,8 +152,8 @@ fn the_schema_hash_leaves_out_line_ends_and_comments() {
 
 #[test]
 fn every_version_has_its_migration_step() {
-    let steps = steps_after(0, STEPS, VERSION).expect("a step for every version");
-    assert_eq!(steps.len() as i64, VERSION);
+    let steps = steps_after(FIRST, STEPS, VERSION).expect("a step for every version");
+    assert_eq!(steps.len() as i64, VERSION - FIRST);
     let err = steps_after(0, &[], 1).unwrap_err();
     assert!(
         err.contains("001.sql") && err.contains("nothing was changed"),
@@ -126,11 +164,43 @@ fn every_version_has_its_migration_step() {
 
 #[test]
 fn the_verdict_goes_on_refuses_or_brings_an_older_database_up() {
-    assert_eq!(verdict(Found::Empty, 3), Verdict::Go);
-    assert_eq!(verdict(Found::At(3), 3), Verdict::Go);
-    assert_eq!(verdict(Found::At(0), 3), Verdict::Older(0));
-    assert_eq!(verdict(Found::At(2), 3), Verdict::Older(2));
-    assert_eq!(verdict(Found::At(4), 3), Verdict::Newer(4));
+    let at = |epoch, version| Found::At { epoch, version };
+    assert_eq!(verdict(Found::Empty, (0, 3)), Verdict::Go);
+    assert_eq!(verdict(at(0, 3), (0, 3)), Verdict::Go);
+    assert_eq!(verdict(at(0, 0), (0, 3)), Verdict::Older(0));
+    assert_eq!(verdict(at(0, 2), (0, 3)), Verdict::Older(2));
+    assert_eq!(
+        verdict(at(0, 4), (0, 3)),
+        Verdict::Newer {
+            epoch: 0,
+            version: 4
+        }
+    );
+}
+
+/// The owner's squash (2026-11-01): after it control.sql is version 1 of epoch 1, and a database
+/// of epoch 0 - the local stack's at version 7 or more - is no newer one to refuse: it was made
+/// before the squash, which no migration crosses. A later epoch is newer at any version.
+#[test]
+fn rf12_squash_a_database_of_an_earlier_epoch_is_from_before_the_squash() {
+    let at = |epoch, version| Found::At { epoch, version };
+    assert_eq!(
+        verdict(at(0, 7), (1, 1)),
+        Verdict::BeforeSquash {
+            epoch: 0,
+            version: 7
+        },
+        "version 7 of epoch 0 is older than version 1 of epoch 1"
+    );
+    assert_eq!(verdict(at(1, 1), (1, 1)), Verdict::Go);
+    assert_eq!(verdict(at(1, 1), (1, 2)), Verdict::Older(1));
+    assert_eq!(
+        verdict(at(2, 1), (1, 5)),
+        Verdict::Newer {
+            epoch: 2,
+            version: 1
+        }
+    );
 }
 
 /// A writer the test reads back.
@@ -216,7 +286,7 @@ async fn old_database(ctl: &Ctl) {
 
 async fn version(ctl: &Ctl) -> i64 {
     match found(ctl).await.unwrap() {
-        Found::At(v) => v,
+        Found::At { version, .. } => version,
         Found::Empty => -1,
     }
 }
@@ -226,7 +296,13 @@ fn an_older_trial_database_is_migrated_and_keeps_its_rows_and_old_columns() {
     let dir = tempfile::tempdir().unwrap();
     with_db(dir.path(), "trial", |ctl| async move {
         old_database(&ctl).await;
-        assert_eq!(found(&ctl).await.unwrap(), Found::At(0));
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: 0,
+                version: 0
+            }
+        );
         let done = gate(&ctl).await.unwrap();
         assert_eq!(done, Gated::Migrated { from: 0 });
         assert_eq!(version(&ctl).await, VERSION);
@@ -565,5 +641,86 @@ fn a_local_database_without_tables_is_set_up_from_control_sql() {
             .await
             .expect("every table of control.sql is there");
         assert_eq!(rows.first().unwrap().i64("n"), 0);
+    });
+}
+
+/// The squash's path, before there is one: a build of a later epoch meets the local stack's
+/// database of this one (version 7 or more). It is rebuilt with a copy kept, not refused as newer.
+#[test]
+fn rf12_squash_the_local_stack_s_database_from_before_a_squash_is_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "dev", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.client
+            .execute("insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)", vec![])
+            .await
+            .unwrap();
+        let Gated::Rebuilt { from, kept } = gate_at(&ctl, false, (EPOCH + 1, 1)).await.unwrap()
+        else {
+            panic!("a database from before the squash is rebuilt on the local stack")
+        };
+        assert_eq!(from, VERSION);
+        assert!(kept.exists(), "the old database is kept");
+        let rows = ctl
+            .client
+            .query("select count(*) as n from blocks", vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap().i64("n"), 0, "made anew");
+    });
+}
+
+/// A trial or live database from before a squash is refused, and left as it was: no migration
+/// crosses a squash.
+#[test]
+fn rf12_squash_a_trial_database_from_before_a_squash_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let err = gate_at(&ctl, false, (EPOCH + 1, 1)).await.unwrap_err();
+        let t = super::super::out::classify(&err);
+        assert_eq!(t.kind, super::super::out::REFUSED);
+        assert_eq!(t.peer, Some(super::super::out::Peer::ControlDb));
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("squashed") && msg.contains("schema apply"),
+            "{msg}"
+        );
+        assert_eq!(version(&ctl).await, VERSION, "left as it is");
+    });
+}
+
+/// `schema_meta.epoch`, once a squash wrote it, is read: a database of a later epoch than this
+/// build's is refused as newer whatever its version (without the column it was epoch 0 to this
+/// build, and version 1 of epoch 1 would have read as an older database to migrate).
+#[test]
+fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "alter table schema_meta add column epoch integer not null default 0",
+            "update schema_meta set version = 1",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        ctl.client
+            .execute(
+                "update schema_meta set epoch = ?",
+                azlin_proto::args![EPOCH + 1],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: EPOCH + 1,
+                version: 1
+            }
+        );
+        let err = gate(&ctl).await.unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("newer") && msg.contains("update"), "{msg}");
+        assert_eq!(version(&ctl).await, 1, "nothing was migrated");
     });
 }
