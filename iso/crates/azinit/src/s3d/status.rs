@@ -948,12 +948,9 @@ async fn route(
             ) {
                 return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
             }
-            let purge = azlin_proto::raft::RaftRequest::BucketPurge {
-                bucket: bucket.clone(),
-                at: now(),
-            };
-            match node.propose(purge).await {
-                Ok(azlin_proto::raft::RaftResponse::Purged { objects, bytes }) => {
+            // in pages once every node reads them (K7-2)
+            match super::repair::purge_bucket(&node, &bucket, now()).await {
+                Ok((objects, bytes)) => {
                     status_event(
                         "bucket_move",
                         format!("purged the moved-away copy of {bucket}: {objects} versions, {bytes} bytes"),
@@ -962,9 +959,9 @@ async fn route(
                         json!({"bucket": bucket, "objects": objects, "bytes": bytes}).to_string();
                     reply(StatusCode::OK, body, "application/json")
                 }
-                Ok(other) => reply(
+                Err(e @ super::NodeError::Internal(_)) => reply(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{other:?}\n"),
+                    format!("{e}\n"),
                     "text/plain",
                 ),
                 Err(e) => reply(
@@ -996,12 +993,9 @@ async fn route(
             if let Err(why) = purge_archived_allowed(st.bucket(&bucket), knob) {
                 return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
             }
-            let purge = azlin_proto::raft::RaftRequest::BucketPurge {
-                bucket: bucket.clone(),
-                at: now(),
-            };
-            match node.propose(purge).await {
-                Ok(azlin_proto::raft::RaftResponse::Purged { objects, bytes }) => {
+            // in pages once every node reads them (K7-2)
+            match super::repair::purge_bucket(&node, &bucket, now()).await {
+                Ok((objects, bytes)) => {
                     status_event(
                         "bucket_archive",
                         format!("dropped the live copy of {bucket}, its files on offline storage: {objects} versions, {bytes} bytes"),
@@ -1010,9 +1004,9 @@ async fn route(
                         json!({"bucket": bucket, "objects": objects, "bytes": bytes}).to_string();
                     reply(StatusCode::OK, body, "application/json")
                 }
-                Ok(other) => reply(
+                Err(e @ super::NodeError::Internal(_)) => reply(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{other:?}\n"),
+                    format!("{e}\n"),
                     "text/plain",
                 ),
                 Err(e) => reply(

@@ -846,49 +846,123 @@ impl MetaDb {
                         rows.collect::<std::result::Result<Vec<_>, _>>()?
                     }
                 };
-                let mut restored = 0u64;
-                for key in keys {
-                    let cand: Option<(u64, Option<i64>)> = tx
-                        .query_row(
-                            "select version, deleted_at from objects where bucket=?1 and key=?2 and created_at <= ?3 order by created_at desc, version desc limit 1",
-                            params![bucket, key, as_of],
-                            |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
-                        )
-                        .optional()?;
-                    let Some((version, deleted_at)) = cand else {
-                        // The key did not exist at `as_of`: a later creation is undone.
-                        if let Some(cur) = current(tx, bucket, &key)? {
-                            tombstone(tx, bucket, &key, cur.version, *at)?;
-                            adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
-                            let w = writer_of(tx, bucket, &key, cur.version)?;
-                            adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
-                            restored += 1;
-                        }
-                        continue;
-                    };
-                    if deleted_at.is_none() {
-                        continue; // already current
-                    }
-                    if let Some(cur) = current(tx, bucket, &key)? {
-                        tombstone(tx, bucket, &key, cur.version, *at)?;
-                        adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
-                        let w = writer_of(tx, bucket, &key, cur.version)?;
-                        adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
-                    }
-                    let mut old = load_version(tx, bucket, &key, version)?
-                        .ok_or_else(|| MetaError::Encoding("version vanished".into()))?;
-                    old.created_at = *at;
-                    old.deleted_at = None;
-                    // the revived bytes are charged as they were when written
-                    let w = writer_of(tx, bucket, &key, version)?;
-                    // One new row per key per entry; versions only need to be unique per key.
-                    insert_object(tx, index, bucket, &key, &old)?;
-                    set_writer(tx, bucket, &key, index, w.as_deref())?;
-                    adjust_usage(tx, bucket, old.size as i64, 1)?;
-                    adjust_share(tx, bucket, w.as_deref(), old.size as i64, 1)?;
-                    restored += 1;
-                }
+                let restored = restore_keys(tx, index, bucket, &keys, *as_of, *at)?;
                 RaftResponse::Restored { objects: restored }
+            }
+            RaftRequest::RestorePage {
+                bucket,
+                prefix,
+                as_of,
+                at,
+                after,
+                limit,
+            } => {
+                // K7-2: at most `limit` keys, in key order, after the last page's last
+                let limit = i64::from(*limit).max(1);
+                let keys: Vec<String> = {
+                    let mut st = tx.prepare("select distinct key from objects where bucket=?1 and key >= ?2 and key < ?3 and (?4 is null or key > ?4) order by key limit ?5")?;
+                    let rows = st.query_map(
+                        params![bucket, prefix, after_prefix(prefix), after, limit],
+                        |r| r.get::<_, String>(0),
+                    )?;
+                    rows.collect::<std::result::Result<Vec<_>, _>>()?
+                };
+                let restored = restore_keys(tx, index, bucket, &keys, *as_of, *at)?;
+                let full = i64::try_from(keys.len()).unwrap_or(i64::MAX) >= limit;
+                RaftResponse::RestoredPage {
+                    objects: restored,
+                    next: if full { keys.last().cloned() } else { None },
+                }
+            }
+            RaftRequest::PurgeBucketPage { bucket, at, limit } => {
+                // K7-2: at most `limit` versions, then (none left) the uploads within what is
+                // left of it, then (none left) the counters
+                let limit = u64::from(*limit).max(1);
+                let (objects, bytes) = purge_rows(
+                    tx,
+                    "select bucket, key, version, chunks, size from objects where bucket=?1 order by key, version limit ?2",
+                    params![bucket, sql_u64(limit)],
+                    *at,
+                )?;
+                let mut left = limit.saturating_sub(objects);
+                if left > 0 {
+                    let uploads: Vec<String> = {
+                        let mut st = tx.prepare(
+                            "select upload_id from uploads where bucket=?1 order by upload_id limit ?2",
+                        )?;
+                        let rows = st.query_map(params![bucket, sql_u64(left)], |r| {
+                            r.get::<_, String>(0)
+                        })?;
+                        rows.collect::<std::result::Result<Vec<_>, _>>()?
+                    };
+                    for u in &uploads {
+                        abort_upload(tx, bucket, u, *at)?;
+                    }
+                    left = left.saturating_sub(uploads.len() as u64);
+                }
+                if left > 0 {
+                    tx.execute("delete from bucket_usage where bucket=?1", params![bucket])?;
+                    tx.execute("delete from share_usage where bucket=?1", params![bucket])?;
+                }
+                RaftResponse::PurgedPage {
+                    objects,
+                    bytes,
+                    more: left == 0,
+                }
+            }
+            RaftRequest::RetentionPage {
+                at,
+                uploads_before,
+                cold_before,
+                purge,
+                limit,
+            } => {
+                // K7-2: what Retention does, at most `limit` rows of it all told, each part in a
+                // fixed order so every replica takes the same rows
+                let mut left = u64::from(*limit).max(1);
+                let (mut objects, mut bytes) = (0u64, 0u64);
+                for (bucket, before) in purge {
+                    if left == 0 {
+                        break;
+                    }
+                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2 order by deleted_at, key, version limit ?3", params![bucket, before, sql_u64(left)], *at)?;
+                    objects += o;
+                    bytes += b;
+                    left = left.saturating_sub(o);
+                }
+                if left > 0 {
+                    let n = tx.execute("update objects set cold=1 where rowid in (select rowid from objects where deleted_at is not null and deleted_at < ?1 and cold=0 order by deleted_at, bucket, key, version limit ?2)", params![cold_before, sql_u64(left)])?;
+                    left = left.saturating_sub(n as u64);
+                }
+                if left > 0 {
+                    let expired: Vec<(String, String)> = {
+                        let mut st = tx.prepare("select bucket, upload_id from uploads where created_at < ?1 order by created_at, bucket, upload_id limit ?2")?;
+                        let rows = st.query_map(params![uploads_before, sql_u64(left)], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })?;
+                        rows.collect::<std::result::Result<Vec<_>, _>>()?
+                    };
+                    for (b, u) in &expired {
+                        abort_upload(tx, b, u, *at)?;
+                    }
+                    left = left.saturating_sub(expired.len() as u64);
+                }
+                if left > 0 {
+                    let n = expire_sessions_some(tx, *at, left)?;
+                    left = left.saturating_sub(n);
+                }
+                if left > 0 {
+                    let n = tx.execute(
+                        "delete from purges where seq in (select seq from purges where at < ?1 order by seq limit ?2)",
+                        params![at.saturating_sub(PURGE_LOG_SECS), sql_u64(left)],
+                    )?;
+                    left = left.saturating_sub(n as u64);
+                }
+                RaftResponse::PurgedPage {
+                    objects,
+                    bytes,
+                    more: left == 0,
+                }
             }
             RaftRequest::Retention {
                 at,
@@ -2016,6 +2090,84 @@ impl MetaDb {
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
 
+/// Restores `keys` of `bucket` as of `as_of` (D38; [`RaftRequest::Restore`] and its pages): each
+/// key's latest version at `as_of` becomes current again, a key created after it is undone. The
+/// keys brought back or undone.
+fn restore_keys(
+    tx: &Transaction<'_>,
+    index: u64,
+    bucket: &str,
+    keys: &[String],
+    as_of: i64,
+    at: i64,
+) -> Result<u64> {
+    let mut restored = 0u64;
+    for key in keys {
+        let cand: Option<(u64, Option<i64>)> = tx
+            .query_row(
+                "select version, deleted_at from objects where bucket=?1 and key=?2 and created_at <= ?3 order by created_at desc, version desc limit 1",
+                params![bucket, key, as_of],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((version, deleted_at)) = cand else {
+            // The key did not exist at `as_of`: a later creation is undone.
+            if let Some(cur) = current(tx, bucket, key)? {
+                tombstone(tx, bucket, key, cur.version, at)?;
+                adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+                let w = writer_of(tx, bucket, key, cur.version)?;
+                adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
+                restored += 1;
+            }
+            continue;
+        };
+        if deleted_at.is_none() {
+            continue; // already current
+        }
+        if let Some(cur) = current(tx, bucket, key)? {
+            tombstone(tx, bucket, key, cur.version, at)?;
+            adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+            let w = writer_of(tx, bucket, key, cur.version)?;
+            adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
+        }
+        let mut old = load_version(tx, bucket, key, version)?
+            .ok_or_else(|| MetaError::Encoding("version vanished".into()))?;
+        old.created_at = at;
+        old.deleted_at = None;
+        // the revived bytes are charged as they were when written
+        let w = writer_of(tx, bucket, key, version)?;
+        // One new row per key per entry; versions only need to be unique per key.
+        insert_object(tx, index, bucket, key, &old)?;
+        set_writer(tx, bucket, key, index, w.as_deref())?;
+        adjust_usage(tx, bucket, old.size as i64, 1)?;
+        adjust_share(tx, bucket, w.as_deref(), old.size as i64, 1)?;
+        restored += 1;
+    }
+    Ok(restored)
+}
+
+/// [`expire_sessions`] for at most `limit` sessions, in id order (K7-2); how many it ended.
+fn expire_sessions_some(tx: &Transaction<'_>, at: i64, limit: u64) -> Result<u64> {
+    let ids: Vec<Vec<u8>> = {
+        let mut st =
+            tx.prepare("select id from sessions where expires_at < ?1 order by id limit ?2")?;
+        let rows = st.query_map(params![at, sql_u64(limit)], |r| r.get::<_, Vec<u8>>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let n = ids.len() as u64;
+    for id in ids {
+        let id = id16(&id, "session id")?;
+        match session_row(tx, &id)? {
+            Some(s) if s.committed.is_none() => orphan(tx, &s, at)?,
+            Some(_) => {
+                tx.execute("delete from sessions where id=?1", params![&id[..]])?;
+            }
+            None => {}
+        }
+    }
+    Ok(n)
+}
+
 /// The answer request `id` got when it applied, while the `requests` table keeps it.
 fn request_answer(tx: &Transaction<'_>, id: &[u8; 16]) -> Result<Option<RaftResponse>> {
     let row: Option<Vec<u8>> = tx
@@ -2972,6 +3124,10 @@ mod quota_tests;
 #[cfg(test)]
 #[path = "db_request_tests.rs"]
 mod request_tests;
+
+#[cfg(test)]
+#[path = "db_page_tests.rs"]
+mod page_tests;
 
 #[cfg(test)]
 #[path = "../review27/meta_db.rs"]

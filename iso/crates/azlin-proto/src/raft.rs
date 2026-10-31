@@ -386,6 +386,37 @@ pub enum RaftRequest {
         at: i64,
         inner: Box<RaftRequest>,
     },
+    /// One page of a bucket's purge (K7-2): at most `limit` of its versions (in key and version
+    /// order), then, once none is left, its uploads and its counters, as [`RaftRequest::BucketPurge`]
+    /// purges them in one entry. That one entry held every replica's apply mutex for minutes and
+    /// all its rows in memory at once; a replica that ran out of memory applied it again after its
+    /// restart, a crash loop on every node. The leader proposes pages until one says nothing is
+    /// left. Protocol 6.
+    PurgeBucketPage {
+        bucket: String,
+        at: i64,
+        limit: u32,
+    },
+    /// One page of the retention tick (K7-2): what [`RaftRequest::Retention`] does, at most `limit`
+    /// rows of it all told (versions purged, versions flagged cold, uploads aborted, sessions
+    /// ended, purge log rows dropped). Protocol 6.
+    RetentionPage {
+        at: i64,
+        uploads_before: i64,
+        cold_before: i64,
+        purge: Vec<(String, i64)>,
+        limit: u32,
+    },
+    /// One page of a restore (K7-2): what [`RaftRequest::Restore`] does, for at most `limit` keys
+    /// of `prefix` in key order after `after` (none: from the first). Protocol 6.
+    RestorePage {
+        bucket: String,
+        prefix: String,
+        as_of: i64,
+        at: i64,
+        after: Option<String>,
+        limit: u32,
+    },
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -519,12 +550,17 @@ pub enum Speaker {
 ///
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
-/// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`] (RF4).
+/// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`], [`RaftRequest::PurgeBucketPage`],
+/// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4).
 pub const PROTOCOL: u32 = 6;
 
 /// The protocol of [`RaftRequest::Proposed`]: a leader puts its entries under their request ids
 /// once every node of the group speaks it, and proposes them as they are before.
 pub const PROPOSED_PROTOCOL: u32 = 6;
+
+/// The protocol of the paged purge, retention and restore entries (K7-2): a leader proposes them
+/// once every node of the group speaks it, and the whole entries before.
+pub const PAGED_PROTOCOL: u32 = 6;
 
 /// How long a request id answers again with its first answer ([`RaftRequest::Proposed`]): as
 /// long as an upload session stays open, far past any retry or late apply.
@@ -602,7 +638,9 @@ impl RaftRequest {
             | RaftRequest::Restore { bucket, .. }
             | RaftRequest::SessionOpen { bucket, .. }
             | RaftRequest::Commit { bucket, .. }
-            | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
+            | RaftRequest::PartCommit { bucket, .. }
+            | RaftRequest::PurgeBucketPage { bucket, .. }
+            | RaftRequest::RestorePage { bucket, .. } => Some(bucket),
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::Proposed { inner, .. } => inner.bucket(),
@@ -655,6 +693,9 @@ impl RaftRequest {
             RaftRequest::DeleteMoved { .. } => "DeleteMoved",
             RaftRequest::PutIfMoved { .. } => "PutIfMoved",
             RaftRequest::Proposed { .. } => "Proposed",
+            RaftRequest::PurgeBucketPage { .. } => "PurgeBucketPage",
+            RaftRequest::RetentionPage { .. } => "RetentionPage",
+            RaftRequest::RestorePage { .. } => "RestorePage",
         }
     }
 
@@ -692,8 +733,10 @@ impl RaftRequest {
             | RaftRequest::Retention { .. }
             | RaftRequest::Noop
             | RaftRequest::FoundGroup { .. }
-            | RaftRequest::GcDone { .. } => Origin::Leader,
-            RaftRequest::Restore { .. } => Origin::Operator,
+            | RaftRequest::GcDone { .. }
+            | RaftRequest::PurgeBucketPage { .. }
+            | RaftRequest::RetentionPage { .. } => Origin::Leader,
+            RaftRequest::Restore { .. } | RaftRequest::RestorePage { .. } => Origin::Operator,
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::Proposed { inner, .. } => inner.origin(),
@@ -728,6 +771,9 @@ impl RaftRequest {
             RaftRequest::DeleteMoved { .. } => 4,
             RaftRequest::PutIfMoved { inner } => inner.protocol().max(5),
             RaftRequest::Proposed { inner, .. } => inner.protocol().max(PROPOSED_PROTOCOL),
+            RaftRequest::PurgeBucketPage { .. }
+            | RaftRequest::RetentionPage { .. }
+            | RaftRequest::RestorePage { .. } => PAGED_PROTOCOL,
         }
     }
 
@@ -758,7 +804,9 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { at, .. }
             | RaftRequest::SessionAbort { at, .. }
             | RaftRequest::Liveness { at, .. }
-            | RaftRequest::DrainAdvice { at, .. } => *at = now,
+            | RaftRequest::DrainAdvice { at, .. }
+            | RaftRequest::PurgeBucketPage { at, .. }
+            | RaftRequest::RestorePage { at, .. } => *at = now,
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }
@@ -792,7 +840,10 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { at, .. }
             | RaftRequest::SessionAbort { at, .. }
             | RaftRequest::Liveness { at, .. }
-            | RaftRequest::DrainAdvice { at, .. } => Some(*at),
+            | RaftRequest::DrainAdvice { at, .. }
+            | RaftRequest::PurgeBucketPage { at, .. }
+            | RaftRequest::RetentionPage { at, .. }
+            | RaftRequest::RestorePage { at, .. } => Some(*at),
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 Some(part.at)
             }
@@ -892,6 +943,19 @@ pub enum RaftResponse {
     Error(String),
     /// A placed commit or abort named a session that is not open (expired, aborted, unknown).
     NoSuchSession,
+    /// One page of a purge or a retention tick (K7-2): what it purged, and whether rows may be
+    /// left for another page.
+    PurgedPage {
+        objects: u64,
+        bytes: u64,
+        more: bool,
+    },
+    /// One page of a restore (K7-2): the keys it brought back or undid, and the last key it
+    /// looked at while keys may be left (the next page goes on after it).
+    RestoredPage {
+        objects: u64,
+        next: Option<String>,
+    },
 }
 
 /// A row of `missing`: what a node still has to repair.

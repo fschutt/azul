@@ -662,51 +662,187 @@ fn lost_note(lost: &std::collections::HashSet<[u8; 16]>) -> String {
     }
 }
 
+/// The most days a bucket's deleted versions are kept: a retention setting past it is taken as
+/// this (K8-6: `days * 86_400` of an absurd setting wrapped, and the tick purged every deleted
+/// version of the bucket at once).
+pub const RETENTION_DAYS_MAX: i64 = 3650;
+/// The fewest days a bucket's deleted versions are kept, whatever its setting says (D48).
+pub const RETENTION_DAYS_MIN: i64 = 14;
+/// Rows one page of a purge or a retention tick takes at most (K7-2).
+pub const PURGE_PAGE_ROWS: u32 = 500;
+/// Keys one page of a restore takes at most (K7-2).
+pub const RESTORE_PAGE_KEYS: u32 = 500;
+/// The most pages one purge or tick proposes; the next tick goes on where it stopped.
+const PAGES_MAX: u32 = 100_000;
+
+/// How long a bucket kept for `retention_days` keeps a deleted version (K8-6): the setting
+/// within [`RETENTION_DAYS_MIN`]..=[`RETENTION_DAYS_MAX`] days, never wrapping.
+pub fn purge_window_secs(retention_days: i64) -> i64 {
+    retention_days
+        .clamp(RETENTION_DAYS_MIN, RETENTION_DAYS_MAX)
+        .saturating_mul(86_400)
+}
+
+/// Each bucket's purge cutoff for a retention tick at `t` (its deleted versions older than it go),
+/// `dev_window` replacing every bucket's window in dev builds. None while this node's clock sync
+/// fails (`time_sync_failed`): a leader whose clock may run ahead purges nothing, since a cutoff
+/// from a clock ahead takes deleted versions still inside their window.
+pub fn retention_cutoffs(
+    t: i64,
+    buckets: &[(String, i64)],
+    dev_window: Option<i64>,
+    time_sync_failed: bool,
+) -> Option<Vec<(String, i64)>> {
+    if time_sync_failed {
+        return None;
+    }
+    Some(
+        buckets
+            .iter()
+            .map(|(name, days)| {
+                let window = dev_window.unwrap_or_else(|| purge_window_secs(*days));
+                (name.clone(), t.saturating_sub(window))
+            })
+            .collect(),
+    )
+}
+
 /// One retention tick proposed by the leader: windows from the bucket's retention days (dev builds can
 /// shorten them through `node.toml`). Returns the apply result. It covers every bucket the control
 /// state holds: the cluster's other blocks' too, whichever block the leader stands in (REVIEW27
-/// R03).
+/// R03). Once every node reads protocol 6 it goes in pages (K7-2); a leader whose clock sync
+/// fails runs none.
 pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let t = now();
     let flag = node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS);
     let st = node.control.get();
-    let purge: Vec<(String, i64)> = st
+    let buckets: Vec<(String, i64)> = st
         .snap
         .buckets
         .iter()
-        .map(|b| {
-            let window = node
-                .cfg
-                .dev
-                .delete_purge_secs
-                .unwrap_or(b.retention_days.max(14) * 86_400);
-            (b.name.clone(), t - window)
-        })
+        .map(|b| (b.name.clone(), b.retention_days))
         .collect();
-    let r = node
-        .propose(RaftRequest::Retention {
+    let time_sync_failed = super::netops::init_conditions().1.is_some();
+    let Some(purge) = retention_cutoffs(
+        t,
+        &buckets,
+        node.cfg.dev.delete_purge_secs,
+        time_sync_failed,
+    ) else {
+        crate::event!(
+            log::Level::Warn,
+            "retention",
+            "the retention tick is skipped: this leader's clock sync fails, and a clock that runs ahead would purge deleted versions inside their window"
+        );
+        return Ok(RaftResponse::Purged {
+            objects: 0,
+            bytes: 0,
+        });
+    };
+    let r = if node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await {
+        let (mut objects, mut bytes) = (0u64, 0u64);
+        let mut done = false;
+        for _ in 0..PAGES_MAX {
+            let page = RaftRequest::RetentionPage {
+                at: t,
+                uploads_before: t - UPLOAD_EXPIRY_SECS,
+                cold_before: t - flag,
+                purge: purge.clone(),
+                limit: PURGE_PAGE_ROWS,
+            };
+            match node.propose(page).await? {
+                RaftResponse::PurgedPage {
+                    objects: o,
+                    bytes: b,
+                    more,
+                } => {
+                    objects += o;
+                    bytes += b;
+                    if !more {
+                        done = true;
+                        break;
+                    }
+                }
+                other => {
+                    return Err(NodeError::Internal(format!(
+                        "a retention page: {other:?}"
+                    )))
+                }
+            }
+        }
+        if !done {
+            log::warn!(target: "azlin::retention", "the retention tick stopped after {PAGES_MAX} pages; the next one goes on");
+        }
+        RaftResponse::Purged { objects, bytes }
+    } else {
+        node.propose(RaftRequest::Retention {
             at: t,
             uploads_before: t - UPLOAD_EXPIRY_SECS,
             cold_before: t - flag,
             purge,
         })
-        .await?;
+        .await?
+    };
     for b in st.snap.buckets.iter().filter(|b| {
         b.deleted_at
             .map(|d| t - d > CANCELLED_BUCKET_SECS)
             .unwrap_or(false)
     }) {
-        if let Err(e) = node
-            .propose(RaftRequest::BucketPurge {
-                bucket: b.name.clone(),
-                at: t,
-            })
-            .await
-        {
+        if let Err(e) = purge_bucket(node, &b.name, t).await {
             log::warn!(target: "azlin::retention", "purging the cancelled bucket {}: {e} (the next tick tries again)", b.name);
         }
     }
     Ok(r)
+}
+
+/// Purges every version, upload and counter of `bucket` (a cancelled drive's after its 30 days,
+/// a moved-away copy, an archived drive's live copy): in pages of [`PURGE_PAGE_ROWS`] once every
+/// node reads protocol 6 (K7-2), in one entry before. The versions and bytes purged.
+pub async fn purge_bucket(node: &Node, bucket: &str, at: i64) -> Result<(u64, u64), NodeError> {
+    if !node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await {
+        let whole = RaftRequest::BucketPurge {
+            bucket: bucket.to_string(),
+            at,
+        };
+        return match node.propose(whole).await? {
+            RaftResponse::Purged { objects, bytes } => Ok((objects, bytes)),
+            other => Err(NodeError::Internal(format!("purging {bucket}: {other:?}"))),
+        };
+    }
+    let (mut objects, mut bytes) = (0u64, 0u64);
+    for _ in 0..PAGES_MAX {
+        let page = RaftRequest::PurgeBucketPage {
+            bucket: bucket.to_string(),
+            at,
+            limit: PURGE_PAGE_ROWS,
+        };
+        match node.propose(page).await? {
+            RaftResponse::PurgedPage {
+                objects: o,
+                bytes: b,
+                more,
+            } => {
+                objects += o;
+                bytes += b;
+                if !more {
+                    return Ok((objects, bytes));
+                }
+            }
+            other => return Err(NodeError::Internal(format!("purging {bucket}: {other:?}"))),
+        }
+    }
+    Err(NodeError::Unavailable(format!(
+        "purging {bucket}: not done after {PAGES_MAX} pages ({objects} versions so far)"
+    )))
+}
+
+/// The text the request id of a restore request's page comes from (K2-4, K7-2): the request's
+/// id and where the page starts.
+pub fn restore_page_id(request: &str, after: Option<&str>) -> String {
+    match after {
+        None => format!("restore_requests:{request}:first"),
+        Some(k) => format!("restore_requests:{request}:after:{k}"),
+    }
 }
 
 /// A restore request's status, written with three tries; a failure is logged (the request stays
@@ -778,22 +914,51 @@ pub async fn restore_requests(node: &Node) {
             log::info!(target: "azlin::restore", "restore {id}: waits until every node of the group runs a release that reads protocol {}", azlin_proto::raft::PROPOSED_PROTOCOL);
             continue;
         }
-        let request = RaftRequest::Restore {
-            bucket,
-            prefix: r.str("prefix"),
-            as_of: r.i64("as_of"),
-            at: t,
-        };
-        let rid = azlin_proto::raft::request_id_of(&format!("restore_requests:{id}"));
-        let res = node.propose_with_id(request, rid).await;
-        let (status, objects, error) = match res {
-            Ok(RaftResponse::Restored { objects }) => ("done", Some(objects as i64), None),
-            Ok(other) => ("failed", None, Some(format!("{other:?}"))),
-            // it may still apply: it stays queued, and proposed again it gets its answer
-            Err(e) => {
-                log::warn!(target: "azlin::restore", "restore {id}: {e} (proposed again under its request id)");
-                continue;
+        // in pages of keys (K7-2), each under the request id of the request and the page's start,
+        // which every leader derives alike: a page proposed again gets its first answer, with
+        // the same next page
+        let mut restored = 0u64;
+        let mut after: Option<String> = None;
+        let mut outcome: Option<Result<u64, String>> = None;
+        for _ in 0..PAGES_MAX {
+            let page = RaftRequest::RestorePage {
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                as_of,
+                at: t,
+                after: after.clone(),
+                limit: RESTORE_PAGE_KEYS,
+            };
+            let rid = azlin_proto::raft::request_id_of(&restore_page_id(&id, after.as_deref()));
+            match node.propose_with_id(page, rid).await {
+                Ok(RaftResponse::RestoredPage { objects, next }) => {
+                    restored += objects;
+                    match next {
+                        Some(k) => after = Some(k),
+                        None => {
+                            outcome = Some(Ok(restored));
+                            break;
+                        }
+                    }
+                }
+                Ok(other) => {
+                    outcome = Some(Err(format!("{other:?}")));
+                    break;
+                }
+                // it may still apply: the request stays queued, and its pages proposed again get
+                // their answers
+                Err(e) => {
+                    log::warn!(target: "azlin::restore", "restore {id}: {e} (proposed again under its request ids)");
+                    break;
+                }
             }
+        }
+        let Some(outcome) = outcome else {
+            continue;
+        };
+        let (status, objects, error) = match outcome {
+            Ok(objects) => ("done", Some(objects as i64), None),
+            Err(why) => ("failed", None, Some(why)),
         };
         let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
         let values = azlin_proto::args![status, t, objects, error, id.clone()];
@@ -1036,6 +1201,61 @@ mod tests {
             "rebuildable bytes left: still running"
         );
         assert_eq!(st.bytes_left.load(Ordering::Relaxed), 4096);
+    }
+
+    /// K8-6: a bucket's retention days came from the operator unchecked, and `days * 86_400`
+    /// of an absurd setting wrapped: the cutoff landed in the future and the next tick purged
+    /// every deleted version of the bucket. The window is held to 14..=3650 days now.
+    #[test]
+    fn k8_6_an_absurd_retention_setting_never_purges_a_version_inside_its_window() {
+        let t = 2_000_000_000;
+        let cut = retention_cutoffs(
+            t,
+            &[
+                ("huge".into(), i64::MAX),
+                ("neg".into(), i64::MIN),
+                ("ok".into(), 30),
+            ],
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cut[0], ("huge".into(), t - RETENTION_DAYS_MAX * 86_400));
+        assert!(cut[0].1 < t, "K8-6: a cutoff in the future purges everything");
+        assert_eq!(cut[1], ("neg".into(), t - RETENTION_DAYS_MIN * 86_400));
+        assert_eq!(cut[2], ("ok".into(), t - 30 * 86_400));
+        // a dev build's short window stays the dev build's
+        let dev = retention_cutoffs(t, &[("b".into(), 30)], Some(60), false).unwrap();
+        assert_eq!(dev[0].1, t - 60);
+    }
+
+    /// The tick's cutoff is the leader's clock less the window: a leader whose clock runs ahead
+    /// (its sync fails) purged deleted versions still inside their window. Such a leader runs
+    /// no retention tick; one whose clock is synced does.
+    #[test]
+    fn a_retention_tick_from_a_leader_clock_ahead_purges_nothing_inside_the_window() {
+        let buckets = [("b".to_string(), 30)];
+        assert_eq!(
+            retention_cutoffs(2_000_000_000, &buckets, None, true),
+            None,
+            "a leader whose clock sync fails purges nothing"
+        );
+        assert!(retention_cutoffs(2_000_000_000, &buckets, None, false).is_some());
+    }
+
+    /// K2-4, K7-2: every leader derives the same request id for a restore request's page, from
+    /// the request and where the page starts; the pages of one request, and two requests, differ.
+    #[test]
+    fn k2_4_a_restore_page_s_request_id_is_the_same_for_every_leader() {
+        let first = restore_page_id("r1", None);
+        assert_eq!(first, restore_page_id("r1", None));
+        assert_ne!(first, restore_page_id("r1", Some("a")));
+        assert_ne!(first, restore_page_id("r2", None));
+        assert_ne!(
+            restore_page_id("r1", Some("first")),
+            first,
+            "a key named like the first page's mark"
+        );
     }
 
     #[test]

@@ -306,6 +306,35 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 }),
             },
         ),
+        (
+            "purge_bucket_page",
+            RaftRequest::PurgeBucketPage {
+                bucket: b(),
+                at: AT,
+                limit: 1000,
+            },
+        ),
+        (
+            "retention_page",
+            RaftRequest::RetentionPage {
+                at: AT,
+                uploads_before: 1_699_500_000,
+                cold_before: 1_699_600_000,
+                purge: vec![(b(), 1_698_000_000)],
+                limit: 1000,
+            },
+        ),
+        (
+            "restore_page",
+            RaftRequest::RestorePage {
+                bucket: b(),
+                prefix: "p/".into(),
+                as_of: 1_699_000_000,
+                at: AT,
+                after: Some("p/a".into()),
+                limit: 1000,
+            },
+        ),
     ]
 }
 
@@ -422,6 +451,9 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
         ("delete_moved", "member"),
         ("put_if_moved", "member"),
         ("proposed", "member"),
+        ("purge_bucket_page", "leader"),
+        ("retention_page", "leader"),
+        ("restore_page", "operator"),
     ];
     let mut wrong = Vec::new();
     for (name, req) in examples() {

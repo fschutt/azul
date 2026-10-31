@@ -443,8 +443,13 @@ impl ObjectCache {
             | RaftRequest::MultipartComplete { bucket, key, .. } => {
                 self.invalidate_name(bucket, key)
             }
-            RaftRequest::BucketPurge { bucket, .. } => self.invalidate_prefix(bucket, ""),
-            RaftRequest::Restore { bucket, prefix, .. } => self.invalidate_prefix(bucket, prefix),
+            RaftRequest::BucketPurge { bucket, .. } | RaftRequest::PurgeBucketPage { bucket, .. } => {
+                self.invalidate_prefix(bucket, "")
+            }
+            RaftRequest::Restore { bucket, prefix, .. }
+            | RaftRequest::RestorePage { bucket, prefix, .. } => {
+                self.invalidate_prefix(bucket, prefix)
+            }
             RaftRequest::PieceRelocated { chunk_id, .. } => {
                 self.invalidate_chunk(&ChunkKey::unplaced(*chunk_id))
             }
