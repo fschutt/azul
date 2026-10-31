@@ -14,6 +14,8 @@
 )]
 
 pub mod auth;
+#[cfg(test)]
+mod auth_tests;
 pub mod errors;
 #[cfg(test)]
 mod front_tests;

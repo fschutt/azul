@@ -16,13 +16,43 @@ use s3s::path::S3Path;
 use s3s::{S3Error, S3ErrorCode, S3Result};
 
 use super::{errors, limits};
+use crate::s3d::control::Control;
 use crate::s3d::Node;
 use crate::util::now;
 
 /// s3s's authentication and access hooks for this node.
 pub struct Auth {
-    /// The node: its control cache (keys, buckets, revocations) and its limits.
-    pub node: Arc<Node>,
+    /// The node: its control cache (keys, buckets, revocations), its request ids, its peers'
+    /// endpoints and whether it drains ([`AuthNode`]).
+    pub node: Arc<dyn AuthNode>,
+}
+
+/// What the S3 hooks ([`Auth`]) read of their node, and nothing more: the node itself, or in the
+/// tests a control cache installed from a fixture snapshot, so the real hooks run in-process.
+pub trait AuthNode: Send + Sync {
+    /// The control cache: keys, buckets, revocations, shares, link blocks, freshness, the fence.
+    fn control(&self) -> &Control;
+    /// The id of the next request.
+    fn request_id(&self) -> String;
+    /// The block's other endpoints, offered with a refusal another node may not give.
+    fn endpoints(&self) -> Vec<String>;
+    /// Whether the node drains (it takes no writes).
+    fn draining(&self) -> bool;
+}
+
+impl AuthNode for Node {
+    fn control(&self) -> &Control {
+        &self.control
+    }
+    fn request_id(&self) -> String {
+        self.next_request_id()
+    }
+    fn endpoints(&self) -> Vec<String> {
+        self.alt_endpoints()
+    }
+    fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed)
+    }
 }
 
 /// Who is calling, as the operations see it.
@@ -150,9 +180,9 @@ pub fn take_poll_turn(last: &AtomicI64, now: i64, spacing: i64) -> bool {
 /// has its own, REVIEW27 R03). A word of a generation newer than every trusted one is a
 /// rotation this node has not polled yet: it polls once first, one request per
 /// [`UNKNOWN_GENERATION_POLL_SECS`]; the others are judged by the cache meanwhile.
-async fn epoch_secret_for(node: &Node, block: u32, word: u32) -> Option<[u8; 32]> {
+async fn epoch_secret_for(control: &Control, block: u32, word: u32) -> Option<[u8; 32]> {
     static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
-    let st = node.control.get();
+    let st = control.get();
     if let Some(s) = st.epoch_secret_of(block, word, now()) {
         return Some(s.secret);
     }
@@ -162,8 +192,8 @@ async fn epoch_secret_for(node: &Node, block: u32, word: u32) -> Option<[u8; 32]
     if !take_poll_turn(&LAST_FORCED, now(), UNKNOWN_GENERATION_POLL_SECS) {
         return None;
     }
-    node.control.refresh_now().await;
-    let st = node.control.get();
+    control.refresh_now().await;
+    let st = control.get();
     st.epoch_secret_of(block, word, now()).map(|s| s.secret)
 }
 
@@ -173,7 +203,7 @@ impl S3Auth for Auth {
         if access_key.starts_with(TEMP_PREFIX) {
             let (block, epoch, _) = creds::parse_access_key_id(access_key)
                 .map_err(|_| S3Error::new(S3ErrorCode::InvalidAccessKeyId))?;
-            let secret = epoch_secret_for(&self.node, block, epoch)
+            let secret = epoch_secret_for(self.node.control(), block, epoch)
                 .await
                 .ok_or_else(|| {
                     errors::named(
@@ -187,7 +217,7 @@ impl S3Auth for Auth {
             return Ok(SecretKey::from(creds::secret_for(&secret, access_key)));
         }
         if access_key.starts_with(LONG_LIVED_PREFIX) {
-            let st = self.node.control.get();
+            let st = self.node.control().get();
             if let Some((secret, _)) = st.access_key(access_key, now()) {
                 return Ok(SecretKey::from(secret));
             }
@@ -605,9 +635,9 @@ pub fn fence(removed: bool, rid: &str) -> S3Result<()> {
 impl S3Access for Auth {
     async fn check(&self, cx: &mut S3AccessContext<'_>) -> S3Result<()> {
         let node = self.node.clone();
-        let rid = node.next_request_id();
-        fence(node.control.removed(), &rid)?;
-        let alt = node.alt_endpoints();
+        let rid = node.request_id();
+        fence(node.control().removed(), &rid)?;
+        let alt = node.endpoints();
         let Some(creds) = cx.credentials() else {
             // No bucket is public: release images live in the control database, never in a bucket.
             return Err(errors::plain(
@@ -620,10 +650,10 @@ impl S3Access for Auth {
         if creds.access_key.starts_with(TEMP_PREFIX) {
             if let Ok((block, word, _)) = creds::parse_access_key_id(&creds.access_key) {
                 // A rotation this node has not polled yet: poll before judging.
-                let _ = epoch_secret_for(&node, block, word).await;
+                let _ = epoch_secret_for(node.control(), block, word).await;
             }
         }
-        let st = node.control.get();
+        let st = node.control().get();
         let t = now();
         let caller = if creds.access_key.starts_with(TEMP_PREFIX) {
             let (block, epoch, _) =
@@ -715,8 +745,8 @@ impl S3Access for Auth {
             }
             // A bucket this node does not know yet is usually a fresh signup: re-poll once before saying no.
             let st = if st.bucket(b).is_none() {
-                node.control.refresh_now().await;
-                node.control.get()
+                node.control().refresh_now().await;
+                node.control().get()
             } else {
                 st
             };
@@ -835,7 +865,7 @@ impl S3Access for Auth {
             }
         }
         if is_write(&op) {
-            if !node.control.is_fresh() {
+            if !node.control().is_fresh() {
                 return Err(errors::azlin(
                     AzlinError::Unavailable,
                     "control cache too old, writes refused",
@@ -843,7 +873,7 @@ impl S3Access for Auth {
                     &rid,
                 ));
             }
-            if node.draining.load(std::sync::atomic::Ordering::Relaxed) {
+            if node.draining() {
                 return Err(errors::azlin(
                     AzlinError::Maintenance,
                     "node is draining",
@@ -868,7 +898,7 @@ impl S3Access for Auth {
                     &rid,
                 ));
             };
-            let cfg = node.control.get();
+            let cfg = node.control().get();
             let rates = limits::Rates::parse(
                 cfg.config("bucket_requests_per_sec"),
                 cfg.config("bucket_bytes_per_sec"),

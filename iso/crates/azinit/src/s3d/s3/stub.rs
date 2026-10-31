@@ -159,6 +159,26 @@ impl S3Access for StubAccess {
     }
 }
 
+/// An S3 front with `config` before the stub store, with `auth` and `access` as its hooks (the
+/// real ones, [`super::auth::Auth`], in the tests of the access rules).
+pub fn front_with<A, C>(
+    config: s3s::config::S3Config,
+    auth: A,
+    access: C,
+) -> (s3s::service::S3Service, Seen)
+where
+    A: S3Auth,
+    C: S3Access,
+{
+    let seen = Seen::default();
+    let mut b = s3s::service::S3ServiceBuilder::new(StubStore { seen: seen.clone() });
+    let provider = s3s::config::StaticConfigProvider::new(Arc::new(config));
+    b.set_config(Arc::new(provider));
+    b.set_auth(auth);
+    b.set_access(access);
+    (b.build(), seen)
+}
+
 /// An S3 front with `config` before the stubs.
 pub fn front(config: s3s::config::S3Config) -> (s3s::service::S3Service, Seen) {
     let seen = Seen::default();
@@ -231,11 +251,21 @@ pub fn now_amz() -> String {
 }
 
 fn params(amz_date: &str) -> azlin_proto::sigv4::SigningParams<'_> {
+    params_of(AK, SK, "s3", amz_date)
+}
+
+/// The signing parameters of key `ak` with secret `sk`, for `service` (the credential scope's).
+fn params_of<'a>(
+    ak: &'a str,
+    sk: &'a str,
+    service: &'a str,
+    amz_date: &'a str,
+) -> azlin_proto::sigv4::SigningParams<'a> {
     azlin_proto::sigv4::SigningParams {
-        access_key_id: AK,
-        secret_access_key: SK,
+        access_key_id: ak,
+        secret_access_key: sk,
         region: REGION,
-        service: "s3",
+        service,
         amz_date,
     }
 }
@@ -263,6 +293,37 @@ pub fn try_signed(
     body: &[u8],
     amz_date: &str,
 ) -> Option<http::Request<s3s::Body>> {
+    try_signed_by(AK, SK, method, path, query, headers, body, amz_date)
+}
+
+/// [`signed`] with key `ak` and secret `sk` (a temporary credential's session token goes in
+/// `headers`, as `x-amz-security-token`, and is signed with them).
+#[allow(clippy::too_many_arguments)]
+pub fn signed_by(
+    ak: &str,
+    sk: &str,
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    body: &[u8],
+    amz_date: &str,
+) -> http::Request<s3s::Body> {
+    try_signed_by(ak, sk, method, path, query, headers, body, amz_date).expect("a test request")
+}
+
+/// [`try_signed`] with key `ak` and secret `sk`.
+#[allow(clippy::too_many_arguments)]
+pub fn try_signed_by(
+    ak: &str,
+    sk: &str,
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    body: &[u8],
+    amz_date: &str,
+) -> Option<http::Request<s3s::Body>> {
     let payload = azlin_proto::sigv4::sha256_hex(body);
     let mut all: Vec<(String, String)> = vec![
         ("host".into(), HOST.into()),
@@ -278,7 +339,7 @@ pub fn try_signed(
         .map(|d| azlin_proto::sigv4::uri_encode(&d, false))
         .unwrap_or_else(|| path.to_string());
     let s = azlin_proto::sigv4::sign(
-        &params(amz_date),
+        &params_of(ak, sk, "s3", amz_date),
         method,
         &canonical,
         &query,
@@ -302,13 +363,19 @@ pub fn try_signed(
 
 /// A presigned GET of `path` (query auth), as `path?query`.
 pub fn presigned_get(path: &str, amz_date: &str) -> String {
+    presigned("GET", path, amz_date, 600, "s3")
+}
+
+/// A presigned `method` of `path` signed at `amz_date`, valid `expires` seconds from then
+/// (`X-Amz-Expires`), its credential scope naming `service`; as `path?query`.
+pub fn presigned(method: &str, path: &str, amz_date: &str, expires: u32, service: &str) -> String {
     let url = azlin_proto::sigv4::presign(
-        &params(amz_date),
-        "GET",
+        &params_of(AK, SK, service, amz_date),
+        method,
         &format!("http://{HOST}"),
         path,
         Vec::new(),
-        600,
+        expires,
         None,
     );
     url.strip_prefix(&format!("http://{HOST}"))

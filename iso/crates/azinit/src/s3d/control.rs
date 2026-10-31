@@ -663,6 +663,12 @@ impl Control {
         (trust, cfg, pins)
     }
 
+    /// [`Self::install`] for the tests of other modules: the S3 hooks over a fixture snapshot.
+    #[cfg(test)]
+    pub(crate) fn install_snapshot(&self, snap: ControlSnapshot) {
+        self.install(snap);
+    }
+
     /// Unseals what this node can and swaps the state in.
     fn install(&self, snap: ControlSnapshot) {
         // The token-master generations: anchors, else the pinned file, then the vouch chain.
