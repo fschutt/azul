@@ -964,22 +964,4 @@ mod tests {
         assert!(!counted(&seen), "nothing is counted as issued");
     }
 
-    #[test]
-    fn a_token_issue_asked_again_gets_the_same_answer() {
-        let (key, hash) = crate::payments::new_issue_key();
-        let earlier: Row = vec![
-            ("key_id", json!("100GB/2026")),
-            ("signatures", json!("[\"c2ln\"]")),
-        ];
-        let (svc, seen) = scripted(vec![
-            checkout(&hash),
-            ("from token_issues where", vec![earlier]),
-        ]);
-        let r = ready(svc.handle(issue(&key, Some("100GB/2026")), T));
-        let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
-        assert_eq!(r.status, 200, "{v}");
-        assert_eq!(v["blind_signatures"], json!(["c2ln"]), "{v}");
-        assert_eq!(v["key_id"], "100GB/2026");
-        assert!(!counted(&seen), "a repeated request counts nothing again");
-    }
 }

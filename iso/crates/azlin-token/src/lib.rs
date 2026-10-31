@@ -1584,7 +1584,7 @@ pub(crate) mod sqlite_db;
 
 #[cfg(test)]
 #[path = "tests/guards_sqlite_tests.rs"]
-mod guards_sqlite_tests;
+pub(crate) mod guards_sqlite_tests;
 
 #[cfg(test)]
 #[path = "tests/races_sqlite_tests.rs"]

@@ -586,7 +586,7 @@ fn issuer() -> &'static crate::blind::Issuer {
 
 /// A 100GB/2026 period token as AzDrive presents it (the redeem body), its issuer's key in
 /// `issuer_keys`.
-fn period_token(db: &Sqlite) -> serde_json::Value {
+pub(crate) fn period_token(db: &Sqlite) -> serde_json::Value {
     let pem = issuer().public_pem().expect("a pem");
     db.exec(&format!(
         "insert or ignore into issuer_keys(tier, year, pubkey_pem) values('100GB', 2026, '{pem}')"

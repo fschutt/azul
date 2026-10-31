@@ -7,7 +7,7 @@
 
 use azlin_contract::IDEMPOTENCY_HEADER;
 use azlin_proto::master::MasterKey;
-use azlin_proto::rowsig::{self, FamilyRow};
+use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, rows, T};
@@ -75,37 +75,6 @@ pub(crate) fn kept_row(probe: &Probe) -> Row {
         .expect("the answer is kept with the grant");
     let a = &insert["args"];
     vec![("answer", plain(&a[3])), ("mac", plain(&a[4]))]
-}
-
-/// `f` as a `drive_tokens` row, MAC'd as the server does.
-pub(crate) fn family_row(f: &FamilyRow) -> Row {
-    let mac = rowsig::row_mac(&master(), &rowsig::family_msg(f));
-    vec![
-        ("family", json!(f.family)),
-        ("drive", json!(f.drive)),
-        ("member", json!(f.member)),
-        ("current_hash", json!(f.current_hash)),
-        ("generation", json!(f.generation)),
-        ("used_hashes", json!(f.used_hashes)),
-        ("created_at", json!(f.created_at)),
-        ("last_used_at", json!(f.last_used_at)),
-        ("revoked_at", json!(f.revoked_at)),
-        ("current_used", json!(i64::from(f.current_used))),
-        ("mac", json!(mac)),
-    ]
-}
-
-/// `a` after a first try: its kept answer `kept`, and the family it granted `granted`.
-pub(crate) fn after_first(mut a: Answers, kept: Row, granted: &FamilyRow) -> Answers {
-    a.insert(0, ("from idempotent_answers where", vec![kept]));
-    a.insert(
-        0,
-        (
-            "from drive_tokens where drive = ? and family",
-            vec![family_row(granted)],
-        ),
-    );
-    a
 }
 
 /// The family a drive token names.

@@ -134,6 +134,48 @@ impl Sqlite {
         );
     }
 
+    /// Every row change the database made since it was opened (a test's own included): the same
+    /// before and after a request that wrote nothing.
+    pub(crate) fn changes(&self) -> u64 {
+        self.conn.lock().unwrap().total_changes() as u64
+    }
+
+    /// The tables with a row holding `text` in a text column: where a value the server must never
+    /// store (a payer's email) would be.
+    pub(crate) fn tables_holding(&self, text: &str) -> Vec<String> {
+        let conn = self.conn.lock().unwrap();
+        let names: Vec<String> = {
+            let mut st = conn
+                .prepare("select name from sqlite_master where type = 'table'")
+                .expect("the tables");
+            let names = st
+                .query_map([], |r| r.get::<_, String>(0))
+                .expect("the tables")
+                .map(|r| r.expect("a table name"))
+                .collect();
+            names
+        };
+        let mut found = Vec::new();
+        for t in names {
+            let mut st = conn
+                .prepare(&format!("select * from \"{t}\""))
+                .unwrap_or_else(|e| panic!("{t}: {e}"));
+            let n = st.column_count();
+            let mut rows = st.raw_query();
+            'rows: while let Some(row) = rows.next().unwrap_or_else(|e| panic!("{t}: {e}")) {
+                for i in 0..n {
+                    if let Ok(ValueRef::Text(v)) = row.get_ref(i) {
+                        if String::from_utf8_lossy(v).contains(text) {
+                            found.push(t.clone());
+                            break 'rows;
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The next statement containing `needle` fails (once).
     pub(crate) fn fail_once(&self, needle: &str) {
         self.fail_nth(needle, 1);

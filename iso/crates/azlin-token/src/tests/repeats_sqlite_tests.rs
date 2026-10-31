@@ -4,7 +4,9 @@
 //! request again meets what that try left in the database - its kept answer, its family, its
 //! count - not rows a script stitched together from the statements the first try sent. So the
 //! guards decide as the database runs them: the kept answer's lookup by caller, the family's
-//! compare-and-swap, `insert or ignore`, the counts.
+//! compare-and-swap, `insert or ignore`, the counts. The lockdown, a pick-up, a member, a
+//! restore, the recovery keys, a refresh, a period token and a voucher (on a drive and at
+//! sign-up), a checkout and a period-token issue.
 
 use azlin_contract::ALREADY_ANSWERED;
 use azlin_proto::rowsig::{self, FamilyRow};
@@ -680,4 +682,260 @@ fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
         (1, crate::token_hash(HELD)),
         "the token was not spent"
     );
+}
+
+// ---- a period token and a voucher, asked again ---------------------------------------------------
+
+fn drive_period(db: &Sqlite) -> Option<String> {
+    one(db, "select period_until from drives where id = 'd_x'")
+}
+
+fn redeem_token(body: &serde_json::Value) -> Request {
+    call("POST", "/v1/drives/d_x/redeem", &body.to_string())
+}
+
+/// A period token presented again by the drive that redeemed it (its answer lost) gets the same
+/// 200, naming the period as it stands, and nothing is added twice; once another drive holds the
+/// spend, it is refused. The script answered the nonce's insert with a refusal and the lookup
+/// with a row; here the second insert meets the first one's primary key.
+#[test]
+fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
+    let (svc, db) = paid_drive();
+    let body = crate::guards_sqlite_tests::period_token(&db);
+    let r = ask(&svc, redeem_token(&body), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let first = body_of(&r)["period_until"].clone();
+    let period = drive_period(&db);
+    let r = ask(&svc, redeem_token(&body), T + 5);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["period_until"], first, "the same answer");
+    assert_eq!(drive_period(&db), period, "the month not added twice");
+    assert_eq!(db.count("from period_tokens"), 1);
+    // the spend another drive's
+    db.exec("update period_tokens set drive = 'd_other'");
+    let r = ask(&svc, redeem_token(&body), T + 10);
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "token_used");
+    assert_eq!(drive_period(&db), period);
+}
+
+/// The spend and the month are one transaction: the month's write failing leaves the token
+/// unspent, and the customer's retry of the same token buys the month once.
+#[test]
+fn a_failure_while_the_month_is_granted_leaves_the_token_unspent() {
+    let (svc, db) = paid_drive();
+    let body = crate::guards_sqlite_tests::period_token(&db);
+    let period = drive_period(&db);
+    db.fail_once("update drives set period_until");
+    let r = ask(&svc, redeem_token(&body), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(db.count("from period_tokens"), 0, "the token unspent");
+    assert_eq!(drive_period(&db), period, "no month");
+    let r = ask(&svc, redeem_token(&body), T + 5);
+    assert_eq!(r.status, 200, "the retry: {}", body_of(&r));
+    assert_eq!(db.count("from period_tokens"), 1);
+    assert_eq!(
+        drive_period(&db),
+        Some((T + 60 * 86_400).to_string()),
+        "the month once"
+    );
+}
+
+/// A voucher of one month for any tier on drive `d_x`'s database: its code.
+fn month_voucher(db: &Sqlite, tier: Option<&str>) -> String {
+    let code = azlin_proto::voucher::generate();
+    let n = azlin_proto::voucher::normalize(&code).expect("a code");
+    let tier = tier.map_or_else(|| "null".to_string(), |t| format!("'{t}'"));
+    db.exec(&format!(
+        "insert into vouchers(code_hash, tier, months, value_cents, channel) values('{}', {tier}, 1, 0, 'site')",
+        azlin_proto::voucher::hash(&n)
+    ));
+    code
+}
+
+/// A voucher is spent in the same change that adds its days: the days' write failing leaves it
+/// unspent (nothing to give back afterwards), and the retry adds them once.
+#[test]
+fn a_voucher_whose_days_cannot_be_added_stays_unspent() {
+    let (svc, db) = paid_drive();
+    let code = month_voucher(&db, None);
+    let on_drive = || {
+        let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+        call("POST", "/v1/vouchers/redeem", &body)
+    };
+    db.fail_once("update drives set period_until");
+    let r = ask(&svc, on_drive(), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
+    let r = ask(&svc, on_drive(), T + 5);
+    assert_eq!(r.status, 200, "the retry: {}", body_of(&r));
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
+    assert_eq!(drive_period(&db), Some((T + 60 * 86_400).to_string()));
+}
+
+/// Pool drive `d_x` of 100GB in slot `p_1`, its first token not presented yet, on a server
+/// selling 100GB at 2.99 a month: what a voucher's sign-up hands out.
+fn signup_pool() -> (Service<Sqlite>, Sqlite) {
+    use crate::price_tests::{decided, with_price};
+    let ladder = with_price(decided(1, 0), "100GB", 299, 2_990);
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(ladder, true)]);
+    let day = T.div_euclid(86_400);
+    crate::sqlite_db::seed_drive(&db, "active", crate::pool::pool_period_until(day), T);
+    let unused = FamilyRow {
+        current_used: false,
+        ..family(&db, "f_p")
+    };
+    rewrite(&db, &unused);
+    let key = crate::pool::pool_key(&master());
+    let sealed = crate::pool::seal_slot(&key, "p_1", "d_x", crate::sqlite_db::TOKEN);
+    db.exec(&format!(
+        "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(1, 'p_1', '100GB', 0, '{sealed}', {day})"
+    ));
+    (svc, db)
+}
+
+fn signup_with(code: &str) -> Request {
+    keyed(
+        post("/v1/vouchers/redeem", &json!({ "code": code }).to_string()),
+        KEY,
+    )
+}
+
+/// A voucher that makes a new drive, asked again with its key: the same drive - its first family
+/// rotated once more, a new claim ticket that counts - and nothing spent or taken twice. Without
+/// it the voucher was spent on a drive nobody could open.
+#[test]
+fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
+    let (svc, db) = signup_pool();
+    let code = month_voucher(&db, Some("100GB"));
+    let r = ask(&svc, signup_with(&code), T);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!(body["drive"]["id"], "d_x", "the pool's drive: {body}");
+    assert_eq!(db.count("from idempotent_answers"), 1, "the answer kept with the spend");
+    // the answer never arrived: asked again
+    let r = ask(&svc, signup_with(&code), T + 60);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    let token = body["drive_token"].as_str().unwrap_or_default();
+    assert_eq!(family_in(token), "f_p", "the drive of the first try: {body}");
+    assert_eq!(generation_in(token), 1, "its family rotated once more: {body}");
+    assert_eq!(
+        body["claim"]["ticket"],
+        json!(crate::pool::claim_ticket(token)),
+        "{body}"
+    );
+    assert_eq!(
+        one(&db, "select ticket_hash from drive_claims where drive = 'd_x'"),
+        Some(crate::token_hash(&crate::pool::claim_ticket(token))),
+        "the new ticket counts"
+    );
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1, "spent once");
+    assert_eq!(db.count("from drive_pool"), 0, "one drive taken");
+    assert_eq!(db.count("from drives"), 1, "no second drive");
+}
+
+/// ARCH27 K2-16: a new drive's voucher whose transaction went in but whose answer was lost gives
+/// no drive back to the pool - it may be the customer's now, and back in the pool it would be
+/// handed out twice - and the retry with its key gets that drive.
+#[test]
+fn k2_16_a_voucher_whose_answer_was_lost_gives_no_drive_back_to_the_pool() {
+    let (svc, db) = signup_pool();
+    let code = month_voucher(&db, Some("100GB"));
+    db.lose_answer_once("insert into idempotent_answers");
+    let r = ask(&svc, signup_with(&code), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(
+        db.count("from vouchers where redeemed = 1"),
+        1,
+        "the voucher's transaction went in"
+    );
+    assert_eq!(db.count("from drive_pool"), 0, "the drive stays out of the pool");
+    let r = ask(&svc, signup_with(&code), T + 60);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "the retry: {body}");
+    assert_eq!(body["drive"]["id"], "d_x", "the drive the lost answer named: {body}");
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1, "spent once");
+}
+
+// ---- a checkout asked again ----------------------------------------------------------------------
+
+/// A checkout asked again with its idempotency key and the same order gets the first checkout
+/// back, and none is made; the same key with another order is refused and makes none either. The
+/// script answered the kept answer's lookup with the first try's row; here it is the row the
+/// first try wrote.
+#[test]
+fn a_checkout_asked_again_with_its_key_is_one_checkout() {
+    use crate::price_tests::{decided, T0};
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
+    let (_, public) = azlin_proto::claim::generate();
+    let order = |months: i64| {
+        json!({
+            "tier": "1TB", "method": "sepa", "months": months, "country": "DE",
+            "claim_key": azlin_proto::b64(&public),
+        })
+        .to_string()
+    };
+    let send = |months: i64, now: i64| ask(&svc, keyed(post("/v1/checkout", &order(months)), KEY), now);
+    let first = send(12, T0);
+    let body = body_of(&first);
+    assert_eq!(first.status, 201, "{body}");
+    assert_eq!(db.count("from checkouts"), 1);
+    assert_eq!(db.count("from idempotent_answers"), 1, "the answer is kept");
+    // the answer never arrived: the same order again, under the same key
+    let again = send(12, T0 + 60);
+    assert_eq!(again.status, 201, "{}", body_of(&again));
+    assert_eq!(body_of(&again), body, "the first checkout");
+    assert_eq!(db.count("from checkouts"), 1, "no second checkout");
+    // another order under the same key: refused, nothing made
+    let other = send(6, T0 + 60);
+    let refused = body_of(&other);
+    assert_eq!(other.status, 422, "{refused}");
+    assert_eq!(refused["error"], azlin_contract::IDEMPOTENCY_KEY_REUSED, "{refused}");
+    assert_eq!(db.count("from checkouts"), 1, "none made");
+}
+
+// ---- a period-token issue asked again ------------------------------------------------------------
+
+/// A period-token issue whose count and kept answer went in but whose answer was lost, asked
+/// again: the same blind signatures, the month counted once. The script answered the earlier
+/// issue's lookup with a row; here it is the row the first try wrote with its count.
+#[test]
+fn a_token_issue_asked_again_gets_the_same_answer() {
+    let (svc, db) = crate::sqlite_db::sqlite_service();
+    svc.cfg.lock().unwrap().year = 2026;
+    let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+    let pem = issuer.public_pem().expect("a pem");
+    svc.state
+        .lock()
+        .unwrap()
+        .issuer_keys
+        .insert("100GB/2026".into(), issuer);
+    let (key, hash) = crate::payments::new_issue_key();
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, approved_at, currency, issue_key_hash) values('ck_1', '100GB', 'card', 12, 2990, 'DE', 190, 'approved', {}, {}, 'EUR', '{hash}')",
+        T - 86_400,
+        T - 86_400
+    ));
+    let (_, blinded) = crate::blind::client_blind(&pem, "100GB", 2026).expect("blinded");
+    let body = json!({"checkout_id": "ck_1", "issue_key": key, "key_id": "100GB/2026",
+                      "blinded": [blinded]})
+    .to_string();
+    let issue = |now: i64| ask(&svc, post("/v1/tokens/issue", &body), now);
+    let issued = |db: &Sqlite| one(db, "select tokens_issued from checkouts where id = 'ck_1'");
+    db.lose_answer_once("insert into token_issues");
+    let r = issue(T);
+    assert!(r.status >= 500, "the answer was lost: {}", body_of(&r));
+    db.assert_spent();
+    assert_eq!(issued(&db), Some("1".into()), "counted with its kept answer");
+    let r = issue(T + 5);
+    let v = body_of(&r);
+    assert_eq!(r.status, 200, "{v}");
+    let kept = one(&db, "select signatures from token_issues").expect("the kept answer");
+    let kept: serde_json::Value = serde_json::from_str(&kept).expect("signatures");
+    assert_eq!(v["blind_signatures"], kept, "the first try's signatures");
+    assert_eq!(v["key_id"], "100GB/2026");
+    assert_eq!(issued(&db), Some("1".into()), "counted once");
+    assert_eq!(db.count("from token_issues"), 1);
 }

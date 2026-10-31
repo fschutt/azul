@@ -438,49 +438,6 @@ fn completed() -> Value {
            "customer_details": {"email": "payer@example.com"}})
 }
 
-#[test]
-fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
-    let pending = row("pending", "stripe", "card", false);
-    let (svc, sent, _) = server(
-        vec![
-            ("where provider = ? and provider_ref", vec![pending.clone()]),
-            ("select * from checkouts where id", vec![pending]),
-        ],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("checkout.session.completed", completed()), T0));
-    let body = body_of(&r);
-    assert_eq!(r.status, 200, "{body}");
-    assert_eq!(body["applied"], 1, "{body}");
-    let seen_id = args_of(&sent, "insert or ignore into webhook_events");
-    assert_eq!(
-        seen_id.first().map(String::as_str),
-        Some("stripe:evt_w1"),
-        "{seen_id:?}"
-    );
-    let all = sqls(&sent);
-    assert!(
-        all.iter()
-            .any(|s| s.starts_with("update checkouts set status = 'approved'")),
-        "{all:#?}"
-    );
-    assert!(
-        all.iter()
-            .any(|s| s.starts_with("insert into payment_events")),
-        "a prepaid sale is booked"
-    );
-    let linked = args_of(&sent, "insert or ignore into provider_objects");
-    assert!(
-        linked.iter().any(|a| a == "cs_a" || a == "pi_w1"),
-        "{linked:?}"
-    );
-    let shown = format!("{all:?}{:?}", sent.lock().unwrap());
-    assert!(
-        !shown.contains("payer@example.com"),
-        "nothing of the payer is stored"
-    );
-}
-
 /// TESTREVIEW27 (money): a session the provider says was paid with less than the checkout asks,
 /// or in another currency, approves nothing - no approval, no sale booked, the shortfall on
 /// record. Before, the provider's amount was never compared, and an underpaid session approved
@@ -634,131 +591,6 @@ fn a_webhook_that_does_not_verify_records_nothing_and_gets_the_provider_s_status
     );
 }
 
-#[test]
-fn an_event_seen_before_changes_nothing() {
-    let pending = row("pending", "stripe", "card", false);
-    let (svc, sent, _) = server(
-        vec![
-            (
-                "from webhook_events where event_id",
-                vec![vec![("seen", json!(1))]],
-            ),
-            ("where provider = ? and provider_ref", vec![pending]),
-        ],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("checkout.session.completed", completed()), T0));
-    let body = body_of(&r);
-    assert_eq!(
-        (r.status, body["duplicates"].as_i64()),
-        (200, Some(1)),
-        "{body}"
-    );
-    assert!(!sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts set status")));
-    // TESTREVIEW27 (provider_routes_tests.rs:590): nothing at all is written for it - no link,
-    // no mandate, no tax evidence, no note - only the seen-check's table and read
-    let written: Vec<String> = sqls(&sent)
-        .into_iter()
-        .filter(|s| {
-            let s = s.trim_start().to_ascii_lowercase();
-            ["insert", "update", "delete"]
-                .iter()
-                .any(|w| s.starts_with(w))
-        })
-        .collect();
-    assert!(written.is_empty(), "a seen event wrote: {written:#?}");
-}
-
-#[test]
-fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
-    let approved = row("approved", "stripe", "card", false);
-    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
-                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
-    let (svc, sent, _) = server(
-        vec![
-            (
-                "where provider = ? and provider_ref",
-                vec![approved.clone()],
-            ),
-            (
-                "from provider_objects po join checkouts",
-                vec![approved.clone()],
-            ),
-            (
-                "from refund_requests where checkout_id",
-                vec![vec![("asked", json!(1))]],
-            ),
-            // an earlier reversal of the same checkout: a repeat would stop its mandate
-            (
-                "select count(*) as n from payment_events pe join checkouts",
-                vec![vec![("n", json!(1))]],
-            ),
-        ],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let reversal = args_of(
-        &sent,
-        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
-    );
-    assert!(reversal.contains(&"refund".to_string()), "{reversal:?}");
-    assert!(
-        reversal
-            .iter()
-            .any(|a| a.starts_with("refunded on the operator's request")),
-        "handled, not open: {reversal:?}"
-    );
-    assert!(
-        !reversal.iter().any(|a| a.contains("stop issuing")),
-        "an own refund is no repeat: {reversal:?}"
-    );
-}
-
-#[test]
-fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once() {
-    let approved = row("approved", "stripe", "card", false);
-    let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
-                         "payment_intent": "pi_w1", "reason": "fraudulent"});
-    let (svc, sent, _) = server(
-        vec![(
-            "from provider_objects po join checkouts",
-            vec![approved.clone()],
-        )],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("charge.dispute.created", dispute.clone()), T0));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let reversal = args_of(
-        &sent,
-        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
-    );
-    assert!(
-        reversal.contains(&"chargeback".to_string()) && reversal.contains(&"du_1".to_string()),
-        "{reversal:?}"
-    );
-    assert!(sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts set status = 'reversed'")));
-    // the same dispute from another event (a read-back): counted before, nothing again
-    let (svc, sent, _) = server(
-        vec![
-            ("from provider_objects po join checkouts", vec![approved]),
-            (
-                "and kind = ? and provider_ref = ?",
-                vec![vec![("seen", json!(1))]],
-            ),
-        ],
-        vec![],
-    );
-    ready(svc.handle(stripe_hook("charge.dispute.created", dispute), T0));
-    assert!(!sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts set status = 'reversed'")));
-}
-
 /// Stripe promises no order between events: a dispute may arrive before the completion of the
 /// checkout it disputes, when nothing links its PaymentIntent to the checkout yet. The dispute
 /// finds the checkout through the PaymentIntent's own record (its metadata names our reference)
@@ -822,47 +654,6 @@ fn a_dispute_that_arrives_before_its_checkout_completed_keeps_the_checkout_from_
     assert!(
         !all.iter().any(|s| s.contains("'paid'")),
         "a disputed checkout books a sale: {all:#?}"
-    );
-}
-
-#[test]
-fn a_recurring_month_is_paid_once_per_invoice() {
-    let approved = row("approved", "stripe", "card", true);
-    let invoice = json!({"id": "in_1", "object": "invoice", "amount_paid": 599, "billing_reason": "subscription_cycle",
-                         "parent": {"subscription_details": {"subscription": "sub_1", "metadata": {"provider_ref": REF}}}});
-    let (svc, sent, _) = server(
-        vec![(
-            "where provider = ? and provider_ref",
-            vec![approved.clone()],
-        )],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("invoice.paid", invoice.clone()), T0));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert!(sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts set months = months + 1")));
-    let paid = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)");
-    assert!(
-        paid.contains(&"in_1".to_string()) && paid.contains(&"599".to_string()),
-        "{paid:?}"
-    );
-    let (svc, sent, _) = server(
-        vec![
-            ("where provider = ? and provider_ref", vec![approved]),
-            (
-                "kind = 'paid' and provider_ref",
-                vec![vec![("seen", json!(1))]],
-            ),
-        ],
-        vec![],
-    );
-    ready(svc.handle(stripe_hook("invoice.paid", invoice), T0));
-    assert!(
-        !sqls(&sent)
-            .iter()
-            .any(|s| s.starts_with("update checkouts set months")),
-        "counted before"
     );
 }
 
@@ -1061,59 +852,6 @@ fn abandoning_expires_the_provider_session_and_then_the_checkout() {
     assert!(!sqls(&sent)
         .iter()
         .any(|s| s.starts_with("update checkouts set status = 'expired'")));
-}
-
-/// An abandon named by its idempotency key keeps its answer with the checkout's expiry: asked
-/// again after that answer was lost, it gets the same answer and asks the provider nothing.
-#[test]
-fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
-    use crate::grant_tests::{keyed, plain, KEY};
-    let pending = row("pending", "stripe", "card", false);
-    let (svc, sent, _) = server(
-        vec![("select * from checkouts where id", vec![pending.clone()])],
-        vec![(
-            "cs_a/expire",
-            200,
-            json!({"id": "cs_a", "status": "expired"}),
-        )],
-    );
-    let abandon = || keyed(post("/v1/checkout/ck_routes/abandon", "{}"), KEY);
-    let r = ready(svc.handle(abandon(), T0));
-    let first = body_of(&r);
-    assert_eq!(
-        (r.status, first["status"].as_str()),
-        (200, Some("expired")),
-        "{first}"
-    );
-    let insert = sent
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|s| {
-            s["sql"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with("insert into idempotent_answers")
-        })
-        .cloned()
-        .expect("the answer is kept with the expiry");
-    let kept: Row = vec![
-        ("answer", plain(&insert["args"][3])),
-        ("mac", plain(&insert["args"][4])),
-    ];
-    let (svc, sent, seen) = server(
-        vec![
-            ("from idempotent_answers where", vec![kept]),
-            ("select * from checkouts where id", vec![pending]),
-        ],
-        vec![],
-    );
-    let r = ready(svc.handle(abandon(), T0 + 60));
-    assert_eq!((r.status, body_of(&r)), (200, first));
-    assert!(seen.lock().unwrap().is_empty(), "no provider asked");
-    assert!(!sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts")));
 }
 
 #[test]
@@ -2502,99 +2240,10 @@ fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kep
     }
 }
 
-/// A monthly plan's stored checkout debited from mandate `MD1`.
-fn plan_on_mandate() -> Row {
-    let mut plan = row("approved", "stripe", "sepa_debit", true);
-    for (column, value) in plan.iter_mut() {
-        if *column == "mandate_ref" {
-            *value = json!("MD1");
-        }
-    }
-    plan
-}
-
 const REVERSAL_INSERT: &str =
     "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)";
 const NO_MONEY_INSERT: &str =
     "insert into payment_events(at, checkout_id, kind, amount_cents, reason)";
-
-#[test]
-fn a_second_chargeback_on_a_mandate_stops_it_and_no_month_or_token_follows() {
-    let dispute = json!({"id": "du_2", "object": "dispute", "amount": 599, "charge": "ch_2",
-                         "payment_intent": "pi_w1", "reason": "fraudulent"});
-    let action_after = |earlier: i64| {
-        let (svc, sent, _) = server(
-            vec![
-                (
-                    "from provider_objects po join checkouts",
-                    vec![plan_on_mandate()],
-                ),
-                (
-                    "select count(*) as n from payment_events pe join checkouts",
-                    vec![vec![("n", json!(earlier))]],
-                ),
-            ],
-            vec![],
-        );
-        let r = ready(svc.handle(stripe_hook("charge.dispute.created", dispute.clone()), T0));
-        assert_eq!(r.status, 200, "{}", body_of(&r));
-        let reversal = args_of(&sent, REVERSAL_INSERT);
-        assert!(reversal.contains(&"chargeback".to_string()), "{reversal:?}");
-        reversal.contains(&crate::payments::STOP_MANDATE.to_string())
-    };
-    assert!(
-        !action_after(0),
-        "the first reversal stays open for the operator"
-    );
-    assert!(action_after(1), "a repeat on the same mandate stops it");
-    // the stopped mandate's next renewal: the month is declined, never credited
-    let invoice = json!({"id": "in_2", "object": "invoice", "amount_paid": 599, "billing_reason": "subscription_cycle",
-                         "parent": {"subscription_details": {"subscription": "sub_1", "metadata": {"provider_ref": REF}}}});
-    let (svc, sent, _) = server(
-        vec![
-            (
-                "where provider = ? and provider_ref",
-                vec![plan_on_mandate()],
-            ),
-            (
-                "select 1 as stopped from payment_events",
-                vec![vec![("stopped", json!(1))]],
-            ),
-        ],
-        vec![],
-    );
-    let r = ready(svc.handle(stripe_hook("invoice.paid", invoice.clone()), T0));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let declined = args_of(&sent, NO_MONEY_INSERT);
-    assert!(
-        declined.contains(&"declined".to_string())
-            && declined.contains(&"mandate stopped".to_string()),
-        "{declined:?}"
-    );
-    let all = sqls(&sent);
-    assert!(
-        !all.iter()
-            .any(|s| s.starts_with("update checkouts set months")),
-        "no month is credited: {all:#?}"
-    );
-    assert!(
-        !all.iter()
-            .any(|s| s.starts_with("insert") && s.contains("'paid'")),
-        "no sale is booked: {all:#?}"
-    );
-    // the same renewal on a mandate that runs is credited (the stop above is what refused it)
-    let (svc, sent, _) = server(
-        vec![(
-            "where provider = ? and provider_ref",
-            vec![plan_on_mandate()],
-        )],
-        vec![],
-    );
-    ready(svc.handle(stripe_hook("invoice.paid", invoice), T0));
-    assert!(sqls(&sent)
-        .iter()
-        .any(|s| s.starts_with("update checkouts set months = months + 1")));
-}
 
 #[test]
 fn a_failed_renewal_debit_reverses_only_a_credited_month() {
@@ -3550,4 +3199,155 @@ fn a_webhook_signed_for_another_provider_or_without_its_whole_header_records_not
     ));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     assert_eq!(months_of(&db).as_deref(), Some("2"));
+}
+
+// ---- the once-tests on Turso's SQL (TESTREVIEW27 lib.rs:1500: moved off the script) ----------
+
+/// A signed Stripe event approves the checkout its reference names, once: delivered again (the
+/// provider's retry), one approval, one drive handed out, one sale, one note; the session and its
+/// PaymentIntent linked to the checkout; the payer's email stored in no table. The script
+/// checked the statements one delivery sent; here the rows two deliveries left.
+#[test]
+fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    for at in [T0, T0 + 60] {
+        let r = ready(svc.handle(
+            stripe_event("evt_w1", "checkout.session.completed", completed()),
+            at,
+        ));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    }
+    let status = db.column("select status from checkouts where id = 'ck_routes'");
+    assert_eq!(status[0].as_deref(), Some("approved"));
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "one sale");
+    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
+    assert_eq!(db.count("from drive_pool"), 0);
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_w1'"),
+        1,
+        "noted once"
+    );
+    assert!(
+        db.count("from provider_objects where checkout_id = 'ck_routes' and object_id in ('cs_a', 'pi_w1')") >= 1,
+        "the session or its PaymentIntent linked"
+    );
+    assert_eq!(
+        db.tables_holding("payer@example.com"),
+        Vec::<String>::new(),
+        "nothing of the payer is stored"
+    );
+}
+
+/// An event noted before changes nothing: answered as a duplicate, and not one row of the
+/// database changes - no link, no mandate, no tax evidence, no note.
+#[test]
+fn an_event_seen_before_changes_nothing() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    db.exec(&format!(
+        "insert into webhook_events(event_id, day) values('stripe:evt_w1', {})",
+        T0.div_euclid(86_400)
+    ));
+    let before = db.changes();
+    let r = ready(svc.handle(
+        stripe_event("evt_w1", "checkout.session.completed", completed()),
+        T0,
+    ));
+    let body = body_of(&r);
+    assert_eq!((r.status, body["duplicates"].as_i64()), (200, Some(1)), "{body}");
+    assert_eq!(db.changes(), before, "a seen event wrote");
+    let status = db.column("select status from checkouts where id = 'ck_routes'");
+    assert_eq!(status[0].as_deref(), Some("pending"));
+}
+
+/// A refund the operator asked for (`azctl payments refund`) is handled at once - its own
+/// decision, never a repeat - so it stops no mandate though the checkout was reversed before;
+/// the same refund nobody asked for is the repeat that stops it (the control).
+#[test]
+fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
+    let action = |asked: bool| {
+        let (svc, db) = sqlite_server();
+        checkout_row(&db, "approved", false);
+        // an earlier reversal of the same checkout: a repeat would stop its mandate
+        db.exec(&format!(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values({}, 'ck_routes', 'chargeback', 1000, 'du_0')",
+            T0 - 86_400
+        ));
+        if asked {
+            db.exec(&format!(
+                "insert into refund_requests(checkout_id, payment, cents, day) values('ck_routes', 'pi_w1', 5999, {})",
+                T0.div_euclid(86_400)
+            ));
+        }
+        let r = ready(svc.handle(stripe_event("evt_re", "refund.created", refund()), T0));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        let refunds = db.column("select action from payment_events where kind = 'refund'");
+        assert_eq!(refunds.len(), 1, "one refund recorded: {refunds:?}");
+        refunds[0].clone().unwrap_or_default()
+    };
+    assert_eq!(
+        action(true),
+        crate::payments::REFUNDED_ON_REQUEST,
+        "handled, not open, no stop"
+    );
+    assert_eq!(
+        action(false),
+        crate::payments::STOP_MANDATE,
+        "the control: a repeat nobody asked for stops the mandate"
+    );
+}
+
+/// A dispute finds its checkout through the PaymentIntent the approval linked and reverses it,
+/// once: the same dispute from another event (a read-back) records nothing again.
+#[test]
+fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", false);
+    db.exec(&format!(
+        "insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', 'pi_w1', 'ck_routes', {})",
+        T0.div_euclid(86_400)
+    ));
+    for (event, at) in [("evt_du", T0), ("evt_du_read_back", T0 + 60)] {
+        let r = ready(svc.handle(stripe_event(event, "charge.dispute.created", dispute()), at));
+        assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+    }
+    assert_eq!(
+        db.count("from payment_events where kind = 'chargeback' and provider_ref = 'du_1'"),
+        1,
+        "reversed once"
+    );
+    let status = db.column("select status from checkouts where id = 'ck_routes'");
+    assert_eq!(status[0].as_deref(), Some("reversed"));
+}
+
+/// An abandon whose answer was lost, asked again with its key, gets its first answer - the
+/// provider not asked again, the checkout not written again.
+#[test]
+fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
+    use crate::grant_tests::{keyed, KEY};
+    let (_, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    db.exec("update checkouts set provider_session = 'cs_a', claim_key = null where id = 'ck_routes'");
+    let seen: Seen = Arc::default();
+    let http = Api {
+        answers: vec![("cs_a/expire", 200, json!({"id": "cs_a", "status": "expired"}))],
+        seen: seen.clone(),
+    };
+    let cfg = crate::tests::service(false).config();
+    let client = azlin_proto::hrana::Client::new(db.clone(), "http://127.0.0.1:1", None);
+    let list = Providers::build(keys(), false, BASE).expect("the providers");
+    let svc = Service::new(client, cfg).with_providers(list, Some(Box::new(http)));
+    let abandon = || keyed(post("/v1/checkout/ck_routes/abandon", "{}"), KEY);
+    let r = ready(svc.handle(abandon(), T0));
+    let first = body_of(&r);
+    assert_eq!((r.status, first["status"].as_str()), (200, Some("expired")), "{first}");
+    assert_eq!(db.count("from idempotent_answers"), 1, "the answer kept with the expiry");
+    let asked = seen.lock().unwrap().len();
+    let before = db.changes();
+    let r = ready(svc.handle(abandon(), T0 + 60));
+    assert_eq!((r.status, body_of(&r)), (200, first));
+    assert_eq!(seen.lock().unwrap().len(), asked, "no provider asked again");
+    assert_eq!(db.changes(), before, "nothing written again");
 }
