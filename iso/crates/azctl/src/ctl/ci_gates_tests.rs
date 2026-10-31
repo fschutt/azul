@@ -296,3 +296,192 @@ fn c29_the_workers_formatting_is_checked() {
         "{workers}"
     );
 }
+
+/// The non-test sources of the iso crates and of AzCtl, as tokens without their test items.
+fn shipped_tokens() -> Vec<(PathBuf, Vec<azlin_proto::pins::source::Tok>)> {
+    use azlin_proto::pins::source;
+    let mut out = Vec::new();
+    let mut stack = vec![repo().join("iso/crates"), repo().join("apps/azctl/src")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name != "tests" && name != "target" {
+                    stack.push(p);
+                }
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+                let src = std::fs::read_to_string(&p).unwrap();
+                out.push((p, source::without_tests(&source::lex(&src))));
+            }
+        }
+    }
+    out
+}
+
+/// Each `enum` of `t` with the names at its body's top level (its variants).
+fn enum_variants(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<String>)> {
+    use azlin_proto::pins::source::Tok;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < t.len() {
+        let Some(name) = t[i + 1].ident().filter(|_| t[i].is_ident("enum")) else {
+            i += 1;
+            continue;
+        };
+        let Some(open) = (i + 2..t.len()).find(|&j| t[j].is_punct('{') || t[j].is_punct(';'))
+        else {
+            break;
+        };
+        if !t[open].is_punct('{') {
+            i = open;
+            continue;
+        }
+        let (mut depth, mut k, mut variants) = (0, open, Vec::new());
+        while k < t.len() {
+            match &t[k] {
+                Tok::Punct('{' | '(' | '[') => depth += 1,
+                Tok::Punct('}' | ')' | ']') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Tok::Ident(v) if depth == 1 => {
+                    let before = &t[k - 1];
+                    let after = t.get(k + 1);
+                    let starts =
+                        before.is_punct('{') || before.is_punct(',') || before.is_punct(']');
+                    let ends = after.is_some_and(|a| {
+                        a.is_punct(',')
+                            || a.is_punct('}')
+                            || a.is_punct('(')
+                            || a.is_punct('{')
+                            || a.is_punct('=')
+                    });
+                    if starts && ends {
+                        variants.push(v.clone());
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        out.push((name.to_string(), variants));
+        i = k;
+    }
+    out
+}
+
+/// Each `const ALL: [Type; N] = [...]` (or `static`) of `t`: its type and the `Type::Variant`
+/// names it lists.
+fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 6 < t.len() {
+        let head = (t[i].is_ident("const") || t[i].is_ident("static"))
+            && t[i + 1].is_ident("ALL")
+            && t[i + 2].is_punct(':')
+            && t[i + 3].is_punct('[')
+            && t[i + 5].is_punct(';');
+        let Some(ty) = t[i + 4].ident().filter(|_| head) else {
+            i += 1;
+            continue;
+        };
+        let end = azlin_proto::pins::source::item_end(t, i);
+        let body = &t[i..end];
+        let listed = body
+            .windows(4)
+            .filter(|w| w[0].is_ident(ty) && w[1].is_punct(':') && w[2].is_punct(':'))
+            .filter_map(|w| w[3].ident().map(str::to_string))
+            .collect();
+        out.push((ty.to_string(), listed));
+        i = end;
+    }
+    out
+}
+
+/// `ALL` lists that leave variants out on purpose: (enum, the variants left out, why).
+const ALL_SUBSETS: &[(&str, &[&str], &str)] = &[(
+    "Phase",
+    &["Done"],
+    "disklife::burnin::Phase::ALL is every phase that does work; Done does none",
+)];
+
+/// ARCH27 RF12 (hand-kept lists; STATE_FILES was one): an enum's `ALL` names every variant of the
+/// enum, so a variant added without its line in `ALL` (never walked, never carried, never shown)
+/// fails here. Lists named otherwise are subsets by their name; an `ALL` that leaves a variant out
+/// on purpose says why in ALL_SUBSETS.
+#[test]
+fn rf12_every_all_list_names_every_variant_of_its_enum() {
+    let files = shipped_tokens();
+    let mut enums: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
+    for (p, t) in &files {
+        for (name, variants) in enum_variants(t) {
+            enums.push((p.clone(), name, variants));
+        }
+    }
+    let (mut checked, mut wrong, mut used) = (0, Vec::new(), Vec::new());
+    for (p, t) in &files {
+        for (ty, listed) in all_lists(t) {
+            // the enum of this file, else the one of that name anywhere
+            let found = enums
+                .iter()
+                .filter(|(_, n, v)| *n == ty && !v.is_empty())
+                .min_by_key(|(ep, _, _)| ep != p);
+            let Some((_, _, variants)) = found else {
+                continue;
+            };
+            if listed.is_empty() {
+                continue;
+            }
+            checked += 1;
+            let left: Vec<&String> = variants.iter().filter(|v| !listed.contains(v)).collect();
+            if left.is_empty() {
+                continue;
+            }
+            let excused = ALL_SUBSETS
+                .iter()
+                .position(|(e, out, _)| *e == ty && left.iter().all(|v| out.contains(&v.as_str())));
+            match excused {
+                Some(k) => used.push(k),
+                None => wrong.push(format!("{}: {ty}::ALL leaves out {left:?}", p.display())),
+            }
+        }
+    }
+    assert!(checked >= 20, "the scan read the ALL lists ({checked})");
+    assert!(
+        wrong.is_empty(),
+        "an ALL that misses variants of its enum (add them, or say why in ALL_SUBSETS):\n{}",
+        wrong.join("\n")
+    );
+    for (k, (e, _, _)) in ALL_SUBSETS.iter().enumerate() {
+        assert!(
+            used.contains(&k),
+            "ALL_SUBSETS names {e}, whose ALL is whole now"
+        );
+    }
+}
+
+/// The scan's readers: an enum's variants (with fields, discriminants, attributes) and an ALL's
+/// names.
+#[test]
+fn rf12_the_all_scan_reads_variants_and_lists() {
+    use azlin_proto::pins::source::lex;
+    let t = lex("pub enum E<T> { #[default] A, B(u8), C { x: T }, D = 4 }\nimpl E<u8> { pub const ALL: [E<u8>; 2] = [E::A, E::B(0)]; }\nconst ALL: [E; 3] = [E::A, E::C { x: 1 }, E::D];");
+    assert_eq!(
+        enum_variants(&t),
+        vec![(
+            "E".to_string(),
+            vec!["A".to_string(), "B".into(), "C".into(), "D".into()]
+        )]
+    );
+    // `[E<u8>; 2]` is no plain `[Type; N]`: only the second list is read
+    assert_eq!(
+        all_lists(&t),
+        vec![(
+            "E".to_string(),
+            vec!["A".to_string(), "C".into(), "D".into()]
+        )]
+    );
+}
