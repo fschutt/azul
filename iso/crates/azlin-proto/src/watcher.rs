@@ -854,6 +854,52 @@ pub async fn mark_sent<H: HttpPost>(
     db.execute_many(&stmts).await.map(|_| ())
 }
 
+/// How long a cron run gives the daily CT check (crt.sh, every domain): a source that hangs is
+/// dropped then, and tried again next day.
+pub const CT_DEADLINE_SECS: u64 = 60;
+
+/// `work`, unless `timer` ends first: then None (the work is dropped).
+pub async fn before<T>(
+    work: impl std::future::Future<Output = T>,
+    timer: impl std::future::Future<Output = ()>,
+) -> Option<T> {
+    use std::task::Poll;
+    let mut work = std::pin::pin!(work);
+    let mut timer = std::pin::pin!(timer);
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(v) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(v));
+        }
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// One cron run of a watcher host, in the order that keeps the pages and the dead-man switch
+/// independent of crt.sh (ARCH27 K7-9: the CT check ran first, without a deadline, so a crt.sh
+/// that hung held the rules and the ping until the runtime killed the run, and healthchecks.io
+/// paged "watcher dead" while real pages waited): the rules and their notices (`rules`, whether
+/// the run was healthy), then the ping with that outcome, then the daily CT check, which `timer`
+/// bounds. The CT check's outcome, None when the timer ended it. A certificate it finds pages
+/// through the rules on the next run.
+pub async fn scheduled_run<T, P: std::future::Future<Output = ()>>(
+    rules: impl std::future::Future<Output = bool>,
+    ping: impl FnOnce(bool) -> P,
+    ct: impl std::future::Future<Output = T>,
+    timer: impl std::future::Future<Output = ()>,
+) -> Option<T> {
+    let ok = rules.await;
+    ping(ok).await;
+    before(ct, timer).await
+}
+
 #[cfg(test)]
 #[path = "tests/watcher_rows_tests.rs"]
 mod rows_tests;
+
+#[cfg(test)]
+#[path = "tests/watcher_run_tests.rs"]
+mod run_tests;

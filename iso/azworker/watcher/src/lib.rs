@@ -29,8 +29,8 @@ use azlin_proto::alerts::{self, Notice, SecondMode};
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::watcher;
 use worker::{
-    console_error, console_log, event, Context, Env, Fetch, Headers, Method, Request, RequestInit,
-    Response, Result, ScheduleContext, ScheduledEvent, SendEmailBuilder,
+    console_error, console_log, event, Context, Delay, Env, Fetch, Headers, Method, Request,
+    RequestInit, Response, Result, ScheduleContext, ScheduledEvent, SendEmailBuilder,
 };
 
 struct WorkerHttp;
@@ -239,8 +239,9 @@ async fn ping(env: &Env, ok: bool) {
 
 /// The daily CT check (`azlin_proto::ct`): crt.sh's unexpired certificates for each of our
 /// domains into `ct_certs`, ours and the ones logged before the first look marked known. An
-/// unknown one pages `cert-unknown` through the rules on this run. A failure leaves `last_run`
-/// alone, so the next run tries again; it is logged, and the pings stay as the rules decide.
+/// unknown one pages `cert-unknown` through the rules on the next run (the check runs after the
+/// rules and the ping, under a deadline). A failure or a timeout leaves `last_run` alone, so a
+/// later run tries again; it is logged, and the pings stay as the rules decide.
 async fn ct_check(env: &Env) -> std::result::Result<(), String> {
     use azlin_proto::ct;
     let db = db(env)?;
@@ -286,20 +287,30 @@ async fn ct_check(env: &Env) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The rules and the ping first, then the CT check under its deadline
+/// (`watcher::scheduled_run`): crt.sh hanging never holds a page or the dead-man ping (K7-9).
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
-    if let Err(e) = ct_check(&env).await {
-        console_error!("watcher: CT check: {e}");
-    }
-    let ok = match run(&env).await {
-        Ok(all_sent) => all_sent,
-        Err(e) => {
-            console_error!("watcher: {e}");
-            false
+    let rules = async {
+        match run(&env).await {
+            Ok(all_sent) => all_sent,
+            Err(e) => {
+                console_error!("watcher: {e}");
+                false
+            }
         }
     };
-    ping(&env, ok).await;
+    let deadline = Delay::from(std::time::Duration::from_secs(watcher::CT_DEADLINE_SECS));
+    let ct = watcher::scheduled_run(rules, |ok| ping(&env, ok), ct_check(&env), deadline).await;
+    match ct {
+        Some(Ok(())) => {}
+        Some(Err(e)) => console_error!("watcher: CT check: {e}"),
+        None => console_error!(
+            "watcher: CT check: no answer within {} s; tried again on the next run",
+            watcher::CT_DEADLINE_SECS
+        ),
+    }
 }
 
 #[event(fetch)]
