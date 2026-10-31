@@ -41,9 +41,9 @@ impl Env {
         }
     }
 
-    /// `name` checked once, where a run takes it: letters, digits, `-` and `_`, at most 32, and no
-    /// other spelling of a built-in name (`Live`, `LIVE`), which would act as a trial with live's
-    /// intent.
+    /// `name` checked once, where a run takes it: letters, digits, `-` and `_`, at most 32, no
+    /// other spelling of a built-in name (`Live`, `LIVE`), and no other name that says production
+    /// (`prod`, `live-eu`): any of them would act as a trial with live's intent.
     pub fn parse(name: &str) -> Result<Env, String> {
         let ok = !name.is_empty()
             && name.len() <= 32
@@ -59,6 +59,19 @@ impl Env {
             if name != builtin && name.eq_ignore_ascii_case(builtin) {
                 return Err(format!("environment {name:?}: write it {builtin}"));
             }
+        }
+        // an environment ctl.toml adds acts as a trial: a name that says production would get
+        // none of live's guards (the confirm, the audit row, the refused stand-ins)
+        let says_production = name
+            .to_ascii_lowercase()
+            .split(['-', '_'])
+            .map(|t| t.trim_end_matches(|c: char| c.is_ascii_digit()).to_string())
+            .any(|t| t == LIVE || t.starts_with("prod"));
+        if name != LIVE && says_production {
+            return Err(format!(
+                "environment {name:?}: production is the environment named live (only it gets \
+                 live's guards); name another environment otherwise"
+            ));
         }
         Ok(Env::of(name))
     }

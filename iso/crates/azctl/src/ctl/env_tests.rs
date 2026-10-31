@@ -35,6 +35,27 @@ fn k10_env_a_name_that_only_looks_like_a_built_in_one_is_refused_where_the_run_t
     }
 }
 
+/// K10 (TESTREVIEW27 ui_tests.rs:18): an environment ctl.toml adds acts as a trial, so a name that
+/// says production (and would get none of live's guards, the GUI's LIVE warning included) is
+/// refused where the run takes it; production is the one named live.
+#[test]
+fn k10_env_a_production_name_other_than_live_is_refused() {
+    for bad in [
+        "prod",
+        "production",
+        "live2",
+        "live-eu",
+        "eu-prod",
+        "Prod_1",
+    ] {
+        let e = Env::parse(bad).expect_err(bad);
+        assert!(e.contains("named live"), "{bad}: {e}");
+    }
+    for ok in ["staging", "trial-2", "eu-west", "delivery"] {
+        assert_eq!(Env::parse(ok), Ok(Env::Trial), "{ok}");
+    }
+}
+
 fn io() -> crate::Io {
     crate::Io::new(std::io::sink(), std::io::sink())
 }
