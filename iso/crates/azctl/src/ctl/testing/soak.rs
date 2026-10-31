@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::json;
 
+use super::super::dev::{self, DevNode};
 use super::dev_helpers::{self as dh, DevView, Proxy};
 use super::invariants::Resources;
 use super::load::{LoadGen, LoadOpts};
@@ -66,6 +67,11 @@ pub struct FaultRec {
     pub events: Vec<&'static str>,
     /// It did leave them (filled in at the end).
     pub reported: bool,
+    /// The injection took (a disk fault the node accepted, a kill that found its process).
+    pub injected: bool,
+    /// What proves it changed something (a disk fault's changed I/Os, a process gone, a proxy
+    /// rule's hits); None when nothing shows that it did.
+    pub fired: Option<String>,
 }
 
 /// What a soak found.
@@ -87,6 +93,11 @@ pub struct SoakReport {
     /// Faults that left none of their events.
     pub silent: Vec<String>,
     pub max_rss: u64,
+    /// Resource samples taken (none: the memory check had nothing to judge).
+    pub rss_samples: u64,
+    /// Compare-and-swaps that applied, over every window's history (none: the linearizability
+    /// check judged an empty history).
+    pub cas_applied: u64,
     pub fd_growth: Vec<String>,
     /// "ok" or "failed".
     pub verdict: String,
@@ -175,11 +186,18 @@ async fn monkey(
         else {
             return;
         };
-        let disks = sv::disk_labels(&node).await;
-        let disk = disks
-            .get(1 + rng.below(disks.len().saturating_sub(1) as u64) as usize)
-            .cloned()
-            .unwrap_or_else(|| "azlin-data0".into());
+        // a data disk besides the first; none when the node does not say (a disk fault then is
+        // not injected, not one on a made-up label)
+        let target_disk = match sv::disk_labels(&node).await {
+            Ok(disks) => disks
+                .get(1 + rng.below(disks.len().saturating_sub(1) as u64) as usize)
+                .cloned(),
+            Err(e) => {
+                say!("  soak: the disks of {}: {e}", node.name);
+                None
+            }
+        };
+        let disk = target_disk.clone().unwrap_or_else(|| "no disk".into());
         let pick = MENU[rng.below(MENU.len() as u64) as usize];
         let secs = 30 + rng.below(240);
         let mut rec = FaultRec {
@@ -189,8 +207,18 @@ async fn monkey(
             secs,
             events: pick.events(),
             reported: false,
+            injected: false,
+            fired: None,
         };
-        let fault_disk = |f: serde_json::Value| sv::disk_fault(&node, &disk, f);
+        let fault_disk = |f: serde_json::Value| {
+            let (node, d) = (&node, target_disk.clone());
+            async move {
+                match d {
+                    Some(d) => sv::disk_fault(node, &d, f).await,
+                    None => Err("no data disk to fault".to_string()),
+                }
+            }
+        };
         let result: Result<(), String> = match pick {
             Monkey::DiskLatency => {
                 rec.what = format!("{disk}: latency");
@@ -212,14 +240,10 @@ async fn monkey(
                 rec.what = format!("{disk}: 5 bit flips on read");
                 fault_disk(json!({"bitflip_reads": 5})).await
             }
-            Monkey::KillNode => {
-                dh::kill_node(&node, true);
-                Ok(())
-            }
+            Monkey::KillNode => dh::kill_node(&node, true).map(|_| ()),
             Monkey::FreezeNode => {
                 rec.secs = 5 + rng.below(10);
-                dh::signal_node(&node, "STOP");
-                Ok(())
+                dh::signal_node(&node, "STOP").map(|_| ())
             }
             Monkey::PowerCut => {
                 // without tracking the cut takes only what lying disks wrote; it still cuts
@@ -227,13 +251,14 @@ async fn monkey(
                     say!("  soak: tracking unsynced writes on {}: {e}", node.name);
                 }
                 tokio::time::sleep(Duration::from_secs(5)).await;
-                // the node dies without answering: a transport error is the expected reply
+                // the node dies without answering: a transport error is the expected reply, and
+                // its process gone is the proof
                 let _ = dh::set_fault(
                     &node,
                     json!({"power_cut": {"torn_tail": rng.below(2) == 0, "seed": rng.next()}}),
                 )
                 .await;
-                Ok(())
+                wait_gone(&node, Duration::from_secs(30)).await
             }
             Monkey::ClockJump => {
                 let by = if rng.below(2) == 0 { 300 } else { -300 };
@@ -242,8 +267,7 @@ async fn monkey(
             }
             Monkey::SqldDown => {
                 rec.node = "control plane".into();
-                dh::stop_sqld();
-                Ok(())
+                dh::stop_sqld().map(|_| ())
             }
             Monkey::LossyLinks => match &proxy {
                 Some(p) => {
@@ -262,18 +286,66 @@ async fn monkey(
                 }
             },
         };
+        rec.injected = result.is_ok();
         if let Err(e) = &result {
             rec.what = format!("{} (not injected: {e})", rec.what);
             rec.events.clear();
         }
         say!("  soak: {} on {} for {} s", rec.what, rec.node, rec.secs);
+        let stopped = sleep_or_stop(Duration::from_secs(rec.secs), &stop).await;
+        if rec.injected {
+            rec.fired = fired(&node, target_disk.as_deref(), pick, proxy.as_deref()).await;
+        }
         log.lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(rec.clone());
-        let stopped = sleep_or_stop(Duration::from_secs(rec.secs), &stop).await;
         heal(&dev, &node, pick, proxy.as_deref()).await;
         if stopped {
             return;
+        }
+    }
+}
+
+/// Waits until `node`'s process is gone, at most `limit`: a power cut's proof.
+async fn wait_gone(node: &DevNode, limit: Duration) -> Result<(), String> {
+    let pid = dh::node_pid(node).ok_or_else(|| format!("{}: no pid file", node.name))?;
+    let until = Instant::now() + limit;
+    while dev::pid_alive(pid) {
+        if Instant::now() > until {
+            return Err(format!("{} still runs {} s after the cut", node.name, limit.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Ok(())
+}
+
+/// What shows that an injected fault changed something, read before it is healed: the disk
+/// fault's changed I/Os, the proxy rules' hits; a kill, a cut, a freeze and a stopped control
+/// plane proved themselves when they were injected.
+async fn fired(
+    node: &DevNode,
+    disk: Option<&str>,
+    pick: Monkey,
+    proxy: Option<&Proxy>,
+) -> Option<String> {
+    match pick {
+        Monkey::DiskLatency
+        | Monkey::DiskEio
+        | Monkey::DiskRemoved
+        | Monkey::DiskFull
+        | Monkey::DiskBitflipReads => {
+            let disk = disk?;
+            let st = dh::node_status(node).await.ok()?;
+            let hits = st.fault_state.disks.get(disk)?.hits;
+            (hits > 0).then(|| format!("{hits} I/Os of {disk} changed"))
+        }
+        Monkey::KillNode | Monkey::PowerCut => Some("its process was gone".into()),
+        Monkey::FreezeNode => Some("SIGSTOP reached its process".into()),
+        Monkey::SqldDown => Some("sqld was stopped".into()),
+        Monkey::ClockJump => Some("the node took the offset".into()),
+        Monkey::LossyLinks => {
+            let hits: u64 = proxy?.status().await.ok()?.hits.values().sum();
+            (hits > 0).then(|| format!("{hits} connections shaped"))
         }
     }
 }
@@ -294,7 +366,7 @@ async fn sleep_or_stop(d: Duration, stop: &AtomicBool) -> bool {
 /// plane started, the proxy cleared.
 async fn heal(
     dev: &DevView,
-    node: &super::super::dev::DevNode,
+    node: &DevNode,
     pick: Monkey,
     proxy: Option<&Proxy>,
 ) {
@@ -304,7 +376,11 @@ async fn heal(
                 say!("  soak: restarting {}: {e:#}", node.name);
             }
         }
-        Monkey::FreezeNode => dh::signal_node(node, "CONT"),
+        Monkey::FreezeNode => {
+            if let Err(e) = dh::signal_node(node, "CONT") {
+                say!("  soak: thawing {}: {e}", node.name);
+            }
+        }
         Monkey::SqldDown => {
             if let Err(e) = dh::start_sqld() {
                 say!("  soak: starting sqld: {e:#}");
@@ -312,7 +388,9 @@ async fn heal(
         }
         Monkey::LossyLinks => {
             if let Some(p) = proxy {
-                p.clear().await;
+                if let Err(e) = p.clear().await {
+                    say!("  soak: clearing the proxy: {e}");
+                }
             }
         }
         _ => {}
@@ -413,6 +491,14 @@ pub async fn run(
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        report.cas_applied += histories
+            .values()
+            .flatten()
+            .filter(|e| {
+                matches!(e.op, super::linearizability::Op::Cas { .. })
+                    && matches!(e.outcome, super::linearizability::Outcome::Ok(_))
+            })
+            .count() as u64;
         for (key, events) in &histories {
             if let Err(e) = super::linearizability::check(events, None) {
                 report
@@ -466,7 +552,8 @@ pub async fn run(
             );
         }
     }
-    dh::clear_faults(dev).await;
+    let cleared = dh::clear_faults(dev).await;
+    suite.add("the monkey's faults are cleared", started, cleared);
     let healthy = super::invariants::wait_healthy(dev, Duration::from_secs(300)).await;
     suite.add(
         "every node healthy after the monkey stopped",
@@ -515,6 +602,7 @@ pub async fn run(
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     report.max_rss = samples.iter().map(|s| s.1).max().unwrap_or(0);
+    report.rss_samples = samples.len() as u64;
     for n in &dev.nodes {
         let fds: Vec<u64> = samples
             .iter()
@@ -560,21 +648,78 @@ pub async fn run(
             },
         );
     }
+    for (what, verdict) in judged(&report, o.faults) {
+        suite.add(what, started, verdict);
+    }
+    report.verdict = if suite.failed() == 0 { "ok" } else { "failed" }.into();
+    (suite, report)
+}
+
+/// The checks a soak's report must pass besides its problem lists: something was acknowledged
+/// and re-read, few operations failed, a compare-and-swap applied, memory was sampled and stayed
+/// bounded, and with the monkey on at least one fault an hour proved it fired. Each fails on an
+/// empty observation (TESTREVIEW27 a_soak_with_nothing_acknowledged_or_injected_fails).
+fn judged(r: &SoakReport, faults: bool) -> Vec<(&'static str, Result<String, String>)> {
+    let mut out = Vec::new();
+    out.push((
+        "objects were acknowledged and read back",
+        if r.acked > 0 && r.reverified > 0 {
+            Ok(format!("{} acknowledged, {} re-reads", r.acked, r.reverified))
+        } else {
+            Err(format!("{} acknowledged, {} re-reads", r.acked, r.reverified))
+        },
+    ));
+    out.push((
+        "fewer than 5 % of the operations failed",
+        if r.ops > 0 && r.failed_ops.saturating_mul(20) < r.ops {
+            Ok(format!("{} of {} failed", r.failed_ops, r.ops))
+        } else {
+            Err(format!("{} of {} failed", r.failed_ops, r.ops))
+        },
+    ));
+    out.push((
+        "the CAS histories hold applied swaps",
+        if r.cas_applied > 0 {
+            Ok(format!("{} applied", r.cas_applied))
+        } else {
+            Err("no compare-and-swap applied: the linearizability check judged nothing".into())
+        },
+    ));
     let rss_cap = 3u64 << 30;
-    suite.add(
+    out.push((
         "memory stayed bounded",
-        started,
-        if report.max_rss < rss_cap {
-            Ok(azinit::util::human_bytes(report.max_rss))
+        if r.rss_samples == 0 {
+            Err("no resource sample was taken".into())
+        } else if r.max_rss < rss_cap {
+            Ok(format!(
+                "{} at most over {} samples",
+                azinit::util::human_bytes(r.max_rss),
+                r.rss_samples
+            ))
         } else {
             Err(format!(
                 "RSS reached {}",
-                azinit::util::human_bytes(report.max_rss)
+                azinit::util::human_bytes(r.max_rss)
             ))
         },
-    );
-    report.verdict = if suite.failed() == 0 { "ok" } else { "failed" }.into();
-    (suite, report)
+    ));
+    if faults {
+        let hours = (r.minutes / 60).max(1);
+        let proved = r.faults.iter().filter(|f| f.fired.is_some()).count() as u64;
+        out.push((
+            "the monkey's faults fired, at least one an hour",
+            if proved >= hours {
+                Ok(format!("{proved} of {} proved", r.faults.len()))
+            } else {
+                Err(format!(
+                    "{proved} of {} faults proved they fired over {} min",
+                    r.faults.len(),
+                    r.minutes
+                ))
+            },
+        ));
+    }
+    out
 }
 
 /// The report as a person reads it.
@@ -624,6 +769,53 @@ mod tests {
             Monkey::KillNode.events().is_empty(),
             "a kill leaves no event of its own"
         );
+    }
+
+    /// TESTREVIEW27 soak.rs:532: a soak where nothing was acknowledged, nothing applied, nothing
+    /// was sampled or no fault fired was "ok".
+    #[test]
+    fn a_soak_with_nothing_acknowledged_or_injected_fails() {
+        let empty = SoakReport {
+            minutes: 60,
+            ..Default::default()
+        };
+        let verdicts = judged(&empty, true);
+        assert_eq!(verdicts.len(), 5);
+        for (what, v) in &verdicts {
+            assert!(v.is_err(), "{what} passed on an empty soak: {v:?}");
+        }
+        let fault = |fired: Option<&str>| FaultRec {
+            at: 0,
+            what: "kill".into(),
+            node: "n1".into(),
+            secs: 30,
+            events: Vec::new(),
+            reported: true,
+            injected: true,
+            fired: fired.map(String::from),
+        };
+        let full = SoakReport {
+            minutes: 60,
+            ops: 1000,
+            failed_ops: 10,
+            acked: 50,
+            reverified: 60,
+            cas_applied: 3,
+            rss_samples: 12,
+            max_rss: 1 << 20,
+            faults: vec![fault(None), fault(Some("its process was gone"))],
+            ..Default::default()
+        };
+        for (what, v) in judged(&full, true) {
+            assert!(v.is_ok(), "{what}: {v:?}");
+        }
+        // a fault injected but never shown to fire does not count
+        let unproved = SoakReport {
+            faults: vec![fault(None)],
+            ..full
+        };
+        let faults = judged(&unproved, true);
+        assert!(faults.iter().any(|(w, v)| w.contains("fired") && v.is_err()));
     }
 
     #[test]

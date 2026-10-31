@@ -76,6 +76,9 @@ enum Msg {
     Body(Vec<u8>),
     Deleted,
     Unavailable(String),
+    /// The leader's state machine answered the commit with something other than its result
+    /// (`RaftResponse::Error`, a wrong variant): a fault of the code under test, never an outage.
+    ApplyError(String),
     Append {
         entries: Vec<(u64, RaftRequest)>,
     },
@@ -393,7 +396,7 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
             {
                 Ok(RaftResponse::Deleted { .. }) => Msg::Deleted,
                 Ok(RaftResponse::PreconditionFailed) => Msg::PreconditionFailed,
-                Ok(r) => Msg::Unavailable(format!("{r:?}")),
+                Ok(r) => Msg::ApplyError(format!("{r:?}")),
                 Err(e) => Msg::Unavailable(e),
             }
         }
@@ -433,21 +436,23 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
                         azlin_proto::control::MISSING_UNKNOWN
                     }
                 };
-                let objects = db
-                    .list(BUCKET, "", None, None, 1000)
-                    .map(|l| {
-                        l.entries
-                            .into_iter()
-                            .map(|e| (e.key, e.etag, e.size))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // a listing that failed is no answer (it was an empty one, which every node's
+                // agreed with)
+                let objects = db.list(BUCKET, "", None, None, 1000).map(|l| {
+                    l.entries
+                        .into_iter()
+                        .map(|e| (e.key, e.etag, e.size))
+                        .collect::<Vec<_>>()
+                });
                 (missing, objects)
             });
-            Msg::Applied {
-                applied: h.applied.load(Ordering::SeqCst),
-                missing,
-                objects,
+            match objects {
+                Ok(objects) => Msg::Applied {
+                    applied: h.applied.load(Ordering::SeqCst),
+                    missing,
+                    objects,
+                },
+                Err(e) => Msg::Unavailable(format!("the listing: {e}")),
             }
         }
         _ => Msg::Unavailable("bad request".into()),
@@ -590,7 +595,7 @@ async fn leader_put(
     {
         Ok(RaftResponse::Written { etag, .. }) => Msg::Written { etag },
         Ok(RaftResponse::PreconditionFailed) => Msg::PreconditionFailed,
-        Ok(r) => Msg::Unavailable(format!("{r:?}")),
+        Ok(r) => Msg::ApplyError(format!("{r:?}")),
         Err(e) => Msg::Unavailable(e),
     }
 }
@@ -737,6 +742,18 @@ struct Ledger {
     ops: AtomicU64,
     unknown: AtomicU64,
     wrong_bytes: AtomicU64,
+    /// Commits the state machine answered with an error ([`Msg::ApplyError`]): counted as
+    /// unknown before, so a seed whose every write failed to apply passed.
+    apply_errors: Mutex<Vec<String>>,
+}
+
+impl Ledger {
+    /// Notes an answer that is a fault of the code under test.
+    fn apply_error<E>(&self, m: &Result<Msg, E>) {
+        if let Ok(Msg::ApplyError(e)) = m {
+            self.apply_errors.lock().expect("lock").push(e.clone());
+        }
+    }
 }
 
 async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledger>) {
@@ -751,7 +768,7 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
             let body: Vec<u8> = (0..size)
                 .map(|i| (i as u64 ^ rng.0 ^ n as u64) as u8)
                 .collect();
-            match call(
+            let put = call(
                 &leader,
                 &Msg::Put {
                     key: key.clone(),
@@ -760,8 +777,9 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
                     if_none_match: false,
                 },
             )
-            .await
-            {
+            .await;
+            ledger.apply_error(&put);
+            match put {
                 Ok(Msg::Written { .. }) => {
                     ledger.acked.lock().expect("lock").insert(key.clone(), body);
                     mine.push(key);
@@ -790,10 +808,9 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
             // a delete whose answer was lost may still have applied (or apply later): the key leaves the
             // ledger either way, so I1 only covers writes whose fate the client knows
             let key = mine[rng.below(mine.len() as u64) as usize].clone();
-            if !matches!(
-                call(&leader, &Msg::Delete { key: key.clone() }).await,
-                Ok(Msg::Deleted)
-            ) {
+            let del = call(&leader, &Msg::Delete { key: key.clone() }).await;
+            ledger.apply_error(&del);
+            if !matches!(del, Ok(Msg::Deleted)) {
                 ledger.unknown.fetch_add(1, Ordering::Relaxed);
             }
             ledger.acked.lock().expect("lock").remove(&key);
@@ -835,6 +852,7 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
             )
             .await;
             let t3 = turmoil::elapsed().as_nanos();
+            ledger.apply_error(&r);
             // the ETag is the body's MD5, so even an unanswered CAS has a known ETag if it applied
             let (outcome, etag) = match r {
                 Ok(Msg::Written { etag }) => (Outcome::Ok(Some(etag.clone())), Some(etag)),
@@ -1038,6 +1056,11 @@ pub fn run_seed(seed: u64, o: &SimOpts) -> SeedReport {
                     problems.push(format!("{hot}: linearizability: {e} (I3)"));
                 }
             }
+            problems.extend(seed_problems(
+                acked.len(),
+                &history,
+                &ledger.apply_errors.lock().expect("lock"),
+            ));
             *result.lock().expect("lock") = problems;
             Ok(())
         });
@@ -1147,6 +1170,40 @@ pub fn run_seed(seed: u64, o: &SimOpts) -> SeedReport {
         ok: problems.is_empty(),
         problems,
     }
+}
+
+/// What makes a seed fail besides the invariants: a commit the state machine answered with an
+/// error, nothing acknowledged at all, or a hot key without one applied CAS (its history then
+/// proves nothing) (TESTREVIEW27 a_seed_whose_applies_error_fails).
+fn seed_problems(
+    acked: usize,
+    history: &HashMap<String, Vec<Event>>,
+    apply_errors: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if !apply_errors.is_empty() {
+        out.push(format!(
+            "{} commits the state machine answered with an error: {:?}",
+            apply_errors.len(),
+            apply_errors.iter().take(3).collect::<Vec<_>>()
+        ));
+    }
+    if acked == 0 {
+        out.push("nothing was acknowledged: the invariants judged nothing".into());
+    }
+    let hot: Vec<&String> = history.keys().collect();
+    if hot.is_empty() {
+        out.push("no CAS history: I3 judged nothing".into());
+    }
+    for (key, h) in history {
+        let applied = h
+            .iter()
+            .any(|e| matches!(e.op, Op::Cas { .. }) && matches!(e.outcome, Outcome::Ok(_)));
+        if !applied {
+            out.push(format!("{key}: no CAS applied (I3 judged nothing)"));
+        }
+    }
+    out
 }
 
 fn undo(sim: &mut turmoil::Sim<'_>, f: &Fault, _n: usize) {
@@ -1281,5 +1338,43 @@ mod tests {
         );
         assert_eq!(objects(&follower), 100, "every write the leader holds");
         assert_eq!(objects(&leader), 100);
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    fn cas(outcome: Outcome) -> Event {
+        Event {
+            client: 0,
+            op: Op::Cas {
+                expect: None,
+                value: "v".into(),
+            },
+            start: 0,
+            end: 1,
+            outcome,
+            etag: None,
+        }
+    }
+
+    /// TESTREVIEW27 sim.rs:474: an apply that answered `RaftResponse::Error` counted as unknown,
+    /// so a seed whose every write failed to apply had nothing acknowledged and passed.
+    #[test]
+    fn a_seed_whose_applies_error_fails() {
+        let mut history = HashMap::new();
+        history.insert("hot/0".to_string(), vec![cas(Outcome::Ok(Some("e".into())))]);
+        assert!(seed_problems(5, &history, &[]).is_empty());
+        let errors = vec!["Error(\"no such column\")".to_string()];
+        assert_eq!(seed_problems(5, &history, &errors).len(), 1);
+        assert!(!seed_problems(0, &history, &[]).is_empty(), "nothing acknowledged");
+        assert!(!seed_problems(5, &HashMap::new(), &[]).is_empty(), "no CAS history");
+        let mut refused = HashMap::new();
+        refused.insert("hot/1".to_string(), vec![cas(Outcome::Failed), cas(Outcome::Unknown)]);
+        assert!(
+            !seed_problems(5, &refused, &[]).is_empty(),
+            "a hot key without an applied CAS"
+        );
     }
 }

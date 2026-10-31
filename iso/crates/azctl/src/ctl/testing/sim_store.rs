@@ -2102,9 +2102,15 @@ impl Sim {
         let mut short = 0usize;
         let mut strays = 0usize;
         let mut wanted: BTreeSet<(DiskId, ChunkId, u8)> = BTreeSet::new();
+        // a group the placer cannot place that holds committed chunks is no group to skip: its
+        // chunks go unchecked (TESTREVIEW27 store_sim_seed_needs_acks_and_placement)
+        let mut unplaced: BTreeSet<u32> = BTreeSet::new();
         for c in self.meta.objects.values().flatten() {
             let pg = pg_of(&c.id);
-            let Ok(pl) = placer.place(pg) else { continue };
+            let Ok(pl) = placer.place(pg) else {
+                unplaced.insert(pg);
+                continue;
+            };
             for (pos, d) in pl.disks.iter().enumerate() {
                 wanted.insert((*d, c.id, pos as u8));
                 if !self
@@ -2115,6 +2121,13 @@ impl Sim {
                     short += 1;
                 }
             }
+        }
+        if !unplaced.is_empty() {
+            problems.push(format!(
+                "{} groups that hold committed chunks have no placement: {:?}",
+                unplaced.len(),
+                unplaced.iter().take(5).collect::<Vec<_>>()
+            ));
         }
         let committed: BTreeSet<ChunkId> =
             self.meta.objects.values().flatten().map(|c| c.id).collect();
@@ -2189,6 +2202,10 @@ pub fn run_seed(seed: u64, o: &StoreSimOpts) -> StoreSeedReport {
     sim.final_checks();
     let mut r = std::mem::take(&mut sim.report);
     r.trace = sim.trace.finalize().to_hex().to_string();
+    // a seed that acknowledged nothing judged nothing (the CLI run had no such check)
+    if r.acked == 0 {
+        r.problems.push("nothing was acknowledged: the checks judged nothing".into());
+    }
     r.ok = r.problems.is_empty();
     r
 }

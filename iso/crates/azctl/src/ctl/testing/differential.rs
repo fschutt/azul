@@ -15,18 +15,16 @@ use super::{header, send, Suite, Target};
 
 /// Differences that are by design (reference, operation, note). A mismatch that matches one of these is
 /// counted as "explained".
-pub const KNOWN: &[(&str, &str, &str)] = &[
-    ("s3s-fs", "put-if-none-match", "s3s-fs does not evaluate If-None-Match on PUT (always 200)"),
-    ("s3s-fs", "put-if-match", "s3s-fs does not evaluate If-Match on PUT (always 200)"),
-    ("s3s-fs", "list-key-count", "s3s-fs omits KeyCount"),
-    ("s3s-fs", "multipart-etag", "s3s-fs computes the multipart ETag over the whole body, not md5(part md5s)-N"),
-    ("s3s-fs", "copy-etag", "s3s-fs answers CopyObject without an ETag in the body"),
-    ("s3s-fs", "delete-objects", "s3s-fs answers DeleteObjects without a Deleted list"),
-    ("minio", "put-if-match", "MinIO (single disk) does not evaluate If-Match on PUT"),
-    ("minio", "range-416", "MinIO answers an unsatisfiable range with 416 and no body; ours with 416 and an error body"),
-    ("*", "x-amz-request-id", "request ids differ by server"),
-    ("*", "last-modified", "timestamps differ by server"),
-    ("*", "error-body", "error XML differs by server; only the status and the Code are compared"),
+/// (reference, operation kind or `*`, the field [`compare`] names, why): a known difference
+/// excuses that field of that operation only. An entry matched by the operation alone excused
+/// any field, a 500 of ours included (TESTREVIEW27 known_differences_excuse_only_their_field).
+pub const KNOWN: &[(&str, &str, &str, &str)] = &[
+    ("s3s-fs", "put-if-none-match", "status", "s3s-fs does not evaluate If-None-Match on PUT (always 200)"),
+    ("s3s-fs", "put-if-match", "status", "s3s-fs does not evaluate If-Match on PUT (always 200)"),
+    ("s3s-fs", "multipart", "multipart-etag", "s3s-fs computes the multipart ETag over the whole body, not md5(part md5s)-N"),
+    ("s3s-fs", "copy", "copy-etag", "s3s-fs answers CopyObject without an ETag in the body"),
+    ("minio", "put-if-match", "status", "MinIO (single disk) does not evaluate If-Match on PUT"),
+    ("minio", "range", "error-code", "MinIO answers an unsatisfiable range with 416 and no body; ours with 416 and an error body"),
 ];
 
 pub struct Reference {
@@ -293,7 +291,15 @@ async fn apply(
                 h.push(("if-none-match".to_string(), "*".to_string()));
             }
             if let Some(e) = if_match {
-                let e = known_etags.get(key).cloned().unwrap_or_else(|| e.clone());
+                // empty: the key's current ETag as this server gave it; else the literal one
+                let e = if e.is_empty() {
+                    known_etags
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| STALE_ETAG.to_string())
+                } else {
+                    e.clone()
+                };
                 h.push(("if-match".to_string(), format!("\"{e}\"")));
             }
             send(
@@ -412,29 +418,87 @@ async fn apply(
     Ok(a)
 }
 
-fn generate(seed: u64, ops: usize, prefix: &str) -> Vec<Op> {
+/// What a generated sequence exercises besides plain writes and reads of live keys: each must
+/// happen for the comparison to say anything about it (TESTREVIEW27
+/// differential_overwrites_and_misses: every key was new, so no object was ever overwritten,
+/// the If-Match branch was dead and no 404 was compared).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Coverage {
+    overwrites: u64,
+    if_match_current: u64,
+    if_match_stale: u64,
+    if_none_match_existing: u64,
+    reads_of_missing: u64,
+    deletes_of_missing: u64,
+}
+
+impl Coverage {
+    /// The kinds that did not happen.
+    fn missing(&self) -> Vec<&'static str> {
+        [
+            ("overwrites", self.overwrites),
+            ("If-Match with the current ETag", self.if_match_current),
+            ("If-Match with a stale ETag", self.if_match_stale),
+            ("If-None-Match on an existing key", self.if_none_match_existing),
+            ("reads of a missing key", self.reads_of_missing),
+            ("deletes of a missing key", self.deletes_of_missing),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n == 0)
+        .map(|(what, _)| what)
+        .collect()
+    }
+}
+
+/// The If-Match value that never matches: an ETag no object has.
+const STALE_ETAG: &str = "00000000000000000000000000000000";
+
+fn generate(seed: u64, ops: usize, prefix: &str) -> (Vec<Op>, Coverage) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut keys: Vec<String> = Vec::new();
+    // keys deleted and not written again: reads and deletes of them compare the 404s
+    let mut gone: Vec<String> = Vec::new();
+    let mut cov = Coverage::default();
     let mut out = Vec::new();
     let dirs = ["a/", "a/b/", "b/", ""];
     for n in 0..ops {
         let roll = rng.below(100);
         let op = if roll < 30 || keys.len() < 3 {
-            let key = format!("{prefix}{}k{n:05}.bin", dirs[rng.below(4) as usize]);
+            // two writes in five overwrite a live key
+            let existing = !keys.is_empty() && rng.below(5) < 2;
+            let key = if existing {
+                keys[rng.below(keys.len() as u64) as usize].clone()
+            } else {
+                format!("{prefix}{}k{n:05}.bin", dirs[rng.below(4) as usize])
+            };
             let size = match rng.below(10) {
                 0 => 0,
                 1..=6 => rng.below(64 * 1024) as usize,
                 7..=8 => rng.below(1024 * 1024) as usize,
                 _ => 4 * 1024 * 1024 + rng.below(1024 * 1024) as usize,
             };
-            let existing = keys.contains(&key);
+            // an empty If-Match is the key's current ETag when the write goes out
             let (inm, im) = match rng.below(6) {
                 0 => (true, None),
                 1 if existing => (false, Some(String::new())),
+                2 if existing => (false, Some(STALE_ETAG.to_string())),
                 _ => (false, None),
             };
-            keys.push(key.clone());
-            keys.dedup();
+            if existing {
+                cov.overwrites += 1;
+                if inm {
+                    cov.if_none_match_existing += 1;
+                }
+                match im.as_deref() {
+                    Some("") => cov.if_match_current += 1,
+                    Some(_) => cov.if_match_stale += 1,
+                    None => {}
+                }
+            }
+            if !keys.contains(&key) {
+                keys.push(key.clone());
+            }
+            gone.retain(|g| *g != key);
             Op::Put {
                 key,
                 size,
@@ -443,9 +507,14 @@ fn generate(seed: u64, ops: usize, prefix: &str) -> Vec<Op> {
                 if_match: im,
             }
         } else if roll < 45 {
-            Op::Get {
-                key: keys[rng.below(keys.len() as u64) as usize].clone(),
-            }
+            // one read in five asks for a key deleted before
+            let key = if !gone.is_empty() && rng.below(5) == 0 {
+                cov.reads_of_missing += 1;
+                gone[rng.below(gone.len() as u64) as usize].clone()
+            } else {
+                keys[rng.below(keys.len() as u64) as usize].clone()
+            };
+            Op::Get { key }
         } else if roll < 55 {
             let start = rng.below(1000);
             Op::Range {
@@ -478,9 +547,17 @@ fn generate(seed: u64, ops: usize, prefix: &str) -> Vec<Op> {
             keys.push(to.clone());
             Op::Copy { from, to }
         } else if roll < 92 {
-            let i = rng.below(keys.len() as u64) as usize;
-            let key = keys.remove(i);
-            Op::Delete { key }
+            if !gone.is_empty() && rng.below(5) == 0 {
+                cov.deletes_of_missing += 1;
+                Op::Delete {
+                    key: gone[rng.below(gone.len() as u64) as usize].clone(),
+                }
+            } else {
+                let i = rng.below(keys.len() as u64) as usize;
+                let key = keys.remove(i);
+                gone.push(key.clone());
+                Op::Delete { key }
+            }
         } else if roll < 95 && keys.len() > 3 {
             let n_del = (1 + rng.below(3)) as usize;
             let mut ks = Vec::new();
@@ -488,6 +565,7 @@ fn generate(seed: u64, ops: usize, prefix: &str) -> Vec<Op> {
                 let i = rng.below(keys.len() as u64) as usize;
                 ks.push(keys.remove(i));
             }
+            gone.extend(ks.iter().cloned());
             Op::DeleteMany { keys: ks }
         } else {
             let key = format!("{prefix}mp/{n:05}.bin");
@@ -507,12 +585,15 @@ fn generate(seed: u64, ops: usize, prefix: &str) -> Vec<Op> {
         };
         out.push(op);
     }
-    out
+    (out, cov)
 }
 
 pub struct DiffOpts {
     pub ops: usize,
     pub seed: u64,
+    /// A reference that does not start fails the run (the nightly: TESTREVIEW27
+    /// nightly_differential_needs_both_references); else it is skipped.
+    pub require_references: bool,
 }
 
 pub async fn run(t: &Target, o: DiffOpts) -> Suite {
@@ -520,11 +601,11 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
     let bucket = format!("diff-{}", o.seed);
     let (refs, notes) = references(&t.http, &bucket).await;
     for n in &notes {
-        suite
-            .run(&format!("reference: {n}"), || async {
-                Ok("skipped".into())
-            })
-            .await;
+        if o.require_references {
+            suite.add(&format!("reference: {n}"), Instant::now(), Err(n.clone()));
+        } else {
+            suite.skip(&format!("reference: {n}"), &format!("skipped: {n}"));
+        }
     }
     if refs.is_empty() {
         suite
@@ -535,7 +616,17 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
         return suite;
     }
     let prefix = format!("diff/{}/", o.seed);
-    let ops = generate(o.seed, o.ops, &prefix);
+    let (ops, coverage) = generate(o.seed, o.ops, &prefix);
+    let missing = coverage.missing();
+    suite.add(
+        "the operations overwrite, write conditionally and touch missing keys",
+        Instant::now(),
+        if missing.is_empty() {
+            Ok(format!("{coverage:?}"))
+        } else {
+            Err(format!("{} ops never did: {missing:?}", ops.len()))
+        },
+    );
     let mut mismatches: BTreeMap<(&'static str, &'static str), Vec<String>> = BTreeMap::new();
     let mut explained: BTreeMap<(&'static str, &'static str), u64> = BTreeMap::new();
     let mut by_kind: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -588,10 +679,12 @@ pub async fn run(t: &Target, o: DiffOpts) -> Suite {
             }
             let diff = compare(op, &ours, &theirs);
             if let Some(d) = diff {
-                if let Some(k) = KNOWN.iter().find(|(name, kind, _)| {
-                    (*name == r.name || *name == "*") && (*kind == d.0 || *kind == op.kind())
+                if KNOWN.iter().any(|(name, kind, field, _)| {
+                    (*name == r.name || *name == "*")
+                        && (*kind == op.kind() || *kind == "*")
+                        && *field == d.0
                 }) {
-                    *explained.entry((r.name, k.1)).or_default() += 1;
+                    *explained.entry((r.name, op.kind())).or_default() += 1;
                 } else {
                     mismatches
                         .entry((r.name, op.kind()))
@@ -690,7 +783,9 @@ fn compare(op: &Op, ours: &Answer, theirs: &Answer) -> Option<(&'static str, Str
         ));
     }
     if ours.status >= 300 {
-        return (ours.code != theirs.code && !ours.code.is_empty() && !theirs.code.is_empty())
+        // the reference's code against ours, ours missing included (a reference without a body
+        // says no code to compare)
+        return (!theirs.code.is_empty() && ours.code != theirs.code)
             .then(|| {
                 (
                     "error-code",
@@ -789,3 +884,79 @@ fn compare(op: &Op, ours: &Answer, theirs: &Answer) -> Option<(&'static str, Str
     }
     None
 }
+
+#[cfg(test)]
+mod generate_tests {
+    use super::*;
+
+    /// TESTREVIEW27 differential.rs:422: every key a Put wrote was new, so nothing was ever
+    /// overwritten, If-Match never ran and no missing key was compared.
+    #[test]
+    fn differential_overwrites_and_misses() {
+        for seed in [1u64, 2, 3, 42] {
+            let (ops, cov) = generate(seed, 400, "p/");
+            assert_eq!(ops.len(), 400);
+            assert!(cov.missing().is_empty(), "seed {seed}: {cov:?}");
+            let stale = ops.iter().any(|o| {
+                matches!(o, Op::Put { if_match: Some(e), .. } if e == STALE_ETAG)
+            });
+            assert!(stale, "seed {seed}: no If-Match with a stale ETag");
+        }
+    }
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+
+    /// TESTREVIEW27 differential.rs:591: a known difference excuses its own field of its own
+    /// operation, not any difference of that operation; every entry names a field `compare`
+    /// produces.
+    #[test]
+    fn known_differences_excuse_only_their_field() {
+        const FIELDS: [&str; 10] = [
+            "status",
+            "error-code",
+            "bytes",
+            "etag",
+            "length",
+            "copy-etag",
+            "multipart-etag",
+            "listing",
+            "prefixes",
+            "truncated",
+        ];
+        for (name, kind, field, _) in KNOWN {
+            assert!(FIELDS.contains(field), "{name} {kind}: {field} is no field compare names");
+        }
+        // a 500 of ours on a DeleteObjects is never excused
+        let ours = Answer {
+            status: 500,
+            code: "InternalError".into(),
+            ..Default::default()
+        };
+        let theirs = Answer {
+            status: 200,
+            ..Default::default()
+        };
+        let op = Op::DeleteMany { keys: vec!["k".into()] };
+        let d = compare(&op, &ours, &theirs).expect("a difference");
+        let excused = KNOWN.iter().any(|(n, k, f, _)| {
+            (*n == "s3s-fs" || *n == "*") && (*k == op.kind() || *k == "*") && *f == d.0
+        });
+        assert!(!excused, "{d:?}");
+        // ours without a code where the reference names one is a difference
+        let no_code = Answer {
+            status: 404,
+            ..Default::default()
+        };
+        let named = Answer {
+            status: 404,
+            code: "NoSuchKey".into(),
+            ..Default::default()
+        };
+        let get = Op::Get { key: "k".into() };
+        assert_eq!(compare(&get, &no_code, &named).map(|d| d.0), Some("error-code"));
+    }
+}
+
