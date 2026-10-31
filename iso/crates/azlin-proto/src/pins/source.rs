@@ -6,6 +6,7 @@
 //! It reads source text, it does not parse Rust: enough for "which string literals does the node's
 //! code hold" and "which items does it name", not a compiler. Each user states what it relies on.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// One token.
@@ -46,19 +47,37 @@ fn is_ident_char(c: char) -> bool {
 
 /// The tokens of Rust source `src`; comments (doc comments too) are left out.
 pub fn lex(src: &str) -> Vec<Tok> {
+    lex_spans(src).0.into_iter().map(|(t, _)| t).collect()
+}
+
+/// The tokens of `src` with the byte range each came from, and the byte ranges of its comments
+/// (doc comments too). A char literal is no token; its bytes belong to neither list.
+pub fn lex_spans(src: &str) -> (Vec<(Tok, Range<usize>)>, Vec<Range<usize>>) {
     let c: Vec<char> = src.chars().collect();
+    // the byte offset of each char, and of the end
+    let mut byte = Vec::with_capacity(c.len() + 1);
+    let mut b = 0;
+    for ch in &c {
+        byte.push(b);
+        b += ch.len_utf8();
+    }
+    byte.push(b);
     let n = c.len();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+    let span = |a: usize, z: usize| byte[a.min(n)]..byte[z.min(n)];
     let mut out = Vec::new();
+    let mut comments = Vec::new();
     let mut i = 0;
     while i < n {
         let ch = c[i];
+        let from = i;
         if ch.is_whitespace() {
             i += 1;
         } else if ch == '/' && at(i + 1) == '/' {
             while i < n && c[i] != '\n' {
                 i += 1;
             }
+            comments.push(span(from, i));
         } else if ch == '/' && at(i + 1) == '*' {
             let mut depth = 1;
             i += 2;
@@ -73,12 +92,13 @@ pub fn lex(src: &str) -> Vec<Tok> {
                     i += 1;
                 }
             }
+            comments.push(span(from, i));
         } else if let Some((value, next)) = raw_string(&c, i) {
-            out.push(Tok::Str(value));
+            out.push((Tok::Str(value), span(from, next)));
             i = next;
         } else if ch == '"' || (ch == 'b' && at(i + 1) == '"') {
             let (value, next) = string(&c, if ch == 'b' { i + 1 } else { i });
-            out.push(Tok::Str(value));
+            out.push((Tok::Str(value), span(from, next)));
             i = next;
         } else if ch == '\'' {
             if at(i + 1) == '\\' {
@@ -104,19 +124,18 @@ pub fn lex(src: &str) -> Vec<Tok> {
             while i < n && is_ident_char(c[i]) {
                 i += 1;
             }
-            out.push(Tok::Ident(c[start..i].iter().collect()));
+            out.push((Tok::Ident(c[start..i].iter().collect()), span(from, i)));
         } else if is_ident_char(ch) {
-            let start = i;
             while i < n && is_ident_char(c[i]) {
                 i += 1;
             }
-            out.push(Tok::Ident(c[start..i].iter().collect()));
+            out.push((Tok::Ident(c[from..i].iter().collect()), span(from, i)));
         } else {
-            out.push(Tok::Punct(ch));
+            out.push((Tok::Punct(ch), span(from, i + 1)));
             i += 1;
         }
     }
-    out
+    (out, comments)
 }
 
 /// A raw string at `i` (`r"…"`, `r#"…"#`, `br"…"`): its value and the index after it.
@@ -258,29 +277,66 @@ pub fn item_end(t: &[Tok], i: usize) -> usize {
     t.len()
 }
 
-/// `t` without its `#[cfg(test)]` items (and with nothing at all for a file under `#![cfg(test)]`).
-pub fn without_tests(t: &[Tok]) -> Vec<Tok> {
+/// The token ranges of `t`'s `#[cfg(test)]` items, each from its first attribute through its end
+/// (all of `t` for a file under `#![cfg(test)]`).
+pub fn test_items(t: &[Tok]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
         if let Some(end) = attribute_end(t, i) {
             if tests_only(&t[i..end]) {
                 if t.get(i + 1).is_some_and(|x| x.is_punct('!')) {
-                    return Vec::new();
+                    return vec![0..t.len()];
                 }
                 // the item's other attributes, then the item
                 let mut j = end;
                 while let Some(e) = attribute_end(t, j) {
                     j = e;
                 }
-                i = item_end(t, j);
+                let stop = item_end(t, j).max(i + 1);
+                out.push(i..stop);
+                i = stop;
                 continue;
             }
         }
-        out.push(t[i].clone());
         i += 1;
     }
     out
+}
+
+/// `t` without its `#[cfg(test)]` items (and with nothing at all for a file under `#![cfg(test)]`).
+pub fn without_tests(t: &[Tok]) -> Vec<Tok> {
+    let cut = test_items(t);
+    t.iter()
+        .enumerate()
+        .filter(|(i, _)| !cut.iter().any(|r| r.contains(i)))
+        .map(|(_, x)| x.clone())
+        .collect()
+}
+
+/// `src` as a source gate reads it: its `#[cfg(test)]` items and its comments blanked, every
+/// other byte where it was and every line break kept, so a line number is the file's.
+pub fn code(src: &str) -> String {
+    let (toks, comments) = lex_spans(src);
+    let plain: Vec<Tok> = toks.iter().map(|(t, _)| t.clone()).collect();
+    let mut blank: Vec<Range<usize>> = comments;
+    for r in test_items(&plain) {
+        if r.start < r.end {
+            let from = toks[r.start].1.start;
+            let to = toks[r.end - 1].1.end;
+            blank.push(from..to);
+        }
+    }
+    let mut b = src.as_bytes().to_vec();
+    for r in blank {
+        for x in b.iter_mut().take(r.end).skip(r.start) {
+            if *x != b'\n' {
+                *x = b' ';
+            }
+        }
+    }
+    // whole chars were blanked (ranges start and end at char boundaries), so this is UTF-8
+    String::from_utf8(b).unwrap_or_else(|e| panic!("code(): blanking broke a char: {e}"))
 }
 
 /// One file of a crate's module tree.
@@ -298,15 +354,26 @@ pub struct Module {
 /// inline `mod name { … }` stay in their file. Platform and feature cfgs count as compiled.
 pub fn modules(root: &Path) -> Vec<Module> {
     let mut out = Vec::new();
-    walk(root, Vec::new(), true, &mut out);
+    walk(root, Vec::new(), true, false, &mut out);
     out
 }
 
-fn walk(file: &Path, path: Vec<String>, owns_dir: bool, out: &mut Vec<Module>) {
+/// The files of the module tree from crate root `root`: those a build compiles ([`modules`]), or
+/// with `tests` also those only a test build does (`#[cfg(test)] mod x;`).
+pub fn module_files(root: &Path, tests: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk(root, Vec::new(), true, tests, &mut out);
+    out.into_iter().map(|m| m.file).collect()
+}
+
+fn walk(file: &Path, path: Vec<String>, owns_dir: bool, tests: bool, out: &mut Vec<Module>) {
     let Ok(src) = std::fs::read_to_string(file) else {
         panic!("{} cannot be read", file.display());
     };
-    let toks = without_tests(&lex(&src));
+    let all = lex(&src);
+    let toks = without_tests(&all);
+    // the declarations followed: a test build's too when `tests`
+    let decl_toks = if tests { all } else { toks.clone() };
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     // where `mod name;` looks: beside a mod.rs / lib.rs / main.rs, else in the file's own directory
     let children_dir = if owns_dir {
@@ -323,10 +390,10 @@ fn walk(file: &Path, path: Vec<String>, owns_dir: bool, out: &mut Vec<Module>) {
     let mut path_attr: Option<String> = None;
     // only declarations at the file's own level: braces of inline items are skipped
     let mut depth = 0i32;
-    while i < toks.len() {
+    while i < decl_toks.len() {
         if depth == 0 {
-            if let Some(end) = attribute_end(&toks, i) {
-                let a = &toks[i..end];
+            if let Some(end) = attribute_end(&decl_toks, i) {
+                let a = &decl_toks[i..end];
                 if a.get(2).is_some_and(|t| t.is_ident("path")) {
                     path_attr = a.iter().find_map(|t| match t {
                         Tok::Str(s) => Some(s.clone()),
@@ -336,8 +403,10 @@ fn walk(file: &Path, path: Vec<String>, owns_dir: bool, out: &mut Vec<Module>) {
                 i = end;
                 continue;
             }
-            if toks[i].is_ident("mod") {
-                if let (Some(Tok::Ident(name)), Some(after)) = (toks.get(i + 1), toks.get(i + 2)) {
+            if decl_toks[i].is_ident("mod") {
+                if let (Some(Tok::Ident(name)), Some(after)) =
+                    (decl_toks.get(i + 1), decl_toks.get(i + 2))
+                {
                     if after.is_punct(';') {
                         decls.push((name.clone(), path_attr.take()));
                         i += 3;
@@ -345,16 +414,16 @@ fn walk(file: &Path, path: Vec<String>, owns_dir: bool, out: &mut Vec<Module>) {
                     }
                 }
             }
-            if toks[i].is_punct(';') {
+            if decl_toks[i].is_punct(';') {
                 path_attr = None;
             }
         }
-        if toks[i].is_punct('{') {
+        if decl_toks[i].is_punct('{') {
             depth += 1;
             if depth == 1 {
                 path_attr = None;
             }
-        } else if toks[i].is_punct('}') {
+        } else if decl_toks[i].is_punct('}') {
             depth -= 1;
         }
         i += 1;
@@ -371,14 +440,20 @@ fn walk(file: &Path, path: Vec<String>, owns_dir: bool, out: &mut Vec<Module>) {
             Some(p) => {
                 let f = dir.join(p);
                 let owns = f.file_name().is_some_and(|n| n == "mod.rs");
-                walk(&f, child, owns, out);
+                walk(&f, child, owns, tests, out);
             }
             None => {
                 let flat = children_dir.join(format!("{name}.rs"));
                 if flat.exists() {
-                    walk(&flat, child, false, out);
+                    walk(&flat, child, false, tests, out);
                 } else {
-                    walk(&children_dir.join(&name).join("mod.rs"), child, true, out);
+                    walk(
+                        &children_dir.join(&name).join("mod.rs"),
+                        child,
+                        true,
+                        tests,
+                        out,
+                    );
                 }
             }
         }
@@ -625,6 +700,35 @@ mod tests {
             "a const with a `;` in its type"
         );
         assert!(without_tests(&lex("#![cfg(test)]\nconst X: u8 = 1;")).is_empty());
+    }
+
+    /// The gates' reading (ARCH27 RF12, the coordinator's gate rules): test items and comments
+    /// are blanked by the lexer, wherever they are, line breaks kept; the code after a test
+    /// module, a test item at the top and `cfg(all(test, ..))` are handled; a brace in a string
+    /// or a char ends nothing.
+    #[test]
+    fn code_blanks_test_items_and_comments_and_keeps_every_line() {
+        let src = "#[cfg(test)]\nstatic X: u8 = 0;\nfn a() { b(); } // note\n/* block\n */\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"}\"; let _ = '}'; c(); }\n}\nfn d() { e(); }\n#[cfg(all(test, unix))]\nfn f() { g(); }\n#[cfg(any(test, feature = \"x\"))]\nfn h() { i(); }\n";
+        let out = code(src);
+        assert_eq!(out.lines().count(), src.lines().count());
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        assert_eq!(lines[0], "", "the test static's attribute");
+        assert_eq!(lines[1], "", "the test static");
+        assert_eq!(lines[2], "fn a() { b(); }", "the comment goes");
+        assert_eq!((lines[3], lines[4]), ("", ""), "the block comment");
+        assert!(lines[5..9].iter().all(|l| l.is_empty()), "{lines:?}");
+        assert_eq!(lines[9], "fn d() { e(); }", "read after the test module");
+        assert_eq!((lines[10], lines[11]), ("", ""), "cfg(all(test, ..))");
+        assert_eq!(
+            lines[13], "fn h() { i(); }",
+            "any(test, ..) is compiled without tests"
+        );
+        // a non-ASCII char in a blanked comment keeps the text UTF-8 and the lines
+        assert_eq!(
+            code("fn a() {} // grüße\nfn b() {}\n").lines().nth(1),
+            Some("fn b() {}")
+        );
+        assert_eq!(code("#![cfg(test)]\nfn x() {}\n").trim(), "");
     }
 
     #[test]

@@ -16,6 +16,7 @@
 
 use std::path::Path;
 
+pub mod gate;
 pub mod source;
 
 /// The command that regenerates every pin of the workspace (run in `iso/`).
