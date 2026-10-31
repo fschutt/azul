@@ -182,7 +182,7 @@ pub const AUDIT_CAP: usize = 1000;
 /// `audit [--days N] [--action <prefix>]`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditDoc {
-    pub days: i64,
+    pub days: azlin_proto::units::Days,
     pub action: Option<String>,
     pub entries: Vec<AuditEntry>,
     /// More entries than [`AUDIT_CAP`] fall in the window: the oldest are left out.
@@ -239,7 +239,7 @@ pub fn audit_query(days: azlin_proto::units::Days, action: Option<&str>, now: i6
 /// each of its rows hashes and verifies, not that they follow each other.
 pub fn audit_doc(
     rows: &Rows,
-    days: i64,
+    days: azlin_proto::units::Days,
     action: Option<&str>,
     keys: &BTreeMap<String, String>,
 ) -> AuditDoc {
@@ -298,14 +298,14 @@ pub async fn audit(
         .map(|row| (row.str("key_id"), row.str("pubkey")))
         .collect();
     let rows = r.pop().unwrap_or_default();
-    Ok(audit_doc(&rows, i64::from(days.get()), action, &keys))
+    Ok(audit_doc(&rows, days, action, &keys))
 }
 
 pub fn audit_text(d: &AuditDoc) -> String {
     let mut out = format!(
         "{} operator action(s) in the last {} day(s){}\n",
         d.entries.len(),
-        d.days,
+        d.days.get(),
         d.action
             .as_deref()
             .map(|a| format!(" starting with {a}"))

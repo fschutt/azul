@@ -1100,7 +1100,7 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
         ],
     );
     let keys = std::collections::BTreeMap::new();
-    let d = super::audit::audit_doc(&r, 30, None, &keys);
+    let d = super::audit::audit_doc(&r, azlin_proto::units::Days::new(30), None, &keys);
     assert_eq!(d.entries.len(), 2);
     assert_eq!(d.entries[0].action, "lb-sync");
     assert_eq!(d.entries[1].detail, None);
@@ -1119,7 +1119,7 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
         .collect();
     let d = super::audit::audit_doc(
         &rows(&["id", "at", "actor", "action", "detail"], many),
-        30,
+        azlin_proto::units::Days::new(30),
         None,
         &keys,
     );

@@ -59,7 +59,7 @@ pub struct Summary {
 pub struct ListDoc {
     pub all: bool,
     pub kind: Option<String>,
-    pub days: i64,
+    pub days: azlin_proto::units::Days,
     pub events: Vec<EventRow>,
     pub summary: Summary,
 }
@@ -235,7 +235,7 @@ pub async fn list_doc(
     Ok(ListDoc {
         all,
         kind: kind.map(String::from),
-        days: i64::from(days.get()),
+        days,
         events,
         summary,
     })
@@ -729,7 +729,9 @@ pub fn list_text(doc: &ListDoc) -> String {
     };
     let mut out = format!(
         "{what} of the last {} days: {} open, {} reversal(s), {reversed}\n",
-        doc.days, s.open, s.reversals,
+        doc.days.get(),
+        s.open,
+        s.reversals,
     );
     for e in &doc.events {
         let state = if e.open {

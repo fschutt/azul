@@ -181,7 +181,9 @@ pub struct ShareRow {
     pub grantee: String,
     pub prefix: String,
     pub perms: String,
-    pub cap_bytes: i64,
+    /// What the grantee's writes may hold under it.
+    #[serde(rename = "cap_bytes")]
+    pub cap: azlin_proto::units::ByteSize,
     pub created_at: i64,
     pub accepted_at: Option<i64>,
     pub revoked_at: Option<i64>,
@@ -207,7 +209,7 @@ pub fn share_rows(
                 grantee: g.grantee_drive,
                 prefix: g.prefix,
                 perms: g.perms,
-                cap_bytes: g.cap_bytes,
+                cap: azlin_proto::units::ByteSize::from_i64(g.cap_bytes).unwrap_or_default(),
                 created_at: g.created_at,
                 accepted_at: g.accepted_at,
                 revoked_at: g.revoked_at,
@@ -530,7 +532,7 @@ pub fn drive_text(doc: &DriveDoc) -> String {
             x.grantee,
             x.prefix,
             x.perms,
-            x.cap_bytes,
+            x.cap.get(),
             state,
             if x.verified {
                 ""
@@ -565,7 +567,7 @@ pub fn drive_text(doc: &DriveDoc) -> String {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ListDoc {
-    pub days: i64,
+    pub days: azlin_proto::units::Days,
     pub lockdowns: Vec<DriveLockdownRow>,
     pub revocations: Vec<DriveRevocationRow>,
     pub restores: Vec<BucketRestoreRow>,
@@ -653,7 +655,7 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
         .await
         .unwrap_or_default();
     Ok(ListDoc {
-        days: i64::from(days.get()),
+        days,
         lockdowns: lockdowns
             .iter()
             .map(|r| DriveLockdownRow {
@@ -707,7 +709,7 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
 }
 
 pub fn list_text(doc: &ListDoc) -> String {
-    let mut out = format!("the last {} day(s)\n", doc.days);
+    let mut out = format!("the last {} day(s)\n", doc.days.get());
     out.push_str(&format!("\nlockdowns ({}):\n", doc.lockdowns.len()));
     for r in &doc.lockdowns {
         out.push_str(&format!(
