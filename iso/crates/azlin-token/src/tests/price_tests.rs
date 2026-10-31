@@ -684,3 +684,48 @@ fn a_voucher_of_an_absurd_value_never_overflows_its_days() {
     assert_eq!(voucher_days(2, 0, 0), 60);
     assert_eq!(voucher_days(0, 1000, 599), 50, "EUR 10 on 1TB at 5.99");
 }
+
+/// TESTREVIEW27 (tiers.rs:222): the pool's ready slots are drives made ahead and sold to nobody:
+/// they come off the sold quota, whatever case or spacing the tier ids were written in, and a
+/// tier never goes below nothing sold.
+#[test]
+fn the_pools_ready_slots_are_not_sold_quota() {
+    use azlin_proto::hrana::{Rows, Value as V};
+    let rows = |cols: &[&str], rows: Vec<Vec<V>>| Rows {
+        cols: cols.iter().map(|c| c.to_string()).collect(),
+        rows,
+        affected_rows: 0,
+        last_insert_rowid: None,
+    };
+    let tb = 1_000_000_000_000i64;
+    let drives = rows(
+        &["tier", "n", "q"],
+        vec![
+            vec![V::Text("1TB".into()), V::Integer(10), V::Integer(10 * tb)],
+            vec![
+                V::Text("100GB".into()),
+                V::Integer(2),
+                V::Integer(2 * tb / 10),
+            ],
+        ],
+    );
+    let pool = rows(
+        &["tier", "n"],
+        vec![
+            vec![V::Text("1tb".into()), V::Integer(4)],
+            vec![V::Text(" 100 GB".into()), V::Integer(5)],
+        ],
+    );
+    let (sold, slots) = tiers::sold_from(&drives, &pool);
+    let one = &sold.tiers["1TB"];
+    assert_eq!((one.drives, one.quota_bytes), (6, 6 * TB));
+    let small = &sold.tiers["100GB"];
+    assert_eq!(
+        (small.drives, small.quota_bytes),
+        (0, 0),
+        "more ready slots than drives: nothing sold, never below"
+    );
+    assert_eq!(slots.get("1TB"), Some(&4));
+    assert_eq!(slots.get("100GB"), Some(&5));
+    assert_eq!(sold.total(), 6 * TB);
+}
