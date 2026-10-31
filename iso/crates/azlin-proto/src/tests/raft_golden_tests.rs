@@ -359,32 +359,134 @@ fn golden() -> Vec<(String, u32, Vec<u8>)> {
         .collect()
 }
 
-/// Every variant still encodes to its pinned bytes, the pinned bytes still read back as the
-/// example, and each variant keeps its protocol.
-#[test]
-fn every_raft_entry_variant_keeps_its_encoding_and_its_protocol() {
-    let golden = golden();
-    let mut changed = Vec::new();
-    for (name, req) in examples() {
-        let (_, protocol, bytes) = golden
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .unwrap_or_else(|| panic!("{name} has no line in raft_golden.txt"));
-        let got = postcard::to_allocvec(&req).unwrap();
-        if &got != bytes {
-            changed.push(format!("{name} {protocol} {}", crate::hex(&got)));
+/// The line `raft_golden.txt` holds for an example: `name protocol hex`, computed here.
+fn line(name: &str, req: &RaftRequest) -> String {
+    let bytes = postcard::to_allocvec(req).unwrap();
+    format!("{name} {} {}", req.protocol(), crate::hex(&bytes))
+}
+
+/// What the golden lines say of `examples`: the lines of the examples whose bytes changed (a
+/// changed encoding), and the lines of those that have none (a new variant), both computed here.
+fn against(
+    examples: &[(&str, RaftRequest)],
+    golden: &[(String, u32, Vec<u8>)],
+) -> (Vec<String>, Vec<String>) {
+    let (mut changed, mut missing) = (Vec::new(), Vec::new());
+    for (name, req) in examples {
+        let got = postcard::to_allocvec(req).unwrap();
+        match golden.iter().find(|(n, _, _)| n == name) {
+            None => missing.push(line(name, req)),
+            Some((_, _, bytes)) if *bytes != got => changed.push(line(name, req)),
+            Some(_) => {}
         }
+    }
+    (changed, missing)
+}
+
+/// `text` with `lines` after it, one per line.
+fn appended(text: &str, lines: &[String]) -> String {
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// A golden file of this directory.
+fn golden_file(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tests")
+        .join(name)
+}
+
+/// The missing lines of golden file `file`: under `UPDATE_PINS=1` appended to it (computed by the
+/// code, never by hand), else a failure that prints them.
+fn add_or_print(file: &str, missing: &[String]) {
+    if missing.is_empty() {
+        return;
+    }
+    let path = golden_file(file);
+    if !crate::pins::updating() {
+        panic!(
+            "{file} has no line for these examples; the lines, computed here (regenerate: {}):\n{}",
+            crate::pins::REGENERATE,
+            missing.join("\n")
+        );
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    crate::pins::file(&path, &appended(&text, missing));
+}
+
+/// The pin (M48, ARCH27 RF12): every variant still encodes to its pinned bytes, the pinned bytes
+/// still read back as the example, and each variant keeps its protocol. A variant without a line
+/// fails with the line it needs, and `UPDATE_PINS=1` appends it; a pinned line is never rewritten
+/// (a changed shape is a new variant with a higher protocol).
+#[test]
+fn rf12_pin_raft_golden() {
+    let updating = crate::pins::updating();
+    let golden = golden();
+    let examples = examples();
+    let (changed, missing) = against(&examples, &golden);
+    assert!(
+        changed.is_empty(),
+        "an entry's bytes changed: a changed shape is a new variant with a higher protocol, and \
+         UPDATE_PINS never rewrites a pinned line (a line written by hand for a variant no release \
+         carried yet may be deleted, then regenerated). Their bytes now:\n{}",
+        changed.join("\n")
+    );
+    add_or_print("raft_golden.txt", &missing);
+    if updating && !missing.is_empty() {
+        // written: the next run reads them back
+        return;
+    }
+    for (name, req) in &examples {
+        let (_, protocol, bytes) = golden.iter().find(|(n, _, _)| n == name).unwrap();
         let back: RaftRequest = postcard::from_bytes(bytes).unwrap();
-        assert_eq!(back, req, "{name}");
+        assert_eq!(&back, req, "{name}");
         assert_eq!(req.protocol(), *protocol, "{name}");
         assert!(req.protocol() <= PROTOCOL, "{name}");
     }
-    assert!(
-        changed.is_empty(),
-        "an entry's bytes changed (a changed shape is a new variant with a higher protocol):\n{}",
-        changed.join("\n")
+    assert_eq!(golden.len(), examples.len(), "one line per example");
+}
+
+/// ARCH27 K9 (the golden hex was written by hand: a new variant panicked without printing its
+/// bytes): a variant without a line is named with the line it needs, computed from the example;
+/// a changed one is told apart; and the line is appended after the file's own text.
+#[test]
+fn rf12_a_variant_without_a_golden_line_gets_its_line_computed() {
+    let examples = examples();
+    let golden = golden();
+    let last = examples.last().unwrap();
+    let without_last: Vec<_> = golden
+        .iter()
+        .filter(|(n, _, _)| n != last.0)
+        .cloned()
+        .collect();
+    let (changed, missing) = against(&examples, &without_last);
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(missing.len(), 1);
+    let (_, protocol, bytes) = golden.iter().find(|(n, _, _)| n == last.0).unwrap();
+    assert_eq!(
+        missing[0],
+        format!("{} {protocol} {}", last.0, crate::hex(bytes)),
+        "the printed line is the pinned one"
     );
-    assert_eq!(golden.len(), examples().len(), "one line per example");
+    let mut tampered = golden.clone();
+    tampered[0].2.push(0);
+    let (changed, missing) = against(&examples, &tampered);
+    assert_eq!(
+        (changed.len(), missing.len()),
+        (1, 0),
+        "a changed line is no missing one"
+    );
+    assert_eq!(
+        appended("# head\nput 1 00", &["x 2 01".to_string()]),
+        "# head\nput 1 00\nx 2 01\n"
+    );
 }
 
 /// Every variant has its example: the fixtures cover the variant indexes 0 to the last one, and
@@ -584,4 +686,151 @@ fn rf4_the_fingerprint_is_what_the_entry_asks_for() {
     fps.sort_unstable();
     fps.dedup();
     assert_eq!(fps.len(), n);
+}
+
+/// One example of every [`RaftResponse`] variant, by the name `raft_response_golden.txt` gives it.
+fn response_examples() -> Vec<(&'static str, RaftResponse)> {
+    vec![
+        ("ok", RaftResponse::Ok),
+        (
+            "written",
+            RaftResponse::Written {
+                version: 7,
+                etag: "etag".into(),
+                last_modified: AT,
+                size: 4196,
+            },
+        ),
+        ("deleted", RaftResponse::Deleted { existed: true }),
+        ("precondition_failed", RaftResponse::PreconditionFailed),
+        ("quota_exceeded", RaftResponse::QuotaExceeded),
+        ("not_found", RaftResponse::NotFound),
+        ("no_such_upload", RaftResponse::NoSuchUpload),
+        ("invalid_part", RaftResponse::InvalidPart),
+        ("entity_too_small", RaftResponse::EntityTooSmall),
+        ("restored", RaftResponse::Restored { objects: 3 }),
+        (
+            "purged",
+            RaftResponse::Purged {
+                objects: 3,
+                bytes: 1 << 20,
+            },
+        ),
+        ("error", RaftResponse::Error("no room".into())),
+        ("no_such_session", RaftResponse::NoSuchSession),
+        (
+            "purged_page",
+            RaftResponse::PurgedPage {
+                objects: 1000,
+                bytes: 1 << 30,
+                more: true,
+            },
+        ),
+        (
+            "restored_page",
+            RaftResponse::RestoredPage {
+                objects: 1000,
+                next: Some("p/a".into()),
+            },
+        ),
+    ]
+}
+
+/// `raft_response_golden.txt`: (name, bytes).
+fn response_golden() -> Vec<(String, Vec<u8>)> {
+    include_str!("raft_response_golden.txt")
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut f = l.split_whitespace();
+            let name = f.next().unwrap().to_string();
+            let bytes = crate::hex_decode(f.next().unwrap()).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// The pin (TESTREVIEW27 raft_golden_tests.rs:316, ARCH27 RF12): a [`RaftResponse`] is stored
+/// postcard-encoded with its request id (meta.db's `requests`) and read back when the entry comes
+/// again, so a variant's bytes never change either: reordering them would stop every replica at
+/// its next repeated entry. Every variant has its line (`UPDATE_PINS=1` appends a missing one,
+/// computed here), the pinned bytes read back as the example, and the index after the last
+/// variant is none.
+#[test]
+fn rf12_pin_raft_response_golden() {
+    let updating = crate::pins::updating();
+    let golden = response_golden();
+    let examples = response_examples();
+    let (mut changed, mut missing) = (Vec::new(), Vec::new());
+    for (name, resp) in &examples {
+        let got = postcard::to_allocvec(resp).unwrap();
+        let line = format!("{name} {}", crate::hex(&got));
+        match golden.iter().find(|(n, _)| n == name) {
+            None => missing.push(line),
+            Some((_, bytes)) if *bytes != got => changed.push(line),
+            Some(_) => {}
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "a response's bytes changed: a changed shape is a new variant, appended last. Now:\n{}",
+        changed.join("\n")
+    );
+    add_or_print("raft_response_golden.txt", &missing);
+    if !(updating && !missing.is_empty()) {
+        for (name, resp) in &examples {
+            let (_, bytes) = golden.iter().find(|(n, _)| n == name).unwrap();
+            let back: RaftResponse = postcard::from_bytes(bytes).unwrap();
+            assert_eq!(&back, resp, "{name}");
+        }
+        assert_eq!(golden.len(), examples.len(), "one line per example");
+    }
+    let mut seen: Vec<u8> = examples
+        .iter()
+        .map(|(_, r)| postcard::to_allocvec(r).unwrap()[0])
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    let last = *seen.last().unwrap();
+    assert_eq!(seen, (0..=last).collect::<Vec<u8>>());
+    match postcard::from_bytes::<RaftResponse>(&[last + 1]) {
+        Err(postcard::Error::SerdeDeCustom) => {}
+        other => panic!(
+            "RaftResponse variant {} exists and has no example here: {other:?}",
+            last + 1
+        ),
+    }
+}
+
+/// TESTREVIEW27 (raft_golden_tests.rs:344): the variants nested in an entry are pinned as the
+/// entry's are. The examples hold every variant of [`QuotaCheck`], [`ExemptReason`],
+/// [`LiveSubject`] and [`LiveState`], and the index after the last is none: a variant appended to
+/// one without its example (and a higher protocol, or old nodes stop on it) fails here.
+#[test]
+fn rf12_every_variant_nested_in_an_entry_has_an_example() {
+    fn none_at<T: serde::de::DeserializeOwned + std::fmt::Debug>(what: &str, index: u8) {
+        match postcard::from_bytes::<T>(&[index, 0, 0, 0, 0, 0, 0, 0, 0, 0]) {
+            Err(postcard::Error::SerdeDeCustom) => {}
+            other => panic!(
+                "{what} has a variant {index} the examples of raft_golden_tests.rs do not hold: {other:?}"
+            ),
+        }
+    }
+    none_at::<QuotaCheck>("QuotaCheck", 2);
+    none_at::<ExemptReason>("ExemptReason", 1);
+    none_at::<LiveSubject>("LiveSubject", 3);
+    none_at::<LiveState>("LiveState", 3);
+    let all: String = examples().iter().map(|(_, r)| format!("{r:?}")).collect();
+    for variant in [
+        "quota: Enforce(",
+        "quota: Exempt(OffsiteRestore)",
+        "subject: Disk(",
+        "subject: Server(",
+        "subject: Dc(",
+        "state: Up",
+        "state: Down {",
+        "state: Maintenance {",
+    ] {
+        assert!(all.contains(variant), "no example holds {variant}");
+    }
 }

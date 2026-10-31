@@ -1,0 +1,6 @@
+# TESTREVIEW27 / ARCH27 RF12: the postcard bytes of one example of every RaftResponse variant
+# (raft_golden_tests.rs builds the examples). A response is stored with its request id and read
+# back when the entry comes again, so a variant's bytes never change: a new shape is a new variant,
+# appended last. Never written by hand: `UPDATE_PINS=1 cargo test --workspace --features
+# azctl/dev,azinit/dev -- rf12_pin_` appends the line of a variant that has none.
+# name hex
