@@ -65,8 +65,10 @@ pub struct Opts {
     pub acme_wait_secs: Option<i64>,
     /// The payment providers' settings as the Worker's variables name them (`PROVIDERS`,
     /// `PROVIDER_<ID>_SECRET_KEY`, ...), from `--provider ID:MODE` and the `--provider-*
-    /// ID=VALUE` switches ([`provider_keys`]); empty: the v1 checkout only.
-    pub provider_env: std::collections::BTreeMap<String, String>,
+    /// ID=VALUE` switches ([`provider_keys`]); empty: the v1 checkout only. Every value is a
+    /// [`azlin_proto::Secret`]: the map mixes the providers' secret keys with their public
+    /// settings, so a print of it shows none (RF10).
+    pub provider_env: std::collections::BTreeMap<String, azlin_proto::Secret<String>>,
     /// `--pay-base-url`: where the return pages and the fields pages are (default the server's
     /// own address, which serves the return pages; production: the pay site).
     pub pay_base_url: Option<String>,
@@ -225,7 +227,11 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             "--provider" => {
                 let v = next()?;
-                let list = o.provider_env.entry("PROVIDERS".into()).or_default();
+                let list = o
+                    .provider_env
+                    .entry("PROVIDERS".into())
+                    .or_default()
+                    .expose_mut();
                 if !list.is_empty() {
                     list.push(',');
                 }
@@ -279,14 +285,18 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                     value.trim().to_string()
                 };
                 let name = azlin_token::providers::env_name(id.trim());
-                o.provider_env
-                    .insert(format!("PROVIDER_{name}_{what}"), value);
+                o.provider_env.insert(
+                    format!("PROVIDER_{name}_{what}"),
+                    azlin_proto::Secret::new(value),
+                );
                 i += 1;
             }
             "--provider-test-clocks" => {
                 let name = azlin_token::providers::env_name(next()?.trim());
-                o.provider_env
-                    .insert(format!("PROVIDER_{name}_TEST_CLOCKS"), "1".into());
+                o.provider_env.insert(
+                    format!("PROVIDER_{name}_TEST_CLOCKS"),
+                    azlin_proto::Secret::new("1".to_string()),
+                );
                 i += 1;
             }
             "--pay-base-url" => {
@@ -306,8 +316,10 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
 
 /// The payment providers of the switches, read the way the Worker reads its variables.
 fn provider_keys(o: &Opts) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
-    azlin_token::providers::keys_from_env(&|k: &str| o.provider_env.get(k).cloned())
-        .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
+    azlin_token::providers::keys_from_env(&|k: &str| {
+        o.provider_env.get(k).map(|v| v.expose().clone())
+    })
+    .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
 }
 
 /// The providers this server offers, checked: a dev server (`--dev`) whose clients reach it at a
@@ -856,6 +868,18 @@ mod tests {
         assert!(
             provider_keys(&none).expect("none").is_empty(),
             "no provider: the v1 checkout only"
+        );
+        // SECRET27 leftover (RF10): the map of settings holds the secret keys too, and a print
+        // of it shows none of them
+        let shown = format!("{:?}", o.provider_env);
+        for secret in ["sk_test_sandbox", "whsec_from_file", "sandbox_token"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("PROVIDER_FAKE_STRIPE_SECRET_KEY"), "{shown}");
+        assert_eq!(
+            o.provider_env.get("PROVIDERS").map(|p| p.expose().as_str()),
+            Some("fake-stripe:test,fake-gocardless:test"),
+            "the --provider list grows in place"
         );
     }
 

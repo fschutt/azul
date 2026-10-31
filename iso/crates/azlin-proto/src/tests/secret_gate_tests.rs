@@ -392,6 +392,12 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
         "Opts",
         "challenge_token",
     ),
+    // the providers' settings map: its secret keys sit among public values (SECRET27 leftover)
+    (
+        "iso/crates/azctl/src/token_native.rs",
+        "Opts",
+        "provider_env",
+    ),
     ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "discord"),
     ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "webhook"),
     ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "ping"),
