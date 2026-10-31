@@ -2897,23 +2897,26 @@ pub enum Restored {
     Newer,
 }
 
+/// Marks a restore as starting in `state` unless one runs (R15): checked and set under one lock,
+/// so of two requests at once exactly one claims it. Whether this one did.
+pub fn claim_restore(state: &std::sync::Mutex<Option<serde_json::Value>>) -> bool {
+    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+    let running = st
+        .as_ref()
+        .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
+    if running {
+        return false;
+    }
+    *st = Some(json!({ "state": "starting" }));
+    true
+}
+
 /// Starts the restore unless one runs (`POST /admin/offsite/restore`). Its state says running
 /// before it is spawned, set under the lock that checked it, so two requests at once never both
 /// start one.
 pub fn start_restore(node: &Arc<Node>) -> bool {
-    {
-        let mut st = node
-            .offsite
-            .restore
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let running = st
-            .as_ref()
-            .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
-        if running {
-            return false;
-        }
-        *st = Some(json!({ "state": "starting" }));
+    if !claim_restore(&node.offsite.restore) {
+        return false;
     }
     let n = node.clone();
     tokio::spawn(async move {

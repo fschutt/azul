@@ -2394,3 +2394,27 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
         "a chunk only the set-aside version holds read as not yet"
     );
 }
+
+/// R15 (TESTREVIEW27): two POST /admin/offsite/restore at once both started a restore. The
+/// check and the mark are one step under one lock: of many at once exactly one claims it, and
+/// a later one does once the first is done.
+#[test]
+fn r15_a_second_restore_post_while_one_runs_is_refused() {
+    let state = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let claimed: usize = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let st = state.clone();
+                sc.spawn(move || claim_restore(&st))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| usize::from(h.join().unwrap()))
+            .sum()
+    });
+    assert_eq!(claimed, 1, "R15: two restores started at once");
+    assert!(!claim_restore(&state), "one runs");
+    *state.lock().unwrap() = Some(serde_json::json!({ "state": "done" }));
+    assert!(claim_restore(&state), "the next after it is done");
+}
