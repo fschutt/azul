@@ -175,6 +175,217 @@ fn k7_2_a_retention_tick_goes_in_pages_and_purges_what_the_whole_tick_did() {
     );
 }
 
+/// The state a retention tick leaves, table by table, each table's rows sorted: everything but
+/// the bookkeeping that tells one entry from many (the applied index, the request ids, a purge
+/// log row's sequence number).
+fn retention_dump(db: &MetaDb) -> Vec<String> {
+    let tables: Vec<String> = db
+        .conn
+        .prepare("select name from sqlite_master where type = 'table' and name not in ('sm_meta', 'requests', 'sqlite_sequence', 'purges') order by name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut out = Vec::new();
+    for t in tables
+        .iter()
+        .map(|t| format!("select * from {t}"))
+        .chain(["select bucket, key, version, at from purges".to_string()])
+    {
+        let mut st = db.conn.prepare(&t).unwrap();
+        let n = st.column_count();
+        let mut rows: Vec<String> = st
+            .query_map([], |r| {
+                let vals = (0..n)
+                    .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(format!("{t}: {vals:?}"))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows.sort();
+        out.extend(rows);
+    }
+    out
+}
+
+/// The retention work `db` holds at `t` (the purge's cutoff 300, the cold and upload cutoffs
+/// 1000): versions to purge, versions to flag cold, expired uploads, expired sessions and purge
+/// log rows past their time.
+fn retention_left(db: &MetaDb, t: i64) -> [i64; 5] {
+    let n = |sql: &str, p: i64| -> i64 { db.conn.query_row(sql, [p], |r| r.get(0)).unwrap() };
+    [
+        n(
+            "select count(*) from objects where deleted_at is not null and deleted_at < ?1",
+            300,
+        ),
+        // past the purge's cutoff only: a version to purge is not counted twice
+        n(
+            "select count(*) from objects where deleted_at >= 300 and cold = 0 and deleted_at < ?1",
+            1000,
+        ),
+        n("select count(*) from uploads where created_at < ?1", 1000),
+        n("select count(*) from sessions where expires_at < ?1", t),
+        n(
+            "select count(*) from purges where at < ?1",
+            t - PURGE_LOG_SECS,
+        ),
+    ]
+}
+
+/// TESTREVIEW27 (report 5): the retention page test had no cold candidate, no expired upload, no
+/// session and no purge log row, so the parts of a page after the purge, each bounded by what
+/// is left of the limit, never ran. With work in every part and a limit of 2: every page does
+/// at most 2 of it all told, the pages end, and they leave the state the whole Retention left.
+#[test]
+fn k7_2_a_retention_page_takes_every_part_within_its_limit() {
+    let t = PURGE_LOG_SECS + 10_000;
+    let build = || {
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut i = 0;
+        let mut step = |db: &mut MetaDb, req: RaftRequest| {
+            i += 1;
+            apply(db, i, &req)
+        };
+        // 3 purge log rows from a tick long ago
+        for k in ["old1", "old2", "old3"] {
+            step(&mut db, put(k, 5));
+            step(&mut db, delete(k, 10));
+        }
+        let r = step(
+            &mut db,
+            RaftRequest::Retention {
+                at: 50,
+                uploads_before: 0,
+                cold_before: 0,
+                purge: vec![(B.into(), 30)],
+            },
+        );
+        assert_eq!(
+            r,
+            RaftResponse::Purged {
+                objects: 3,
+                bytes: 30
+            }
+        );
+        // 2 versions to purge (deleted before 300), 4 to flag cold (deleted after it)
+        for k in ["p1", "p2"] {
+            step(&mut db, put(k, 100));
+            step(&mut db, delete(k, 200));
+        }
+        for k in ["c1", "c2", "c3", "c4"] {
+            step(&mut db, put(k, 100));
+            step(&mut db, delete(k, 400));
+        }
+        step(&mut db, put("live", 100));
+        // 3 expired uploads
+        for u in ["u1", "u2", "u3"] {
+            step(
+                &mut db,
+                RaftRequest::MultipartCreate {
+                    bucket: B.into(),
+                    key: format!("k-{u}"),
+                    upload_id: u.into(),
+                    content_type: None,
+                    user_meta: Vec::new(),
+                    at: 100,
+                },
+            );
+        }
+        // 5 sessions, expired at the tick
+        for s in 1..=5u8 {
+            let r = step(
+                &mut db,
+                RaftRequest::SessionOpen {
+                    bucket: B.into(),
+                    session: [s; 16],
+                    nonce: [s; 32],
+                    reserved: 10,
+                    chunk_limit: 1,
+                    ttl_secs: 3600,
+                    at: 100,
+                    quota: ROOMY,
+                    replaces: None,
+                },
+            );
+            assert_eq!(r, RaftResponse::Ok);
+        }
+        (db, i)
+    };
+    let tick = |limit: Option<u32>| {
+        let (at, uploads_before, cold_before, purge) = (t, 1000, 1000, vec![(B.into(), 300)]);
+        match limit {
+            None => RaftRequest::Retention {
+                at,
+                uploads_before,
+                cold_before,
+                purge,
+            },
+            Some(limit) => RaftRequest::RetentionPage {
+                at,
+                uploads_before,
+                cold_before,
+                purge,
+                limit,
+            },
+        }
+    };
+    let (mut whole, i) = build();
+    assert_eq!(
+        retention_left(&whole, t),
+        [2, 4, 3, 5, 3],
+        "work in every part"
+    );
+    let r = apply(&mut whole, i + 1, &tick(None));
+    assert_eq!(
+        r,
+        RaftResponse::Purged {
+            objects: 2,
+            bytes: 20
+        }
+    );
+    assert_eq!(
+        retention_left(&whole, t),
+        [0; 5],
+        "the whole tick did all of it"
+    );
+
+    let (mut paged, mut i) = build();
+    let mut objects = 0;
+    let mut pages = 0;
+    loop {
+        let before = retention_left(&paged, t);
+        i += 1;
+        pages += 1;
+        let r = apply(&mut paged, i, &tick(Some(2)));
+        let RaftResponse::PurgedPage {
+            objects: o, more, ..
+        } = r
+        else {
+            panic!("{r:?}");
+        };
+        let after = retention_left(&paged, t);
+        let done: i64 = before.iter().zip(&after).map(|(b, a)| b - a).sum();
+        assert!(
+            (0..=2).contains(&done),
+            "K7-2: page {pages} did {done} ({before:?} -> {after:?})"
+        );
+        assert!(before.iter().zip(&after).all(|(b, a)| a <= b));
+        objects += o;
+        if !more {
+            break;
+        }
+        assert!(pages < 20, "the pages end");
+    }
+    // 17 rows of work at 2 a page: 8 full pages, then one with 1 and nothing left
+    assert_eq!(pages, 9);
+    assert_eq!(objects, 2, "the pages purge what the whole tick did");
+    assert_eq!(retention_left(&paged, t), [0; 5]);
+    assert_eq!(retention_dump(&paged), retention_dump(&whole));
+}
+
 /// K7-2: a Restore with an empty prefix took every key of the drive in one entry. It goes in
 /// pages of keys now, each on after the last page's last key; the pages together restore what
 /// the whole entry restored.
