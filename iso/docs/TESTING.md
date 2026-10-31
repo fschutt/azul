@@ -206,6 +206,9 @@ Lists that a type or a macro can make are made, not pinned:
   (`rf12_the_fake_azctl_answers_only_azctl_s_error_kinds`).
 - The node's state files (`StateFile`, its `ALL`, names and carry kinds) are the rows of one `registry!`
   table in `crates/azinit/src/s3d/state.rs` (`rf12_the_state_registry_is_one_table_and_each_row_states_its_carry`).
+- Every other enum's `ALL` must name every variant of its enum (`rf12_every_all_list_names_every_variant_of_its_enum`
+  reads them from the code); one that leaves a variant out on purpose says why in that test's `ALL_SUBSETS`.
+- `local/e2e.sh` reads the checks `--only` takes from its own `check <name> <function>` lines.
 
 ## CI
 
