@@ -267,14 +267,36 @@ impl azctl::api::KeyStore for CountingKeys {
 /// the silences, the images, the map, the prices) never unlocks a signing key.
 #[test]
 fn the_setup_pages_reads_never_unlock_a_signing_key() {
+    setup_reads_unlock_nothing("http://127.0.0.1:9", "unreachable");
+}
+
+#[path = "answering_db.rs"]
+mod answering_db;
+
+/// TESTREVIEW27 setup_tests.rs:269: the same reads against a control database that answers
+/// every statement: a read that unlocks a key after its query succeeded (which the unreachable
+/// database never let a read reach) fails here.
+#[test]
+fn reads_never_unlock_against_a_live_local_db() {
+    let (url, answered) = answering_db::start();
+    setup_reads_unlock_nothing(&url, "answering");
+    assert!(
+        answered.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "no read reached the database"
+    );
+}
+
+/// Runs every read of the Setup page's screens against the control database at `turso`, with
+/// the signing keys locked, and fails on the first that unlocks one.
+fn setup_reads_unlock_nothing(turso: &str, tag: &str) {
     use std::sync::Arc;
-    let dir = std::env::temp_dir().join(format!("azctl-setup-reads-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("azctl-setup-reads-{tag}-{}", std::process::id()));
     let at = |p: &str| dir.join(p).display().to_string();
     let vars = [
         ("HOME", at("home")),
         ("AZLIN_CONFIG_DIR", at("config")),
         ("AZLIN_DEV_STATE", at("dev")),
-        ("AZLIN_TURSO_URL", "http://127.0.0.1:9".to_string()),
+        ("AZLIN_TURSO_URL", turso.to_string()),
     ];
     let store = Arc::new(CountingKeys::default());
     let keys = Arc::new(azctl::api::Keyring::new(store.clone()));

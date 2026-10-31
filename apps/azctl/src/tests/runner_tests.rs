@@ -427,14 +427,33 @@ impl azctl::api::KeyStore for CountingKeys {
 /// a signing key; one signing operation unlocks once, and a second one right after asks nobody.
 #[test]
 fn startup_and_the_read_only_pages_never_unlock_and_a_signature_unlocks_once() {
+    pages_unlock_only_to_sign("http://127.0.0.1:9", "unreachable");
+}
+
+#[path = "answering_db.rs"]
+mod answering_db;
+
+/// TESTREVIEW27 runner_tests.rs:366: the same against a control database that answers every
+/// statement, so a read that unlocks a key after its query succeeded is reached.
+#[test]
+fn startup_reads_never_unlock_against_a_live_local_db() {
+    let (url, answered) = answering_db::start();
+    pages_unlock_only_to_sign(&url, "answering");
+    assert!(
+        answered.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "no read reached the database"
+    );
+}
+
+fn pages_unlock_only_to_sign(turso: &str, tag: &str) {
     use crate::pages::{Filters, Page, QUICK};
-    let dir = std::env::temp_dir().join(format!("azctl-runner-keys-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("azctl-runner-keys-{tag}-{}", std::process::id()));
     let at = |p: &str| dir.join(p).display().to_string();
     let vars = [
         ("HOME", at("home")),
         ("AZLIN_CONFIG_DIR", at("config")),
         ("AZLIN_DEV_STATE", at("dev")),
-        ("AZLIN_TURSO_URL", "http://127.0.0.1:9".to_string()),
+        ("AZLIN_TURSO_URL", turso.to_string()),
     ];
     let store = Arc::new(CountingKeys::default());
     let keys = Arc::new(azctl::api::Keyring::new(store.clone()));
