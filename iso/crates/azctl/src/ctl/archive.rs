@@ -1218,9 +1218,9 @@ pub async fn export(
 
 /// `archive verify <drive> [--from <dir>]`: the archive read back - the summary's signature by
 /// one of our generations, the manifest the summary names, every object's bytes - and, while
-/// the live copy is there, that it holds nothing the archive lacks. Whole, the index row gets a
-/// token master's MAC over what was checked: the one thing `release-live` drops a live copy
-/// with.
+/// the live copy is there, that it holds nothing the archive lacks. The index row is unverified
+/// first; whole, it gets a token master's MAC over what was checked: the one thing `release-live`
+/// drops a live copy with, so only the latest verify's pass counts.
 pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Result<Action> {
     let f = facts(ctl, drive).await?;
     let a = locked_archive(&f, "verify")?.clone();
@@ -1241,6 +1241,11 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
             root.display()
         ),
     );
+    // TESTREVIEW27 (e2e_archive.rs:215): the latest verify decides. The row is unverified before
+    // anything is read, so a verify that fails, is refused or stops half way leaves no earlier
+    // pass behind for `release-live` to drop the live copy on; only a whole read-back MACs it
+    // again.
+    unverify(ctl, drive, a.locked_at).await?;
     let trusted = trusted_keys(ctl).await?;
     let checked = check_archive(&root, &trusted);
     let mut problems = match &checked {
@@ -1270,11 +1275,31 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     }
     if !problems.is_empty() {
         let shown: Vec<&String> = problems.iter().take(50).collect();
-        let why = format!(
+        let mut why = format!(
             "the archive of drive {drive} at {} is not whole ({} problem(s)): {shown:?}",
             root.display(),
             problems.len()
         );
+        // the drive's log says the copy failed its read-back; the row is unverified already
+        let detail = format!(
+            "{} problem(s) reading the archive on disk {} ({}) back; release-live waits for a verify that passes",
+            problems.len(),
+            a.disk_label.as_deref().unwrap_or("?"),
+            root.display()
+        );
+        let logged = ctl
+            .client
+            .execute_many(&[azlin_proto::stmts::lockdown_log(
+                drive,
+                now(),
+                "archive_verify_failed",
+                &operator(),
+                Some(&detail),
+            )])
+            .await;
+        if let Err(e) = logged {
+            why.push_str(&format!(" (the drive's log line of it was not written: {e:#})"));
+        }
         return Err(out::err(out::FAILED, why));
     }
     let Ok(c) = checked else {
@@ -1395,7 +1420,8 @@ pub async fn release_live(
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     if !claimed {
-        claim_release(ctl, drive, a.locked_at, now()).await?;
+        let mac = a.mac.as_deref().unwrap_or_default();
+        claim_release(ctl, drive, a.locked_at, (moved.verified_at, mac), now()).await?;
     }
     let key = azlin_proto::control::bucket_archive_key(&f.bucket);
     let value =
@@ -1461,7 +1487,17 @@ pub async fn release_live(
 /// claimed. A restore of its owner that came first (the drive is open again, its files live)
 /// refuses it; one that comes after sees the files are offline and waits for `archive import`,
 /// never opening a drive whose live copy is going.
-async fn claim_release(ctl: &Ctl, drive: &str, locked_at: i64, t: i64) -> anyhow::Result<()> {
+///
+/// `verified` is the verify (its day and MAC) the run read: the claim holds only while it is still
+/// the row's latest, so a verify that started since (it unverifies the row first) or failed
+/// refuses the drop.
+async fn claim_release(
+    ctl: &Ctl,
+    drive: &str,
+    locked_at: i64,
+    verified: (i64, &str),
+    t: i64,
+) -> anyhow::Result<()> {
     use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
     let mut tx = Tx::new();
     tx.push(Stmt::new(
@@ -1475,6 +1511,13 @@ async fn claim_release(ctl: &Ctl, drive: &str, locked_at: i64, t: i64) -> anyhow
             args![drive],
         ),
         "its owner got it back meanwhile",
+    )
+    .check(
+        Check::Exists(
+            "select 1 from drive_archives where drive = ? and locked_at = ? and verified_at = ? and mac = ?".into(),
+            args![drive, locked_at, verified.0, verified.1],
+        ),
+        "the verify it read is no longer the latest (another verify ran or failed since)",
     );
     match ctl.client.commit(&tx).await {
         Ok(_) => Ok(()),
@@ -1484,6 +1527,18 @@ async fn claim_release(ctl: &Ctl, drive: &str, locked_at: i64, t: i64) -> anyhow
         )),
         Err(TxError::Failed(e)) => Err(e.into()),
     }
+}
+
+/// The archive row of `drive`'s lock at `locked_at` unverified: what a verify does before it reads
+/// anything, so only the latest verify's pass drops a live copy (TESTREVIEW27).
+async fn unverify(ctl: &Ctl, drive: &str, locked_at: i64) -> anyhow::Result<()> {
+    ctl.client
+        .execute(
+            "update drive_archives set verified_at = null, mac = null where drive = ? and locked_at = ?",
+            args![drive, locked_at],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Whether the drop of drive `drive`'s live copy since its lock at `locked_at` was done (its log

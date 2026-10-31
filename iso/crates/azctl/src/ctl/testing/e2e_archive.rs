@@ -207,24 +207,50 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
     })
     .await;
 
-    // TESTREVIEW27 (e2e_archive.rs:210): the one offline copy is checked before the live one
-    // goes. Release-live is refused before any verify; a byte flipped in an object file on the
-    // disk fails the verify, which then leaves the archive unverified. The file put back as it
-    // was, the next step verifies the copy.
-    s.run(
-        "archive verify rejects a damaged copy, and release-live waits for a verify",
-        || async {
+    // TESTREVIEW27 (e2e_archive.rs:210, :215): the one offline copy is checked before the live
+    // one goes, and the latest verify decides. Release-live is refused before any verify. After a
+    // verify that passed, a byte flipped in an object file on the disk fails the next verify,
+    // which leaves the archive unverified, so release-live is refused again and the live copy
+    // stays. The file put back as it was, a verify passes once more before the drop.
+    s.run("release-live waits for a verify", || async {
+        let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+        let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
+        let early = archive::release_live(&ops, &id, true, false).await;
+        expect(early.is_err(), "release-live ran before any verify".into())?;
+        let live = archive::live_keys(&ctl, &id)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        expect(
+            !live.is_empty(),
+            "the live copy went before a verify".into(),
+        )?;
+        Ok("refused before a verify".into())
+    })
+    .await;
+
+    let verify_whole = |what: &'static str| {
+        let ctl = &ctl;
+        let drive = &drive;
+        async move {
             let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
-            let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
-            let early = archive::release_live(&ops, &id, true, false).await;
-            expect(early.is_err(), "release-live ran before any verify".into())?;
-            let live = archive::live_keys(&ctl, &id)
+            archive::verify(ctl, &id, None)
                 .await
                 .map_err(|e| format!("{e:#}"))?;
-            expect(
-                !live.is_empty(),
-                "the live copy went before a verify".into(),
-            )?;
+            let f = archive::facts(ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let verified = f.archive.as_ref().and_then(|a| a.verified_at);
+            expect(verified.is_some(), format!("no verified_at after the {what} verify"))?;
+            Ok(format!("{what} verify passed"))
+        }
+    };
+    s.run("archive verify reads the copy back whole", || verify_whole("first"))
+        .await;
+
+    s.run(
+        "a failed verify after a good one unverifies the copy, and release-live refuses",
+        || async {
+            let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
             let root = archived_at
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -248,24 +274,28 @@ pub async fn archive_cycle(d: &DevJson, t: &Target, token_url: &str) -> Suite {
             let at = f.archive.as_ref().and_then(|a| a.verified_at);
             expect(
                 at.is_none(),
-                format!("verified_at {at:?} after a failed verify"),
+                format!("verified_at {at:?} outlived a failed verify"),
             )?;
-            Ok("refused before a verify; a flipped byte fails the verify".into())
+            let ops = super::chaos::ops_for_dev().map_err(|e| format!("{e:#}"))?;
+            let released = archive::release_live(&ops, &id, true, false).await;
+            expect(
+                released.is_err(),
+                "release-live dropped the live copy after a failed verify".into(),
+            )?;
+            let live = archive::live_keys(&ctl, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            expect(
+                live.len() == want.len(),
+                format!("{} of {} live keys after the refused release-live", live.len(), want.len()),
+            )?;
+            Ok("a flipped byte fails the verify; release-live refused, the live copy kept".into())
         },
     )
     .await;
 
-    s.run("archive verify reads the copy back whole", || async {
-        let id = drive.lock().unwrap_or_else(|p| p.into_inner()).0.clone();
-        archive::verify(&ctl, &id, None)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        let f = archive::facts(&ctl, &id)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        let verified = f.archive.as_ref().and_then(|a| a.verified_at);
-        expect(verified.is_some(), "no verified_at after verify".into())?;
-        Ok("verified".into())
+    s.run("archive verify reads the copy back whole again", || {
+        verify_whole("second")
     })
     .await;
 

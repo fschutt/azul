@@ -526,7 +526,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
                 .unwrap();
             for sql in [
                 format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('{id}', '{bucket}', {}, 'personal', 1, 'archived', 100, 1)", block.id),
-                format!("insert into drive_archives(drive, bucket, locked_at, period_until, state) values('{id}', '{bucket}', 500, 100, 'locked')"),
+                format!("insert into drive_archives(drive, bucket, locked_at, period_until, state, verified_at, mac) values('{id}', '{bucket}', 500, 100, 'locked', 600, 'g0:m')"),
             ] {
                 ctl.client.execute(&sql, vec![]).await.unwrap();
             }
@@ -558,11 +558,11 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
         .await
         .unwrap();
         assert!(opened, "the files never left: it opens at once");
-        let refused = claim_release(&ctl, "d_x", 500, 1_100).await;
+        let refused = claim_release(&ctl, "d_x", 500, (600, "g0:m"), 1_100).await;
         assert!(refused.is_err(), "the owner got it back: no drop");
         assert_eq!(released("d_x").await, None, "its files stay live");
         // d_y: release-live's claim first, then the restore
-        claim_release(&ctl, "d_y", 500, 1_100).await.unwrap();
+        claim_release(&ctl, "d_y", 500, (600, "g0:m"), 1_100).await.unwrap();
         assert!(released("d_y").await.is_some());
         let opened = azlin_token::archive::reopen(
             &ctl.client,
@@ -586,4 +586,124 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
             .unwrap();
         assert!(row.bucket.is_archived(), "still locked: {row:?}");
     });
+}
+
+/// TESTREVIEW27 (e2e_archive.rs:215), on Turso's SQL: the latest verify decides. After a verify
+/// that passed, a byte of the offline copy flips and the next verify fails: the row is no longer
+/// verified, its MAC is gone, the drive's log names the failed read-back, and release-live refuses
+/// to drop the live copy (nothing claimed, no knob for the leader). Before, the failed verify left
+/// the earlier pass in place and release-live dropped the one good copy.
+#[test]
+fn a_failed_verify_after_a_good_one_blocks_release_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let summary = write(disk.path(), OBJECTS);
+    let path = disk.path().display().to_string();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, _) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create("d-x", &block, 1 << 30, false, 14)
+            .await
+            .unwrap();
+        let lock = |_: &mut azlin_proto::control::Bucket, h: &mut azlin_proto::control::Holds| {
+            h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+        };
+        azlin_proto::rowsig::update_bucket(&ctl.client, &master(), "d-x", lock)
+            .await
+            .unwrap();
+        // the row as a verify that read the whole copy back leaves it
+        let verified_day = LOCKED + 2 * DAY;
+        let (objects, bytes) = (summary.objects as i64, summary.bytes as i64);
+        let mac = rowsig::row_mac(
+            &master(),
+            &export_msg(
+                "d_x",
+                LOCKED,
+                "AZ-COLD-07",
+                &path,
+                &summary.manifest_blake3,
+                objects,
+                bytes,
+                verified_day,
+            ),
+        );
+        ctl.client
+            .execute(
+                &format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_x', 'd-x', {}, 'personal', 1, 'archived', 100, 1)", block.id),
+                vec![],
+            )
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "insert into drive_archives(drive, bucket, locked_at, period_until, state, disk_label, disk_path, exported_at, exported_by, objects, bytes, manifest_blake3, verified_at, mac) values('d_x', 'd-x', ?, 100, 'locked', 'AZ-COLD-07', ?, ?, 'ctl:op', ?, ?, ?, ?, ?)",
+                args![LOCKED, path.clone(), LOCKED + DAY, objects, bytes, summary.manifest_blake3.clone(), verified_day, mac],
+            )
+            .await
+            .unwrap();
+        let before = facts(&ctl, "d_x").await.unwrap();
+        VerifiedExport::of("d_x", before.archive.as_ref().unwrap(), &[master()])
+            .expect("the good verify would drop the live copy");
+        // a byte of an object flips on the offline disk: the next verify fails
+        let file = std::path::Path::new(&path).join(object_file(2));
+        let mut damaged = std::fs::read(&file).unwrap();
+        damaged[0] ^= 0xff;
+        std::fs::write(&file, &damaged).unwrap();
+        let failed = verify(&ctl, "d_x", None).await;
+        let e = failed.expect_err("a damaged copy verified");
+        assert!(format!("{e:#}").contains("not whole"), "{e:#}");
+        let after = facts(&ctl, "d_x").await.unwrap();
+        let a = after.archive.clone().unwrap();
+        assert_eq!(a.verified_at, None, "the earlier pass outlived the failed verify: {a:?}");
+        assert_eq!(a.mac, None, "{a:?}");
+        let log = ctl
+            .client
+            .query(
+                "select detail from lockdown_log where drive = 'd_x' and action = 'archive_verify_failed'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(log.len(), 1, "the drive's log names the failed read-back");
+        // release-live refuses: nothing claimed, no knob set for the block's leader
+        let ops = super::super::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: Default::default(),
+            http: reqwest::Client::new(),
+            down_secs: 120,
+        };
+        let refused = release_live(&ops, "d_x", true, false)
+            .await
+            .expect_err("release-live dropped the live copy on a failed verify");
+        assert!(format!("{refused:#}").contains("not read back"), "{refused:#}");
+        let row = ops
+            .ctl
+            .client
+            .query("select released_at from drive_archives where drive = 'd_x'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(row.first().unwrap().opt_i64("released_at"), None, "a drop was claimed");
+        let knob = ops
+            .ctl
+            .client
+            .query(
+                "select 1 from node_config where key = ?",
+                args![azlin_proto::control::bucket_archive_key("d-x")],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "the purge knob was set");
+        // a claim made on the stale pass is refused as well: it is no longer the latest verify
+        let stale = claim_release(&ops.ctl, "d_x", LOCKED, (verified_day, mac_of(&before)), 1_100).await;
+        assert!(stale.is_err(), "a claim on a verify that is no longer the latest");
+    });
+}
+
+fn mac_of(f: &Facts) -> &str {
+    f.archive.as_ref().and_then(|a| a.mac.as_deref()).unwrap_or_default()
 }
