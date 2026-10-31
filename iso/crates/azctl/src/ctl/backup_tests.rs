@@ -281,6 +281,84 @@ impl azlin_proto::hrana::HttpPost for Direct {
     }
 }
 
+/// [`Direct`], refusing an answer over the pinned sqld's limit as sqld does
+/// (`--max-response-size`, [`azlin_proto::release::SQLD_MAX_RESPONSE_BYTES`]).
+#[derive(Clone)]
+struct Capped(Direct);
+
+impl azlin_proto::hrana::HttpPost for Capped {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let (status, body) = self.0.post_json(url, bearer, body).await?;
+            if body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES {
+                return Ok((500, br#"{"message":"Response is too large"}"#.to_vec()));
+            }
+            Ok((status, body))
+        })
+    }
+}
+
+/// K8-1: the export reads a table in pages cut by bytes. A stored release file of 10 MiB (ten
+/// 1 MiB rows of `release_blobs`) was one page of 500 rows, about 14 MB of JSON: sqld refuses an
+/// answer over 10 MB, so every export (the server's daily one, `azctl backup`) failed from then
+/// on. The export holds the file now, and a restore writes back the same database.
+#[tokio::test]
+async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restores() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        let db = crate::localdb::Standin::open(Some(&dir.path().join(name)), None).unwrap();
+        Client::new(
+            Capped(Direct(std::sync::Arc::new(db))),
+            "http://local",
+            None,
+        )
+    };
+    let db = open("turso");
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    let file: Vec<u8> = (0..10 * azlin_proto::release::BLOB_CHUNK)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    for s in azlin_proto::release::blob_stmts("v9", "cloud-x86", &file) {
+        db.execute_many(&[s]).await.unwrap();
+    }
+    // the limit holds: the ten rows in one answer (the old page of 500) are refused
+    assert!(
+        db.query("select * from release_blobs", vec![])
+            .await
+            .is_err(),
+        "an answer of about 14 MB passed the 10 MB limit"
+    );
+    let ex = azlin_proto::backup::read_export(&db, "trial", 1_790_000_000)
+        .await
+        .unwrap();
+    let blobs = ex
+        .tables
+        .iter()
+        .find(|t| t.name == "release_blobs")
+        .expect("release_blobs is exported");
+    assert_eq!(blobs.rows.len(), 10);
+    let restored = open("restored");
+    restore_into(&restored, &ex, false).await.unwrap();
+    let back = azlin_proto::release::read_blob(&restored, "v9", "cloud-x86", 64 << 20)
+        .await
+        .unwrap();
+    assert!(back == file, "the release file comes back byte for byte");
+    let again = azlin_proto::backup::read_export(&restored, "trial", 1_790_000_000)
+        .await
+        .unwrap();
+    assert_eq!(again.schema, ex.schema);
+    assert!(again.tables == ex.tables, "the restored database differs");
+}
+
 /// A Turso stand-in kept in `dir`, and its client.
 fn turso_in(dir: &std::path::Path) -> Client<Direct> {
     let db = crate::localdb::Standin::open(Some(dir), None).unwrap();

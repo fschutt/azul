@@ -16,8 +16,16 @@ pub const FORMAT: &str = "azlin-turso-export-v1";
 /// The largest export this code builds or reads, uncompressed. The control plane holds a few MB
 /// at 100 users; an export near this means something else is wrong.
 pub const MAX_EXPORT_BYTES: u64 = 1 << 30;
-/// Rows read per query.
+/// Rows read per query at most; [`PAGE_BYTES`] cuts a page of big rows shorter.
 pub const PAGE: usize = 500;
+/// What one page may hold, as its values' stored bytes plus [`VALUE_JSON_BYTES`] for each value.
+/// Hrana answers in JSON, a blob as base64 (4/3 of its bytes), so a page of this budget stays
+/// well under the pinned sqld's answer limit ([`crate::release::SQLD_MAX_RESPONSE_BYTES`],
+/// 10 MB); a single row above it is read alone. 500 rows of `release_blobs` (1 MiB each) were
+/// 700 MB of JSON: once a release file of 8 MiB was stored, every export failed (K8-1).
+pub const PAGE_BYTES: u64 = 2_500_000;
+/// What one value costs in Hrana's JSON besides its bytes (`{"type":"integer","value":"…"}`).
+pub const VALUE_JSON_BYTES: u64 = 64;
 /// Where the exports go in the off-site copy, under its base URL.
 pub const OFFSITE_DIR: &str = "backups/";
 
@@ -132,37 +140,120 @@ pub async fn read_export<H: HttpPost>(
     })
 }
 
-/// One table's columns and rows in rowid order, a page at a time.
+/// How many of a page's leading rows (each one's stored bytes, in order) one query reads: as
+/// many as fit [`PAGE_BYTES`] with [`VALUE_JSON_BYTES`] for each of their `values`, and at least
+/// one.
+pub fn rows_in_page(sizes: &[u64], values: usize) -> usize {
+    let framing = VALUE_JSON_BYTES.saturating_mul(values as u64);
+    let mut used = 0u64;
+    for (i, size) in sizes.iter().enumerate() {
+        used = used.saturating_add(size.saturating_add(framing));
+        if used > PAGE_BYTES {
+            return i.max(1);
+        }
+    }
+    sizes.len()
+}
+
+/// SQL for a row's stored bytes over `cols`: a blob's length (SQLite reads only its header for
+/// it), a text's bytes, a number's digits.
+fn row_bytes_sql(cols: &[String]) -> String {
+    if cols.is_empty() {
+        return "0".into();
+    }
+    cols.iter()
+        .map(|c| {
+            let c = quote_ident(c);
+            format!("coalesce(case typeof({c}) when 'text' then length(cast({c} as blob)) else length({c}) end, 0)")
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// One table's columns and rows in rowid order, a page at a time: each page first lists the
+/// next [`PAGE`] rows' sizes, then reads as many of them as fit [`PAGE_BYTES`] (K8-1).
 async fn read_table<H: HttpPost>(
     db: &Client<H>,
     name: &str,
 ) -> Result<(Vec<String>, Vec<Vec<Value>>), HranaError> {
     let q = quote_ident(name);
+    let info = db
+        .query(
+            "select name from pragma_table_info(?)",
+            vec![Value::Text(name.to_string())],
+        )
+        .await?;
+    let names: Vec<String> = info.iter().map(|r| r.str("name")).collect();
+    let size = row_bytes_sql(&names);
     let mut cols: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut after = i64::MIN;
     loop {
+        let listed: Rows = db
+            .query(
+                &format!(
+                    "select rowid, {size} from {q} where rowid > ? order by rowid limit {PAGE}"
+                ),
+                vec![Value::Integer(after)],
+            )
+            .await?;
+        let sizes: Vec<(i64, u64)> = listed
+            .rows
+            .iter()
+            .filter_map(|r| match (r.first(), r.get(1)) {
+                (Some(Value::Integer(id)), Some(Value::Integer(n))) => {
+                    Some((*id, u64::try_from(*n).unwrap_or(0)))
+                }
+                _ => None,
+            })
+            .collect();
+        let bytes: Vec<u64> = sizes.iter().map(|(_, n)| *n).collect();
+        let take = rows_in_page(&bytes, names.len().saturating_add(1));
+        // the page's last rowid; none listed: an empty read that still names the columns
+        let upto = take
+            .checked_sub(1)
+            .and_then(|i| sizes.get(i))
+            .map_or(after, |(id, _)| *id);
         let page: Rows = db
             .query(
-                &format!("select rowid as \"_azlin_rowid\", * from {q} where rowid > ? order by rowid limit {PAGE}"),
-                vec![Value::Integer(after)],
+                &format!("select rowid as \"_azlin_rowid\", * from {q} where rowid > ? and rowid <= ? order by rowid"),
+                vec![Value::Integer(after), Value::Integer(upto)],
             )
             .await?;
         if cols.is_empty() {
             cols = page.cols.iter().skip(1).cloned().collect();
         }
-        let n = page.rows.len();
-        for r in page.rows {
-            let mut it = r.into_iter();
-            if let Some(Value::Integer(id)) = it.next() {
-                after = id;
-            }
-            rows.push(it.collect());
-        }
-        if n < PAGE {
+        rows.extend(
+            page.rows
+                .into_iter()
+                .map(|r| r.into_iter().skip(1).collect()),
+        );
+        // the table's end: nothing more listed, or the last listed rows read
+        if take == 0 || (listed.rows.len() < PAGE && take == sizes.len()) {
             return Ok((cols, rows));
         }
+        // every row up to `upto` is read (or was deleted between the two queries)
+        after = upto;
     }
+}
+
+/// `rows` (an export's, in hrana's typed JSON) cut into the transactions a restore writes: at
+/// most [`PAGE`] rows and about [`PAGE_BYTES`] of JSON each, and at least one row.
+pub fn restore_pages(rows: &[Vec<serde_json::Value>]) -> Vec<&[Vec<serde_json::Value>]> {
+    let mut pages = Vec::new();
+    let (mut start, mut used) = (0usize, 0u64);
+    for (i, r) in rows.iter().enumerate() {
+        let size = serde_json::to_vec(r).map_or(0, |b| b.len() as u64);
+        if i > start && (i - start >= PAGE || used.saturating_add(size) > PAGE_BYTES) {
+            pages.push(&rows[start..i]);
+            (start, used) = (i, 0);
+        }
+        used = used.saturating_add(size);
+    }
+    if start < rows.len() {
+        pages.push(&rows[start..]);
+    }
+    pages
 }
 
 /// The file name of an export made at `now`.
@@ -207,4 +298,40 @@ pub fn expired(env: &str, names: &[String], now: i64, keep_days: u32) -> Vec<Str
         .filter(|(d, _)| *d < oldest_kept && Some(*d) != newest)
         .map(|(_, n)| n.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K8-1: a page of the export is cut by bytes. A page of 1 MiB blob rows (a stored release)
+    /// is two rows, which as Hrana JSON (base64) stay well under sqld's 10 MB answer; small rows
+    /// still come 500 to a page, a row over the budget comes alone. A restore writes them back
+    /// in transactions of the same size.
+    #[test]
+    fn k8_1_an_export_page_is_cut_by_bytes_under_sqld_s_answer_limit() {
+        let blob = crate::release::BLOB_CHUNK as u64;
+        let take = rows_in_page(&[blob; PAGE], 5);
+        assert_eq!(take, 2);
+        let json = take as u64 * (blob.div_ceil(3) * 4 + 5 * VALUE_JSON_BYTES) + 4096;
+        assert!(
+            json < crate::release::SQLD_MAX_RESPONSE_BYTES as u64 / 2,
+            "{json}"
+        );
+        assert_eq!(rows_in_page(&[100; PAGE], 6), PAGE);
+        assert_eq!(
+            rows_in_page(&[20_000_000, 1], 2),
+            1,
+            "a row over the budget"
+        );
+        assert_eq!(rows_in_page(&[], 2), 0);
+        let big = vec![serde_json::json!({"type": "blob", "base64": "A".repeat(1_400_000)})];
+        let rows = vec![big; 9];
+        let pages: Vec<usize> = restore_pages(&rows).iter().map(|p| p.len()).collect();
+        assert!(pages.iter().all(|n| (1..=2).contains(n)), "{pages:?}");
+        assert_eq!(pages.iter().sum::<usize>(), 9);
+        let small = vec![vec![serde_json::json!({"type": "integer", "value": "1"})]; 1200];
+        let pages: Vec<usize> = restore_pages(&small).iter().map(|p| p.len()).collect();
+        assert_eq!(pages, [500, 500, 200]);
+    }
 }

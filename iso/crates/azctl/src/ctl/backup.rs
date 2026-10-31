@@ -21,8 +21,8 @@ use super::control::Ctl;
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
-    digest, expired, export_day, file_name, quote_ident, Export, TableDump, FORMAT,
-    MAX_EXPORT_BYTES, PAGE,
+    digest, expired, export_day, file_name, quote_ident, restore_pages, Export, TableDump, FORMAT,
+    MAX_EXPORT_BYTES,
 };
 
 /// A restore goes into an empty database, or with `force` into one that holds rows.
@@ -271,7 +271,7 @@ pub async fn restore_into<H: HttpPost>(
             quote_ident(&t.name),
             cols.join(",")
         );
-        for page in t.rows.chunks(PAGE) {
+        for page in restore_pages(&t.rows) {
             let stmts: Vec<Stmt> = page
                 .iter()
                 .map(|r| Stmt::new(sql.clone(), r.iter().map(Value::from_json).collect()))
