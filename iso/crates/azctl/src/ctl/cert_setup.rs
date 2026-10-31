@@ -113,7 +113,9 @@ pub fn caa_of(data: &str) -> Option<(u8, String, String)> {
     Some((flags, tag, value.to_string()))
 }
 
-/// Whether DNS answered `record` itself among `answers`.
+/// Whether DNS answered `record` itself among `answers` - and, for a CAA record, nothing else
+/// that lets another issuer in ([`other_issuers`]): under CAA every `issue` record authorises
+/// its CA, so ours beside `0 issue "letsencrypt.org"` (any account) or another CA's is no lock.
 pub fn present(record: &Record, answers: &[String]) -> bool {
     let norm = |s: &str| s.trim().trim_end_matches('.').to_ascii_lowercase();
     match record.kind {
@@ -122,13 +124,42 @@ pub fn present(record: &Record, answers: &[String]) -> bool {
             let Some(want) = caa_of(&record.value) else {
                 return false;
             };
-            let squash = |v: &str| v.split_whitespace().collect::<Vec<_>>().join(" ");
-            answers
+            let ours = answers
                 .iter()
                 .filter_map(|a| caa_of(a))
-                .any(|(f, t, v)| f == want.0 && t == want.1 && squash(&v) == squash(&want.2))
+                .any(|(f, t, v)| f == want.0 && t == want.1 && squash(&v) == squash(&want.2));
+            ours && other_issuers(record, answers).is_empty()
         }
     }
+}
+
+/// A CAA value with its whitespace runs made one space.
+fn squash(v: &str) -> String {
+    v.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The CAA answers beside `record` (ours) that authorise someone else for the same tag (`issue`
+/// or `issuewild`): another CA, or Let's Encrypt without our `accounturi` (any account). An
+/// empty issuer (`0 issue ";"`) authorises nobody and is not one (TESTREVIEW27
+/// cert_setup_tests.rs:64).
+pub fn other_issuers(record: &Record, answers: &[String]) -> Vec<String> {
+    if record.kind != RecordKind::Caa {
+        return Vec::new();
+    }
+    let Some((_, tag, value)) = caa_of(&record.value) else {
+        return Vec::new();
+    };
+    answers
+        .iter()
+        .filter(|a| match caa_of(a) {
+            Some((_, t, v)) => {
+                let issuer = v.split(';').next().unwrap_or("").trim();
+                t == tag && !issuer.is_empty() && squash(&v) != squash(&value)
+            }
+            None => false,
+        })
+        .cloned()
+        .collect()
 }
 
 /// One record and what DNS said.
@@ -188,6 +219,13 @@ pub fn setup_text(d: &SetupDoc) -> String {
     for c in &d.checks {
         let state = if c.ok { "ok     " } else { "MISSING" };
         out.push_str(&format!("  {state}  {}\n", c.record.zone_line()));
+        let others = other_issuers(&c.record, &c.seen);
+        if !others.is_empty() {
+            out.push_str(&format!(
+                "           another issuer is allowed too, remove: {}\n",
+                others.join(" | ")
+            ));
+        }
         if !c.ok && !c.seen.is_empty() {
             out.push_str(&format!("           answered: {}\n", c.seen.join(" | ")));
         }

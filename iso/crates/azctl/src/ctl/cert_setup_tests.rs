@@ -88,6 +88,61 @@ fn a_record_is_there_only_when_dns_answers_exactly_it() {
     ));
 }
 
+/// TESTREVIEW27 (cert_setup_tests.rs:64): under CAA every `issue` record authorises its CA, so
+/// our record beside `0 issue "letsencrypt.org"` (any account of Let's Encrypt) or another CA's
+/// is no lock, and `cert setup` must not say ok; the checklist names the extra record. An
+/// `issuewild` of another CA does not touch the `issue` check (it has its own), and an empty
+/// issuer (`;`, nobody) is no extra one.
+#[test]
+fn an_extra_caa_issuer_is_not_ok() {
+    let r = expected_records(&["s3.azlin.io".to_string()], &names()[..1], ZONE, ACCT);
+    let issue = r
+        .iter()
+        .find(|r| r.kind == RecordKind::Caa && r.value.contains(" issue "))
+        .unwrap();
+    let ours = format!("0 issue \"letsencrypt.org; accounturi={ACCT}\"");
+    assert!(present(issue, std::slice::from_ref(&ours)));
+    for extra in [
+        "0 issue \"letsencrypt.org\"",
+        "0 issue \"digicert.com\"",
+        "128 issue \"sectigo.com; validationmethods=dns-01\"",
+    ] {
+        let answers = vec![ours.clone(), extra.to_string()];
+        assert!(!present(issue, &answers), "{extra} beside ours counted as ok");
+        assert_eq!(other_issuers(issue, &answers), vec![extra.to_string()]);
+    }
+    // another tag or nobody: still ours alone
+    for harmless in [
+        "0 issuewild \"digicert.com\"",
+        "0 iodef \"mailto:ops@azlin.io\"",
+        "0 issue \";\"",
+    ] {
+        let answers = vec![ours.clone(), harmless.to_string()];
+        assert!(present(issue, &answers), "{harmless} counted as another issuer");
+    }
+    // the checklist names it
+    let answers = vec![ours.clone(), "0 issue \"digicert.com\"".to_string()];
+    let doc = SetupDoc {
+        env: "trial".into(),
+        directory: "https://acme-v02.api.letsencrypt.org/directory".into(),
+        account_url: ACCT.into(),
+        zone: ZONE.into(),
+        resolver: DOH.into(),
+        domains: vec!["s3.azlin.io".into()],
+        secrets: vec![],
+        all_ok: false,
+        enabled: false,
+        checks: vec![Check {
+            record: issue.clone(),
+            ok: present(issue, &answers),
+            seen: answers,
+        }],
+    };
+    let text = setup_text(&doc);
+    assert!(text.contains("MISSING"), "{text}");
+    assert!(text.contains("another issuer is allowed too, remove: 0 issue \"digicert.com\""), "{text}");
+}
+
 #[test]
 fn the_checklist_says_what_is_missing_and_switches_nothing_on_until_all_is_there() {
     let records = expected_records(&["s3.azlin.io".to_string()], &names()[..1], ZONE, ACCT);
