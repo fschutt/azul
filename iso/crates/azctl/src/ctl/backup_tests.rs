@@ -452,7 +452,11 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
         .unwrap();
     // the operator fetches it from the copy and opens it with the identity
     let file = copy
-        .get(&format!("backups/{}", done.name), None, 1 << 30)
+        .get(
+            &format!("backups/{}", done.name),
+            None,
+            azlin_proto::units::ByteSize::gib(1),
+        )
         .await
         .unwrap()
         .expect("the export is in the copy");

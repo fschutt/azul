@@ -232,7 +232,7 @@ async fn read_back(
     meta: &ObjectMeta,
     path: &str,
 ) -> Result<Result<u64, GapKind>, String> {
-    let side = match dav.get_meta(&sidecar_path(path), SMALL_MAX).await {
+    let side = match dav.get_meta(&sidecar_path(path), SIDECAR_MAX).await {
         Ok(side) => side,
         // a sidecar that does not open under the key is damaged as one that does not parse
         Err(DavError::Sealed(e) | DavError::Damaged(e)) => return Ok(Err(GapKind::Damaged(e))),
@@ -246,7 +246,7 @@ async fn read_back(
             if s.bucket == row.bucket
                 && s.key == row.key
                 && s.version == row.version
-                && s.size == meta.size => {}
+                && s.size.get() == meta.size => {}
         Ok(_) => {
             return Ok(Err(GapKind::Damaged(
                 "the sidecar names another object".into(),
@@ -258,7 +258,11 @@ async fn read_back(
             ))))
         }
     }
-    let Some(body) = dav.get_stream(path, meta.size).await.map_err(dav_err)? else {
+    let Some(body) = dav
+        .get_stream(path, ByteSize::new(meta.size))
+        .await
+        .map_err(dav_err)?
+    else {
         return Ok(Err(GapKind::Missing));
     };
     Ok(verify_stream(body, meta).await?.map_err(GapKind::Damaged))

@@ -46,8 +46,10 @@ use std::time::Duration;
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::raft::{
-    ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, MAX_OBJECT_SIZE,
+    ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, CHUNK_SIZE, MAX_OBJECT_SIZE,
+    MAX_PARTS,
 };
+use azlin_proto::units::{deadline_for, ByteSize, ChunkCount, Secs, Throughput};
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -59,7 +61,7 @@ use super::{Node, NodeError};
 use crate::util::now;
 
 /// A lag above this pages the operator.
-pub const LAG_ALERT_SECS: i64 = 3600;
+pub const LAG_ALERT: Secs = Secs::hours(1);
 /// Versions and purges one round handles.
 const BATCH: usize = 64;
 /// Snapshots the copy keeps (48 hours of hourly ones).
@@ -70,25 +72,48 @@ const CURSOR: &str = "cursor.json";
 pub const STATE_FILE: &str = "offsite.json";
 /// A snapshot on its way into the copy, sealed, beside the snapshots (M28).
 const SEALING_FILE: &str = "offsite-sealing.tmp";
-/// Time limit of a small request (a sidecar, a listing, a delete).
-const SMALL_SECS: u64 = 30;
-/// The slowest download rate a GET's time limit allows for, bytes per second.
-const MIN_RATE: u64 = 5_000_000;
-/// The slowest upload rate a PUT's outer time limit still allows for (a link this slow takes a
-/// day for 5 GB): an upload is given up long before, once no byte moved for [`UPLOAD_IDLE`].
-const SLOWEST_RATE: u64 = 64 * 1024;
-/// How long an upload may move no byte before it is given up (R17): a slow link copies on, a
-/// dead one does not hold the copier.
-const UPLOAD_IDLE: Duration = Duration::from_secs(120);
+/// Time limit of a small request (a sidecar, a listing, a delete), and the round trips around a
+/// small transfer's bytes.
+const SMALL: Secs = Secs::new(30);
+/// The slowest rate a transfer's outer time limit allows for, either way (a link this slow takes
+/// a day for 5 GB): a transfer is given up long before, once no byte moved for
+/// [`TRANSFER_IDLE`]. Downloads allowed for 5 MB/s (K8-3): on 100 Mbit/s shared by the restore's
+/// [`RESTORE_PARALLEL`] downloads, every object over about 136 MB failed at every restore; the
+/// Turso export went up in one 30 s limit whatever its size (K8-15).
+const SLOWEST_RATE: Throughput = Throughput::kib_per_sec(64);
+/// The time around a long transfer's bytes: the target's answer after the last byte.
+const TRANSFER_SLACK: Secs = Secs::mins(10);
+/// How long a transfer may move no byte before it is given up (R17, K8-3): a slow link copies
+/// on, a dead one does not hold the copier or the restore.
+const TRANSFER_IDLE: Duration = Duration::from_secs(120);
 /// Rounds in a row the target may refuse one version while it answers other requests (a file size
 /// limit, a path rule) before the version is set aside and the copy goes on past it (R17).
 const TARGET_TRIES: u32 = 3;
 /// The longest a set-aside version waits between two tries (R18).
 const RETRY_MAX_SECS: i64 = 6 * 3600;
-/// The largest sidecar, listing or cursor read back.
-const SMALL_MAX: usize = 4 << 20;
+/// The largest cursor or snapshot sidecar read back, and what a version's sidecar holds besides
+/// its chunk list.
+const SMALL_MAX: ByteSize = ByteSize::mib(4);
+/// The most one chunk adds to a version's sidecar: `{"len":4294967295,"blake3":"<64 hex>"},`
+/// is 92 bytes.
+pub const CHUNK_HASH_JSON: ByteSize = ByteSize::new(96);
+/// The largest version sidecar read back (K8-2): [`SMALL_MAX`] for everything but the chunk
+/// list, and [`CHUNK_HASH_JSON`] for each chunk the largest object can have (5 TiB in 10,000
+/// parts: 1,320,720 chunks, about 127 MB). The sidecar's chunk list grows with the object (R42);
+/// a fixed 4 MiB cap refused the sidecar of every object over about 180 GB, and the restore
+/// stopped at its bucket.
+pub const SIDECAR_MAX: ByteSize = sidecar_max(ChunkCount::most_in(
+    ByteSize::new(MAX_OBJECT_SIZE),
+    ByteSize::new(CHUNK_SIZE as u64),
+    MAX_PARTS,
+));
 /// The largest PROPFIND answer read: one directory level of the copy.
-const LISTING_MAX: usize = SMALL_MAX * 16;
+const LISTING_MAX: ByteSize = ByteSize::mib(64);
+
+/// The largest sidecar of a version of `chunks` chunks.
+pub const fn sidecar_max(chunks: ChunkCount) -> ByteSize {
+    SMALL_MAX.saturating_add(CHUNK_HASH_JSON.saturating_mul(chunks.get()))
+}
 /// Lost chunks one call of [`repair_lost`] brings back at most; the PG engine names the rest
 /// again at its next pass.
 const REPAIR_PER_CALL: usize = 16;
@@ -109,7 +134,7 @@ const SCAN_PAGE: usize = 2000;
 /// The longest one round copies before it publishes where it stands and goes on in the next, so
 /// the lag and the cursor stay current while a slow target works off a backlog.
 const ROUND_TIME: Duration = Duration::from_secs(20);
-/// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT_SECS`] when
+/// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT`] when
 /// unset). Tests set it low to see the alert within minutes.
 pub const LAG_ALERT_KEY: &str = "offsite_lag_alert_secs";
 /// The pause between rounds when the copy is caught up, and after an error. The copy's lag is
@@ -132,8 +157,8 @@ pub enum DavError {
         path: String,
         status: u16,
     },
-    #[error("{0} is longer than {1} bytes")]
-    TooLarge(String, usize),
+    #[error("{0} is longer than {len} bytes", len = .1.get())]
+    TooLarge(String, ByteSize),
     /// 507 Insufficient Storage: the target's quota is used up.
     #[error("{op} {path}: the target is full (507 Insufficient Storage): free space there or raise its quota")]
     Full { op: &'static str, path: String },
@@ -325,8 +350,8 @@ impl DavClient {
 
     /// Reads a metadata file: opened when sealed, as it is when written before the key. None
     /// when the copy does not have it.
-    pub async fn get_meta(&self, path: &str, max: usize) -> Result<Option<Bytes>, DavError> {
-        let room = usize::try_from(seal::sealed_len(max as u64)).unwrap_or(usize::MAX);
+    pub async fn get_meta(&self, path: &str, max: ByteSize) -> Result<Option<Bytes>, DavError> {
+        let room = ByteSize::new(seal::sealed_len(max.get()));
         let Some(data) = self.get(path, None, room).await? else {
             return Ok(None);
         };
@@ -359,9 +384,9 @@ impl DavClient {
     async fn send(
         &self,
         r: reqwest::RequestBuilder,
-        secs: u64,
+        limit: Secs,
     ) -> Result<reqwest::Response, DavError> {
-        r.timeout(Duration::from_secs(secs))
+        r.timeout(limit.to_duration())
             .send()
             .await
             .map_err(|e| DavError::Http(e.to_string()))
@@ -372,11 +397,11 @@ impl DavClient {
     /// DELETE, MKCOL, PROPFIND and MOVE; a target without them is refused before anything is
     /// written to it. A server that sends no Allow header is taken at its class.
     pub async fn probe(&self) -> Result<Capabilities, DavError> {
-        let mut r = self.send(self.req("OPTIONS", "")?, SMALL_SECS).await?;
+        let mut r = self.send(self.req("OPTIONS", "")?, SMALL).await?;
         if r.status().as_u16() == 404 {
             // some servers answer OPTIONS only for what exists
             self.ensure_base().await?;
-            r = self.send(self.req("OPTIONS", "")?, SMALL_SECS).await?;
+            r = self.send(self.req("OPTIONS", "")?, SMALL).await?;
         }
         let status = r.status().as_u16();
         if !(200..300).contains(&status) {
@@ -458,7 +483,7 @@ impl DavClient {
             .header("depth", "0")
             .header(http::header::CONTENT_TYPE, XML)
             .body(PROPFIND_BODY);
-        match self.send(r, SMALL_SECS).await?.status().as_u16() {
+        match self.send(r, SMALL).await?.status().as_u16() {
             200 | 207 => return Ok(()),
             // whatever this client made under a base that is gone is gone with it
             404 => self.dirs.lock().unwrap_or_else(|p| p.into_inner()).clear(),
@@ -503,7 +528,7 @@ impl DavClient {
         let mut at = url.clone();
         at.set_path(path);
         let r = self.with_auth(self.http.request(Self::method("MKCOL")?, at.as_str()));
-        match self.send(r, SMALL_SECS).await?.status().as_u16() {
+        match self.send(r, SMALL).await?.status().as_u16() {
             s @ (200 | 201 | 204 | 405 | 409) => Ok(s),
             s => Err(status_err("MKCOL", path, s)),
         }
@@ -534,7 +559,7 @@ impl DavClient {
 
     /// Makes one collection; one that exists already is fine.
     pub async fn mkcol(&self, dir: &str) -> Result<(), DavError> {
-        let r = self.send(self.req("MKCOL", dir)?, SMALL_SECS).await?;
+        let r = self.send(self.req("MKCOL", dir)?, SMALL).await?;
         match r.status().as_u16() {
             200 | 201 | 204 | 405 => Ok(()),
             s => {
@@ -546,15 +571,16 @@ impl DavClient {
         }
     }
 
-    /// Stores small bytes at `path`.
+    /// Stores bytes held in memory at `path`, in a time limit counted from their length (K8-15:
+    /// the control-database export went up in one 30 s limit whatever its size).
     pub async fn put_bytes(&self, path: &str, bytes: Bytes) -> Result<(), DavError> {
         self.ensure_dirs(path).await?;
-        let len = bytes.len() as u64;
+        let len = ByteSize::of_len(bytes.len());
         let r = self
             .req("PUT", path)?
-            .header(http::header::CONTENT_LENGTH, len)
+            .header(http::header::CONTENT_LENGTH, len.get())
             .body(bytes);
-        let r = self.send(r, SMALL_SECS).await?;
+        let r = self.send(r, deadline_for(len, SLOWEST_RATE, SMALL)).await?;
         self.put_status(path, r.status().as_u16())
     }
 
@@ -563,10 +589,10 @@ impl DavClient {
         &self,
         path: &str,
         body: BodyStream,
-        size: u64,
+        size: ByteSize,
     ) -> Result<(), DavError> {
         self.ensure_dirs(path).await?;
-        // the bytes the connection took so far: an upload that moves none for UPLOAD_IDLE is
+        // the bytes the connection took so far: an upload that moves none for TRANSFER_IDLE is
         // given up, a slow one goes on (R17); the outer limit only bounds a crawling link
         let moved = Arc::new(AtomicU64::new(0));
         let counter = moved.clone();
@@ -576,12 +602,11 @@ impl DavClient {
             }
             item
         }));
-        let secs = (size / SLOWEST_RATE).saturating_add(600);
         let r = self
             .req("PUT", path)?
-            .header(http::header::CONTENT_LENGTH, size)
+            .header(http::header::CONTENT_LENGTH, size.get())
             .body(reqwest::Body::wrap_stream(counted));
-        let send = self.send(r, secs);
+        let send = self.send(r, deadline_for(size, SLOWEST_RATE, TRANSFER_SLACK));
         tokio::pin!(send);
         let tick = Duration::from_secs(5);
         let (mut seen, mut quiet) = (0u64, Duration::ZERO);
@@ -591,15 +616,16 @@ impl DavClient {
                 _ = tokio::time::sleep(tick) => {
                     let now_moved = moved.load(Ordering::Relaxed);
                     // once every byte is out, the target's answer may take its time
-                    if now_moved != seen || now_moved >= size {
+                    if now_moved != seen || now_moved >= size.get() {
                         seen = now_moved;
                         quiet = Duration::ZERO;
                     } else {
                         quiet += tick;
-                        if quiet >= UPLOAD_IDLE {
+                        if quiet >= TRANSFER_IDLE {
                             return Err(DavError::Http(format!(
-                                "PUT {path}: no byte moved for {} s ({seen} of {size} sent)",
-                                quiet.as_secs()
+                                "PUT {path}: no byte moved for {} s ({seen} of {} sent)",
+                                quiet.as_secs(),
+                                size.get()
                             )));
                         }
                     }
@@ -634,14 +660,13 @@ impl DavClient {
         &self,
         path: &str,
         range: Option<(u64, u64)>,
-        max: usize,
+        max: ByteSize,
     ) -> Result<Option<Bytes>, DavError> {
         let mut r = self.req("GET", path)?;
         if let Some((a, b)) = range {
             r = r.header(http::header::RANGE, format!("bytes={a}-{b}"));
         }
-        let secs = (max as u64 / MIN_RATE).saturating_add(SMALL_SECS);
-        let resp = self.send(r, secs).await?;
+        let resp = self.send(r, deadline_for(max, SLOWEST_RATE, SMALL)).await?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Ok(None);
@@ -654,13 +679,12 @@ impl DavClient {
         let whole = status == 200 && range.is_some();
         let (skip, keep) = match (whole, range) {
             (true, Some((a, b))) => (a, b.saturating_sub(a).saturating_add(1)),
-            _ => (0, (max as u64).saturating_add(1)),
+            _ => (0, max.get().saturating_add(1)),
         };
         let mut body = BytesMut::new();
         let mut seen = 0u64;
         let mut stream = resp.bytes_stream();
-        while let Some(piece) = stream.next().await {
-            let piece = piece.map_err(|e| DavError::Http(e.to_string()))?;
+        while let Some(piece) = next_piece(&mut stream, path).await? {
             let start = seen;
             seen = seen.saturating_add(piece.len() as u64);
             let len = piece.len();
@@ -670,7 +694,7 @@ impl DavClient {
             if let Some(part) = piece.get(from..to) {
                 body.extend_from_slice(part);
             }
-            if body.len() > max {
+            if ByteSize::of_len(body.len()) > max {
                 return Err(DavError::TooLarge(path.to_string(), max));
             }
             if whole && seen >= skip.saturating_add(keep) {
@@ -680,15 +704,25 @@ impl DavClient {
         Ok(Some(body.freeze()))
     }
 
-    /// The file at `path` as a stream, for a restore; None when it is not there.
-    pub async fn get_stream(&self, path: &str, size: u64) -> Result<Option<BodyStream>, DavError> {
-        let secs = (size / MIN_RATE).saturating_add(60);
-        let resp = self.send(self.req("GET", path)?, secs).await?;
+    /// The file at `path` (`size` bytes) as a stream, for a restore; None when it is not there.
+    /// Its time limit counts from its size at [`SLOWEST_RATE`], and it ends with an error once no
+    /// byte came for [`TRANSFER_IDLE`] (K8-3).
+    pub async fn get_stream(
+        &self,
+        path: &str,
+        size: ByteSize,
+    ) -> Result<Option<BodyStream>, DavError> {
+        let limit = deadline_for(size, SLOWEST_RATE, TRANSFER_SLACK);
+        let resp = self.send(self.req("GET", path)?, limit).await?;
         match resp.status().as_u16() {
             404 => Ok(None),
-            200 => Ok(Some(Box::pin(
-                resp.bytes_stream()
-                    .map(|r| r.map_err(|e| NodeError::Body(e.to_string()))),
+            200 => Ok(Some(idle_bounded(
+                Box::pin(
+                    resp.bytes_stream()
+                        .map(|r| r.map_err(|e| NodeError::Body(e.to_string()))),
+                ),
+                TRANSFER_IDLE,
+                format!("GET {path}"),
             ))),
             status => Err(status_err("GET", path, status)),
         }
@@ -701,7 +735,7 @@ impl DavClient {
             .req("MOVE", from)?
             .header("destination", format!("{}{to}", self.base))
             .header("overwrite", "T");
-        let r = self.send(r, SMALL_SECS).await?;
+        let r = self.send(r, SMALL).await?;
         match r.status().as_u16() {
             200 | 201 | 204 => Ok(()),
             s => {
@@ -715,7 +749,7 @@ impl DavClient {
 
     /// Deletes the file at `path`; one that is not there is fine.
     pub async fn delete(&self, path: &str) -> Result<(), DavError> {
-        let r = self.send(self.req("DELETE", path)?, SMALL_SECS).await?;
+        let r = self.send(self.req("DELETE", path)?, SMALL).await?;
         match r.status().as_u16() {
             200 | 202 | 204 | 404 => Ok(()),
             s => Err(status_err("DELETE", path, s)),
@@ -730,7 +764,7 @@ impl DavClient {
             .header("depth", "1")
             .header(http::header::CONTENT_TYPE, XML)
             .body(PROPFIND_BODY);
-        let resp = self.send(r, SMALL_SECS).await?;
+        let resp = self.send(r, SMALL).await?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Ok(Vec::new());
@@ -746,7 +780,7 @@ impl DavClient {
             .await
             .map_err(|e| DavError::Http(e.to_string()))?
         {
-            if body.len().saturating_add(piece.len()) > LISTING_MAX {
+            if ByteSize::of_len(body.len().saturating_add(piece.len())) > LISTING_MAX {
                 return Err(DavError::TooLarge(dir.to_string(), LISTING_MAX));
             }
             body.extend_from_slice(&piece);
@@ -766,6 +800,45 @@ impl DavClient {
         names.dedup();
         Ok(names)
     }
+}
+
+/// The next piece of a download, or an error once none came for [`TRANSFER_IDLE`] (K8-3): a
+/// slow target sends on at any pace, a stalled one does not hold the read until its outer limit.
+async fn next_piece<S>(stream: &mut S, path: &str) -> Result<Option<Bytes>, DavError>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    match tokio::time::timeout(TRANSFER_IDLE, stream.next()).await {
+        Ok(Some(Ok(piece))) => Ok(Some(piece)),
+        Ok(Some(Err(e))) => Err(DavError::Http(e.to_string())),
+        Ok(None) => Ok(None),
+        Err(_) => Err(DavError::Http(format!(
+            "GET {path}: no byte came for {} s",
+            TRANSFER_IDLE.as_secs()
+        ))),
+    }
+}
+
+/// `body`, ended with an error once no piece came for `idle` (K8-3): a download of any size goes
+/// on at any pace while bytes come, and one that stalls gives up.
+fn idle_bounded(body: BodyStream, idle: Duration, what: String) -> BodyStream {
+    Box::pin(futures::stream::unfold(Some(body), move |state| {
+        let what = what.clone();
+        async move {
+            let mut body = state?;
+            match tokio::time::timeout(idle, body.next()).await {
+                Ok(Some(item)) => Some((item, Some(body))),
+                Ok(None) => None,
+                Err(_) => Some((
+                    Err(NodeError::Body(format!(
+                        "{what}: no byte came for {} s",
+                        idle.as_secs()
+                    ))),
+                    None,
+                )),
+            }
+        }
+    }))
 }
 
 /// The texts of the `href` elements of a PROPFIND answer, whatever the namespace prefix.
@@ -823,9 +896,12 @@ pub fn snapshot_path(index: u64) -> String {
     format!("meta/snap-{index:020}.db")
 }
 
-/// The age of the oldest version not copied yet; 0 when the copy is caught up.
-pub fn lag_secs(oldest_pending: Option<i64>, now: i64) -> i64 {
-    oldest_pending.map_or(0, |t| now.saturating_sub(t).max(0))
+/// The age of the oldest version not copied yet; 0 when the copy is caught up (or the version
+/// is stamped later than `now`: a clock step back is no lag).
+pub fn lag(oldest_pending: Option<i64>, now: i64) -> Secs {
+    oldest_pending
+        .and_then(|t| Secs::from_i64(now.saturating_sub(t)))
+        .unwrap_or(Secs::ZERO)
 }
 
 /// What the copy keeps beside each object: enough to put it back under its key.
@@ -834,7 +910,7 @@ pub struct Sidecar {
     pub bucket: String,
     pub key: String,
     pub version: u64,
-    pub size: u64,
+    pub size: ByteSize,
     pub etag: String,
     pub content_type: Option<String>,
     pub user_meta: Vec<(String, String)>,
@@ -921,7 +997,7 @@ impl Sidecar {
             bucket: row.bucket.clone(),
             key: row.key.clone(),
             version: row.version,
-            size: m.size,
+            size: ByteSize::new(m.size),
             etag: m.etag.clone(),
             content_type: m.content_type.clone(),
             user_meta: m.user_meta.clone(),
@@ -1155,10 +1231,10 @@ pub struct CopyState {
     pub snapshot_index: Option<u64>,
     /// Totals since the copy began.
     pub copied_objects: u64,
-    pub copied_bytes: u64,
+    pub copied_bytes: ByteSize,
     /// The copy's lag at the end of the last attempt ([`live_lag`] reads it at any moment).
-    #[serde(default)]
-    pub lag_secs: i64,
+    #[serde(default, rename = "lag_secs")]
+    pub lag: Secs,
     /// The last round's error, if it failed.
     #[serde(default)]
     pub last_error: Option<String>,
@@ -1219,7 +1295,7 @@ pub struct SetAside {
     pub bucket: String,
     pub key: String,
     pub version: u64,
-    pub size: u64,
+    pub size: ByteSize,
     pub created_at: i64,
     /// Why its read failed the last time.
     pub error: String,
@@ -1242,7 +1318,7 @@ impl SetAside {
             bucket: self.bucket.clone(),
             key: self.key.clone(),
             version: self.version,
-            size: self.size,
+            size: self.size.get(),
             created_at: self.created_at,
             deleted_at: None,
         }
@@ -1286,7 +1362,7 @@ async fn copy_version<S: Source + ?Sized>(
     // WebDAV server may keep what a broken upload sent, and a version copied before (a copier
     // going over it again from an older cursor) must keep its whole copy when this read fails
     let part = format!("{path}.part");
-    let sent = dav.put_stream(&part, body, meta.size).await;
+    let sent = dav.put_stream(&part, body, ByteSize::new(meta.size)).await;
     let broke = read_error.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(e) = broke {
         if let Err(d) = dav.delete(&part).await {
@@ -1342,9 +1418,9 @@ async fn retry_set_aside<S: Source + ?Sized>(
         match copy_version(src, dav, &row, &meta).await {
             Ok(()) => {
                 done.objects += 1;
-                done.bytes = done.bytes.saturating_add(meta.size);
+                done.bytes = done.bytes.saturating_add(ByteSize::new(meta.size));
                 st.copied_objects = st.copied_objects.saturating_add(1);
-                st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+                st.copied_bytes = st.copied_bytes.saturating_add(ByteSize::new(meta.size));
             }
             Err(CopyFailure::Source(e)) => {
                 a.error = e;
@@ -1376,7 +1452,7 @@ async fn retry_set_aside<S: Source + ?Sized>(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RoundDone {
     pub objects: u64,
-    pub bytes: u64,
+    pub bytes: ByteSize,
     pub purged: u64,
     /// A full batch: more is waiting.
     pub more: bool,
@@ -1493,23 +1569,23 @@ pub async fn step<S: Source + ?Sized>(
             since
         });
     }
-    st.lag_secs = live_lag(src, st, now);
+    st.lag = live_lag(src, st, now);
     res
 }
 
 /// The copy's lag at `now`, read from the copier's cursor: the age of the oldest version not
 /// copied yet, and while rounds fail at least the time since the last success. Versions written
 /// since the copier's last round count at once.
-pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
+pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> Secs {
     let pending = match src.versions_after(&st.cursor, 1) {
-        Ok(rows) => lag_secs(rows.first().map(|r| r.created_at), now),
+        Ok(rows) => lag(rows.first().map(|r| r.created_at), now),
         Err(e) => {
             // the metadata cannot say what waits: the lag of the last attempt stands
             log::warn!(target: "azlin::offsite", "the lag's pending versions: {e}");
-            st.lag_secs
+            st.lag
         }
     };
-    let failing = st.failing_since.map_or(0, |t| now.saturating_sub(t).max(0));
+    let failing = lag(st.failing_since, now);
     pending.max(failing)
 }
 
@@ -1564,9 +1640,9 @@ pub async fn round_within<S: Source + ?Sized>(
             match copy_version(src, dav, &row, &meta).await {
                 Ok(()) => {
                     done.objects += 1;
-                    done.bytes = done.bytes.saturating_add(meta.size);
+                    done.bytes = done.bytes.saturating_add(ByteSize::new(meta.size));
                     st.copied_objects = st.copied_objects.saturating_add(1);
-                    st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+                    st.copied_bytes = st.copied_bytes.saturating_add(ByteSize::new(meta.size));
                     if st.refused.as_ref().is_some_and(|r| r.is(&row)) {
                         st.refused = None;
                     }
@@ -1591,7 +1667,7 @@ pub async fn round_within<S: Source + ?Sized>(
                         bucket: row.bucket.clone(),
                         key: row.key.clone(),
                         version: row.version,
-                        size: row.size,
+                        size: ByteSize::new(row.size),
                         created_at: row.created_at,
                         error: e,
                         since: now,
@@ -1634,7 +1710,7 @@ pub async fn round_within<S: Source + ?Sized>(
                         bucket: row.bucket.clone(),
                         key: row.key.clone(),
                         version: row.version,
-                        size: row.size,
+                        size: ByteSize::new(row.size),
                         created_at: row.created_at,
                         error: e,
                         since: now,
@@ -1680,7 +1756,7 @@ pub async fn round_within<S: Source + ?Sized>(
         }
     }
     let pending = src.versions_after(&st.cursor, 1)?;
-    st.lag_secs = lag_secs(pending.first().map(|r| r.created_at), now);
+    st.lag = lag(pending.first().map(|r| r.created_at), now);
     let ok = CopyState {
         updated_at: now,
         last_error: None,
@@ -1736,7 +1812,7 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
             .await
             .map_err(|e| format!("{}: {e}", source.display()))?;
         let size = file.metadata().await.map_err(|e| e.to_string())?.len();
-        dav.put_stream(&part, file_stream(file), size)
+        dav.put_stream(&part, file_stream(file), ByteSize::new(size))
             .await
             .map_err(dav_err)?;
         dav.rename(&part, &path).await.map_err(dav_err)
@@ -2151,7 +2227,7 @@ pub async fn copier_loop(node: Arc<Node>) {
                     failing_since: Some(since),
                     ..CopyState::default()
                 };
-                state.lag_secs = live_lag(&*node, &state, t);
+                state.lag = live_lag(&*node, &state, t);
                 (state, Err(e), false)
             }
         };
@@ -2170,19 +2246,20 @@ pub async fn copier_loop(node: Arc<Node>) {
                 pause = AFTER_ERROR;
             }
         }
-        let alert_secs = node
+        let alert = node
             .control
             .get()
             .config(LAG_ALERT_KEY)
-            .and_then(|v| v.trim().parse::<i64>().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|s| *s > 0)
-            .unwrap_or(LAG_ALERT_SECS);
-        if state.lag_secs > alert_secs && t.saturating_sub(lag_said) >= 3600 {
+            .map_or(LAG_ALERT, Secs::new);
+        if state.lag > alert && t.saturating_sub(lag_said) >= 3600 {
             crate::event!(
                 log::Level::Error,
                 "offsite_lag",
-                "the off-site copy is {} s behind (more than {alert_secs} s){}",
-                state.lag_secs,
+                "the off-site copy is {} s behind (more than {} s){}",
+                state.lag.get(),
+                alert.get(),
                 state
                     .last_error
                     .as_deref()
@@ -2341,7 +2418,11 @@ async fn repair_chunk(
     let c = &at.chunk;
     let end = at.offset.saturating_add(u64::from(c.len)).saturating_sub(1);
     let bytes = dav
-        .get(&path, Some((at.offset, end)), c.len as usize)
+        .get(
+            &path,
+            Some((at.offset, end)),
+            ByteSize::new(u64::from(c.len)),
+        )
         .await
         .map_err(|e| Miss::Other(dav_err(e)))?
         .ok_or_else(|| Miss::NotInCopy(format!("{path} is not in the copy")))?;
@@ -2656,8 +2737,14 @@ async fn good_snapshot(dav: &DavClient, at: &str, local: &std::path::Path) -> Re
         .and_then(|b| b.as_str())
         .ok_or("its .json names no BLAKE3")?
         .to_string();
+    // its time limit counts from its size as stored (sealed or not); one from before the size
+    // was written gets the largest
+    let size = info
+        .get("size")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(ByteSize::tib(1), |n| ByteSize::new(seal::sealed_len(n)));
     let body = dav
-        .get_stream(at, 1 << 40)
+        .get_stream(at, size)
         .await
         .map_err(dav_err)?
         .ok_or("it vanished")?;
@@ -2756,7 +2843,7 @@ async fn bucket_sidecars(dav: &DavClient, b: &str) -> Result<Vec<Sidecar>, Strin
             if !name.ends_with(".json") {
                 continue;
             }
-            let raw = match dav.get_meta(&format!("{dir}{name}"), SMALL_MAX).await {
+            let raw = match dav.get_meta(&format!("{dir}{name}"), SIDECAR_MAX).await {
                 Ok(Some(raw)) => raw,
                 Ok(None) => continue,
                 // one damaged sidecar costs its object, not the restore (it is in the log)
@@ -2875,7 +2962,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             match r {
                 Ok(Restored::Written) => {
                     done += 1;
-                    bytes = bytes.saturating_add(s.size);
+                    bytes = bytes.saturating_add(s.size.get());
                 }
                 Ok(Restored::Newer) => kept += 1,
                 Err(e) => {
@@ -3050,7 +3137,7 @@ impl RestoreTarget for Arc<Node> {
         // the leader, which keeps its own exemption; a server that is not the leader writes
         // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
         let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-        if s.size > super::placed::ONE_ENTRY_BYTES {
+        if s.size.get() > super::placed::ONE_ENTRY_BYTES {
             // more chunks than one Commit entry carries: written and committed in parts, as a
             // multipart upload is (the object gets the multipart ETag of these parts). Its
             // version check is the one before the download.
@@ -3061,7 +3148,7 @@ impl RestoreTarget for Arc<Node> {
                 share.as_deref(),
                 &s.bucket,
                 &s.key,
-                s.size,
+                s.size.get(),
                 s.content_type.clone(),
                 s.user_meta.clone(),
                 quota,
@@ -3081,7 +3168,7 @@ impl RestoreTarget for Arc<Node> {
             node,
             &s.bucket,
             None,
-            s.size,
+            s.size.get(),
             quota,
             body,
             MAX_OBJECT_SIZE,
@@ -3089,11 +3176,14 @@ impl RestoreTarget for Arc<Node> {
         )
         .await
         .map_err(|e| e.to_string())?;
-        if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
+        if written.size != s.size.get() || (written.md5 != s.etag && !s.etag.contains('-')) {
             written.abort(node).await;
             return Err(format!(
                 "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
-                written.size, written.md5, s.size, s.etag
+                written.size,
+                written.md5,
+                s.size.get(),
+                s.etag
             ));
         }
         // a client may have written or deleted the key while the bytes came: checked again
@@ -3159,7 +3249,7 @@ fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
     let grant = st.share_grant(share).filter(|g| g.writable())?;
     let held = node.sm.lock().share_held(&s.bucket, share).ok()?;
     let cap = u64::try_from(grant.cap_bytes).unwrap_or(0);
-    (held.saturating_add(s.size) <= cap).then(|| share.to_string())
+    (held.saturating_add(s.size.get()) <= cap).then(|| share.to_string())
 }
 
 #[cfg(test)]
@@ -3206,7 +3296,11 @@ pub async fn locate_object(
         Ok(groups) => {
             let id = Source::group_id(node);
             let dir = dir_for(&groups, id.as_deref()).dir;
-            match root.at(&dir).get(&path, Some((0, 0)), 1).await {
+            match root
+                .at(&dir)
+                .get(&path, Some((0, 0)), ByteSize::new(1))
+                .await
+            {
                 Ok(Some(_)) => (dir, Some(true), String::new()),
                 Ok(None) => (dir, Some(false), String::new()),
                 Err(e) => (dir, None, e.to_string()),

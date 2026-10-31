@@ -5,7 +5,7 @@
 //! converted modules are listed here and only grow; the bypass list is empty and stays so.
 
 /// The modules converted to `crate::units`, by path from `iso/crates/`.
-const CONVERTED: &[&str] = &["azlin-proto/src/units.rs"];
+const CONVERTED: &[&str] = &["azlin-proto/src/units.rs", "azinit/src/s3d/offsite.rs"];
 
 /// Signatures a converted module keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).

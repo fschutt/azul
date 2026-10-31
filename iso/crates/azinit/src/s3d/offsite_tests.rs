@@ -280,11 +280,13 @@ async fn the_dav_client_puts_gets_ranges_lists_and_deletes() {
         .await
         .unwrap();
     assert_eq!(
-        c.get("objects/ab/1.obj", None, 1 << 20).await.unwrap(),
+        c.get("objects/ab/1.obj", None, ByteSize::mib(1))
+            .await
+            .unwrap(),
         Some(Bytes::from_static(b"0123456789"))
     );
     assert_eq!(
-        c.get("objects/ab/1.obj", Some((2, 5)), 1 << 20)
+        c.get("objects/ab/1.obj", Some((2, 5)), ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"2345"))
@@ -294,13 +296,17 @@ async fn the_dav_client_puts_gets_ranges_lists_and_deletes() {
         vec!["1.obj".to_string()]
     );
     assert_eq!(
-        c.get("objects/ab/2.obj", None, 1 << 20).await.unwrap(),
+        c.get("objects/ab/2.obj", None, ByteSize::mib(1))
+            .await
+            .unwrap(),
         None
     );
     c.delete("objects/ab/1.obj").await.unwrap();
     c.delete("objects/ab/1.obj").await.unwrap();
     assert_eq!(
-        c.get("objects/ab/1.obj", None, 1 << 20).await.unwrap(),
+        c.get("objects/ab/1.obj", None, ByteSize::mib(1))
+            .await
+            .unwrap(),
         None
     );
 }
@@ -314,7 +320,7 @@ async fn a_ranged_get_answered_whole_is_cut_to_the_range() {
         .unwrap();
     dav.lock().unwrap().ignore_range = true;
     assert_eq!(
-        c.get("f", Some((1, 3)), 1 << 20).await.unwrap(),
+        c.get("f", Some((1, 3)), ByteSize::mib(1)).await.unwrap(),
         Some(Bytes::from_static(b"bcd"))
     );
 }
@@ -326,7 +332,7 @@ async fn a_get_larger_than_its_cap_is_refused() {
     c.put_bytes("big", Bytes::from(vec![7u8; 4096]))
         .await
         .unwrap();
-    assert!(c.get("big", None, 1024).await.is_err());
+    assert!(c.get("big", None, ByteSize::kib(1)).await.is_err());
 }
 
 #[test]
@@ -343,10 +349,14 @@ fn object_paths_sort_by_version_and_never_carry_the_key() {
 
 #[test]
 fn the_lag_is_the_age_of_the_oldest_version_not_yet_copied() {
-    assert_eq!(lag_secs(None, 1000), 0, "caught up");
-    assert_eq!(lag_secs(Some(400), 1000), 600);
-    assert_eq!(lag_secs(Some(2000), 1000), 0, "a clock step back is no lag");
-    assert!(lag_secs(Some(0), LAG_ALERT_SECS + 1) > LAG_ALERT_SECS);
+    assert_eq!(lag(None, 1000), Secs::ZERO, "caught up");
+    assert_eq!(lag(Some(400), 1000), Secs::new(600));
+    assert_eq!(
+        lag(Some(2000), 1000),
+        Secs::ZERO,
+        "a clock step back is no lag"
+    );
+    assert!(lag(Some(0), LAG_ALERT.to_i64() + 1) > LAG_ALERT);
 }
 
 /// A copier source over an in-memory meta.db and the objects' bytes by version.
@@ -495,20 +505,24 @@ async fn the_copier_copies_every_committed_version_in_order_and_drops_purged_one
     let done = round(&src, &c, &mut st, 200).await.unwrap();
     assert_eq!(done.objects, 2);
     assert_eq!(
-        c.get(&object_path("b", "a", v1), None, 1 << 20)
+        c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"first")),
         "the overwritten version stays restorable"
     );
     assert_eq!(
-        c.get(&object_path("b", "a", v2), None, 1 << 20)
+        c.get(&object_path("b", "a", v2), None, ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"second"))
     );
     let side = c
-        .get(&sidecar_path(&object_path("b", "a", v2)), None, 1 << 20)
+        .get(
+            &sidecar_path(&object_path("b", "a", v2)),
+            None,
+            ByteSize::mib(1),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -526,18 +540,18 @@ async fn the_copier_copies_every_committed_version_in_order_and_drops_purged_one
     });
     round(&src, &c, &mut st, 10_001).await.unwrap();
     assert_eq!(
-        c.get(&object_path("b", "a", v1), None, 1 << 20)
+        c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
             .await
             .unwrap(),
         None
     );
     assert!(c
-        .get(&object_path("b", "a", v2), None, 1 << 20)
+        .get(&object_path("b", "a", v2), None, ByteSize::mib(1))
         .await
         .unwrap()
         .is_some());
     assert!(dav.lock().unwrap().files.contains_key("/copy/cursor.json"));
-    assert_eq!(st.lag_secs, 0);
+    assert_eq!(st.lag.get(), 0);
 }
 
 #[tokio::test]
@@ -575,13 +589,13 @@ async fn the_newest_verified_snapshot_goes_off_site_with_its_hash() {
     round(&src, &c, &mut st, 5000).await.unwrap();
     assert_eq!(st.snapshot_index, Some(7));
     let got = c
-        .get(&snapshot_path(7), None, 1 << 20)
+        .get(&snapshot_path(7), None, ByteSize::mib(1))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(&got[..], b"sqlite bytes");
     let info = c
-        .get(&sidecar_path(&snapshot_path(7)), None, 1 << 20)
+        .get(&sidecar_path(&snapshot_path(7)), None, ByteSize::mib(1))
         .await
         .unwrap()
         .unwrap();
@@ -674,7 +688,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     assert_eq!(back.cursor, st.cursor);
     let side = |v: u64, key: &str| sidecar_path(&object_path("b", key, v));
     let own_side: Sidecar = serde_json::from_slice(
-        &c.get_meta(&side(own, "photos/secret name.jpg"), 1 << 20)
+        &c.get_meta(&side(own, "photos/secret name.jpg"), ByteSize::mib(1))
             .await
             .unwrap()
             .unwrap(),
@@ -683,7 +697,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     assert_eq!(own_side.key, "photos/secret name.jpg");
     assert_eq!(own_side.writer, None, "the owner's");
     let shared_side: Sidecar = serde_json::from_slice(
-        &c.get_meta(&side(shared, "shared/written by s1.txt"), 1 << 20)
+        &c.get_meta(&side(shared, "shared/written by s1.txt"), ByteSize::mib(1))
             .await
             .unwrap()
             .unwrap(),
@@ -691,7 +705,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     .unwrap();
     assert_eq!(shared_side.writer.as_deref(), Some("s1"), "n34");
     let snap = c
-        .get(&snapshot_path(7), None, 1 << 20)
+        .get(&snapshot_path(7), None, ByteSize::mib(1))
         .await
         .unwrap()
         .unwrap();
@@ -706,7 +720,10 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
         b"sqlite bytes naming photos/secret name.jpg"
     );
     // a client without the key reads nothing of it
-    let e = client(&url).get_meta(CURSOR, 1 << 20).await.unwrap_err();
+    let e = client(&url)
+        .get_meta(CURSOR, ByteSize::mib(1))
+        .await
+        .unwrap_err();
     assert!(matches!(e, DavError::Sealed(_)), "{e:?}");
     // the audit opens the sealed sidecars and finds the copy whole
     let s = audit_pass(&src, &c, &mut st, 6000, &audit_all()).await;
@@ -795,7 +812,7 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
         bucket: "b".into(),
         key: key.into(),
         version,
-        size: 1,
+        size: ByteSize::new(1),
         etag: "e".into(),
         content_type: None,
         user_meta: vec![],
@@ -842,11 +859,11 @@ impl RestoreTarget for Mem {
         while let Some(piece) = body.next().await {
             bytes.extend_from_slice(&piece.map_err(|e| e.to_string())?);
         }
-        if bytes.len() as u64 != s.size {
+        if bytes.len() as u64 != s.size.get() {
             return Err(format!(
                 "{path}: {} bytes back, the copy says {}",
                 bytes.len(),
-                s.size
+                s.size.get()
             ));
         }
         let late = self.before_commit.lock().unwrap().take();
@@ -863,7 +880,7 @@ impl RestoreTarget for Mem {
             bucket: s.bucket.clone(),
             key: s.key.clone(),
             meta: ObjectMeta {
-                size: s.size,
+                size: s.size.get(),
                 etag: s.etag.clone(),
                 created_at: s.created_at,
                 ..Default::default()
@@ -935,7 +952,7 @@ async fn sidecar_of(c: &DavClient, key: &str, version: u64) -> Sidecar {
         .get(
             &sidecar_path(&object_path("b", key, version)),
             None,
-            1 << 20,
+            ByteSize::mib(1),
         )
         .await
         .unwrap()
@@ -1282,12 +1299,13 @@ async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
     src.put("a", b"one", 100);
     let mut st = CopyState::default();
     step(&src, &c, &mut st, 50, 200).await.unwrap();
-    assert_eq!((st.lag_secs, st.updated_at), (0, 200));
+    assert_eq!((st.lag.get(), st.updated_at), (0, 200));
     dav.lock().unwrap().refuse = Some(507);
     src.put("b", b"two", 1_900);
     assert!(step(&src, &c, &mut st, 50, 2_000).await.is_err());
     assert_eq!(
-        st.lag_secs, 1_800,
+        st.lag.get(),
+        1_800,
         "b waits 100 s, but nothing was copied for 1,800"
     );
     assert!(st.last_error.is_some());
@@ -1296,12 +1314,13 @@ async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
         .await
         .is_err());
     assert_eq!(
-        fresh.lag_secs, 500,
+        fresh.lag.get(),
+        500,
         "never copied: the age of the copier's start"
     );
     dav.lock().unwrap().refuse = None;
     step(&src, &c, &mut st, 50, 2_100).await.unwrap();
-    assert_eq!((st.lag_secs, st.last_error.clone()), (0, None));
+    assert_eq!((st.lag.get(), st.last_error.clone()), (0, None));
 }
 
 /// A round over a slow target stops after its time and says there is more, so the lag and the
@@ -1327,7 +1346,7 @@ async fn a_round_over_a_slow_target_stops_after_its_time() {
     .unwrap();
     assert!(done.more, "{done:?}");
     assert!(done.objects < 6, "{done:?}");
-    assert!(st.lag_secs > 0, "the versions left are pending");
+    assert!(st.lag.get() > 0, "the versions left are pending");
 }
 
 /// The lag is read live: versions written since the copier's last round count at once, so "the
@@ -1341,12 +1360,12 @@ async fn the_lag_counts_versions_written_since_the_last_round() {
     src.put("a", b"one", 100);
     let mut st = CopyState::default();
     step(&src, &c, &mut st, 50, 200).await.unwrap();
-    assert_eq!(live_lag(&src, &st, 250), 0);
+    assert_eq!(live_lag(&src, &st, 250).get(), 0);
     src.put("b", b"two", 300);
-    assert_eq!(live_lag(&src, &st, 400), 100, "b waits since 300");
+    assert_eq!(live_lag(&src, &st, 400).get(), 100, "b waits since 300");
     dav.lock().unwrap().refuse = Some(503);
     assert!(step(&src, &c, &mut st, 50, 500).await.is_err());
-    assert_eq!(live_lag(&src, &st, 900), 700, "no success since 200");
+    assert_eq!(live_lag(&src, &st, 900).get(), 700, "no success since 200");
 }
 
 /// "The copy has every version" is a fact, not an age: a version written in the current second
@@ -1361,7 +1380,7 @@ async fn a_version_written_this_second_waits_though_its_lag_is_0() {
     let mut st = CopyState::default();
     assert_eq!(waiting(&src, &st), Some(false), "nothing written yet");
     src.put("a", b"one", 100);
-    assert_eq!(live_lag(&src, &st, 100), 0, "written this second");
+    assert_eq!(live_lag(&src, &st, 100).get(), 0, "written this second");
     assert_eq!(waiting(&src, &st), Some(true));
     step(&src, &c, &mut st, 50, 100).await.unwrap();
     assert_eq!(waiting(&src, &st), Some(false), "copied");
@@ -1386,11 +1405,11 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
     assert_eq!(st.unreadable.len(), 1, "{:?}", st.unreadable);
     assert_eq!(st.unreadable[0].version, bad);
     assert!(c
-        .get(&object_path("b", "c", after), None, 1 << 20)
+        .get(&object_path("b", "c", after), None, ByteSize::mib(1))
         .await
         .unwrap()
         .is_some());
-    assert_eq!(live_lag(&src, &st, 300), 0, "nothing waits behind it");
+    assert_eq!(live_lag(&src, &st, 300).get(), 0, "nothing waits behind it");
     src.broken.lock().unwrap().clear();
     // tried again once its wait is over (R18), not at every round before
     step(&src, &c, &mut st, 50, 400).await.unwrap();
@@ -1400,7 +1419,7 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
         .unwrap();
     assert!(st.unreadable.is_empty(), "{:?}", st.unreadable);
     assert_eq!(
-        c.get(&object_path("b", "b", bad), None, 1 << 20)
+        c.get(&object_path("b", "b", bad), None, ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"two"))
@@ -1440,7 +1459,7 @@ async fn a_copy_that_breaks_off_never_takes_the_place_of_a_whole_one() {
     step(&src, &c, &mut st, 50, 200).await.unwrap();
     let path = object_path("b", "b", v);
     assert_eq!(
-        c.get(&path, None, 1 << 20).await.unwrap(),
+        c.get(&path, None, ByteSize::mib(1)).await.unwrap(),
         Some(Bytes::from_static(b"two"))
     );
     // the copier goes over it again with a cursor from before it, and now its read breaks off
@@ -1449,7 +1468,7 @@ async fn a_copy_that_breaks_off_never_takes_the_place_of_a_whole_one() {
     step(&src, &c, &mut again, 50, 300).await.unwrap();
     assert_eq!(again.unreadable.len(), 1, "set aside");
     assert_eq!(
-        c.get(&path, None, 1 << 20).await.unwrap(),
+        c.get(&path, None, ByteSize::mib(1)).await.unwrap(),
         Some(Bytes::from_static(b"two")),
         "the whole copy stays"
     );
@@ -1679,7 +1698,7 @@ fn gen_side(key: &str, version: u64, deleted: Option<i64>) -> Sidecar {
         bucket: "b".into(),
         key: key.into(),
         version,
-        size: 1,
+        size: ByteSize::new(1),
         etag: "e".into(),
         content_type: None,
         user_meta: vec![],
@@ -1963,7 +1982,7 @@ async fn the_copy_works_on_every_known_server_quirk() {
                 "{case}: two objects, two sidecars: {files:?}"
             );
             assert_eq!(
-                c.get(&object_path("b", "a", v1), Some((2, 5)), 1 << 20)
+                c.get(&object_path("b", "a", v1), Some((2, 5)), ByteSize::mib(1))
                     .await
                     .unwrap(),
                 Some(Bytes::from_static(b"2345")),
@@ -2020,7 +2039,7 @@ async fn the_audit_finds_a_file_the_target_lost_and_writes_it_again() {
     assert_eq!(s.gaps[0].path, path);
     assert_eq!(s.gaps[0].kind, audit::GapKind::Missing);
     assert_eq!(
-        c.get(&path, None, 1 << 20).await.unwrap(),
+        c.get(&path, None, ByteSize::mib(1)).await.unwrap(),
         Some(Bytes::from_static(b"two")),
         "written again"
     );
@@ -2045,7 +2064,11 @@ async fn a_lost_sidecar_is_a_gap() {
     let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
     assert_eq!(s.found, 1, "{s:?}");
     assert_eq!(s.gaps[0].kind, audit::GapKind::NoSidecar);
-    assert!(c.get(&side, None, 1 << 20).await.unwrap().is_some());
+    assert!(c
+        .get(&side, None, ByteSize::mib(1))
+        .await
+        .unwrap()
+        .is_some());
 }
 
 /// Rot at the provider: a changed byte and a cut file are found by the read-back (the MD5 the
@@ -2081,13 +2104,13 @@ async fn the_read_back_finds_changed_and_cut_files() {
         "{s:?}"
     );
     assert_eq!(
-        c.get(&object_path("b", "a", flipped), None, 1 << 20)
+        c.get(&object_path("b", "a", flipped), None, ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"0123456789"))
     );
     assert_eq!(
-        c.get(&object_path("b", "b", cut), None, 1 << 20)
+        c.get(&object_path("b", "b", cut), None, ByteSize::mib(1))
             .await
             .unwrap(),
         Some(Bytes::from_static(b"abcdefghij"))
@@ -2334,7 +2357,7 @@ async fn k4_6_a_server_that_does_not_copy_reads_where_the_copier_stands_from_the
             bucket: "b".into(),
             key: "old".into(),
             version: 60,
-            size: 10,
+            size: ByteSize::new(10),
             created_at: 1000,
             error: "a lost chunk".into(),
             since: 1000,
@@ -2381,7 +2404,7 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
             bucket: "b".into(),
             key: "old".into(),
             version: 60,
-            size: 10,
+            size: ByteSize::new(10),
             created_at: 1000,
             error: "a lost chunk".into(),
             since: 1000,
@@ -2524,4 +2547,128 @@ async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
         None,
         "ST-34: the restore brought back a key deleted before its commit"
     );
+}
+
+// ---- ARCH27 K8 (RF8): sizes and time limits of the copy -----------------------------------------
+
+/// K8-2: a version's sidecar grows by about 92 bytes a chunk (R42), and the restore read it under
+/// a fixed 4 MiB cap: the sidecar of an object over about 180 GB was refused, and the restore
+/// stopped at its bucket. The cap now grows with the chunk list up to the largest object, and a
+/// 50,000-chunk sidecar (an object of about 195 GB) is read back by the restore's listing.
+#[tokio::test]
+async fn k8_2_the_restore_reads_the_sidecar_of_an_object_over_180_gb() {
+    // the worst chunk entry fits CHUNK_HASH_JSON, its comma included
+    let worst = ChunkHash {
+        len: u32::MAX,
+        blake3: "f".repeat(64),
+    };
+    let one = serde_json::to_vec(&worst).unwrap().len() as u64 + 1;
+    assert!(one <= CHUNK_HASH_JSON.get(), "{one}");
+    let chunk = ByteSize::new(azlin_proto::raft::CHUNK_SIZE as u64);
+    let at_180_gb = ChunkCount::of(ByteSize::gb(180), chunk);
+    assert!(
+        sidecar_max(at_180_gb) > ByteSize::mib(4),
+        "the old cap is too small for 180 GB"
+    );
+    // the largest object's sidecar fits the cap the restore reads under
+    let most = ChunkCount::most_in(ByteSize::tib(5), chunk, azlin_proto::raft::MAX_PARTS);
+    assert_eq!(sidecar_max(most), SIDECAR_MAX);
+    assert!(SIDECAR_MAX.get() >= most.get() * one, "{SIDECAR_MAX:?}");
+    let n = 50_000u32;
+    let side = Sidecar {
+        bucket: "b".into(),
+        key: "big".into(),
+        version: 7,
+        size: ByteSize::new(u64::from(n) * chunk.get()),
+        etag: "e-1".into(),
+        content_type: None,
+        user_meta: vec![],
+        created_at: 0,
+        deleted_at: None,
+        cache_control: None,
+        content_disposition: None,
+        content_encoding: None,
+        writer: None,
+        chunks: (0..n)
+            .map(|_| ChunkHash {
+                len: chunk.get() as u32,
+                blake3: "a".repeat(64),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_vec(&side).unwrap();
+    assert!(
+        json.len() > 4 << 20,
+        "{} bytes: past the old cap",
+        json.len()
+    );
+    assert!(ByteSize::of_len(json.len()) <= sidecar_max(ChunkCount::new(u64::from(n))));
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let path = object_path("b", "big", 7);
+    c.put_meta(&sidecar_path(&path), &json).await.unwrap();
+    let dir = path.split('/').nth(1).unwrap().to_string();
+    let sides = bucket_sidecars(&c, &dir).await.unwrap();
+    assert_eq!(sides.len(), 1, "the restore read the big sidecar");
+    assert_eq!(sides[0].chunks.len(), n as usize);
+}
+
+/// K8-3: a restore download's time limit was its size at 5 MB/s plus 60 s, while the restore
+/// runs 8 downloads at once: on 100 Mbit/s (1.56 MB/s each) every object over about 136 MB was
+/// cut off at every restore. K8-15: the Turso export went up in one 30 s limit. The limits now
+/// count the size at the slowest rate allowed, so any link of 100 Mbit/s finishes in them.
+#[test]
+fn k8_3_a_restore_download_on_100_mbit_s_finishes_within_its_limit() {
+    let share = Throughput::mbit_per_sec(100).shared_by(RESTORE_PARALLEL as u64);
+    for size in [
+        ByteSize::mb(136),
+        ByteSize::mb(200),
+        ByteSize::gib(1),
+        ByteSize::gib(100),
+        ByteSize::tib(5),
+    ] {
+        let takes = share.time_for(size);
+        let limit = deadline_for(size, SLOWEST_RATE, TRANSFER_SLACK);
+        assert!(limit > takes, "{size:?}: {limit:?} < {takes:?}");
+        // the old limit, for the record: it was under what the link takes from 200 MB on
+        let old = size.get() / 5_000_000 + 60;
+        if size >= ByteSize::mb(200) {
+            assert!(old < takes.get(), "{size:?}");
+        }
+    }
+    // the export (up to 1 GiB) put in memory: 10 Mbit/s is 860 s for 1 GiB, past 30 s
+    let export = ByteSize::new(azlin_proto::backup::MAX_EXPORT_BYTES);
+    let takes = Throughput::mbit_per_sec(10).time_for(export);
+    assert!(takes > SMALL, "{takes:?}");
+    assert!(deadline_for(export, SLOWEST_RATE, SMALL) > takes);
+}
+
+/// K8-3: a download goes on at any pace while bytes come (here one byte every 100 s, 2,000 s in
+/// all), and one that stops sending ends with an error after TRANSFER_IDLE instead of holding a
+/// restore slot until its outer limit.
+#[tokio::test(start_paused = true)]
+async fn k8_3_a_slow_download_goes_on_and_a_stalled_one_ends() {
+    let slow = futures::stream::unfold(0u32, |i| async move {
+        if i == 20 {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        Some((Ok::<Bytes, NodeError>(Bytes::from_static(b"x")), i + 1))
+    });
+    let mut body = idle_bounded(Box::pin(slow), TRANSFER_IDLE, "GET slow".into());
+    let mut pieces = 0;
+    while let Some(piece) = body.next().await {
+        piece.unwrap();
+        pieces += 1;
+    }
+    assert_eq!(pieces, 20);
+    let stalled = futures::stream::iter(vec![Ok::<Bytes, NodeError>(Bytes::from_static(b"x"))])
+        .chain(futures::stream::pending());
+    let started = tokio::time::Instant::now();
+    let mut body = idle_bounded(Box::pin(stalled), TRANSFER_IDLE, "GET stalled".into());
+    assert!(body.next().await.unwrap().is_ok());
+    let e = body.next().await.unwrap().unwrap_err();
+    assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
+    assert_eq!(started.elapsed(), TRANSFER_IDLE);
+    assert!(body.next().await.is_none(), "it ends after the error");
 }

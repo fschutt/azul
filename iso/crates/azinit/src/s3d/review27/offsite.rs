@@ -413,7 +413,7 @@ impl Source for Mem {
 
 /// Whether the copy holds `key`'s `version` (bucket "b").
 async fn in_copy(c: &DavClient, key: &str, version: u64) -> bool {
-    c.get(&object_path("b", key, version), None, 1 << 20)
+    c.get(&object_path("b", key, version), None, ByteSize::mib(1))
         .await
         .unwrap()
         .is_some()
@@ -1121,7 +1121,7 @@ async fn r42_the_copy_of_a_multipart_object_carries_a_hash_to_check_it_by() {
     assert_eq!(done.objects, 1, "the setup: the version is copied");
     // the sidecar as a restore reads it: opened under the key (M28)
     let raw = c
-        .get_meta(&sidecar_path(&object_path("b", "big", 7)), 1 << 20)
+        .get_meta(&sidecar_path(&object_path("b", "big", 7)), ByteSize::mib(1))
         .await
         .unwrap()
         .expect("the sidecar is in the copy");
