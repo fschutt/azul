@@ -460,11 +460,8 @@ fn the_disk_label_comes_from_where_the_disk_is_mounted() {
 #[test]
 fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verified_export() {
     let source = include_str!("archive.rs");
-    let code: String = source
-        .split("#[cfg(test)]")
-        .next()
-        .unwrap_or("")
-        .to_string();
+    // test items and comments left out by the lexer (the shared source gate's reading)
+    let code: String = azlin_proto::pins::gate::code(source);
     for sign in [
         "bucket_delete",
         "deleted_at = ",

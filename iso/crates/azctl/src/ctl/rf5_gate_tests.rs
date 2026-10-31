@@ -4,10 +4,12 @@
 //! server, azctl, azlin-proto) is a bypass. The bypass count is 0: a new hit fails here until it
 //! goes through the helper.
 //!
-//! Test code is not scanned (`*_tests.rs`, `tests/` folders, a file's `#[cfg(test)]` module), nor
-//! azctl's chaos harness (`ctl/testing/`), whose writes forge rows on purpose.
+//! The gate is the shared one (`azlin_proto::pins::gate`): every file the control plane's crates
+//! compile is read (a file it cannot read fails it), test items and comments left out by the
+//! lexer; each needle has its own cases; azctl's chaos harness (`ctl/testing/`), whose writes forge
+//! rows on purpose, is an allowance with its reason.
 
-use std::path::{Path, PathBuf};
+use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
 
 /// One rule: the needles that mark such a write, and the files (paths from `iso/crates/`) that
 /// are its helpers.
@@ -52,59 +54,6 @@ const RULES: &[Rule] = &[
     },
 ];
 
-/// The crates of the control plane whose sources the gate reads.
-const SCANNED: &[&str] = &["azlin-token/src", "azctl/src", "azlin-proto/src"];
-
-fn crates_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("iso/crates")
-        .to_path_buf()
-}
-
-/// Every `.rs` file under `dir` that is not test code.
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if p.is_dir() {
-            if name != "tests" && name != "testing" {
-                sources(&p, out);
-            }
-        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
-            out.push(p);
-        }
-    }
-}
-
-/// The text of a source file without its test module: an inline `#[cfg(test)] mod x { ... }`
-/// ends the file by convention; a `#[cfg(test)]` path module is one line.
-fn without_tests(text: &str) -> String {
-    let mut out = String::new();
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.trim() == "#[cfg(test)]" {
-            // the attributes after it, then the item
-            while lines
-                .peek()
-                .is_some_and(|l| l.trim_start().starts_with("#["))
-            {
-                lines.next();
-            }
-            match lines.next() {
-                Some(item) if item.trim_end().ends_with('{') && item.contains("mod ") => break,
-                _ => continue,
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
 /// `text` as the gate reads it, with the line each byte came from: lower case, a string's line
 /// continuation (`\` and its line break) taken out, every run of white space one space, none
 /// before `(`. So `INSERT INTO webhook_events (` reads `insert into webhook_events(`, also when
@@ -141,121 +90,152 @@ fn normalized(text: &str) -> (String, Vec<usize>) {
     (out, lines)
 }
 
-/// The lines (from 1) of `text` where `needle` is written, as [`normalized`] reads both.
+/// The lines (from 1) of `text` where `needle` is written, as [`normalized`] reads both, once
+/// per occurrence.
 fn hits(text: &str, needle: &str) -> Vec<usize> {
     let (read, lines) = normalized(text);
     let (needle, _) = normalized(needle);
-    let mut found: Vec<usize> = read
-        .match_indices(needle.as_str())
+    read.match_indices(needle.as_str())
         .map(|(at, _)| lines[at])
-        .collect();
-    found.dedup();
-    found
+        .collect()
 }
+
+/// The ways code may write a needle: as is, in capitals, with a space before `(`, with two
+/// spaces, and split over two lines by a string's continuation (TESTREVIEW27 rf5_gate_tests.rs:20).
+fn written(needle: &str) -> Vec<String> {
+    [
+        needle.to_string(),
+        needle.to_uppercase(),
+        needle.replace('(', " ("),
+        needle.replacen(' ', "  ", 1),
+        needle.replacen(' ', " \\\n            ", 1),
+    ]
+    .iter()
+    .map(|v| format!("    let sql = \"{v} x\";"))
+    .collect()
+}
+
+/// Statements of other kinds, which no needle finds.
+const OTHER: [&str; 3] = [
+    "    let q = \"select * from webhook_events where event_id = ?\";",
+    "    let q = \"update buckets_stats set n = 1\";",
+    "    let q = \"select gen from master_generations\";",
+];
+
+/// Every rule's needles, each found as [`normalized`] reads the code, with its own cases.
+fn needles() -> Vec<Needle> {
+    let clean: Vec<String> = OTHER.iter().map(|o| o.to_string()).collect();
+    RULES
+        .iter()
+        .flat_map(|rule| rule.needles.iter())
+        .map(|needle| {
+            let n = needle.to_string();
+            Needle::spanning(needle, move |code| hits(code, &n), &written(needle), &clean)
+        })
+        .collect()
+}
+
+/// Where a rule's write may stand: its helpers, each one used, and the chaos harness.
+const ALLOWS: &[Allow] = &[
+    Allow::needle(
+        "iso/crates/azlin-proto/src/rowsig.rs",
+        "update buckets set",
+        "rowsig's compare-and-set (BucketRow::change) (K1-1)",
+    ),
+    Allow::needle(
+        "iso/crates/azlin-token/src/payments.rs",
+        "into webhook_events(",
+        "webhook_note in its effect's transaction, webhook_applied (K2-17)",
+    ),
+    Allow::needle(
+        "iso/crates/azlin-token/src/upkeep.rs",
+        "into node_tokens(",
+        "upkeep::sealed_to_node (K2-11)",
+    ),
+    Allow::needle(
+        "iso/crates/azlin-token/src/upkeep.rs",
+        "into export_tokens(",
+        "upkeep::sealed_to_node (K2-11)",
+    ),
+    Allow::needle(
+        "iso/crates/azlin-proto/src/stmts.rs",
+        "into block_keys(",
+        "stmts::block_key_sealed (K2-11)",
+    ),
+    Allow::file(
+        "iso/crates/azctl/src/ctl/testing/",
+        "the chaos harness, whose writes forge rows on purpose",
+    ),
+];
 
 #[test]
 fn rf5_gate_no_control_database_write_bypasses_its_helper() {
-    let root = crates_dir();
-    let mut files = Vec::new();
-    for dir in SCANNED {
-        sources(&root.join(dir), &mut files);
+    let found = Gate {
+        name: "RF5: writes bypass their helper",
+        roots: &[
+            Root {
+                dir: "iso/crates/azlin-token/src",
+                min_files: 20,
+            },
+            Root {
+                dir: "iso/crates/azctl/src",
+                min_files: 100,
+            },
+            Root {
+                dir: "iso/crates/azlin-proto/src",
+                min_files: 50,
+            },
+        ],
+        needles: needles(),
+        allows: ALLOWS,
     }
-    assert!(
-        files.len() > 50,
-        "the gate reads the control plane's sources: {} files under {}",
-        files.len(),
-        root.display()
-    );
-    let mut bypasses = Vec::new();
-    let mut seen = vec![0usize; RULES.len()];
-    for f in &files {
-        let rel = f
-            .strip_prefix(&root)
-            .unwrap_or(f)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = without_tests(&std::fs::read_to_string(f).unwrap());
-        let source: Vec<&str> = text.lines().collect();
-        for (i, rule) in RULES.iter().enumerate() {
-            let mut at: Vec<usize> = rule
-                .needles
-                .iter()
-                .flat_map(|needle| hits(&text, needle))
-                .collect();
-            at.sort_unstable();
-            at.dedup();
-            for n in at {
-                seen[i] += 1;
-                if !rule.helpers.contains(&rel.as_str()) {
-                    let line = source.get(n - 1).map_or("", |l| l.trim());
-                    bypasses.push(format!("{rel}:{n}: {line} ({})", rule.what));
-                }
-            }
-        }
-    }
-    assert!(
-        bypasses.is_empty(),
-        "{} write(s) bypass their helper:\n{}",
-        bypasses.len(),
-        bypasses.join("\n")
-    );
-    for (i, rule) in RULES.iter().enumerate() {
-        // a rule with a helper finds the helper's own writes: its needles still match the code
+    .run();
+    // every allowance names a helper of its needle's rule
+    for a in ALLOWS.iter().filter(|a| a.needle.is_some()) {
+        let rel = a.file.trim_start_matches("iso/crates/");
         assert!(
-            rule.helpers.is_empty() || seen[i] > 0,
+            RULES
+                .iter()
+                .any(|r| r.needles.contains(&a.needle.unwrap_or("")) && r.helpers.contains(&rel)),
+            "{}: no helper of {:?}'s rule",
+            a.file,
+            a.needle
+        );
+    }
+    // a rule with a helper finds the helper's own writes: its needles still match the code
+    for rule in RULES.iter().filter(|r| !r.helpers.is_empty()) {
+        assert!(
+            found
+                .iter()
+                .any(|h| rule.needles.contains(&h.needle.as_str())
+                    && rule
+                        .helpers
+                        .iter()
+                        .any(|f| h.rel == format!("iso/crates/{f}"))),
             "the rule finds its helper's own writes: {}",
             rule.what
         );
     }
 }
 
-/// The gate's reading of a file: a test module is left out, the code before and after a test
-/// helper is read.
+/// The gate's reading of a file: a test module and a test helper are left out wherever they are,
+/// the code before and after them is read.
 #[test]
 fn rf5_gate_reads_code_and_leaves_out_test_modules() {
-    let text = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() { update buckets set }\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x_tests;\nfn c() {}\n#[cfg(test)]\nmod tests {\n    fn t() { update buckets set }\n}\n";
-    let kept = without_tests(text);
-    assert!(kept.contains("fn a()") && kept.contains("fn b()") && kept.contains("fn c()"));
-    assert!(!kept.contains("fn helper()"), "{kept}");
-    assert!(!kept.contains("fn t()"), "{kept}");
-    assert_eq!(kept.matches("update buckets set").count(), 1);
+    let text = "fn a() {}\n#[cfg(test)]\nfn helper() { update buckets set }\nfn b() { update buckets set }\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x_tests;\nfn c() {}\n#[cfg(test)]\nmod tests {\n    fn t() { update buckets set }\n}\nfn d() { update buckets set }\n";
+    assert_eq!(hits(&gate::code(text), "update buckets set"), vec![4, 13]);
 }
 
 /// TESTREVIEW27 (rf5_gate_tests.rs:20, :151, P1): every needle of every rule is found in a line
-/// planted for it, written each way code may write it - as is, in capitals, with a space before
-/// `(`, with two spaces, and split over two lines by a string's continuation - not only one
-/// needle per rule; and a statement of another kind is no hit.
+/// planted for it, written each way code may write it, and a statement of another kind is no hit
+/// - each needle's own cases, run by the shared gate's self-test (also in a test module and in a
+/// comment, where it must not be found).
 #[test]
 fn rf5_gate_finds_every_needle_however_it_is_written() {
-    for rule in RULES {
-        for needle in rule.needles {
-            let variants = [
-                needle.to_string(),
-                needle.to_uppercase(),
-                needle.replace('(', " ("),
-                needle.replacen(' ', "  ", 1),
-                needle.replacen(' ', " \\\n            ", 1),
-            ];
-            for v in variants {
-                let src = format!("fn planted() {{\n    let sql = \"{v} x\";\n}}\n");
-                assert_eq!(
-                    hits(&src, needle),
-                    vec![2],
-                    "{needle}: not found in {src:?} ({})",
-                    rule.what
-                );
-            }
-        }
-    }
-    for other in [
-        "let q = \"select * from webhook_events where event_id = ?\";",
-        "let q = \"update buckets_stats set n = 1\";",
-        "let q = \"select gen from master_generations\";",
-    ] {
-        for rule in RULES {
-            for needle in rule.needles {
-                assert!(hits(other, needle).is_empty(), "{needle} in {other}");
-            }
-        }
-    }
+    let needles = needles();
+    assert_eq!(
+        needles.len(),
+        RULES.iter().map(|r| r.needles.len()).sum::<usize>()
+    );
+    gate::self_test(&needles);
 }

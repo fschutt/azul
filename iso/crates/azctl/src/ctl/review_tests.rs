@@ -503,7 +503,8 @@ fn k3_azctl_state_files_are_replaced_whole() {
         // relay.toml (no secret, rewritten by the next `dev up`)
         ("dev.rs", include_str!("dev.rs"), 5),
     ] {
-        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        // test items and comments left out by the lexer (the shared source gate's reading)
+        let code = azlin_proto::pins::gate::code(src);
         let raw =
             code.matches("std::fs::write(").count() + code.matches("std::fs::rename(").count();
         assert_eq!(

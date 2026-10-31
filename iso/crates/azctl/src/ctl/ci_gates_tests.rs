@@ -297,26 +297,25 @@ fn c29_the_workers_formatting_is_checked() {
     );
 }
 
-/// The non-test sources of the iso crates and of AzCtl, as tokens without their test items.
-fn shipped_tokens() -> Vec<(PathBuf, Vec<azlin_proto::pins::source::Tok>)> {
-    use azlin_proto::pins::source;
-    let mut out = Vec::new();
-    let mut stack = vec![repo().join("iso/crates"), repo().join("apps/azctl/src")];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
-            let p = e.path();
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            if p.is_dir() {
-                if name != "tests" && name != "target" {
-                    stack.push(p);
-                }
-            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
-                let src = std::fs::read_to_string(&p).unwrap();
-                out.push((p, source::without_tests(&source::lex(&src))));
-            }
-        }
-    }
-    out
+/// Where the ALL scan reads: every file the iso crates and AzCtl compile, outside their tests.
+const ALL_ROOTS: &[azlin_proto::pins::gate::Root] = &[
+    azlin_proto::pins::gate::Root {
+        dir: "iso/crates",
+        min_files: 300,
+    },
+    azlin_proto::pins::gate::Root {
+        dir: "apps/azctl/src",
+        min_files: 50,
+    },
+];
+
+/// Those files' tokens, as the shared gate reads them (test items and comments left out by the
+/// lexer; a file it cannot read, or one no build compiles, fails it), by path.
+fn shipped_tokens() -> Vec<(String, Vec<azlin_proto::pins::source::Tok>)> {
+    azlin_proto::pins::gate::files(ALL_ROOTS)
+        .into_iter()
+        .map(|f| (f.rel, azlin_proto::pins::source::lex(&f.text)))
+        .collect()
 }
 
 /// Each `enum` of `t` with the names at its body's top level (its variants).
@@ -373,9 +372,9 @@ fn enum_variants(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<Strin
     out
 }
 
-/// Each `const ALL: [Type; N] = [...]` (or `static`) of `t`: its type and the `Type::Variant`
-/// names it lists.
-fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<String>)> {
+/// Each `const ALL: [Type; N] = [...]` (or `static`) of `t`: its first token, its type and the
+/// `Type::Variant` names it lists.
+fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<(usize, String, Vec<String>)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 6 < t.len() {
@@ -395,10 +394,40 @@ fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<(String, Vec<String>)>
             .filter(|w| w[0].is_ident(ty) && w[1].is_punct(':') && w[2].is_punct(':'))
             .filter_map(|w| w[3].ident().map(str::to_string))
             .collect();
-        out.push((ty.to_string(), listed));
+        out.push((i, ty.to_string(), listed));
         i = end;
     }
     out
+}
+
+/// The lines of `code` (a file's `gate::code`) where an `ALL` leaves out a variant of that file's
+/// enum of its type: the scan's needle, read within one file.
+fn all_gaps(code: &str) -> Vec<usize> {
+    let (spanned, _) = azlin_proto::pins::source::lex_spans(code);
+    let t: Vec<azlin_proto::pins::source::Tok> = spanned.iter().map(|(t, _)| t.clone()).collect();
+    let enums = enum_variants(&t);
+    all_lists(&t)
+        .into_iter()
+        .filter(|(_, ty, listed)| {
+            enums.iter().any(|(n, v)| {
+                n == ty
+                    && !v.is_empty()
+                    && !listed.is_empty()
+                    && v.iter().any(|x| !listed.contains(x))
+            })
+        })
+        .map(|(i, _, _)| code[..spanned[i].1.start].matches('\n').count() + 1)
+        .collect()
+}
+
+/// The ALL scan's needle with its own cases (the coordinator's gate rules).
+fn all_needle() -> azlin_proto::pins::gate::Needle {
+    azlin_proto::pins::gate::Needle::spanning(
+        "an ALL that leaves out a variant of its enum",
+        all_gaps,
+        &["enum E { A, B, C }\nconst ALL: [E; 2] = [E::A, E::B];".to_string()],
+        &["enum E { A, B }\nconst ALL: [E; 2] = [E::A, E::B];".to_string()],
+    )
 }
 
 /// `ALL` lists that leave variants out on purpose: (enum, the variants left out, why).
@@ -414,8 +443,9 @@ const ALL_SUBSETS: &[(&str, &[&str], &str)] = &[(
 /// on purpose says why in ALL_SUBSETS.
 #[test]
 fn rf12_every_all_list_names_every_variant_of_its_enum() {
+    azlin_proto::pins::gate::self_test(&[all_needle()]);
     let files = shipped_tokens();
-    let mut enums: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
+    let mut enums: Vec<(String, String, Vec<String>)> = Vec::new();
     for (p, t) in &files {
         for (name, variants) in enum_variants(t) {
             enums.push((p.clone(), name, variants));
@@ -423,7 +453,7 @@ fn rf12_every_all_list_names_every_variant_of_its_enum() {
     }
     let (mut checked, mut wrong, mut used) = (0, Vec::new(), Vec::new());
     for (p, t) in &files {
-        for (ty, listed) in all_lists(t) {
+        for (_, ty, listed) in all_lists(t) {
             // the enum of this file, else the one of that name anywhere
             let found = enums
                 .iter()
@@ -445,7 +475,7 @@ fn rf12_every_all_list_names_every_variant_of_its_enum() {
                 .position(|(e, out, _)| *e == ty && left.iter().all(|v| out.contains(&v.as_str())));
             match excused {
                 Some(k) => used.push(k),
-                None => wrong.push(format!("{}: {ty}::ALL leaves out {left:?}", p.display())),
+                None => wrong.push(format!("{p}: {ty}::ALL leaves out {left:?}")),
             }
         }
     }
@@ -478,10 +508,18 @@ fn rf12_the_all_scan_reads_variants_and_lists() {
     );
     // `[E<u8>; 2]` is no plain `[Type; N]`: only the second list is read
     assert_eq!(
-        all_lists(&t),
+        all_lists(&t)
+            .into_iter()
+            .map(|(_, ty, listed)| (ty, listed))
+            .collect::<Vec<_>>(),
         vec![(
             "E".to_string(),
             vec!["A".to_string(), "C".into(), "D".into()]
         )]
     );
+    // the needle names the line of the ALL that leaves a variant out, after a test module too
+    let code = azlin_proto::pins::gate::code(
+        "enum E { A, B }\n#[cfg(test)]\nmod t { const ALL: [E; 1] = [E::A]; }\nconst ALL: [E; 1] = [E::B];\n",
+    );
+    assert_eq!(all_gaps(&code), vec![4]);
 }

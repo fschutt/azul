@@ -375,7 +375,8 @@ async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and
 #[test]
 fn the_compaction_check_runs_off_the_runtime() {
     let src = include_str!("compact.rs");
-    let code = src.split("#[cfg(test)]").next().unwrap();
+    // test items and comments left out by the lexer (the shared source gate's reading)
+    let code = azlin_proto::pins::gate::code(src);
     for call in [".may_compact(", ".start_compaction("] {
         for (i, _) in code.match_indices(call) {
             let start = code[..i].rfind('\n').map_or(0, |n| n + 1);

@@ -17,9 +17,10 @@ fn strip(src: &str) -> String {
         .join("\n")
 }
 
-/// [`strip`] of the code before the file's first `#[cfg(test)]` (its inline tests).
+/// The code of `src` as the shared source gate reads it (`azlin_proto::pins::gate::code`: its
+/// test items and comments left out by the lexer, wherever they are, every line kept).
 fn code(src: &str) -> String {
-    strip(src.split("#[cfg(test)]").next().unwrap_or(src))
+    azlin_proto::pins::gate::code(src)
 }
 
 /// Every call of `call` (ending in its `(`) in `code`, as the text from that `(` to its matching `)`.
