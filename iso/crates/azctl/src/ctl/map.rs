@@ -1326,7 +1326,31 @@ async fn servers_ahead(
     )
 }
 
-/// `map apply`: the plan, then (with --yes) the signature and the insert.
+/// The draft's fingerprint (`draft_hash` of a preview's and a plan's document): the confirmed
+/// run publishes the draft only while it is still the one previewed (TESTREVIEW27
+/// mapedit_tests.rs:516). Taken before the burn-in gate promotes anything.
+pub fn draft_hash(d: &Draft) -> String {
+    let bytes = serde_json::to_vec(d).unwrap_or_default();
+    blake3::hash(&bytes).to_hex().to_string()
+}
+
+/// Refuses a confirmed run whose draft (or price draft, export file) is no longer the one its
+/// preview showed: `planned` the preview's fingerprint, `now` the one there now.
+pub fn same_as_planned(planned: Option<&str>, now: &str, what: &str) -> anyhow::Result<()> {
+    match planned {
+        Some(p) if p != now => Err(out::err(
+            out::REFUSED,
+            format!(
+                "{what} changed after it was previewed: preview it again and confirm what it shows"
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `map apply`: the plan, then (with --yes) the signature and the insert. `planned`: the
+/// [`draft_hash`] the confirmed preview showed; another draft is refused.
+#[allow(clippy::too_many_arguments)]
 pub async fn apply(
     ctl: &Ctl,
     env: &str,
@@ -1335,8 +1359,11 @@ pub async fn apply(
     yes: bool,
     dry_run: bool,
     dev_skip_burnin: bool,
+    planned: Option<&str>,
 ) -> anyhow::Result<Action> {
     let (mut d, published) = draft(ctl, env, cluster).await?;
+    let fingerprint = draft_hash(&d);
+    same_as_planned(planned, &fingerprint, "the draft")?;
     // a control database restored from an older export: the servers hold a newer epoch
     let have = published.as_ref().map(|m| m.epoch).unwrap_or(0);
     let servers: Option<Vec<i64>> = published
@@ -1407,6 +1434,7 @@ pub async fn apply(
     }
     a.warnings = plan.warnings.clone();
     a.details = serde_json::to_value(&plan)?;
+    a.details["draft_hash"] = serde_json::json!(fingerprint);
     if !plan.ok {
         return Err(out::err(
             out::REFUSED,

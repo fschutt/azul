@@ -538,7 +538,10 @@ fn a_step_on_the_draft_is_a_typed_call_its_command_line_carries_whole() {
         .args(),
         ["map", "preview", "--link-mbps", "8000"]
     );
-    assert_eq!(Call::MapApply { link: None }.args(), ["map", "apply", "--yes"]);
+    assert_eq!(
+        Call::MapApply { link: None, draft: None }.args(),
+        ["map", "apply", "--yes"]
+    );
 }
 
 #[test]
@@ -621,4 +624,46 @@ fn the_fakes_documents_read_into_the_editors_own_types() {
         }
         other => panic!("not a document: {other:?}"),
     }
+}
+
+/// TESTREVIEW27 (mapedit_tests.rs:516): Apply publishes the draft its preview showed. The call
+/// carries the preview's fingerprint (azctl refuses a draft changed since and publishes nothing:
+/// azctl's map_tests); the Servers page's plan and confirm of `map apply` carry the plan's the
+/// same way, and a plan that names none runs as planned.
+#[test]
+fn apply_publishes_only_the_previewed_draft() {
+    let call = Call::MapApply {
+        link: None,
+        draft: Some("5f1c".into()),
+    };
+    assert_eq!(call.args(), ["map", "apply", "--draft-hash", "5f1c", "--yes"]);
+    let p = Preview {
+        ok: true,
+        draft_hash: "5f1c".into(),
+        ..Preview::default()
+    };
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["draft_hash"], "5f1c", "the preview names it: {v}");
+    let request = crate::servers::apply_request();
+    let plan = crate::model::ActionDoc {
+        dry_run: true,
+        details: serde_json::json!({ "draft_hash": "5f1c", "to_epoch": 4 }),
+        ..crate::model::ActionDoc::default()
+    };
+    let confirmed = request.planned(&plan);
+    assert_eq!(
+        confirmed.run_args(),
+        ["map", "apply", "--draft-hash", "5f1c", "--yes"]
+    );
+    // planned again: one fingerprint, the newest
+    let again = crate::model::ActionDoc {
+        details: serde_json::json!({ "draft_hash": "77aa" }),
+        ..plan.clone()
+    };
+    assert_eq!(
+        confirmed.planned(&again).run_args(),
+        ["map", "apply", "--draft-hash", "77aa", "--yes"]
+    );
+    let none = request.planned(&crate::model::ActionDoc::default());
+    assert_eq!(none.run_args(), ["map", "apply", "--yes"]);
 }

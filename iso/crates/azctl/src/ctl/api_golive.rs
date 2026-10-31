@@ -294,15 +294,27 @@ pub fn golive_backup_drill(io: Io, env: Option<&str>) -> Result<DrillReport, Fai
 /// plan opens it, proves it loads (as the drill does) and names what it holds and where it goes;
 /// the run writes it. Only into a database that holds no rows: a database that lost its tables
 /// (a new one under the old name, OFFSITE.md "Restore"), never over one in use.
-pub fn golive_backup_restore(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
+pub fn golive_backup_restore(
+    io: Io,
+    env: Option<&str>,
+    file: Option<&Path>,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    // the confirmed run restores the file its plan named, never the newest one again: an export
+    // that arrived between the plan and the confirm is not what was confirmed (TESTREVIEW27
+    // golive_tests.rs:56)
+    let named = file.map(Path::to_path_buf);
     call(io, env, move |cfg, env| async move {
         secrets_env(&env);
-        let file = super::backup::newest_here(&env).ok_or_else(|| {
-            super::out::err(
-                super::out::NOT_FOUND,
-                "no export on this computer yet: back up first, or put one into the backups folder",
-            )
-        })?;
+        let file = match named {
+            Some(f) => f,
+            None => super::backup::newest_here(&env).ok_or_else(|| {
+                super::out::err(
+                    super::out::NOT_FOUND,
+                    "no export on this computer yet: back up first, or put one into the backups folder",
+                )
+            })?,
+        };
         let data = std::fs::read(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
         let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
         let drill = super::backup::drill(&ex)?;
@@ -327,6 +339,11 @@ pub fn golive_backup_restore(io: Io, env: Option<&str>, dry_run: bool) -> Result
             "write every table into {env}'s control database, the indexes and triggers after the rows"
         ));
         a.steps.push("then new database tokens for the token server, the watcher and the nodes (OFFSITE.md, Restore)".to_string());
+        // what the confirm names: the run restores this file and no other
+        a.details = serde_json::json!({
+            "file": file.display().to_string(),
+            "made_at": ex.made_at,
+        });
         anyhow::ensure!(
             drill.ok,
             "the export does not load as it was made: {} tables do not match their digest",

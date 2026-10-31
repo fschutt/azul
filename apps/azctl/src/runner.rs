@@ -224,8 +224,9 @@ pub enum Call {
     /// The preview of publishing the draft, the time estimated at `link` bytes a second (none:
     /// azctl's speed).
     MapPreview { link: Option<u64> },
-    /// Publishing the draft after the editor's confirm.
-    MapApply { link: Option<u64> },
+    /// Publishing the draft after the editor's confirm; `draft`: the fingerprint of the draft
+    /// its preview showed (azctl refuses another one).
+    MapApply { link: Option<u64>, draft: Option<String> },
     /// One look at how the data moves after a map change (any environment).
     MapMoves,
     /// This computer's cluster-map key: looked at, or with `create` made when there is none.
@@ -424,7 +425,14 @@ impl Call {
                 serde_json::to_string(e).unwrap_or_default(),
             ],
             Call::MapPreview { link } => with_link(owned(&["map", "preview"]), *link),
-            Call::MapApply { link } => with_link(owned(&["map", "apply", "--yes"]), *link),
+            Call::MapApply { link, draft } => {
+                let mut w = owned(&["map", "apply"]);
+                if let Some(d) = draft {
+                    w.extend(["--draft-hash".to_string(), d.clone()]);
+                }
+                w.push("--yes".to_string());
+                with_link(w, *link)
+            }
             Call::MapMoves => owned(&["map", "moves"]),
             Call::MapKey { create: false } => owned(&["map", "key", "status"]),
             Call::MapKey { create: true } => owned(&["map", "key", "init"]),
@@ -490,7 +498,9 @@ impl Call {
             Call::MapPreview { link } => {
                 azctl::api::map_preview(io, env, *link).map(|p| Answer::MapPreview(Box::new(p)))
             }
-            Call::MapApply { link } => azctl::api::map_apply(io, env, *link).map(Answer::Action),
+            Call::MapApply { link, draft } => {
+                azctl::api::map_apply(io, env, *link, draft.as_deref()).map(Answer::Action)
+            }
             Call::MapMoves => azctl::api::map_progress(io, env).map(Answer::Rebalance),
             Call::MapKey { create } => azctl::api::map_key(io, env, *create).map(Answer::MapKey),
             Call::SecretsInit { local } => {

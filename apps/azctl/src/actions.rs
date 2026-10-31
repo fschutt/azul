@@ -245,6 +245,37 @@ impl ActionRequest {
         self.kind.label()
     }
 
+    /// The request its plan `plan` named, for the confirmed run: what the operator confirmed is
+    /// what runs (TESTREVIEW27 53-55). A map or price draft's fingerprint (`--draft-hash`: azctl
+    /// refuses a draft changed since), the export file a restore's plan opened (not the newest
+    /// one again). Anything else runs as it was planned.
+    #[must_use]
+    pub fn planned(&self, plan: &crate::model::ActionDoc) -> ActionRequest {
+        let mut r = self.clone();
+        match self.kind {
+            ActionKind::MapApply | ActionKind::PricesApply => {
+                if let Some(h) = plan.details["draft_hash"].as_str().filter(|h| !h.is_empty()) {
+                    if let Some(at) = r.args.iter().position(|a| a == "--draft-hash") {
+                        let end = (at + 2).min(r.args.len());
+                        r.args.drain(at..end);
+                    }
+                    r.args.extend(["--draft-hash".to_string(), h.to_string()]);
+                }
+            }
+            ActionKind::GoLive(crate::golive::Plan::BackupRestore) => {
+                if let Some(f) = plan.details["file"].as_str().filter(|f| !f.is_empty()) {
+                    let call = crate::golive::Call::BackupRestore {
+                        file: Some(f.to_string()),
+                        dry_run: true,
+                    };
+                    r = crate::golive::request(crate::golive::Plan::BackupRestore, &call);
+                }
+            }
+            _ => {}
+        }
+        r
+    }
+
     /// See [`ActionKind::long_running`].
     #[must_use]
     pub fn long_running(&self) -> bool {

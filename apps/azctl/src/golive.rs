@@ -576,8 +576,9 @@ pub enum Call {
     BackupNow,
     BackupDrill,
     BackupSchedule { at: String, keep_days: u32, dry_run: bool },
-    /// The newest export here restored into the environment's control database (only an empty one).
-    BackupRestore { dry_run: bool },
+    /// An export here restored into the environment's control database (only an empty one): the
+    /// plan's the newest one, the confirmed run's the `file` its plan named.
+    BackupRestore { file: Option<String>, dry_run: bool },
     Drill,
     DrillStep { step: DrillStep, node: Option<String>, dry_run: bool },
     Vouchers { request: azctl::api::VoucherRequest, pdf: String, dry_run: bool },
@@ -686,7 +687,10 @@ impl Call {
                 keep_days: days.parse().ok()?,
                 dry_run: d,
             },
-            (["backup-restore"], Some(d)) => Call::BackupRestore { dry_run: d },
+            (["backup-restore", file @ ..], Some(d)) if file.len() <= 1 => Call::BackupRestore {
+                file: opt(file.first()),
+                dry_run: d,
+            },
             (["drill"], None) => Call::Drill,
             (["drill-step", step, node @ ..], d) if node.len() <= 1 => Call::DrillStep {
                 step: drill_step(step)?,
@@ -748,7 +752,13 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 push(&["backup-schedule", at, &keep_days.to_string(), flag(*dry_run)]);
             }
-            Call::BackupRestore { dry_run } => push(&["backup-restore", flag(*dry_run)]),
+            Call::BackupRestore { file, dry_run } => {
+                push(&["backup-restore"]);
+                if let Some(f) = file {
+                    push(&[f]);
+                }
+                push(&[flag(*dry_run)]);
+            }
             Call::Drill => push(&["drill"]),
             Call::DrillStep { step, node, dry_run } => {
                 push(&["drill-step", drill_word(*step), node.as_deref().unwrap_or("-")]);
@@ -846,7 +856,12 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 Reply::Action(api::golive_backup_schedule(io, env, at, *keep_days, *dry_run)?)
             }
-            Call::BackupRestore { dry_run } => Reply::Action(api::golive_backup_restore(io, env, *dry_run)?),
+            Call::BackupRestore { file, dry_run } => Reply::Action(api::golive_backup_restore(
+                io,
+                env,
+                file.as_deref().map(Path::new),
+                *dry_run,
+            )?),
             Call::Drill => Reply::Drill(api::golive_drill(io, env)?),
             Call::DrillStep { step, node, dry_run } => {
                 Reply::Action(api::golive_drill_step(io, env, *step, node.as_deref(), *dry_run)?)

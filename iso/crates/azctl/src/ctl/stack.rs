@@ -891,7 +891,10 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
         if made { "made" } else { "already there" }
     );
     super::prices::draft_seed(&ctl, false, true).await?;
-    super::prices::apply(cfg, &ctl, DEV_ENV, LADDER, None, None, None, true, false).await?;
+    super::prices::apply(
+        cfg, &ctl, DEV_ENV, LADDER, None, None, None, true, false, None,
+    )
+    .await?;
     if s.on(Component::TokenServer) {
         let token = s.url(Component::TokenServer);
         let client = super::http::shared();

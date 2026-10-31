@@ -405,3 +405,74 @@ fn the_operator_s_stored_rates_replace_the_built_in_ones() {
         "a broken stored rate is an error, never skipped"
     );
 }
+
+/// TESTREVIEW27 (prices_tests.rs:99): `prices apply` signs the draft its plan showed, or nothing.
+/// A draft edited after the plan was confirmed is refused before anything is signed; the plan
+/// names the draft's fingerprint for the confirmed run to carry.
+#[test]
+fn prices_apply_signs_the_planned_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let cfg = super::config::CtlConfig::default();
+        super::prices::draft_seed(&ctl, false, true).await.unwrap();
+        let planned = super::prices::draft(&ctl, "decided").await.unwrap();
+        let shown = super::prices::draft_hash(&planned);
+        // the draft edited after the plan
+        let mut edited = planned.clone();
+        edited.competitors_version = Some(planned.competitors_version.unwrap_or(0) + 1);
+        let body = serde_json::to_string(&edited).unwrap();
+        ctl.client
+            .execute(
+                "update price_drafts set body = ? where name = 'decided'",
+                azlin_proto::args![body],
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            super::prices::draft_hash(&super::prices::draft(&ctl, "decided").await.unwrap()),
+            shown
+        );
+        let run = super::prices::apply(
+            &cfg,
+            &ctl,
+            "trial",
+            "decided",
+            None,
+            None,
+            None,
+            true,
+            false,
+            Some(&shown),
+        )
+        .await;
+        let why = run.err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(why.contains("changed after it was previewed"), "{why}");
+        let signed = ctl
+            .client
+            .query("select count(*) as n from price_ladders", vec![])
+            .await;
+        let n = signed.ok().and_then(|r| r.first().map(|r| r.i64("n")));
+        assert!(n.unwrap_or(0) == 0, "nothing signed: {n:?}");
+        // the plan of the draft as it is now names its fingerprint, or is refused for another
+        // reason than the draft
+        match super::prices::apply(
+            &cfg, &ctl, "trial", "decided", None, None, None, true, true, None,
+        )
+        .await
+        {
+            Ok(plan) => assert_eq!(
+                plan.details["draft_hash"],
+                serde_json::json!(super::prices::draft_hash(&edited)),
+                "{}",
+                plan.details
+            ),
+            Err(e) => {
+                let e = format!("{e:#}");
+                assert!(!e.contains("changed after it was previewed"), "{e}");
+            }
+        }
+    });
+}

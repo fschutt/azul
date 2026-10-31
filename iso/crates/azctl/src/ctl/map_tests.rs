@@ -764,3 +764,49 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 2);
     });
 }
+
+/// TESTREVIEW27 (mapedit_tests.rs:516): `map apply` publishes the draft its preview showed, or
+/// nothing. A draft changed after the preview (another window, a second operator) is refused
+/// before anything is signed or published; the draft as it is now is not refused for that.
+#[test]
+fn apply_publishes_only_the_previewed_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let previewed = Draft::on(None, "eu1", 1_000);
+        map::save_draft("trial", &previewed).unwrap();
+        let shown = map::draft_hash(&previewed);
+        assert_eq!(
+            shown,
+            map::draft_hash(&previewed),
+            "one draft, one fingerprint"
+        );
+        // edited after the preview
+        let mut edited = previewed.clone();
+        edited.serials.insert(7, "SERIAL-7".into());
+        map::save_draft("trial", &edited).unwrap();
+        assert_ne!(map::draft_hash(&edited), shown);
+        let refused = map::apply(&ctl, "trial", "eu1", 1, true, false, false, Some(&shown)).await;
+        let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(why.contains("changed after it was previewed"), "{why}");
+        let rows = ctl
+            .client
+            .query("select count(*) as n from cluster_maps", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.first().map(|r| r.i64("n")),
+            Some(0),
+            "nothing published"
+        );
+        // planned on the draft as it is now: not refused for being another one
+        let now = map::draft_hash(&edited);
+        let planned = map::apply(&ctl, "trial", "eu1", 1, true, true, false, Some(&now)).await;
+        if let Err(e) = planned {
+            let e = format!("{e:#}");
+            assert!(!e.contains("changed after it was previewed"), "{e}");
+        }
+    });
+}

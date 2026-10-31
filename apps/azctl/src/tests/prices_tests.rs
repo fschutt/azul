@@ -145,3 +145,41 @@ fn the_capacity_rows_say_which_tiers_are_sold_and_which_wait() {
     let one = rows.iter().find(|r| r.0 == "1TB").expect("1TB");
     assert_eq!(one.1, "sold");
 }
+
+/// TESTREVIEW27 (prices_tests.rs:99): the confirmed run signs the draft its plan showed. The
+/// plan names the draft's fingerprint and the confirm's run carries it (azctl refuses a draft
+/// edited since and signs nothing: azctl's prices_tests); a plan that names none runs as planned.
+#[test]
+fn prices_apply_signs_the_planned_draft() {
+    let r = crate::actions::prices_apply("decided", "2026-11-01").expect("a plan");
+    let plan = crate::model::ActionDoc {
+        dry_run: true,
+        details: serde_json::json!({ "draft_hash": "9e0b", "version": 3 }),
+        ..crate::model::ActionDoc::default()
+    };
+    assert_eq!(
+        r.planned(&plan).run_args(),
+        [
+            "prices",
+            "apply",
+            "decided",
+            "--from",
+            "2026-11-01",
+            "--draft-hash",
+            "9e0b",
+            "--yes"
+        ]
+    );
+    let none = r.planned(&crate::model::ActionDoc::default());
+    assert_eq!(
+        none.run_args(),
+        [
+            "prices",
+            "apply",
+            "decided",
+            "--from",
+            "2026-11-01",
+            "--yes"
+        ]
+    );
+}

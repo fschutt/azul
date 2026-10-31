@@ -1340,6 +1340,9 @@ pub struct Preview {
     /// What the operator types to apply a change that lowers protection (the cluster's name);
     /// none when it does not.
     pub confirm_word: Option<String>,
+    /// The fingerprint of the draft this preview shows ([`map::draft_hash`]): Apply publishes
+    /// that draft or nothing (TESTREVIEW27 mapedit_tests.rs:516).
+    pub draft_hash: String,
 }
 
 /// The preview of `draft` against `published`: `plan` is `map plan`'s dry run of it, `stopped`
@@ -1406,6 +1409,7 @@ pub fn preview(
         problems,
         ok,
         confirm_word: drops.then(|| draft.map.cluster.clone()),
+        draft_hash: String::new(),
     }
 }
 
@@ -1501,6 +1505,7 @@ pub async fn edit(ctl: &Ctl, env: &str, edit: &Edit) -> anyhow::Result<EditorDoc
 pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Preview> {
     let cluster = cluster_of(map::load_draft(env)?.as_ref());
     let (mut d, published) = map::draft(ctl, env, &cluster).await?;
+    let fingerprint = map::draft_hash(&d);
     let local = env == super::dev::DEV_ENV;
     let (ev, mut promoted, _) = map::promote_waiting(ctl, env, &mut d).await?;
     if local {
@@ -1530,18 +1535,25 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
         Some(base) => map::unsettled(ctl, base).await?,
         None => Vec::new(),
     };
-    Ok(preview(
+    let mut p = preview(
         published.as_ref(),
         &d,
         &plan,
         &stopped,
         &promoted,
         &unsettled,
-    ))
+    );
+    p.draft_hash = fingerprint;
+    Ok(p)
 }
 
 /// Signs and publishes `env`'s draft (the operator confirmed its preview): `map apply --yes`.
-pub async fn apply(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Action> {
+pub async fn apply(
+    ctl: &Ctl,
+    env: &str,
+    link: u64,
+    planned: Option<&str>,
+) -> anyhow::Result<Action> {
     let cluster = cluster_of(map::load_draft(env)?.as_ref());
     map::apply(
         ctl,
@@ -1551,6 +1563,7 @@ pub async fn apply(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Action> {
         true,
         false,
         env == super::dev::DEV_ENV,
+        planned,
     )
     .await
 }

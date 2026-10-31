@@ -298,6 +298,8 @@ fn apply(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         return;
     }
     let to = p.to_epoch;
+    // the draft the preview showed: azctl publishes that one or nothing
+    let draft = Some(p.draft_hash.clone()).filter(|h| !h.is_empty());
     let link = link_of(s.forms.get(Field::MapLink));
     s.forms.clear(Field::MapConfirm);
     s.map.previewing = false;
@@ -305,7 +307,7 @@ fn apply(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
     s.map.watching = true;
     s.map.tracker = Tracker::default();
     s.map.moves = None;
-    change(app, s, info, Call::MapApply { link }, "map apply");
+    change(app, s, info, Call::MapApply { link, draft }, "map apply");
 }
 
 /// Why Add a server cannot run in the local environment now, in words.

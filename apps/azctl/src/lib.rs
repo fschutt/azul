@@ -1562,8 +1562,9 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     ..
                 }) if plan.dry_run => {
                     println!("AZCTL_PLAN {}", request.label());
+                    // the confirm runs what the plan showed: its draft, its file
                     s.confirm = Some(Confirm {
-                        request: request.clone(),
+                        request: request.planned(&plan),
                         plan,
                         page,
                     });

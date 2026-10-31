@@ -53,8 +53,8 @@ fn every_call_reads_back_from_its_words() {
         Call::BackupNow,
         Call::BackupDrill,
         Call::BackupSchedule { at: "03:30".into(), keep_days: 30, dry_run: true },
-        Call::BackupRestore { dry_run: true },
-        Call::BackupRestore { dry_run: false },
+        Call::BackupRestore { file: None, dry_run: true },
+        Call::BackupRestore { file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()), dry_run: false },
         Call::Drill,
         Call::DrillStep { step: DrillStep::Seed, node: Some("n1".into()), dry_run: false },
         Call::DrillStep { step: DrillStep::Restore, node: None, dry_run: true },
@@ -184,4 +184,30 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
     assert_eq!(st.get(GField::CertZoneToken), "");
     assert_eq!(st.get(GField::PaySecret("stripe", "secret_key")), "rk_test_1");
     assert_eq!(st.get(GField::PaySecret("stripe", "webhook_secret")), "");
+}
+
+/// TESTREVIEW27 (golive_tests.rs:56): the confirmed restore runs the export file its plan opened,
+/// never the newest one again (an export that arrived between the plan and the confirm is not
+/// what was confirmed). The plan names its file; the confirm's run carries it, and its words read
+/// back as the call with that file.
+#[test]
+fn restore_runs_the_file_its_plan_named() {
+    let request = request(Plan::BackupRestore, &Call::BackupRestore { file: None, dry_run: true });
+    assert_eq!(request.plan_args(), ["golive", "backup-restore", "--dry-run"]);
+    let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
+    let plan = crate::model::ActionDoc {
+        dry_run: true,
+        details: serde_json::json!({ "file": file, "made_at": 1_793_232_000 }),
+        ..crate::model::ActionDoc::default()
+    };
+    let run = request.planned(&plan).run_args();
+    assert_eq!(run, ["golive", "backup-restore", file, "--yes"]);
+    let words: Vec<&str> = run[1..].iter().map(String::as_str).collect();
+    assert_eq!(
+        Call::of_words(&words),
+        Some(Call::BackupRestore { file: Some(file.into()), dry_run: false })
+    );
+    // a plan that names no file runs as it was planned
+    let none = request.planned(&crate::model::ActionDoc::default()).run_args();
+    assert_eq!(none, ["golive", "backup-restore", "--yes"]);
 }

@@ -928,16 +928,19 @@ pub fn map_preview(
 }
 
 /// Signs `env`'s draft with this computer's cluster-map key and publishes it (`map apply
-/// --yes`): the caller showed its preview and the operator confirmed it.
+/// --yes`): the caller showed its preview and the operator confirmed it. `planned`: the
+/// preview's [`Preview::draft_hash`]; a draft changed since is refused, nothing published.
 pub fn map_apply(
     io: Io,
     env: Option<&str>,
     link_bytes_per_sec: Option<u64>,
+    planned: Option<&str>,
 ) -> Result<Action, Failure> {
     let link = link_bytes_per_sec.unwrap_or(DEFAULT_LINK_BYTES_PER_SEC);
+    let planned = planned.map(String::from);
     call(io, env, move |cfg, env| async move {
         let ctl = super::ctl_for(&cfg, &env).await?;
-        super::mapedit::apply(&ctl, &env, link).await
+        super::mapedit::apply(&ctl, &env, link, planned.as_deref()).await
     })
 }
 

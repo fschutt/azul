@@ -1625,6 +1625,9 @@ pub enum PricesCmd {
         currencies: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// The `draft_hash` of the plan that was confirmed: another draft is refused.
+        #[arg(long)]
+        draft_hash: Option<String>,
     },
     /// The exchange rates the next signed version freezes its other currencies at: the built-in
     /// ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked).
@@ -2621,6 +2624,9 @@ pub enum MapCmd {
         /// The dev environment's process-mode disks have no burn-in: skip the gate there.
         #[arg(long)]
         dev_skip_burnin: bool,
+        /// The `draft_hash` of the plan that was confirmed: another draft is refused.
+        #[arg(long)]
+        draft_hash: Option<String>,
     },
     /// How far the newest epoch has spread over the nodes.
     Progress {
@@ -7476,6 +7482,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     link_mbps,
                     dry_run,
                     dev_skip_burnin,
+                    draft_hash,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = map::apply(
@@ -7486,6 +7493,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                         dry_run,
                         dev_skip_burnin,
+                        draft_hash.as_deref(),
                     )
                     .await?;
                     out::emit(&a, |a| {
@@ -8130,6 +8138,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     until,
                     currencies,
                     dry_run,
+                    draft_hash,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = prices::apply(
@@ -8142,6 +8151,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         currencies.as_deref(),
                         yes,
                         dry_run,
+                        draft_hash.as_deref(),
                     )
                     .await?;
                     out::emit(&a, |a| {

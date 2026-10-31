@@ -124,7 +124,10 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
             s,
             info,
             Plan::BackupRestore,
-            &Call::BackupRestore { dry_run: true },
+            &Call::BackupRestore {
+                file: None,
+                dry_run: true,
+            },
         ),
         _ => {}
     }

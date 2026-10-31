@@ -1226,6 +1226,18 @@ pub async fn plan(
     currencies: Option<&str>,
 ) -> anyhow::Result<PlanDoc> {
     let d = draft(ctl, name).await?;
+    plan_of(ctl, env, name, &d, from, currencies).await
+}
+
+/// [`plan`] of the draft `d` (named `name`) as read.
+async fn plan_of(
+    ctl: &Ctl,
+    env: &str,
+    name: &str,
+    d: &Draft,
+    from: Option<&str>,
+    currencies: Option<&str>,
+) -> anyhow::Result<PlanDoc> {
     let conv = converter(ctl).await?;
     let currencies = currencies_of(currencies, &conv)?;
     let (b, _) = book(ctl, env).await?;
@@ -1238,8 +1250,15 @@ pub async fn plan(
     let sold = sold(ctl).await.unwrap_or_default();
     let year = this_year();
     let keys = served_keys(ctl, year).await;
-    let p = plan_doc(name, &d, &b, cap.as_ref(), &sold, &keys, year, from, t);
+    let p = plan_doc(name, d, &b, cap.as_ref(), &sold, &keys, year, from, t);
     Ok(frozen_plan(p, &conv, &currencies))
+}
+
+/// A price draft's fingerprint (`draft_hash` of `prices apply`'s plan): the confirmed run signs
+/// that draft or nothing (TESTREVIEW27 prices_tests.rs:99).
+pub fn draft_hash(d: &Draft) -> String {
+    let bytes = serde_json::to_vec(d).unwrap_or_default();
+    blake3::hash(&bytes).to_hex().to_string()
 }
 
 pub fn plan_text(p: &PlanDoc) -> String {
@@ -1300,7 +1319,8 @@ async fn operator_key(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
 }
 
 /// `prices apply <draft>`: the plan, then the draft signed as the next version and stored; the
-/// issuer keys a new tier needs are made.
+/// issuer keys a new tier needs are made. `planned`: the [`draft_hash`] of the plan that was
+/// confirmed; a draft edited since is refused, nothing signed.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply(
     cfg: &CtlConfig,
@@ -1312,8 +1332,12 @@ pub async fn apply(
     currencies: Option<&str>,
     yes: bool,
     dry_run: bool,
+    planned: Option<&str>,
 ) -> anyhow::Result<Action> {
-    let mut p = plan(ctl, env, name, from, currencies).await?;
+    let d = draft(ctl, name).await?;
+    let fingerprint = draft_hash(&d);
+    super::map::same_as_planned(planned, &fingerprint, &format!("the price draft {name}"))?;
+    let mut p = plan_of(ctl, env, name, &d, from, currencies).await?;
     if let Some(u) = until {
         let u = when(u, now())?;
         p.ladder.active_until = Some(u);
@@ -1354,6 +1378,7 @@ pub async fn apply(
     }
     a.warnings = p.warnings.clone();
     a.details = serde_json::to_value(&p)?;
+    a.details["draft_hash"] = json!(fingerprint);
     if !p.ok {
         return Err(out::err(
             out::REFUSED,
