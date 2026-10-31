@@ -298,7 +298,10 @@ mod tests {
             );
         }
         // a file from before the key reads as it is where read_plain says so, and without a key
-        assert_eq!(open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(), plain);
+        assert_eq!(
+            open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(),
+            plain
+        );
         assert_eq!(open(None, path, plain, r).unwrap(), plain);
     }
 
@@ -312,7 +315,10 @@ mod tests {
         let cursor = br#"{"version":99999999,"bucket":"","key":""}"#;
         let sidecar_at =
             "objects/0000000000000001/0000000000000000/00000000000000000001-0011223344556677.json";
-        for (path, plain) in [("cursor.json", &cursor[..]), (sidecar_at, br#"{"bucket":"other"}"#)] {
+        for (path, plain) in [
+            ("cursor.json", &cursor[..]),
+            (sidecar_at, br#"{"bucket":"other"}"#),
+        ] {
             assert!(
                 matches!(
                     open(Some(&KEY), path, plain, PlainFiles::Refuse),
@@ -320,7 +326,10 @@ mod tests {
                 ),
                 "{path}: a plain file is believed with a key"
             );
-            assert_eq!(open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(), plain);
+            assert_eq!(
+                open(Some(&KEY), path, plain, PlainFiles::Read).unwrap(),
+                plain
+            );
             assert_eq!(open(None, path, plain, PlainFiles::Refuse).unwrap(), plain);
         }
         // a plain snapshot in place of a sealed one

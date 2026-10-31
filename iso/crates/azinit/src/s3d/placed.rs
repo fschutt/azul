@@ -558,10 +558,7 @@ fn end_unknown_open(node: &Node, session: [u8; 16]) {
             match node.propose(req).await {
                 Ok(RaftResponse::Ok) => return,
                 Ok(RaftResponse::NoSuchSession)
-                    if node
-                        .raft
-                        .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
-                        .await =>
+                    if node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await =>
                 {
                     return
                 }

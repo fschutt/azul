@@ -2461,9 +2461,17 @@ mod tests {
                 .insert(config_key("remote_s3:9:endpoint"), sig(&m0, msg, version));
             snap
         };
-        let v = verify_snapshot(config_at(2, "https://new"), &t, &Sticky::default(), &policy(T0));
+        let v = verify_snapshot(
+            config_at(2, "https://new"),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
         assert_eq!(
-            v.snap.node_config.get("remote_s3:9:endpoint").map(String::as_str),
+            v.snap
+                .node_config
+                .get("remote_s3:9:endpoint")
+                .map(String::as_str),
             Some("https://new")
         );
         let replay = verify_snapshot(config_at(1, "https://old"), &t, &v.sticky, &policy(T0));
@@ -2472,7 +2480,11 @@ mod tests {
             "a node_config value signed at version 1 after version 2"
         );
         assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
-        assert!(replay.refused[0].contains("node_config"), "{:?}", replay.refused);
+        assert!(
+            replay.refused[0].contains("node_config"),
+            "{:?}",
+            replay.refused
+        );
         let node_at = |version: i64, addr: &str| {
             let n = Node {
                 cluster_addr: addr.into(),
@@ -2486,10 +2498,18 @@ mod tests {
                 .insert(node_key(2), sig(&m0, node_msg(&n, version), version));
             snap
         };
-        let v = verify_snapshot(node_at(5, "10.0.0.9:7000"), &t, &Sticky::default(), &policy(T0));
+        let v = verify_snapshot(
+            node_at(5, "10.0.0.9:7000"),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
         assert_eq!(v.snap.nodes.len(), 1);
         let replay = verify_snapshot(node_at(4, "10.0.0.2:7000"), &t, &v.sticky, &policy(T0));
-        assert!(replay.snap.nodes.is_empty(), "a nodes row at version 4 after 5");
+        assert!(
+            replay.snap.nodes.is_empty(),
+            "a nodes row at version 4 after 5"
+        );
         assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
     }
 

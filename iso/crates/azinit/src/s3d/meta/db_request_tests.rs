@@ -160,7 +160,11 @@ fn k2_4_a_restore_request_applied_again_by_a_new_leader_changes_nothing() {
         retained,
         "K2-4: a restore applied again tombstones the current copy and grows the retained bytes"
     );
-    assert_eq!(db.versions(B, "a").unwrap().len(), 3, "v1, its revived copy, v2");
+    assert_eq!(
+        db.versions(B, "a").unwrap().len(),
+        3,
+        "v1, its revived copy, v2"
+    );
     assert_eq!(
         db.object(B, "a", false).unwrap().map(|m| m.etag),
         Some("v2".to_string()),
@@ -289,12 +293,24 @@ fn rf4_a_request_id_is_kept_for_its_window_then_forgotten() {
             .unwrap()
     };
     assert_eq!(count(&db), 1);
-    apply(&mut db, 2, &proposed(2, 2, 10 + REQUEST_TTL_SECS, put("b", "e", 11)));
+    apply(
+        &mut db,
+        2,
+        &proposed(2, 2, 10 + REQUEST_TTL_SECS, put("b", "e", 11)),
+    );
     assert_eq!(count(&db), 2, "within its window");
-    apply(&mut db, 3, &proposed(3, 2, 11 + REQUEST_TTL_SECS, put("c", "e", 12)));
+    apply(
+        &mut db,
+        3,
+        &proposed(3, 2, 11 + REQUEST_TTL_SECS, put("c", "e", 12)),
+    );
     assert_eq!(count(&db), 2, "the first id's window ended");
     // the forgotten id is a new request now
-    let again = apply(&mut db, 4, &proposed(1, 2, 12 + REQUEST_TTL_SECS, put("a", "e", 13)));
+    let again = apply(
+        &mut db,
+        4,
+        &proposed(1, 2, 12 + REQUEST_TTL_SECS, put("a", "e", 13)),
+    );
     assert!(
         matches!(again, RaftResponse::Written { version: 4, .. }),
         "{again:?}"
@@ -307,10 +323,7 @@ fn rf4_a_request_id_is_kept_for_its_window_then_forgotten() {
 fn rf4_a_proposed_entry_inside_another_is_refused() {
     let mut db = MetaDb::open_memory().unwrap();
     let nested = proposed(1, 2, 10, proposed(2, 2, 10, put("a", "e", 10)));
-    assert!(matches!(
-        apply(&mut db, 1, &nested),
-        RaftResponse::Error(_)
-    ));
+    assert!(matches!(apply(&mut db, 1, &nested), RaftResponse::Error(_)));
     assert!(db.object(B, "a", false).unwrap().is_none());
 }
 
@@ -332,7 +345,10 @@ fn a_session_open_over_one_entry_s_chunk_ids_is_refused() {
     if let RaftRequest::SessionOpen { chunk_limit, .. } = &mut most {
         *chunk_limit = SESSION_CHUNKS_MAX as u32;
     }
-    assert_eq!(apply(&mut db, 2, &proposed(2, 3, 10, most)), RaftResponse::Ok);
+    assert_eq!(
+        apply(&mut db, 2, &proposed(2, 3, 10, most)),
+        RaftResponse::Ok
+    );
 }
 
 /// TESTREVIEW27: a bucket move's late write (PutIfMoved) of a placed Commit, refused because the
@@ -419,7 +435,10 @@ fn st_34_a_restore_s_write_never_brings_back_a_key_deleted_before_it_applies() {
         RaftResponse::PreconditionFailed,
         "ST-34: the restore wrote back a key deleted before its commit"
     );
-    assert!(db.object(B, "k", false).unwrap().is_none(), "it stays deleted");
+    assert!(
+        db.object(B, "k", false).unwrap().is_none(),
+        "it stays deleted"
+    );
     assert_eq!(db.versions(B, "k").unwrap().len(), 1, "nothing added");
     // a key the drive never had is written back
     let r = apply(&mut db, 4, &restored("new", 13));

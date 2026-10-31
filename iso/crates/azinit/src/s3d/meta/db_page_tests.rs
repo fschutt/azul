@@ -128,7 +128,13 @@ fn k7_2_a_retention_tick_goes_in_pages_and_purges_what_the_whole_tick_did() {
             purge: vec![(B.into(), 100)],
         },
     );
-    assert_eq!(r, RaftResponse::Purged { objects: 4, bytes: 40 });
+    assert_eq!(
+        r,
+        RaftResponse::Purged {
+            objects: 4,
+            bytes: 40
+        }
+    );
     let (mut paged, mut i) = build();
     let mut objects = 0;
     let mut pages = 0;

@@ -5477,7 +5477,9 @@ async fn quota_overwrite_and_multipart(
                 }
                 match put_on(r, c, "a.bin", 600 * 1024).await? {
                     (200, _) => Ok("a.bin written again at 600 KiB in a full bucket".to_string()),
-                    other => Err(format!("a same-size overwrite at the full quota: {other:?}")),
+                    other => Err(format!(
+                        "a same-size overwrite at the full quota: {other:?}"
+                    )),
                 }
             },
         )

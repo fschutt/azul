@@ -264,7 +264,10 @@ mod tests {
             at: 0,
             if_match: None,
         };
-        assert!(ask(Some(2), &write).is_ok(), "a member forwards a client's write");
+        assert!(
+            ask(Some(2), &write).is_ok(),
+            "a member forwards a client's write"
+        );
     }
 
     /// K12-1 (RF4): a server reports only for itself, and only a server of this metadata group
@@ -640,8 +643,14 @@ mod tests {
                 }
                 "member" => {
                     assert!(ask(Some(2), req).is_ok(), "{kind} from a member");
-                    assert!(ask(Some(9), req).is_err(), "{kind} from another group's server");
-                    assert!(ask(None, req).is_err(), "{kind} from a key of no single node");
+                    assert!(
+                        ask(Some(9), req).is_err(),
+                        "{kind} from another group's server"
+                    );
+                    assert!(
+                        ask(None, req).is_err(),
+                        "{kind} from a key of no single node"
+                    );
                 }
                 other => panic!("{other}"),
             }

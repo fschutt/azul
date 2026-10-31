@@ -1507,7 +1507,10 @@ mod tests {
         let mut new = old.fenced().await;
         let before = dump(&new);
         let late = old.apply(vec![entry(2, "k2")]).await;
-        assert!(late.is_err(), "the old core's batch applied after the fence");
+        assert!(
+            late.is_err(),
+            "the old core's batch applied after the fence"
+        );
         assert_eq!(dump(&new), before, "nothing of the late batch was kept");
         new.apply(vec![entry(2, "k2")]).await.unwrap();
         assert_ne!(dump(&new), before, "the new core goes on");

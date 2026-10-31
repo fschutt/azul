@@ -453,7 +453,11 @@ fn c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
     let mut seen: Vec<usize> = examples.iter().map(|(_, r)| variant_index(r)).collect();
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen, (0..=27).collect::<Vec<_>>(), "one example of every variant");
+    assert_eq!(
+        seen,
+        (0..=27).collect::<Vec<_>>(),
+        "one example of every variant"
+    );
     let golden: Vec<(String, String)> = include_str!("raft_apply_golden.txt")
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))

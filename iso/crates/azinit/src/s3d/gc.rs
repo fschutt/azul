@@ -522,7 +522,10 @@ mod tests {
             purge: Vec::new(),
         };
         apply(&mut db, 7, tick);
-        assert!(db.session(&[1; 16]).unwrap().is_none(), "the session expired");
+        assert!(
+            db.session(&[1; 16]).unwrap().is_none(),
+            "the session expired"
+        );
         let q = queued(&db).unwrap();
         for c in &live {
             assert!(
@@ -587,7 +590,10 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(dropped, 2, "the ended session's two shards");
         let held = s
-            .peek(1, vec![key(live, 0), key(live, 1), key(dead, 0), key(dead, 1)])
+            .peek(
+                1,
+                vec![key(live, 0), key(live, 1), key(dead, 0), key(dead, 1)],
+            )
             .await
             .unwrap();
         assert!(
@@ -614,7 +620,10 @@ mod tests {
         assert!(q.chunks.is_empty(), "{q:?}");
         assert!(q.oldest.is_none());
         assert!(db.chunk(&chunk_id(&n, 0, 0)).unwrap().is_some());
-        assert!(db.object("b", "k", false).unwrap().is_some(), "the write stays");
+        assert!(
+            db.object("b", "k", false).unwrap().is_some(),
+            "the write stays"
+        );
     }
 
     /// K2-2 at the leader: a session under a nonce that another session, an ended one or a
@@ -626,7 +635,10 @@ mod tests {
         let victim = [7u8; 32];
         assert!(!db.nonce_in_use(&victim, &[1; 16]).unwrap());
         assert_eq!(apply(&mut db, 1, open(1, victim)), RaftResponse::Ok);
-        assert!(db.nonce_in_use(&victim, &[2; 16]).unwrap(), "an open session's");
+        assert!(
+            db.nonce_in_use(&victim, &[2; 16]).unwrap(),
+            "an open session's"
+        );
         assert!(
             !db.nonce_in_use(&victim, &[1; 16]).unwrap(),
             "its own session again (R10)"
@@ -647,6 +659,9 @@ mod tests {
         );
         assert_eq!(apply(&mut db, 4, open(5, [6; 32])), RaftResponse::Ok);
         assert_eq!(apply(&mut db, 5, abort(5, 5001)), RaftResponse::Ok);
-        assert!(db.nonce_in_use(&[6; 32], &[2; 16]).unwrap(), "an ended one's");
+        assert!(
+            db.nonce_in_use(&[6; 32], &[2; 16]).unwrap(),
+            "an ended one's"
+        );
     }
 }

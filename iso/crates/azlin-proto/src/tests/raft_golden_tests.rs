@@ -485,7 +485,13 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
     let charged_commit = RaftRequest::Charged {
         share: "s".into(),
         cap_bytes: 1,
-        inner: Box::new(examples().into_iter().find(|(n, _)| *n == "commit").unwrap().1),
+        inner: Box::new(
+            examples()
+                .into_iter()
+                .find(|(n, _)| *n == "commit")
+                .unwrap()
+                .1,
+        ),
     };
     assert_eq!(authority(&charged_commit), "opener 0303");
 }

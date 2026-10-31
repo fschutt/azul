@@ -1216,11 +1216,7 @@ mod tests {
     fn objects(h: &Host) -> usize {
         h.with_db(|db| {
             (1..=100)
-                .filter(|i| {
-                    db.object("b", &format!("k{i}"), false)
-                        .unwrap()
-                        .is_some()
-                })
+                .filter(|i| db.object("b", &format!("k{i}"), false).unwrap().is_some())
                 .count()
         })
     }
@@ -1246,7 +1242,12 @@ mod tests {
         let purged = leader.purged.load(Ordering::SeqCst);
         assert!(purged > 0, "the leader compacted its log");
         assert!(
-            leader.log.lock().unwrap().first().is_some_and(|(i, _)| *i > 1),
+            leader
+                .log
+                .lock()
+                .unwrap()
+                .first()
+                .is_some_and(|(i, _)| *i > 1),
             "entry 1 is no longer in the log"
         );
         assert!(

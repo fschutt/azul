@@ -3005,10 +3005,7 @@ impl RestoreTarget for Arc<Node> {
 
     async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
         let node: &Node = self;
-        let absent_only = node
-            .raft
-            .speaks(azlin_proto::raft::PAGED_PROTOCOL)
-            .await;
+        let absent_only = node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await;
         // the operator's restore brings back what the drive held, whatever its quota is now: on
         // the leader, which keeps its own exemption; a server that is not the leader writes
         // within the drive's quota, as the leader keeps no peer's exemption (K12-1)

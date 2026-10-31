@@ -519,9 +519,9 @@ fn front_ca(name: &str) -> Result<(String, std::sync::Arc<rustls::ServerConfig>)
         .signed_by(&leaf_key, &issuer)
         .map_err(e)?;
     let chain = vec![leaf.der().clone(), ca_cert.der().clone()];
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
-        rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
-    );
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        leaf_key.serialize_der(),
+    ));
     let cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -677,7 +677,10 @@ pub async fn pin_mismatch(cx: &Ctx, suite: &mut Suite) {
     };
     suite
         .run(
-            &format!("{} polls Turso through a front its node.toml trusts", victim.name),
+            &format!(
+                "{} polls Turso through a front its node.toml trusts",
+                victim.name
+            ),
             || async {
                 let mut toml = azlin_proto::node_toml::NodeToml::parse(&original)
                     .map_err(|e| e.to_string())?;

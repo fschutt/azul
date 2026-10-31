@@ -919,9 +919,8 @@ impl MetaDb {
                         let mut st = tx.prepare(
                             "select upload_id from uploads where bucket=?1 order by upload_id limit ?2",
                         )?;
-                        let rows = st.query_map(params![bucket, sql_u64(left)], |r| {
-                            r.get::<_, String>(0)
-                        })?;
+                        let rows = st
+                            .query_map(params![bucket, sql_u64(left)], |r| r.get::<_, String>(0))?;
                         rows.collect::<std::result::Result<Vec<_>, _>>()?
                     };
                     for u in &uploads {
@@ -1473,7 +1472,9 @@ impl MetaDb {
     /// `ids` less every chunk meta.db holds a row of (K2-2): a chunk with a row is referenced,
     /// and its shards stay whatever a queue says.
     pub fn unreferenced(&self, ids: Vec<[u8; 16]>) -> Result<Vec<[u8; 16]>> {
-        let mut st = self.conn.prepare_cached("select 1 from chunks where id=?1")?;
+        let mut st = self
+            .conn
+            .prepare_cached("select 1 from chunks where id=?1")?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let known: Option<i64> = st.query_row(params![&id[..]], |r| r.get(0)).optional()?;
@@ -2257,9 +2258,9 @@ fn authority_at_apply(
             )),
             _ => Ok(()),
         },
-        Origin::Reporter(Speaker::Server(n)) if from != 0 && u64::from(n) != from => Err(
-            format!("{kind} about n{n} from n{from}: a server reports only for itself"),
-        ),
+        Origin::Reporter(Speaker::Server(n)) if from != 0 && u64::from(n) != from => Err(format!(
+            "{kind} about n{n} from n{from}: a server reports only for itself"
+        )),
         Origin::Opener(session) if from != 0 => match session_opener(tx, &session)? {
             Some(o) if o != from => Err(format!(
                 "{kind} of session {} from n{from}: the session is n{o}'s",
@@ -4024,7 +4025,11 @@ mod tests {
                 at: stamped,
             },
         );
-        assert_eq!(r, RaftResponse::Restored { objects: 0 }, "v2 is current as of 1000");
+        assert_eq!(
+            r,
+            RaftResponse::Restored { objects: 0 },
+            "v2 is current as of 1000"
+        );
         assert_eq!(db.object("b", "a", false).unwrap().unwrap().etag, "v2");
         // an entry with an earlier time leaves the group's leader time where it is
         apply(

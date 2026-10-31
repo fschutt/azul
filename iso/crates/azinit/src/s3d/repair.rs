@@ -763,11 +763,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
                         break;
                     }
                 }
-                other => {
-                    return Err(NodeError::Internal(format!(
-                        "a retention page: {other:?}"
-                    )))
-                }
+                other => return Err(NodeError::Internal(format!("a retention page: {other:?}"))),
             }
         }
         if !done {
@@ -1221,7 +1217,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cut[0], ("huge".into(), t - RETENTION_DAYS_MAX * 86_400));
-        assert!(cut[0].1 < t, "K8-6: a cutoff in the future purges everything");
+        assert!(
+            cut[0].1 < t,
+            "K8-6: a cutoff in the future purges everything"
+        );
         assert_eq!(cut[1], ("neg".into(), t - RETENTION_DAYS_MIN * 86_400));
         assert_eq!(cut[2], ("ok".into(), t - 30 * 86_400));
         // a dev build's short window stays the dev build's

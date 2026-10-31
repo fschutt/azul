@@ -156,7 +156,11 @@ fn k12_1_a_peer_s_quota_exemption_is_not_kept() {
     }
     for mut req in writes("d-a", restore) {
         stamp_quota(&mut req, &st, 0, false).expect("a known bucket");
-        assert_eq!(stamped(&mut req), restore, "the leader's own stays: {req:?}");
+        assert_eq!(
+            stamped(&mut req),
+            restore,
+            "the leader's own stays: {req:?}"
+        );
     }
 }
 

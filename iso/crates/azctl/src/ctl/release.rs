@@ -140,7 +140,9 @@ fn committed_releases(iso: &Path, tag: &str) -> Vec<(String, Option<u32>)> {
             let name = d.file_name().to_str()?.to_string();
             (name != tag).then_some(())?;
             let text = std::fs::read_to_string(d.path().join("release.toml")).ok()?;
-            let p = toml::from_str::<Protocol>(&text).ok().and_then(|p| p.protocol);
+            let p = toml::from_str::<Protocol>(&text)
+                .ok()
+                .and_then(|p| p.protocol);
             Some((name, p))
         })
         .collect()
@@ -1135,13 +1137,22 @@ mod tests {
         assert!(super::check_protocol_floor(&before, "v1.2.0", "v1.1.0", 6).is_err());
         assert!(super::check_protocol_floor(&before, "v1.2.0", "v1.2.0", 6).is_ok());
         // releases after the tag do not count, nor unordered names
-        let odd = vec![("v-dev".to_string(), Some(6)), ("v2.0.0".to_string(), Some(6))];
+        let odd = vec![
+            ("v-dev".to_string(), Some(6)),
+            ("v2.0.0".to_string(), Some(6)),
+        ];
         assert_eq!(super::protocol_floor(&odd, "v1.5.0", 6), "v1.5.0");
         // the files under iso/releases
         let dir = tempfile::tempdir().unwrap();
         for (tag, text) in [
-            ("v1.0.0", "floor = \"v1.0.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n"),
-            ("v1.2.0", "floor = \"v1.2.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\nprotocol = 6\n"),
+            (
+                "v1.0.0",
+                "floor = \"v1.0.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n",
+            ),
+            (
+                "v1.2.0",
+                "floor = \"v1.2.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\nprotocol = 6\n",
+            ),
         ] {
             let d = dir.path().join("releases").join(tag);
             std::fs::create_dir_all(&d).unwrap();
@@ -1151,7 +1162,10 @@ mod tests {
         got.sort();
         assert_eq!(
             got,
-            vec![("v1.0.0".to_string(), None), ("v1.2.0".to_string(), Some(6))]
+            vec![
+                ("v1.0.0".to_string(), None),
+                ("v1.2.0".to_string(), Some(6))
+            ]
         );
     }
 

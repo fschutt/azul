@@ -228,11 +228,17 @@ mod tests {
         let bytes = Propose::encode_with_id(&req, id);
         let old: Propose = decode(&bytes).unwrap();
         assert_eq!(old.request, req, "an older leader reads the request");
-        assert_eq!(Propose::decode_with_id(&bytes).unwrap(), (req.clone(), Some(id)));
+        assert_eq!(
+            Propose::decode_with_id(&bytes).unwrap(),
+            (req.clone(), Some(id))
+        );
         let from_old = encode(&Propose {
             request: req.clone(),
         });
         assert_eq!(Propose::decode_with_id(&from_old).unwrap(), (req, None));
-        assert!(Propose::decode_with_id(&bytes[..bytes.len() - 3]).is_err(), "a cut-off id");
+        assert!(
+            Propose::decode_with_id(&bytes[..bytes.len() - 3]).is_err(),
+            "a cut-off id"
+        );
     }
 }
