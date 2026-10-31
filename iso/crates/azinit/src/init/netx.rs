@@ -9,7 +9,7 @@
 //! warnings reach Turso through the log ring and logship.
 
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use azlin_proto::node_toml::NodeToml;
 use serde_json::{json, Value};
@@ -29,8 +29,11 @@ pub struct NetExtras {
     /// The status last written (without its times).
     written: Option<Value>,
     /// Since when the firewall is `failed` (unix seconds), kept by init, which outlives s3d: a
-    /// restart of s3d no longer starts the `firewall` alert's 10 minutes over (K4-10).
+    /// restart of s3d no longer starts the `firewall` alert's 10 minutes over (K4-10). A
+    /// re-executed init takes it from the status file the run before it wrote (DURABLE27 round 2).
     firewall_failed_since: Option<i64>,
+    /// Where the status goes ([`STATUS_FILE`]; a test's own).
+    status_path: PathBuf,
     /// Why the peers file was last refused (said once).
     peers_error: Option<String>,
     /// Why the status file was last not written (said once).
@@ -62,11 +65,23 @@ impl NetExtras {
     pub fn boot(node: Option<&NodeToml>) -> NetExtras {
         let vlan = super::vlan::Vlan::boot(node.and_then(|n| n.vswitch.as_ref()), node);
         let firewall = Firewall::boot(node, &mut Kernel, super::liveness::mono());
+        NetExtras::with(firewall, vlan, node, Path::new(STATUS_FILE))
+    }
+
+    /// The extras of `firewall` and `vlan` as they came up, their status written to `status_path`
+    /// (and the firewall's `failed_since` read from it first).
+    fn with(
+        firewall: Firewall,
+        vlan: super::vlan::Vlan,
+        node: Option<&NodeToml>,
+        status_path: &Path,
+    ) -> NetExtras {
         let mut x = NetExtras {
             firewall,
             vlan,
             written: None,
-            firewall_failed_since: None,
+            firewall_failed_since: failed_since_in(status_path),
+            status_path: status_path.to_path_buf(),
             peers_error: None,
             status_error: None,
             node_seen: seen(Path::new(super::NODE_TOML)),
@@ -194,9 +209,7 @@ impl NetExtras {
             o.insert("at".to_string(), json!(t));
         }
         let body = doc.to_string();
-        match crate::util::durable::DurableFile::new(Path::new(STATUS_FILE))
-            .replace(body.as_bytes())
-        {
+        match crate::util::durable::DurableFile::new(&self.status_path).replace(body.as_bytes()) {
             Ok(()) => {
                 self.written = Some(now);
                 self.status_error = None;
@@ -204,10 +217,88 @@ impl NetExtras {
             Err(e) => {
                 let e = e.to_string();
                 if self.status_error.as_deref() != Some(e.as_str()) {
-                    crate::initwarn!("{STATUS_FILE}: {e}; s3d does not see the firewall's state");
+                    crate::initwarn!(
+                        "{}: {e}; s3d does not see the firewall's state",
+                        self.status_path.display()
+                    );
                 }
                 self.status_error = Some(e);
             }
         }
+    }
+}
+
+/// The firewall's `failed_since` in the status file at `path` (an earlier run of init's this boot:
+/// `/run` outlives a re-executed init), when it says the firewall failed.
+fn failed_since_in(path: &Path) -> Option<i64> {
+    let text = crate::util::safe_fs::read_regular_string(path, 64 * 1024).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let fw = v.get("firewall")?;
+    if fw.get("state").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    fw.get(FIREWALL_FAILED_SINCE_KEY).and_then(Value::as_i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No kernel: every batch fails.
+    struct NoKernel;
+
+    impl firewall::Netfilter for NoKernel {
+        fn send(&mut self, _batch: &[u8], _acks: &[u32]) -> Result<(), String> {
+            Err("no nf_tables here".into())
+        }
+    }
+
+    fn status(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn failed_since(path: &Path) -> Value {
+        status(path)["firewall"][FIREWALL_FAILED_SINCE_KEY].clone()
+    }
+
+    /// TESTREVIEW27 (DURABLE27, K4-10): the writer of the firewall's `failed_since` was never run.
+    /// Driven through it: a failed firewall's time is written with the status and kept while it
+    /// stays failed (a rewrite for another reason keeps it), cleared once it is on; and a
+    /// re-executed init (DURABLE27 round 2: it started the alert's 10 minutes over) takes the time
+    /// the run before it wrote.
+    #[test]
+    fn round2_the_firewall_s_failed_since_is_written_kept_and_survives_a_re_executed_init() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netx.json");
+        let failed = || {
+            let mut fw = Firewall::boot(None, &mut NoKernel, 0);
+            fw.enabled = true;
+            fw.applied = false;
+            fw.error = Some("no nf_tables here".into());
+            fw
+        };
+        let mut x = NetExtras::with(failed(), Default::default(), None, &path);
+        let since = failed_since(&path);
+        let t = since
+            .as_i64()
+            .expect("a failed firewall's time was not written");
+        // written again for another reason (its error changed): the time stays
+        x.firewall.error = Some("still no nf_tables".into());
+        x.write_status();
+        assert_eq!(failed_since(&path), since);
+        assert_eq!(status(&path)["firewall"]["state"], "failed");
+        // init runs again this boot: the time is the first run's
+        let mut again = NetExtras::with(failed(), Default::default(), None, &path);
+        assert_eq!(
+            failed_since(&path).as_i64(),
+            Some(t),
+            "a re-executed init started over"
+        );
+        // on again: cleared, and a later failure starts a new time
+        again.firewall.applied = true;
+        again.firewall.error = None;
+        again.write_status();
+        assert!(failed_since(&path).is_null(), "{}", status(&path));
+        assert_eq!(failed_since_in(&path), None);
     }
 }
