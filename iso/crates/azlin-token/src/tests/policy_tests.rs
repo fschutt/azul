@@ -192,16 +192,47 @@ fn inactivity_forgets_devices_never_drives() {
         .iter()
         .any(|s| s.sql.starts_with("delete from drive_tokens ") && s.sql.contains("last_used_at"));
     assert!(idle, "idle families are forgotten");
+    // what the tick's retention may forget: each table on the list by name, so a statement on
+    // another (`drive_archives`, the only record of which offline disk holds a locked drive's
+    // files; `device_keys`, the owner's proof for a restore) fails here until it is shown to be
+    // forgettable (TESTREVIEW27 policy_tests.rs:189)
+    const FORGETTABLE: &[&str] = &[
+        "revocations",
+        "client_error_rollups",
+        "pages",
+        "drive_tokens",
+        "access_keys",
+        "restore_requests",
+        "tax_evidence",
+        "provider_objects",
+        "payment_events",
+        "checkouts",
+        "refund_requests",
+        "idempotent_answers",
+        "quota_usage",
+        "capacity_refusals",
+    ];
+    const NEVER: &[&str] = &[
+        "drives",
+        "buckets",
+        "drive_members",
+        "recovery_keys",
+        "drive_archives",
+        "device_keys",
+    ];
     for s in &stmts {
         let q = s.sql.to_ascii_lowercase();
-        for table in ["drives", "buckets", "drive_members", "recovery_keys"] {
-            assert!(
-                !q.starts_with(&format!("delete from {table} "))
-                    && !q.starts_with(&format!("update {table} ")),
-                "{}",
-                s.sql
-            );
-        }
+        let table = q
+            .strip_prefix("delete from ")
+            .or_else(|| q.strip_prefix("update "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("a retention statement that neither deletes nor updates: {}", s.sql));
+        assert!(!NEVER.contains(&table), "retention touches {table}: {}", s.sql);
+        assert!(
+            FORGETTABLE.contains(&table),
+            "retention touches {table}, which is not on the list of what may be forgotten: {}",
+            s.sql
+        );
     }
 }
 
@@ -212,51 +243,41 @@ fn inactivity_forgets_devices_never_drives() {
 /// A new one fails here until it is shown to keep V7 and listed.
 #[test]
 fn no_policy_path_deletes_an_active_drive_s_data() {
-    const SOURCES: &[(&str, &str)] = &[
-        ("archive.rs", include_str!("../archive.rs")),
-        ("ban.rs", include_str!("../ban.rs")),
-        ("blind.rs", include_str!("../blind.rs")),
-        ("cash.rs", include_str!("../cash.rs")),
-        ("drives.rs", include_str!("../drives.rs")),
-        ("lib.rs", include_str!("../lib.rs")),
-        ("payments.rs", include_str!("../payments.rs")),
-        ("policy.rs", include_str!("../policy.rs")),
-        ("pool.rs", include_str!("../pool.rs")),
-        (
-            "providers/dlocal.rs",
-            include_str!("../providers/dlocal.rs"),
-        ),
-        ("providers/ebanx.rs", include_str!("../providers/ebanx.rs")),
-        ("providers/fake.rs", include_str!("../providers/fake.rs")),
-        (
-            "providers/gocardless.rs",
-            include_str!("../providers/gocardless.rs"),
-        ),
-        (
-            "providers/komoju.rs",
-            include_str!("../providers/komoju.rs"),
-        ),
-        ("providers/mod.rs", include_str!("../providers/mod.rs")),
-        ("providers/offer.rs", include_str!("../providers/offer.rs")),
-        (
-            "providers/routes.rs",
-            include_str!("../providers/routes.rs"),
-        ),
-        (
-            "providers/stripe.rs",
-            include_str!("../providers/stripe.rs"),
-        ),
-        ("recovery.rs", include_str!("../recovery.rs")),
-        ("renew.rs", include_str!("../renew.rs")),
-        ("shares.rs", include_str!("../shares.rs")),
-        ("tax.rs", include_str!("../tax.rs")),
-        ("tiers.rs", include_str!("../tiers.rs")),
-        ("upkeep.rs", include_str!("../upkeep.rs")),
-    ];
+    // every source file of the crate, listed as the test runs (a new module was missed by the
+    // hand-kept list: idempotent.rs and limits.rs; TESTREVIEW27 policy_tests.rs:214), its test
+    // modules cut off
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if p.is_dir() {
+                if rel != "tests" {
+                    walk(&p, root, out);
+                }
+            } else if rel.ends_with(".rs") && !rel.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                let code = match text.find("#[cfg(test)]\nmod ") {
+                    Some(at) => text[..at].to_string(),
+                    None => text,
+                };
+                out.push((rel, code));
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    walk(&root, &root, &mut sources);
+    for must in ["drives.rs", "ban.rs", "idempotent.rs", "limits.rs", "providers/routes.rs"] {
+        assert!(
+            sources.iter().any(|(f, _)| f == must),
+            "{must} was not scanned: {:?}",
+            sources.iter().map(|(f, _)| f).collect::<Vec<_>>()
+        );
+    }
     // what marks data deleted, purges it, lowers a quota, takes writes away or locks a drive
     const SIGNS: &[&str] = &[
-        "deleted_at = Some(",
-        "deleted_at = ?",
+        // a deletion mark however it is set: a time, a parameter, a variable
+        "deleted_at = ",
         "delete from drives ",
         "delete from buckets ",
         "status = 'deleted'",
@@ -269,11 +290,21 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         // a read-only hold on the bucket row (K1-1: each writer its own reason)
         "holds.hold(",
         "holds.set(",
+        // the bucket-row flips the nodes enforce: a read-only reason, a ban
+        "set_read_only(Some(",
+        "ban_until = Some(",
     ];
     // (file, what the line says): each one checked by a test of its own
     const KNOWN: &[(&str, &str)] = &[
         // an operator's ban, MAC'd by a token master, at the end of its grace (ban_tests)
         ("ban.rs", "b.deleted_at = Some(ban.until)"),
+        // the ban itself on the bucket row: writes and links refused, reads through the grace
+        // (ban_tests)
+        ("ban.rs", "b.ban_until = Some(until)"),
+        // the unban takes the deletion mark away again (ban_tests)
+        ("ban.rs", "b.deleted_at = None"),
+        // a read of the drive's state, nothing written
+        ("drives.rs", "select 1 from drives where id = ? and status = 'read_only'"),
         // a pool drive nobody took: it never held data (pool.rs's own tests)
         (
             "pool.rs",
@@ -324,7 +355,7 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("shares.rs", "b.quota_bytes = left"),
     ];
     let mut found: Vec<(String, String)> = Vec::new();
-    for (file, text) in SOURCES {
+    for (file, text) in &sources {
         for line in text.lines() {
             if SIGNS.iter().any(|s| line.contains(s)) {
                 found.push((file.to_string(), line.trim().to_string()));
@@ -368,15 +399,13 @@ fn every_text_of_the_unpaid_timeline_says_the_contract_s_days() {
         (days.grace, days.read_only, days.lock),
         (grace, read_only, lock)
     );
+    // TESTREVIEW27 policy_tests.rs:362: the days are the owner's decision, pinned here (the
+    // template of the contract's own words is the contract's, not restated)
+    assert_eq!((grace, read_only, lock), (14, 90, 104), "the owner's unpaid timeline");
     let promise = policy::unpaid_promise();
-    assert_eq!(
-        promise,
-        format!(
-            "{grace} days after the paid period ends, the drive becomes read-only. {read_only} \
-             days after that (day {lock}), it is locked and its files are moved to one offline \
-             copy. Paying restores them."
-        )
-    );
+    for part in ["14 days", "90", "day 104"] {
+        assert!(promise.contains(part), "{part}: {promise}");
+    }
     let integration = flat(include_str!("../../../../docs/AZDRIVE-INTEGRATION.md"));
     let runbooks = flat(include_str!("../../../../docs/RUNBOOKS.md"));
     let commands = flat(include_str!("../../../../docs/COMMANDS.md"));

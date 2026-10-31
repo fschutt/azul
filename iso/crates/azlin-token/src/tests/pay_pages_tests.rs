@@ -174,16 +174,32 @@ fn the_conformance_sequences_are_messages_the_app_reads() {
 #[test]
 fn the_deployed_workers_point_the_popover_at_the_pay_site() {
     let toml = include_str!("../../../../azworker/token/wrangler.toml");
+    // TESTREVIEW27 pay_pages_tests.rs:175: the `vars = ` line of the env's own section, cut at
+    // the next table that is not one of its own (an env without one took its neighbour's)
     let env_line = |env: &str| {
-        let at = toml
-            .find(&format!("[env.{env}]"))
-            .unwrap_or_else(|| panic!("{env}"));
-        toml[at..]
+        let header = format!("[env.{env}]");
+        let at = toml.find(&header).unwrap_or_else(|| panic!("{env}"));
+        let own = |l: &str| {
+            l.starts_with(&format!("[env.{env}."))
+                || l.starts_with(&format!("[[env.{env}."))
+        };
+        toml[at + header.len()..]
             .lines()
+            .take_while(|l| !l.starts_with('[') || own(l))
             .find(|l| l.starts_with("vars = "))
             .unwrap_or("")
             .to_string()
     };
+    // the cut itself: a section without its own vars line reads none
+    {
+        let toml = "[env.a]\nname = 1\n\n[env.b]\nvars = { X = 1 }\n";
+        let at = toml.find("[env.a]").unwrap() + "[env.a]".len();
+        let line = toml[at..]
+            .lines()
+            .take_while(|l| !l.starts_with('['))
+            .find(|l| l.starts_with("vars = "));
+        assert_eq!(line, None);
+    }
     for env in ["trial", "live"] {
         let vars = env_line(env);
         assert!(
