@@ -1066,6 +1066,59 @@ fn a_node_add_whose_keychain_refuses_the_pending_seed_writes_no_row() {
     });
 }
 
+/// TESTREVIEW27 (rf5_tests.rs:868, the callers' re-runs): the dev fleet's `register_node` (every
+/// local node: `dev up`, an added block, a replaced node) fails after `node_add` - its node.toml
+/// cannot be written, a directory stands in its place - and is run again: the same row, the kept
+/// seed in the node.toml it writes, the kept seed gone after. Before ffdee747 `node_add` dropped
+/// the seed before its callers' work, and the run again found a row whose seed existed nowhere.
+#[test]
+fn a_dev_node_whose_node_toml_failed_is_registered_again_from_the_kept_seed() {
+    use super::super::dev::{register_node, state_dir, NodeSpec};
+    with_flaky_db(|ctl, _store| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let spec = || NodeSpec {
+            slot: 0,
+            name: "n1".into(),
+            idx: 0,
+            proxy_port: None,
+            release_override: None,
+            disks: 1,
+            vm: false,
+            iroh_relay: None,
+            beyond_layout: false,
+        };
+        let ndir = state_dir().join("nodes").join("n1");
+        std::fs::create_dir_all(ndir.join("node.toml")).unwrap();
+        let failed = register_node(&ctl, &block, &key, spec()).await;
+        assert!(failed.is_err(), "node.toml is a directory");
+        let row = ctl.node_by_name("n1").await.expect("its row went in");
+        let pending = super::super::config::secret_name("trial", "node/n1/seed-pending");
+        let kept = super::super::keychain::get(&pending).expect("the seed is kept");
+        let kept = azlin_proto::keys::Seed::from_b64(&kept).unwrap();
+        assert_eq!(kept.public_keys().0, row.sign_pubkey, "the row's seed");
+        // the run again, the obstacle gone
+        std::fs::remove_dir(ndir.join("node.toml")).unwrap();
+        let node = register_node(&ctl, &block, &key, spec())
+            .await
+            .expect("registered again");
+        assert_eq!(node.id, row.id, "the same row");
+        let toml = azlin_proto::node_toml::NodeToml::parse(
+            &std::fs::read_to_string(ndir.join("node.toml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(toml.seed.public_keys().0, row.sign_pubkey, "the kept seed in its node.toml");
+        assert!(
+            super::super::keychain::get(&pending).is_none(),
+            "gone once node.toml holds it"
+        );
+        assert_eq!(count(&ctl, "nodes").await, 1, "one row");
+    });
+}
+
 /// Whether block `id`'s row carries the test master's signature over what it says.
 async fn block_signed(ctl: &Ctl, id: i64) -> bool {
     let rows = ctl
