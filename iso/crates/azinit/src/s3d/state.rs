@@ -99,6 +99,8 @@ registry! {
     TlsKey => super::tls_node::KEY_FILE, Move;
     /// The lost chunks asked of the off-site copy, and what came of it.
     OffsiteTried => super::offsite::TRIED_FILE, Move;
+    /// The chunks whose shards the garbage collection dropped here.
+    GcDone => super::gc::DONE_FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).

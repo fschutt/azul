@@ -54,6 +54,77 @@ const ORPHANS_MAX: usize = 10_000;
 /// The dropped chunks a server remembers, so a pass does not look again at what it dropped
 /// already; past it the memory starts over (looking again finds nothing to drop).
 const DONE_MAX: usize = 1 << 20;
+/// The dropped chunks and the disks they were dropped from, kept in the node's state home
+/// ([`crate::s3d::state::StateFile::GcDone`]): 20 bytes per (chunk id, disk), the disk as a
+/// little-endian u32. A restart no longer looks at every queued chunk again (DURABLE27 round 2:
+/// the set lived in memory).
+pub const DONE_FILE: &str = "gc-done.bin";
+/// The file is written at most this often (the set changes every pass; losing a pass's part of it
+/// costs only a second look).
+const DONE_SAVE_SECS: i64 = 900;
+/// One (chunk id, disk) of [`DONE_FILE`].
+const DONE_RECORD: usize = 20;
+/// The disks of one server [`DONE_FILE`]'s size cap allows for.
+const DONE_DISKS_MAX: u64 = 64;
+
+/// What [`DONE_FILE`] at `path` holds. None there: nothing. One that does not read is said (the
+/// chunks are looked at again, which drops nothing twice).
+pub fn load_done(path: &std::path::Path) -> Dropped {
+    let cap = (DONE_MAX as u64) * (DONE_RECORD as u64) * DONE_DISKS_MAX;
+    let bytes = match crate::util::safe_fs::read_regular(path, cap) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Dropped::default(),
+        Err(e) => {
+            crate::event!(
+                log::Level::Warn,
+                "gc",
+                "{}: {e}; the dropped chunks are looked at again",
+                path.display()
+            );
+            return Dropped::default();
+        }
+    };
+    if bytes.len() % DONE_RECORD != 0 {
+        crate::event!(
+            log::Level::Warn,
+            "gc",
+            "{}: {} bytes, not whole records; the dropped chunks are looked at again",
+            path.display(),
+            bytes.len()
+        );
+        return Dropped::default();
+    }
+    let mut done = Dropped::default();
+    for r in bytes.chunks_exact(DONE_RECORD) {
+        let (Ok(chunk), Ok(disk)) = (
+            <[u8; 16]>::try_from(&r[..16]),
+            <[u8; 4]>::try_from(&r[16..]),
+        ) else {
+            continue;
+        };
+        done.0
+            .entry(chunk)
+            .or_default()
+            .insert(u32::from_le_bytes(disk));
+    }
+    done
+}
+
+/// Writes `done` to [`DONE_FILE`] at `path` (sorted, so the same set writes the same bytes).
+pub fn save_done(path: &std::path::Path, done: &Dropped) -> std::io::Result<()> {
+    let mut records: Vec<([u8; 16], u32)> = done
+        .0
+        .iter()
+        .flat_map(|(c, disks)| disks.iter().map(move |d| (*c, *d)))
+        .collect();
+    records.sort_unstable();
+    let mut body = Vec::with_capacity(records.len() * DONE_RECORD);
+    for (c, d) in records {
+        body.extend_from_slice(&c);
+        body.extend_from_slice(&d.to_le_bytes());
+    }
+    crate::util::durable::DurableFile::new(path).replace(&body)
+}
 
 /// The garbage collection's last pass on this server, and the wake for a pass now
 /// (`/admin/gc-now`); `/admin/status` shows it (`store_v1.gc`).
@@ -207,7 +278,7 @@ async fn drop_on_disk(store: &ShardStore, disk: u32, chunks: &[[u8; 16]]) -> (u6
 /// moment) gets the chunk's shards dropped once it serves again; before, the chunk counted as
 /// done after the other disks, and its shards stayed on that disk for good (TESTREVIEW27
 /// gc.rs:182).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dropped(HashMap<[u8; 16], BTreeSet<u32>>);
 
 /// One pass's work: the shards dropped, the errors, and the chunks some disk still needed.
@@ -257,7 +328,10 @@ impl Dropped {
 /// [`GcState::wake`]), the queued chunks' shards leave its disks; on the leader, the rows older
 /// than [`GC_GRACE_SECS`] end, at most once an hour.
 pub async fn gc_loop(node: Arc<Node>) {
-    let mut done = Dropped::default();
+    let done_file = node.home.file(crate::s3d::state::StateFile::GcDone);
+    let mut done = load_done(&done_file);
+    let mut saved = done.clone();
+    let mut saved_at = 0i64;
     let mut ended_at = 0i64;
     loop {
         tokio::select! {
@@ -308,6 +382,16 @@ pub async fn gc_loop(node: Arc<Node>) {
             );
         }
         node.gc.record(pass);
+        let t_now = crate::util::now();
+        if done != saved && t_now.saturating_sub(saved_at) >= DONE_SAVE_SECS {
+            match save_done(&done_file, &done) {
+                Ok(()) => {
+                    saved = done.clone();
+                    saved_at = t_now;
+                }
+                Err(e) => log::warn!(target: "azlin::gc", "{}: {e}", done_file.display()),
+            }
+        }
         // the leader ends what every running server had a day to drop
         let t = crate::util::now();
         let due = q.oldest.is_some_and(|o| o < t - GC_GRACE_SECS);
@@ -331,6 +415,28 @@ pub async fn gc_loop(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DURABLE27 round 2 (a K4 pattern): the chunks a server dropped lived in memory; a restart
+    /// looked at every queued chunk again. They are kept in the state home; a damaged file is a
+    /// warning and an empty set (looking again drops nothing twice).
+    #[test]
+    fn round2_the_dropped_chunks_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(DONE_FILE);
+        assert_eq!(load_done(&p), Dropped::default());
+        let mut done = Dropped::default();
+        done.0.entry([1u8; 16]).or_default().extend([1, 2]);
+        done.0.entry([9u8; 16]).or_default().insert(300);
+        save_done(&p, &done).unwrap();
+        assert_eq!(load_done(&p), done, "the restart forgot the dropped chunks");
+        assert_eq!(std::fs::read(&p).unwrap().len(), 3 * DONE_RECORD);
+        std::fs::write(&p, [7u8; 21]).unwrap();
+        assert_eq!(
+            load_done(&p),
+            Dropped::default(),
+            "a torn file read as records"
+        );
+    }
     use crate::s3d::store::faults::Faults;
     use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig};
     use azlin_proto::raft::{ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftResponse, StoredBytes};
@@ -466,11 +572,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         s.attach(&spec(dir.path(), 2)).unwrap();
-        assert!(live_on(2, dead).await, "the shard is still on the returning disk");
+        assert!(
+            live_on(2, dead).await,
+            "the shard is still on the returning disk"
+        );
         let work = done.pass(&s, &[dead]).await;
-        assert_eq!((work.dropped, work.errors.len(), work.chunks), (1, 0, 1), "{work:?}");
+        assert_eq!(
+            (work.dropped, work.errors.len(), work.chunks),
+            (1, 0, 1),
+            "{work:?}"
+        );
         assert!(!live_on(2, dead).await, "left on the disk that came back");
-        assert!(live_on(1, live).await && live_on(2, live).await, "a live chunk stays");
+        assert!(
+            live_on(1, live).await && live_on(2, live).await,
+            "a live chunk stays"
+        );
         // every disk has had it dropped: the next pass asks none
         let work = done.pass(&s, &[dead]).await;
         assert_eq!(work, PassWork::default());
