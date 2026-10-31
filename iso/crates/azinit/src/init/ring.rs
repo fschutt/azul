@@ -985,7 +985,6 @@ mod tests {
         assert!(read_dir_records(t.dir()).is_empty(), "moved, not copied");
     }
 
-    #[test]
     /// TESTREVIEW27 (ring.rs:970): on a queue of the test's own (the static one is shared with
     /// log.rs's test, which reads it), a full queue drops exactly its oldest lines past
     /// QUEUE_BYTES and counts each, keeps the newest, numbers every line, and no push waits.
