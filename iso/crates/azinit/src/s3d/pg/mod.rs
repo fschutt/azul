@@ -233,6 +233,11 @@ pub struct PgEngine {
     moved: AtomicU64,
     /// Chunks found below 4 shards by the last pass.
     lost: AtomicU64,
+    /// A repair is under way: a pass rebuilt or moved shards and the groups have not settled
+    /// since. Its start and its end are the `repair_started` / `repair_finished` events the
+    /// go-live trial and the daily report read (K9-9: under placed storage only `pg_repair`
+    /// was written, so they counted no repair).
+    repairing: AtomicBool,
     /// The rate: (window start, bytes in this window, bytes per second of the last window).
     rate: Volatile<Mutex<(i64, u64, u64)>>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
@@ -310,6 +315,7 @@ impl PgEngine {
             repaired: AtomicU64::new(0),
             moved: AtomicU64::new(0),
             lost: AtomicU64::new(0),
+            repairing: AtomicBool::new(false),
             rate: Volatile(Mutex::new((0, 0, 0))),
             stop: Volatile(AtomicBool::new(false)),
             maps_file,
@@ -445,7 +451,7 @@ impl PgEngine {
         };
         for d in &returned {
             crate::s3d::status::status_event(
-                "disk_returned",
+                azlin_proto::events::EventKind::DiskReturned,
                 format!(
                     "map disk {d} had failed before this server restarted and opens again: \
                      taken back with its shards; a deep scrub of it starts now"
@@ -910,10 +916,18 @@ impl PgEngine {
         }
         let rebuilt_now: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
         let pushed_now: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
+        if (rebuilt_now > 0 || pushed_now > 0) && !self.repairing.swap(true, Ordering::Relaxed) {
+            super::status::status_event(
+                azlin_proto::events::EventKind::RepairStarted,
+                format!(
+                    "a repair started: {rebuilt_now} shards rebuilt and {pushed_now} moved by its first pass"
+                ),
+            );
+        }
         if rebuilt_now > 0 || pushed_now > 0 {
             // every repair reaches node_events, not only the log
             super::status::status_event(
-                "pg_repair",
+                azlin_proto::events::EventKind::PgRepair,
                 format!(
                     "a repair pass rebuilt {rebuilt_now} shards in {} groups and moved \
                      {pushed_now} to their homes",
@@ -941,6 +955,15 @@ impl PgEngine {
         if settled {
             self.settled();
             self.keep(|k| k.settled_epoch = Some(view.epoch()));
+            if self.repairing.swap(false, Ordering::Relaxed) {
+                super::status::status_event(
+                    azlin_proto::events::EventKind::RepairFinished,
+                    format!(
+                        "the repair finished: every group this server acts for is in place ({} shards repaired since the start)",
+                        self.repaired.load(Ordering::Relaxed)
+                    ),
+                );
+            }
         }
         report.busy =
             !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);

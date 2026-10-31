@@ -322,7 +322,7 @@ pub async fn audit_loop(node: Arc<Node>) {
         let started = Instant::now();
         let slot = node.my_slot();
         super::status::status_event(
-            "audit",
+            azlin_proto::events::EventKind::Audit,
             format!(
                 "slot audit pass started for slot {slot}{}",
                 if st.gating() {
@@ -344,7 +344,7 @@ pub async fn audit_loop(node: Arc<Node>) {
         if errors > 0 {
             log::warn!(target: "azlin::audit", "{msg}");
         } else {
-            super::status::status_event("audit", msg);
+            super::status::status_event(azlin_proto::events::EventKind::Audit, msg);
         }
         if absent > 0 {
             node.repair.kick.notify_one();
@@ -659,7 +659,7 @@ pub async fn run(node: Arc<Node>) {
                 || at.elapsed() > Duration::from_secs(600))
         {
             super::status::status_event(
-                "repair",
+                azlin_proto::events::EventKind::Repair,
                 format!(
                     "repair of slot {slot}: {left} bytes left, {} B/s, {} pieces rebuilt so far, {} chunk(s) lost",
                     node.repair.rate.load(Ordering::Relaxed),

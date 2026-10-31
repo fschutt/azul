@@ -204,7 +204,7 @@ fn fixture() -> Tables {
     }
 }
 
-/// A node's `tls_pin` event and its metadata disk's `disk_full` (EVENTS_SQL reads that kind at
+/// A node's `tls_pin` event and its metadata disk's `disk_full` (events_sql reads that kind at
 /// error level only: a data disk's is a warning) reach its facts, and azctl's
 /// `operator_credential` event of the control plane the service's; each opens its page.
 #[test]
@@ -230,7 +230,7 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
         assert!(keys.iter().any(|x| x == k), "{k}: {keys:?}");
     }
     assert!(
-        EVENTS_SQL.contains("(kind = 'disk_full' and level = 'error')"),
+        events_sql().contains("(kind in ('disk_full') and level = 'error')"),
         "a data disk that fills is no page"
     );
     let mut none = fixture();
@@ -291,6 +291,42 @@ fn the_bucket_moves_freeze_knobs_reach_their_blocks() {
     assert_eq!(b(1).move_frozen_since, Some(2000));
     assert_eq!(b(1).move_sweep_pending_since, None);
     assert!(MOVES_SQL.contains("bucket_move_freeze:"), "{MOVES_SQL}");
+}
+
+/// TESTREVIEW27 watcher_rows_tests.rs:211: the kinds the facts read and the kinds the query asks
+/// for were two hand-kept lists. The query is made of [`PAGED_EVENT_KINDS`]; each kind the facts
+/// take (`event_at(n.id, "...")` in watcher.rs) is one of them, and each of them is taken.
+#[test]
+fn every_event_kind_the_facts_read_is_in_events_sql() {
+    let src = include_str!("../watcher.rs");
+    let read: Vec<&str> = src
+        .split("event_at(n.id, \"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let paged = paged_event_kinds();
+    assert!(read.len() >= paged.len(), "{read:?}");
+    let sql = events_sql();
+    for k in &read {
+        assert!(
+            paged.contains(k) || *k == "disk_full",
+            "the facts read {k}, the query never asks for it"
+        );
+        assert!(sql.contains(&format!("'{k}'")), "{k} is not in the query: {sql}");
+    }
+    for k in &paged {
+        assert!(read.contains(k), "the query asks for {k}, no fact takes it");
+    }
+    // each of them, as a row of the query's answer, reaches a node's facts
+    for (i, k) in paged.iter().enumerate() {
+        let mut t = fixture();
+        t.events.rows.push(args![1i64, *k, NOW - HOUR]);
+        let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+        let n1 = f.nodes.iter().find(|n| n.id == 1).cloned().unwrap_or_default();
+        let base = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+        let n1_before = base.nodes.iter().find(|n| n.id == 1).cloned().unwrap_or_default();
+        assert_ne!(n1, n1_before, "#{i} {k}: the event changed no fact of its node");
+    }
 }
 
 #[test]

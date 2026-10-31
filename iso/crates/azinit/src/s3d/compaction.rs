@@ -25,7 +25,6 @@ use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Row, Stmt};
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::{day_start, ymd};
-use serde::Serialize;
 
 use super::Node;
 use crate::util::now;
@@ -41,27 +40,9 @@ const DAY: i64 = 86_400;
 /// a page stays under sqld's 10 MB answer (it was 4,000 rows of any size).
 const BATCH: i64 = 1000;
 
-/// What one compaction pass did. The daily loop logs it, and `POST /admin/compact` returns it.
-#[derive(Debug, Default, Serialize)]
-pub struct Outcome {
-    /// Raw events folded into `event_rollups`.
-    pub events_folded: u64,
-    /// Raw events written to an archive in the ops bucket.
-    pub events_archived: u64,
-    /// The archive object keys written.
-    pub archives: Vec<String>,
-    /// Hourly `block_stats` rollup rows written.
-    pub stats_hourly: u64,
-    /// Daily `block_stats` rollup rows written.
-    pub stats_daily: u64,
-    /// Daily `disk_health` rows written.
-    pub disks_daily: u64,
-    /// Raw rows deleted after they were folded.
-    pub deleted_rows: u64,
-    /// What could not be done, with the reason: a day whose archive failed, an old archive that
-    /// would not delete.
-    pub skipped: Vec<String>,
-}
+/// What one compaction pass did. The daily loop logs it, and `POST /admin/compact` returns it:
+/// the shared type the harness reads (ARCH27 RF1).
+pub use azlin_proto::admin_doc::CompactionOutcome as Outcome;
 
 fn ids_list(ids: &[i64]) -> String {
     ids.iter()

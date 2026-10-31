@@ -1355,7 +1355,7 @@ pub async fn open_new_disks(node: &Arc<Node>) -> Vec<DiskId> {
         match res {
             Ok(Ok(())) => {
                 super::status::status_event(
-                    "shard_disk",
+                    azlin_proto::events::EventKind::ShardDisk,
                     format!(
                         "map disk {id} ({label}) opened: map epoch {} gives it to this server",
                         cur.map.epoch

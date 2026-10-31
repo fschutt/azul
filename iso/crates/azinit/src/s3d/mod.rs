@@ -96,6 +96,10 @@ pub const fn dev_build() -> bool {
     matches!(BUILD, BuildKind::Dev)
 }
 
+/// The node.toml s3d read at start, for `/admin/status` `node_toml`: the security suite checks
+/// that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
+pub static NODE_TOML_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
 /// in a dev build ([`dev_build`]) node.toml's `control_url` first.
 pub fn control_url(configured: Option<&str>) -> Option<String> {
@@ -1374,6 +1378,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
             .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
     )
     .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?;
+    let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
         &format!("[{name}] "),
@@ -2383,7 +2388,7 @@ async fn membership_loop(node: Arc<Node>) {
                 have.keys().collect::<Vec<_>>()
             );
             if waiting.as_deref() != Some(why.as_str()) {
-                status::status_event("membership", why.clone());
+                status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
                 waiting = Some(why);
             }
             continue;
@@ -2397,11 +2402,11 @@ async fn membership_loop(node: Arc<Node>) {
             want.keys().copied().collect::<Vec<_>>(),
         );
         status::status_event(
-            "membership",
+            azlin_proto::events::EventKind::Membership,
             format!("changing the Raft voters {from:?} -> {to:?}"),
         );
         match node.raft.change_membership(want.clone()).await {
-            Ok(()) => status::status_event("membership", format!("the Raft voters are {to:?}")),
+            Ok(()) => status::status_event(azlin_proto::events::EventKind::Membership, format!("the Raft voters are {to:?}")),
             Err(e) => {
                 log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
             }
@@ -2657,7 +2662,7 @@ enum S3Port {
 const TLS_HANDSHAKE_SECS: u64 = 10;
 
 /// How long a client may take to send a request's head (slowloris).
-pub(crate) const HEADER_READ_SECS: u64 = 30;
+pub const HEADER_READ_SECS: u64 = 30;
 
 /// HTTP/2 pings an idle connection this often and drops it when a ping goes unanswered this long.
 const H2_PING_SECS: u64 = 30;

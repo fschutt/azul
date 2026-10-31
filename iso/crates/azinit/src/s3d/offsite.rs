@@ -880,7 +880,7 @@ fn hrefs(xml: &str) -> Vec<String> {
 }
 
 /// A short, fixed-width hash of a bucket and key: names in the copy never carry keys.
-fn key_hash(bucket: &str, key: &str) -> String {
+pub fn key_hash(bucket: &str, key: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(bucket.as_bytes());
     h.update(&[0]);
@@ -3190,7 +3190,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     // a restore is what a disaster ends with: it reaches node_events either way
     if failed_n == 0 {
         super::status::status_event(
-            "offsite_repair",
+            azlin_proto::events::EventKind::OffsiteRepair,
             format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),
         );
     } else {

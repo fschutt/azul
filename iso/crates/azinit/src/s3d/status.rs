@@ -47,7 +47,7 @@ static STATUS_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub const STATUS_EVENTS_MAX: usize = 1000;
 
 /// Records a status event of `kind` (`node_events.kind`) and logs it as an `info` line.
-pub fn status_event(kind: &str, message: String) {
+pub fn status_event(kind: azlin_proto::events::EventKind, message: String) {
     log::info!(target: "azlin::status", "{kind}: {message}");
     let mut q = STATUS_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
     if q.len() >= STATUS_EVENTS_MAX {
@@ -215,6 +215,8 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
         node_id: node.node_id,
         name: node.name.clone(),
         release: node.release.clone(),
+        dev_build: super::dev_build(),
+        node_toml: super::NODE_TOML_PATH.get().cloned(),
         ready,
         reason,
         draining: node.draining.load(Ordering::Relaxed),
@@ -503,7 +505,7 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
         }
     };
     super::status::status_event(
-        "upgrade",
+        azlin_proto::events::EventKind::Upgrade,
         format!("{version} pushed to the admin port: verified, draining and handing over"),
     );
     tokio::spawn(async move {
@@ -1023,7 +1025,7 @@ async fn route(
             match super::repair::purge_bucket(&node, &bucket, now()).await {
                 Ok((objects, bytes)) => {
                     status_event(
-                        "bucket_move",
+                        azlin_proto::events::EventKind::BucketMove,
                         format!("purged the moved-away copy of {bucket}: {objects} versions, {bytes} bytes"),
                     );
                     let body =
@@ -1068,7 +1070,7 @@ async fn route(
             match super::repair::purge_bucket(&node, &bucket, now()).await {
                 Ok((objects, bytes)) => {
                     status_event(
-                        "bucket_archive",
+                        azlin_proto::events::EventKind::BucketArchive,
                         format!("dropped the live copy of {bucket}, its files on offline storage: {objects} versions, {bytes} bytes"),
                     );
                     let body =
@@ -1103,9 +1105,9 @@ async fn route(
         }
         ("POST", "/admin/compact") => {
             let raw_secs = if super::s3::auth::test_hooks() {
-                serde_json::from_slice::<serde_json::Value>(&body)
+                serde_json::from_slice::<azlin_proto::admin_doc::CompactRequest>(&body)
                     .ok()
-                    .and_then(|v| v.get("raw_secs").and_then(|r| r.as_i64()))
+                    .and_then(|r| r.raw_secs)
             } else {
                 None
             };
@@ -1140,7 +1142,7 @@ async fn route(
             match super::remote::reconcile(&node).await {
                 Ok((seen, deleted)) => reply(
                     StatusCode::OK,
-                    format!("{{\"seen\": {seen}, \"deleted\": {deleted}}}\n"),
+                    json!(azlin_proto::admin_doc::RemoteReconcile { seen, deleted }).to_string(),
                     "application/json",
                 ),
                 Err(e) => reply(
@@ -1818,7 +1820,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if role != last_role {
             if role == "leader" {
                 status_event(
-                    "leader",
+                    azlin_proto::events::EventKind::Leader,
                     format!("became leader in term {}", m.current_term),
                 );
             }

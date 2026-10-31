@@ -15,6 +15,7 @@ use crate::alerts::{self, Alert, Mark, Mute, Notice, PageRow, Step};
 use crate::args;
 use crate::control::rows::{row_block, row_node, row_status};
 use crate::control::{Block, Node};
+use crate::events::{EventClass, EventKind};
 use crate::hrana::{Client, HranaError, HttpPost, Rows, Stmt};
 use crate::paging::{self, BlockHealth, HEARTBEAT_DOWN_SECS};
 
@@ -59,9 +60,25 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 /// error level, the metadata disk's (`meta-disk-full`): a data disk's is a warning.
 /// Every bucket move's write freeze knob with its bucket's row's block: `bucket, value, block_id`
 /// (`move-sweep-pending`, `move-frozen`; the knob is `bucket_move_freeze:<bucket>`).
-const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
+pub const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
 
-const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where (kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'disks_missing', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped', 'tls_pin') or (kind = 'disk_full' and level = 'error')) and at > ? group by node_id, kind";
+/// The event kinds a node's facts read (their newest time opens a page): the [`EventKind`]s of
+/// class `Paged`, one list for the query that reads them and the facts that take them
+/// (TESTREVIEW27 every_event_kind_the_facts_read_is_in_events_sql: two hand-kept lists).
+pub fn paged_event_kinds() -> Vec<&'static str> {
+    EventKind::of_class(EventClass::Paged)
+}
+
+/// The newest event of each [`paged_event_kinds`] kind per node since `?`, and the kinds paged at
+/// error level only (the metadata disk's `disk_full`; a data disk's is a warning, no page).
+pub fn events_sql() -> String {
+    let quoted = |ks: Vec<&str>| ks.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
+    format!(
+        "select node_id, kind, max(at) as at from node_events where (kind in ({}) or (kind in ({}) and level = 'error')) and at > ? group by node_id, kind",
+        quoted(paged_event_kinds()),
+        quoted(EventKind::of_class(EventClass::PagedAtError))
+    )
+}
 /// The newest boot of every node.
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
@@ -177,7 +194,7 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
     let mut missing = Vec::new();
     let events = rows_or_none(
         db,
-        EVENTS_SQL,
+        &events_sql(),
         args![now - alerts::EVENT_WINDOW_SECS],
         &mut missing,
     )
@@ -251,6 +268,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the control database's daily export (B10): its newest success, and whether a node makes it
     let sql =
         "select max(at) as at from node_events where kind = 'backup_export' and level = 'info'";
+    debug_assert_eq!(EventKind::BackupExport.as_str(), "backup_export");
     t.exported = rows_or_none(db, sql, vec![], m).await?;
     let sql = "select value from node_config where key = ?";
     t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
@@ -430,7 +448,7 @@ pub fn facts_from(
                 offsite_gap_at: event_at(n.id, "offsite_gap"),
                 events_dropped_at: event_at(n.id, "events_dropped"),
                 tls_pin_at: event_at(n.id, "tls_pin"),
-                // EVENTS_SQL reads disk_full at error level only: the metadata disk's
+                // events_sql reads disk_full at error level only: the metadata disk's
                 meta_disk_full_at: event_at(n.id, "disk_full"),
                 ..Default::default()
             }
@@ -524,7 +542,7 @@ pub const EXPORT_NODES_KEY: &str = "turso_export_nodes";
 /// The control plane's info event azctl writes when it makes access to a customer's bucket in
 /// live (`creds`, `key create`), beside the audit row: the watcher knows no environment, so the
 /// event is written in live only, and `operator-credential` tells the operator about it.
-pub const OPERATOR_CREDENTIAL_EVENT: &str = "operator_credential";
+pub const OPERATOR_CREDENTIAL_EVENT: &str = EventKind::OperatorCredential.as_str();
 
 /// The `service_status` row of `service` at `now`, with when its Turso token ends.
 pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {

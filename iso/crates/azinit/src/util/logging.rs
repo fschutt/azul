@@ -381,6 +381,111 @@ pub fn level_from_env() -> LevelFilter {
 mod tests {
     use super::*;
 
+    /// The production code of a source file: test modules (`#[cfg(test)] mod ...` to the end)
+    /// cut off.
+    fn production(src: &str) -> &str {
+        src.find("#[cfg(test)]\nmod ").map_or(src, |at| &src[..at])
+    }
+
+    /// The literal `"kind"` right after `rest` (spaces and line breaks skipped).
+    fn literal(rest: &str) -> Option<String> {
+        let rest = rest.trim_start().strip_prefix('"')?;
+        let k = &rest[..rest.find('"')?];
+        (!k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .then(|| k.to_string())
+    }
+
+    /// The event kinds a source file writes: `azlin::<kind>` log targets, `event!(level,
+    /// "<kind>", ..)`, an `EventKind::<Kind>` (`status_event` takes one) and `kind:
+    /// "<kind>".into()` events.
+    fn kinds_in(src: &str) -> Vec<String> {
+        let code = production(src);
+        let mut out = Vec::new();
+        for (i, _) in code.match_indices("target: \"azlin::") {
+            let rest = &code[i + "target: \"azlin::".len()..];
+            let k: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            if !k.is_empty() {
+                out.push(k);
+            }
+        }
+        for (i, _) in code.match_indices("EventKind::") {
+            let ident: String = code[i + "EventKind::".len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if let Some(k) = azlin_proto::events::EventKind::ALL
+                .iter()
+                .find(|k| format!("{k:?}") == ident)
+            {
+                out.push(k.as_str().to_string());
+            }
+        }
+        for (i, _) in code.match_indices("event!(") {
+            let rest = &code[i + "event!(".len()..];
+            if let Some(comma) = rest.find(',') {
+                out.extend(literal(&rest[comma + 1..]));
+            }
+        }
+        for (i, _) in code.match_indices("kind: \"") {
+            let rest = &code[i + "kind: ".len()..];
+            if let Some(k) = literal(rest) {
+                if rest[k.len() + 2..].starts_with(".into()") {
+                    out.push(k);
+                }
+            }
+        }
+        out
+    }
+
+    /// ARCH27 RF1 (K9-8, K9-10): a kind the node writes is an [`EventKind`], so the watcher's
+    /// rules and the harness name only kinds that exist, and every node kind of the enum is
+    /// written somewhere (the harness waited for `pg_degraded` and `disk_refused`, which nothing
+    /// emitted).
+    #[test]
+    fn every_event_kind_the_node_writes_is_an_event_kind() {
+        use azlin_proto::events::{EventKind, Origin};
+        use std::path::Path;
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&root, &mut files);
+        let mut written = std::collections::BTreeSet::new();
+        for f in &files {
+            let name = f.to_string_lossy();
+            if name.ends_with("_tests.rs") || name.contains("/tests/") || name.contains("/review27/") {
+                continue;
+            }
+            written.extend(kinds_in(&std::fs::read_to_string(f).unwrap()));
+        }
+        // a warning of another target is an event of kind `log` (the logger's fallback above)
+        let own = include_str!("logging.rs");
+        assert!(own.contains(".unwrap_or(\"log\")"), "the logger's fallback kind moved");
+        written.insert("log".to_string());
+        let unknown: Vec<&String> = written
+            .iter()
+            .filter(|k| EventKind::parse(k).is_none())
+            .collect();
+        assert!(unknown.is_empty(), "kinds the node writes that are no EventKind: {unknown:?}");
+        let silent: Vec<&str> = EventKind::ALL
+            .iter()
+            .filter(|k| k.origin() == Origin::Node && !written.contains(k.as_str()))
+            .map(|k| k.as_str())
+            .collect();
+        assert!(silent.is_empty(), "EventKinds no node code writes: {silent:?}");
+    }
+
     #[test]
     fn a_scrubber_keeps_the_block_s_addresses_and_tags_every_other_public_one() {
         let s = Scrubber::new();

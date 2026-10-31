@@ -568,7 +568,7 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
             .replace(plan.version.as_bytes())
             .map_err(|e| format!("{}: {e}", ready.display()))?;
         super::status::status_event(
-            "upgrade",
+            azlin_proto::events::EventKind::Upgrade,
             format!("handing over to init for {}", plan.version),
         );
         // init stages the other slot and kexecs. If it cannot, it leaves `failed`, and the loop
@@ -589,7 +589,7 @@ pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         super::status::status_event(
-            "upgrade",
+            azlin_proto::events::EventKind::Upgrade,
             format!("re-executing as release {} (process mode)", plan.version),
         );
         // the events not sent yet, this one included, wait on the first disk for the new
@@ -667,7 +667,7 @@ pub async fn run(node: Arc<Node>) {
                 .as_ref()
                 .is_some_and(|(w, at)| w == &why && now() - at < 300);
             if !repeat {
-                super::status::status_event("upgrade", format!("upgrade to {want} waits: {why}"));
+                super::status::status_event(azlin_proto::events::EventKind::Upgrade, format!("upgrade to {want} waits: {why}"));
                 last_wait = Some((why, now()));
             }
             continue;
@@ -678,7 +678,7 @@ pub async fn run(node: Arc<Node>) {
         node.preparing
             .store(true, std::sync::atomic::Ordering::Relaxed);
         super::status::status_event(
-            "upgrade",
+            azlin_proto::events::EventKind::Upgrade,
             format!(
                 "upgrade {} -> {want}: gate open, verifying the release",
                 node.release
@@ -693,7 +693,7 @@ pub async fn run(node: Arc<Node>) {
                     Ok(()) => match enter_maintenance(&node).await {
                         Ok(flagged) => {
                             super::status::status_event(
-                                "upgrade",
+                                azlin_proto::events::EventKind::Upgrade,
                                 format!(
                                     "upgrade to {want}: verified, {}draining and handing over",
                                     if flagged {
@@ -712,7 +712,7 @@ pub async fn run(node: Arc<Node>) {
                         }
                         Err(why) => {
                             super::status::status_event(
-                                "upgrade",
+                                azlin_proto::events::EventKind::Upgrade,
                                 format!("upgrade to {want}: {why}; later"),
                             );
                             node.preparing
@@ -722,7 +722,7 @@ pub async fn run(node: Arc<Node>) {
                     },
                     Err(why) => {
                         super::status::status_event(
-                            "upgrade",
+                            azlin_proto::events::EventKind::Upgrade,
                             format!("upgrade to {want}: the gate closed while the release was fetched ({why}); later"),
                         );
                         node.preparing

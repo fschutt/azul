@@ -458,7 +458,7 @@ impl Job {
         let label = self.disk.label.clone();
         if resumed {
             super::status::status_event(
-                "burnin",
+                azlin_proto::events::EventKind::Burnin,
                 format!(
                     "{label} (disk {}): burn-in {} resumed in {}",
                     self.disk.tag,
@@ -468,7 +468,7 @@ impl Job {
             );
         } else {
             super::status::status_event(
-                "burnin",
+                azlin_proto::events::EventKind::Burnin,
                 format!(
                     "{label} (disk {}): burn-in {} started",
                     self.disk.tag, self.p.run_id
@@ -501,7 +501,7 @@ impl Job {
                         return;
                     }
                     super::status::status_event(
-                        "burnin",
+                        azlin_proto::events::EventKind::Burnin,
                         format!(
                             "{label}: burn-in {} at {} ({} permille)",
                             self.p.run_id,
@@ -983,7 +983,7 @@ impl Job {
         self.persist();
         match result {
             BurnInResult::Passed => super::status::status_event(
-                "burnin",
+                azlin_proto::events::EventKind::Burnin,
                 format!(
                     "{label} (disk {}): burn-in {} passed (writes {} MB/s, reads {} MB/s)",
                     self.disk.tag,

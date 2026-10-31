@@ -39,6 +39,7 @@ pub mod ct;
 pub mod der;
 pub mod disklife;
 pub mod errors;
+pub mod events;
 pub mod hrana;
 pub mod hwcheck;
 pub mod image;

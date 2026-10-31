@@ -1,0 +1,208 @@
+//! The kinds of `node_events` (§7.8), one enum for every place that names one (ARCH27 RF1, K9):
+//! the node that emits them (a log target `azlin::<kind>`, `event!`, `status_event`), the
+//! watcher's queries and rules that read them, and the harness that waits for them. A kind the
+//! node writes is one of these (azinit's `every_event_kind_the_node_writes_is_an_event_kind`
+//! scans its sources), and each says how the watcher reads it: paged by its rules, or recorded
+//! for the operator only. Before, the harness waited for kinds nothing emitted (`pg_degraded`,
+//! `disk_refused`, `chunk_lost`, K9-8, K9-10) and readers counted kinds of the old store only
+//! (`repair_started`, K9-9).
+
+use serde::{Deserialize, Serialize};
+
+/// How the watcher reads a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventClass {
+    /// Its newest time per node opens a page ([`crate::watcher::events_sql`]).
+    Paged,
+    /// Paged at error level only (`disk_full`: the metadata disk's; a data disk's is a warning).
+    PagedAtError,
+    /// A query of its own reads it (`backup_export`'s newest success, an operator's grant).
+    OwnQuery,
+    /// Recorded for the operator (`azctl events`, the daily report); no rule reads it.
+    Info,
+}
+
+/// Who writes a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// A node (`node_id` >= 1): s3d or init.
+    Node,
+    /// The control plane (`node_id` 0): the token server or azctl.
+    ControlPlane,
+}
+
+macro_rules! event_kinds {
+    ($($variant:ident = $wire:literal => $class:expr, $origin:expr;)*) => {
+        /// A kind of `node_events`; its wire name is the column's value.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum EventKind {
+            $($variant,)*
+        }
+
+        impl EventKind {
+            /// Every kind.
+            pub const ALL: &'static [EventKind] = &[$(EventKind::$variant,)*];
+
+            /// The wire name (`disk_failed`).
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(EventKind::$variant => $wire,)*
+                }
+            }
+
+            /// How the watcher reads it.
+            pub const fn class(self) -> EventClass {
+                match self {
+                    $(EventKind::$variant => $class,)*
+                }
+            }
+
+            /// Who writes it.
+            pub const fn origin(self) -> Origin {
+                match self {
+                    $(EventKind::$variant => $origin,)*
+                }
+            }
+        }
+    };
+}
+
+event_kinds! {
+    Admin = "admin" => EventClass::Info, Origin::Node;
+    AdminLogin = "admin_login" => EventClass::Info, Origin::Node;
+    AdminToken = "admin_token" => EventClass::Info, Origin::Node;
+    Audit = "audit" => EventClass::Info, Origin::Node;
+    BackupExport = "backup_export" => EventClass::OwnQuery, Origin::Node;
+    Bootstrap = "bootstrap" => EventClass::Info, Origin::Node;
+    BucketArchive = "bucket_archive" => EventClass::Info, Origin::Node;
+    BucketMove = "bucket_move" => EventClass::Info, Origin::Node;
+    Burnin = "burnin" => EventClass::Info, Origin::Node;
+    Cache = "cache" => EventClass::Info, Origin::Node;
+    ChunkMismatch = "chunk_mismatch" => EventClass::Info, Origin::Node;
+    Cluster = "cluster" => EventClass::Info, Origin::Node;
+    ClusterIdentity = "cluster_identity" => EventClass::Info, Origin::Node;
+    CodewordAudit = "codeword_audit" => EventClass::Info, Origin::Node;
+    ColdExport = "cold_export" => EventClass::Info, Origin::Node;
+    ColdMover = "cold_mover" => EventClass::Info, Origin::Node;
+    Compaction = "compaction" => EventClass::Info, Origin::Node;
+    ConnLimit = "conn_limit" => EventClass::Info, Origin::Node;
+    Control = "control" => EventClass::Info, Origin::Node;
+    ControlCache = "control_cache" => EventClass::Info, Origin::Node;
+    ControlPoll = "control_poll" => EventClass::Info, Origin::Node;
+    ControlToken = "control_token" => EventClass::Info, Origin::Node;
+    DataDir = "data_dir" => EventClass::Info, Origin::Node;
+    Disk = "disk" => EventClass::Info, Origin::Node;
+    DiskAdded = "disk_added" => EventClass::Info, Origin::Node;
+    DiskAttention = "disk_attention" => EventClass::Paged, Origin::Node;
+    DiskEvacuateFailed = "disk_evacuate_failed" => EventClass::Info, Origin::Node;
+    DiskEvacuated = "disk_evacuated" => EventClass::Info, Origin::Node;
+    DiskEvacuating = "disk_evacuating" => EventClass::Info, Origin::Node;
+    DiskFailed = "disk_failed" => EventClass::Info, Origin::Node;
+    DiskFull = "disk_full" => EventClass::PagedAtError, Origin::Node;
+    DiskHealth = "disk_health" => EventClass::Info, Origin::Node;
+    DiskMove = "disk_move" => EventClass::Info, Origin::Node;
+    DiskRequest = "disk_request" => EventClass::Info, Origin::Node;
+    DiskReturned = "disk_returned" => EventClass::Info, Origin::Node;
+    DisksServerWide = "disks_server_wide" => EventClass::Paged, Origin::Node;
+    Dns = "dns" => EventClass::Info, Origin::Node;
+    DnsForget = "dns_forget" => EventClass::Info, Origin::Node;
+    Evacuation = "evacuation" => EventClass::Info, Origin::Node;
+    EventsDropped = "events_dropped" => EventClass::Paged, Origin::Node;
+    Firewall = "firewall" => EventClass::Info, Origin::Node;
+    Gc = "gc" => EventClass::Info, Origin::Node;
+    Hardware = "hardware" => EventClass::Info, Origin::Node;
+    Heartbeat = "heartbeat" => EventClass::Info, Origin::Node;
+    Http = "http" => EventClass::Info, Origin::Node;
+    Ingest = "ingest" => EventClass::Info, Origin::Node;
+    Integrity = "integrity" => EventClass::Info, Origin::Node;
+    Inventory = "inventory" => EventClass::Info, Origin::Node;
+    Iroh = "iroh" => EventClass::Info, Origin::Node;
+    Kernel = "kernel" => EventClass::Info, Origin::Node;
+    Kmsg = "kmsg" => EventClass::Info, Origin::Node;
+    Leader = "leader" => EventClass::Info, Origin::Node;
+    Limits = "limits" => EventClass::Info, Origin::Node;
+    Liveness = "liveness" => EventClass::Info, Origin::Node;
+    Log = "log" => EventClass::Info, Origin::Node;
+    Map = "map" => EventClass::Info, Origin::Node;
+    MapRefused = "map_refused" => EventClass::Paged, Origin::Node;
+    MasterTrust = "master_trust" => EventClass::Info, Origin::Node;
+    Membership = "membership" => EventClass::Info, Origin::Node;
+    Memory = "memory" => EventClass::Info, Origin::Node;
+    Meta = "meta" => EventClass::Info, Origin::Node;
+    MetaCorrupt = "meta_corrupt" => EventClass::Paged, Origin::Node;
+    MetaRestored = "meta_restored" => EventClass::Info, Origin::Node;
+    Offsite = "offsite" => EventClass::Info, Origin::Node;
+    OffsiteError = "offsite_error" => EventClass::Info, Origin::Node;
+    OffsiteGap = "offsite_gap" => EventClass::Paged, Origin::Node;
+    OffsiteLag = "offsite_lag" => EventClass::Paged, Origin::Node;
+    OffsiteMissing = "offsite_missing" => EventClass::Paged, Origin::Node;
+    OffsiteRepair = "offsite_repair" => EventClass::Info, Origin::Node;
+    Panic = "panic" => EventClass::Info, Origin::Node;
+    Persist = "persist" => EventClass::Info, Origin::Node;
+    PgAtRisk = "pg_at_risk" => EventClass::Paged, Origin::Node;
+    PgEngine = "pg_engine" => EventClass::Info, Origin::Node;
+    PgRepair = "pg_repair" => EventClass::Info, Origin::Node;
+    PieceLost = "piece_lost" => EventClass::Paged, Origin::Node;
+    PieceMissing = "piece_missing" => EventClass::Info, Origin::Node;
+    PieceWrite = "piece_write" => EventClass::Info, Origin::Node;
+    Placed = "placed" => EventClass::Info, Origin::Node;
+    Raft = "raft" => EventClass::Info, Origin::Node;
+    RaftSnapshot = "raft_snapshot" => EventClass::Info, Origin::Node;
+    Rebalance = "rebalance" => EventClass::Info, Origin::Node;
+    RebalanceFailed = "rebalance_failed" => EventClass::Info, Origin::Node;
+    ReceiptRefused = "receipt_refused" => EventClass::Info, Origin::Node;
+    Remote = "remote" => EventClass::Info, Origin::Node;
+    Repair = "repair" => EventClass::Info, Origin::Node;
+    RepairFinished = "repair_finished" => EventClass::Info, Origin::Node;
+    RepairStarted = "repair_started" => EventClass::Info, Origin::Node;
+    RequestError = "request_error" => EventClass::Info, Origin::Node;
+    Restore = "restore" => EventClass::Info, Origin::Node;
+    Retention = "retention" => EventClass::Info, Origin::Node;
+    Scrub = "scrub" => EventClass::Info, Origin::Node;
+    ScrubFinding = "scrub_finding" => EventClass::Info, Origin::Node;
+    ShardCorrupt = "shard_corrupt" => EventClass::Info, Origin::Node;
+    ShardDisk = "shard_disk" => EventClass::Info, Origin::Node;
+    ShardForgotten = "shard_forgotten" => EventClass::Info, Origin::Node;
+    ShardIndex = "shard_index" => EventClass::Info, Origin::Node;
+    ShardIndexOnHdd = "shard_index_on_hdd" => EventClass::Info, Origin::Node;
+    ShardMissing = "shard_missing" => EventClass::Info, Origin::Node;
+    ShardVoid = "shard_void" => EventClass::Info, Origin::Node;
+    ShardVolume = "shard_volume" => EventClass::Info, Origin::Node;
+    ShardWrong = "shard_wrong" => EventClass::Info, Origin::Node;
+    Shards = "shards" => EventClass::Info, Origin::Node;
+    Shutdown = "shutdown" => EventClass::Info, Origin::Node;
+    Started = "started" => EventClass::Info, Origin::Node;
+    Status = "status" => EventClass::Info, Origin::Node;
+    StoreRecovered = "store_recovered" => EventClass::Info, Origin::Node;
+    Tls = "tls" => EventClass::Info, Origin::Node;
+    TlsExpired = "tls_expired" => EventClass::Paged, Origin::Node;
+    TlsPin = "tls_pin" => EventClass::Paged, Origin::Node;
+    Unseal = "unseal" => EventClass::Info, Origin::Node;
+    Upgrade = "upgrade" => EventClass::Info, Origin::Node;
+    Vswitch = "vswitch" => EventClass::Info, Origin::Node;
+    OperatorCredential = "operator_credential" => EventClass::OwnQuery, Origin::ControlPlane;
+    LockdownPending = "lockdown_pending" => EventClass::Info, Origin::ControlPlane;
+}
+
+impl EventKind {
+    /// The kind of wire name `s`; None for a name no one emits.
+    pub fn parse(s: &str) -> Option<EventKind> {
+        EventKind::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+
+    /// The kinds of `class`, as their wire names.
+    pub fn of_class(class: EventClass) -> Vec<&'static str> {
+        EventKind::ALL
+            .iter()
+            .filter(|k| k.class() == class)
+            .map(|k| k.as_str())
+            .collect()
+    }
+}
+
+impl std::fmt::Display for EventKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

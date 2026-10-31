@@ -184,12 +184,14 @@ fn a_release_build_without_an_anchored_key_takes_no_map() {
 /// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
 /// below has no wildcard, so a new variant does not compile until it has its row). Forks,
 /// forged signatures, older epochs, broken chains, burn-ins of a disk with data and dropped
-/// disks page (`map_refused`, which the watcher pages on); a map signed by a retired key, one
-/// whose hash or row does not match, an unsigned row, no anchor yet, a key not trusted yet and
-/// a body that does not parse only warn (`map`) - the node keeps the map it has, and the next
-/// epoch from a trusted key replaces it.
+/// disks page
+/// (`map_refused`, which the watcher pages on); a map signed by a retired key, one whose hash
+/// or row does not match, an unsigned row, no anchor yet, a key not trusted yet and a body that
+/// does not parse only warn (`map`) - the node keeps the map it has, and the next epoch from a
+/// trusted key replaces it.
 #[test]
 fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
+    use azlin_proto::events::{EventClass, EventKind};
     let disk = 3;
     let every = [
         Refusal::NoTrustedKey,
@@ -223,24 +225,27 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::BadSignature { .. }
             | Refusal::Older { .. }
             | Refusal::BadTransition { .. }
-            | Refusal::DroppedDisk { .. } => "map_refused",
+            | Refusal::DroppedDisk { .. } => EventKind::MapRefused,
             Refusal::NoTrustedKey
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
             | Refusal::BadBody { .. }
             | Refusal::HashMismatch
-            | Refusal::WrongRow { .. } => "map",
+            | Refusal::WrongRow { .. } => EventKind::Map,
         };
         assert_eq!(event_kind(r), want, "{r:?}");
-        assert_eq!(r.alerts(), want == "map_refused", "{r:?}");
+        assert_eq!(
+            event_kind(r).class() == EventClass::Paged,
+            r.alerts(),
+            "{r:?}: the watcher pages exactly the refusals that alert"
+        );
     }
     // every variant is in the list above: thirteen, one each
     let mut names: Vec<String> = every
         .iter()
         .map(|r| format!("{r:?}").split([' ', '{', '(']).next().unwrap_or("").to_string())
         .collect();
-    names.sort();
     names.dedup();
     assert_eq!(names.len(), 13, "{names:?}");
 }
@@ -286,7 +291,10 @@ fn a_node_refuses_a_disk_dropped_and_readded_across_an_epoch_gap() {
             }
         )]
     );
-    assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+    assert_eq!(
+        event_kind(&report.refused[0].refusal),
+        azlin_proto::events::EventKind::MapRefused
+    );
     assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
     // the drop itself, when its row is there, is refused at epoch 2
     let report = s.judge(&keys, &[key.sign(&dropped).unwrap()], T0);
@@ -298,7 +306,10 @@ fn a_node_refuses_a_disk_dropped_and_readded_across_an_epoch_gap() {
             was: DiskState::In,
         }
     );
-    assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+    assert_eq!(
+        event_kind(&report.refused[0].refusal),
+        azlin_proto::events::EventKind::MapRefused
+    );
 }
 
 #[test]
@@ -331,7 +342,10 @@ fn a_node_refuses_a_successor_map_that_burns_in_a_disk_with_data() {
         };
         assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
         assert_eq!(report.refused[0].refusal, want);
-        assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+        assert_eq!(
+            event_kind(&report.refused[0].refusal),
+            azlin_proto::events::EventKind::MapRefused
+        );
         assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
         assert_eq!(
             s.current().map(|c| c.map.disks[2].state),

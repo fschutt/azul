@@ -281,6 +281,30 @@ async fn a_pass_that_rebuilt_shards_leaves_a_repair_event() {
     );
 }
 
+/// ARCH27 K9-9: the go-live trial ("repair after a real disk pull, time measured") and the daily
+/// report read `repair_started` / `repair_finished`, which only the old store wrote: under placed
+/// storage they counted no repair. A pass that rebuilds starts a repair, the pass that finds every
+/// group in place finishes it, each said once.
+#[tokio::test]
+async fn k9_9_a_repair_is_started_and_finished_under_placed_storage() {
+    let s = Stage0::new();
+    let c = chunk(9);
+    write(&s, &c, &[4]).await;
+    let first = s.pass(NOW).await;
+    assert_eq!(healed(&first, c.pg).rebuilt, 1);
+    let mut events = crate::s3d::status::take_status_events();
+    let settled = s.pass(NOW).await;
+    assert!(settled.tasks.is_empty(), "whole again: {:?}", settled.tasks);
+    events.extend(crate::s3d::status::take_status_events());
+    let _ = s.pass(NOW).await;
+    events.extend(crate::s3d::status::take_status_events());
+    // the queue is the process's: other tests' events may sit beside these, never fewer
+    let at = |k: &str| events.iter().position(|e| e.kind == k);
+    let (started, finished) = (at("repair_started"), at("repair_finished"));
+    assert!(started.is_some() && finished.is_some(), "{events:?}");
+    assert!(started < finished, "{events:?}");
+}
+
 #[tokio::test]
 async fn the_group_at_four_of_six_goes_before_the_one_at_five_and_any_four_rebuild_it() {
     let s = Stage0::new();

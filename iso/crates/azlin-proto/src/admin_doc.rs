@@ -147,6 +147,10 @@ impl RestoreReport {
     /// See [`RestoreState::passes`].
     pub fn passes(&self) -> Result<String, String> {
         let here = self.done.saturating_add(self.kept);
+        // a restore of nothing passed over nothing (TESTREVIEW27 drill_tests.rs:98)
+        if self.total == 0 {
+            return Err("the copy listed no object to restore".into());
+        }
         if self.failed.is_empty() && here == self.total {
             Ok(format!(
                 "{} of {} objects written back, {} kept as newer",
@@ -276,6 +280,13 @@ pub struct NodeAdminStatus {
     pub name: String,
     /// The release s3d runs (`dev` in a build without one).
     pub release: String,
+    /// A build for local work and tests (the `dev` feature, or no compiled-in control URL):
+    /// release-only properties do not hold on it (K9-5: the scripts read a field nothing wrote).
+    #[serde(default)]
+    pub dev_build: bool,
+    /// The node.toml s3d read at start; None where nothing recorded it (K9-3).
+    #[serde(default)]
+    pub node_toml: Option<String>,
     /// Whether it serves clients (`/health`), and why not.
     pub ready: bool,
     pub reason: String,
@@ -1231,6 +1242,46 @@ impl DiskFaultState {
 // ---------------------------------------------------------------------------------------------
 // Answers of `POST /admin/...`
 // ---------------------------------------------------------------------------------------------
+
+/// `POST /admin/remote-reconcile`: the chunk objects of the remote store the pass looked at and
+/// the orphans it deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct RemoteReconcile {
+    pub seen: u64,
+    pub deleted: u64,
+}
+
+/// `POST /admin/compact`'s body: in a build with the test hooks, how many seconds of raw events
+/// stay raw (`0`: all of them fold now); ignored elsewhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactRequest {
+    #[serde(default)]
+    pub raw_secs: Option<i64>,
+}
+
+/// `POST /admin/compact`: what one compaction pass did (the daily loop logs it too).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct CompactionOutcome {
+    /// Raw events folded into `event_rollups`.
+    pub events_folded: u64,
+    /// Raw events written to an archive in the ops bucket.
+    pub events_archived: u64,
+    /// The archive object keys written.
+    pub archives: Vec<String>,
+    /// Hourly `block_stats` rollup rows written.
+    pub stats_hourly: u64,
+    /// Daily `block_stats` rollup rows written.
+    pub stats_daily: u64,
+    /// Daily `disk_health` rows written.
+    pub disks_daily: u64,
+    /// Raw rows deleted after they were folded.
+    pub deleted_rows: u64,
+    /// What could not be done, with the reason: a day whose archive failed, an old archive that
+    /// would not delete.
+    pub skipped: Vec<String>,
+}
 
 /// The JSON body of a refused `/admin/pg/` or `/admin/offsite/` request (other admin paths
 /// refuse in plain text).

@@ -59,7 +59,7 @@ pub const KEEP: Days = Days::new(30);
 /// node_config's key naming the export nodes (the token server mints their export tokens).
 pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
 /// The event kind of an export: info when it went off site, warn when it failed.
-pub const EVENT_KIND: &str = "backup_export";
+pub const EVENT_KIND: azlin_proto::events::EventKind = azlin_proto::events::EventKind::BackupExport;
 /// How long after the start the first look waits: the boot settles, the control copy is read.
 const FIRST: Duration = Duration::from_secs(120);
 /// The pause between two looks when nothing was due.
@@ -227,7 +227,7 @@ pub async fn last_export<H: HttpPost>(
             vec![
                 Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
                 Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
-                Value::Text(EVENT_KIND.into()),
+                Value::Text(EVENT_KIND.as_str().into()),
             ],
         )
         .await

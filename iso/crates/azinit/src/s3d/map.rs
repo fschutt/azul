@@ -119,11 +119,11 @@ fn write_json_logged<T: Serialize>(p: &Path, v: &T) {
 /// The `node_events` kind of a refusal: `map_refused` for the ones the watcher pages on
 /// (forged signatures, older epochs, forks, broken chains), `map` for the rest (no anchor yet,
 /// a key not trusted yet, a body that does not parse).
-pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> &'static str {
+pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> azlin_proto::events::EventKind {
     if r.alerts() {
-        "map_refused"
+        azlin_proto::events::EventKind::MapRefused
     } else {
-        "map"
+        azlin_proto::events::EventKind::Map
     }
 }
 
@@ -395,7 +395,7 @@ impl MapState {
                 return;
             }
         }
-        if event_kind(&r.refusal) == "map_refused" {
+        if event_kind(&r.refusal) == azlin_proto::events::EventKind::MapRefused {
             crate::event!(
                 log::Level::Error,
                 "map_refused",

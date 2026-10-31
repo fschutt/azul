@@ -235,7 +235,7 @@ async fn move_pieces(
                 (p, reported.elapsed() > Duration::from_secs(60))
             {
                 super::status::status_event(
-                    "evacuation",
+                    azlin_proto::events::EventKind::Evacuation,
                     format!("evacuating {label}: {moved} pieces ({bytes} bytes) moved, {unreadable} unreadable so far"),
                 );
                 reported = Instant::now();
@@ -411,7 +411,7 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
                     moved += m;
                     bytes += b;
                     super::status::status_event(
-                        "rebalance",
+                        azlin_proto::events::EventKind::Rebalance,
                         format!("rebalance: {moved} pieces ({bytes} bytes) moved so far"),
                     );
                 }
@@ -442,7 +442,7 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
         match err {
             Some(e) => log::error!(target: "azlin::rebalance_failed", "rebalance failed: {e}"),
             None => super::status::status_event(
-                "rebalance",
+                azlin_proto::events::EventKind::Rebalance,
                 format!("rebalance done: moved {moved} pieces ({bytes} bytes)"),
             ),
         }
@@ -600,7 +600,7 @@ fn welcome_back(node: &Node, id: u32) {
         }
     }
     super::status::status_event(
-        "disk_returned",
+        azlin_proto::events::EventKind::DiskReturned,
         format!(
             "map disk {id}{} answers again and is taken back with its shards; a deep scrub of it starts now",
             label

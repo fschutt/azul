@@ -197,7 +197,7 @@ async fn start_format(
     super::disks::request_init_with(&format!("format-{dev}"), label.as_bytes())
         .map_err(|e| (500, e))?;
     super::status::status_event(
-        "burnin",
+        azlin_proto::events::EventKind::Burnin,
         format!("{dev} (disk {tag}): formatting as {label} for its burn-in; the operator confirmed the wipe"),
     );
     let n = node.clone();
@@ -913,7 +913,7 @@ async fn burnin_data_disk(
         .map_err(|e| (500, e))?;
     let run_id = node.burnins.start(d.burnin_disk()).map_err(|e| (409, e))?;
     super::status::status_event(
-        "burnin",
+        azlin_proto::events::EventKind::Burnin,
         format!(
             "{} (disk {}): burn-in {run_id} requested; the operator confirmed the wipe",
             d.label, d.tag
@@ -1177,7 +1177,7 @@ fn bound_advice(node: &Node, looked: &mut [Looked], now: i64) {
         *said = (symptoms, now);
     } else if symptoms.is_empty() && !said.0.is_empty() {
         super::status::status_event(
-            "disk",
+            azlin_proto::events::EventKind::Disk,
             "the symptom most disks showed at once is gone".to_string(),
         );
         *said = (Vec::new(), 0);
@@ -1471,7 +1471,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
         let (row, due, unmount, keep) = row;
         for (level, msg) in events {
             if level == log::Level::Info {
-                super::status::status_event("disk", msg);
+                super::status::status_event(azlin_proto::events::EventKind::Disk, msg);
             } else {
                 // the watcher raises disk-attention on these
                 crate::event!(level, "disk_attention", "{msg}");
@@ -1527,7 +1527,7 @@ fn prepare_pull(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) {
     node.store.remove_disk(&d.label);
     super::disks::request_init(&format!("umount-{}", d.label));
     super::status::status_event(
-        "disk",
+        azlin_proto::events::EventKind::Disk,
         format!(
             "{} (disk {}): unmounted for pulling{}",
             d.label,
@@ -1575,7 +1575,7 @@ async fn upload_records(node: &Arc<Node>, disks: &[DataDisk]) {
                         log::warn!(target: "azlin::burnin", "{}: {e}", path.display());
                     }
                     super::status::status_event(
-                        "burnin",
+                        azlin_proto::events::EventKind::Burnin,
                         format!(
                             "{}: burn-in record {} reached Turso",
                             d.label, rec.record.run_id

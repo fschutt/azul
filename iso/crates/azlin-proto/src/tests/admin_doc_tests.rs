@@ -58,6 +58,10 @@ fn a_restore_passes_only_whole() {
         .passes()
         .is_err());
     assert!(RestoreState::Done(report(1, 2, 0, &[])).passes().is_err());
+    assert!(
+        RestoreState::Done(report(0, 0, 0, &[])).passes().is_err(),
+        "a restore of nothing"
+    );
     for running in [
         RestoreState::Idle,
         RestoreState::Starting,
@@ -184,6 +188,8 @@ fn full_status() -> NodeAdminStatus {
         node_id: 3,
         name: "n3".into(),
         release: "2026.10.31".into(),
+        dev_build: true,
+        node_toml: Some("/boot/azlin/node.toml".into()),
         ready: true,
         reason: "serving".into(),
         draining: false,
@@ -373,19 +379,20 @@ fn full_status() -> NodeAdminStatus {
 
 /// ARCH27 RF1: `/admin/status` as the node builds it reads back as the same value through the
 /// shared type, every part of it; a field the type does not have is refused at any depth, so a
-/// reader of `started_at` (K9-1), `store_v1.features` (K9-7), `config_source` (K9-3) or
-/// `dev_build` (K9-5) cannot compile, and a node that writes a field its type lacks shows in the
-/// harness.
+/// reader of `started_at` (K9-1), `store_v1.features` (K9-7) or `config_source` (K9-3) cannot
+/// compile, and a node that writes a field its type lacks shows in the harness. The fields the
+/// security scripts need are written: `dev_build` (K9-5) and `node_toml` (K9-3).
 #[test]
 fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
     let st = full_status();
     let wire = serde_json::to_value(&st).unwrap();
     let back: NodeAdminStatus = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(back, st);
+    assert_eq!(wire["dev_build"], json!(true));
+    assert_eq!(wire["node_toml"], json!("/boot/azlin/node.toml"));
     for (path, field) in [
         ("", "started_at"),
         ("", "config_source"),
-        ("", "dev_build"),
         ("/store_v1", "features"),
         ("/store_v1", "pgs"),
         ("/store_v1", "repair"),

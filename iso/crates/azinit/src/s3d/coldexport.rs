@@ -534,7 +534,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
         log::warn!(target: "azlin::cold_export", "cold export: {} piece(s) or bundle(s) skipped, the first: {}", out.skipped.len(), out.skipped.first().map(String::as_str).unwrap_or(""));
     }
     super::status::status_event(
-        "cold_export",
+        azlin_proto::events::EventKind::ColdExport,
         format!(
             "cold export: {} bundle(s), {} pieces, {} bytes to {endpoint}/{target_bucket}; cursor {}",
             out.bundles.len(),
