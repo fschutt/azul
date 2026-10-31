@@ -2584,6 +2584,64 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("84.23.4.5/32"));
     }
 
+    /// ARCH27 C13 (NODEFRONT27 B01): azctl's admin client is reqwest with a preconfigured rustls
+    /// config (the node's key pinned, ALPN http/1.1) while reqwest is built with http2, against an
+    /// admin port that speaks HTTP/1.1 over TLS. Only chaos's `/health` ever went through it. Here
+    /// the real admin TLS and HTTP/1.1 server answer the pinned client: a JSON document, twice on
+    /// one connection, a POST with a body of 200 kB; a client pinned to another key gets nothing.
+    #[tokio::test]
+    async fn c13_the_pinned_admin_client_speaks_http1_over_the_admin_tls_beyond_health() {
+        use super::super::cluster::tls::{
+            admin_client_config, admin_server_config, node_identity, AdminClients,
+        };
+        crate::util::install_crypto_provider();
+        let node = azlin_proto::keys::Seed::generate().identity();
+        let (cert, key) = node_identity(&node, "n1").unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(
+            admin_server_config(cert, key, AdminClients::Anyone).unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_waiting(listener, acceptor, 3));
+        let pinned = |key: [u8; 32]| {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(admin_client_config(key).unwrap())
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap()
+        };
+        let client = pinned(node.verifying_key().to_bytes());
+        for round in 0..2 {
+            let r = client
+                .get(format!("https://{addr}/admin/status"))
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("round {round}: {e:?}"));
+            assert_eq!(r.version(), reqwest::Version::HTTP_11, "ALPN http/1.1");
+            assert_eq!(r.status().as_u16(), 503, "waiting for the control plane");
+            let v: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+            assert_eq!(v["disks"].as_array().map(Vec::len), Some(3), "{v}");
+            assert_eq!(v["ready"], false);
+        }
+        let big = "x".repeat(200_000);
+        let r = client
+            .post(format!("https://{addr}/admin/fault"))
+            .header("content-type", "application/json")
+            .body(format!("{{\"pad\": \"{big}\"}}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 503);
+        let said = r.text().await.unwrap();
+        assert!(said.contains("waiting for the control plane"), "{said}");
+        let stranger = azlin_proto::keys::Seed::generate().identity();
+        let refused = pinned(stranger.verifying_key().to_bytes())
+            .get(format!("https://{addr}/admin/status"))
+            .send()
+            .await;
+        assert!(refused.is_err(), "another key's pin: {refused:?}");
+    }
+
     /// A heartbeat goes out every interval, and at once when the node became ready, changed its
     /// Raft role or took a new map: right after `dev up` the first heartbeat (sent before the
     /// node was ready) said "not ready, learner, no map" for a whole interval, and `azctl
