@@ -2172,7 +2172,17 @@ pub fn due_notices_with(
                 + usize::from(r.resolved_sent_at.is_some_and(|t| t > hour_ago))
         })
         .sum();
-    let room = MAX_NOTICES_PER_RUN.min(MAX_NOTICES_PER_HOUR.saturating_sub(sent_last_hour));
+    // a critical page goes out whatever the hour's cap says (at most a run's worth): data or
+    // service at risk never waits up to an hour behind other notices (TESTREVIEW27
+    // alerts_tests.rs:997); the most severe come first, so they are the ones taken
+    let critical = due
+        .iter()
+        .filter(|(k, _)| k.0 == Severity::Critical && !k.1)
+        .count()
+        .min(MAX_NOTICES_PER_RUN);
+    let room = MAX_NOTICES_PER_RUN
+        .min(MAX_NOTICES_PER_HOUR.saturating_sub(sent_last_hour))
+        .max(critical);
     let held = due.len().saturating_sub(room);
     let mut notices: Vec<Notice> = due.into_iter().take(room).map(|(_, n)| n).collect();
     let more_due =

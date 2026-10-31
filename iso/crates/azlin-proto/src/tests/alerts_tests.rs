@@ -1545,3 +1545,28 @@ fn a_mute_is_a_silence_on_class_node_and_block() {
         .notices
         .is_empty());
 }
+
+/// TESTREVIEW27 (alerts_tests.rs:997): the hour's notices are used up (thirty went out) and a
+/// critical page opens: it goes out at once; a warning beside it waits for the hour.
+#[test]
+fn a_critical_page_after_a_full_hour_is_sent() {
+    let mut rows: Vec<PageRow> = (100..130)
+        .map(|n| PageRow {
+            delivered_at: Some(NOW - 600),
+            ..row(n, &Alert::of_node(Class::DiskFailed, n, 2), NOW - 900)
+        })
+        .collect();
+    let down = Alert::of_block(Class::BlockDown, 7);
+    assert_eq!(Class::BlockDown.rule().severity, Severity::Critical);
+    rows.push(row(1, &down, NOW));
+    rows.push(row(2, &Alert::of_node(Class::DiskFailed, 1, 7), NOW));
+    let due = due_notices(&rows, &[], NOW, Some(NOW - 60));
+    let sent: Vec<&Notice> = due
+        .notices
+        .iter()
+        .filter(|n| n.class != Class::More)
+        .collect();
+    assert_eq!(sent.len(), 1, "{:?}", due.notices);
+    assert_eq!(sent[0].class, Class::BlockDown);
+    assert_eq!(due.held, 1, "the warning waits for the hour");
+}
