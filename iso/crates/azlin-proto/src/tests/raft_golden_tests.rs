@@ -335,6 +335,12 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 limit: 1000,
             },
         ),
+        (
+            "put_if_absent",
+            RaftRequest::PutIfAbsent {
+                inner: Box::new(put()),
+            },
+        ),
     ]
 }
 
@@ -454,6 +460,7 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
         ("purge_bucket_page", "leader"),
         ("retention_page", "leader"),
         ("restore_page", "operator"),
+        ("put_if_absent", "member"),
     ];
     let mut wrong = Vec::new();
     for (name, req) in examples() {

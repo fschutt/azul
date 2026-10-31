@@ -392,3 +392,89 @@ fn a_refused_late_commit_ends_its_session() {
         "the client's write stays"
     );
 }
+
+/// ST-34 (TESTFIX27): the off-site restore checked the key before proposing its write, and the
+/// write's If-None-Match: * sees live versions only: a client's delete committed between the two
+/// let the restore's write through and the deleted key came back. A PutIfAbsent applies only
+/// while the key has no version at all, checked in log order; a key never seen is written.
+#[test]
+fn st_34_a_restore_s_write_never_brings_back_a_key_deleted_before_it_applies() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let restored = |key: &str, at: i64| {
+        let mut w = put(key, "copy", at);
+        if let RaftRequest::Put {
+            if_none_match_any, ..
+        } = &mut w
+        {
+            *if_none_match_any = true;
+        }
+        RaftRequest::PutIfAbsent { inner: Box::new(w) }
+    };
+    // the client writes and deletes the key after the restore's check, before its commit
+    apply(&mut db, 1, &put("k", "client", 10));
+    apply(&mut db, 2, &delete("k", 11));
+    let r = apply(&mut db, 3, &restored("k", 12));
+    assert_eq!(
+        r,
+        RaftResponse::PreconditionFailed,
+        "ST-34: the restore wrote back a key deleted before its commit"
+    );
+    assert!(db.object(B, "k", false).unwrap().is_none(), "it stays deleted");
+    assert_eq!(db.versions(B, "k").unwrap().len(), 1, "nothing added");
+    // a key the drive never had is written back
+    let r = apply(&mut db, 4, &restored("new", 13));
+    assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+    // a live version stays too
+    let r = apply(&mut db, 5, &restored("new", 14));
+    assert_eq!(r, RaftResponse::PreconditionFailed);
+}
+
+/// ST-34: a restore's placed commit refused because the key has a version ends its session (the
+/// hold ends, its chunk ids go to the GC), as a commit that ran does.
+#[test]
+fn st_34_a_refused_restore_commit_ends_its_session() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &put("k", "client", 10));
+    apply(&mut db, 2, &delete("k", 11));
+    assert_eq!(apply(&mut db, 3, &open(4, 100, 12)), RaftResponse::Ok);
+    let commit = RaftRequest::Commit {
+        bucket: B.into(),
+        key: "k".into(),
+        meta: ObjectMeta {
+            size: 10,
+            etag: "e".into(),
+            created_at: 13,
+            chunks: vec![ChunkRef::placed(
+                azlin_proto::ingest::chunk_id(&[4; 32], 0, 0),
+                10,
+                [1; 32],
+                7,
+            )],
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: true,
+        quota: ROOMY,
+        proof: Proof {
+            session: [4; 16],
+            object: 0,
+            receipts: Vec::new(),
+            missing: Vec::new(),
+            shards: Vec::new(),
+            checked: true,
+        },
+    };
+    let r = apply(
+        &mut db,
+        4,
+        &RaftRequest::PutIfAbsent {
+            inner: Box::new(commit),
+        },
+    );
+    assert_eq!(r, RaftResponse::PreconditionFailed);
+    assert_eq!(db.reserved(B).unwrap(), 0, "the session's hold ended");
+    assert!(
+        db.orphans(10).unwrap().iter().any(|o| o.session == [4; 16]),
+        "its chunk ids go to the GC"
+    );
+}

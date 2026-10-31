@@ -417,6 +417,15 @@ pub enum RaftRequest {
         after: Option<String>,
         limit: u32,
     },
+    /// An off-site restore's write of one key (ST-34): `inner` (a Put, Commit or
+    /// MultipartComplete of that key) applies only while the key has no version at all, live or
+    /// deleted, checked in this same entry; else `PreconditionFailed` (a placed commit's session
+    /// ends then). The restore's own check runs before its commit is proposed, and a client's
+    /// delete committed in between let If-None-Match: * (which sees live versions only) pass, so
+    /// the deleted key came back. Protocol 6.
+    PutIfAbsent {
+        inner: Box<RaftRequest>,
+    },
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -551,7 +560,8 @@ pub enum Speaker {
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
 /// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`], [`RaftRequest::PurgeBucketPage`],
-/// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4).
+/// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4), [`RaftRequest::PutIfAbsent`]
+/// (ST-34).
 pub const PROTOCOL: u32 = 6;
 
 /// The protocol of [`RaftRequest::Proposed`]: a leader puts its entries under their request ids
@@ -643,6 +653,7 @@ impl RaftRequest {
             | RaftRequest::RestorePage { bucket, .. } => Some(bucket),
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.bucket(),
             _ => None,
         }
@@ -661,6 +672,7 @@ impl RaftRequest {
             RaftRequest::SessionOpen { replaces, .. } => replaces.as_deref(),
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.key(),
             _ => None,
         }
@@ -696,6 +708,7 @@ impl RaftRequest {
             RaftRequest::PurgeBucketPage { .. } => "PurgeBucketPage",
             RaftRequest::RetentionPage { .. } => "RetentionPage",
             RaftRequest::RestorePage { .. } => "RestorePage",
+            RaftRequest::PutIfAbsent { .. } => "PutIfAbsent",
         }
     }
 
@@ -739,6 +752,7 @@ impl RaftRequest {
             RaftRequest::Restore { .. } | RaftRequest::RestorePage { .. } => Origin::Operator,
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.origin(),
         }
     }
@@ -774,6 +788,7 @@ impl RaftRequest {
             RaftRequest::PurgeBucketPage { .. }
             | RaftRequest::RetentionPage { .. }
             | RaftRequest::RestorePage { .. } => PAGED_PROTOCOL,
+            RaftRequest::PutIfAbsent { inner } => inner.protocol().max(PAGED_PROTOCOL),
         }
     }
 
@@ -783,6 +798,7 @@ impl RaftRequest {
         match self {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.uncharged(),
             other => other,
         }
@@ -810,9 +826,9 @@ impl RaftRequest {
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                inner.stamp(now)
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner } => inner.stamp(now),
             RaftRequest::Proposed { at, inner, .. } => {
                 *at = now;
                 inner.stamp(now)
@@ -847,7 +863,9 @@ impl RaftRequest {
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 Some(part.at)
             }
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.time(),
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner } => inner.time(),
             RaftRequest::Proposed { at, .. } => Some(*at),
             _ => None,
         }
@@ -871,6 +889,7 @@ impl RaftRequest {
             self,
             RaftRequest::Charged { inner, .. }
                 | RaftRequest::PutIfMoved { inner }
+                | RaftRequest::PutIfAbsent { inner }
                 | RaftRequest::Proposed { inner, .. }
                 if inner.is_user_write()
         )
@@ -887,6 +906,7 @@ impl RaftRequest {
             | RaftRequest::PartCommit { bucket, quota, .. } => Some((bucket.as_str(), quota)),
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.quota_mut(),
             _ => None,
         }
@@ -909,6 +929,7 @@ impl RaftRequest {
             } => Some((bucket.as_str(), part.chunks.as_slice(), proof)),
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.proof_mut(),
             _ => None,
         }

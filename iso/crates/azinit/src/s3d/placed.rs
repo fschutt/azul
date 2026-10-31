@@ -751,6 +751,7 @@ pub async fn put_in_parts(
         if_match,
         if_none_match_any,
         quota,
+        false,
     )
     .await
 }
@@ -761,6 +762,8 @@ pub async fn put_in_parts(
 /// body too big for one Commit entry ([`ONE_ENTRY_BYTES`]): an off-site restore of an object over
 /// 8 GiB. The sessions are not charged to `share`; the parts and the object are. The object gets
 /// the multipart ETag of these parts. An upload that does not end in a Written is aborted.
+/// `absent_only`: the object is completed only while the key has no version at all, a deleted
+/// one included ([`RaftRequest::PutIfAbsent`], the off-site restore's, ST-34).
 #[allow(clippy::too_many_arguments)]
 pub async fn write_in_parts<S>(
     node: &Node,
@@ -773,6 +776,7 @@ pub async fn write_in_parts<S>(
     quota: QuotaCheck,
     body: &mut S,
     if_none_match_any: bool,
+    absent_only: bool,
 ) -> Result<RaftResponse, NodeError>
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
@@ -839,6 +843,7 @@ where
         None,
         if_none_match_any,
         quota,
+        absent_only,
     )
     .await
 }
@@ -866,7 +871,8 @@ async fn create_upload(
     }
 }
 
-/// Completes an upload of `parts`; anything but a Written aborts it.
+/// Completes an upload of `parts`; anything but a Written aborts it. `absent_only`: only while
+/// the key has no version at all ([`RaftRequest::PutIfAbsent`]).
 #[allow(clippy::too_many_arguments)]
 async fn complete_upload(
     node: &Node,
@@ -878,6 +884,7 @@ async fn complete_upload(
     if_match: Option<String>,
     if_none_match_any: bool,
     quota: QuotaCheck,
+    absent_only: bool,
 ) -> Result<RaftResponse, NodeError> {
     let complete = RaftRequest::MultipartComplete {
         bucket: bucket.to_string(),
@@ -889,7 +896,15 @@ async fn complete_upload(
         if_none_match_any,
         quota,
     };
-    let r = node.propose(super::s3::charged(share, complete)).await;
+    let complete = super::s3::charged(share, complete);
+    let complete = if absent_only {
+        RaftRequest::PutIfAbsent {
+            inner: Box::new(complete),
+        }
+    } else {
+        complete
+    };
+    let r = node.propose(complete).await;
     if !matches!(r, Ok(RaftResponse::Written { .. })) {
         abort_upload(node, bucket, upload_id).await;
     }

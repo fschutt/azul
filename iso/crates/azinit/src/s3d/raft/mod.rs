@@ -125,6 +125,7 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         }
         RaftRequest::Charged { inner, .. }
         | RaftRequest::PutIfMoved { inner }
+        | RaftRequest::PutIfAbsent { inner }
         | RaftRequest::Proposed { inner, .. } => entry_chunks(inner),
         _ => 0,
     }

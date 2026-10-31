@@ -617,6 +617,34 @@ impl MetaDb {
                     _ => RaftResponse::PreconditionFailed,
                 }
             }
+            RaftRequest::PutIfAbsent { inner } => {
+                // an off-site restore's write (ST-34): only while the key has no version at all,
+                // a deleted one included, checked here in log order
+                let target = match inner.uncharged() {
+                    RaftRequest::Put { bucket, key, .. }
+                    | RaftRequest::Commit { bucket, key, .. }
+                    | RaftRequest::MultipartComplete { bucket, key, .. } => Some((bucket, key)),
+                    _ => None,
+                };
+                let Some((bucket, key)) = target else {
+                    return Ok(RaftResponse::Error(
+                        "PutIfAbsent carries a write of one key".into(),
+                    ));
+                };
+                if any_version(tx, bucket, key)? {
+                    // a placed commit refused here ends its session, as a commit that ran does
+                    if let RaftRequest::Commit { proof, meta, .. } = inner.uncharged() {
+                        if let Some(s) = session_row(tx, &proof.session)? {
+                            if s.committed.is_none() {
+                                orphan(tx, &s, meta.created_at)?;
+                            }
+                        }
+                    }
+                    RaftResponse::PreconditionFailed
+                } else {
+                    Self::apply_as(tx, index, inner, charge)?
+                }
+            }
             RaftRequest::DeleteMoved { bucket, key, at } => {
                 // a bucket move's sweep (OD21): only the mover's copy, known by its mark
                 match current(tx, bucket, key)? {
@@ -2171,6 +2199,18 @@ fn expire_sessions_some(tx: &Transaction<'_>, at: i64, limit: u64) -> Result<u64
         }
     }
     Ok(n)
+}
+
+/// Whether `bucket`/`key` has any version, live or deleted (ST-34).
+fn any_version(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "select 1 from objects where bucket=?1 and key=?2 limit 1",
+            params![bucket, key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
 }
 
 /// The answer request `id` got when it applied, while the `requests` table keeps it.

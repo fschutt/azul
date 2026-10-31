@@ -351,6 +351,7 @@ mod tests {
             RaftRequest::PurgeBucketPage { .. } => 24,
             RaftRequest::RetentionPage { .. } => 25,
             RaftRequest::RestorePage { .. } => 26,
+            RaftRequest::PutIfAbsent { .. } => 27,
         }
     }
 
@@ -588,6 +589,12 @@ mod tests {
                 },
                 "leader",
             ),
+            (
+                RaftRequest::PutIfAbsent {
+                    inner: Box::new(put()),
+                },
+                "member",
+            ),
         ]
     }
 
@@ -609,7 +616,7 @@ mod tests {
         seen.dedup();
         assert_eq!(
             seen,
-            (0..=26).collect::<Vec<_>>(),
+            (0..=27).collect::<Vec<_>>(),
             "one example of every variant"
         );
         for (req, who) in &all {

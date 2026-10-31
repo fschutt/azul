@@ -45,7 +45,9 @@ use std::time::Duration;
 
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
-use azlin_proto::raft::{ExemptReason, ObjectMeta, QuotaCheck, RaftResponse, MAX_OBJECT_SIZE};
+use azlin_proto::raft::{
+    ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, MAX_OBJECT_SIZE,
+};
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -2986,13 +2988,12 @@ async fn restore_one<T: RestoreTarget>(
 /// The restore writes on this server (on the `Arc` the restore holds): the normal write path, the
 /// commit through Raft.
 ///
-/// What is left (ST-34): the version check runs on this server's state machine before the
-/// download and again just before the commit is proposed, not inside the commit's apply. A
-/// client's delete committed between that last check and the commit (or not yet applied here,
-/// on a follower) still lets the commit's If-None-Match pass, as the apply looks at live versions
-/// only, and the key comes back. Closing it needs an apply-side condition (no version at all,
-/// deleted ones included) in a new entry variant under the next Raft protocol, never a changed
-/// meaning of an existing one (replicas of two releases would apply it differently).
+/// The version check runs on this server's state machine before the download and again just
+/// before the commit is proposed. Once every node of the group reads protocol 6 the commit goes
+/// as a [`RaftRequest::PutIfAbsent`], which checks it again in its own apply, in log order: a
+/// client's delete committed between the last check and the commit (or not applied yet here, on
+/// a follower) no longer lets the deleted key come back (ST-34). Before that, the commit's
+/// If-None-Match: * (live versions only) leaves that window open.
 impl RestoreTarget for Arc<Node> {
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
         self.sm
@@ -3004,6 +3005,10 @@ impl RestoreTarget for Arc<Node> {
 
     async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
         let node: &Node = self;
+        let absent_only = node
+            .raft
+            .speaks(azlin_proto::raft::PAGED_PROTOCOL)
+            .await;
         // the operator's restore brings back what the drive held, whatever its quota is now: on
         // the leader, which keeps its own exemption; a server that is not the leader writes
         // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
@@ -3025,6 +3030,7 @@ impl RestoreTarget for Arc<Node> {
                 quota,
                 &mut body,
                 true,
+                absent_only,
             )
             .await
             .map_err(|e| format!("{path}: {e}"))?;
@@ -3085,6 +3091,14 @@ impl RestoreTarget for Arc<Node> {
             share.as_deref(),
             written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
         );
+        // checked again in the commit's own apply, deleted versions included (ST-34)
+        let commit = if absent_only {
+            RaftRequest::PutIfAbsent {
+                inner: Box::new(commit),
+            }
+        } else {
+            commit
+        };
         match node.propose(commit).await {
             Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
             // the commit closed the upload session: its chunks go as garbage
