@@ -449,20 +449,25 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
 }
 
 /// The leader appends, applies and replicates; the write is acknowledged at a majority (the leader counts).
+/// The leader's own half of a commit: `req` goes in its log at the next index and is applied,
+/// and the log is compacted behind a snapshot once it holds [`COMPACT_AT`] entries, as a node's
+/// is. The index and the answer.
+fn leader_append(h: &Host, req: &RaftRequest) -> (u64, RaftResponse) {
+    let mut log = h.log.lock().expect("lock");
+    let index = log
+        .last()
+        .map_or(h.purged.load(Ordering::SeqCst), |(i, _)| *i)
+        + 1;
+    log.push((index, req.clone()));
+    let resp = h.apply(index, req);
+    if log.len() >= COMPACT_AT {
+        h.compact(&mut log, index);
+    }
+    (index, resp)
+}
+
 async fn leader_commit(h: &Arc<Host>, req: RaftRequest) -> Result<RaftResponse, String> {
-    let (index, resp) = {
-        let mut log = h.log.lock().expect("lock");
-        let index = log
-            .last()
-            .map_or(h.purged.load(Ordering::SeqCst), |(i, _)| *i)
-            + 1;
-        log.push((index, req.clone()));
-        let resp = h.apply(index, &req);
-        if log.len() >= COMPACT_AT {
-            h.compact(&mut log, index);
-        }
-        (index, resp)
-    };
+    let (index, resp) = leader_append(h, &req);
     let n = h.layout.n();
     let majority = n / 2 + 1;
     let mut acks = 1;
@@ -1230,14 +1235,11 @@ mod tests {
     fn lost_meta_recovers_from_a_snapshot() {
         let layout = Layout::new(2, 1);
         let (leader, follower) = (Host::new(0, layout), Host::new(1, layout));
+        // through the leader's own append, the first half of leader_commit (TESTREVIEW27
+        // report 5: the test ran its own copy of the compaction)
         for i in 1..=100u64 {
-            let req = put(&format!("k{i}"), i as i64);
-            let mut log = leader.log.lock().unwrap();
-            log.push((i, req.clone()));
-            leader.apply(i, &req);
-            if log.len() >= COMPACT_AT {
-                leader.compact(&mut log, i);
-            }
+            let (index, _) = leader_append(&leader, &put(&format!("k{i}"), i as i64));
+            assert_eq!(index, i);
         }
         let purged = leader.purged.load(Ordering::SeqCst);
         assert!(purged > 0, "the leader compacted its log");
