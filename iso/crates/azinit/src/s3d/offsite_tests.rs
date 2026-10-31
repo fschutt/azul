@@ -597,7 +597,7 @@ fn sealed_client(url: &str) -> DavClient {
         url: Some(url.into()),
         user: Some("u1".into()),
         password: Some("pw".into()),
-        key: Some(azlin_proto::b64(&SEAL_KEY)),
+        key: Some(azlin_proto::b64(&SEAL_KEY).into()),
         ..Default::default()
     };
     DavClient::new(&cfg, reqwest::Client::new()).unwrap()

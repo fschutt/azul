@@ -81,7 +81,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
     let toml = azlin_proto::node_toml::NodeToml {
         node_id: 1,
         seed: azlin_proto::keys::Seed::generate(),
-        control_token: String::new(),
+        control_token: Default::default(),
         control_url: None,
         admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
         admin_token_set_at: None,

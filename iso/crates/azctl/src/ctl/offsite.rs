@@ -31,7 +31,7 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     Ok(OffsiteToml {
         url: Some(url),
         user,
-        password,
+        password: password.map(Into::into),
         roots,
         ..Default::default()
     })
@@ -50,9 +50,9 @@ pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
     Some(OffsiteToml {
         url: Some(from_repo("url")?),
         user: from_repo("user"),
-        password: from_repo("password"),
+        password: from_repo("password").map(Into::into),
         roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
-        key: from_repo("key"),
+        key: from_repo("key").map(Into::into),
         ..Default::default()
     })
 }
@@ -82,7 +82,7 @@ pub fn complete_for_node(
                 k
             }
         };
-        t.key = Some(key);
+        t.key = Some(key.into());
     }
     t.env = Some(env.to_string());
     t.recipients = secrets::recipient_lines(&secrets::repo(cfg, false)?)?;
@@ -101,8 +101,9 @@ pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<Offs
     let t = found.ok_or(
         "no off-site target for the new node: set <env>/offsite.url, offsite.user and offsite.password in the secrets repo (`azctl secrets set`), or pass --no-offsite for a node that keeps no off-site copy",
     )?;
-    for (k, v) in [("user", &t.user), ("password", &t.password)] {
-        if v.as_deref().is_none_or(|s| s.trim().is_empty()) {
+    let password = t.password.as_ref().map(|p| p.expose().as_str());
+    for (k, v) in [("user", t.user.as_deref()), ("password", password)] {
+        if v.is_none_or(|s| s.trim().is_empty()) {
             return Err(format!(
                 "the off-site target {} has no offsite.{k} in the secrets repo",
                 t.url.as_deref().unwrap_or("")

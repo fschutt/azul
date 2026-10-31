@@ -53,7 +53,12 @@ pub fn key_id(key: &[u8; 32]) -> [u8; KEY_ID] {
 
 /// The 32 bytes of `[offsite] key` (standard base64); none without one.
 pub fn key_of(cfg: &azlin_proto::node_toml::OffsiteToml) -> Result<Option<[u8; 32]>, String> {
-    let Some(k) = cfg.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) else {
+    let Some(k) = cfg
+        .key
+        .as_ref()
+        .map(|k| k.expose().trim())
+        .filter(|k| !k.is_empty())
+    else {
         return Ok(None);
     };
     azlin_proto::b64_decode(k)
@@ -274,9 +279,9 @@ mod tests {
     fn the_key_is_the_base64_of_32_bytes() {
         let mut cfg = azlin_proto::node_toml::OffsiteToml::default();
         assert_eq!(key_of(&cfg), Ok(None));
-        cfg.key = Some(azlin_proto::b64(&KEY));
+        cfg.key = Some(azlin_proto::b64(&KEY).into());
         assert_eq!(key_of(&cfg), Ok(Some(KEY)));
-        cfg.key = Some(azlin_proto::b64(&[1u8; 16]));
+        cfg.key = Some(azlin_proto::b64(&[1u8; 16]).into());
         assert!(key_of(&cfg).is_err());
         cfg.key = Some("not base64!".into());
         assert!(key_of(&cfg).is_err());

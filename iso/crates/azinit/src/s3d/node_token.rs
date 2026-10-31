@@ -487,7 +487,7 @@ mod tests {
             (None, None)
         );
         let after = NodeToml::parse(&req.apply(&n.to_toml()).unwrap()).unwrap();
-        assert_eq!(after.control_token, "eyJnew");
+        assert_eq!(after.control_token.expose(), "eyJnew");
         assert_eq!(after.admin_token_sha256, n.admin_token_sha256);
         assert_eq!((after.node_id, after.master_keys), (4, n.master_keys));
     }

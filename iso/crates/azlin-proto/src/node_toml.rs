@@ -3,13 +3,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::keys::Seed;
+use crate::secret::Secret;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeToml {
     pub node_id: u64,
     pub seed: Seed,
-    /// Turso JWT for this node.
-    pub control_token: String,
+    /// Turso JWT for this node. Never printed (`Debug` shows `<redacted>`); written to node.toml
+    /// only (ARCH27 RF10).
+    #[serde(serialize_with = "crate::secret::exposed")]
+    pub control_token: Secret<String>,
     /// Dev builds only (cargo feature `dev`): overrides the compiled-in control URL (§10).
     #[serde(default)]
     pub control_url: Option<String>,
@@ -105,8 +108,9 @@ pub struct MemoryToml {
 
 /// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
 /// metadata snapshots, any WebDAV server (RFC 4918 class 1) at another provider. node.toml is the
-/// node's private, provisioned file, so the target's password lives here and never in Turso.
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+/// node's private, provisioned file, so the target's password lives here and never in Turso. The
+/// password and the key are [`Secret`]s: a logged node.toml never carries them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct OffsiteToml {
     /// The target's base URL, ending in `/` (`https://dav.example.net/azlin/`), without the user
     /// and the password (they have fields of their own); https unless the target is this
@@ -117,8 +121,8 @@ pub struct OffsiteToml {
     #[serde(default)]
     pub user: Option<String>,
     /// The WebDAV password.
-    #[serde(default)]
-    pub password: Option<String>,
+    #[serde(default, serialize_with = "crate::secret::exposed")]
+    pub password: Option<Secret<String>>,
     /// The roots (PEM) the target's certificate must chain to, replacing the compiled-in DigiCert
     /// roots: a WebDAV target under another CA. Empty: DigiCert's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,8 +134,12 @@ pub struct OffsiteToml {
     /// The key that seals the copy's metadata (the objects' sidecars, the cursor, the metadata
     /// snapshots) before they leave for the provider: standard base64 of 32 bytes, the secrets
     /// repo's `<env>/offsite.key`. None: they go as they are (a node.toml from before the key).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::secret::exposed"
+    )]
+    pub key: Option<Secret<String>>,
     /// The environment this server's daily export of the control database is named for
     /// (`backups/turso-<env>-<date>.azlb` in the copy). None: the server makes no export, and
     /// `backup-stale` says so.
@@ -141,21 +149,6 @@ pub struct OffsiteToml {
     /// operator's identity opens it, the server that made it cannot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<String>,
-}
-
-/// Shown without the password and the key, so a logged node.toml never carries them.
-impl std::fmt::Debug for OffsiteToml {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OffsiteToml")
-            .field("url", &self.url)
-            .field("user", &self.user)
-            .field("password", &self.password.as_ref().map(|_| "(set)"))
-            .field("roots", &self.roots.len())
-            .field("key", &self.key.as_ref().map(|_| "(set)"))
-            .field("env", &self.env)
-            .field("recipients", &self.recipients.len())
-            .finish()
-    }
 }
 
 /// node.toml's `[meta]`: the metadata group's devices. Every commit waits for the Raft log's sync,
@@ -736,6 +729,37 @@ mod tests {
         }
     }
 
+    /// ARCH27 RF10 (PATTERN "Debug derived over secrets", node_toml.rs:7-12): node.toml's
+    /// derived `Debug` printed the control token; the off-site password and key were hidden only
+    /// by a hand-written impl. Each is a `Secret` now: a logged `NodeToml` shows none of them, and
+    /// node.toml itself still carries them (written, read back).
+    #[test]
+    fn k11_a_logged_node_toml_shows_none_of_its_secrets() {
+        let token = "eyJrMTEtY29udHJvbC10b2tlbg.never-in-a-log";
+        let password = "dav-password-never-in-a-log";
+        let key = "b2Zmc2l0ZS1rZXktbmV2ZXItaW4tYS1sb2cxMjM0NTY=";
+        let text = format!(
+            "node_id = 9\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"{token}\"\n\n[offsite]\nurl = \"https://dav.example.net/azlin/\"\nuser = \"u1\"\npassword = \"{password}\"\nkey = \"{key}\"\n"
+        );
+        let n = NodeToml::parse(&text).unwrap();
+        let shown = format!("{n:?} {n:#?} {:?}", n.offsite);
+        for s in [token, password, key] {
+            assert!(!shown.contains(s), "{s} in {shown}");
+        }
+        assert!(shown.contains("dav.example.net"), "the rest shows: {shown}");
+        let back = NodeToml::parse(&n.to_toml()).unwrap();
+        assert_eq!(back.control_token.expose(), token);
+        assert_eq!(
+            back.offsite.password.as_ref().map(|p| p.expose().as_str()),
+            Some(password)
+        );
+        assert_eq!(
+            back.offsite.key.as_ref().map(|k| k.expose().as_str()),
+            Some(key)
+        );
+        assert_eq!(back.offsite, n.offsite);
+    }
+
     #[test]
     fn set_key_changes_one_key_and_keeps_every_other_one() {
         let n = NodeToml {
@@ -788,7 +812,7 @@ mod tests {
         let back = NodeToml::parse(&out).unwrap();
         assert_eq!(back.admin_token_sha256, Some("bb".repeat(32)));
         assert_eq!((back.node_id, back.seed.0), (7, n.seed.0));
-        assert_eq!(back.control_token, "eyJ");
+        assert_eq!(back.control_token.expose(), "eyJ");
         assert_eq!(back.net[0].gateway4.as_deref(), Some("203.0.113.1"));
         assert_eq!(back.dev.generation_overlap_secs, Some(20));
         assert_eq!(back.tls, n.tls, "the [tls] section stays");

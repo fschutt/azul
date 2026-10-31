@@ -1207,7 +1207,7 @@ impl Ctl {
         let toml = NodeToml {
             node_id: node.id as u64,
             seed,
-            control_token,
+            control_token: control_token.into(),
             control_url: control_url_override,
             admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
             admin_token_set_at: Some(azinit::util::now()),

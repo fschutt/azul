@@ -210,7 +210,7 @@ pub struct DavClient {
     /// The target's base URL, ending in `/`.
     base: String,
     /// Basic-auth user and password.
-    auth: Option<(String, Option<String>)>,
+    auth: Option<(String, Option<azlin_proto::Secret<String>>)>,
     /// The HTTP client (the node's resolver).
     http: reqwest::Client,
     /// Collections known to exist, so each is made once.
@@ -333,7 +333,7 @@ impl DavClient {
 
     fn with_auth(&self, r: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth {
-            Some((u, p)) => r.basic_auth(u, p.as_ref()),
+            Some((u, p)) => r.basic_auth(u, p.as_ref().map(|p| p.expose())),
             None => r,
         }
     }

@@ -346,11 +346,11 @@ admin = 9100
             let strict = NodeToml::parse(&text);
             let lenient = super::super::logship::ship_config(&text);
             if let Ok(n) = strict {
-                if !n.control_token.trim().is_empty() {
+                if !n.control_token.expose().trim().is_empty() {
                     let l = lenient.expect("the lenient reading of a file the strict one took");
                     assert_eq!(
                         (l.node_id, l.token.as_str()),
-                        (n.node_id, n.control_token.trim())
+                        (n.node_id, n.control_token.expose().trim())
                     );
                 }
             }

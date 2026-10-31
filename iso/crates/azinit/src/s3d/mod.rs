@@ -1476,7 +1476,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let client = control_url.as_deref().map(|u| {
         crate::util::http::control_client_trusting(
             u,
-            Some(cfg.control_token.clone()),
+            Some(cfg.control_token.expose_owned()),
             Some(&dns),
             &cfg.tls.control_roots,
         )
