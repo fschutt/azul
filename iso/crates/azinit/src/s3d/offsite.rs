@@ -789,9 +789,19 @@ impl DavClient {
             body.extend_from_slice(&piece);
         }
         let text = String::from_utf8_lossy(&body);
+        let all = hrefs(&text);
+        // K5: a listing names at least the collection itself; a 2xx answer without a single href
+        // is no listing (a portal's page, a proxy's empty answer), never "an empty directory" (a
+        // restore took a bucket's objects for none and reported done)
+        if all.is_empty() {
+            return Err(DavError::Http(format!(
+                "PROPFIND {dir}: the answer ({status}, {} bytes) names nothing, not even the directory",
+                body.len()
+            )));
+        }
         let own = dir.trim_end_matches('/');
         let own = own.rsplit('/').next().unwrap_or(own).to_string();
-        let mut names: Vec<String> = hrefs(&text)
+        let mut names: Vec<String> = all
             .into_iter()
             .filter_map(|h| {
                 let h = h.trim_end_matches('/');

@@ -3466,3 +3466,28 @@ fn rf3_a_restart_keeps_the_restore_and_drops_only_what_is_volatile() {
     assert_eq!(*again.copy.lock().unwrap(), None);
     assert_eq!(again.restore.lock().unwrap().clone().unwrap()["objects"], 2);
 }
+
+/// K5 (ARCH27 PATTERN offsite.rs:718): a 2xx answer to a listing that names nothing, not even
+/// the directory, is no listing. Before the fix it read as an empty directory, and a restore took
+/// a bucket's objects for none and reported done.
+#[tokio::test]
+async fn k5_a_listing_answer_without_a_single_href_is_an_error_not_an_empty_directory() {
+    // a target that answers everything 200 with bytes that are no multistatus
+    let url = trickling_target(64, 64, Duration::from_millis(1), None).await;
+    let c = client(&url);
+    let r = c.list("objects/").await;
+    assert!(
+        r.is_err(),
+        "K5: a listing that names nothing reads as empty: {r:?}"
+    );
+    // a real empty directory still lists as empty
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    c.put_bytes("objects/ab/1.obj", Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.list("objects/ab/").await.unwrap(),
+        vec!["1.obj".to_string()]
+    );
+}
