@@ -90,110 +90,125 @@ pub fn http_date(unix: i64) -> String {
     )
 }
 
-/// Parses `YYYYMMDDTHHMMSSZ` or `YYYY-MM-DDTHH:MM:SS[.fff]` with its zone - `Z`, none (UTC), or
-/// an offset `+HH:MM`, `+HHMM`, `+HH` (or `-`), which is taken off - into unix seconds. A date the
-/// calendar does not have (`2026-02-31`), an hour past 23, a minute past 59 or an offset that is
-/// not one is none. Before (TESTREVIEW27 time.rs:160) only the first 14 digits counted: a
-/// provider's `03:00:00+02:00` read as 03:00 UTC, two hours ahead of when the event happened,
-/// and `2026-02-31` as the 3rd of March.
-pub fn parse_iso(s: &str) -> Option<i64> {
-    let s = s.trim();
-    // the clock starts after the date at its `T` (or a space); a date's `-` is no offset
-    let (date, time) = match s.find(['T', 't', ' ']) {
-        Some(i) => (&s[..i], &s[i + 1..]),
-        None => (s, ""),
-    };
-    let (clock, offset) = split_zone(time)?;
-    let digits: Vec<u32> = date
-        .chars()
-        .chain(clock.chars())
-        .filter(|c| c.is_ascii_digit())
-        .map(|c| c as u32 - '0' as u32)
-        .collect();
-    if digits.len() < 14 {
-        return None;
-    }
-    let num = |a: usize, b: usize| {
-        digits[a..b]
-            .iter()
-            .fold(0i64, |acc, d| acc * 10 + *d as i64)
-    };
-    let (y, m, d) = (num(0, 4), num(4, 6) as u32, num(6, 8) as u32);
-    let (hh, mm, ss) = (num(8, 10), num(10, 12), num(12, 14));
-    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) || hh > 23 || mm > 59 || ss > 60
-    {
-        return None;
-    }
-    Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss - offset)
-}
-
-/// The clock of a time part and its zone's offset east of UTC in seconds: `Z` and none are UTC;
-/// none when the zone is not an offset of at most 23:59.
-fn split_zone(time: &str) -> Option<(&str, i64)> {
-    if let Some(clock) = time.strip_suffix(['Z', 'z']) {
-        return Some((clock, 0));
-    }
-    let Some(at) = time.rfind(['+', '-']) else {
-        return Some((time, 0));
-    };
-    let zone = &time[at + 1..];
-    if !zone.chars().all(|c| c.is_ascii_digit() || c == ':') {
-        return None;
-    }
-    let digits: Vec<i64> = zone
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .map(|c| i64::from(c as u32 - '0' as u32))
-        .collect();
-    let (h, m) = match digits.as_slice() {
-        [a, b] => (a * 10 + b, 0),
-        [a, b, c, d] => (a * 10 + b, c * 10 + d),
-        _ => return None,
-    };
-    if h > 23 || m > 59 {
-        return None;
-    }
-    let sign = if time.as_bytes()[at] == b'-' { -1 } else { 1 };
-    Some((&time[..at], sign * (h * 3600 + m * 60)))
-}
-
-/// The days of month `m` of year `y`.
+/// The days of month `m` (1-12) of year `y`.
 fn days_in_month(y: i64, m: u32) -> u32 {
     match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
         2 => 28,
-        _ => 31,
+        _ => 0,
     }
 }
 
-/// Parses an IMF-fixdate (`Tue, 06 Oct 2026 03:00:00 GMT`).
+/// Unix seconds of a civil date and time, when every field is in range: the month's own days
+/// (February 31 is no day, not March 3), hours to 23, minutes to 59, seconds to 60 (a leap
+/// second), years 0-9999 (no overflow, no wrap).
+fn civil_seconds(y: i64, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> Option<i64> {
+    let ok = (0..=9999).contains(&y)
+        && (1..=12).contains(&m)
+        && d >= 1
+        && d <= days_in_month(y, m)
+        && hh <= 23
+        && mm <= 59
+        && ss <= 60;
+    ok.then(|| {
+        days_from_civil(y, m, d) * 86_400 + i64::from(hh) * 3600 + i64::from(mm) * 60 + i64::from(ss)
+    })
+}
+
+/// The number `b` writes in decimal digits only.
+fn decimal(b: &[u8]) -> Option<u32> {
+    if b.is_empty() || b.len() > 9 || !b.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(b.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
+}
+
+/// Parses the SigV4 `YYYYMMDDTHHMMSSZ`, or an RFC 3339 time `YYYY-MM-DDTHH:MM:SS[.fff]` with its
+/// zone - `Z`, an offset `+HH:MM` / `+HHMM` / `+HH` (applied: `03:00:00+02:00` is 01:00 UTC) or
+/// none (UTC, as crt.sh writes) - into unix seconds. An impossible date or time, a field out of
+/// range or anything after the zone is none (TESTREVIEW27 time.rs:160: it kept the first 14
+/// digits, so an offset was dropped and `2026-02-31` read as March 3).
+pub fn parse_iso(s: &str) -> Option<i64> {
+    let b = s.trim().as_bytes();
+    let at = |r: std::ops::Range<usize>| b.get(r).and_then(decimal);
+    if b.len() == 16 && b[8] == b'T' && b[15] == b'Z' {
+        let (y, m, d) = (at(0..4)?, at(4..6)?, at(6..8)?);
+        return civil_seconds(i64::from(y), m, d, at(9..11)?, at(11..13)?, at(13..15)?);
+    }
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let local = civil_seconds(
+        i64::from(at(0..4)?),
+        at(5..7)?,
+        at(8..10)?,
+        at(11..13)?,
+        at(14..16)?,
+        at(17..19)?,
+    )?;
+    let mut rest = &b[19..];
+    // a fraction of a second: its digits, then the zone
+    if let Some(frac) = rest.strip_prefix(b".") {
+        let n = frac.iter().take_while(|c| c.is_ascii_digit()).count();
+        if n == 0 {
+            return None;
+        }
+        rest = &frac[n..];
+    }
+    let offset = match rest {
+        [] | [b'Z'] | [b'z'] => 0,
+        [sign @ (b'+' | b'-'), zone @ ..] => {
+            let (oh, om) = match zone {
+                [h1, h2] => (decimal(&[*h1, *h2])?, 0),
+                [h1, h2, m1, m2] | [h1, h2, b':', m1, m2] => {
+                    (decimal(&[*h1, *h2])?, decimal(&[*m1, *m2])?)
+                }
+                _ => return None,
+            };
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let secs = i64::from(oh) * 3600 + i64::from(om) * 60;
+            if *sign == b'+' {
+                secs
+            } else {
+                -secs
+            }
+        }
+        _ => return None,
+    };
+    Some(local - offset)
+}
+
+/// Parses an IMF-fixdate (`Tue, 06 Oct 2026 03:00:00 GMT`); none for a field out of range (hour
+/// 99, day 45 or 0, February 30), which before parsed - day 0 even underflowed (TESTREVIEW27
+/// time.rs:160).
 pub fn parse_http_date(s: &str) -> Option<i64> {
     let parts: Vec<&str> = s.split_whitespace().collect();
     if parts.len() < 5 {
         return None;
     }
-    let d: u32 = parts[1].parse().ok()?;
+    let d = decimal(parts[1].as_bytes())?;
     let m = MONTHS
         .iter()
         .position(|x| x.eq_ignore_ascii_case(parts[2]))? as u32
         + 1;
-    let y: i64 = parts[3].parse().ok()?;
+    let y = decimal(parts[3].as_bytes())?;
     let mut hms = parts[4].split(':');
-    let hh: i64 = hms.next()?.parse().ok()?;
-    let mm: i64 = hms.next()?.parse().ok()?;
-    let ss: i64 = hms.next()?.parse().ok()?;
-    // each field in its range before the arithmetic (ARCH27 K8 PATTERN `P/time.rs:117`): a
-    // client's If-Modified-Since with year 999999999999 overflowed it
-    let in_range = (1..=31).contains(&d)
-        && (0..=9999).contains(&y)
-        && (0..=23).contains(&hh)
-        && (0..=59).contains(&mm)
-        && (0..=60).contains(&ss);
-    if !in_range {
+    let mut field = || hms.next().and_then(|v| decimal(v.as_bytes()));
+    let (hh, mm, ss) = (field()?, field()?, field()?);
+    if hms.next().is_some() {
         return None;
     }
-    Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss)
+    civil_seconds(i64::from(y), m, d, hh, mm, ss)
 }
 
 /// Parses a duration like `30d`, `24h`, `15m`, `90s`, or plain seconds; none for one that does
@@ -295,6 +310,81 @@ mod tests {
         assert!(parse_iso("2028-02-29T00:00:00Z").is_some(), "a leap year's day");
         assert!(parse_iso("2000-02-29T00:00:00Z").is_some(), "400 years");
         assert!(parse_iso("1900-02-29T00:00:00Z").is_none(), "100 years");
+    }
+
+    /// TESTREVIEW27 (time.rs:160): an offset is applied, the forms the callers read parse
+    /// (crt.sh without a zone, dLocal's `+0000`, S3's milliseconds, SigV4's basic form), and an
+    /// impossible date or time is none - never a neighbouring day, never a panic.
+    #[test]
+    fn an_offset_is_applied_and_an_impossible_time_is_none() {
+        let t = 1_791_255_600; // 2026-10-06T03:00:00Z
+        for s in [
+            "2026-10-06T03:00:00Z",
+            "2026-10-06T03:00:00z",
+            "2026-10-06T03:00:00.000Z",
+            "2026-10-06T03:00:00.123456789Z",
+            "2026-10-06T03:00:00",
+            "2026-10-06 03:00:00",
+            "2026-10-06T05:00:00+02:00",
+            "2026-10-06T05:00:00+0200",
+            "2026-10-06T05:00:00+02",
+            "2026-10-05T23:30:00-03:30",
+            "2026-10-06T03:00:00.000+0000",
+            "20261006T030000Z",
+            " 2026-10-06T03:00:00Z ",
+        ] {
+            assert_eq!(parse_iso(s), Some(t), "{s}");
+        }
+        assert_eq!(parse_iso("2024-02-29T00:00:00Z"), Some(1_709_164_800), "a leap day");
+        for s in [
+            "2026-02-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-10-00T00:00:00Z",
+            "2026-10-06T24:00:00Z",
+            "2026-10-06T03:60:00Z",
+            "2026-10-06T03:00:61Z",
+            "2026-10-06T03:00:00+24:00",
+            "2026-10-06T03:00:00+02:60",
+            "2026-10-06T03:00:00+2",
+            "2026-10-06T03:00:00.Z",
+            "2026-10-06T03:00:00Zjunk",
+            "2026-10-06X03:00:00Z",
+            "2026/10/06T03:00:00Z",
+            "20261306T030000Z",
+            "20260231T030000Z",
+            "2026-10-06",
+            "",
+        ] {
+            assert_eq!(parse_iso(s), None, "{s:?}");
+        }
+    }
+
+    /// TESTREVIEW27 (time.rs:160): an IMF-fixdate with a field out of range is none; day 00
+    /// underflowed in `days_from_civil` before (a panic in a debug build).
+    #[test]
+    fn an_impossible_http_date_is_none() {
+        assert_eq!(
+            parse_http_date("Tue, 06 Oct 2026 03:00:00 GMT"),
+            Some(1_791_255_600)
+        );
+        for s in [
+            "Tue, 00 Oct 2026 03:00:00 GMT",
+            "Tue, 45 Oct 2026 03:00:00 GMT",
+            "Mon, 30 Feb 2026 03:00:00 GMT",
+            "Tue, 06 Oct 2026 99:00:00 GMT",
+            "Tue, 06 Oct 2026 03:99:00 GMT",
+            "Tue, 06 Oct 2026 03:00:99 GMT",
+            "Tue, 06 Oct 2026 03:00 GMT",
+            "Tue, 06 Oct 2026 03:00:00:00 GMT",
+            "Tue, -6 Oct 2026 03:00:00 GMT",
+            "Tue, 06 Oct 99999999999 03:00:00 GMT",
+            "Tue, 06 Foo 2026 03:00:00 GMT",
+        ] {
+            assert_eq!(parse_http_date(s), None, "{s:?}");
+        }
     }
 
     #[test]
