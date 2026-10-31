@@ -103,11 +103,13 @@ pub enum Class {
     MoveSweepPending,
     MoveFrozen,
     DisksMissing,
+    S3Errors,
+    S3Latency,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 52] = [
+    pub const ALL: [Class; 54] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -160,6 +162,8 @@ impl Class {
         Class::MoveSweepPending,
         Class::MoveFrozen,
         Class::DisksMissing,
+        Class::S3Errors,
+        Class::S3Latency,
     ];
 
     /// The class's entry in the text table.
@@ -255,6 +259,17 @@ pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
+/// The window the customer-facing S3 alerts judge (ENTERPRISE27 M39): `block_stats` holds a row
+/// every 5 minutes from each block's leader.
+pub const S3_WINDOW_SECS: i64 = 15 * 60;
+/// `s3-errors`: this share (in percent) of the window's requests ended in a server error...
+pub const S3_ERROR_PERCENT: i64 = 5;
+/// ... of at least this many requests (a quiet block's single failure pages nobody).
+pub const S3_MIN_REQUESTS: i64 = 200;
+/// `s3-latency`: every sample of the window had a p99 at least this long...
+pub const S3_P99_MS: i64 = 2_000;
+/// ... and the window held at least this many samples.
+pub const S3_MIN_SAMPLES: i64 = 2;
 /// A bucket move's sweep pending this long after its freeze pages its destination block
 /// (`move-sweep-pending`): the move tries it for five minutes itself first.
 pub const MOVE_SWEEP_GRACE_SECS: i64 = 15 * 60;
@@ -286,7 +301,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 52] = [
+pub static RULES: [Rule; 54] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -963,6 +978,32 @@ pub static RULES: [Rule; 52] = [
         clear_secs: 0,
         event: true,
     },
+    Rule {
+        class: Class::S3Errors,
+        id: "s3-errors",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block} fails 5% or more of its customers' S3 requests",
+        cleared: "block {block} answers its customers' S3 requests again",
+        todo: "Uploads and downloads on this block end in server errors (5xx): customers see them now. AzCtl Health shows the block's servers; each failed request is in its node's log under azlin::request_error (its request id, operation and code). Look for a server down or out of disk, a Raft group without its leader, or Turso unreachable first.",
+        when: "over the last 15 minutes the block's leader answered at least 200 S3 requests and 5% or more of them with a server error (block_stats)",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::S3Latency,
+        id: "s3-latency",
+        severity: Severity::Warning,
+        subject: SubjectKind::Block,
+        title: "block {block} answers its customers' S3 requests slowly",
+        cleared: "block {block} answers its customers' S3 requests in time again",
+        todo: "One request in a hundred on this block has taken 2 seconds or more for 15 minutes: customers' sync slows down. AzCtl Health shows the block's servers: a slow or failing disk, a repair or rebalance moving much data, a server short of memory, or a network path dropping packets.",
+        when: "every 5-minute sample of the last 15 minutes (at least two) put the block's p99 at 2 seconds or more (block_stats)",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1166,6 +1207,34 @@ pub struct BlockFacts {
     /// The freeze time of the oldest bucket move still in its write freeze on this block (its
     /// knob names the bucket row's own block).
     pub move_frozen_since: Option<i64>,
+    /// What the block's customers saw over the last [`S3_WINDOW_SECS`]; none without a sample.
+    pub s3: Option<S3Window>,
+}
+
+/// A block's S3 answers over [`S3_WINDOW_SECS`] (`block_stats`, the leader's 5-minute samples).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct S3Window {
+    /// Requests answered.
+    pub requests: i64,
+    /// Of them, answered with a server error (5xx; a client's own errors do not count).
+    pub errors: i64,
+    /// The lowest p99 of the samples: every sample was at least this slow.
+    pub p99_min_ms: i64,
+    /// The samples in the window.
+    pub samples: i64,
+}
+
+impl S3Window {
+    /// `s3-errors`: [`S3_ERROR_PERCENT`] or more of at least [`S3_MIN_REQUESTS`] requests failed.
+    pub fn failing(&self) -> bool {
+        self.requests >= S3_MIN_REQUESTS
+            && self.errors.saturating_mul(100) >= self.requests.saturating_mul(S3_ERROR_PERCENT)
+    }
+
+    /// `s3-latency`: at least [`S3_MIN_SAMPLES`] samples, each with a p99 of [`S3_P99_MS`] or more.
+    pub fn slow(&self) -> bool {
+        self.samples >= S3_MIN_SAMPLES && self.p99_min_ms >= S3_P99_MS
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1545,6 +1614,13 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     if lasted(b.move_frozen_since, MOVE_FROZEN_SECS) {
         out.push(Alert::of_block(Class::MoveFrozen, b.id));
+    }
+    // what the block's customers see (M39): server errors, and every sample slow
+    if b.s3.is_some_and(|w| w.failing()) {
+        out.push(Alert::of_block(Class::S3Errors, b.id));
+    }
+    if b.s3.is_some_and(|w| w.slow()) {
+        out.push(Alert::of_block(Class::S3Latency, b.id));
     }
     out
 }

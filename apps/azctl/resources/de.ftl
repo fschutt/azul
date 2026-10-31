@@ -3953,6 +3953,8 @@ azctl-setup-alert-class-meta-disk-full = Die Metadaten-Platte eines Servers ist 
 azctl-setup-alert-class-operator-credential = Jemand hat Zugang zum Speicher eines Kunden angelegt
 azctl-setup-alert-class-move-sweep-pending = Ein Bucket-Umzug ist nicht fertig: seine letzten Änderungen sind noch nicht auf den neuen Servern
 azctl-setup-alert-class-move-frozen = Ein Bucket-Umzug ist stehen geblieben, während er die Schreibzugriffe des Buckets anhielt
+azctl-setup-alert-class-s3-errors = Uploads und Downloads der Kunden scheitern auf einem Block
+azctl-setup-alert-class-s3-latency = Ein Block antwortet den Kunden langsam
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)
 

@@ -200,6 +200,10 @@ fn fixture() -> Tables {
         export_nodes: rows(&["value"], vec![]),
         credentials: rows(&["at"], vec![]),
         moves: rows(&["bucket", "value", "block_id"], vec![]),
+        s3: rows(
+            &["block_id", "requests", "errors", "p99_min", "samples"],
+            vec![],
+        ),
         missing: vec![],
     }
 }
@@ -875,4 +879,32 @@ fn unreadable_conditions_are_a_problem_of_the_run() {
     let problems = conditions_problems(&t);
     assert_eq!(problems.len(), 1, "K5: {problems:?}");
     assert!(problems[0].contains("node 2"), "{problems:?}");
+}
+
+/// M39: each block's block_stats samples of the window reach its facts summed (requests, server
+/// errors), with the lowest p99 and their count; a block without a sample has none.
+#[test]
+fn m39_the_blocks_s3_samples_reach_their_facts() {
+    let mut t = fixture();
+    t.s3 = rows(
+        &["block_id", "requests", "errors", "p99_min", "samples"],
+        vec![args![1i64, 900i64, 60i64, 2_400i64, 3i64]],
+    );
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let b = |id: i64| f.blocks.iter().find(|b| b.id == id).cloned();
+    let one = b(1).expect("block 1");
+    assert_eq!(
+        one.s3,
+        Some(crate::alerts::S3Window {
+            requests: 900,
+            errors: 60,
+            p99_min_ms: 2_400,
+            samples: 3
+        })
+    );
+    assert!(one.s3.is_some_and(|w| w.failing() && w.slow()));
+    if let Some(two) = b(2) {
+        assert_eq!(two.s3, None, "no sample of block 2");
+    }
+    assert!(S3_SQL.contains("from block_stats") && S3_SQL.contains("group by block_id"));
 }

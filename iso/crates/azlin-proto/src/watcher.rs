@@ -61,6 +61,8 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 /// Every bucket move's write freeze knob with its bucket's row's block: `bucket, value, block_id`
 /// (`move-sweep-pending`, `move-frozen`; the knob is `bucket_move_freeze:<bucket>`).
 pub const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
+/// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
+pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(*) as samples from block_stats where at > ? group by block_id";
 
 /// The event kinds a node's facts read (their newest time opens a page): the [`EventKind`]s of
 /// class `Paged`, one list for the query that reads them and the facts that take them
@@ -190,6 +192,9 @@ pub struct Tables {
     pub credentials: Rows,
     /// `bucket, value, block_id`: every bucket move's freeze knob and its bucket row's block.
     pub moves: Rows,
+    /// `block_id, requests, errors, p99_min, samples`: each block's `block_stats` samples over
+    /// [`alerts::S3_WINDOW_SECS`] (M39).
+    pub s3: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -283,6 +288,8 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.credentials = rows_or_none(db, sql, args![OPERATOR_CREDENTIAL_EVENT, since], m).await?;
     // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
     t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
+    // what the blocks' customers saw (M39): the leaders' 5-minute samples of the window
+    t.s3 = rows_or_none(db, S3_SQL, args![now - alerts::S3_WINDOW_SECS], m).await?;
     Ok(t)
 }
 
@@ -501,6 +508,16 @@ pub fn facts_from(
                 survives_dc_loss: known.then_some(p.survives_datacenter_loss),
                 move_sweep_pending_since: move_since(b.id, true),
                 move_frozen_since: move_since(b.id, false),
+                s3: t
+                    .s3
+                    .iter()
+                    .find(|r| r.i64("block_id") == b.id)
+                    .map(|r| alerts::S3Window {
+                        requests: r.opt_i64("requests").unwrap_or(0),
+                        errors: r.opt_i64("errors").unwrap_or(0),
+                        p99_min_ms: r.opt_i64("p99_min").unwrap_or(0),
+                        samples: r.i64("samples"),
+                    }),
             }
         })
         .collect();

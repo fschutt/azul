@@ -1655,3 +1655,43 @@ fn a_critical_page_after_a_full_hour_is_sent() {
     assert_eq!(sent[0].class, Class::BlockDown);
     assert_eq!(due.held, 1, "the warning waits for the hour");
 }
+
+/// ENTERPRISE27 M39 (ARCH27 C49): nothing paged on what customers see. The block's leader writes
+/// its S3 requests, server errors and p99 every 5 minutes (block_stats); a block that fails 5% or
+/// more of at least 200 requests over 15 minutes pages critical, one whose every sample's p99 was
+/// 2 s or more pages a warning. A quiet block's single failure, one slow sample, or the client's
+/// own errors (not counted as errors) page nobody.
+#[test]
+fn m39_a_block_failing_or_slow_for_its_customers_pages() {
+    let w = |requests, errors, p99_min_ms, samples| {
+        Some(S3Window {
+            requests,
+            errors,
+            p99_min_ms,
+            samples,
+        })
+    };
+    let mut f = healthy(2, 1);
+    f.blocks[0].s3 = w(1_000, 49, 300, 3);
+    assert!(keys(&f).is_empty(), "4.9% of the requests: {:?}", keys(&f));
+    f.blocks[0].s3 = w(1_000, 50, 300, 3);
+    assert_eq!(keys(&f), strings(&["s3-errors:b1"]));
+    let r = Class::S3Errors.rule();
+    assert_eq!(
+        (r.severity, r.subject, r.event),
+        (Severity::Critical, SubjectKind::Block, false)
+    );
+    f.blocks[0].s3 = w(S3_MIN_REQUESTS - 1, S3_MIN_REQUESTS - 1, 300, 3);
+    assert!(keys(&f).is_empty(), "a quiet block's failures alone");
+    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS, 3);
+    assert_eq!(keys(&f), strings(&["s3-latency:b1"]));
+    assert_eq!(Class::S3Latency.rule().severity, Severity::Warning);
+    f.blocks[0].s3 = w(1_000, 0, S3_P99_MS - 1, 3);
+    assert!(keys(&f).is_empty(), "one sample under 2 s");
+    f.blocks[0].s3 = w(1_000, 0, 9_000, 1);
+    assert!(keys(&f).is_empty(), "a single slow sample");
+    f.blocks[0].s3 = w(1_000, 100, 9_000, 3);
+    assert_eq!(keys(&f), strings(&["s3-errors:b1", "s3-latency:b1"]));
+    f.blocks[0].s3 = None;
+    assert!(keys(&f).is_empty(), "no sample says nothing");
+}
