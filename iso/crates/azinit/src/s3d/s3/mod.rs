@@ -2154,7 +2154,7 @@ impl Front {
                 MapAnswer::Serve => {}
             }
         }
-        let skewed = signed_at(&req).is_some_and(|at| skewed(at, now()));
+        let skewed = signed_at(&req).is_some_and(|(at, presigned)| skewed(at, now(), presigned));
         let mut resp = self.0.call(req).await?;
         let refused = matches!(resp.status().as_u16(), 401 | 403);
         if refused && skewed && !resp.headers().contains_key("x-azlin-error") {
@@ -2180,24 +2180,35 @@ impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
     }
 }
 
-/// When a SigV4 request says it was signed: its `x-amz-date` header, or a presigned URL's
-/// `X-Amz-Date`.
-fn signed_at<B>(req: &http::Request<B>) -> Option<i64> {
+/// When a SigV4 request says it was signed, and whether it is a presigned link: its
+/// `x-amz-date` header, or a presigned URL's `X-Amz-Date`.
+fn signed_at<B>(req: &http::Request<B>) -> Option<(i64, bool)> {
     if let Some(v) = req.headers().get("x-amz-date") {
-        return v.to_str().ok().and_then(azlin_proto::time::parse_iso);
+        return v
+            .to_str()
+            .ok()
+            .and_then(azlin_proto::time::parse_iso)
+            .map(|at| (at, false));
     }
     req.uri()
         .query()?
         .split('&')
         .find_map(|kv| kv.strip_prefix("X-Amz-Date="))
         .and_then(azlin_proto::time::parse_iso)
+        .map(|at| (at, true))
 }
 
 /// Whether a request signed at `at` is past the skew the front allows at `now`, the check s3s
-/// refuses it with (`RequestTimeTooSkewed`).
-fn skewed(at: i64, now: i64) -> bool {
+/// refuses it with (`RequestTimeTooSkewed`): either way for a request signed in its headers; for
+/// a presigned link only a date in the future, as s3s checks it (an old link is refused for its
+/// expiry or its scope, never for a clock: TESTREVIEW27 front_tests.rs:201).
+fn skewed(at: i64, now: i64, presigned: bool) -> bool {
     let allowed = u64::from(s3_config().presigned_url_max_skew_time_secs);
-    now.abs_diff(at) > allowed
+    if presigned {
+        at > now && at.abs_diff(now) > allowed
+    } else {
+        now.abs_diff(at) > allowed
+    }
 }
 
 struct RecvStream {

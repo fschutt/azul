@@ -373,6 +373,38 @@ async fn a_put_or_a_part_over_5_gib_is_refused_before_its_body() {
     assert!(5u64 << 30 < raft_cap, "5 GiB fits in one entry");
 }
 
+/// TESTREVIEW27 (front_tests.rs:201): an old presigned link refused for another reason (its
+/// expiry, its scope) is not named `clock_skew`: s3s refuses a presigned link for the clock only
+/// when it is dated in the future. Before the fix the front took |now - X-Amz-Date| for links
+/// too, so a link signed an hour ago with a 10-minute expiry was told to check its clock.
+#[test]
+fn an_old_presigned_link_refused_for_another_reason_is_not_named_clock_skew() {
+    let now = 1_800_000_000;
+    assert!(
+        !super::skewed(now - 3600, now, true),
+        "an hour-old presigned link is named clock_skew"
+    );
+    assert!(super::skewed(now + 901, now, true), "a link dated in the future is");
+    assert!(
+        super::skewed(now - 3600, now, false),
+        "setup: a request signed in its headers an hour ago is"
+    );
+    let date = azlin_proto::time::amz_date(now - 3600);
+    let link = http::Request::builder()
+        .uri(format!(
+            "/drive-a/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date={date}&X-Amz-Expires=600"
+        ))
+        .body(())
+        .unwrap();
+    assert_eq!(super::signed_at(&link), Some((now - 3600, true)));
+    let header = http::Request::builder()
+        .uri("/drive-a/k")
+        .header("x-amz-date", date.as_str())
+        .body(())
+        .unwrap();
+    assert_eq!(super::signed_at(&header), Some((now - 3600, false)));
+}
+
 /// TESTREVIEW27 (front_tests.rs:132): skew was tried at -16 minutes only. The front's own line
 /// and s3s's are the same: 900 s either way is in, 901 s out, a request dated in the future
 /// too; past it s3s answers RequestTimeTooSkewed and the front names `clock_skew`.
@@ -380,13 +412,14 @@ async fn a_put_or_a_part_over_5_gib_is_refused_before_its_body() {
 async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_is_named_clock_skew(
 ) {
     let now = crate::util::now();
-    assert!(!super::skewed(now - 900, now) && !super::skewed(now + 900, now));
-    assert!(super::skewed(now - 901, now) && super::skewed(now + 901, now));
+    assert!(!super::skewed(now - 900, now, false) && !super::skewed(now + 900, now, false));
+    assert!(super::skewed(now - 901, now, false) && super::skewed(now + 901, now, false));
     // K8 PATTERN: the ends of the range are skewed, never a wrapped difference. -1 - i64::MAX
     // is i64::MIN, whose abs() the old `now.saturating_sub(at).abs()` overflowed on (a panic in
     // a debug build, i64::MIN - never skewed - in a release one; TESTREVIEW27 report 6)
-    assert!(super::skewed(i64::MIN, now) && super::skewed(i64::MAX, now));
-    assert!(super::skewed(i64::MAX, -1) && super::skewed(i64::MIN, 1));
+    assert!(super::skewed(i64::MIN, now, false) && super::skewed(i64::MAX, now, false));
+    assert!(super::skewed(i64::MAX, -1, false) && super::skewed(i64::MIN, 1, false));
+    assert!(super::skewed(i64::MAX, now, true) && !super::skewed(i64::MIN, now, true));
     let (svc, _) = front(super::s3_config());
     let f = super::Front(svc, None);
     let list = [("list-type", "2")];
