@@ -2550,6 +2550,62 @@ mod tests {
         assert!(fresh.snap.block.is_some(), "nothing newer known");
     }
 
+    /// TESTREVIEW27 (report 5): the replay check was tried on `snap.block` only; the cluster's
+    /// other blocks (`cluster_blocks`, R03) are its second caller. After block 2's rekey, its
+    /// older signed row put back in `cluster_blocks` is refused and listed, beside a current
+    /// `snap.block`; block 2's current row keeps counting.
+    #[test]
+    fn a_cluster_block_row_whose_box_key_a_rekey_replaced_is_a_replay() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let with_other = |key: &str| {
+            let own = block();
+            let other = Block {
+                id: 2,
+                name: "b2".into(),
+                box_pubkey: key.into(),
+                ..block()
+            };
+            let mut snap = ControlSnapshot {
+                block: Some(own.clone()),
+                cluster_blocks: vec![crate::control::ClusterBlock {
+                    block: other.clone(),
+                    key_sealed: None,
+                }],
+                ..Default::default()
+            };
+            snap.sigs
+                .insert(block_key(own.id), sig(&m0, block_msg(&own), 0));
+            snap.sigs
+                .insert(block_key(other.id), sig(&m0, block_msg(&other), 0));
+            snap
+        };
+        let ids = |v: &Verified| -> Vec<i64> {
+            v.snap.cluster_blocks.iter().map(|c| c.block.id).collect()
+        };
+        let first = verify_snapshot(with_other("old-key"), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(ids(&first), vec![2]);
+        let rekeyed = verify_snapshot(with_other("new-key"), &t, &first.sticky, &policy(T0));
+        assert_eq!(ids(&rekeyed), vec![2], "the rekey's row");
+        let replay = verify_snapshot(with_other("old-key"), &t, &rekeyed.sticky, &policy(T0));
+        assert!(
+            ids(&replay).is_empty(),
+            "block 2's older signed row (a key a fenced node holds) put back in cluster_blocks"
+        );
+        assert!(
+            replay.snap.block.is_some(),
+            "the own block's row is current"
+        );
+        assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+        assert!(
+            replay.refused[0].contains("block 2"),
+            "{:?}",
+            replay.refused
+        );
+        let again = verify_snapshot(with_other("new-key"), &t, &replay.sticky, &policy(T0));
+        assert_eq!(ids(&again), vec![2], "the current row still counts");
+    }
+
     #[test]
     fn a_take_away_row_counts_signed_or_not_and_a_signed_one_outlives_its_row() {
         let m0 = master(0, 1);
