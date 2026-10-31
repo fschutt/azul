@@ -63,7 +63,9 @@ pub fn step() -> SetupStep {
 #[must_use]
 pub fn key_status(here: Option<u32>, db: Option<u32>, reachable: bool) -> StepStatus {
     match (here, db) {
-        (Some(h), Some(d)) if h >= d => StepStatus::done(t_args("azctl-setup-mapkey-done", &[("gen", Arg::from(h))])),
+        (Some(h), Some(d)) if h == d => StepStatus::done(t_args("azctl-setup-mapkey-done", &[("gen", Arg::from(h))])),
+        // a generation the database does not vouch for: the servers do not trust it (K3-5)
+        (Some(h), Some(d)) if h > d => StepStatus::to_do(t("azctl-setup-mapkey-not-in-db")),
         (Some(h), Some(d)) => StepStatus::to_do(t_args(
             "azctl-setup-mapkey-older",
             &[("gen", Arg::from(h)), ("db", Arg::from(d))],

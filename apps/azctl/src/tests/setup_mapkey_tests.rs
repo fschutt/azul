@@ -26,3 +26,15 @@ fn making_and_replacing_the_key_are_planned() {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     assert_eq!(SetupCall::of_args(&words[1..]), Some(replace));
 }
+
+/// K3-5: this computer's key ahead of the database (a rotation whose publish did not happen, or
+/// a database restored to an older generation) is no done key: the servers trust only what the
+/// database vouches for.
+#[test]
+fn k3_5_a_key_the_database_does_not_vouch_for_is_not_done() {
+    crate::l10n::in_english();
+    let ahead = key_status(Some(3), Some(2), true);
+    assert_eq!(ahead.state, StepState::ToDo, "{}", ahead.detail);
+    assert!(ahead.detail.contains("does not know"), "{}", ahead.detail);
+    assert_eq!(key_status(Some(2), Some(2), true).state, StepState::Done);
+}
