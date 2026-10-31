@@ -295,9 +295,29 @@ pub fn state_dir() -> PathBuf {
 /// The repository root (the directory holding `iso/Cargo.toml`), found from the current dir or the binary.
 pub fn workspace_root() -> Option<PathBuf> {
     let mut candidates = vec![std::env::current_dir().ok()?];
+    // the tree this binary was built from, while it is there: an AzCtl started from the Finder
+    // (cwd /) whose binary sits in a shared target directory found the main checkout through its
+    // own path, a tree that need not match it (INTEGRATE27: the Workers then failed to build)
+    candidates.push(build_tree());
     if let Ok(exe) = std::env::current_exe() {
         candidates.push(exe);
     }
+    root_of(&candidates)
+}
+
+/// The checkout this azctl was compiled from (`iso/crates/azctl` is its manifest's folder).
+pub fn build_tree() -> PathBuf {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .ancestors()
+        .nth(3)
+        .unwrap_or(manifest)
+        .to_path_buf()
+}
+
+/// The first checkout (a folder with `iso/PLAN.md`) at or above one of `candidates`, in their
+/// order.
+pub fn root_of(candidates: &[PathBuf]) -> Option<PathBuf> {
     for start in candidates {
         let mut p = Some(start.as_path());
         while let Some(d) = p {
@@ -3039,6 +3059,47 @@ mod db_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// INTEGRATE27: AzCtl started from the Finder (cwd `/`) found its checkout through the
+    /// binary's own path, the main checkout under the shared target directory, which need not be
+    /// the tree it was built from; the local stack then built that tree's Workers. The tree the
+    /// binary was built from comes before the binary's path, and the working directory first.
+    #[test]
+    fn the_checkout_is_the_working_directory_s_then_the_build_tree_then_the_binary_s() {
+        let checkout = |root: &std::path::Path| {
+            std::fs::create_dir_all(root.join("iso")).unwrap();
+            std::fs::write(root.join("iso").join("PLAN.md"), "plan").unwrap();
+            root.to_path_buf()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let built = checkout(&t.path().join("worktree"));
+        let main = checkout(&t.path().join("main"));
+        let exe = main.join("target").join("release").join("AzCtl");
+        let cwd_none = t.path().join("elsewhere");
+        std::fs::create_dir_all(&cwd_none).unwrap();
+        // started from the Finder: the build tree, not the main checkout the binary sits in
+        let got = root_of(&[
+            cwd_none.clone(),
+            built.join("iso/crates/azctl"),
+            exe.clone(),
+        ]);
+        assert_eq!(got, Some(built.clone()));
+        // the build tree removed since: the binary's own checkout, as before
+        let gone = t.path().join("removed").join("iso/crates/azctl");
+        assert_eq!(
+            root_of(&[cwd_none.clone(), gone, exe.clone()]),
+            Some(main.clone())
+        );
+        // started in a checkout: that one
+        let inside = main.join("iso").join("crates");
+        assert_eq!(root_of(&[inside, built.clone(), exe]), Some(main));
+        // this build's own tree is three folders above its manifest
+        assert!(build_tree()
+            .join("iso")
+            .join("crates")
+            .join("azctl")
+            .exists());
+    }
 
     /// A part whose process ended before it answered is waited for no longer: a Worker whose
     /// runtime did not start leaves wrangler ended and its port silent, and the stack's start
