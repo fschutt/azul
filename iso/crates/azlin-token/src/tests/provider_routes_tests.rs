@@ -671,78 +671,6 @@ fn an_event_seen_before_changes_nothing() {
     assert!(written.is_empty(), "a seen event wrote: {written:#?}");
 }
 
-/// A server with both providers on `db`, its providers' APIs answering nothing.
-fn server_on(db: Scripted) -> Service<Scripted> {
-    let http = Api {
-        answers: vec![],
-        seen: Seen::default(),
-    };
-    let list = Providers::build(keys(), false, BASE).expect("the providers");
-    crate::price_tests::priced_on(db).with_providers(list, Some(Box::new(http)))
-}
-
-/// K2-17: a webhook whose apply failed is applied at the provider's retry, and once. Its id was
-/// noted before the apply: the approval's write refused (a Turso error) and the forget after it
-/// refused too (the same outage) left the id behind, and every retry for 8 days was answered
-/// "duplicate": the payment was never booked. Here the database keeps the event ids, as Turso
-/// does, across three deliveries of one event.
-#[test]
-fn k2_17_a_webhook_whose_apply_failed_is_applied_once_at_the_provider_s_retry() {
-    const APPROVE: &str = "update checkouts set status = 'approved'";
-    let pending = row("pending", "stripe", "card", false);
-    let mut answers = vec![
-        ("where provider = ? and provider_ref", vec![pending.clone()]),
-        ("select * from checkouts where id", vec![pending]),
-    ];
-    answers.extend(priced_answers(&[(decided(1, 0), true)]));
-    let db = Scripted::new(answers)
-        .remembering_webhook_ids()
-        .fail_at(APPROVE, 1)
-        .fail_containing("delete from webhook_events where event_id");
-    let probe = db.probe();
-    let svc = server_on(db);
-    let deliver = || ready(svc.handle(stripe_hook("checkout.session.completed", completed()), T0));
-    let approvals = || {
-        probe
-            .applied()
-            .iter()
-            .filter(|s| s.starts_with(APPROVE))
-            .count()
-    };
-    let first = deliver();
-    assert_eq!(first.status, 503, "{}", body_of(&first));
-    // the fault fired: the approval was tried, and refused; the event is not noted as seen
-    assert!(probe.seen().iter().any(|s| s.starts_with(APPROVE)));
-    assert_eq!(approvals(), 0);
-    let noted: Vec<String> = probe
-        .applied()
-        .into_iter()
-        .filter(|s| s.contains("into webhook_events"))
-        .collect();
-    assert!(
-        noted.is_empty(),
-        "a failed apply noted its event: {noted:?}"
-    );
-    // the provider's retry is applied, not taken as a duplicate
-    let retry = deliver();
-    let body = body_of(&retry);
-    assert_eq!(
-        (retry.status, body["applied"].as_i64()),
-        (200, Some(1)),
-        "{body}"
-    );
-    assert_eq!(approvals(), 1);
-    // the next retry is the duplicate: the approval stays applied once
-    let again = deliver();
-    let body = body_of(&again);
-    assert_eq!(
-        (again.status, body["duplicates"].as_i64()),
-        (200, Some(1)),
-        "{body}"
-    );
-    assert_eq!(approvals(), 1);
-}
-
 #[test]
 fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
     let approved = row("approved", "stripe", "card", false);
@@ -2574,72 +2502,6 @@ fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kep
     }
 }
 
-/// K2-17, a GoCardless batch: three payments of a monthly plan confirmed in one delivery, the
-/// second one's booking refused. The delivery answers 503 and GoCardless sends the batch again:
-/// the first payment is not booked twice, the second and the third are booked. With the event
-/// ids noted before the apply, the second was a "duplicate" at every retry.
-#[test]
-fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at_its_retry() {
-    const BOOK: &str = "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)";
-    let plan = row("approved", "gocardless", "sepa_debit", true);
-    let mut answers = vec![("where provider = ? and provider_ref", vec![plan])];
-    answers.extend(priced_answers(&[(decided(1, 0), true)]));
-    let db = Scripted::new(answers)
-        .remembering_webhook_ids()
-        .fail_at(BOOK, 2)
-        .fail_containing("delete from webhook_events where event_id");
-    let probe = db.probe();
-    let svc = server_on(db);
-    let created = azlin_proto::time::rfc3339(T0 - 5);
-    let events: Vec<Value> = ["PM1", "PM2", "PM3"]
-        .iter()
-        .map(|pm| {
-            json!({"id": format!("EV_{pm}"), "created_at": created, "resource_type": "payments",
-                   "action": "confirmed", "links": {"payment": pm},
-                   "resource_metadata": {"provider_ref": REF}})
-        })
-        .collect();
-    let body = serde_json::to_vec(&json!({ "events": events })).unwrap();
-    let deliver = || {
-        let hook = Request {
-            headers: vec![(
-                "Webhook-Signature".into(),
-                gocardless::sign("gc-routes", &body),
-            )],
-            body: body.clone(),
-            ..post("/v1/webhook/gocardless", "")
-        };
-        ready(svc.handle(hook, T0))
-    };
-    let booked = || {
-        probe
-            .applied()
-            .iter()
-            .filter(|s| s.starts_with(BOOK))
-            .count()
-    };
-    let first = deliver();
-    assert_eq!(first.status, 503, "{}", body_of(&first));
-    // the fault fired on the second payment: the first is booked, the third not reached
-    assert_eq!(
-        probe.seen().iter().filter(|s| s.starts_with(BOOK)).count(),
-        2
-    );
-    assert_eq!(booked(), 1);
-    let retry = deliver();
-    let reply = body_of(&retry);
-    assert_eq!(
-        (
-            retry.status,
-            reply["applied"].as_i64(),
-            reply["duplicates"].as_i64()
-        ),
-        (200, Some(2), Some(1)),
-        "{reply}"
-    );
-    assert_eq!(booked(), 3, "each payment booked once");
-}
-
 /// A monthly plan's stored checkout debited from mandate `MD1`.
 fn plan_on_mandate() -> Row {
     let mut plan = row("approved", "stripe", "sepa_debit", true);
@@ -2815,14 +2677,29 @@ fn stripe_event(id: &str, kind: &str, object: Value) -> Request {
 }
 
 /// Checkout `ck_routes` of [`REF`] at stripe: `status`, a monthly plan (599 cents a month) or
-/// prepaid (5999), in euros.
-fn checkout_row(db: &crate::sqlite_db::Sqlite, status: &str, recurring: bool) {
+/// prepaid (5999), in euros, with its app's claim key (CLAIM CONTRACT v1): the claim secret
+/// that opens its sealed signup.
+fn checkout_row(db: &crate::sqlite_db::Sqlite, status: &str, recurring: bool) -> [u8; 32] {
+    checkout_at(db, "stripe", "card", status, recurring)
+}
+
+/// [`checkout_row`] at `provider`, paid by `method` there.
+fn checkout_at(
+    db: &crate::sqlite_db::Sqlite,
+    provider: &str,
+    method: &str,
+    status: &str,
+    recurring: bool,
+) -> [u8; 32] {
     let (months, amount) = if recurring { (1, 599) } else { (12, 5999) };
+    let (secret, public) = azlin_proto::claim::generate();
     db.exec(&format!(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', 'stripe', '{REF}', 'card', {})",
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', '{provider}', '{REF}', '{method}', {}, '{}')",
         T0 - 86_400,
-        i64::from(recurring)
+        i64::from(recurring),
+        azlin_proto::b64(&public)
     ));
+    secret
 }
 
 fn months_of(db: &crate::sqlite_db::Sqlite) -> Option<String> {
@@ -3096,4 +2973,212 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
     );
     let gross = db.column("select sum(gross_cents) from tax_journal");
     assert_eq!(gross[0].as_deref(), Some("0"), "the money went back");
+}
+
+// ---- K2-17 on Turso's SQL: an effect that failed is applied at the provider's retry, once ----
+
+/// Pool drive `d_x` of the 1 TB tier in slot `p_1`, sealed by the test master on the day of
+/// `T0`: the drive an approval hands out.
+fn pool_slot(db: &crate::sqlite_db::Sqlite) {
+    let day = T0.div_euclid(86_400);
+    crate::sqlite_db::seed_drive(db, "active", crate::pool::pool_period_until(day), T0);
+    db.exec("update drives set tier = '1TB' where id = 'd_x'");
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let key = crate::pool::pool_key(&master);
+    let sealed = crate::pool::seal_slot(&key, "p_1", "d_x", crate::sqlite_db::TOKEN);
+    db.exec(&format!(
+        "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(1, 'p_1', '1TB', 0, '{sealed}', {day})"
+    ));
+}
+
+/// The drive the sealed signup of `ck_routes` hands to the app holding `secret`.
+fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> Value {
+    let sealed = db.column("select sealed from signup_handoff where checkout_id = 'ck_routes'");
+    let sealed = sealed[0].clone().expect("a sealed signup");
+    let plain = azlin_proto::claim::open(secret, "ck_routes", &sealed).expect("it opens");
+    serde_json::from_slice(&plain).expect("the signup")
+}
+
+/// TESTREVIEW27 (provider_routes_tests.rs:690), ARCH27 K2-17 with a claim key: the approval that
+/// hands out a pool drive fails at its sealed signup. Nothing of it stays - the drive is back in
+/// the pool, no note, no sale, the checkout pending with its claim key - and the provider's retry
+/// hands out one drive, books one sale and spends the one slot; the next delivery is a duplicate.
+/// Before, only a checkout without a claim key (approved without a drive) was redelivered.
+#[test]
+fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_retry() {
+    let (svc, db) = sqlite_server();
+    let secret = checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.fail_once("insert into signup_handoff");
+    let deliver = |at: i64| {
+        ready(svc.handle(
+            stripe_event("evt_paid", "checkout.session.completed", completed()),
+            at,
+        ))
+    };
+    let r = deliver(T0);
+    assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
+    let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
+    assert_eq!(status().as_deref(), Some("pending"));
+    let tried = db.sent.lock().unwrap().iter().any(|s| s.starts_with("insert into signup_handoff"));
+    assert!(tried, "the approval reached its sealed signup, where it failed");
+    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
+    assert_eq!(
+        db.count("from webhook_events"),
+        0,
+        "no note without its effect"
+    );
+    assert_eq!(db.count("from payment_events"), 0, "no sale");
+    assert_eq!(db.count("from drive_pool"), 1, "the drive is back in the pool");
+    assert_eq!(
+        db.count("from drive_pool where slot = 'p_1'"),
+        0,
+        "under a new slot"
+    );
+    assert_eq!(
+        db.count("from checkouts where id = 'ck_routes' and claim_key is not null"),
+        1,
+        "the claim key stays for the retry"
+    );
+    // the provider's retry
+    let r = deliver(T0 + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(status().as_deref(), Some("approved"));
+    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "the pool's drive");
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "one sale");
+    assert_eq!(db.count("from drive_pool"), 0, "its one slot spent");
+    assert_eq!(db.count("from webhook_events where event_id = 'stripe:evt_paid'"), 1);
+    // the next delivery is a duplicate and hands out nothing more
+    let r = deliver(T0 + 120);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
+    assert_eq!(db.count("from signup_handoff"), 1);
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+}
+
+/// A Stripe refund (`re_1`) of all of `ck_routes`'s payment.
+fn refund() -> Value {
+    json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+           "metadata": {"provider_ref": REF}, "status": "succeeded"})
+}
+
+/// A Stripe dispute (`du_1`) of all of `ck_routes`'s payment: it names the PaymentIntent only,
+/// which the approval linked to the checkout.
+fn dispute() -> Value {
+    json!({"id": "du_1", "object": "dispute", "amount": 5999, "payment_intent": "pi_w1",
+           "charge": "ch_1", "currency": "eur", "reason": "fraudulent", "status": "needs_response"})
+}
+
+/// ARCH27 K2-17 for a reversal (TESTREVIEW27 provider_routes_tests.rs:690): a refund or a
+/// chargeback whose write failed - at its row, or at the status after it - leaves nothing, not
+/// even its note; the provider's retry records it once and reverses the checkout, and the next
+/// delivery is a duplicate. Before, only approvals were redelivered in a test.
+#[test]
+fn k2_17_a_refund_or_a_chargeback_whose_write_failed_is_recorded_once_at_the_retry() {
+    for (kind, event, object, fault) in [
+        (
+            "refund",
+            "refund.created",
+            refund(),
+            REVERSAL_INSERT,
+        ),
+        (
+            "chargeback",
+            "charge.dispute.created",
+            dispute(),
+            "update checkouts set status = 'reversed'",
+        ),
+    ] {
+        let (svc, db) = sqlite_server();
+        checkout_row(&db, "approved", false);
+        db.exec(&format!(
+            "insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', 'pi_w1', 'ck_routes', {})",
+            T0.div_euclid(86_400)
+        ));
+        db.exec(&format!(
+            "insert into payment_events(at, checkout_id, kind, amount_cents) values({}, 'ck_routes', 'paid', 5999)",
+            T0 - 86_400
+        ));
+        db.fail_once(fault);
+        let deliver = |at: i64| ready(svc.handle(stripe_event("evt_back", event, object.clone()), at));
+        let r = deliver(T0);
+        assert!(r.status >= 500, "{kind}: refused, for a retry: {}", body_of(&r));
+        let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
+        let back = format!("from payment_events where kind = '{kind}'");
+        assert_eq!(db.count(&back), 0, "{kind}: nothing of the failed write");
+        assert_eq!(status().as_deref(), Some("approved"), "{kind}");
+        assert_eq!(db.count("from webhook_events"), 0, "{kind}: no note");
+        let r = deliver(T0 + 60);
+        assert_eq!(r.status, 200, "{kind}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["applied"], 1, "{kind}: {}", body_of(&r));
+        assert_eq!(db.count(&back), 1, "{kind}: recorded once");
+        assert_eq!(status().as_deref(), Some("reversed"), "{kind}");
+        let r = deliver(T0 + 120);
+        assert_eq!(body_of(&r)["duplicates"], 1, "{kind}: {}", body_of(&r));
+        assert_eq!(db.count(&back), 1, "{kind}: still once");
+    }
+}
+
+/// K2-17, a GoCardless batch on Turso's SQL (TESTREVIEW27: moved from the script, whose memory
+/// of event ids kept only the note after the apply): three payments of a monthly plan confirmed
+/// in one delivery, the second one's booking failed. The delivery answers 503 and GoCardless
+/// sends the batch again: the first payment (noted in its own transaction) is a duplicate, the
+/// second and the third are booked - each payment once, three months more.
+#[test]
+fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at_its_retry() {
+    const BOOK: &str = "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)";
+    let (svc, db) = sqlite_server();
+    checkout_at(&db, "gocardless", "sepa_debit", "approved", true);
+    db.fail_nth(BOOK, 2);
+    let created = azlin_proto::time::rfc3339(T0 - 5);
+    let events: Vec<Value> = ["PM1", "PM2", "PM3"]
+        .iter()
+        .map(|pm| {
+            json!({"id": format!("EV_{pm}"), "created_at": created, "resource_type": "payments",
+                   "action": "confirmed", "links": {"payment": pm},
+                   "resource_metadata": {"provider_ref": REF}})
+        })
+        .collect();
+    let body = serde_json::to_vec(&json!({ "events": events })).unwrap();
+    let deliver = || {
+        let hook = Request {
+            headers: vec![(
+                "Webhook-Signature".into(),
+                gocardless::sign("gc-routes", &body),
+            )],
+            body: body.clone(),
+            ..post("/v1/webhook/gocardless", "")
+        };
+        ready(svc.handle(hook, T0))
+    };
+    let paid = |pm: &str| {
+        db.count(&format!(
+            "from payment_events where kind = 'paid' and provider_ref = '{pm}'"
+        ))
+    };
+    let first = deliver();
+    assert_eq!(first.status, 503, "{}", body_of(&first));
+    assert_eq!((paid("PM1"), paid("PM2"), paid("PM3")), (1, 0, 0));
+    assert_eq!(months_of(&db).as_deref(), Some("2"));
+    assert_eq!(db.count("from webhook_events"), 1, "the first payment's note alone");
+    let retry = deliver();
+    let reply = body_of(&retry);
+    assert_eq!(
+        (
+            retry.status,
+            reply["applied"].as_i64(),
+            reply["duplicates"].as_i64()
+        ),
+        (200, Some(2), Some(1)),
+        "{reply}"
+    );
+    assert_eq!(
+        (paid("PM1"), paid("PM2"), paid("PM3")),
+        (1, 1, 1),
+        "each payment booked once"
+    );
+    assert_eq!(months_of(&db).as_deref(), Some("4"), "three months more");
+    assert_eq!(db.count("from webhook_events"), 3);
 }

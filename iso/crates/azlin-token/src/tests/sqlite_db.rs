@@ -24,8 +24,9 @@ pub(crate) struct Sqlite {
     conn: Arc<Mutex<rusqlite::Connection>>,
     pub sent: Arc<Mutex<Vec<String>>>,
     /// The statements containing one of these fail as a database failure would (the
-    /// transaction they are in rolls back), each once.
-    faults: Arc<Mutex<Vec<String>>>,
+    /// transaction they are in rolls back), each once: after the number of matching statements
+    /// it lets pass first.
+    faults: Arc<Mutex<Vec<(String, usize)>>>,
     /// Another writer's statements, run (and committed) right before the first request that
     /// sends a statement containing the needle: the write a test interleaves between one
     /// request's read and its write. Each once.
@@ -80,7 +81,14 @@ impl Sqlite {
 
     /// The next statement containing `needle` fails (once).
     pub(crate) fn fail_once(&self, needle: &str) {
-        self.faults.lock().unwrap().push(needle.to_string());
+        self.fail_nth(needle, 1);
+    }
+
+    /// The `nth` statement (from 1) containing `needle` from now on fails (once): a batch's
+    /// second event, a request's second write of one kind.
+    pub(crate) fn fail_nth(&self, needle: &str, nth: usize) {
+        let pass = nth.saturating_sub(1);
+        self.faults.lock().unwrap().push((needle.to_string(), pass));
     }
 
     /// Runs `sql` directly (a test's own rows), panicking on an error.
@@ -121,10 +129,14 @@ impl Sqlite {
             .unwrap_or_else(|| panic!("{sql}: no count"))
     }
 
-    /// The fault `sql` meets, taken once.
+    /// The fault `sql` meets, taken once (a fault still letting statements pass counts this one).
     fn fault(&self, sql: &str) -> bool {
         let mut faults = self.faults.lock().unwrap();
-        match faults.iter().position(|f| sql.contains(f.as_str())) {
+        match faults.iter().position(|(f, _)| sql.contains(f.as_str())) {
+            Some(i) if faults[i].1 > 0 => {
+                faults[i].1 -= 1;
+                false
+            }
             Some(i) => {
                 faults.remove(i);
                 true
@@ -411,4 +423,10 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     assert!(failed.is_err(), "the injected fault fires once");
     ready(svc.db.execute("update t set v = 6", vec![])).unwrap();
     assert_eq!(db.count("from t where v = 6"), 1);
+    // the second matching statement fails, the first and the third run
+    db.fail_nth("update t", 2);
+    ready(svc.db.execute("update t set v = 7", vec![])).unwrap();
+    assert!(ready(svc.db.execute("update t set v = 8", vec![])).is_err());
+    ready(svc.db.execute("update t set v = 9", vec![])).unwrap();
+    assert_eq!(db.count("from t where v = 9"), 1);
 }

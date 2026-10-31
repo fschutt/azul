@@ -413,6 +413,42 @@ fn a_retried_cash_activation_credits_the_checkout_once() {
     );
 }
 
+/// K2-17, the dev provider's webhook (`/v1/webhook/provider`, its own copy of the dedupe), on
+/// Turso's SQL (TESTREVIEW27 cash_tests.rs:328: moved from the script, whose memory of event ids
+/// kept only the note after the apply): a `paid` event whose approval failed is booked at the
+/// retry, and once - its note went with the failed transaction - and the next delivery is a
+/// duplicate. Before (the id noted before the apply), every retry was a "duplicate" and the
+/// money was never booked.
+#[test]
+fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_its_retry() {
+    let (svc, db) = sqlite_service();
+    svc.cfg.lock().unwrap().webhook_secret = Some(SECRET.into());
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('ck_1', '1TB', '{}', 12, 1188, 'DE', 190, '{}', {}, 'EUR')",
+        crate::cash::METHOD,
+        crate::cash::AWAITING,
+        T - DAY
+    ));
+    db.fail_once("update checkouts set status = 'approved'");
+    let deliver = |at: i64| {
+        let event = provider_event("cash-ck_1", "paid", 1188, crate::cash::METHOD, T - 5, SECRET);
+        ready(svc.handle(event, at))
+    };
+    let r = deliver(T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(status(&db).as_deref(), Some(crate::cash::AWAITING));
+    assert_eq!(db.count("from payment_events"), 0, "nothing booked");
+    assert_eq!(db.count("from webhook_events"), 0, "no note");
+    let r = deliver(T + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_ne!(body_of(&r)["duplicate"], true, "{}", body_of(&r));
+    assert_eq!(status(&db).as_deref(), Some("approved"));
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+    let r = deliver(T + 120);
+    assert_eq!(body_of(&r)["duplicate"], true, "{}", body_of(&r));
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1, "booked once");
+}
+
 /// RF5 (ARCH27 K2 PATTERN, the Worker tick): one tick at a time across the token server's
 /// isolates. While another isolate holds the tick's lease, a tick does nothing - here the account
 /// policy's step to read-only waits - and once that lease is given back the next tick takes it.

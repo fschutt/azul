@@ -320,46 +320,6 @@ fn the_tiers_name_cash_as_a_method_only_where_the_server_takes_it() {
     assert!(methods(&svc).contains(&json!(METHOD)));
 }
 
-/// K2-17, the dev provider's webhook (`/v1/webhook/provider`, its own copy of the dedupe): a
-/// `paid` event whose booking failed is booked at the retry, and once. It noted the event id
-/// before booking it, and a failed forget after a failed booking left the id behind: every
-/// retry was answered "duplicate" and the money never booked.
-#[test]
-fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_its_retry() {
-    const APPROVE: &str = "update checkouts set status = 'approved'";
-    let id = checkout_id();
-    let db = crate::tests::Scripted::new(vec![(
-        "from checkouts where id",
-        vec![cash_row(&id, AWAITING)],
-    )])
-    .remembering_webhook_ids()
-    .fail_at(APPROVE, 1)
-    .fail_containing("delete from webhook_events where event_id");
-    let probe = db.probe();
-    let svc = crate::tests::service_on(db);
-    svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
-    let deliver = || ready(svc.handle(paid_event(&id, 1000, "whsec_cash"), T));
-    let booked = || {
-        probe
-            .applied()
-            .iter()
-            .filter(|s| s.starts_with("insert into payment_events") && s.contains("'paid'"))
-            .count()
-    };
-    let first = deliver();
-    assert_eq!(first.status, 503, "{}", body_of(&first));
-    // the fault fired: the approval was tried, and refused with its booking
-    assert!(probe.seen().iter().any(|s| s.starts_with(APPROVE)));
-    assert_eq!(booked(), 0);
-    let retry = deliver();
-    assert_eq!(retry.status, 200, "{}", body_of(&retry));
-    assert_ne!(body_of(&retry)["duplicate"], true, "{}", body_of(&retry));
-    assert_eq!(booked(), 1);
-    let again = deliver();
-    assert_eq!(body_of(&again)["duplicate"], true, "{}", body_of(&again));
-    assert_eq!(booked(), 1);
-}
-
 /// TESTREVIEW27 (cash_tests.rs:267): the edge of the 60 days. A cash checkout paid a second
 /// before its end is activated; at its end it is expired.
 #[test]

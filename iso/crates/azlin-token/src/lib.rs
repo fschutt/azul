@@ -1570,9 +1570,6 @@ mod tests {
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
         pub applied: std::sync::Arc<Mutex<Vec<String>>>,
         faults: Mutex<Vec<FailAt>>,
-        /// With [`Scripted::remembering_webhook_ids`]: the `webhook_events` ids it holds, so a
-        /// redelivered webhook meets what the first delivery left.
-        webhook_ids: Option<Mutex<std::collections::BTreeSet<String>>>,
         /// [`Scripted::refuse_with`]: the next statement containing the needle is refused with
         /// the message (a constraint's own words), once.
         refusals: Mutex<Vec<(&'static str, String)>>,
@@ -1674,41 +1671,6 @@ mod tests {
             self
         }
 
-        /// Keeps `webhook_events` as a database would: an insert of an id it holds touches no
-        /// row, the read of an id it holds finds it, a delete of an id removes it (each only when
-        /// the statement is not refused).
-        pub(crate) fn remembering_webhook_ids(mut self) -> Scripted {
-            self.webhook_ids = Some(Mutex::default());
-            self
-        }
-
-        /// The answer of a `webhook_events` statement, kept as [`Scripted::remembering_webhook_ids`]
-        /// says; none for any other statement.
-        fn webhook_ids_result(&self, sql: &str, stmt: &Value) -> Option<Value> {
-            let ids = self.webhook_ids.as_ref()?;
-            let id = stmt["args"][0]["value"].as_str().unwrap_or("").to_string();
-            let mut ids = ids.lock().unwrap();
-            if sql.starts_with("insert or ignore into webhook_events") {
-                let n = u64::from(ids.insert(id));
-                return Some(json!({"cols": [], "rows": [], "affected_row_count": n}));
-            }
-            if sql.starts_with("delete from webhook_events where event_id") {
-                let n = u64::from(ids.remove(&id));
-                return Some(json!({"cols": [], "rows": [], "affected_row_count": n}));
-            }
-            if sql.starts_with("select 1 as seen from webhook_events where event_id") {
-                let rows: Vec<Value> = if ids.contains(&id) {
-                    vec![json!([{"type": "integer", "value": "1"}])]
-                } else {
-                    vec![]
-                };
-                return Some(
-                    json!({"cols": [{"name": "seen"}], "rows": rows, "affected_row_count": 0}),
-                );
-            }
-            None
-        }
-
         /// The next statement containing `needle` is refused with `message` (e.g. SQLite's
         /// "UNIQUE constraint failed: ..."), once: nothing of it, or of its transaction, written.
         pub(crate) fn refuse_with(self, needle: &'static str, message: &str) -> Scripted {
@@ -1795,9 +1757,6 @@ mod tests {
         fn result(&self, stmt: &Value) -> Value {
             self.record(stmt);
             let sql = stmt["sql"].as_str().unwrap_or("");
-            if let Some(kept) = self.webhook_ids_result(sql, stmt) {
-                return kept;
-            }
             let later = {
                 let mut later = self.later.lock().unwrap();
                 match later.iter_mut().find(|(n, _, _)| sql.contains(n)) {
