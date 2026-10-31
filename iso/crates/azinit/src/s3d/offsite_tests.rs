@@ -746,6 +746,100 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
     );
 }
 
+/// TESTREVIEW27 (report 5, P3 on 6ddd7b6a): the `PlainFiles` rule was tested on `seal::open`
+/// alone, so dropping node.toml's `[offsite] read_plain` on its way into the client the copier and
+/// the restore use (`DavClient::new`, a group's `at`, `get_meta`, the snapshot's `open_file`)
+/// failed nothing. Over the stand-in target, with a key: a plain cursor the provider put in place
+/// of the sealed one is not believed (the copy starts again), also in a group's directory; a plain
+/// sidecar is damage; a plain snapshot is passed over. With `read_plain = true` (a copy started
+/// before the key) each reads as it is.
+#[tokio::test]
+async fn with_a_key_the_copys_plain_files_are_refused_unless_node_toml_says_read_plain() {
+    let (url, _dav) = dav_server().await;
+    let keyed = |read_plain: bool| {
+        crate::util::install_crypto_provider();
+        let cfg = azlin_proto::node_toml::OffsiteToml {
+            url: Some(url.clone()),
+            user: Some("u1".into()),
+            password: Some("pw".into()),
+            key: Some(azlin_proto::b64(&SEAL_KEY).into()),
+            read_plain,
+            ..Default::default()
+        };
+        DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+    };
+    // what the provider puts there: plain files, through a client without the key
+    let provider = client(&url);
+    let state = CopyState {
+        purge_seq: 3,
+        copied_objects: 7,
+        ..Default::default()
+    };
+    let cursor = serde_json::to_vec(&state).unwrap();
+    provider.put_meta(CURSOR, &cursor).await.unwrap();
+    provider.mkcol("g1/").await.unwrap();
+    provider.at("g1/").put_meta(CURSOR, &cursor).await.unwrap();
+    let side = sidecar_path(&object_path("b", "k", 9));
+    provider
+        .put_meta(&side, b"{\"bucket\":\"b\"}")
+        .await
+        .unwrap();
+    // a plain snapshot beside a sealed .json naming its BLAKE3
+    let snap = b"sqlite bytes from before the key";
+    let info = serde_json::json!({ "blake3": azlin_proto::hex(blake3::hash(snap).as_bytes()) });
+    keyed(false)
+        .put_meta(
+            &sidecar_path(&snapshot_path(5)),
+            &serde_json::to_vec(&info).unwrap(),
+        )
+        .await
+        .unwrap();
+    provider
+        .put_bytes(&snapshot_path(5), Bytes::from_static(snap))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("snap.db");
+
+    let strict = keyed(false);
+    assert_eq!(
+        load_remote_state(&strict).await.unwrap(),
+        None,
+        "a plain cursor"
+    );
+    assert_eq!(
+        load_remote_state(&strict.at("g1/")).await.unwrap(),
+        None,
+        "a group's"
+    );
+    let e = strict.get_meta(&side, ByteSize::mib(1)).await.unwrap_err();
+    assert!(matches!(e, DavError::Damaged(_)), "{e:?}");
+    assert_eq!(newest_good_snapshot(&strict, &local).await.unwrap(), None);
+
+    let before_key = keyed(true);
+    assert_eq!(
+        load_remote_state(&before_key).await.unwrap(),
+        Some(state.clone())
+    );
+    assert_eq!(
+        load_remote_state(&before_key.at("g1/")).await.unwrap(),
+        Some(state)
+    );
+    assert_eq!(
+        before_key
+            .get_meta(&side, ByteSize::mib(1))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&b"{\"bucket\":\"b\"}"[..])
+    );
+    assert_eq!(
+        newest_good_snapshot(&before_key, &local).await.unwrap(),
+        Some(5)
+    );
+    assert_eq!(std::fs::read(&local).unwrap(), snap);
+}
+
 /// R42: the copy cannot check a multipart object by its ETag; its sidecar keeps every chunk's
 /// length and BLAKE3, and a restore's stream is checked against them: a changed byte ends it with an
 /// error naming the chunk, the right bytes pass whole.
@@ -2670,6 +2764,62 @@ async fn k8_3_a_slow_download_goes_on_and_a_stalled_one_ends() {
     assert!(e.to_string().contains("no byte came for 120 s"), "{e}");
     assert_eq!(started.elapsed(), TRANSFER_IDLE);
     assert!(body.next().await.is_none(), "it ends after the error");
+}
+
+/// TESTREVIEW27 (report 5, P2 on daa8108a): the `Mem` target wrapped its own Put in a
+/// PutIfAbsent, a copy of the node's wrap, so the race test above passed with the node's wrap
+/// gone. Both targets build the commit with [`restore_commit`] now. From ST-34's spec: once the
+/// group reads protocol 6 the commit over a key whose only version is deleted writes nothing
+/// (PreconditionFailed, the key stays deleted); before it, the commit is the Put as it was, and its
+/// If-None-Match: * sees live versions only (the window protocol 6 closes).
+#[test]
+fn st34_the_restore_commit_at_protocol_6_writes_nothing_over_a_deleted_version() {
+    let put = |at: i64| RaftRequest::Put {
+        bucket: "b".into(),
+        key: "k".into(),
+        meta: ObjectMeta {
+            size: 1,
+            etag: "e".into(),
+            created_at: at,
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: true,
+        quota: QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
+    };
+    assert_eq!(restore_commit(put(1), false), put(1));
+    assert_eq!(
+        restore_commit(put(1), true),
+        RaftRequest::PutIfAbsent {
+            inner: Box::new(put(1))
+        }
+    );
+    for (absent_only, want_written) in [(true, false), (false, true)] {
+        let dst = Mem::new();
+        dst.put("k", b"x", 100);
+        let r = dst.apply(RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 200,
+            if_match: None,
+        });
+        assert!(!matches!(r, RaftResponse::PreconditionFailed), "{r:?}");
+        let r = dst.apply(restore_commit(put(300), absent_only));
+        if want_written {
+            assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+        } else {
+            assert_eq!(r, RaftResponse::PreconditionFailed, "ST-34");
+            assert!(
+                dst.db
+                    .lock()
+                    .unwrap()
+                    .object("b", "k", false)
+                    .unwrap()
+                    .is_none(),
+                "the deleted key stays deleted"
+            );
+        }
+    }
 }
 
 /// TESTREVIEW27 (report 5, the regression of 55da336c): every placed write opens a session within
