@@ -1103,18 +1103,33 @@ impl ControlSnapshot {
     }
 
     /// The write freeze of a move of bucket `name` ([`bucket_freeze_key`]): `(source block,
-    /// freeze time)`, while there is one.
-    pub fn move_freeze(&self, name: &str) -> Option<(i64, i64)> {
-        self.node_config
-            .get(&bucket_freeze_key(name))
-            .and_then(|v| parse_bucket_freeze(v))
+    /// freeze time)` while there is one, absent without, failed for a knob that does not parse
+    /// (K5: read as "no freeze", the move's final pass missed the writes made during it).
+    pub fn move_freeze(&self, name: &str) -> crate::outcome::Read<(i64, i64)> {
+        use crate::outcome::Read;
+        match self.node_config.get(&bucket_freeze_key(name)) {
+            None => Read::Absent,
+            Some(v) => match parse_bucket_freeze(v) {
+                Some(f) => Read::Found(f),
+                None => Read::Failed(format!(
+                    "{}: {v:?} is not <source block>:<freeze time>",
+                    bucket_freeze_key(name)
+                )),
+            },
+        }
     }
 
     /// Whether a move's freeze holds the writes of bucket `name`, whose row names `block_id`:
-    /// only while the row is still on the move's source block.
+    /// while the row is still on the move's source block. A knob that does not parse holds them
+    /// too (K5): a write refused for a while is retried; one taken during a move is lost with the
+    /// old copy.
     pub fn move_frozen(&self, name: &str, block_id: i64) -> bool {
-        self.move_freeze(name)
-            .is_some_and(|(src, _)| src == block_id)
+        use crate::outcome::Read;
+        match self.move_freeze(name) {
+            Read::Found((src, _)) => src == block_id,
+            Read::Absent => false,
+            Read::Failed(_) => true,
+        }
     }
 
     pub fn node(&self, id: i64) -> Option<&Node> {
@@ -1522,13 +1537,38 @@ mod tests {
             node_config: [(bucket_freeze_key("d-x"), v)].into_iter().collect(),
             ..Default::default()
         };
-        assert_eq!(snap.move_freeze("d-x"), Some((3, 1_800_000_000)));
+        assert_eq!(
+            snap.move_freeze("d-x"),
+            crate::outcome::Read::Found((3, 1_800_000_000))
+        );
         assert!(snap.move_frozen("d-x", 3), "on the source block");
         assert!(
             !snap.move_frozen("d-x", 4),
             "not on the destination after the switch"
         );
         assert!(!snap.move_frozen("d-y", 3));
+    }
+
+    /// K5 (ARCH27 PATTERN control.rs:881): a freeze knob that does not parse holds the bucket's
+    /// writes instead of reading as "no freeze": a write taken during a move's final pass is lost
+    /// with the old copy, one refused for a while is retried.
+    #[test]
+    fn k5_a_move_freeze_knob_that_does_not_parse_holds_the_writes() {
+        let snap = ControlSnapshot {
+            node_config: [(bucket_freeze_key("d-x"), "3:soon".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        assert!(
+            snap.move_freeze("d-x").is_failed(),
+            "setup: the knob does not parse"
+        );
+        assert!(
+            snap.move_frozen("d-x", 3) && snap.move_frozen("d-x", 4),
+            "K5: an unparsable freeze reads as none"
+        );
+        assert!(!snap.move_frozen("d-y", 3), "no knob: no freeze");
     }
 
     #[test]

@@ -956,7 +956,8 @@ async fn route(
                 .config(&format!("bucket_move:{bucket}"))
                 .and_then(azlin_proto::control::parse_bucket_move)
                 .map(|(_, at, _)| at);
-            let sweep_pending = st.snap.move_freeze(&bucket).is_some();
+            // a knob that does not parse is a sweep still pending: no purge on a doubt
+            let sweep_pending = !matches!(st.snap.move_freeze(&bucket), Read::Absent);
             if let Err(why) = purge_moved_allowed(
                 st.snap.moved_away(&bucket),
                 switched,
