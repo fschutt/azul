@@ -1086,7 +1086,8 @@ pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// S3's minimum part size except for the last part.
 pub const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
 pub const MAX_PARTS: u32 = 10_000;
-/// 5 TB, the S3 maximum object size (§13.9 `object_too_large`).
+/// 5 TiB (`units::ByteSize::tib(5)`), the S3 maximum object size (§13.9 `object_too_large`): S3
+/// calls it "5 TB", and its limit is 5 TiB (ARCH27 K8 PATTERN: TB vs TiB in names and docs).
 pub const MAX_OBJECT_SIZE: u64 = 5 * 1024 * 1024 * 1024 * 1024;
 /// 5 GiB, S3's largest PutObject and largest part: anything bigger goes up as a multipart upload.
 /// A single PUT past it would be refused only after all its pieces were written (one Raft entry
