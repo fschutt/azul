@@ -387,30 +387,11 @@ pub async fn add(
                 .find(|b| b.id == p.block_id)
                 .ok_or_else(|| anyhow::anyhow!("block {} of {}", p.block_id, old.name))?;
             // the keychain must hold the block's key before anything changes, and the keys of
-            // the cluster's other blocks the lost node held (REVIEW27 R03)
-            ctl.block_key(&block.name)?;
-            let others = ctl.held_cluster_blocks(old).await?;
-            for b in &others {
-                ctl.block_key(&b.name)?;
-            }
-            ctl.client.transaction(&p.fence).await?;
-            progress.did(format!(
-                "fenced {}: its rows are gone (it refuses S3 and stops copying)",
-                old.name
-            ));
-            // M11: the fenced node keeps the old box key; the block gets a new one first
-            let r = progress.check(ctl.block_rekey(&block).await)?;
-            progress.did(format!(
-                "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
-                block.name, r.nodes
-            ));
-            for b in &others {
-                let r = progress.check(ctl.block_rekey(b).await)?;
-                progress.did(format!(
-                    "block {} of the cluster: a new box key (the fenced node held it too), sealed to its {} holder(s), its secrets sealed again",
-                    b.name, r.nodes
-                ));
-            }
+            // the cluster's other blocks the lost node held, read while its rows are there
+            // (REVIEW27 R03); the same fence `node replace` runs (TESTREVIEW27
+            // cluster_keys_tests.rs:306)
+            let fence = super::fleet::Fence::read(ctl, old, &block).await?;
+            fence.run(ctl, &mut progress).await?;
             let block = progress.check(ctl.block_by_name(&block.name).await)?;
             let key = ctl.block_key(&block.name)?;
             (block, key, p.slot, false)

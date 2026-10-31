@@ -1013,6 +1013,71 @@ pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
     ]
 }
 
+/// The fence of a node that leaves its slot, as `node replace` and `server add --replace` both
+/// run it (REVIEW27 R03, ARCH27 K3-6). [`Fence::read`] learns, while the node's rows are still
+/// there, which of the cluster's other blocks it holds the key of, and checks that the token
+/// master and every key the rekeys need are in this keychain and sealable; [`Fence::run`] then
+/// removes its rows in one transaction and gives its own block and each of those a new box key,
+/// sealed to the holders left. Read after the removal, nothing says which blocks it held.
+#[derive(Debug, Clone)]
+pub struct Fence {
+    pub node: Node,
+    /// The node's own block, rekeyed first.
+    pub block: Block,
+    /// The cluster's other blocks whose key the node holds.
+    pub others: Vec<Block>,
+}
+
+impl Fence {
+    /// Before anything changes: the blocks `node` holds the key of, and every key checked.
+    pub async fn read(ctl: &Ctl, node: &Node, block: &Block) -> anyhow::Result<Fence> {
+        let others = ctl.held_cluster_blocks(node).await?;
+        ctl.token_master()?;
+        for b in std::iter::once(block).chain(others.iter()) {
+            ctl.block_key(&b.name)?;
+            ctl.check_sealing_key(b).await?;
+        }
+        Ok(Fence {
+            node: node.clone(),
+            block: block.clone(),
+            others,
+        })
+    }
+
+    /// The rekeys that finish a run stopped after the removal, own block first.
+    pub fn rekey_commands(&self) -> Vec<String> {
+        std::iter::once(&self.block)
+            .chain(self.others.iter())
+            .map(|b| format!("azctl block rekey {}", b.name))
+            .collect()
+    }
+
+    /// The node's rows gone in one transaction, then every block it held rekeyed.
+    pub async fn run(&self, ctl: &Ctl, p: &mut Progress) -> anyhow::Result<()> {
+        ctl.client
+            .transaction(&remove_node_stmts(self.node.id))
+            .await?;
+        p.did(format!(
+            "fenced {}: removed from block {} slot {}, its rows are gone (it refuses S3 and stops copying; the peers drop it from Raft on their next poll)",
+            self.node.name, self.block.name, self.node.slot
+        ));
+        // M11: the fenced node keeps the old box key; the block gets a new one first
+        let r = p.check(ctl.block_rekey(&self.block).await)?;
+        p.did(format!(
+            "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
+            self.block.name, r.nodes
+        ));
+        for b in &self.others {
+            let r = p.check(ctl.block_rekey(b).await)?;
+            p.did(format!(
+                "block {} of the cluster: a new box key (the fenced node held it too), sealed to its {} holder(s), its secrets sealed again",
+                b.name, r.nodes
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The command that finishes a replace stopped after the old node left: the provisioning it was
 /// running, into the freed slot.
 #[allow(clippy::too_many_arguments)]
@@ -1780,24 +1845,14 @@ async fn replace_held(
         },
         Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
     }
-    // the cluster's other blocks whose key the old node holds (REVIEW27 R03): read before its
-    // rows go, rekeyed after its own block's
-    let others = ctl.held_cluster_blocks(&o).await?;
-    // ARCH27 K3-6: everything the steps after the removal need is checked before it - the
-    // token master, each rekeyed block's key in this keychain and sealable - so a missing key or
-    // a cancelled unlock stops the run while the old node is still in its slot
-    ctl.token_master()?;
-    for b in std::iter::once(&block).chain(others.iter()) {
-        ctl.block_key(&b.name)?;
-        ctl.check_sealing_key(b).await?;
-    }
+    // the cluster's other blocks whose key the old node holds (REVIEW27 R03), read before its
+    // rows go; ARCH27 K3-6: everything the steps after the removal need is checked before it,
+    // so a missing key or a cancelled unlock stops the run while the old node is still in place
+    let fence = Fence::read(ctl, &o, &block).await?;
     // and the command that finishes the run is known before the first step that cannot be
     // undone: a failure after the removal names the rekeys (and the blocks the old node held,
     // which nothing could read again) and the provisioning into the freed slot
-    let rekeys: Vec<String> = std::iter::once(&block)
-        .chain(others.iter())
-        .map(|b| format!("azctl block rekey {}", b.name))
-        .collect();
+    let rekeys = fence.rekey_commands();
     let finish = finish_replace_command(
         &provider.name,
         new_server,
@@ -1810,25 +1865,9 @@ async fn replace_held(
     );
     p.next(format!("{} && {finish}", rekeys.join(" && ")));
     // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
-    // membership change (old out, new in) once the new row fills the slot again (RC12)
-    ctl.client.transaction(&remove_node_stmts(o.id)).await?;
-    p.did(format!(
-        "removed {old} from block {} slot {} (the peers drop it from Raft on their next poll)",
-        block.name, o.slot
-    ));
-    // M11: the old node keeps the block's box key; the block gets a new one before the newcomer
-    let r = p.check(ctl.block_rekey(&block).await)?;
-    p.did(format!(
-        "block {}: a new box key, sealed to its {} node(s), its secrets sealed again",
-        block.name, r.nodes
-    ));
-    for b in &others {
-        let r = p.check(ctl.block_rekey(b).await)?;
-        p.did(format!(
-            "block {} of the cluster: a new box key (the old node held it too), sealed to its {} holder(s), its secrets sealed again",
-            b.name, r.nodes
-        ));
-    }
+    // membership change (old out, new in) once the new row fills the slot again (RC12). M11: the
+    // old node keeps the block's box key; the block gets a new one before the newcomer
+    fence.run(ctl, &mut p).await?;
     p.next(finish);
     let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p).await;
     let provisioned = p.check(r)?;
@@ -3312,7 +3351,10 @@ mod move_tests {
     /// master, each rekeyed block's key and that it may be sealed to) and names the command that
     /// finishes it - the rekeys and the provisioning - before the old node's rows are removed.
     /// Before, the removal came first: a missing key stopped the run with the slot empty, the
-    /// re-run refused (the row was gone) and the blocks the old node held were forgotten.
+    /// re-run refused (the row was gone) and the blocks the old node held were forgotten. The
+    /// checks are the fence's own (`Fence::read`, tested on the stand-in database in
+    /// cluster_keys_tests.rs); this pins only that `replace` reads the fence and names its finish
+    /// before it runs it.
     #[test]
     fn k3_6_a_replace_checks_its_keys_and_names_its_finish_before_the_removal() {
         let source = include_str!("fleet.rs");
@@ -3326,16 +3368,23 @@ mod move_tests {
             body.find(needle)
                 .unwrap_or_else(|| panic!("replace no longer has {needle}"))
         };
-        let removal = at("remove_node_stmts(o.id)");
-        for before in [
+        let removal = at("fence.run(ctl, &mut p)");
+        for before in ["Fence::read(ctl, &o, &block)", "p.next(format!("] {
+            assert!(at(before) < removal, "{before} after the removal");
+        }
+        // the fence reads and checks before it removes anything
+        let read = source.find("pub async fn read(ctl: &Ctl, node: &Node").expect("Fence::read");
+        let run = source.find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)").expect("Fence::run");
+        let read_body = &source[read..run];
+        for check in [
+            "held_cluster_blocks(node)",
             "ctl.token_master()?",
             "ctl.check_sealing_key(b).await?",
             "ctl.block_key(&b.name)?",
-            "p.next(format!(",
         ] {
-            assert!(at(before) < removal, "{before} after the removal");
+            assert!(read_body.contains(check), "Fence::read no longer does {check}");
         }
-        assert!(at("ctl.block_rekey(&block)") > removal);
+        assert!(!read_body.contains("transaction("), "Fence::read changes nothing");
     }
 
     /// A host key the provider named for the rescue system is the only one its SSH session takes:

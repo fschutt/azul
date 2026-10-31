@@ -349,21 +349,28 @@ fn a_fence_rekeys_every_block_the_node_held() {
             }
         };
         assert!(holders(b2.id).await.contains(&n1.id), "n1 holds b2's key");
-        // the fence, as `node replace` and `server add --replace` run it
-        let others = ctl.held_cluster_blocks(&n1).await.unwrap();
-        let ids: Vec<i64> = others.iter().map(|b| b.id).collect();
+        // the fence `node replace` and `server add --replace` both run (TESTREVIEW27
+        // cluster_keys_tests.rs:306): read while n1's rows are there, then run
+        let fence = super::super::fleet::Fence::read(&ctl, &n1, &b1).await.unwrap();
+        let ids: Vec<i64> = fence.others.iter().map(|b| b.id).collect();
         assert_eq!(ids, [b2.id], "the cluster's other block it held");
-        let gone = super::super::fleet::remove_node_stmts(n1.id);
-        ctl.client.transaction(&gone).await.unwrap();
+        assert_eq!(
+            fence.rekey_commands(),
+            ["azctl block rekey b1", "azctl block rekey b2"]
+        );
+        let mut p = super::super::out::Progress::new();
+        fence.run(&ctl, &mut p).await.unwrap();
         assert!(
             ctl.held_cluster_blocks(&n1).await.unwrap().is_empty(),
             "read after the removal, nothing says which blocks it held"
         );
-        ctl.block_rekey(&b1).await.unwrap();
-        for b in &others {
-            let r = ctl.block_rekey(b).await.unwrap();
-            assert_eq!(r.nodes, 2, "b2's own server and n2 of the cluster");
-        }
+        let nodes = ctl.nodes(None).await.unwrap();
+        assert!(nodes.iter().all(|n| n.id != n1.id), "n1's row is gone");
+        let said = p.completed().join("\n");
+        assert!(
+            said.contains("block b2 of the cluster: a new box key") && said.contains("2 holder(s)"),
+            "b2's own server and n2 of the cluster: {said}"
+        );
         for (block, old) in [(&b1, &k1), (&b2, &k2)] {
             let now = ctl.block_by_name(&block.name).await.unwrap();
             assert_ne!(
@@ -385,5 +392,48 @@ fn a_fence_rekeys_every_block_the_node_held() {
             want,
             "b2's new key at the servers still there"
         );
+    });
+}
+
+/// ARCH27 K3-6 through the fence itself: a key the rekeys after the removal need is missing from
+/// this keychain, so the fence stops before anything changes - the node keeps its row, its block
+/// keys and its slot, and no block is rekeyed. (Replaces the order check that grepped
+/// `node replace`'s source for the steps the fence now owns.)
+#[test]
+fn a_fence_missing_a_key_it_needs_removes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
+        let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
+        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        // b2's key, which the fence must rekey (n1 holds it), is not in this keychain
+        let name = super::super::config::secret_name("trial", "block/b2/box-secret");
+        super::super::keychain::delete(&name).unwrap();
+        let refused = super::super::fleet::Fence::read(&ctl, &n1, &b1).await;
+        let why = format!("{:#}", refused.expect_err("a fence without b2's key"));
+        assert!(why.contains("block b2"), "{why}");
+        let nodes = ctl.nodes(None).await.unwrap();
+        assert!(nodes.iter().any(|n| n.id == n1.id), "n1 keeps its row");
+        assert_eq!(
+            ctl.held_cluster_blocks(&n1).await.unwrap().iter().map(|b| b.id).collect::<Vec<_>>(),
+            [b2.id],
+            "n1 still holds b2's key"
+        );
+        for (block, old) in [(&b1, &k1), (&b2, &k2)] {
+            let now = ctl.block_by_name(&block.name).await.unwrap();
+            assert_eq!(now.box_pubkey, old.public_b64(), "{}: not rekeyed", block.name);
+        }
     });
 }
