@@ -455,6 +455,61 @@ async fn r33_a_volume_left_empty_by_a_crash_at_its_creation_is_not_appended_to_u
     );
 }
 
+/// R33 in the middle of a batch (test review: the disk above is full from its first byte): the disk
+/// takes a needle and meets ENOSPC on the next ones, puts sent together so the writer takes them as
+/// one batch. Each put is answered on its own: the needle written before the ENOSPC as written,
+/// every later one as full, never as a failed write; the disk is full, not failed, and the shard
+/// answered as written reads back.
+#[tokio::test]
+async fn r33_enospc_in_the_middle_of_a_batch_answers_each_put_and_marks_the_disk_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    let store = ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+    // room for one 32 KiB needle (30 000 bytes of payload) and not for a second
+    faults.set(
+        "azlin-data1",
+        DiskFault {
+            enospc_after_bytes: Some(45_000),
+            ..Default::default()
+        },
+    );
+    let chunks: Vec<[u8; 16]> = (100..106).map(chunk).collect();
+    let puts = chunks.iter().map(|c| {
+        let bytes = payload(c, 0, 30_000);
+        let req = put_req(1, *c, 0, &bytes);
+        let store = &store;
+        async move { store.put(&req, Bytes::from(bytes)).await }
+    });
+    let results = futures::future::join_all(puts).await;
+    let mut written = Vec::new();
+    for (c, r) in chunks.iter().zip(&results) {
+        match r {
+            Ok(_) => written.push(*c),
+            Err(PutError::Full) => {}
+            Err(e) => {
+                panic!("R33: a put on a disk out of room answered {e:?}, not written or full")
+            }
+        }
+    }
+    assert_eq!(
+        written.len(),
+        1,
+        "the needle that fit is answered as written, the rest as full: {results:?}"
+    );
+    let stats = store.stats();
+    assert!(
+        stats[0].full && !stats[0].failed,
+        "R33: ENOSPC mid-batch: full {}, failed {}",
+        stats[0].full,
+        stats[0].failed
+    );
+    let (_, got) = store
+        .get(Some(1), &skey(written[0], 0), None)
+        .await
+        .unwrap();
+    assert_eq!(&got[..], &payload(&written[0], 0, 30_000)[..]);
+}
+
 /// R33 on a full disk, which the length check above leaves out: REVIEW27's failure was a nearly full disk
 /// whose newest volume, left empty by a crash at its creation, grew with each append until one met ENOSPC,
 /// and a failed write fails the whole disk. Such a disk must be marked full (new shards go to the others), never
