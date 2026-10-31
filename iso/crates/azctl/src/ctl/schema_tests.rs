@@ -337,6 +337,73 @@ fn every_migration_step_runs_twice_with_the_same_result() {
     });
 }
 
+/// The ids of `sql`'s rows (`select id ...`), in order.
+async fn ids(ctl: &Ctl, sql: &str) -> Vec<i64> {
+    ctl.client
+        .query(sql, vec![])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.i64("id"))
+        .collect()
+}
+
+/// K2-17 / TURSO27's `payment_events_once`: a version 6 database may hold a provider's event
+/// twice (two deliveries at once), and the unique index could not be made over it, so `schema
+/// apply` failed. Migration 007 keeps the earliest row of each event (the lowest id) with its fx
+/// row; another kind, another checkout and the events without a provider reference all stay.
+#[test]
+fn k2_17_a_version_6_database_holding_an_event_twice_keeps_the_earliest_and_gets_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "drop index payment_events_once",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(1, 100, 'c1', 'paid', 500, 'pi_1')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(2, 101, 'c1', 'paid', 500, 'pi_1')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(3, 102, 'c1', 'paid', 500, 'pi_1')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(4, 103, 'c1', 'refund', 200, 'pi_1')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(5, 104, 'c2', 'paid', 700, 'pi_1')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(6, 105, 'c1', 'declined', 0, null)",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(7, 106, 'c1', 'declined', 0, null)",
+            "insert into payment_fx(event_id, currency, charged_cents, eur_cents) values(1, 'PLN', 2100, 500)",
+            "insert into payment_fx(event_id, currency, charged_cents, eur_cents) values(2, 'PLN', 2100, 500)",
+            "update schema_meta set version = 6",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert_eq!(
+            gate(&ctl).await.unwrap(),
+            Gated::Migrated { from: 6 },
+            "the duplicate no longer stops the apply"
+        );
+        assert_eq!(version(&ctl).await, VERSION);
+        assert_eq!(
+            ids(&ctl, "select id from payment_events order by id").await,
+            vec![1, 4, 5, 6, 7],
+            "the earliest copy stays; another kind or checkout and the events without a reference are no copies"
+        );
+        assert_eq!(
+            ids(
+                &ctl,
+                "select event_id as id from payment_fx order by event_id"
+            )
+            .await,
+            vec![1],
+            "a dropped copy's fx row goes with it, the kept one's stays"
+        );
+        let again = ctl
+            .client
+            .execute(
+                "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values(107, 'c1', 'paid', 500, 'pi_1')",
+                vec![],
+            )
+            .await;
+        assert!(again.is_err(), "the index holds now: {again:?}");
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Ready, "once is enough");
+    });
+}
+
 #[test]
 fn a_newer_database_is_refused_before_anything_is_read_or_written() {
     let dir = tempfile::tempdir().unwrap();
