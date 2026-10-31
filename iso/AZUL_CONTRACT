@@ -5,6 +5,4 @@ contract = 3
 fixtures = fnv1a64:c551369a08613ed5
 # An azul commit with this contract, pushed to github.com/fschutt/azul: CI has no sibling checkout
 # and fetches this one as ../azul (.github/actions/azul-sibling). Move it with the two lines above.
-# LOCAL ONLY (2026-10-31, INTEGRATE27): 66cbef5c7 is the local azul checkout (DRIVE27, NET27 phase 2, ENGINE27,
-# SYNC27, TOOLTIP27 phase 3), not pushed yet; the pushed commit replaces it (the coordinator names it).
-commit = 66cbef5c708698546e85e70d2e81842f7c9758f8
+commit = 1399d0b35955d95df931f5f26662f177c55341b0
