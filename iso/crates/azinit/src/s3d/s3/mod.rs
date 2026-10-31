@@ -392,9 +392,9 @@ impl AzlinS3 {
     /// [`READ_WAIT_SECS`] for one; then `SlowDown`.
     async fn read_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
         let wait = std::time::Duration::from_secs(READ_WAIT_SECS);
-        match tokio::time::timeout(wait, limits::reads().clone().acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(permit),
-            _ => Err(self.azlin(
+        match limits::read_permit(limits::reads(), wait).await {
+            Some(permit) => Ok(permit),
+            None => Err(self.azlin(
                 cx,
                 AzlinError::Unavailable,
                 "too many downloads at once on this node",

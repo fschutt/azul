@@ -503,6 +503,19 @@ pub fn reads() -> &'static Arc<tokio::sync::Semaphore> {
     READS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(write_slots(mem_total()))))
 }
 
+/// One of `reads`' permits, waiting at most `wait` for one ([`reads`] for a GET's body): none
+/// when the node's bound stays full that long (the GET is told SlowDown). The permit goes back
+/// when the body holding it ends, is cut off or is dropped.
+pub async fn read_permit(
+    reads: &Arc<tokio::sync::Semaphore>,
+    wait: std::time::Duration,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    match tokio::time::timeout(wait, reads.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => Some(permit),
+        _ => None,
+    }
+}
+
 /// The node's body-carrying requests: [`write_slots`] of its memory.
 pub fn writes() -> &'static WriteSlots {
     static WRITES: std::sync::OnceLock<WriteSlots> = std::sync::OnceLock::new();
@@ -512,6 +525,38 @@ pub fn writes() -> &'static WriteSlots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TESTREVIEW27 (limits.rs:501, R24): the node's GET bound through the wait a GET makes
+    /// (`read_permit`, what `read_slot` calls): with the bound full, a GET waits its time and
+    /// gets none (SlowDown), and the permit of a stalled body comes back when the body is
+    /// dropped, after which the next GET gets one at once. The node's bound is its write slots,
+    /// at least one.
+    #[tokio::test(start_paused = true)]
+    async fn r24_gets_past_the_node_read_bound_get_slowdown_and_permits_return() {
+        use std::time::Duration;
+        let bound = Arc::new(tokio::sync::Semaphore::new(2));
+        let wait = Duration::from_secs(10);
+        let a = read_permit(&bound, wait).await.expect("first");
+        let stalled_body = read_permit(&bound, wait).await.expect("second");
+        let started = tokio::time::Instant::now();
+        assert!(read_permit(&bound, wait).await.is_none(), "past the bound");
+        assert!(started.elapsed() >= wait, "it waited its time first");
+        // the stalled reader is cut off: its body, and its permit, go
+        drop(stalled_body);
+        let started = tokio::time::Instant::now();
+        let c = read_permit(&bound, wait).await.expect("the permit came back");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // a GET waiting when one ends gets it
+        let waiting = tokio::spawn({
+            let bound = bound.clone();
+            async move { read_permit(&bound, wait).await.is_some() }
+        });
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(a);
+        assert!(waiting.await.unwrap(), "a waiting GET took the freed permit");
+        drop(c);
+        assert!(write_slots(mem_total()) >= 1, "the node's bound takes at least one");
+    }
 
     /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the
     /// per-client cap, and both paths count against one node total.
