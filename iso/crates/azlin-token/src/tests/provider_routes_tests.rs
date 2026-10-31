@@ -3451,3 +3451,70 @@ fn an_event_stamped_with_an_offset_is_as_old_as_it_is() {
     );
     assert_eq!(months_of(&db).as_deref(), Some("2"), "its month booked");
 }
+
+/// TESTREVIEW27 (provider_tests.rs:375, existing): a webhook body signed for one provider and
+/// posted to another provider's route is refused with that route's own status (GoCardless 498,
+/// Stripe 401), and so is a GoCardless delivery whose header is missing, empty or cut short -
+/// each with nothing recorded on Turso's SQL: no event id, no payment, no month.
+#[test]
+fn a_webhook_signed_for_another_provider_or_without_its_whole_header_records_nothing() {
+    let (svc, db) = sqlite_server();
+    checkout_at(&db, "gocardless", "sepa_debit", "approved", true);
+    let created = azlin_proto::time::rfc3339(T0 - 5);
+    let gc_body = serde_json::to_vec(&json!({"events": [{
+        "id": "EV_PM1", "created_at": created, "resource_type": "payments", "action": "confirmed",
+        "links": {"payment": "PM1"}, "resource_metadata": {"provider_ref": REF}}]}))
+    .unwrap();
+    let gc_signature = gocardless::sign("gc-routes", &gc_body);
+    let to = |path: &str, header: Option<(&str, String)>, body: &[u8]| Request {
+        headers: header
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        body: body.to_vec(),
+        ..post(path, "")
+    };
+    let stripe_body = serde_json::to_vec(&json!({"id": "evt_x", "object": "event",
+        "created": T0 - 5, "type": "invoice.paid", "data": {"object": invoice()}}))
+    .unwrap();
+    let stripe_signature = stripe::sign("whsec_routes", T0, &stripe_body);
+    let half = gc_signature[..gc_signature.len() / 2].to_string();
+    let cases = [
+        (
+            "Stripe's signature at GoCardless's route",
+            to("/v1/webhook/gocardless", Some(("Webhook-Signature", stripe_signature.clone())), &stripe_body),
+            498,
+        ),
+        (
+            "GoCardless's signature at Stripe's route",
+            to("/v1/webhook/stripe", Some(("Stripe-Signature", gc_signature.clone())), &gc_body),
+            401,
+        ),
+        ("no header", to("/v1/webhook/gocardless", None, &gc_body), 498),
+        (
+            "an empty header",
+            to("/v1/webhook/gocardless", Some(("Webhook-Signature", String::new())), &gc_body),
+            498,
+        ),
+        (
+            "a header cut short",
+            to("/v1/webhook/gocardless", Some(("Webhook-Signature", half)), &gc_body),
+            498,
+        ),
+    ];
+    for (what, req, status) in cases {
+        let r = ready(svc.handle(req, T0));
+        assert_eq!(r.status, status, "{what}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "bad_signature", "{what}");
+        assert_eq!(db.count("from webhook_events"), 0, "{what}: no event id");
+        assert_eq!(db.count("from payment_events"), 0, "{what}: no payment");
+        assert_eq!(months_of(&db).as_deref(), Some("1"), "{what}: no month");
+    }
+    // the control: the same GoCardless delivery, whole, books its month
+    let r = ready(svc.handle(
+        to("/v1/webhook/gocardless", Some(("Webhook-Signature", gc_signature)), &gc_body),
+        T0,
+    ));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(months_of(&db).as_deref(), Some("2"));
+}

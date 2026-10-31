@@ -333,3 +333,45 @@ fn a_refund_names_the_captured_payment_and_is_one_request_however_often_it_is_as
         format!("{REF}/refund/pay_1/8900")
     );
 }
+
+/// TESTREVIEW27 (provider_tests.rs:375, existing: Komoju had no header case): a Komoju webhook
+/// counts only with its whole signature under a secret of ours - a missing, empty or cut short
+/// header, one of another secret, and one of another body are refused, each before anything is
+/// read from the body. The provider's own form in capitals still counts.
+#[test]
+fn a_komoju_webhook_without_its_whole_signature_is_refused() {
+    let body = payment_event("payment.captured", "captured");
+    let good = hook(&body, "komoju-webhook");
+    let signature = good
+        .headers
+        .iter()
+        .find(|(k, _)| k == "X-Komoju-Signature")
+        .map(|(_, v)| v.clone())
+        .expect("signed");
+    let with = |headers: Vec<(String, String)>| Request {
+        headers,
+        ..good.clone()
+    };
+    let header = |v: &str| vec![("X-Komoju-Signature".to_string(), v.to_string())];
+    let other_body = hook(&payment_event("payment.captured", "refunded"), "komoju-webhook");
+    let cases = [
+        ("no header", with(vec![])),
+        ("an empty one", with(header(""))),
+        ("cut short", with(header(&signature[..signature.len() / 2]))),
+        ("another secret's", hook(&body, "not-our-secret")),
+        ("another body's", with(other_body.headers.clone())),
+    ];
+    for (what, req) in cases {
+        assert_eq!(
+            adapter().verify_webhook(&req, &komoju_keys(), T).err(),
+            Some(WebhookError::BadSignature),
+            "{what}"
+        );
+    }
+    let upper = with(header(&signature.to_ascii_uppercase()));
+    assert!(
+        adapter().verify_webhook(&upper, &komoju_keys(), T).is_ok(),
+        "the same signature in capitals"
+    );
+    assert!(adapter().verify_webhook(&good, &komoju_keys(), T).is_ok());
+}
