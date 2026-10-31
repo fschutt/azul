@@ -83,6 +83,45 @@ fn answer(disk: &str, label: &str, error: Option<String>) {
     }
 }
 
+/// What a format request reads and starts: the system's ([`System`]), a fake in the tests.
+trait Host {
+    /// The data labels the disks carry now.
+    fn data_labels(&self) -> Vec<String>;
+    /// The whole disks that read blank now.
+    fn blank_disks(&self) -> Vec<String>;
+    /// Starts mkfs of `disk` as `label`: its pid.
+    fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32>;
+    /// The answer s3d waits for (`error` none: formatted).
+    fn answer(&self, disk: &str, label: &str, error: Option<String>);
+}
+
+/// This node: its disks, its mkfs, its answer files.
+struct System;
+
+impl Host for System {
+    fn data_labels(&self) -> Vec<String> {
+        super::disks::probe_data_labels()
+    }
+
+    fn blank_disks(&self) -> Vec<String> {
+        blank_disks()
+    }
+
+    fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
+        let c = std::process::Command::new(MKFS)
+            .args(["-q", "-K", "-L", label, "-m", "crc=1,finobt=1"])
+            .arg(format!("/dev/{disk}"))
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        // the main loop's reaper takes the exit; the handle is not waited on
+        Ok(i32::try_from(c.id()).unwrap_or(-1))
+    }
+
+    fn answer(&self, disk: &str, label: &str, error: Option<String>) {
+        answer(disk, label, error);
+    }
+}
+
 /// One mkfs running.
 struct Running {
     /// The child's pid: the main loop's reaper reports its exit by it.
@@ -102,6 +141,11 @@ impl Formats {
     /// Acts on s3d's request file `name` holding `content`; false when it is no format request.
     /// A request init refuses gets its answer at once.
     pub fn request(&mut self, name: &str, content: &str) -> bool {
+        self.request_on(&System, name, content)
+    }
+
+    /// [`Formats::request`] on `host`.
+    fn request_on(&mut self, host: &dyn Host, name: &str, content: &str) -> bool {
         if !name.starts_with("format-") {
             return false;
         }
@@ -111,39 +155,37 @@ impl Formats {
         };
         let refuse = |why: String| {
             initwarn!("format of /dev/{disk} as {label} refused: {why}");
-            answer(&disk, &label, Some(why));
+            host.answer(&disk, &label, Some(why));
         };
         if self.running.iter().any(|r| r.disk == disk) {
             refuse("a format of this disk runs already".into());
+            return true;
+        }
+        // s3d picks the next label from the disks it has open: two quick formats both got the
+        // same one, and the second ran while the first's label was not on a disk yet
+        // (TESTREVIEW27 format.rs:104)
+        if self.running.iter().any(|r| r.label == label) {
+            refuse(format!("another disk is being formatted as {label}"));
             return true;
         }
         if self.running.len() >= MAX_RUNNING {
             refuse(format!("{MAX_RUNNING} formats run already"));
             return true;
         }
-        let used: Vec<String> = super::disks::probe_data_labels();
-        if used.contains(&label) {
+        if host.data_labels().contains(&label) {
             refuse(format!("another disk is labelled {label}"));
             return true;
         }
         // blank right now, not only when the list was made: nothing written since is formatted
-        if !blank_disks().contains(&disk) {
+        if !host.blank_disks().contains(&disk) {
             refuse(
                 "it is not blank (a partition table, a file system or data at its start)".into(),
             );
             return true;
         }
-        let child = std::process::Command::new(MKFS)
-            .args(["-q", "-K", "-L", &label, "-m", "crc=1,finobt=1"])
-            .arg(format!("/dev/{disk}"))
-            .stdin(std::process::Stdio::null())
-            .spawn();
-        match child {
-            Ok(c) => {
-                let pid = i32::try_from(c.id()).unwrap_or(-1);
+        match host.mkfs(&disk, &label) {
+            Ok(pid) => {
                 initlog!("formatting /dev/{disk} as {label} (mkfs.xfs pid {pid})");
-                // the main loop's reaper takes the exit; the handle is not waited on
-                drop(c);
                 self.running.push(Running {
                     pid,
                     disk,
@@ -202,5 +244,105 @@ impl Formats {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A node of the test: its labels and blank disks, and what was started and answered.
+    #[derive(Default)]
+    struct Fake {
+        labels: Vec<String>,
+        blank: Vec<String>,
+        started: RefCell<Vec<(String, String)>>,
+        answers: RefCell<Vec<(String, String, Option<String>)>>,
+    }
+
+    impl Host for Fake {
+        fn data_labels(&self) -> Vec<String> {
+            self.labels.clone()
+        }
+
+        fn blank_disks(&self) -> Vec<String> {
+            self.blank.clone()
+        }
+
+        fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
+            let mut s = self.started.borrow_mut();
+            s.push((disk.into(), label.into()));
+            Ok(1000 + s.len() as i32)
+        }
+
+        fn answer(&self, disk: &str, label: &str, error: Option<String>) {
+            self.answers
+                .borrow_mut()
+                .push((disk.into(), label.into(), error));
+        }
+    }
+
+    impl Fake {
+        /// The refusal the last answer gave, if the last answer was one.
+        fn refused(&self) -> Option<String> {
+            self.answers.borrow().last().and_then(|a| a.2.clone())
+        }
+    }
+
+    fn blank(disks: &[&str]) -> Fake {
+        Fake {
+            blank: disks.iter().map(|d| d.to_string()).collect(),
+            labels: vec!["azlin-data0".into()],
+            ..Fake::default()
+        }
+    }
+
+    /// TESTREVIEW27 (format.rs:104): the only code that runs mkfs refuses, each with its answer
+    /// and without starting mkfs: a disk that is not blank now, a label another disk carries, a
+    /// disk that is formatting already, more than MAX_RUNNING at once - and a label a running
+    /// format is giving another disk (two quick formats both got azlin-data1 from s3d), which it
+    /// did not refuse before.
+    #[test]
+    fn each_format_refusal_answers_and_starts_no_mkfs() {
+        let host = blank(&["sdb", "sdc", "sdd", "sde", "sdf", "sdg"]);
+        let mut f = Formats::default();
+        // not a format request, or not a whole disk and a data label: no answer either way
+        assert!(!f.request_on(&host, "rescan", ""));
+        assert!(f.request_on(&host, "format-sdb1", "azlin-data1"));
+        assert!(host.answers.borrow().is_empty() && host.started.borrow().is_empty());
+        // a disk that is not blank now
+        assert!(f.request_on(&host, "format-sda", "azlin-data1"));
+        assert!(host.refused().unwrap_or_default().contains("not blank"));
+        // a label another disk carries
+        assert!(f.request_on(&host, "format-sdb", "azlin-data0"));
+        assert!(host.refused().unwrap_or_default().contains("labelled azlin-data0"));
+        assert!(host.started.borrow().is_empty(), "mkfs ran on a refusal");
+        // the first format starts and answers nothing yet
+        let answered = host.answers.borrow().len();
+        assert!(f.request_on(&host, "format-sdb", "azlin-data1"));
+        assert_eq!(*host.started.borrow(), vec![("sdb".to_string(), "azlin-data1".to_string())]);
+        assert_eq!(host.answers.borrow().len(), answered, "no answer while it runs");
+        // the same disk again
+        assert!(f.request_on(&host, "format-sdb", "azlin-data2"));
+        assert!(host.refused().unwrap_or_default().contains("runs already"));
+        // another disk under the label being given: refused (the bug)
+        assert!(f.request_on(&host, "format-sdc", "azlin-data1"));
+        let why = host.refused().unwrap_or_default();
+        assert!(why.contains("being formatted as azlin-data1"), "{why}");
+        assert_eq!(host.started.borrow().len(), 1, "a second mkfs under one label");
+        // up to MAX_RUNNING at once
+        for (disk, label) in [("sdc", "azlin-data2"), ("sdd", "azlin-data3"), ("sde", "azlin-data4")] {
+            assert!(f.request_on(&host, &format!("format-{disk}"), label));
+        }
+        assert_eq!(host.started.borrow().len(), MAX_RUNNING);
+        assert!(f.request_on(&host, "format-sdf", "azlin-data5"));
+        assert!(host.refused().unwrap_or_default().contains("formats run already"));
+        assert_eq!(host.started.borrow().len(), MAX_RUNNING);
+        // one ends (it failed): its label and its slot are free again
+        let pid = f.running[0].pid;
+        f.running.retain(|r| r.pid != pid);
+        assert!(f.request_on(&host, "format-sdf", "azlin-data1"));
+        assert_eq!(host.started.borrow().len(), MAX_RUNNING + 1);
     }
 }
