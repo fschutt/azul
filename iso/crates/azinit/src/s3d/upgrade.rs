@@ -325,24 +325,33 @@ pub const APPROVALS_FILE: &str = "approvals";
 pub const APPROVERS_FILE: &str = "approvers.json";
 
 /// The PCI functions of this machine from sysfs (`<root>/bus/pci/devices/*/class` and the name
-/// of each `driver` link): what check 5 holds an image's drivers to. Empty when sysfs has none.
-pub fn pci_functions(sys: &std::path::Path) -> Vec<azlin_proto::profile::PciFunction> {
-    let Ok(dir) = std::fs::read_dir(sys.join("bus/pci/devices")) else {
-        return Vec::new();
+/// of each `driver` link): what check 5 holds an image's drivers to. Absent when sysfs has no PCI
+/// devices directory (a process-mode node); failed when it, or a function's class, does not read
+/// (K5: read as none, check 5 passed an image without the machine's drivers).
+pub fn pci_functions(sys: &std::path::Path) -> Read<Vec<azlin_proto::profile::PciFunction>> {
+    let dir = match std::fs::read_dir(sys.join("bus/pci/devices")) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
+        Err(e) => return Read::Failed(format!("{}/bus/pci/devices: {e}", sys.display())),
     };
     let mut out = Vec::new();
-    for e in dir.flatten() {
+    for e in dir {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => return Read::Failed(format!("a PCI device: {e}")),
+        };
         let p = e.path();
-        let class = std::fs::read_to_string(p.join("class"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let class = match std::fs::read_to_string(p.join("class")) {
+            Ok(c) => c.trim().to_string(),
+            Err(e) => return Read::Failed(format!("{}/class: {e}", p.display())),
+        };
+        // no driver link: no driver bound, which check 5 judges as such
         let driver = std::fs::read_link(p.join("driver"))
             .ok()
             .and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
         out.push(azlin_proto::profile::PciFunction { class, driver });
     }
-    out
+    Read::Found(out)
 }
 
 /// This machine's CPU level from `/proc/cpuinfo`, for check 4.
@@ -420,7 +429,17 @@ pub async fn stage(
         (None, Some(h)) => release::HandoverFloor::At(h.clone()),
         (None, None) => release::HandoverFloor::Open,
     };
-    let pci = staging.then(|| pci_functions(std::path::Path::new("/sys")));
+    // K5: functions that do not read refuse the staging; check 5 never runs on a guess
+    let pci = match staging.then(|| pci_functions(std::path::Path::new("/sys"))) {
+        None => None,
+        Some(Read::Found(f)) => Some(f),
+        Some(Read::Absent) => Some(Vec::new()),
+        Some(Read::Failed(e)) => {
+            return Err(format!(
+                "this machine's PCI functions do not read ({e}): no image is staged on a guess"
+            ))
+        }
+    };
     let view = azlin_proto::image::NodeView {
         arch: Some(arch),
         cpu: staging.then(|| cpu_level(arch)).flatten(),
@@ -880,7 +899,7 @@ mod tests {
                     .unwrap();
             }
         }
-        let mut f = pci_functions(sys.path());
+        let mut f = pci_functions(sys.path()).required("the functions").unwrap();
         f.sort_by(|a, b| a.class.cmp(&b.class));
         assert_eq!(f.len(), 2);
         assert_eq!(
@@ -888,6 +907,23 @@ mod tests {
             ("0x010700", Some("mpt3sas"))
         );
         assert_eq!(f[1].driver, None);
-        assert!(pci_functions(&sys.path().join("nothing")).is_empty());
+        assert_eq!(pci_functions(&sys.path().join("nothing")), Read::Absent);
+    }
+
+    /// K5 (ARCH27 PATTERN upgrade.rs:340): a PCI function whose class does not read fails the
+    /// read, never "no functions": read as none, check 5 passed an image without the machine's
+    /// drivers, and the node would boot without its disk or NIC controller.
+    #[test]
+    fn k5_a_pci_function_that_does_not_read_is_no_empty_machine() {
+        let sys = tempfile::tempdir().unwrap();
+        let dev = sys.path().join("bus/pci/devices/0000:18:00.0");
+        std::fs::create_dir_all(&dev).unwrap();
+        // the class is a directory: it does not read as a file
+        std::fs::create_dir(dev.join("class")).unwrap();
+        let read = pci_functions(sys.path());
+        assert!(
+            read.is_failed(),
+            "K5: an unreadable function reads as {read:?}"
+        );
     }
 }

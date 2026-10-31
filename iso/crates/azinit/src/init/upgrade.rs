@@ -256,7 +256,13 @@ impl Machine {
         Machine {
             arch,
             cpu: arch.and_then(crate::s3d::upgrade::cpu_level),
-            pci: Some(crate::s3d::upgrade::pci_functions(Path::new("/sys"))),
+            // what s3d staged passed its check with this machine's functions read (an
+            // unreadable sysfs refused the staging there); here a failure checks against none
+            pci: Some(
+                crate::s3d::upgrade::pci_functions(Path::new("/sys"))
+                    .failed_is(Vec::new())
+                    .unwrap_or_default(),
+            ),
         }
     }
 }
