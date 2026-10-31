@@ -20,6 +20,87 @@ use crate::{initlog, initwarn};
 /// The unprivileged user (and group) both children run as.
 pub const S3D_UID: u32 = 1000;
 
+/// `CAP_NET_BIND_SERVICE` in a `/proc/<pid>/status` capability mask.
+const CAP_NET_BIND_SERVICE_MASK: u64 = 1 << 10;
+
+/// What `/proc/<pid>/status` says about a process's credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcCreds {
+    /// Real, effective, saved and filesystem uid.
+    pub uids: Vec<u32>,
+    /// The same of the gid.
+    pub gids: Vec<u32>,
+    pub groups: Vec<u32>,
+    /// `NoNewPrivs`; none from a kernel that does not say.
+    pub no_new_privs: Option<bool>,
+    pub cap_prm: u64,
+    pub cap_eff: u64,
+    /// `CapAmb`; none from a kernel that does not say.
+    pub cap_amb: Option<u64>,
+}
+
+/// The credentials in a `/proc/<pid>/status` text; none when a line it needs is missing or does
+/// not read.
+pub fn proc_creds(status: &str) -> Option<ProcCreds> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+            .map(str::trim)
+    };
+    let ids = |name: &str| -> Option<Vec<u32>> {
+        field(name)?
+            .split_whitespace()
+            .map(|v| v.parse().ok())
+            .collect()
+    };
+    let mask = |name: &str| field(name).and_then(|v| u64::from_str_radix(v, 16).ok());
+    let uids = ids("Uid").filter(|v| v.len() == 4)?;
+    let gids = ids("Gid").filter(|v| v.len() == 4)?;
+    Some(ProcCreds {
+        uids,
+        gids,
+        groups: ids("Groups")?,
+        no_new_privs: field("NoNewPrivs").map(|v| v == "1"),
+        cap_prm: mask("CapPrm")?,
+        cap_eff: mask("CapEff")?,
+        cap_amb: mask("CapAmb"),
+    })
+}
+
+/// Why `c` is not a child dropped to `uid` (and gid `uid`) with no supplementary groups,
+/// no-new-privileges and no capability but `CAP_NET_BIND_SERVICE` (only with `bind_cap`): what
+/// the trust split rests on, s3d facing the internet without root (TESTREVIEW27 sys_raw.rs:719).
+pub fn privilege_problem(c: &ProcCreds, uid: u32, bind_cap: bool) -> Option<String> {
+    let allowed = if bind_cap {
+        CAP_NET_BIND_SERVICE_MASK
+    } else {
+        0
+    };
+    if c.uids.iter().any(|u| *u != uid) {
+        return Some(format!("uids {:?}, not {uid}", c.uids));
+    }
+    if c.gids.iter().any(|g| *g != uid) {
+        return Some(format!("gids {:?}, not {uid}", c.gids));
+    }
+    if !c.groups.is_empty() {
+        return Some(format!("supplementary groups {:?}", c.groups));
+    }
+    if c.no_new_privs != Some(true) {
+        return Some("no-new-privileges is not set".into());
+    }
+    for (name, m) in [
+        ("effective", c.cap_eff),
+        ("permitted", c.cap_prm),
+        ("ambient", c.cap_amb.unwrap_or(0)),
+    ] {
+        if m & !allowed != 0 {
+            return Some(format!("{name} capabilities {m:#x}"));
+        }
+    }
+    None
+}
+
 /// A release whose s3d fails this many starts ...
 pub const CRASH_LOOP_STARTS: usize = 5;
 /// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
@@ -170,6 +251,28 @@ impl Supervisor {
         match cmd.spawn() {
             Ok(mut c) => {
                 initlog!("{} started (pid {})", self.name, c.id());
+                // the exec is done when spawn returns: the child's credentials are its own now.
+                // One that kept a privilege it must not have is killed, never left serving
+                // (a child that is gone already has no status to read)
+                let status = std::fs::read_to_string(format!("/proc/{}/status", c.id()));
+                if let Ok(text) = status {
+                    let why = match proc_creds(&text) {
+                        Some(creds) => privilege_problem(&creds, S3D_UID, bind_cap),
+                        None => {
+                            initwarn!("{}: its /proc status does not read: credentials unchecked", self.name);
+                            None
+                        }
+                    };
+                    if let Some(why) = why {
+                        initwarn!(
+                            "{}: started with privileges it must not have ({why}): killed",
+                            self.name
+                        );
+                        if let Err(e) = super::sys::kill(c.id() as i32, Signal::KILL) {
+                            initwarn!("{}: SIGKILL: {e}", self.name);
+                        }
+                    }
+                }
                 if let Some(out) = c.stdout.take() {
                     super::log::forward(self.source, self.name, out);
                 }
@@ -304,6 +407,64 @@ fn wait_for(c: &mut Child, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `/proc/<pid>/status` with the credentials given (the other lines as Linux prints them).
+    fn status(uid: u32, gid: u32, groups: &str, nnp: &str, eff: &str) -> String {
+        format!(
+            "Name:\tazinit\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t812\nPid:\t812\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\nFDSize:\t64\nGroups:\t{groups}\nCapInh:\t{eff}\nCapPrm:\t{eff}\nCapEff:\t{eff}\nCapBnd:\t000001ffffffffff\nCapAmb:\t{eff}\nNoNewPrivs:\t{nnp}\nSeccomp:\t0\n"
+        )
+    }
+
+    /// TESTREVIEW27 (sys_raw.rs:719): what init checks of every child it starts. s3d dropped as
+    /// meant (uid and gid 1000, no groups, no-new-privileges, at most CAP_NET_BIND_SERVICE) passes;
+    /// root, a gid of 0, a supplementary group, no-new-privileges unset, or any other capability
+    /// is named, and init kills that child.
+    #[test]
+    fn a_child_that_kept_a_privilege_is_named() {
+        let ok = proc_creds(&status(1000, 1000, "", "1", "0000000000000400")).unwrap();
+        assert_eq!(ok.uids, vec![1000; 4]);
+        assert_eq!(ok.cap_eff, 0x400);
+        assert_eq!(privilege_problem(&ok, S3D_UID, true), None);
+        let none = proc_creds(&status(1000, 1000, "", "1", "0000000000000000")).unwrap();
+        assert_eq!(privilege_problem(&none, S3D_UID, false), None);
+        assert!(
+            privilege_problem(&ok, S3D_UID, false).is_some(),
+            "logship keeps no capability at all"
+        );
+        for (text, what) in [
+            (status(0, 0, "", "1", "0000000000000000"), "uids"),
+            (status(1000, 0, "", "1", "0000000000000000"), "gids"),
+            (status(1000, 1000, "0 6", "1", "0000000000000400"), "groups"),
+            (status(1000, 1000, "", "0", "0000000000000400"), "no-new-privileges"),
+            (status(1000, 1000, "", "1", "0000000000000401"), "capabilities"),
+            (status(1000, 1000, "", "1", "000001ffffffffff"), "capabilities"),
+        ] {
+            let c = proc_creds(&text).expect("reads");
+            let why = privilege_problem(&c, S3D_UID, true).unwrap_or_default();
+            assert!(why.contains(what), "{what}: {why:?}");
+        }
+        // a mixed uid (a saved uid of 0 kept) counts too
+        let mixed = status(1000, 1000, "", "1", "0").replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t1000\t1000\t0\t1000");
+        let c = proc_creds(&mixed).unwrap();
+        assert!(privilege_problem(&c, S3D_UID, true).is_some());
+        // this process's own status reads (the kernel's format, not only the one above)
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert!(proc_creds(&own).is_some(), "{own}");
+        assert_eq!(proc_creds("Name:\tx\n"), None);
+    }
+
+    /// TESTREVIEW27 (sys_raw.rs:719): a child started the way init starts s3d really runs
+    /// unprivileged. Needs root (the drop is a setuid): `cargo test -- --ignored` in the VM.
+    #[test]
+    #[ignore = "needs root: run in the VM with --ignored"]
+    fn a_child_started_as_s3d_runs_unprivileged() {
+        let mut cmd = Command::new("/bin/cat");
+        cmd.arg("/proc/self/status").stdout(Stdio::piped());
+        crate::util::sys_raw::drop_privileges_at_exec(&mut cmd, S3D_UID, true);
+        let out = cmd.output().expect("runs");
+        let creds = proc_creds(&String::from_utf8_lossy(&out.stdout)).expect("reads");
+        assert_eq!(privilege_problem(&creds, S3D_UID, true), None, "{creds:?}");
+    }
 
     #[test]
     fn a_failed_spawn_is_tried_again_after_the_backoff() {
