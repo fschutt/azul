@@ -2052,6 +2052,51 @@ mod tests {
         assert!(declined, "{seen:#?}");
     }
 
+    /// K5-11: the operator's own refund is told apart from a customer's reversal by a
+    /// `refund_requests` lookup. When the lookup fails (a database error, an older schema) the
+    /// event is not booked at all, and the provider delivers it again. Before the fix the failure
+    /// read as "not asked": the refund was booked as a customer reversal, and after an earlier
+    /// one the mandate was stopped.
+    #[test]
+    fn k5_11_a_refund_lookup_that_fails_books_no_customer_reversal() {
+        let earlier: crate::tests::Row = vec![("n", json!(1))];
+        let (svc, seen, _, applied) = crate::tests::scripted_failing(
+            vec![("select count(*) as n from payment_events", vec![earlier])],
+            vec!["from refund_requests"],
+        );
+        let fx = Fx {
+            currency: "EUR",
+            eur_cents: Some(500),
+        };
+        let r = ready(record_reversal(
+            &svc,
+            "ck_1",
+            "refund",
+            500,
+            Some("re_1".into()),
+            fx,
+            1_791_255_600,
+            None,
+        ));
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|s| s.contains("from refund_requests")),
+            "setup: the lookup was asked and failed (the fault fired): {seen:#?}"
+        );
+        assert!(r.is_err(), "K5-11: a failed refund lookup booked the event");
+        let applied = applied.lock().unwrap().clone();
+        assert!(
+            !applied
+                .iter()
+                .any(|s| s.contains("insert into payment_events")),
+            "K5-11: the operator's refund was booked as a customer reversal: {applied:#?}"
+        );
+        assert!(
+            !applied.iter().any(|s| s.contains("status = 'reversed'")),
+            "{applied:#?}"
+        );
+    }
+
     #[test]
     fn an_issue_key_counts_only_against_the_hash_its_checkout_keeps() {
         let (key, hash) = new_issue_key();
