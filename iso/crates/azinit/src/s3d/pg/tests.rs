@@ -1518,3 +1518,26 @@ async fn k4_9_a_restart_before_the_returned_disk_s_deep_scrub_still_runs_it() {
     // taken once: the next round is light again
     assert!(!scrub_round(&s, &scrub::ScrubState::default(), disk, NOW + 180).await);
 }
+
+/// Test review 3: a pg-engine.json from before RF3 (the pause alone) keeps its pause; a damaged one
+/// starts the engine's state over (the start raises a pg_engine event) and the next change writes a
+/// good file again.
+#[test]
+fn a_damaged_pg_engine_file_starts_over_and_an_old_one_keeps_its_pause() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(STATE_FILE);
+    std::fs::write(&file, format!(r#"{{"v":1,"paused_until":{}}}"#, NOW + 60)).unwrap();
+    let old = engine_in(home.path());
+    assert!(old.paused(NOW), "an old file's pause was lost");
+    assert_eq!(old.health().settled_epoch, None);
+    drop(old);
+    std::fs::write(&file, b"{torn").unwrap();
+    let torn = engine_in(home.path());
+    assert!(!torn.paused(NOW), "a damaged file decoded as something");
+    torn.pause(NOW + 5);
+    drop(torn);
+    assert!(
+        engine_in(home.path()).paused(NOW),
+        "the next change did not write a good file"
+    );
+}
