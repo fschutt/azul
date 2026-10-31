@@ -936,6 +936,34 @@ impl<H: HttpPost> Service<H> {
     /// Only the scheduler runs it ([`SchedulerToken`]): a request that ran it would wait for
     /// all of it, outbound calls included.
     pub async fn tick(&self, now: i64, _scheduler: &SchedulerToken) {
+        // one tick at a time across this server's isolates (RF5): one that finds another's lease
+        // skips its turn, so two never refill the pools, book the journal or take a step of the
+        // account policy side by side. A database without the leases table (schema apply has
+        // not reached it) ticks unguarded, as before.
+        let holder = azlin_proto::lease::holder("token-tick");
+        let lease =
+            match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS, now)
+                .await
+            {
+                Ok(azlin_proto::lease::Taken::Ours(l)) => Some(l),
+                Ok(azlin_proto::lease::Taken::Held { .. }) => return,
+                Err(e) => {
+                    log_err(&format!("tick: no lease ({e}); ticking unguarded"));
+                    None
+                }
+            };
+        self.tick_held(now).await;
+        if let Some(l) = lease {
+            if let Err(e) = l.release(&self.db).await {
+                log_err(&format!(
+                    "tick: the lease was not given back ({e}); it ends by itself"
+                ));
+            }
+        }
+    }
+
+    /// [`Service::tick`] under its lease.
+    async fn tick_held(&self, now: i64) {
         let mut problems: Vec<Problem> = Vec::new();
         let mut fail = |what: String| problems.push(Problem::new(EVENT_TICK, what));
         let due: Vec<String> = {
@@ -1294,6 +1322,11 @@ pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
         "the account database is not reachable; try again",
     )
 }
+
+/// The lease of the token server's tick ([`Service::tick`]).
+const TICK_LEASE: &str = "token-tick";
+/// How long a tick's lease lasts: longer than a tick, so a crashed isolate's ends by itself.
+const TICK_LEASE_SECS: i64 = 10 * 60;
 
 /// A transaction's error as an answer (RF5): a check that did not hold wrote nothing, and the
 /// request may be sent again; the database's own error is [`db_err`]'s.

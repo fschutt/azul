@@ -412,3 +412,32 @@ fn a_retried_cash_activation_credits_the_checkout_once() {
         "booked once"
     );
 }
+
+/// RF5 (ARCH27 K2 PATTERN, the Worker tick): one tick at a time across the token server's
+/// isolates. While another isolate holds the tick's lease, a tick does nothing - here the account
+/// policy's step to read-only waits - and once that lease is given back the next tick takes it.
+#[test]
+fn a_tick_while_another_isolate_ticks_does_nothing() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    db.exec(&format!(
+        "insert into leases(name, holder, until, taken_at) values('token-tick', 'another isolate', {}, {T})",
+        T + 300
+    ));
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+    let status = || db.column("select status from drives where id = 'd_x'")[0].clone();
+    assert_eq!(
+        status().as_deref(),
+        Some("active"),
+        "the other isolate's turn"
+    );
+    assert_eq!(db.count("from leases where holder = 'another isolate'"), 1);
+    db.exec("delete from leases where name = 'token-tick'");
+    ready(svc.tick(T + 60, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        status().as_deref(),
+        Some("read_only"),
+        "this tick took its turn"
+    );
+    assert_eq!(db.count("from leases"), 0, "and gave the lease back");
+}

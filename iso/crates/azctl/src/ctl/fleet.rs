@@ -1637,8 +1637,50 @@ pub async fn rescue(
 /// server is cancelled only with `--cancel-old`. The plan comes first (the provisioning's, with the
 /// old slot counted free) and the old node leaves only when nothing in it refuses; it leaves in one
 /// transaction, and a stop after that names the provisioning that finishes the replace.
+///
+/// One run per old node at a time (RF5): a run holds the lease `node-replace:<old>`, so two
+/// operators never remove, rekey and provision into one slot at once.
 #[allow(clippy::too_many_arguments)]
 pub async fn replace(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    old: &str,
+    new_server: &str,
+    provider: Option<&str>,
+    boot: Option<String>,
+    data_disks: Vec<String>,
+    meta_disk: Option<String>,
+    cancel_old: bool,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let lease = if dry_run {
+        None
+    } else {
+        Some(
+            ctl.take_lease(&format!("node-replace:{old}"), REPLACE_LEASE_SECS)
+                .await?,
+        )
+    };
+    let done = replace_held(
+        cfg, env, ctl, api, old, new_server, provider, boot, data_disks, meta_disk, cancel_old,
+        dry_run, yes,
+    )
+    .await;
+    if let Some(l) = lease {
+        l.release().await;
+    }
+    done
+}
+
+/// How long a node replace's lease lasts without a renewal: a crashed run's ends then.
+const REPLACE_LEASE_SECS: i64 = 30 * 60;
+
+/// [`replace`] under its lease.
+#[allow(clippy::too_many_arguments)]
+async fn replace_held(
     cfg: &CtlConfig,
     env: &str,
     ctl: &Ctl,
