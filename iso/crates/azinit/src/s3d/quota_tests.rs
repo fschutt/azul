@@ -159,3 +159,44 @@ fn an_operator_s_exemption_stays_and_other_entries_carry_no_quota() {
     );
     assert!(delete.quota_mut().is_none());
 }
+
+/// TESTREVIEW27 (new, quota_tests.rs:110): what the leader takes off the bucket's quota (the
+/// bytes of shares that are no longer live, and what the drive retains past 1x of its quota,
+/// OD28) reaches the stamp, saturating: never below 0, never wrapping, and an operator's
+/// exemption keeps whatever is taken off.
+#[test]
+fn the_stamp_takes_retained_bytes_and_orphaned_shares_off_the_quota() {
+    let st = snap(vec![bucket("d-a", 1000)]);
+    let stamp = |orphaned: u64| {
+        writes("d-a", PROPOSED)
+            .into_iter()
+            .map(|mut req| {
+                stamp_quota(&mut req, &st, orphaned).expect("a known bucket");
+                stamped(&mut req)
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = |q: u64| vec![QuotaCheck::Enforce(StoredBytes(q)); writes("d-a", PROPOSED).len()];
+    assert_eq!(stamp(300), all(700));
+    assert_eq!(stamp(999), all(1));
+    assert_eq!(stamp(1000), all(0), "all of it taken off");
+    assert_eq!(stamp(5000), all(0), "more than the quota holds nothing");
+    assert_eq!(stamp(u64::MAX), all(0), "no wrap");
+    // 80 MiB retained against a 64 MiB quota: 16 MiB come off, 48 MiB is the line
+    const MIB: u64 = 1024 * 1024;
+    let st = snap(vec![bucket("d-r", 64 * MIB as i64)]);
+    let over = super::meta::db::retained_over(64 * MIB as i64, 80 * MIB);
+    assert_eq!(over, 16 * MIB);
+    for mut req in writes("d-r", PROPOSED) {
+        stamp_quota(&mut req, &st, over).expect("a known bucket");
+        assert_eq!(
+            stamped(&mut req),
+            QuotaCheck::Enforce(StoredBytes(48 * MIB))
+        );
+    }
+    let restore = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    for mut req in writes("d-a", restore) {
+        stamp_quota(&mut req, &st, 900).expect("an exemption");
+        assert_eq!(stamped(&mut req), restore, "{req:?}");
+    }
+}

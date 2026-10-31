@@ -398,3 +398,53 @@ fn what_a_drive_retains_past_its_quota_counts_toward_it() {
     );
     assert_eq!(db.retained(B).unwrap(), 0, "the purge gives it back");
 }
+
+/// TESTREVIEW27 (new, quota_tests.rs:110), the state machine's half: a drive that retains 80 MiB
+/// against its 64 MiB quota is stamped 48 MiB by the leader ([`super::super::super::stamp_quota`]
+/// with [`retained_over`]), and the apply holds its writes to that line: 48 MiB go in, one byte
+/// more does not.
+#[test]
+fn a_drive_retaining_80_mib_against_64_mib_is_held_to_48_mib() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(written(&apply(&mut db, 1, put("a", 40 * MIB, quota()))));
+    assert!(written(&apply(&mut db, 2, put("a", 40 * MIB, quota()))));
+    let del = RaftRequest::Delete {
+        bucket: B.into(),
+        key: "a".into(),
+        at: 10,
+        if_match: None,
+    };
+    apply(&mut db, 3, del);
+    assert_eq!(db.retained(B).unwrap(), 80 * MIB);
+    assert_eq!(db.held(B).unwrap(), 0, "nothing stored live");
+    let snap = azlin_proto::control::ControlSnapshot {
+        // the row as Turso lists it (serde fills what it leaves out)
+        buckets: vec![serde_json::from_value(serde_json::json!({
+            "name": B,
+            "block_id": 1,
+            "quota_bytes": Q,
+            "read_only": false,
+            "canary": false,
+            "created_at": 0,
+        }))
+        .expect("a bucket row")],
+        ..Default::default()
+    };
+    let over = retained_over(Q as i64, db.retained(B).unwrap());
+    let stamped = |key: &str, size: u64| {
+        let mut req = put(key, size, QuotaCheck::Enforce(StoredBytes(u64::MAX)));
+        super::super::super::stamp_quota(&mut req, &snap, over).expect("a known bucket");
+        req
+    };
+    let mut probe = stamped("p", 1);
+    assert_eq!(
+        *probe.quota_mut().expect("a write").1,
+        QuotaCheck::Enforce(StoredBytes(48 * MIB))
+    );
+    assert!(written(&apply(&mut db, 4, stamped("b", 48 * MIB))));
+    assert_eq!(
+        apply(&mut db, 5, stamped("c", 1)),
+        RaftResponse::QuotaExceeded,
+        "one byte past the line"
+    );
+}
