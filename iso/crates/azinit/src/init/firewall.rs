@@ -72,8 +72,9 @@ pub fn plan(node: &NodeToml) -> Plan {
 }
 
 /// [`plan`] in a `release` build or not: a release build opens the admin port to `admin_from`
-/// only, none when it is empty (OD6). A list whose every entry is refused opens it to nobody
-/// in either build.
+/// only, none when it is empty (OD6), and never to a range of the whole internet (`0.0.0.0/0`:
+/// left out, with a warning). A list whose every entry is refused opens it to nobody in either
+/// build.
 pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     let policy = node.firewall.policy(release);
     let mut warnings = Vec::new();
@@ -97,6 +98,10 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
     let mut admin_from = Vec::new();
     for c in node.firewall.admin_from.iter().take(MAX_ADMIN_FROM) {
         match parse_cidr4(c) {
+            Some((_, 0)) if release => warnings.push(format!(
+                "[firewall] admin_from {c:?} is everyone: a release build leaves it out (name the \
+                 operator's own ranges)"
+            )),
             Some(net) if !admin_from.contains(&net) => admin_from.push(net),
             Some(_) => {}
             None => warnings.push(format!(
@@ -886,6 +891,71 @@ mod tests {
         assert!(plan(&random).warnings.iter().any(|w| w.contains("iroh")));
     }
 
+    /// The input chain's rules that open the admin port of `p`.
+    fn admin_rules(p: &Plan) -> Vec<Vec<Expr>> {
+        let port = p.admin_port.to_be_bytes();
+        rules(p)
+            .into_iter()
+            .filter(|r| {
+                r.iter()
+                    .any(|e| matches!(e, Expr::Cmp(op, v) if *op == CMP_EQ && v.as_slice() == port))
+            })
+            .collect()
+    }
+
+    /// K10-7 / OD6: the release plan, the one `Firewall::boot` builds (`plan_for(n, true)`), opens
+    /// the admin port to `admin_from` only: an IPv4 rule with the range's mask and network, none
+    /// for an empty list, a refused entry or the whole internet.
+    #[test]
+    fn k10_7_a_release_plan_opens_the_admin_port_to_admin_from_only() {
+        let with = |admin_from: &[&str]| {
+            node(FwCfg {
+                enabled: true,
+                admin_from: admin_from.iter().map(|s| s.to_string()).collect(),
+                peers: vec![],
+            })
+        };
+        // empty: nobody in a release build, anyone in a dev build
+        let empty = plan_for(&with(&[]), true);
+        assert!(!empty.admin_anyone);
+        assert!(admin_rules(&empty).is_empty(), "{:?}", admin_rules(&empty));
+        assert!(plan_for(&with(&[]), false).admin_anyone);
+        assert_eq!(admin_rules(&plan_for(&with(&[]), false)).len(), 1);
+        // a range: one rule, IPv4, the source masked to /24 and compared with the network
+        let one = plan_for(&with(&["198.51.100.0/24"]), true);
+        let rules = admin_rules(&one);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        let r = &rules[0];
+        assert!(r.iter().any(
+            |e| matches!(e, Expr::Cmp(op, v) if *op == CMP_EQ && v.as_slice() == [NFPROTO_IPV4])
+        ));
+        assert!(r.iter().any(|e| matches!(e, Expr::Bitwise { mask, .. } if mask.as_slice() == [0xff, 0xff, 0xff, 0x00])));
+        assert!(r.iter().any(
+            |e| matches!(e, Expr::Cmp(op, v) if *op == CMP_EQ && v.as_slice() == [198, 51, 100, 0])
+        ));
+        assert!(matches!(r.last(), Some(Expr::Verdict(v)) if *v == NF_ACCEPT));
+        // a refused entry opens nothing, in either build
+        for release in [true, false] {
+            let bogus = plan_for(&with(&["bogus"]), release);
+            assert!(!bogus.admin_anyone && bogus.admin_from.is_empty());
+            assert!(admin_rules(&bogus).is_empty(), "release {release}");
+        }
+        // the whole internet: left out of a release build, with a warning
+        let all = plan_for(&with(&["0.0.0.0/0"]), true);
+        assert!(all.admin_from.is_empty() && !all.admin_anyone);
+        assert!(admin_rules(&all).is_empty());
+        assert!(
+            all.warnings.iter().any(|w| w.contains("0.0.0.0/0")),
+            "{:?}",
+            all.warnings
+        );
+        assert_eq!(
+            plan_for(&with(&["0.0.0.0/0"]), false).admin_from.len(),
+            1,
+            "a dev build takes it"
+        );
+    }
+
     /// The messages of a batch: `(nf_tables message type, attributes)`.
     fn decode(b: &[u8]) -> Vec<(u16, Vec<u8>)> {
         messages(b)
@@ -1079,6 +1149,30 @@ mod tests {
         );
         assert_eq!(nf.sent.len(), sent, "the same peers: nothing sent");
         assert_eq!(fw.status_json()["peers"], 2);
+    }
+
+    /// K10 (BuildKind, OD6): what boot applies is the release plan exactly in a build without
+    /// `dev`, whatever node.toml says and wherever the image was built (no control URL guess):
+    /// the firewall stays on and the admin port opens to nobody without `admin_from`.
+    #[test]
+    fn k10_a_release_image_keeps_the_firewall_whatever_its_build_env() {
+        let mut nf = Fake {
+            fail: None,
+            sent: vec![],
+        };
+        let off = FwCfg {
+            enabled: false,
+            admin_from: vec![],
+            peers: vec![],
+        };
+        let fw = Firewall::boot(Some(&node(off)), &mut nf, 1);
+        let release = !cfg!(feature = "dev");
+        assert_eq!(fw.enabled, release, "a release build keeps the firewall on");
+        assert_eq!(fw.plan.is_some(), release);
+        if let Some(p) = &fw.plan {
+            assert!(!p.admin_anyone);
+            assert!(admin_rules(p).is_empty(), "{:?}", admin_rules(p));
+        }
     }
 
     #[test]
