@@ -67,9 +67,31 @@ fn a_round_verifies_the_new_the_previous_and_a_sample_and_deletes_the_expired() 
 
 #[test]
 fn a_round_with_damage_is_not_ok_and_its_detail_names_it() {
-    let mut r = Round::default();
-    assert!(r.judge(), "an empty round is ok");
+    let mut r = Round {
+        written: 4,
+        verified: 6,
+        ..Default::default()
+    };
+    assert!(r.judge(), "a round that wrote and read back is ok");
     r.wrong.push(key(NOW, 0, 1));
     assert!(!r.judge());
     assert!(r.detail().contains("wrong bytes"), "{}", r.detail());
+}
+
+/// TESTREVIEW27 canary_tests.rs:71: an empty round was ok, so a round where every PUT failed and
+/// nothing was read back kept the durability canary green.
+#[test]
+fn a_round_that_verified_nothing_is_not_ok() {
+    let mut nothing = Round {
+        write_failures: vec![format!("{}: 503", key(NOW, 0, 1))],
+        ..Default::default()
+    };
+    assert!(!nothing.judge());
+    assert!(nothing.detail().contains("nothing verified"), "{}", nothing.detail());
+    let mut unread = Round {
+        written: 3,
+        ..Default::default()
+    };
+    assert!(!unread.judge(), "written, never read back");
+    assert!(unread.detail().contains("nothing verified"), "{}", unread.detail());
 }

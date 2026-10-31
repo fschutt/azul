@@ -2803,8 +2803,11 @@ pub fn pending_sweeps(knobs: &[(String, String)], rows: &[(String, i64)]) -> Vec
 
 /// [`pending_sweeps`] of the control database now.
 pub async fn sweeps_pending(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
-    let sql = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
-    let rows = ctl.client.query(sql, vec![]).await?;
+    // the watcher's own query: one copy (TESTREVIEW27 watcher_rows_tests.rs:272)
+    let rows = ctl
+        .client
+        .query(azlin_proto::watcher::MOVES_SQL, vec![])
+        .await?;
     let (knobs, blocks): (Vec<(String, String)>, Vec<(String, i64)>) = rows
         .iter()
         .map(|r| {
@@ -3363,6 +3366,44 @@ pub fn provision_firewall(
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    /// TESTREVIEW27 watcher_rows_tests.rs:272: the moves' query was checked only for a string in
+    /// it. Run on control.sql's tables, it names each frozen bucket with its knob and the block
+    /// its row is on, and a bucket without a row is no move.
+    #[test]
+    fn moves_sql_names_each_frozen_bucket() {
+        let db = super::super::image_schema_tests::database();
+        db.execute_batch(
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'e', 'k', 1), (2, 'b2', 'e', 'k', 1);",
+        )
+        .unwrap_or_else(|e| panic!("blocks: {e}"));
+        for (name, block) in [("d-x", 2), ("d-y", 1)] {
+            db.execute(
+                "insert into buckets(name, block_id, quota_bytes, created_at) values(?1, ?2, 1, 1)",
+                rusqlite::params![name, block],
+            )
+            .unwrap();
+        }
+        for (bucket, value) in [("d-x", "1:1000"), ("d-gone", "1:5")] {
+            db.execute(
+                "insert into node_config(key, value) values(?1, ?2)",
+                rusqlite::params![azlin_proto::control::bucket_freeze_key(bucket), value],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "insert into node_config(key, value) values('another_knob', 'x')",
+            [],
+        )
+        .unwrap();
+        let mut st = db.prepare(azlin_proto::watcher::MOVES_SQL).unwrap();
+        let rows: Vec<(String, String, i64)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("d-x".to_string(), "1:1000".to_string(), 2)]);
+    }
 
     /// ARCH27 K3-6: a node replace checks every key its steps after the removal need (the token
     /// master, each rekeyed block's key and that it may be sealed to) and names the command that

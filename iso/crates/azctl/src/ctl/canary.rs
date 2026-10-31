@@ -130,9 +130,15 @@ pub struct Round {
 }
 
 impl Round {
-    /// Sets and returns `ok`: nothing lost, wrong or unreadable.
+    /// Sets and returns `ok`: something written and read back, nothing lost, wrong or unreadable.
+    /// A round that wrote and verified nothing was green with no evidence (TESTREVIEW27
+    /// a_round_that_verified_nothing_is_not_ok).
     pub fn judge(&mut self) -> bool {
-        self.ok = self.lost.is_empty() && self.wrong.is_empty() && self.unreadable.is_empty();
+        self.ok = self.written > 0
+            && self.verified > 0
+            && self.lost.is_empty()
+            && self.wrong.is_empty()
+            && self.unreadable.is_empty();
         self.ok
     }
 
@@ -149,6 +155,12 @@ impl Round {
                 let first: Vec<&str> = v.iter().take(3).map(String::as_str).collect();
                 parts.push(format!("{} {what} ({})", v.len(), first.join(", ")));
             }
+        }
+        if self.written == 0 {
+            parts.push("nothing written".into());
+        }
+        if self.verified == 0 {
+            parts.push("nothing verified".into());
         }
         if parts.is_empty() {
             "ok".into()

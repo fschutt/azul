@@ -117,6 +117,23 @@ fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
     assert!(!restore_passes(&done(1, 2, &[])).0);
 }
 
+/// TESTREVIEW27 drill_tests.rs:98: a restore that failed on its way (it was `done` with an `error`
+/// and no counts, 0 == 0) and one that wrote nothing of nothing (`done 0 / total 0`) passed.
+#[test]
+fn a_done_restore_with_an_error_or_nothing_written_fails_the_drill() {
+    let nothing = RestoreState::Done(azlin_proto::admin_doc::RestoreReport::default());
+    let (ok, detail) = restore_passes(&nothing);
+    assert!(!ok, "{detail}");
+    let failed = RestoreState::Failed {
+        error: "the copy does not list".into(),
+    };
+    assert!(!restore_passes(&failed).0);
+    // a failed restore reads as failed from the node's answer, never as done
+    let wire: RestoreState =
+        serde_json::from_value(serde_json::json!({"state": "failed", "error": "x"})).unwrap();
+    assert_eq!(wire, RestoreState::Failed { error: "x".into() });
+}
+
 /// ARCH27 K5-12: a restore that stopped before its end fails the drill's restore step; the node
 /// used to report it as done with an `error` the drill did not read.
 #[test]

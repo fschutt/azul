@@ -716,3 +716,101 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
 fn mac_of(f: &Facts) -> &str {
     f.archive.as_ref().and_then(|a| a.mac.as_deref()).unwrap_or_default()
 }
+
+/// TESTREVIEW27 archive_tests.rs:418: the guard against dropping a live copy too early was a
+/// source-text grep. Run against a stand-in database: `release-live` with an export that is not
+/// MAC'd by us, with a bucket that is not locked, or for a drive that is not locked is refused,
+/// and writes no purge knob, the one thing that lets a leader drop the live copy.
+#[test]
+fn release_live_without_a_verified_export_sends_no_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let ops = super::super::ops::Ops {
+            ctl,
+            env: "trial".into(),
+            cfg: Default::default(),
+            http: crate::ctl::http::shared(),
+            down_secs: 60,
+        };
+        let db = &ops.ctl.client;
+        db.execute(
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://127.0.0.1:1', 'k', 1)",
+            vec![],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'archived', ?)",
+            azlin_proto::args![LOCKED - 104 * DAY],
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "insert into buckets(name, block_id, quota_bytes, created_at, read_only, read_only_reason) values('d-x', 1, 1, 1, 1, 'archived')",
+            vec![],
+        )
+        .await
+        .unwrap();
+        // exported and read back, but no MAC of ours
+        let row = exported(Some(LOCKED + 2 * DAY), None);
+        db.execute(
+            "insert into drive_archives(drive, bucket, locked_at, state, disk_label, disk_path, exported_at, exported_by, objects, bytes, manifest_blake3, verified_at, mac) values('d_x', 'd-x', ?, 'locked', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            azlin_proto::args![
+                row.locked_at,
+                row.disk_label.clone(),
+                row.disk_path.clone(),
+                row.exported_at,
+                row.exported_by.clone(),
+                row.objects,
+                row.bytes,
+                row.manifest_blake3.clone(),
+                row.verified_at,
+                row.mac.clone()
+            ],
+        )
+        .await
+        .unwrap();
+        let knob = azlin_proto::control::bucket_archive_key("d-x");
+        let knobs = || async {
+            db.query(
+                "select count(*) as n from node_config where key = ?",
+                azlin_proto::args![knob.clone()],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+        };
+        let refused = |r: anyhow::Result<Action>, what: &str| match r {
+            Ok(a) => panic!("{what}: released: {a:?}"),
+            Err(e) => assert_eq!(out::kind_of(&e), out::REFUSED, "{what}: {e:#}"),
+        };
+        refused(release_live(&ops, "d_x", true, false).await, "an export not MAC'd by us");
+        assert_eq!(knobs().await, Some(0), "a purge knob without a verified export");
+        // MAC'd by us, but the bucket is not locked yet
+        let good = exported(Some(LOCKED + 2 * DAY), Some(&master()));
+        db.execute(
+            "update drive_archives set mac = ? where drive = 'd_x'",
+            azlin_proto::args![good.mac.clone()],
+        )
+        .await
+        .unwrap();
+        db.execute("update buckets set read_only = 0 where name = 'd-x'", vec![])
+            .await
+            .unwrap();
+        refused(release_live(&ops, "d_x", true, false).await, "a bucket not locked");
+        assert_eq!(knobs().await, Some(0), "a purge knob for a bucket not locked");
+        // a drive that is not locked
+        db.execute("update drives set status = 'active' where id = 'd_x'", vec![])
+            .await
+            .unwrap();
+        db.execute("update buckets set read_only = 1 where name = 'd-x'", vec![])
+            .await
+            .unwrap();
+        refused(release_live(&ops, "d_x", true, false).await, "a drive not locked");
+        assert_eq!(knobs().await, Some(0), "a purge knob for a drive not locked");
+    });
+}
+

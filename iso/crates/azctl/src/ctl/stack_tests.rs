@@ -419,12 +419,14 @@ fn the_checks_outcome_is_each_step_and_whether_all_passed() {
     suite.checks.push(crate::ctl::testing::Check {
         name: "a card checkout".into(),
         ok: true,
+        outcome: crate::ctl::testing::Outcome::Passed,
         detail: "paid".into(),
         ms: 30,
     });
     suite.checks.push(crate::ctl::testing::Check {
         name: "a file on the new drive".into(),
         ok: false,
+        outcome: crate::ctl::testing::Outcome::Failed,
         detail: "403".into(),
         ms: 5,
     });

@@ -78,6 +78,37 @@ fn the_drill_notices_a_table_whose_rows_changed_after_the_export() {
     assert!(!d.tables[0].matches);
 }
 
+/// TESTREVIEW27 backup_tests.rs:73: tampering made both halves of `matches` false, so the reload
+/// half - the proof a backup loads back as it was made - never failed on its own. Here the export
+/// is consistent with its digest, and the load changes a value: TEXT '007' into an integer column
+/// comes back as 7.
+#[test]
+fn the_drill_fails_when_a_reload_differs_from_the_export() {
+    let mut e = export();
+    e.schema.push(SchemaRow {
+        kind: "table".into(),
+        name: "kv".into(),
+        sql: "create table kv(id integer primary key, n integer)".into(),
+    });
+    e.tables.push(TableDump::new(
+        "kv",
+        vec!["id".to_string(), "n".to_string()],
+        &[vec![Value::Integer(1), Value::Text("007".into())]],
+    ));
+    let t = e.tables.last().unwrap();
+    assert_eq!(
+        digest(&t.cols, &t.rows),
+        t.blake3,
+        "the export agrees with its own digest"
+    );
+    let d = drill(&e).unwrap();
+    let kv = d.tables.iter().find(|t| t.name == "kv").unwrap();
+    assert!(!kv.matches, "the reload gave 7 for '007': {d:?}");
+    assert!(!d.ok);
+    let drives = d.tables.iter().find(|t| t.name == "drives").unwrap();
+    assert!(drives.matches, "the other table loads as it was made");
+}
+
 #[test]
 fn a_table_name_is_quoted_so_it_cannot_carry_sql() {
     assert_eq!(quote_ident("drives"), "\"drives\"");

@@ -359,13 +359,33 @@ impl Restored {
     }
 }
 
+/// The buckets a restore that ended in `state` is announced for: the ones its report names, or
+/// every bucket of the block (`block`) for one that failed on its way - it reports none, yet it
+/// may have written some of them, and devices meeting an older index unannounced refuse it as a
+/// rollback (TESTREVIEW27 a_failed_restore_announces_every_bucket_of_the_block). None while it
+/// has not ended.
+pub fn buckets_to_announce(
+    state: &RestoreState,
+    block: &[(String, Option<i64>)],
+) -> Vec<(String, Option<i64>)> {
+    match state {
+        RestoreState::Done(report) => restored_buckets(report),
+        RestoreState::Failed { .. } => block.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// `offsite restore --node N --wait`: the restore to its end, then every bucket it wrote
 /// announced to its devices ([`announce`], one epoch up). A restore that ran to its end with
-/// objects failed is announced too: the files it did write are older than the devices' index. A
-/// restore that stopped before its end reports no buckets and announces none.
+/// objects failed is announced too: the files it did write are older than the devices' index;
+/// one that failed on its way announces every bucket of the block ([`buckets_to_announce`]).
 pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Restored> {
     let restore = restore(ops, node, true).await?;
-    let buckets = restore.report().map(restored_buckets).unwrap_or_default();
+    let block = match &restore {
+        RestoreState::Failed { .. } => block_buckets(ops, node).await?,
+        _ => Vec::new(),
+    };
+    let buckets = buckets_to_announce(&restore, &block);
     let announced = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
     Ok(Restored { restore, announced })
 }
@@ -473,9 +493,30 @@ mod tests {
             vec![("d-a".to_string(), Some(1000)), ("d-b".to_string(), None)]
         );
         assert!(restored_buckets(&RestoreReport::default()).is_empty());
-        // a restore that stopped reports no buckets: nothing is announced for it
         let failed = RestoreState::Failed { error: "x".into() };
         assert!(failed.report().is_none());
+    }
+
+    /// TESTREVIEW27 offsite.rs:386: a restore that failed on its way reports no buckets, so
+    /// nothing was announced, and devices refused the partly restored older index as a rollback.
+    #[test]
+    fn a_failed_restore_announces_every_bucket_of_the_block() {
+        let block = vec![("d-a".to_string(), None), ("d-b".to_string(), None)];
+        let failed = RestoreState::Failed {
+            error: "the copy does not list".into(),
+        };
+        assert_eq!(buckets_to_announce(&failed, &block), block);
+        let report: RestoreReport = serde_json::from_value(json!({
+            "done": 1, "total": 1, "bytes": 9, "kept": 0, "failed": [],
+            "buckets": [{ "bucket": "d-a", "as_of": 1000 }],
+        }))
+        .unwrap();
+        assert_eq!(
+            buckets_to_announce(&RestoreState::Done(report), &block),
+            vec![("d-a".to_string(), Some(1000))],
+            "a restore that ran to its end announces what it wrote"
+        );
+        assert!(buckets_to_announce(&RestoreState::Writing(Default::default()), &block).is_empty());
     }
 
     /// `offsite status` says how the last restore ended: a failed one says FAILED with its
