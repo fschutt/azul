@@ -534,3 +534,165 @@ async fn auth_a_fenced_stale_or_draining_node_refuses_what_it_must() {
     let a = send(&front, request(&c, "GET", "/d-x/a.txt", b"")).await;
     assert_eq!(a.status, 200, "{a:?}");
 }
+
+/// What a request is told in the table below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// Through the hooks: the stub store answers (200; 501 for an operation it lacks).
+    Pass,
+    /// Refused with this `x-azlin-error`, at the status and S3 code the contract gives it.
+    Azlin(azlin_proto::errors::AzlinError),
+    /// Refused with this plain S3 status and code, no `x-azlin-error`.
+    Plain(u16, &'static str),
+}
+
+/// The operations of the table: GetObject, PutObject, DeleteObject, UploadPart, ListObjectsV2 and
+/// a presigned GetObject, each signed by the owner's read-write device.
+const OPS: [&str; 6] = ["GET", "PUT", "DELETE", "UploadPart", "List", "presigned GET"];
+
+/// `op` of OPS with `c`.
+fn op_request(c: &Credentials, op: &str) -> http::Request<s3s::Body> {
+    match op {
+        "GET" => request(c, "GET", "/d-x/a.txt", b""),
+        "PUT" => request(c, "PUT", "/d-x/a.txt", b"hello"),
+        "DELETE" => request(c, "DELETE", "/d-x/a.txt", b""),
+        "UploadPart" => {
+            let token = [("x-amz-security-token", c.session_token.expose().as_str())];
+            stub::signed_by(
+                &c.access_key_id,
+                c.secret_access_key.expose(),
+                "PUT",
+                "/d-x/a.txt",
+                &[("partNumber", "1"), ("uploadId", "u1")],
+                &token,
+                b"part",
+                &stub::now_amz(),
+            )
+        }
+        "List" => {
+            let token = [("x-amz-security-token", c.session_token.expose().as_str())];
+            stub::signed_by(
+                &c.access_key_id,
+                c.secret_access_key.expose(),
+                "GET",
+                "/d-x",
+                &[("list-type", "2")],
+                &token,
+                b"",
+                &stub::now_amz(),
+            )
+        }
+        _ => {
+            let amz = stub::now_amz();
+            let params = azlin_proto::sigv4::SigningParams {
+                access_key_id: &c.access_key_id,
+                secret_access_key: c.secret_access_key.expose(),
+                region: stub::REGION,
+                service: "s3",
+                amz_date: &amz,
+            };
+            let url = azlin_proto::sigv4::presign(
+                &params,
+                "GET",
+                &format!("http://{}", stub::HOST),
+                "/d-x/a.txt",
+                Vec::new(),
+                600,
+                Some(c.session_token.expose().as_str()),
+            );
+            let path = url
+                .strip_prefix(&format!("http://{}", stub::HOST))
+                .unwrap_or(&url)
+                .to_string();
+            stub::plain("GET", &path)
+        }
+    }
+}
+
+/// TESTREVIEW27 (auth_tests.rs:373): every drive state against every kind of operation through
+/// the real hooks: what the client is told (status, S3 code, `x-azlin-error`, Retry-After), and
+/// whether the stub store was reached. The states: writable, unpaid, banned within its grace and
+/// after it (a presigned link too), locked (archived), a lockdown's delete pause and its pending
+/// notice, a move's freeze, the old copy of a moved bucket, a deleted bucket. (A CopyObject whose
+/// source is another drive's bucket passes the hooks - its destination is the caller's - and is
+/// refused by the store, `copy source must be in the same bucket`; the isolation harness covers
+/// it end to end.)
+#[tokio::test]
+async fn auth_drive_state_by_op_table() {
+    use azlin_proto::errors::AzlinError as E;
+    use Told::{Azlin, Pass, Plain};
+    let f = fx();
+    let state = |change: &dyn Fn(&mut ControlSnapshot, &mut Bucket)| {
+        let mut snap = snapshot(&f);
+        let mut b = bucket("d-x");
+        change(&mut snap, &mut b);
+        snap.buckets = vec![b, bucket("d-y")];
+        snap
+    };
+    let lockdown = ReadOnlyWhy::LockdownPending.code();
+    let unpaid = ReadOnlyWhy::Unpaid.code();
+    let moving = ReadOnlyWhy::Moving.code();
+    let no_bucket = Plain(404, "NoSuchBucket");
+    #[rustfmt::skip]
+    let table: Vec<(&str, ControlSnapshot, [Told; 6])> = vec![
+        //                                                            GET  PUT  DELETE  UploadPart  List  presigned
+        ("writable", state(&|_, _| {}),
+            [Pass, Pass, Pass, Pass, Pass, Pass]),
+        ("unpaid", state(&|_, b| b.set_read_only(Some(ReadOnlyWhy::Unpaid))),
+            [Pass, Azlin(unpaid), Pass, Azlin(unpaid), Pass, Pass]),
+        ("banned in its grace", state(&|_, b| b.ban_until = Some(f.now + 7 * 86_400)),
+            [Pass, Azlin(E::DriveBanned), Azlin(E::DriveBanned), Azlin(E::DriveBanned), Pass, Azlin(E::DriveBanned)]),
+        ("banned past its grace", state(&|_, b| b.ban_until = Some(f.now - 60)),
+            [Azlin(E::DriveBanned); 6]),
+        ("archived", state(&|_, b| b.set_read_only(Some(ReadOnlyWhy::Archived))),
+            [Azlin(E::DriveArchived); 6]),
+        ("a lockdown's delete pause", state(&|_, b| b.lockdown_until = Some(f.now + 3_600)),
+            [Pass, Pass, Azlin(E::DeletePaused), Pass, Pass, Pass]),
+        ("a lockdown's pending notice", state(&|_, b| b.set_read_only(Some(ReadOnlyWhy::LockdownPending))),
+            [Pass, Azlin(lockdown), Azlin(lockdown), Azlin(lockdown), Pass, Pass]),
+        ("a move's freeze", state(&|s, _| {
+            s.node_config.insert(bucket_freeze_key("d-x"), bucket_freeze_value(i64::from(BLOCK), f.now));
+        }),
+            [Pass, Azlin(moving), Pass, Azlin(moving), Pass, Pass]),
+        ("moved away", state(&|s, _| s.moved_away = vec!["d-x".into()]),
+            [Pass, Azlin(E::WrongBlock), Azlin(E::WrongBlock), Azlin(E::WrongBlock), Pass, Pass]),
+        ("deleted", state(&|_, b| b.deleted_at = Some(f.now - 60)),
+            [no_bucket; 6]),
+    ];
+    let c = mint(&f, &principal(&f, Perms::Rw, None, Some("m_laptop")));
+    for (name, snap, want) in table {
+        let n = node(&f, snap);
+        let (front, seen) = hooked(&n);
+        for (op, want) in OPS.iter().zip(want) {
+            let before = seen.all().len();
+            let a = send(&front, op_request(&c, op)).await;
+            let reached = seen.all()[before..].iter().any(|s| s.starts_with("store "));
+            let at = format!("{name}, {op}: {a:?}");
+            match want {
+                Pass => {
+                    assert_eq!(a.azlin, None, "{at}");
+                    if matches!(*op, "DELETE" | "UploadPart") {
+                        // the stub store has neither: s3s answers for it, after the hooks
+                        assert_eq!((a.status, a.code.as_str()), (501, "NotImplemented"), "{at}");
+                    } else {
+                        assert_eq!(a.status, 200, "{at}");
+                        assert!(reached, "the store was not reached: {at}");
+                    }
+                }
+                Azlin(code) => {
+                    let (status, s3) = code.s3();
+                    assert_eq!(said(&a), (status, s3, Some(code.as_str())), "{at}");
+                    assert!(!reached, "the store was reached: {at}");
+                    if code == E::DeletePaused {
+                        let left: u64 = a.retry_after.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        assert!((3_500..=3_600).contains(&left), "Retry-After {left}: {at}");
+                    }
+                }
+                Plain(status, s3) => {
+                    assert_eq!(said(&a), (status, s3, None), "{at}");
+                    assert!(!reached, "the store was reached: {at}");
+                }
+            }
+        }
+    }
+}

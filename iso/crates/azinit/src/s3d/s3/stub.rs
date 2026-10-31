@@ -201,6 +201,8 @@ pub struct Answer {
     pub body: String,
     /// The `x-azlin-error` header.
     pub azlin: Option<String>,
+    /// The `retry-after` header.
+    pub retry_after: Option<String>,
 }
 
 pub async fn send(svc: &s3s::service::S3Service, req: http::Request<s3s::Body>) -> Answer {
@@ -215,11 +217,14 @@ pub async fn send_via(front: &super::Front, req: http::Request<s3s::Body>) -> An
 async fn answer(r: Result<s3s::HttpResponse, s3s::HttpError>) -> Answer {
     match r {
         Ok(resp) => {
-            let azlin = resp
-                .headers()
-                .get("x-azlin-error")
-                .and_then(|v| v.to_str().ok())
-                .map(String::from);
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from)
+            };
+            let azlin = header("x-azlin-error");
+            let retry_after = header("retry-after");
             let status = resp.status().as_u16();
             let bytes = match BodyExt::collect(resp.into_body()).await {
                 Ok(c) => c.to_bytes(),
@@ -234,6 +239,7 @@ async fn answer(r: Result<s3s::HttpResponse, s3s::HttpError>) -> Answer {
                 code,
                 body,
                 azlin,
+                retry_after,
             }
         }
         Err(e) => Answer {
@@ -241,6 +247,7 @@ async fn answer(r: Result<s3s::HttpResponse, s3s::HttpError>) -> Answer {
             code: "HttpError".into(),
             body: format!("{e:?}"),
             azlin: None,
+            retry_after: None,
         },
     }
 }
