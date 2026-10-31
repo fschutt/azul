@@ -1281,3 +1281,38 @@ fn scrub_waits_table() {
         assert_eq!(scrub_waits(backlog, progress, t), want, "{what}");
     }
 }
+
+/// TESTREVIEW27 (pg/tests.rs:353): a chunk the garbage collection is half-way through (3 shards
+/// deleted, 3 still live, so short of 4) counts as deleted: not lost, not rebuilt, not named for
+/// the off-site repair, and its deleted shards stay deleted.
+#[tokio::test]
+async fn a_chunk_the_gc_is_half_way_through_is_neither_lost_nor_asked_of_the_copy() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    for pos in 0..3u8 {
+        assert!(s
+            .store
+            .delete(p.disks[pos as usize], &skey(&c, pos))
+            .await
+            .unwrap());
+    }
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.deleted, h.rebuilt, h.lost), (1, 0, 0), "{h:?}");
+    assert!(h.lost_chunks.is_empty(), "{h:?}");
+    assert!(
+        !r.lost.iter().any(|(_, id)| *id == c.id),
+        "not named for the off-site repair: {:?}",
+        r.lost
+    );
+    for pos in 0..3u8 {
+        let d = p.disks[pos as usize];
+        let held = s.store.peek(d, vec![skey(&c, pos)]).await.unwrap();
+        assert!(
+            matches!(held[0], Held::Dead { .. }),
+            "position {pos} on disk {d}"
+        );
+    }
+}
