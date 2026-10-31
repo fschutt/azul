@@ -787,6 +787,12 @@ pub async fn deploy(
     if dry_run {
         return Ok(a);
     }
+    // ARCH27 C44 (M51): the database first. The Workers read the control database without the
+    // schema check (an older one runs while a rollout moves through), so this build's Worker goes
+    // up only once azctl brought an older database to this build's schema (or refused a newer
+    // one: update first)
+    let ctl = super::control::Ctl::connect(cfg, env)?;
+    super::schema::gate(&ctl).await?;
     upload(cfg, env, &acct, &c, &modules, &build).await?;
     say!("{}: uploaded build {build}", c.script);
     let api = Api::new(cfg.clone(), env.to_string(), false);

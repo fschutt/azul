@@ -841,3 +841,74 @@ fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
         assert_eq!(version(&ctl).await, 1, "nothing was migrated");
     });
 }
+
+/// ARCH27 C44 (OPSEC27 M51): an older local database is kept with `vacuum into` before it is
+/// made again. The built-in stand-in runs it (above); a local stack on sqld (`AZLIN_DEV_DB=sqld`)
+/// never had it tried. Runs with the sqld the stack would use:
+/// `AZLIN_SQLD=<path> cargo test -p azctl --features dev --lib -- --ignored c44_`.
+#[test]
+#[ignore = "needs sqld: AZLIN_SQLD=<path of the sqld binary>"]
+fn c44_vacuum_into_keeps_a_copy_through_sqld() {
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let sqld = std::env::var("AZLIN_SQLD").expect("AZLIN_SQLD names the sqld binary");
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _sqld = Stop(
+        std::process::Command::new(&sqld)
+            .args(["--db-path"])
+            .arg(dir.path().join("db"))
+            .args(["--http-listen-addr", &format!("127.0.0.1:{port}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let c =
+            azinit::util::http::control_client(&format!("libsql://127.0.0.1:{port}?tls=0"), None);
+        let mut up = false;
+        for _ in 0..300 {
+            if c.query("select 1", vec![]).await.is_ok() {
+                up = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(up, "sqld did not answer within 30 s");
+        c.execute("create table kept (x integer)", vec![])
+            .await
+            .unwrap();
+        for x in [1i64, 2, 3] {
+            c.execute("insert into kept values (?)", azlin_proto::args![x])
+                .await
+                .unwrap();
+        }
+        let copy = dir.path().join("data.sqlite.old-6");
+        c.execute(
+            "vacuum into ?",
+            azlin_proto::args![copy.display().to_string()],
+        )
+        .await
+        .unwrap();
+        let old = rusqlite::Connection::open(&copy).unwrap();
+        let n: i64 = old
+            .query_row("select sum(x) from kept", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 6, "the copy holds the rows as they were");
+    });
+}

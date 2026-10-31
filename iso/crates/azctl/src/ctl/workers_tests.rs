@@ -270,3 +270,26 @@ fn the_rate_limits_are_each_environments_own_and_go_up_with_the_worker() {
         .collect();
     assert_eq!(classes, TOKEN_RATE_LIMITS);
 }
+
+/// ARCH27 C44 (M51): the Workers read the control database without the schema check, on purpose
+/// (an older one keeps running while a rollout moves through it), so the order is what keeps a
+/// Worker from reading a database older than it: azctl brings the database to its schema (or
+/// refuses a newer one) before it uploads the Worker of the same build.
+#[test]
+fn c44_a_worker_goes_up_only_after_the_control_database_has_this_builds_schema() {
+    let src = include_str!("workers.rs");
+    let body = src
+        .split("pub async fn deploy(")
+        .nth(1)
+        .and_then(|b| b.split("\n}\n").next())
+        .expect("deploy");
+    let connect = body
+        .find("Ctl::connect(cfg, env)")
+        .expect("deploy connects");
+    let gate = body
+        .find("schema::gate(&ctl)")
+        .expect("deploy gates the schema");
+    let upload = body.find("upload(cfg, env").expect("deploy uploads");
+    let plan = body.find("if dry_run {").expect("the plan returns first");
+    assert!(plan < connect && connect < gate && gate < upload);
+}
