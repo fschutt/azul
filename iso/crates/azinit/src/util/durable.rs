@@ -235,34 +235,63 @@ pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Tests: the next rename to this path fails (taking the fault: it fires once). Keyed by the
-/// path, so a test running beside it never sees the fault.
+/// Tests: the paths whose next rename (`RENAMES`) or next write of its new file (`STAGES`) fails,
+/// each once (a full disk, an ESP that does not take the write). Keyed by path, so tests running
+/// beside each other never take one another's fault.
 #[cfg(test)]
-pub(crate) static FAIL_RENAME_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
+static RENAMES: Mutex<std::collections::BTreeSet<PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
+#[cfg(test)]
+static STAGES: Mutex<std::collections::BTreeSet<PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
 
-/// Tests: the next replace of this path fails while its new file is written (a full disk, an ESP
-/// that does not take the write).
+/// Tests: the next rename to `to` fails.
 #[cfg(test)]
-pub(crate) static FAIL_STAGE_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+pub(crate) fn fail_next_rename(to: &Path) {
+    RENAMES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(to.to_path_buf());
+}
+
+/// Tests: the next replace of `path` fails while its new file is written.
+#[cfg(test)]
+pub(crate) fn fail_next_stage(path: &Path) {
+    STAGES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(path.to_path_buf());
+}
+
+/// Tests: whether the rename fault set for `to` is still waiting (it did not fire).
+#[cfg(test)]
+pub(crate) fn rename_fault_waits(to: &Path) -> bool {
+    RENAMES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(to)
+}
+
+/// Tests: whether the write fault set for `path` is still waiting (it did not fire).
+#[cfg(test)]
+pub(crate) fn stage_fault_waits(path: &Path) -> bool {
+    STAGES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(path)
+}
 
 #[cfg(test)]
 fn fail_stage_here(path: &Path) -> bool {
-    let mut at = FAIL_STAGE_AT.lock().unwrap_or_else(|p| p.into_inner());
-    if at.as_deref() == Some(path) {
-        *at = None;
-        return true;
-    }
-    false
+    STAGES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(path)
 }
 
 #[cfg(test)]
 fn fail_rename_here(to: &Path) -> bool {
-    let mut at = FAIL_RENAME_TO.lock().unwrap_or_else(|p| p.into_inner());
-    if at.as_deref() == Some(to) {
-        *at = None;
-        return true;
-    }
-    false
+    RENAMES.lock().unwrap_or_else(|p| p.into_inner()).remove(to)
 }
 
 /// [`replace_all`] failed after `renamed` of its files were replaced already.
@@ -445,4 +474,4 @@ pub(crate) fn record(f: impl FnOnce()) -> Vec<String> {
 
 #[cfg(all(test, unix))]
 #[path = "durable_tests.rs"]
-mod tests;
+pub(crate) mod tests;

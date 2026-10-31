@@ -155,13 +155,10 @@ fn a_failed_carry_removes_nothing_and_marks_nothing() {
     put(d0.path(), StateFile::ControlCache, "{}");
     // the cache's copy into the home fails (a disk that does not take the write)
     let home = StateHome::at(ssd.path());
-    *crate::util::durable::FAIL_STAGE_AT.lock().unwrap() = Some(home.file(StateFile::ControlCache));
+    crate::util::durable::fail_next_stage(&home.file(StateFile::ControlCache));
     let s = settle(&home, &[d0.path().to_path_buf()], 1_000);
     assert!(
-        crate::util::durable::FAIL_STAGE_AT
-            .lock()
-            .unwrap()
-            .is_none(),
+        !crate::util::durable::stage_fault_waits(&home.file(StateFile::ControlCache)),
         "the fault never fired"
     );
     assert!(!s.problems.is_empty());

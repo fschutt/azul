@@ -169,12 +169,9 @@ fn k3_7_replace_all_changes_nothing_when_one_target_cannot_be_staged() {
     let b = DurableFile::secret(d.path().join("esp1-node.toml"));
     std::fs::write(a.path(), b"old a").unwrap();
     std::fs::write(b.path(), b"old b").unwrap();
-    *FAIL_STAGE_AT.lock().unwrap() = Some(b.path().to_path_buf());
+    fail_next_stage(b.path());
     let r = replace_all(&[(&a, b"new a".as_slice()), (&b, b"new b".as_slice())]);
-    assert!(
-        FAIL_STAGE_AT.lock().unwrap().is_none(),
-        "the fault never fired"
-    );
+    assert!(!stage_fault_waits(b.path()), "the fault never fired");
     let e = r.expect_err("b cannot be staged");
     assert_eq!(e.renamed, 0);
     assert_eq!(std::fs::read(a.path()).unwrap(), b"old a");
@@ -195,13 +192,10 @@ fn k3_7_a_failed_rename_says_how_many_targets_were_replaced() {
     std::fs::write(a.path(), b"old").unwrap();
     std::fs::write(b.path(), b"old").unwrap();
     // b's new file is made, but its rename fails
-    *FAIL_RENAME_TO.lock().unwrap() = Some(b.path().to_path_buf());
+    fail_next_rename(b.path());
     let e = replace_all(&[(&a, b"new".as_slice()), (&b, b"new".as_slice())])
         .expect_err("b's rename fails");
-    assert!(
-        FAIL_RENAME_TO.lock().unwrap().is_none(),
-        "the fault never fired"
-    );
+    assert!(!rename_fault_waits(b.path()), "the fault never fired");
     assert_eq!(e.renamed, 1);
     assert_eq!(std::fs::read(a.path()).unwrap(), b"new");
     assert_eq!(std::fs::read(b.path()).unwrap(), b"old");
@@ -360,7 +354,7 @@ fn opens_to_write(line: &str) -> bool {
 /// The code of `src` without its test modules and without comment lines. A test module is a
 /// `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) `mod name {`, wherever it is in the file; it ends at
 /// the `}` of its own indentation (rustfmt's layout), and the code after it is scanned again.
-fn code_of(src: &str) -> Vec<(usize, String)> {
+pub(crate) fn code_of(src: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -543,12 +537,9 @@ fn a_durable_update_whose_write_fails_returns_the_error_and_a_restart_has_the_ol
     let (fact, _) = Durable::<Fact>::load(Some(DurableFile::new(&path)), 1 << 20);
     let ((), saved) = fact.update(|f| f.settled_epoch = Some(1));
     saved.unwrap();
-    *FAIL_RENAME_TO.lock().unwrap() = Some(path.clone());
+    fail_next_rename(&path);
     let ((), saved) = fact.update(|f| f.settled_epoch = Some(2));
-    assert!(
-        FAIL_RENAME_TO.lock().unwrap().is_none(),
-        "the fault never fired"
-    );
+    assert!(!rename_fault_waits(&path), "the fault never fired");
     assert!(saved.is_err(), "a failed write answered Ok");
     assert_eq!(fact.get().settled_epoch, Some(2), "memory keeps the change");
     drop(fact);

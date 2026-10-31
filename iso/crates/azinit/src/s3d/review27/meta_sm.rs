@@ -80,17 +80,6 @@ async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
     );
 }
 
-/// A source file's code before its tests, `//` comments taken out (lines kept, so line numbers
-/// stay).
-fn code(src: &str) -> String {
-    let before = src.split("#[cfg(test)]").next().unwrap_or(src);
-    before
-        .lines()
-        .map(|l| l.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// R36: meta.db, the snapshots and raft.db are put in place by `rename` (the mirror's snapshot,
 /// the heal, the restore of meta.db, the snapshot install over meta.db, `rebuild_broken`), and
 /// the snapshot pointers `current.json`/`previous.json` are replaced. No rename was followed by an
@@ -103,8 +92,32 @@ fn code(src: &str) -> String {
 /// `write_atomic(`); every rename goes through `util::durable::rename_synced` and every replace
 /// through `DurableFile`, whose own test (`k3_11_a_replace_syncs_the_file_then_renames_then_syncs_
 /// the_directory`) proves the directory sync, and meta uses them.
+///
+/// The scan is the RF3 gate's (`util::durable::tests::code_of`): it skips test-module bodies only,
+/// so the test-only fault statics near a file's top no longer cut it short (it saw 63 of sm.rs's
+/// lines and failed). Its own planted lines prove it sees each pattern.
+#[cfg(unix)]
 #[test]
 fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
+    use crate::util::durable::tests::code_of;
+    const PATTERNS: [&str; 6] = [
+        "fs::rename(",
+        "fs::write(",
+        "fs::copy(",
+        "write_atomic(",
+        "fn rename_synced",
+        "fn sync_dir",
+    ];
+    let hits = |src: &str| -> Vec<String> {
+        code_of(src)
+            .into_iter()
+            .filter(|(_, l)| PATTERNS.iter().any(|p| l.contains(p)))
+            .map(|(n, l)| format!("{n}: {}", l.trim()))
+            .collect()
+    };
+    // the scan sees every pattern, after a test-only item at the top as well
+    let planted = "#[cfg(test)]\nstatic X: u8 = 0;\nfn f() {\n    std::fs::rename(a, b)?;\n    tokio::fs::write(a, b).await?;\n    std::fs::copy(a, b)?;\n    safe_fs::write_atomic(a, b)?;\n}\nfn rename_synced() {}\nfn sync_dir() {}\n";
+    assert_eq!(hits(planted).len(), 6, "{:?}", hits(planted));
     let sources = [
         ("meta/sm.rs", include_str!("../meta/sm.rs")),
         ("meta/logstore.rs", include_str!("../meta/logstore.rs")),
@@ -113,33 +126,29 @@ fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
     ];
     let mut raw = Vec::new();
     for (name, src) in sources {
-        let code = code(src);
-        for (i, line) in code.lines().enumerate() {
-            for pat in [
-                "fs::rename(",
-                "fs::write(",
-                "write_atomic(",
-                "fn rename_synced",
-            ] {
-                if line.contains(pat) {
-                    raw.push(format!("{name}:{} {}", i + 1, line.trim()));
-                }
-            }
-        }
+        assert!(
+            code_of(src).len() * 2 > src.lines().count() / 2,
+            "{name}: the scan saw too little of the file"
+        );
+        raw.extend(hits(src).into_iter().map(|h| format!("{name}:{h}")));
     }
     assert!(
         raw.is_empty(),
         "R36: these put meta files in place around util::durable, with no directory fsync after \
          them, so a power cut can undo them: {raw:#?}"
     );
-    let sm = code(include_str!("../meta/sm.rs"));
+    let sm: Vec<String> = code_of(include_str!("../meta/sm.rs"))
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
     assert!(
-        sm.lines()
+        sm.iter()
             .any(|l| l.starts_with("use crate::util::durable::") && l.contains("rename_synced")),
         "meta/sm.rs renames through the helper that syncs the directory"
     );
     assert!(
-        sm.contains("DurableFile::new(&snap_dir.join(CURRENT))"),
+        sm.iter()
+            .any(|l| l.contains("DurableFile::new(&snap_dir.join(CURRENT))")),
         "current.json is replaced durably"
     );
 }
