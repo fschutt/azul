@@ -260,6 +260,8 @@ pub struct Client {
     pub addr_override: std::sync::RwLock<std::collections::HashMap<u64, String>>,
     /// Test fault: fail every outgoing RPC (the node looks partitioned from its peers).
     pub blackhole: std::sync::atomic::AtomicBool,
+    /// RPCs the blackhole failed: the fault's proof that it fired (`fault_state`).
+    pub blackholed: std::sync::atomic::AtomicU64,
 }
 
 impl Client {
@@ -284,6 +286,7 @@ impl Client {
             scheme,
             addr_override: Default::default(),
             blackhole: std::sync::atomic::AtomicBool::new(false),
+            blackholed: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -321,6 +324,8 @@ impl Client {
         timeout: Duration,
     ) -> Result<Bytes, ClusterError> {
         if self.blackhole.load(std::sync::atomic::Ordering::Relaxed) {
+            self.blackholed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(ClusterError::Unreachable("blackhole".into()));
         }
         let resp = match tokio::time::timeout(timeout, req.timeout(timeout).send()).await {

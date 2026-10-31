@@ -89,6 +89,9 @@ struct Live {
     /// waits for the first before it judges what the fault did.
     failed_reads: u64,
     failed_writes: u64,
+    /// I/Os the fault changed since it was set (failed, delayed, flipped, torn, misdirected,
+    /// vanished, a sync it lied about): what a scenario proves its fault fired by (ARCH27 RF11).
+    hits: u64,
 }
 
 /// What one write does on a faulty disk.
@@ -154,7 +157,11 @@ impl Live {
                 .saturating_add(s.start_ms)
                 .saturating_add(s.step_ms.saturating_mul(steps));
         }
-        (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS)))
+        let wait = (ms > 0).then(|| Duration::from_millis(ms.min(MAX_DELAY_MS)));
+        if wait.is_some() {
+            self.hits = self.hits.saturating_add(1);
+        }
+        wait
     }
 
     fn plan_write(&mut self, path: &Path, offset: u64, len: usize) -> WritePlan {
@@ -373,6 +380,7 @@ impl Faults {
                     dead: l.dead,
                     failed_reads: l.failed_reads,
                     failed_writes: l.failed_writes,
+                    hits: l.hits,
                 };
                 (label.clone(), st)
             })
@@ -395,6 +403,8 @@ impl Faults {
             refuse_writes: self.refuse_writes.load(Ordering::Relaxed),
             corrupt_parity: self.corrupt_parity.load(Ordering::Relaxed),
             abort_on_crash: self.abort_on_crash.load(Ordering::Relaxed),
+            // the cluster client counts its own (status.rs adds it)
+            blackholed_calls: 0,
         }
     }
 
@@ -431,7 +441,7 @@ impl Faults {
             return Some(power_off_error());
         }
         self.with_disk(disk, |l| {
-            if l.fault.removed {
+            let e = if l.fault.removed {
                 Some(removed_error())
             } else if l.dead {
                 Some(eio())
@@ -443,7 +453,12 @@ impl Faults {
                 Some(io::Error::other("write error (fault)"))
             } else {
                 None
+            };
+            if e.is_some() {
+                l.failed_writes = l.failed_writes.saturating_add(1);
+                l.hits = l.hits.saturating_add(1);
             }
+            e
         })
         .flatten()
     }
@@ -454,7 +469,7 @@ impl Faults {
             return Some(power_off_error());
         }
         self.with_disk(disk, |l| {
-            if l.fault.removed {
+            let e = if l.fault.removed {
                 Some(removed_error())
             } else if l.dead {
                 Some(eio())
@@ -464,7 +479,12 @@ impl Faults {
                 Some(io::Error::other("read error (fault)"))
             } else {
                 None
+            };
+            if e.is_some() {
+                l.failed_reads = l.failed_reads.saturating_add(1);
+                l.hits = l.hits.saturating_add(1);
             }
+            e
         })
         .flatten()
     }
@@ -489,6 +509,7 @@ impl Faults {
             };
             if failed.is_some() {
                 l.failed_reads = l.failed_reads.saturating_add(1);
+                l.hits = l.hits.saturating_add(1);
             }
             failed
         })
@@ -500,6 +521,7 @@ impl Faults {
         self.with_disk(disk, |l| {
             if l.fault.bitflip_reads > 0 {
                 l.fault.bitflip_reads -= 1;
+                l.hits = l.hits.saturating_add(1);
                 true
             } else {
                 false
@@ -529,6 +551,9 @@ impl Faults {
                 let plan = l.plan_write(path, offset, buf.len());
                 if matches!(plan, WritePlan::Fail(_)) {
                     l.failed_writes = l.failed_writes.saturating_add(1);
+                }
+                if !matches!(plan, WritePlan::Normal) {
+                    l.hits = l.hits.saturating_add(1);
                 }
                 (plan, l.fault.lying_fsync)
             })
@@ -588,13 +613,17 @@ impl Faults {
                 return Err(power_off_error());
             }
             let state = self.with_disk(disk, |l| {
-                if l.fault.removed {
+                let r = if l.fault.removed {
                     Err(removed_error())
                 } else if l.dead {
                     Err(eio())
                 } else {
                     Ok(l.fault.lying_fsync)
+                };
+                if !matches!(r, Ok(false)) {
+                    l.hits = l.hits.saturating_add(1);
                 }
+                r
             });
             if let Some(lying) = state {
                 if lying? {

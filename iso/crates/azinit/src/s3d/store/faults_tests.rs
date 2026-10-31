@@ -799,3 +799,50 @@ fn the_ios_a_disk_s_faults_failed_are_counted() {
         Some(1)
     );
 }
+
+/// ARCH27 RF11: a scenario proves its fault fired by the fault's `hits` in `/admin/status`
+/// `fault_state`: every I/O the fault changed counts (a refused read or write, a wait, a flipped
+/// bit, a torn write), one it let through does not. Before, a removed disk or `fail_reads`
+/// counted nothing, so a fault on a disk nobody touched passed as one that held.
+#[test]
+fn rf11_every_io_a_fault_changes_counts_as_a_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v1.dat");
+    let hits = |faults: &Faults| {
+        faults
+            .status()
+            .disks
+            .get("d0")
+            .map(|d| (d.hits, d.failed_reads, d.failed_writes))
+    };
+    // set, and nothing has touched the disk yet: no hit
+    let faults = only(DiskFault {
+        fail_reads: true,
+        ..Default::default()
+    });
+    assert_eq!(hits(&faults), Some((0, 0, 0)));
+    assert!(faults.read_error("d0").is_some());
+    assert!(faults.write_error("d0").is_none(), "only reads fail");
+    assert_eq!(hits(&faults), Some((1, 1, 0)));
+    let removed = only(DiskFault {
+        removed: true,
+        ..Default::default()
+    });
+    assert!(removed.write_error("d0").is_some());
+    assert!(removed.sync("d0", &path, &f).is_err());
+    assert_eq!(hits(&removed).map(|h| h.0), Some(2));
+    let slow = only(DiskFault {
+        slow_io_ms: Some(1),
+        ..Default::default()
+    });
+    assert!(slow.io_delay("d0").is_some());
+    assert_eq!(hits(&slow).map(|h| h.0), Some(1));
+    let flip = only(DiskFault {
+        bitflip_reads: 1,
+        ..Default::default()
+    });
+    assert!(flip.take_bitflip("d0") && !flip.take_bitflip("d0"));
+    assert_eq!(hits(&flip).map(|h| h.0), Some(1), "one flip, then none");
+    // a disk without a fault has no entry to prove anything by
+    assert_eq!(flip.status().disks.get("d1"), None);
+}

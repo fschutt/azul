@@ -1187,6 +1187,10 @@ pub struct FaultState {
     /// Chunks whose parity the S3 front still corrupts.
     pub corrupt_parity: u64,
     pub abort_on_crash: bool,
+    /// Cluster calls the `blackhole_peers` fault refused since the node started: the partition's
+    /// proof that it cut something.
+    #[serde(default)]
+    pub blackholed_calls: u64,
 }
 
 /// One disk's fault and its counters since it was set.
@@ -1206,6 +1210,11 @@ pub struct DiskFaultState {
     /// Reads and writes the fault failed.
     pub failed_reads: u64,
     pub failed_writes: u64,
+    /// I/Os the fault changed (failed, delayed, flipped, torn, misdirected, vanished, a sync it
+    /// lied about): a scenario's proof that its fault fired. A write let through unchanged is
+    /// no hit, so a fault on a disk nobody touched proves nothing.
+    #[serde(default)]
+    pub hits: u64,
 }
 
 impl DiskFaultState {

@@ -274,7 +274,11 @@ pub fn admin_status(node: &Node) -> NodeAdminStatus {
         errors: node.stats.errors.load(Ordering::Relaxed),
         s3_connections: node.stats.open_connections(),
         faults: node.store.faults.snapshot().into_iter().collect(),
-        fault_state: node.store.faults.status(),
+        fault_state: {
+            let mut f = node.store.faults.status();
+            f.blackholed_calls = node.cluster.blackholed.load(Ordering::Relaxed);
+            f
+        },
         clock_offset: node.cfg.dev.clock_offset_secs,
         master_trust: node.control.trust_status(),
         cluster_map: node.control.map().map(|m| m.status()),

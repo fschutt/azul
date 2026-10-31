@@ -177,6 +177,7 @@ fn full_status() -> NodeAdminStatus {
             dead: false,
             failed_reads: 2,
             failed_writes: 0,
+            hits: 11,
         },
     );
     NodeAdminStatus {
@@ -390,7 +391,7 @@ fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
         ("/store_v1", "repair"),
         ("/store_v1/meta", "index_digest"),
         ("/net/firewall", "state_text"),
-        ("/fault_state/disks/azlin-data1", "hits"),
+        ("/fault_state/disks/azlin-data1", "touched"),
     ] {
         let mut extra = wire.clone();
         let at = if path.is_empty() {
