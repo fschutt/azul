@@ -180,6 +180,37 @@ fn remove_staging_left(home: &StateHome, s: &mut Settled) {
     }
 }
 
+/// The sticky file at `path`: none when there is none, an error when it does not read (its copy is
+/// then kept where it is: a problem stops every removal).
+fn read_sticky(path: &Path) -> Result<Option<azlin_proto::rowsig::Sticky>, String> {
+    match crate::util::safe_fs::read_regular(path, CARRY_MAX) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Merges every copy in `copies` into the home's sticky file (the newest, after the carry): the
+/// revocations, revoked keys and link blocks of each, the highest version of each row
+/// ([`azlin_proto::rowsig::Sticky::merge_older`]). Written only when something was added.
+fn merge_stickies(home: &StateHome, copies: &[azlin_proto::rowsig::Sticky]) -> Result<(), String> {
+    let path = home.file(StateFile::ControlSticky);
+    let mut merged = read_sticky(&path)?.unwrap_or_default();
+    let before = merged.clone();
+    for c in copies {
+        merged.merge_older(c);
+    }
+    if merged == before {
+        return Ok(());
+    }
+    serde_json::to_vec(&merged)
+        .map_err(std::io::Error::other)
+        .and_then(|b| DurableFile::secret(&path).replace_creating_dirs(&b))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Copies `from` into the home's `f` (a durable replace, mode 0600).
 fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> {
     let to = DurableFile::secret(home.file(f));
@@ -216,6 +247,24 @@ pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
         return s;
     }
     remove_staging_left(home, &mut s);
+    // every copy of the node's memory of signed rows, the home's own before anything moves: merged
+    // into the home's below, so a set winning whole never drops another copy's revocations
+    let stickies: Vec<azlin_proto::rowsig::Sticky> = std::iter::once(home.dir())
+        .chain(others.iter().copied())
+        .filter_map(
+            |d| match read_sticky(&d.join(StateFile::ControlSticky.name())) {
+                Ok(found) => found,
+                Err(why) => {
+                    s.problems.push(why);
+                    None
+                }
+            },
+        )
+        .collect();
+    if !s.problems.is_empty() {
+        // a copy that does not read: nothing moves over it, nothing is removed
+        return s;
+    }
     let newest: Option<(&Path, Marker)> = marked.into_iter().max_by_key(|(_, m)| m.since);
     let take = match (mine, newest) {
         (Some(m), Some((d, o))) if o.since > m.since => Some(d),
@@ -282,6 +331,11 @@ pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
                     }
                 }
             }
+        }
+    }
+    if s.problems.is_empty() && !stickies.is_empty() {
+        if let Err(why) = merge_stickies(home, &stickies) {
+            s.problems.push(why);
         }
     }
     if !s.problems.is_empty() {

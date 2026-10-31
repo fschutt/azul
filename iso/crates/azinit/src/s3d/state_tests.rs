@@ -1,13 +1,31 @@
 use super::*;
 
+/// Writes `body` as `f` in `dir`. The sticky file is a real one (the start merges its copies): a
+/// memory of signed rows whose revoked keys are `body`'s comma-separated names.
 fn put(dir: &Path, f: StateFile, body: &str) {
     let p = dir.join(f.name());
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    if f == StateFile::ControlSticky {
+        let mut s = azlin_proto::rowsig::Sticky::default();
+        for k in body.split(',') {
+            s.revoked_keys.insert(k.to_string(), (1, 2));
+        }
+        std::fs::write(p, serde_json::to_vec(&s).unwrap()).unwrap();
+        return;
+    }
     std::fs::write(p, body).unwrap();
 }
 
+/// `f` in `dir`, as [`put`] wrote it (the sticky file: its revoked keys' names, sorted, joined
+/// by commas).
 fn get(dir: &Path, f: StateFile) -> Option<String> {
-    std::fs::read_to_string(dir.join(f.name())).ok()
+    let text = std::fs::read_to_string(dir.join(f.name())).ok()?;
+    if f == StateFile::ControlSticky {
+        let s: azlin_proto::rowsig::Sticky = serde_json::from_str(&text).unwrap();
+        let keys: Vec<String> = s.revoked_keys.keys().cloned().collect();
+        return Some(keys.join(","));
+    }
+    Some(text)
 }
 
 fn mark(dir: &Path, since: i64) {
@@ -97,9 +115,10 @@ fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
     let s = settle(&home, &[d1.path().to_path_buf()], 300);
     assert_eq!(s.problems, Vec::<String>::new());
     assert_eq!(s.took_from.as_deref(), Some(d1.path()));
+    // the newer set wins, and the SSD's revocations from before the flip are merged into it
     assert_eq!(
         get(ssd.path(), StateFile::ControlSticky).as_deref(),
-        Some("new")
+        Some("new,old")
     );
     // the newer set had no unsent events: the older set's do not come back
     assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
@@ -125,9 +144,10 @@ fn an_older_set_on_a_data_disk_never_wins_and_is_removed() {
     let home = StateHome::at(ssd.path());
     let s = settle(&home, &[d1.path().to_path_buf()], 400);
     assert_eq!(s.took_from, None);
+    // the home keeps its set; the stale copy's revocations are merged in before it goes
     assert_eq!(
         get(ssd.path(), StateFile::ControlSticky).as_deref(),
-        Some("mine")
+        Some("mine,stale")
     );
     assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
     assert_eq!(get(d1.path(), StateFile::EventsUnsent), None);
@@ -475,3 +495,67 @@ fn k1_2_every_file_written_in_the_state_home_is_a_registry_file() {
         vec!["stray.json".to_string()]
     );
 }
+
+/// DURABLE27 round 2 ("least sure" #1): when the home flipped back to the SSD, the data disk's
+/// newer set won whole and the SSD's own sticky revocations, revoked keys and higher row versions
+/// from before the flip were dropped: a Turso writer could undo them or replay older rows. Every
+/// copy is merged now: united revocations, the highest version per row.
+#[test]
+fn round2_a_home_flipping_back_merges_the_older_copy_s_revocations() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    let mut on_ssd = azlin_proto::rowsig::Sticky::default();
+    on_ssd
+        .revoked_keys
+        .insert("AZK_REVOKED_ON_SSD".into(), (10, 20));
+    on_ssd.versions.insert("nodes:1".into(), 9);
+    let mut on_d1 = azlin_proto::rowsig::Sticky::default();
+    on_d1
+        .revoked_keys
+        .insert("AZK_REVOKED_ON_D1".into(), (30, 40));
+    on_d1.versions.insert("nodes:1".into(), 4);
+    on_d1.versions.insert("buckets:b".into(), 2);
+    mark(ssd.path(), 100);
+    std::fs::write(
+        ssd.path().join(STICKY),
+        serde_json::to_vec(&on_ssd).unwrap(),
+    )
+    .unwrap();
+    mark(d1.path(), 200);
+    std::fs::write(d1.path().join(STICKY), serde_json::to_vec(&on_d1).unwrap()).unwrap();
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        s.took_from.as_deref(),
+        Some(d1.path()),
+        "the newer set still wins"
+    );
+    let merged: azlin_proto::rowsig::Sticky =
+        serde_json::from_slice(&std::fs::read(home.file(StateFile::ControlSticky)).unwrap())
+            .unwrap();
+    assert!(
+        merged.revoked_keys.contains_key("AZK_REVOKED_ON_SSD"),
+        "the SSD's revocation from before the flip was dropped: {merged:?}"
+    );
+    assert!(merged.revoked_keys.contains_key("AZK_REVOKED_ON_D1"));
+    assert_eq!(
+        merged.versions["nodes:1"], 9,
+        "an older row version would be accepted again"
+    );
+    assert_eq!(merged.versions["buckets:b"], 2);
+    // a sticky copy that does not read stops the moves instead of being dropped
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    mark(d1.path(), 200);
+    std::fs::write(d1.path().join(STICKY), b"{torn").unwrap();
+    let s = settle(&StateHome::at(ssd.path()), &[d1.path().to_path_buf()], 300);
+    assert!(!s.problems.is_empty());
+    assert!(
+        d1.path().join(STICKY).exists(),
+        "a copy that does not read was removed"
+    );
+}
+
+const STICKY: &str = crate::s3d::control::STICKY_FILE;

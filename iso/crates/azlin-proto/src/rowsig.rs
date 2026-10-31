@@ -365,6 +365,54 @@ pub struct Sticky {
     pub retired_block_keys: BTreeMap<String, i64>,
 }
 
+impl Sticky {
+    /// Takes in what `older` (another copy of this node's memory, e.g. a state home it moved
+    /// from) remembers, without dropping anything either copy holds: revocations, revoked keys and
+    /// link blocks are united (a revoked key keeps its latest end), each row key keeps its highest
+    /// version, and a block's box key stays this copy's (`self` is the newer); a key only `older`
+    /// names for a block is taken when no rekey retired it, and one it names in place of this
+    /// copy's is retired (the newer row replaced it). Nothing a node once refused comes back
+    /// through a merge (DURABLE27 round 2: a home flipping back dropped the older copy's
+    /// revocations).
+    pub fn merge_older(&mut self, older: &Sticky) {
+        for r in &older.revocations {
+            if !self.revocations.contains(r) {
+                self.revocations.push(r.clone());
+            }
+        }
+        for (id, (revoked_at, expires_at)) in &older.revoked_keys {
+            let e = self
+                .revoked_keys
+                .entry(id.clone())
+                .or_insert((*revoked_at, *expires_at));
+            e.0 = e.0.min(*revoked_at);
+            e.1 = e.1.max(*expires_at);
+        }
+        for (id, b) in &older.link_blocks {
+            self.link_blocks.entry(*id).or_insert_with(|| b.clone());
+        }
+        for (k, v) in &older.versions {
+            let e = self.versions.entry(k.clone()).or_insert(*v);
+            *e = (*e).max(*v);
+        }
+        for (key, block) in &older.retired_block_keys {
+            self.retired_block_keys.entry(key.clone()).or_insert(*block);
+        }
+        for (block, key) in &older.block_keys {
+            match self.block_keys.get(block) {
+                Some(mine) if mine != key => {
+                    self.retired_block_keys.entry(key.clone()).or_insert(*block);
+                }
+                Some(_) => {}
+                None if self.retired_block_keys.contains_key(key) => {}
+                None => {
+                    self.block_keys.insert(*block, key.clone());
+                }
+            }
+        }
+    }
+}
+
 /// How a node judges a snapshot.
 pub struct Policy<'a> {
     pub now: i64,
@@ -1889,6 +1937,58 @@ mod tests {
     use crate::master::{evaluate, GenerationRow, MasterKey, Pin, DEFAULT_OVERLAP_SECS};
 
     const T0: i64 = 1_791_255_600;
+
+    /// DURABLE27 round 2: a node's memory of signed rows in two copies (a state home it left and
+    /// the newer one) merges without dropping either copy's revocations, revoked keys or link
+    /// blocks; each row keeps its highest version; the newer copy's block key stays and the older
+    /// one's is retired.
+    #[test]
+    fn a_merge_keeps_every_revocation_and_the_highest_version() {
+        let rev = |drive: &str| Revocation {
+            drive: drive.into(),
+            member: None,
+            not_before: T0,
+            created_at: T0,
+        };
+        let mut newer = Sticky::default();
+        newer.revocations.push(rev("d-new"));
+        newer.revoked_keys.insert("AZK_NEW".into(), (T0, T0 + 10));
+        newer.versions.insert("nodes:1".into(), 7);
+        newer.versions.insert("buckets:b".into(), 2);
+        newer.block_keys.insert(1, "key-2".into());
+        let mut older = Sticky::default();
+        older.revocations.push(rev("d-old"));
+        older.revocations.push(rev("d-new"));
+        older
+            .revoked_keys
+            .insert("AZK_OLD".into(), (T0 - 5, T0 + 20));
+        older
+            .revoked_keys
+            .insert("AZK_NEW".into(), (T0 - 1, T0 + 30));
+        older.versions.insert("nodes:1".into(), 5);
+        older.versions.insert("buckets:b".into(), 9);
+        older.block_keys.insert(1, "key-1".into());
+        older.block_keys.insert(2, "key-9".into());
+        newer.merge_older(&older);
+        assert_eq!(newer.revocations.len(), 2, "{:?}", newer.revocations);
+        assert!(
+            newer.revoked_keys.contains_key("AZK_OLD"),
+            "the older copy's revoked key was dropped"
+        );
+        assert_eq!(newer.revoked_keys["AZK_NEW"], (T0 - 1, T0 + 30));
+        assert_eq!(newer.versions["nodes:1"], 7);
+        assert_eq!(
+            newer.versions["buckets:b"], 9,
+            "a lower version would be a replay"
+        );
+        assert_eq!(newer.block_keys[&1], "key-2");
+        assert_eq!(newer.retired_block_keys.get("key-1"), Some(&1));
+        assert_eq!(newer.block_keys[&2], "key-9");
+        // merging again changes nothing
+        let once = newer.clone();
+        newer.merge_older(&older);
+        assert_eq!(newer, once);
+    }
     const OV: i64 = DEFAULT_OVERLAP_SECS;
 
     fn master(gen: u32, fill: u8) -> MasterKey {
