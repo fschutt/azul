@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use super::tests::{cfg, chunk, key, open, payload, put, put_req, skey, specs};
 use super::*;
-use crate::s3d::store::faults::{CrashArm, PowerCut};
+use crate::s3d::store::faults::{CrashArm, DiskFault, PowerCut};
 
 /// R02: the nightly compaction moves a disk's live needles into new volumes and deletes the old ones. Within the
 /// hour (the copy is hourly) the index is lost: the SSD that holds it dies, or it is found broken. The disk opens
@@ -140,6 +140,8 @@ async fn r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_i
     {
         let store = opened();
         put(&store, 1, first, 0, 20_000).await;
+        // where the index ends: the next batch appends there
+        let row = *store.volumes(1).await.unwrap().last().expect("a volume");
         // s3d dies after the next batch's append, before its fdatasync
         let arm = CrashArm {
             point: "after_append".into(),
@@ -150,6 +152,18 @@ async fn r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_i
             .put(&put_req(1, crashed, 0, &bytes), Bytes::from(bytes.clone()))
             .await;
         assert!(r.is_err(), "no receipt for the batch that crashed: {r:?}");
+        let shards = volume::shard_dir(&dir.path().join("azlin-data1"));
+        let past = volume::header_at(&volume::volume_path(&shards, row.id), row.bytes).unwrap();
+        assert!(
+            past.as_ref().is_some_and(|h| h.chunk == crashed),
+            "the crashed batch appended its needle past the index's end ({}): {past:?}",
+            row.bytes
+        );
+        assert_eq!(
+            faults.status()["unsynced_files"],
+            1,
+            "and no sync covered it"
+        );
     }
     // s3d starts again; the ingest retries the shard (or the repair asks `has`)
     let receipt = {
@@ -161,18 +175,21 @@ async fn r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_i
         faults.power_cut(&PowerCut::default());
         again
     };
+    assert!(
+        receipt.is_ok(),
+        "the retry after the restart is receipted: {receipt:?}"
+    );
+    let r = receipt.unwrap();
+    assert_eq!(r.verify(&key().verifying_key()), Ok(()));
     let store = open(dir.path(), &[1], cfg());
     let after = store.get(Some(1), &skey(crashed, 0), None).await;
-    if let Ok(r) = &receipt {
-        assert_eq!(r.verify(&key().verifying_key()), Ok(()));
-        let kept = matches!(&after, Ok((_, got)) if got[..] == bytes[..]);
-        assert!(
-            kept,
-            "R06: the retry after the crash got a signed receipt, but the shard did not survive the \
-             power cut that followed (its bytes were never fdatasynced): {:?}",
-            after.map(|(i, _)| i.disk)
-        );
-    }
+    let kept = matches!(&after, Ok((_, got)) if got[..] == bytes[..]);
+    assert!(
+        kept,
+        "R06: the retry after the crash got a signed receipt, but the shard did not survive the \
+         power cut that followed (its bytes were never fdatasynced): {:?}",
+        after.map(|(i, _)| i.disk)
+    );
 }
 
 /// R27: the shard store opened the disks one after another, each with its quick check and recover, so one disk
@@ -391,5 +408,64 @@ async fn r33_a_volume_left_empty_by_a_crash_at_its_creation_is_not_appended_to_u
         "R33: the shard was appended to {} ({len} bytes), a volume without its preallocation of \
          {capacity} bytes (left at length 0 by a crash at its creation)",
         path.display()
+    );
+}
+
+/// R33 on a full disk, which the length check above leaves out: REVIEW27's failure was a nearly full disk
+/// whose newest volume, left empty by a crash at its creation, grew with each append until one met ENOSPC,
+/// and a failed write fails the whole disk. Such a disk must be marked full (new shards go to the others), never
+/// failed, and still serve what it holds. Here the disk has no room from the reopen on (`enospc_after_bytes`
+/// acts on the appends, as on a file system that cannot preallocate and gave the volume a sparse length).
+///
+/// Open: the open gives the volume its preallocation (5a5cb50c), but an append that meets ENOSPC still fails
+/// the disk (`writer::append` takes every error of `append_via` for a failed write). 5a5cb50c's branch for an
+/// open without room for the preallocation is not reached: the preallocation does not go through the faults.
+#[tokio::test]
+#[ignore = "R33 open: an append that meets ENOSPC fails the disk instead of marking it full"]
+async fn r33_an_empty_newest_volume_on_a_full_disk_marks_it_full_not_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = chunk(92);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, held, 0, 30_000).await;
+    }
+    // the crash: the next volume was created (create_new) and never preallocated
+    let shards = volume::shard_dir(&dir.path().join("azlin-data1"));
+    let newest = *volume::volume_numbers(&shards)
+        .unwrap()
+        .last()
+        .expect("a volume");
+    std::fs::File::create(volume::volume_path(&shards, newest + 1)).unwrap();
+    // the disk is full from the reopen on
+    let faults = Arc::new(Faults::default());
+    let full = DiskFault {
+        enospc_after_bytes: Some(0),
+        ..Default::default()
+    };
+    faults.set("azlin-data1", full);
+    let store = ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+    let c = chunk(93);
+    let bytes = payload(&c, 0, 30_000);
+    let r = store
+        .put(&put_req(1, c, 0, &bytes), Bytes::from(bytes))
+        .await;
+    // nothing but the fault can refuse it for space, so a refusal for space is the fault firing
+    assert!(
+        matches!(r, Err(PutError::Full)),
+        "R33: a put to a disk with no room left must be refused as full: {r:?}"
+    );
+    let stats = store.stats();
+    let s = &stats[0];
+    assert!(
+        s.full && !s.failed,
+        "R33: a disk with no room left is full, not failed (full: {}, failed: {})",
+        s.full,
+        s.failed
+    );
+    let (_, got) = store.get(Some(1), &skey(held, 0), None).await.unwrap();
+    assert_eq!(
+        &got[..],
+        &payload(&held, 0, 30_000)[..],
+        "a full disk still serves what it holds"
     );
 }

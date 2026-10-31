@@ -891,6 +891,15 @@ async fn a_crash_after_the_sync_and_before_the_answer_costs_a_retry_never_the_sh
         assert!(r.is_err(), "no receipt for a batch that crashed: {r:?}");
     }
     let store = open(dir.path(), &[1], cfg());
+    // there before any retry: the retry below writes it again if it were lost
+    let held = store.has(Some(1), &skey(id, 0)).await.unwrap();
+    assert!(held.is_some(), "the synced shard survived the crash");
+    let (_, got) = store.get(Some(1), &skey(id, 0), None).await.unwrap();
+    assert_eq!(
+        &got[..],
+        &payload(&id, 0, 5_000)[..],
+        "with its bytes, before any retry"
+    );
     let again = put(&store, 1, id, 0, 5_000).await;
     assert_eq!(
         again.blake3,

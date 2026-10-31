@@ -95,6 +95,9 @@ pub struct DiskStatus {
     pub bytes: AtomicU64,
     /// Batches synced since start.
     pub batches: AtomicU64,
+    /// The most needle bytes one synced batch appended, since start: what a crash before a
+    /// batch's sync can leave past a volume's end, which the tail clear at the next open covers.
+    pub largest_batch_bytes: AtomicU64,
 }
 
 impl DiskStatus {
@@ -251,6 +254,8 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     let mut failure: Option<String> = None;
     // a needle was appended, so the batch must be synced before any answer goes out
     let mut wrote = false;
+    // the bytes the batch appended, which no sync covers before its own
+    let mut appended: u64 = 0;
     // the needles this batch voided (forgotten shards): each volume is synced once, before the
     // index drops their rows with the batch's changes
     let mut voided: Vec<Voided> = Vec::new();
@@ -295,6 +300,7 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 match append(st, &header, &table, &payload, &mut changes, &mut retired) {
                     Ok((volume, offset)) => {
                         wrote = true;
+                        appended = appended.saturating_add(written_from(st, offset));
                         let entry = Entry {
                             key,
                             bucket: header.bucket,
@@ -385,6 +391,7 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                 match append(st, &tomb, &[], &[], &mut changes, &mut retired) {
                     Ok((volume, offset)) => {
                         wrote = true;
+                        appended = appended.saturating_add(written_from(st, offset));
                         let found = Found {
                             offset,
                             header: tomb,
@@ -446,6 +453,9 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     }
     if wrote {
         st.status.batches.fetch_add(1, Ordering::Relaxed);
+        st.status
+            .largest_batch_bytes
+            .fetch_max(appended, Ordering::Relaxed);
     }
     if !changes.is_empty() {
         match st.index.apply(&changes) {
@@ -605,6 +615,14 @@ fn append(
     }
 }
 
+/// The bytes the append at `offset` wrote: from there to the end of the volume it went to, the
+/// current one.
+fn written_from(st: &WriterState, offset: u64) -> u64 {
+    st.current
+        .as_ref()
+        .map_or(0, |v| v.end.saturating_sub(offset))
+}
+
 /// Marks the disk full; the first time it fills up (until a new volume fits again) that is a
 /// `disk_full` event, so the operator sees why new shards go to other disks.
 fn mark_full(st: &WriterState, why: &str) {
@@ -728,6 +746,137 @@ fn forget(
         offset: e.offset,
         len: e.len,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use azlin_proto::needle::block_hashes;
+    use tokio::sync::Semaphore;
+
+    use super::*;
+    use crate::s3d::store::faults::{DiskFault, TornWrite};
+    use crate::s3d::store::shard::index::IndexConfig;
+    use crate::s3d::store::shard::tests::{chunk, pg_of};
+    use crate::s3d::store::shard::volume::volume_numbers;
+
+    /// The disk the tests' writers write to, by its faults' name.
+    pub(super) const LABEL: &str = "azlin-data1";
+
+    /// A writer of the shard directory `dir` (its index in there too), with no volume open: the
+    /// first append makes one after the newest there.
+    pub(super) fn state(dir: &Path, faults: Arc<Faults>, status: Arc<DiskStatus>) -> WriterState {
+        std::fs::create_dir_all(dir).unwrap();
+        let (index, _) = Index::open(&dir.join("index.db"), IndexConfig::default()).unwrap();
+        let next = volume_numbers(dir).unwrap().last().map_or(1, |n| n + 1);
+        WriterState {
+            label: LABEL.into(),
+            dir: dir.to_path_buf(),
+            index,
+            current: None,
+            next,
+            capacity: 64 << 20,
+            preallocate: false,
+            faults,
+            status,
+            behind: false,
+        }
+    }
+
+    /// A put of shard 0 of chunk `n` with `len` bytes, holding one unit of `budget`, and where its
+    /// answer comes.
+    pub(super) fn put_job(
+        n: u32,
+        len: usize,
+        budget: &Arc<Semaphore>,
+    ) -> (Job, oneshot::Receiver<Result<Entry, PutError>>) {
+        let c = chunk(n);
+        let payload = Bytes::from(vec![(n % 251) as u8; len]);
+        let header = ShardHeader {
+            flags: 0,
+            pos: 0,
+            k: 4,
+            m: 2,
+            len: len as u32,
+            bucket: 4,
+            chunk: c,
+            chunk_len: 4 * len as u32,
+            epoch: 21,
+            pg: pg_of(&c),
+            written_at: 0,
+            blake3: *blake3::hash(&payload).as_bytes(),
+            chunk_blake3: [3; 32],
+        };
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Put {
+            header,
+            table: block_hashes(&payload),
+            payload,
+            permit: budget.clone().try_acquire_owned().unwrap(),
+            reply,
+        };
+        (job, answer)
+    }
+
+    /// A write that fails in the middle of a group commit fails every answer of the batch: the
+    /// shards appended before it were never synced, so a receipt for one of them would be for a
+    /// shard the next power cut can take; the ones after it are never tried.
+    #[test]
+    fn a_batch_with_one_failed_write_receipts_none_of_its_shards() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let faults = Arc::new(Faults::default());
+        // the batch's second append lands in part and fails
+        let tear = DiskFault {
+            torn_write: Some(TornWrite {
+                after_writes: 1,
+                keep_bytes: Some(300),
+                crash: false,
+            }),
+            ..Default::default()
+        };
+        faults.set(LABEL, tear);
+        let status = Arc::new(DiskStatus::default());
+        let budget = Arc::new(Semaphore::new(3));
+        // all three wait before the loop starts, so they make one batch
+        let (tx, rx) = std::sync::mpsc::sync_channel(3);
+        let mut answers = Vec::new();
+        for n in 0..3u32 {
+            let (job, answer) = put_job(20_000 + n, 1000, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            answers.push(answer);
+        }
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status.clone()), rx);
+        let seen = faults.status();
+        assert_eq!(
+            seen["disks"][LABEL]["writes"], 2,
+            "the second append was the torn one, the third was never tried: {seen}"
+        );
+        let len = std::fs::metadata(volume_path(&shard_dir, 1)).unwrap().len();
+        assert_eq!(
+            len,
+            shard_needle_size(1000) + 300,
+            "the first needle whole, 300 bytes of the second"
+        );
+        for (n, mut a) in answers.into_iter().enumerate() {
+            let r = a.try_recv();
+            assert!(
+                matches!(r, Ok(Err(_))),
+                "shard {n} of the batch with the failed write: {r:?}"
+            );
+        }
+        assert!(
+            status.failed.load(Ordering::Relaxed),
+            "a failed write fails the disk"
+        );
+        assert_eq!(
+            status.batches.load(Ordering::Relaxed),
+            0,
+            "no batch was synced"
+        );
+    }
 }
 
 #[cfg(test)]
