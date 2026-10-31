@@ -675,12 +675,15 @@ pub const RESTORE_PAGE_KEYS: u32 = 500;
 /// The most pages one purge or tick proposes; the next tick goes on where it stopped.
 const PAGES_MAX: u32 = 100_000;
 
-/// How long a bucket kept for `retention_days` keeps a deleted version (K8-6): the setting
-/// within [`RETENTION_DAYS_MIN`]..=[`RETENTION_DAYS_MAX`] days, never wrapping.
-pub fn purge_window_secs(retention_days: i64) -> i64 {
-    retention_days
-        .clamp(RETENTION_DAYS_MIN, RETENTION_DAYS_MAX)
-        .saturating_mul(86_400)
+/// How long a bucket keeps a deleted version (K8-6), from its row's retention (`retention`, a
+/// count of days as the row holds it): the setting within
+/// [`RETENTION_DAYS_MIN`]..=[`RETENTION_DAYS_MAX`] days, as a span that never wraps (RF8).
+pub fn purge_window(retention: i64) -> azlin_proto::units::Secs {
+    let days = retention.clamp(RETENTION_DAYS_MIN, RETENTION_DAYS_MAX);
+    azlin_proto::units::Days::from_i64(days).map_or(
+        azlin_proto::units::Secs::ZERO,
+        azlin_proto::units::Days::secs,
+    )
 }
 
 /// Each bucket's purge cutoff for a retention tick at `t` (its deleted versions older than it go),
@@ -700,7 +703,7 @@ pub fn retention_cutoffs(
         buckets
             .iter()
             .map(|(name, days)| {
-                let window = dev_window.unwrap_or_else(|| purge_window_secs(*days));
+                let window = dev_window.unwrap_or_else(|| purge_window(*days).to_i64());
                 (name.clone(), t.saturating_sub(window))
             })
             .collect(),
