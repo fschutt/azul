@@ -1200,4 +1200,56 @@ mod revoke_tests {
             assert_eq!(count(&ctl, LIVE_KEYS).await, 0, "its keys revoked");
         });
     }
+
+    /// TESTREVIEW27 (share_tests.rs:439, shares.rs:409): `azctl revoke <drive>` cuts the share
+    /// credentials the drive holds for another drive's folder - minted under the owner's drive,
+    /// so the drive's own revocation does not reach them - with a signed revocation of the
+    /// share's member on the owner's drive, committed in Turso; only of the live share (not one
+    /// never accepted or revoked), and the shares stay. `--member` cuts none of them.
+    #[test]
+    fn azctl_revoke_cuts_the_share_credentials_it_holds() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            for sql in [
+                "insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_y', 'd-y', 1, '1TB', 1, 'active', 0)",
+                "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, created_at, accepted_at) values('s_1', 'd-y', 'shared/a/', 'd_y', 'd_x', 'rw', 1, 2)",
+                "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, created_at) values('s_2', 'd-y', 'shared/b/', 'd_y', 'd_x', 'ro', 1)",
+                "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, created_at, accepted_at, revoked_at) values('s_3', 'd-y', 'shared/c/', 'd_y', 'd_x', 'rw', 1, 2, 3)",
+            ] {
+                ctl.client.execute(sql, vec![]).await.unwrap();
+            }
+            let on_owner = "from revocations where drive = 'd_y'";
+            revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
+            assert_eq!(count(&ctl, on_owner).await, 0, "a member's revoke cuts no share");
+            let done = revoke(&ctl, "d_x", None, false).await.unwrap();
+            assert_eq!(done.result["shares_revoked"], json!(1), "{}", done.result);
+            let rows = ctl
+                .client
+                .query(
+                    "select drive, member, not_before, created_at, sig from revocations where drive = 'd_y'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "the live share alone");
+            let r = rows.first().unwrap();
+            assert_eq!(r.opt_str("member").as_deref(), Some("share:s_1"));
+            let signed = Revocation {
+                drive: r.str("drive"),
+                member: r.opt_str("member"),
+                not_before: r.i64("not_before"),
+                created_at: r.i64("created_at"),
+            };
+            let sig = r.opt_str("sig");
+            assert!(
+                rowsig::signed_by_any(&[master()], &rowsig::revocation_msg(&signed), sig.as_deref()),
+                "the nodes honour it signed: {sig:?}"
+            );
+            assert_eq!(
+                count(&ctl, "from share_grants where revoked_at is null").await,
+                2,
+                "the shares themselves stay"
+            );
+        });
+    }
 }

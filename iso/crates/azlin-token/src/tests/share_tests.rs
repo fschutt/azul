@@ -498,3 +498,93 @@ fn k9_12_a_read_only_owner_is_refused_a_share_with_the_contract_s_code() {
         "no grant is written"
     );
 }
+
+/// The grantee `d_x` (from [`crate::sqlite_db::seed_drive`]) received three shares of `d_y`'s
+/// bucket: `s_1` accepted and live, `s_2` never accepted, `s_3` revoked.
+fn seed_shares(db: &crate::sqlite_db::Sqlite) {
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_y', 'd-y', 1, '100GB', 1, 'active', {}, {})",
+        T + 30 * 86_400,
+        T - 86_400
+    ));
+    for (id, accepted, revoked) in [
+        ("s_1", "1", "null"),
+        ("s_2", "null", "null"),
+        ("s_3", "1", "2"),
+    ] {
+        db.exec(&format!(
+            "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, created_at, accepted_at, revoked_at) values('{id}', 'd-y', 'shared/{id}/', 'd_y', 'd_x', 'rw', 1, {accepted}, {revoked})"
+        ));
+    }
+}
+
+/// The share members whose credentials a revocation on the owner's drive `d_y` cuts, as the
+/// database holds them (committed, not only sent).
+fn cut_on_owner(db: &crate::sqlite_db::Sqlite) -> Vec<String> {
+    let mut m: Vec<String> = db
+        .column("select member from revocations where drive = 'd_y'")
+        .into_iter()
+        .flatten()
+        .collect();
+    m.sort();
+    m
+}
+
+/// TESTREVIEW27 (share_tests.rs:439, shares.rs:409), on a real SQLite: each way a grantee loses
+/// its devices' credentials - the operator's ban, the ban's grace running out (the tick), a
+/// device's lockdown - commits a revocation of the live share's member on the owner's drive,
+/// where share credentials are minted, and only of the live share (not one never accepted or
+/// already revoked); the share itself stays. The ban's own result is checked, and the rows are
+/// read back from the database, not from what was sent.
+#[test]
+fn a_grantee_banned_or_locked_down_loses_its_live_share_credentials_in_the_database() {
+    use crate::sqlite_db::{seed_drive, sqlite_service};
+    let live = vec!["share:s_1".to_string()];
+    // the operator's ban
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * 86_400, T);
+    seed_shares(&db);
+    let banned = ready(crate::ban::ban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "abuse",
+        T + 7 * 86_400,
+        "ctl",
+        T,
+        &[],
+    ));
+    assert!(banned.is_ok(), "the ban failed: {banned:?}");
+    assert_eq!(db.count("from drives where id = 'd_x' and ban_until is not null"), 1);
+    assert_eq!(cut_on_owner(&db), live, "the ban cuts the live share's credentials");
+    assert_eq!(
+        db.count("from share_grants where revoked_at is null"),
+        2,
+        "the shares themselves stay"
+    );
+    // the grace over: the tick marks the bucket deleted and cuts again (credentials minted
+    // since the ban by a device the drive trusts again)
+    db.exec("delete from revocations");
+    ready(crate::ban::lock_bans(&svc, T + 8 * 86_400)).expect("the tick");
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_x' and action = 'ban_locked'"),
+        1,
+        "the tick acted on the ban"
+    );
+    assert_eq!(cut_on_owner(&db), live, "the grace's end cuts them too");
+    // a lockdown from one of the grantee's devices
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * 86_400, T);
+    seed_shares(&db);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(cut_on_owner(&db), live, "the lockdown cuts the live share's credentials");
+    assert_eq!(db.count("from share_grants where revoked_at is null"), 2);
+    // a drive that received no share: its lockdown cuts nothing on another drive
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * 86_400, T);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(cut_on_owner(&db).is_empty());
+}
