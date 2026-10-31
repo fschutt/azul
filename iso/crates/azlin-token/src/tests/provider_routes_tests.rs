@@ -3351,3 +3351,224 @@ fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
     assert_eq!(seen.lock().unwrap().len(), asked, "no provider asked again");
     assert_eq!(db.changes(), before, "nothing written again");
 }
+
+// ---- K5: a failed read is never a default (OUTCOME27, TESTREVIEW27) -----------------------------
+
+/// [`server`] whose database refuses every statement containing one of `fail`, and what took
+/// effect there.
+fn server_failing(
+    more: Vec<(&'static str, Vec<Row>)>,
+    api: Vec<(&'static str, u16, Value)>,
+    fail: Vec<&'static str>,
+) -> (Service<Scripted>, Arc<Mutex<Vec<String>>>, Seen) {
+    let mut answers = more;
+    answers.extend(priced_answers(&[(decided(1, 0), true)]));
+    let (svc, _, _, applied) = crate::tests::scripted_failing(answers, fail);
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        let year = cfg.year;
+        for id in crate::tiers::known_tier_ids() {
+            cfg.issuer_keys
+                .insert(format!("{id}/{year}"), "a key".into());
+        }
+    }
+    let svc = svc.with_prices(crate::price_tests::prices_cfg());
+    let seen: Seen = Arc::default();
+    let http = Api {
+        answers: api,
+        seen: seen.clone(),
+    };
+    let list = Providers::build(keys(), false, BASE).expect("the providers");
+    (
+        svc.with_providers(list, Some(Box::new(http))),
+        applied,
+        seen,
+    )
+}
+
+/// K5 (routes.rs apply): a dispute whose PaymentIntent cannot be read now (Stripe answers 503)
+/// is no event "for no checkout of ours". Before the fix the failed read was skipped, the event
+/// answered 200 as unknown and was kept, and the chargeback was never booked. Now the webhook
+/// fails, so Stripe sends it again.
+#[test]
+fn a_dispute_whose_payment_intent_read_fails_is_retried_not_dropped() {
+    let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
+                         "payment_intent": "pi_w1", "reason": "fraudulent"});
+    let (svc, sent, seen) = server(vec![], vec![("payment_intents/pi_w1", 503, json!({}))]);
+    let r = ready(svc.handle(stripe_hook("charge.dispute.created", dispute), T0));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(_, url, _)| url.contains("payment_intents/pi_w1")),
+        "setup: the PaymentIntent was asked for and did not answer (the fault fired)"
+    );
+    assert!(
+        r.status >= 500,
+        "K5: a dispute whose PaymentIntent read failed is answered {} (kept as unknown): {}",
+        r.status,
+        body_of(&r)
+    );
+    assert!(
+        args_of(
+            &sent,
+            "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)"
+        )
+        .is_empty(),
+        "nothing is booked from a guess"
+    );
+}
+
+/// K5-11 at the webhook: the operator's own refund is told apart from a customer's reversal by
+/// a `refund_requests` read. When that read fails, the webhook fails and nothing is booked; before
+/// the fix the refund was booked as a customer reversal, and after an earlier one the mandate was
+/// stopped.
+#[test]
+fn a_refund_requests_read_error_fails_the_webhook_and_records_no_reversal() {
+    let approved = row("approved", "stripe", "card", false);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let (svc, applied, _) = server_failing(
+        vec![
+            (
+                "where provider = ? and provider_ref",
+                vec![approved.clone()],
+            ),
+            ("from provider_objects po join checkouts", vec![approved]),
+            (
+                "select count(*) as n from payment_events pe join checkouts",
+                vec![vec![("n", json!(1))]],
+            ),
+        ],
+        vec![],
+        vec!["from refund_requests"],
+    );
+    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
+    assert!(
+        r.status >= 500,
+        "K5-11: a refund whose refund_requests read failed is answered {}: {}",
+        r.status,
+        body_of(&r)
+    );
+    let applied = applied.lock().unwrap().clone();
+    assert!(
+        !applied
+            .iter()
+            .any(|s| s.contains("insert into payment_events")),
+        "K5-11: the refund was booked as a customer reversal: {applied:#?}"
+    );
+}
+
+/// A GoCardless refund event (refunds.created) carries no amount: the refund's record is read
+/// for it. K5: a read that gives none (404) books nothing at the checkout's whole price, which
+/// reversed the checkout for a partial refund; a read that answers books what it says.
+#[test]
+fn a_gocardless_refund_is_booked_with_the_amount_read_back() {
+    let approved = row_in("approved", "gocardless", "sepa_debit", false, "EUR", 4999);
+    let hook = || {
+        let created = azlin_proto::time::rfc3339(T0 - 5);
+        let body = serde_json::to_vec(&json!({"events": [{
+            "id": "EV_refund", "created_at": created, "resource_type": "refunds", "action": "created",
+            "links": {"refund": "RF1", "payment": "PM1"}, "resource_metadata": {"provider_ref": REF},
+            "details": {"cause": "refund_created"}}]}))
+        .unwrap();
+        Request {
+            headers: vec![(
+                "Webhook-Signature".into(),
+                gocardless::sign("gc-routes", &body),
+            )],
+            body,
+            ..post("/v1/webhook/gocardless", "")
+        }
+    };
+    let rf = json!({"refunds": {"id": "RF1", "amount": 1000, "currency": "EUR",
+                                "created_at": azlin_proto::time::rfc3339(T0 - 30),
+                                "links": {"payment": "PM1"}, "metadata": {"provider_ref": REF}}});
+    let answers = || {
+        vec![
+            (
+                "where provider = ? and provider_ref",
+                vec![approved.clone()],
+            ),
+            (
+                "from provider_objects po join checkouts",
+                vec![approved.clone()],
+            ),
+        ]
+    };
+    let (svc, sent, seen) = server(answers(), vec![("refunds/RF1", 200, rf)]);
+    let r = ready(svc.handle(hook(), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(_, u, _)| u.contains("refunds/RF1")),
+        "setup: the refund's record is read"
+    );
+    let booked = args_of(
+        &sent,
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
+    );
+    assert!(
+        booked.contains(&"1000".to_string()) && !booked.contains(&"4999".to_string()),
+        "the refund is booked with the amount read back: {booked:?}"
+    );
+    // the record does not read: nothing is booked, least of all the whole price
+    let (svc, sent, _) = server(
+        answers(),
+        vec![("refunds/RF1", 404, json!({"error": {"code": 404}}))],
+    );
+    let r = ready(svc.handle(hook(), T0));
+    assert!(
+        r.status >= 500,
+        "K5: an unread refund amount is answered {}: {}",
+        r.status,
+        body_of(&r)
+    );
+    assert!(
+        args_of(
+            &sent,
+            "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)"
+        )
+        .is_empty(),
+        "K5: a refund whose amount was not read is booked (at the whole price)"
+    );
+}
+
+/// K5 (TESTREVIEW27): money that arrives for a checkout the reconcile expired (a transfer or a
+/// voucher paid late) is booked for the operator to refund or approve. Before the fix the Paid
+/// branch approved only a pending checkout and answered "settled" with nothing written: the money
+/// was taken and nothing booked. A second event for the same money books nothing more.
+#[test]
+fn a_payment_arriving_after_its_checkout_expired_is_booked_for_refund() {
+    let expired = row("expired", "stripe", "customer_balance", false);
+    let intent = json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999,
+                        "status": "succeeded", "metadata": {"provider_ref": REF}});
+    let (svc, sent, _) = server(
+        vec![("where provider = ? and provider_ref", vec![expired])],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("payment_intent.succeeded", intent), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let booked = args_of(
+        &sent,
+        "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action)",
+    );
+    assert!(
+        booked.contains(&"5999".to_string()),
+        "K5: money for an expired checkout was answered settled and booked nowhere: {booked:?}"
+    );
+    assert!(
+        booked
+            .iter()
+            .any(|a| a == crate::providers::routes::LATE_PAYMENT),
+        "the event tells the operator to refund or approve it: {booked:?}"
+    );
+    assert!(
+        !sqls(&sent)
+            .iter()
+            .any(|s| s.starts_with("update checkouts set status = 'approved'")),
+        "an expired checkout is not approved behind the operator's back"
+    );
+}

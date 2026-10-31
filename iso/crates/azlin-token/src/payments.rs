@@ -1502,10 +1502,21 @@ async fn record_event<H: HttpPost>(
         .first()
         .is_some_and(|r| r.str("method") == cash::METHOD);
     let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
-    let amount = body
-        .get("amount_cents")
-        .and_then(|c| c.as_i64())
-        .unwrap_or(0);
+    // K5: what arrived (cash) or was taken back (a reversal) is the event's amount: one that is
+    // missing, not a number or not positive is refused before anything is written, never booked
+    // as 0 (a cash checkout approved for nothing, a refund of 0 that leaves it paid)
+    let amount = body.get("amount_cents").and_then(|c| c.as_i64());
+    let amount = match amount {
+        Some(a) if a > 0 => a,
+        _ if event == "paid" && !is_cash => 0,
+        _ => {
+            return Err(Response::error(
+                400,
+                "bad_request",
+                "amount_cents: the event's amount in cents, above 0",
+            ))
+        }
+    };
     let provider_ref = body
         .get("provider_ref")
         .and_then(|c| c.as_str())
@@ -2094,6 +2105,72 @@ mod tests {
         assert!(
             !applied.iter().any(|s| s.contains("status = 'reversed'")),
             "{applied:#?}"
+        );
+    }
+
+    /// K2-16 (TESTREVIEW27): a checkout's approval whose commit answer was lost (the handoff was
+    /// written, the answer never came back) keeps its pool drive out of the pool; before the fix
+    /// every error gave it back, and a drive sealed to this customer could be handed out again. A
+    /// transaction the database refused gives the drive back exactly once.
+    #[test]
+    fn an_approval_whose_commit_answer_was_lost_keeps_its_pool_drive_taken() {
+        use crate::drives::pending_tests::rows;
+        use crate::price_tests::{decided, priced_answers, prices_cfg, T0};
+        use crate::tests::{service_on, Fail, Scripted};
+        const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
+        let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+        let (_, public) = claim::generate();
+        let checkout: crate::tests::Row = vec![
+            ("id", json!("ck_1")),
+            ("status", json!("pending")),
+            ("tier", json!("100GB")),
+            ("months", json!(12)),
+            ("amount_cents", json!(5999)),
+            ("mandate_ref", serde_json::Value::Null),
+            ("renews", serde_json::Value::Null),
+            ("claim_key", json!(azlin_proto::b64(&public))),
+        ];
+        let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
+        let slot: crate::tests::Row = vec![
+            ("slot", json!("p_1")),
+            ("gen", json!(0)),
+            ("sealed", json!(sealed)),
+        ];
+        let run = |how: Fail| {
+            let mut a = priced_answers(&[(decided(1, 0), true)]);
+            a.extend(rows("owner", false));
+            a.push(("from checkouts where id", vec![checkout.clone()]));
+            a.push(("from drive_pool where tier", vec![slot.clone()]));
+            let db = Scripted::new(a).fail_with("insert into signup_handoff", 1, how);
+            let probe = db.probe();
+            let svc = service_on(db).with_prices(prices_cfg());
+            (ready(approve(&svc, "ck_1", T0)), probe)
+        };
+        let (r, lost) = run(Fail::LostAnswer);
+        assert!(r.is_err(), "setup: the approval heard an error");
+        let applied = lost.applied();
+        assert!(
+            applied.iter().any(|s| s.contains("into signup_handoff")),
+            "setup: the commit landed (the fault fired): {applied:#?}"
+        );
+        assert!(
+            !applied.iter().any(|s| s.contains("insert into drive_pool")),
+            "K2-16: a drive whose commit may have landed went back to the pool: {applied:#?}"
+        );
+        let (r, refused) = run(Fail::Stmt);
+        assert!(r.is_err(), "setup: refused");
+        let applied = refused.applied();
+        assert!(
+            !applied.iter().any(|s| s.contains("into signup_handoff")),
+            "setup: nothing of the transaction was written: {applied:#?}"
+        );
+        assert_eq!(
+            applied
+                .iter()
+                .filter(|s| s.contains("insert into drive_pool"))
+                .count(),
+            1,
+            "a drive no write took goes back once: {applied:#?}"
         );
     }
 

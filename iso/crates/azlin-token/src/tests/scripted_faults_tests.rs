@@ -132,3 +132,39 @@ fn a_server_on_the_scripted_database_meets_its_faults() {
     assert!(matches!(failed, Err(HranaError::Stmt(..))), "{failed:?}");
     assert!(ready(svc.db.execute("update drives set a = 1", args![])).is_ok());
 }
+
+/// K6 (TESTREVIEW27): a commit whose answer was lost landed, and the caller cannot tell it from
+/// one never sent (both are transport errors). So both are an unknown outcome, never a refusal: a
+/// compensation (a pool drive given back, a webhook forgotten) runs only after a refusal, which a
+/// statement the database rejected is.
+#[test]
+fn a_lost_answer_is_an_unknown_outcome() {
+    use azlin_proto::outcome::Outcome;
+    let db = Scripted::new(vec![]).fail_with("update drive_tokens", 1, Fail::LostAnswer);
+    let probe = db.probe();
+    let c = client(db);
+    let lost = Outcome::of(ready(c.transaction(&[Stmt::new(
+        "update drive_tokens set current_hash = ?",
+        args!["h1"],
+    )])));
+    assert_eq!(
+        probe.applied(),
+        vec!["update drive_tokens set current_hash = ?"],
+        "setup: the commit landed (the fault fired)"
+    );
+    assert!(
+        matches!(lost, Outcome::Unknown(HranaError::Transport(_))),
+        "K6: a lost answer reads as {lost:?}"
+    );
+    assert!(!lost.may_compensate(), "K6: a landed commit may be undone");
+    // a statement the database refused: surely nothing written, a compensation may run
+    let db = Scripted::new(vec![]).fail_at("update drive_tokens", 1);
+    let probe = db.probe();
+    let c = client(db);
+    let refused = Outcome::of(ready(c.transaction(&[Stmt::new(
+        "update drive_tokens set current_hash = ?",
+        args!["h1"],
+    )])));
+    assert!(probe.applied().is_empty(), "setup: nothing written");
+    assert!(refused.may_compensate(), "{refused:?}");
+}

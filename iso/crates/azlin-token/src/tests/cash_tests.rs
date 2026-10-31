@@ -357,3 +357,50 @@ fn a_cash_checkout_is_activated_until_the_last_second_of_its_60_days() {
         }
     }
 }
+
+/// K5 (TESTREVIEW27): a cash `paid` event says what arrived. One without an amount, or with 0
+/// or less, is refused before anything is written. Before the fix `unwrap_or(0)` approved the
+/// checkout and booked 0; a reversal without an amount booked 0 and, as a refund, left the
+/// checkout paid.
+#[test]
+fn a_cash_paid_event_without_a_positive_amount_is_refused_and_approves_nothing() {
+    let id = checkout_id();
+    for amount in [None, Some(json!(0)), Some(json!(-500)), Some(json!("1000"))] {
+        let (svc, seen) = scripted(vec![(
+            "from checkouts where id",
+            vec![cash_row(&id, AWAITING)],
+        )]);
+        svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
+        let mut body = json!({
+            "event": "paid", "event_id": format!("cash-{id}"), "created_at": T,
+            "checkout_id": id, "provider_ref": METHOD,
+        });
+        if let Some(a) = &amount {
+            body["amount_cents"] = a.clone();
+        }
+        let raw = body.to_string();
+        let sig = crate::payments::webhook_signature("whsec_cash", raw.as_bytes());
+        let event = Request {
+            headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+            ..post("/v1/webhook/provider", &raw)
+        };
+        let r = ready(svc.handle(event, T));
+        assert!(
+            (400..500).contains(&r.status),
+            "K5: a cash paid event with amount {amount:?} is answered {}: {}",
+            r.status,
+            body_of(&r)
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|s| s.contains("status = 'approved'")),
+            "K5: a cash checkout approved with amount {amount:?}: {seen:#?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|s| s.starts_with("insert into payment_events")),
+            "K5: something was booked with amount {amount:?}: {seen:#?}"
+        );
+    }
+}

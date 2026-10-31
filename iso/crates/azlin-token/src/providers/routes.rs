@@ -475,6 +475,16 @@ fn unavailable(p: &Provider, what: &str, e: &AdapterError) -> Response {
     Response::refused(CheckoutRefusal::ProviderUnavailable, why)
 }
 
+/// An event whose amount the provider's record did not give (K5): nothing is booked, the
+/// webhook fails, and the provider sends it again.
+fn amount_unread(obj: &str) -> Response {
+    Response::error(
+        502,
+        "amount_unread",
+        format!("the amount of {obj} could not be read from the provider; nothing was booked"),
+    )
+}
+
 /// Links provider objects to a checkout (the payment side's own table: it never names a drive).
 async fn link<H: HttpPost>(
     svc: &Service<H>,
@@ -1148,9 +1158,19 @@ pub(crate) async fn apply<H: HttpPost>(
                 .take(3)
                 .cloned()
                 .collect();
+            // a probe that may work later, when none found the checkout
+            let mut retry_later = None;
             for obj in probes {
-                let Ok(ev) = p.adapter.fetch(http, &p.keys, &obj, now).await else {
-                    continue;
+                let ev = match p.adapter.fetch(http, &p.keys, &obj, now).await {
+                    Ok(ev) => ev,
+                    Err(e) => {
+                        if e.retryable() && retry_later.is_none() {
+                            retry_later = Some(e);
+                        } else {
+                            log_err(&format!("{provider}: {obj} was not read: {e}"));
+                        }
+                        continue;
+                    }
                 };
                 o.provider_ref = o.provider_ref.take().or(ev.provider_ref);
                 for id in ev.objects {
@@ -1163,21 +1183,36 @@ pub(crate) async fn apply<H: HttpPost>(
                     break;
                 }
             }
+            // K5: a read that may work later is no "not ours". Read as unknown, the event was
+            // answered 200 and kept, and a chargeback whose PaymentIntent read timed out was never
+            // booked; now it fails and the provider sends it again
+            if let (None, Some(e)) = (&found, retry_later) {
+                return Err(unavailable(p, "an event's object was not read", &e));
+            }
         }
     }
     let Some(c) = found else {
         log_err(&format!("{provider}: an event for no checkout of ours"));
         return Ok("unknown");
     };
-    // the amount the event leaves out (a GoCardless chargeback or refund)
+    // the amount the event leaves out (a GoCardless chargeback or refund). K5: one that was not
+    // read is never the checkout's whole price: a partial refund booked whole reverses the
+    // checkout. The event fails (the provider sends it again) and the operator sees why.
     if o.amount_cents.is_none() {
         if let (Some(obj), Some(http)) = (o.fetch.clone(), svc.provider_http.as_deref()) {
             match p.adapter.fetch(http, &p.keys, &obj, now).await {
-                Ok(ev) => o.amount_cents = ev.amount_cents,
+                Ok(ev) if ev.amount_cents.is_some() => o.amount_cents = ev.amount_cents,
+                Ok(_) => {
+                    log_err(&format!("{provider}: {obj} names no amount"));
+                    return Err(amount_unread(&obj));
+                }
                 Err(e) if e.retryable() => {
                     return Err(unavailable(p, "an amount was not read", &e))
                 }
-                Err(e) => log_err(&format!("{provider}: an amount was not read: {e}")),
+                Err(e) => {
+                    log_err(&format!("{provider}: an amount was not read: {e}"));
+                    return Err(amount_unread(&obj));
+                }
             }
         }
     }
@@ -1252,6 +1287,12 @@ pub(crate) async fn apply<H: HttpPost>(
             // a checkout its reversal reached first books the sale it takes back (late_sale)
             if c.status == "pending" || c.status == "reversed" {
                 authorize(svc, &c, now, (!later).then_some(note)).await?;
+            }
+            // K5: money that arrives for a checkout closed without it (expired, declined) is
+            // booked for the operator to refund or approve, never answered "settled" with nothing
+            // written (a transfer or a voucher paid after the reconcile expired its checkout)
+            if CLOSED_WITHOUT_MONEY.contains(&c.status.as_str()) {
+                return book_late_payment(svc, &c, amount, o.provider_ref.clone(), eur, now).await;
             }
             match period {
                 Some(period) if c.recurring => {
@@ -1449,6 +1490,58 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
 /// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its
 /// free month and books each month when it is paid. A payment side refusal (a stopped mandate)
 /// is the outcome, not an error the provider should retry.
+/// The states of a checkout that closed without its money: a payment arriving for one is booked
+/// as late ([`book_late_payment`]).
+const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
+
+/// What a late payment's event says to the operator.
+pub(crate) const LATE_PAYMENT: &str =
+    "paid after its checkout closed: refund it, or approve the checkout by hand";
+
+/// Books money that arrived for checkout `c`, closed without it: one `paid` event per checkout
+/// (a second event for the same money adds nothing), with [`LATE_PAYMENT`] as its action and an
+/// error line, so the books hold what was taken and the operator refunds or approves it.
+async fn book_late_payment<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    amount: i64,
+    provider_ref: Option<String>,
+    eur: Option<i64>,
+    now: i64,
+) -> Result<&'static str, Response> {
+    let day = azlin_proto::time::day_start(now);
+    let mut stmts = vec![
+        Stmt::new(crate::schema_table("payment_fx"), vec![]),
+        Stmt::new(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action) \
+             select ?, ?, 'paid', ?, ?, ?, ? where not exists \
+             (select 1 from payment_events where checkout_id = ? and kind = 'paid')",
+            args![
+                day,
+                c.id.clone(),
+                amount,
+                c.vat_country.clone(),
+                provider_ref,
+                LATE_PAYMENT,
+                c.id.clone()
+            ],
+        ),
+    ];
+    if c.currency != crate::tax::BOOKS_CURRENCY {
+        stmts.push(Stmt::new(
+            "insert into payment_fx(event_id, currency, charged_cents, eur_cents, settled_day) \
+             select last_insert_rowid(), ?, ?, ?, ? where changes() > 0",
+            args![c.currency.clone(), amount, eur, eur.map(|_| day)],
+        ));
+    }
+    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    log_err(&format!(
+        "checkout {} ({}): {amount} arrived after it closed; booked for a refund or a manual approval",
+        c.id, c.status
+    ));
+    Ok("paid late")
+}
+
 async fn authorize<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,

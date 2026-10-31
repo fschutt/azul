@@ -1494,7 +1494,15 @@ fn scrubbed(msg: &str) -> String {
 }
 
 pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
-    log_err(&format!("db: {e}"));
+    // the client hears the same either way (it tries again with its idempotency key); the log
+    // says which (K6): a write that may have landed is no refusal
+    if azlin_proto::outcome::MayHaveApplied::may_have_applied(&e) {
+        log_err(&format!(
+            "db: {e} (the outcome is unknown: it may have been written)"
+        ));
+    } else {
+        log_err(&format!("db: {e}"));
+    }
     Response::error(
         503,
         "unavailable",
