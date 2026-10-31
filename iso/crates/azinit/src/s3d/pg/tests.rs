@@ -1316,3 +1316,93 @@ async fn a_chunk_the_gc_is_half_way_through_is_neither_lost_nor_asked_of_the_cop
         );
     }
 }
+
+/// An engine that keeps its state in `dir` (the node's state home), without budgets.
+fn engine_in(dir: &Path) -> Arc<PgEngine> {
+    Arc::new(PgEngine {
+        budgets: Arc::new(Budgets::unlimited()),
+        ..PgEngine::new(Some(dir))
+    })
+}
+
+/// K4-4: the settled epoch lived in memory. After any restart the node reported none, every
+/// recent epoch counted as unsettled, and `map apply` refused the change that would heal the
+/// cluster until a pass settled, which it may not do without that change. The restarted engine
+/// reports what it settled under before its first pass.
+#[tokio::test]
+async fn k4_4_the_settled_epoch_survives_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Stage0::new();
+    s.engine = engine_in(home.path());
+    let c = chunk(98);
+    write(&s, &c, &[4]).await;
+    s.pass(NOW).await;
+    s.pass(NOW + 30).await;
+    assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
+    // the restart: a new engine over the same state home, before any pass
+    let again = engine_in(home.path());
+    assert_eq!(
+        again.health().settled_epoch,
+        Some(s.map.epoch),
+        "the restart forgot the settled epoch"
+    );
+}
+
+fn low(pg: u32, estimate: u8) -> GroupState {
+    GroupState {
+        pg,
+        clean: false,
+        estimate,
+        priority: Priority::of_shards(estimate),
+        shards: 1,
+    }
+}
+
+/// K4-11: the hour a group stays at 4 of 6 before it pages started over with each restart, so
+/// a node in a crash loop shorter than an hour never paged. The time it went low is kept, and so
+/// is the page (a restart does not page again within the day).
+#[test]
+fn k4_11_a_group_at_risk_keeps_its_time_and_its_page_across_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let e = engine_in(home.path());
+    assert_eq!(e.track_risk(&[low(7, 4)], NOW), Some(NOW));
+    drop(e);
+    let again = engine_in(home.path());
+    assert_eq!(
+        again.track_risk(&[low(7, 4)], NOW + 1800),
+        Some(NOW),
+        "the hour started over at the restart"
+    );
+    // past the hour, counted from before the restart: paged, and the page is kept
+    again.track_risk(&[low(7, 4)], NOW + AT_RISK_PAGE_SECS + 1);
+    assert_eq!(
+        again.kept.with(|k| k.paged.get(&7).copied()),
+        Some(NOW + AT_RISK_PAGE_SECS + 1)
+    );
+    let third = engine_in(home.path());
+    assert_eq!(
+        third.kept.with(|k| k.paged.get(&7).copied()),
+        Some(NOW + AT_RISK_PAGE_SECS + 1),
+        "a restart would page again"
+    );
+    // a group back to 6 of 6 is forgotten, in the file too
+    third.track_risk(&[], NOW + AT_RISK_PAGE_SECS + 60);
+    assert!(engine_in(home.path()).kept.with(|k| k.at_risk.is_empty()));
+}
+
+/// The operator's focus and the full stray scans are kept too: a restart neither drops `repair
+/// now --disk` nor scans every disk whole again.
+#[test]
+fn rf3_the_focus_and_the_full_scans_survive_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let e = engine_in(home.path());
+    e.repair_now(Some(Focus::Disk(5)));
+    e.keep(|k| k.full_scans.insert(3, ([7; 32], NOW)));
+    drop(e);
+    let again = engine_in(home.path());
+    assert_eq!(again.kept.with(|k| k.focus.clone()), vec![Focus::Disk(5)]);
+    assert_eq!(
+        again.kept.with(|k| k.full_scans.get(&3).copied()),
+        Some(([7; 32], NOW))
+    );
+}

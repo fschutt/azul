@@ -41,7 +41,7 @@ pub mod stray;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,6 +64,7 @@ use self::plan::{survey, GroupState, View};
 use self::stray::{push_strays, Pushed};
 use super::store::shard::ShardStore;
 use super::Node;
+use crate::util::durable::{Durable, DurableFile};
 use crate::util::now;
 
 /// The engine's file on the first data disk: the operator's pause.
@@ -101,12 +102,36 @@ pub enum Focus {
     Pg(u32),
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct StateFile {
+/// [`STATE_FILE`]: what the engine keeps across a restart (RF3). Before, only the pause was kept:
+/// the settled epoch (K4-4: after any restart `map apply` refused the change that would heal the
+/// cluster), the groups at risk and their pages (K4-11: a crash loop shorter than the hour never
+/// paged), the full stray scans (every disk scanned whole at every start) and the operator's
+/// focus started over.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct EngineFile {
     v: u32,
     /// Repair is paused until then (unix seconds); 0 when it runs.
     paused_until: i64,
+    /// The newest map epoch under which a pass found every group whole and in place; none
+    /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
+    #[serde(default)]
+    settled_epoch: Option<u64>,
+    /// Since when each group this server acts for has been at 4 of 6 or below.
+    #[serde(default)]
+    at_risk: BTreeMap<u32, i64>,
+    /// When each group at risk was last paged about.
+    #[serde(default)]
+    paged: BTreeMap<u32, i64>,
+    /// Per disk: the view key and the time of its last full stray scan.
+    #[serde(default)]
+    full_scans: BTreeMap<DiskId, ([u8; 32], i64)>,
+    /// Work the operator asked for first; taken by the next pass.
+    #[serde(default)]
+    focus: Vec<Focus>,
 }
+
+/// The longest [`STATE_FILE`] read (a few thousand groups at risk at most).
+const STATE_FILE_MAX: u64 = 16 << 20;
 
 /// [`MAPS_FILE`]: the engine's maps as they were last changed.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -170,18 +195,11 @@ pub struct PgEngine {
     pub compactions: compact::Jobs,
     /// Wakes the loop: `azctl repair now`, a disk that failed.
     pub kick: Notify,
-    /// Repair is paused until then (unix seconds); 0 when it runs. Survey and health go on.
-    paused_until: AtomicI64,
-    /// Work the operator asked for first; taken by the next pass.
-    focus: Mutex<Vec<Focus>>,
+    /// The pause, the settled epoch, the groups at risk, the full scans and the focus, kept in
+    /// [`STATE_FILE`] (none in tests that keep nothing): [`EngineFile`].
+    kept: Durable<EngineFile>,
     /// The map the last pass used, and the earlier ones whose holders are still listed.
     maps: Mutex<(Option<Arc<ClusterMap>>, Vec<Arc<ClusterMap>>)>,
-    /// Since when each group this server acts for has been at 4 of 6 or below.
-    at_risk: Mutex<HashMap<u32, i64>>,
-    /// When each group at risk was last paged about.
-    paged: Mutex<HashMap<u32, i64>>,
-    /// Per disk: the view key and the time of its last full stray scan.
-    full_scans: Mutex<HashMap<DiskId, ([u8; 32], i64)>>,
     /// What the last pass found, for `/admin/pg/status` and the heartbeat.
     health: Mutex<PgHealth>,
     /// Shards rebuilt or copied since start.
@@ -194,8 +212,6 @@ pub struct PgEngine {
     rate: Mutex<(i64, u64, u64)>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
     stop: AtomicBool,
-    /// Where [`STATE_FILE`] is; none in tests that keep nothing.
-    state_file: Option<PathBuf>,
     /// Where [`MAPS_FILE`] is; none in tests that keep nothing.
     maps_file: Option<PathBuf>,
     /// This server's disks the disk monitor advises draining (bad counters): the passes treat
@@ -204,9 +220,6 @@ pub struct PgEngine {
     /// The failed disks the passes and the scrub leave out, as last said
     /// ([`PgEngine::serving_disks`]), so each change is said once.
     left_out: Mutex<BTreeSet<DiskId>>,
-    /// The newest map epoch under which a pass found every group whole and in place; none
-    /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
-    settled_epoch: Mutex<Option<u64>>,
     /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
     unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
     /// Lost chunks the off-site repair cannot bring back now ([`PgEngine::set_unrecoverable`]).
@@ -223,13 +236,17 @@ pub struct PgEngine {
 impl PgEngine {
     /// The engine, with the operator's pause read from `dir` (the first data disk).
     pub fn new(dir: Option<&Path>) -> PgEngine {
-        let state_file = dir.map(|d| d.join(STATE_FILE));
-        let paused_until = state_file
-            .as_deref()
-            .and_then(|p| crate::util::safe_fs::read_regular(p, 4096).ok())
-            .and_then(|b| serde_json::from_slice::<StateFile>(&b).ok())
-            .map(|s| s.paused_until)
-            .unwrap_or(0);
+        let (engine_file, problem) = Durable::<EngineFile>::load(
+            dir.map(|d| DurableFile::new(d.join(STATE_FILE))),
+            STATE_FILE_MAX,
+        );
+        if let Some(why) = problem {
+            crate::event!(
+                log::Level::Error,
+                "pg_engine",
+                "{why}: the repair pause, the settled epoch and the groups at risk start over"
+            );
+        }
         // the maps a pass before the restart still listed holders of
         let maps_file = dir.map(|d| d.join(MAPS_FILE));
         let kept = maps_file
@@ -254,23 +271,17 @@ impl PgEngine {
             scrub: scrub::ScrubState::default(),
             compactions: compact::Jobs::default(),
             kick: Notify::new(),
-            paused_until: AtomicI64::new(paused_until),
-            focus: Mutex::new(Vec::new()),
+            kept: engine_file,
             maps: Mutex::new(maps),
-            at_risk: Mutex::new(HashMap::new()),
-            paged: Mutex::new(HashMap::new()),
-            full_scans: Mutex::new(HashMap::new()),
             health: Mutex::new(PgHealth::default()),
             repaired: AtomicU64::new(0),
             moved: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             rate: Mutex::new((0, 0, 0)),
             stop: AtomicBool::new(false),
-            state_file,
             maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(BTreeSet::new()),
-            settled_epoch: Mutex::new(None),
             unreadable: Mutex::new(HashSet::new()),
             unrecoverable: Mutex::new(HashSet::new()),
             committed: Mutex::new(Vec::new()),
@@ -405,31 +416,27 @@ impl PgEngine {
         }
     }
 
-    fn save(&self) {
-        let Some(p) = &self.state_file else {
-            return;
-        };
-        let s = StateFile {
-            v: 1,
-            paused_until: self.paused_until.load(Ordering::Relaxed),
-        };
-        let res = serde_json::to_vec(&s)
-            .map_err(std::io::Error::other)
-            .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
-        if let Err(e) = res {
+    /// Changes what the engine keeps ([`EngineFile`]); a change that was not written is an event
+    /// (a restart before the next good write forgets it).
+    fn keep<R>(&self, f: impl FnOnce(&mut EngineFile) -> R) -> R {
+        let (r, saved) = self.kept.update(|k| {
+            k.v = 1;
+            f(k)
+        });
+        if let Err(e) = saved {
             crate::event!(
                 log::Level::Error,
                 "pg_engine",
-                "{}: the repair pause was not saved: {e}",
-                p.display()
+                "{}: the engine's state was not saved: {e}",
+                STATE_FILE
             );
         }
+        r
     }
 
     /// Pauses repair until `until` (unix seconds). Survey, scrub and health go on.
     pub fn pause(&self, until: i64) {
-        self.paused_until.store(until, Ordering::Relaxed);
-        self.save();
+        self.keep(|k| k.paused_until = until);
         crate::event!(
             log::Level::Warn,
             "pg_repair",
@@ -438,33 +445,37 @@ impl PgEngine {
     }
 
     pub fn resume(&self) {
-        self.paused_until.store(0, Ordering::Relaxed);
-        self.save();
+        self.keep(|k| k.paused_until = 0);
         log::info!(target: "azlin::pg_repair", "repair resumed by the operator");
         self.kick.notify_one();
     }
 
     pub fn paused(&self, now: i64) -> bool {
-        self.paused_until.load(Ordering::Relaxed) > now
+        self.kept.with(|k| k.paused_until > now)
     }
 
     /// Runs a pass now, the focus's groups first.
     pub fn repair_now(&self, focus: Option<Focus>) {
         if let Some(f) = focus {
-            let mut v = self.focus.lock().unwrap_or_else(|p| p.into_inner());
-            if v.len() < 64 && !v.contains(&f) {
-                v.push(f);
-            }
+            self.keep(|k| {
+                if k.focus.len() < 64 && !k.focus.contains(&f) {
+                    k.focus.push(f);
+                }
+            });
         }
         self.kick.notify_one();
     }
 
-    /// What the last pass found.
+    /// What the last pass found; the settled epoch as kept, also before the first pass after a
+    /// restart (K4-4).
     pub fn health(&self) -> PgHealth {
-        self.health
+        let mut h = self
+            .health
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone()
+            .clone();
+        h.settled_epoch = self.kept.with(|k| k.settled_epoch);
+        h
     }
 
     /// Tells a running pass that the view changed (a disk failed): it stops early and the next
@@ -546,7 +557,17 @@ impl PgEngine {
     /// Remembers which groups are at 4 of 6 or below and pages about the ones that stayed
     /// there for more than an hour.
     fn track_risk(&self, groups: &[GroupState], now: i64) -> Option<i64> {
-        let mut risk = self.at_risk.lock().unwrap_or_else(|p| p.into_inner());
+        self.keep(|k| Self::track_risk_in(&mut k.at_risk, &mut k.paged, groups, now))
+    }
+
+    /// [`PgEngine::track_risk`] on the kept times: `risk` since when each group is low, `paged`
+    /// when it was last paged about. The earliest time a group still at risk went low.
+    fn track_risk_in(
+        risk: &mut BTreeMap<u32, i64>,
+        paged: &mut BTreeMap<u32, i64>,
+        groups: &[GroupState],
+        now: i64,
+    ) -> Option<i64> {
         let low: HashMap<u32, u8> = groups
             .iter()
             .filter(|g| g.estimate <= 4)
@@ -556,7 +577,6 @@ impl PgEngine {
         for pg in low.keys() {
             risk.entry(*pg).or_insert(now);
         }
-        let mut paged = self.paged.lock().unwrap_or_else(|p| p.into_inner());
         paged.retain(|pg, _| risk.contains_key(pg));
         let mut due: Vec<(u32, i64)> = risk
             .iter()
@@ -668,8 +688,7 @@ impl PgEngine {
         }
         let at_risk_since = self.track_risk(&groups, now);
 
-        let focus: Vec<Focus> =
-            std::mem::take(&mut *self.focus.lock().unwrap_or_else(|p| p.into_inner()));
+        let focus: Vec<Focus> = self.keep(|k| std::mem::take(&mut k.focus));
         let focused = |pg: u32| -> bool {
             focus.iter().any(|f| match f {
                 Focus::Pg(p) => *p == pg,
@@ -776,12 +795,11 @@ impl PgEngine {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let full = {
-                    let scans = self.full_scans.lock().unwrap_or_else(|p| p.into_inner());
-                    scans.get(&disk).is_none_or(|(key, at)| {
+                let full = self.kept.with(|k| {
+                    k.full_scans.get(&disk).is_none_or(|(key, at)| {
                         *key != view.key || now.saturating_sub(*at) > FULL_STRAY_SECS
                     })
-                };
+                });
                 let p = push_strays(
                     members,
                     &view,
@@ -793,10 +811,7 @@ impl PgEngine {
                 )
                 .await;
                 if full && p.errors.is_empty() && !self.stop.load(Ordering::Relaxed) {
-                    self.full_scans
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(disk, (view.key, now));
+                    self.keep(|k| k.full_scans.insert(disk, (view.key, now)));
                 }
                 self.repaired.fetch_add(p.copied, Ordering::Relaxed);
                 self.count_bytes(now, p.bytes);
@@ -864,7 +879,7 @@ impl PgEngine {
                 }));
         if settled {
             self.settled();
-            *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()) = Some(view.epoch());
+            self.keep(|k| k.settled_epoch = Some(view.epoch()));
         }
         report.busy =
             !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);
@@ -889,7 +904,7 @@ impl PgEngine {
             settled,
             disks,
             in_flight: counted.in_flight,
-            settled_epoch: *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()),
+            settled_epoch: self.kept.with(|k| k.settled_epoch),
         };
         report.groups = groups;
         report
