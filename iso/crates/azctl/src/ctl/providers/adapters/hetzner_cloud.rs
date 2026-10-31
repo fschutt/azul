@@ -439,6 +439,43 @@ mod tests {
         assert!(rules.iter().all(|r| r["port"] != "32768-65535"), "stateful");
     }
 
+    /// TESTREVIEW27 (hetzner_cloud.rs:419): with no `admin_from` the Cloud Firewall opens neither
+    /// the admin port (9100) nor SSH (22) to anyone - no rule for either port, so the stateful
+    /// firewall drops them - while S3 and the cluster port stay as before; with one, both open
+    /// to it alone.
+    #[test]
+    fn an_empty_admin_from_opens_neither_the_admin_port_nor_ssh() {
+        let mut i = inputs();
+        i.admin_from.clear();
+        let rules = cloud_rules(&i);
+        let tcp_port = |p: &str| {
+            rules
+                .iter()
+                .filter(|r| r["protocol"] == "tcp" && r["port"] == p)
+                .count()
+        };
+        assert_eq!(tcp_port("9100"), 0, "{rules:#?}");
+        assert_eq!(tcp_port("22"), 0, "{rules:#?}");
+        assert!(
+            rules
+                .iter()
+                .all(|r| r["port"].as_str().is_none_or(|p| !p.contains('-'))),
+            "no port range lets them in: {rules:#?}"
+        );
+        assert_eq!(tcp_port("443"), 1);
+        assert_eq!(tcp_port("7000"), 1);
+        // given one, each opens to it alone
+        let rules = cloud_rules(&inputs());
+        for p in ["9100", "22"] {
+            let from: Vec<&Value> = rules
+                .iter()
+                .filter(|r| r["port"] == p)
+                .map(|r| &r["source_ips"])
+                .collect();
+            assert_eq!(from, vec![&json!(["198.51.100.7/32"])], "{p}");
+        }
+    }
+
     #[test]
     fn a_cloud_server_is_virtual_and_stands_in_its_datacenter() {
         let s = server(
