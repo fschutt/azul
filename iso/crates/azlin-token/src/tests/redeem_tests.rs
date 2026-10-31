@@ -461,3 +461,61 @@ fn a_banned_drive_spends_no_voucher() {
         "{committed:#?}"
     );
 }
+
+/// A valid 100GB token of issuer year `year` (the same key signs every year here).
+fn token_of(year: i64) -> J {
+    let pem = issuer().public_pem().unwrap();
+    let (tok, blinded) = client_blind(&pem, "100GB", year).unwrap();
+    let raw = azlin_proto::b64_decode(&blinded).unwrap();
+    let blind_sig = issuer().sk.blind_sign(&raw).unwrap();
+    let (sig, randomizer) =
+        client_finalize(&pem, "100GB", year, &tok, &azlin_proto::b64(&blind_sig)).unwrap();
+    json!({"tier": "100GB", "year": year, "nonce": tok.nonce_hex, "signature": sig, "randomizer": randomizer})
+}
+
+/// TESTREVIEW27 (redeem_tests.rs:64): a token is valid for its issuer year and the three after
+/// it; older, or of a year to come, it is refused with nothing spent. The year is the issuer's
+/// or the clock's, whichever is later, so across New Year a token of the new year is taken.
+#[test]
+fn a_token_is_redeemable_for_its_year_and_three_after() {
+    let until = T + 61 * 86_400;
+    let (svc, _, _, _) = scripted_failing(answers(until), vec![]);
+    let year = svc
+        .config()
+        .issuer_year(T)
+        .max(azlin_proto::time::parts(T).0);
+    for (y, ok) in [
+        (year, true),
+        (year - TOKEN_VALID_YEARS, true),
+        (year - TOKEN_VALID_YEARS - 1, false),
+        (year + 1, false),
+    ] {
+        let (svc, _, _, committed) = scripted_failing(answers(until), vec![]);
+        let r = ready(svc.handle(redeem(&token_of(y)), T));
+        if ok {
+            assert_eq!(r.status, 200, "{y}: {}", body_of(&r));
+            assert!(spent(&committed) && extended(&committed), "{y}");
+        } else {
+            assert_eq!(
+                (r.status, body_of(&r)["error"].as_str()),
+                (400, Some("token_expired")),
+                "{y}: {}",
+                body_of(&r)
+            );
+            assert!(!spent(&committed) && !extended(&committed), "{y}");
+        }
+    }
+    // the first second of the next year: a token of that year is taken, whatever year the
+    // issuer still names; four years back from it is not
+    let new_year = azlin_tax::Day::parse(&format!("{}-01-01", year + 1))
+        .expect("a day")
+        .unix();
+    let (svc, _, _, committed) = scripted_failing(answers(new_year + 61 * 86_400), vec![]);
+    let r = ready(svc.handle(redeem(&token_of(year + 1)), new_year));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(spent(&committed));
+    let (svc, _, _, committed) = scripted_failing(answers(new_year + 61 * 86_400), vec![]);
+    let r = ready(svc.handle(redeem(&token_of(year - 3)), new_year));
+    assert_eq!(body_of(&r)["error"], "token_expired", "{}", body_of(&r));
+    assert!(!spent(&committed));
+}
