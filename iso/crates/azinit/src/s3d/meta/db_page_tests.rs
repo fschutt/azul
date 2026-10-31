@@ -96,7 +96,11 @@ fn k7_2_a_bucket_purge_goes_in_pages_of_its_limit() {
     assert_eq!(answers, vec![(2, true), (2, true), (1, true), (0, false)]);
     assert_eq!(rows(&db), 0, "every version went");
     assert!(db.upload(B, "u1").unwrap().is_none(), "the upload went");
-    assert_eq!(db.usage(B).unwrap(), (0, 0), "the counters went");
+    assert_eq!(
+        db.usage(B).absent_is((0, 0)).unwrap(),
+        (0, 0),
+        "the counters went"
+    );
 }
 
 /// K7-2: a Retention tick took every purgeable version of every bucket, every version to flag

@@ -151,12 +151,12 @@ fn k2_4_a_restore_request_applied_again_by_a_new_leader_changes_nothing() {
     assert_eq!(first, RaftResponse::Restored { objects: 1 });
     // the drive writes on
     apply(&mut db, 4, &put("a", "v2", 40));
-    let retained = db.retained(B).unwrap();
+    let retained = db.retained(B).required("retained").unwrap();
     // n2 leads now and proposes the queued request again
     let again = apply_by(&mut db, 5, 2, &restore(2, 50));
     assert_eq!(again, first, "the first answer");
     assert_eq!(
-        db.retained(B).unwrap(),
+        db.retained(B).required("retained").unwrap(),
         retained,
         "K2-4: a restore applied again tombstones the current copy and grows the retained bytes"
     );

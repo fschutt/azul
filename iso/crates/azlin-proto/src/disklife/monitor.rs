@@ -187,11 +187,11 @@ impl Finding {
     }
 }
 
-/// The verdict over `history` (oldest first) and the faults seen now.
 /// How long a SMART counter the disk reported before may stay unreported before it is a finding:
 /// one failed read is no sign, a day of them is.
 pub const SILENT_COUNTER_SECS: i64 = 24 * 3600;
 
+/// The verdict over `history` (oldest first) and the faults seen now.
 pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessment {
     verdict(findings(history, faults, limits), history.last(), limits)
 }

@@ -840,7 +840,10 @@ mod tests {
         let q = queued(&db).unwrap();
         assert!(q.chunks.is_empty(), "{q:?}");
         assert!(q.oldest.is_none());
-        assert!(db.chunk(&chunk_id(&n, 0, 0)).unwrap().is_some());
+        assert!(matches!(
+            db.chunk(&chunk_id(&n, 0, 0)),
+            azlin_proto::outcome::Read::Found(_)
+        ));
         assert!(
             db.object("b", "k", false).unwrap().is_some(),
             "the write stays"
