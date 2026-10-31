@@ -14,6 +14,12 @@
 //! named field and redacts its own `Debug`. `credentials` of `azlin_client::DriveBundle` is a JSON
 //! value (no plain type): its struct leaves it out of its `Debug` by hand.
 //!
+//! Two more rules close what a name cannot say: [`MUST_BE_SECRET`] lists the secret fields whose
+//! names lack the words (an alert hook's URL, a provider call's bearer), and the type rule finds a
+//! key type ([`KEY_TYPES`]: a private key, a `Zeroizing` buffer, a type of ours that holds a key)
+//! in a struct whose derived `Debug` would print it, whatever the field is called. The scan's
+//! [`ROOTS`] are asserted, so nothing drops out of it unread.
+//!
 //! `~/tools/state/secret27/gate.py` runs the same rules without cargo.
 
 use std::path::{Path, PathBuf};
@@ -121,6 +127,95 @@ const NOT_SECRETS: &[(&str, &str, &str)] = &[
 
 /// Secret fields knowingly left in a plain type: none (ARCH27 "bypass count 0").
 const BYPASSES: &[(&str, &str)] = &[];
+
+/// Where the scan reads, each with the fewest `.rs` files it must find there (TESTREVIEW27
+/// report 5): a crate, a Worker or the app that drops out of the scan - moved, renamed, a new one
+/// not listed - fails the gate instead of passing it unread.
+const ROOTS: &[(&str, usize)] = &[
+    ("iso/crates/azlin-proto", 50),
+    ("iso/crates/azlin-token", 20),
+    ("iso/crates/azlin-tax", 20),
+    ("iso/crates/azinit", 90),
+    ("iso/crates/azctl", 100),
+    ("iso/crates/azlin-client", 1),
+    ("iso/crates/azlin-pair", 5),
+    ("iso/azworker/token/src", 1),
+    ("iso/azworker/watcher/src", 1),
+    ("apps/azctl/src", 40),
+];
+
+/// Types that hold key material whatever their field is called (TESTREVIEW27 report 5: a secret
+/// field's role need not be in its name). A field of one of these, in a struct that derives
+/// `Debug`, prints what the type's own `Debug` prints; unless the type is in [`REDACTING_TYPES`],
+/// that is the key.
+const KEY_TYPES: &[&str] = &[
+    "Zeroizing",
+    "SecretKey",
+    "StaticSecret",
+    "EphemeralSecret",
+    "SigningKey",
+    "KeyPair",
+    "EcdsaKeyPair",
+    "PrivateKeyDer",
+    "PrivatePkcs8KeyDer",
+    "RsaPrivateKey",
+    "Sk",
+    "x25519::Identity",
+    "CertifiedKey",
+    "shamir::Share",
+    "Seed",
+    "MasterKey",
+    "MapKey",
+    "EpochSecret",
+    "BoxKey",
+    "Secret32",
+    "RecoveryKey",
+    "Credentials",
+    "ShareLink",
+];
+
+/// How a key type keeps its key out of its own `Debug`.
+#[derive(Clone, Copy, PartialEq)]
+enum Redacts {
+    /// A dependency's own `Debug`, read at the version in Cargo.lock (the evidence says where).
+    Upstream,
+    /// A hand-written `impl Debug` of ours (the gate finds it in the sources).
+    HandWritten,
+    /// A derived `Debug` over fields that are `Secret`s (in [`MUST_BE_SECRET`]).
+    SecretFields,
+}
+
+/// The key types whose own `Debug` prints no key material, how, and the evidence.
+const REDACTING_TYPES: &[(&str, Redacts, &str)] = &[
+    (
+        "SigningKey",
+        Redacts::Upstream,
+        "ed25519-dalek 3.0.0 prints the verifying key, ecdsa 0.16.9 nothing (finish_non_exhaustive)",
+    ),
+    (
+        "EcdsaKeyPair",
+        Redacts::Upstream,
+        "aws-lc-rs 1.18.1 prints the public key only",
+    ),
+    (
+        "KeyPair",
+        Redacts::Upstream,
+        "rcgen 0.14.10 prints \"[secret key elided]\"",
+    ),
+    (
+        "CertifiedKey",
+        Redacts::Upstream,
+        "rustls 0.23.46: its aws-lc signing keys print their algorithm only",
+    ),
+    ("Seed", Redacts::HandWritten, "Seed(..)"),
+    ("MapKey", Redacts::HandWritten, "the generation only"),
+    ("Secret32", Redacts::HandWritten, "azlin-pair: no byte of it"),
+    ("RecoveryKey", Redacts::HandWritten, "azctl's secrets: no key"),
+    ("MasterKey", Redacts::SecretFields, "its key"),
+    ("EpochSecret", Redacts::SecretFields, "its secret"),
+    ("Credentials", Redacts::SecretFields, "its secret key and session token"),
+    ("ShareLink", Redacts::SecretFields, "its key"),
+];
 
 /// `(file, struct or `Enum::Variant`, field)`: the fields that hold a secret and must stay a
 /// `Secret`, whatever their name says - an alert hook's URL, a provider call's bearer, an off-site
@@ -642,8 +737,53 @@ enum Kind {
 struct Field {
     line: usize,
     owner: String,
+    /// Whether its struct (or the enum of its variant) derives `Debug`.
+    debug: bool,
     name: String,
     ty: String,
+}
+
+/// Whether `header` (an item's attributes and declaration, cleaned) derives `Debug`.
+fn derives_debug(header: &str) -> bool {
+    let mut from = 0;
+    while let Some(p) = header[from..].find("derive(") {
+        let open = from + p + "derive(".len();
+        let mut depth = 1;
+        let mut end = header.len();
+        for (k, c) in header[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + k;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if mentions(&header[open..end], "Debug") {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// Whether `ty` names `name` as a whole identifier (or path tail: `x25519::Identity`).
+fn mentions(ty: &str, name: &str) -> bool {
+    let mut from = 0;
+    while let Some(p) = ty[from..].find(name) {
+        let at = from + p;
+        let before = ty[..at].chars().next_back();
+        let after = ty[at + name.len()..].chars().next();
+        if !before.is_some_and(is_ident) && !after.is_some_and(is_ident) {
+            return true;
+        }
+        from = at + name.len();
+    }
+    false
 }
 
 /// The identifier after `kw` in `h` (`pub struct Config<T>` -> `Config`).
@@ -668,7 +808,7 @@ fn declared(h: &str, kw: &str) -> String {
 /// files of its `#[cfg(test)] mod x;` go into `skip`. `orig` is the source (for `#[path]`).
 fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Vec<Field> {
     let mut out = Vec::new();
-    let mut stack: Vec<(Kind, usize, String)> = Vec::new();
+    let mut stack: Vec<(Kind, usize, String, bool)> = Vec::new();
     let mut last = 0;
     for (i, c) in text.char_indices() {
         match c {
@@ -676,8 +816,12 @@ fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Ve
                 let header = &text[last..i];
                 let h = strip_attrs(header);
                 let h = h.trim();
-                let parent = stack.last().map(|(k, _, _)| *k);
-                let parent_owner = stack.last().map(|(_, _, o)| o.clone()).unwrap_or_default();
+                let parent = stack.last().map(|(k, _, _, _)| *k);
+                let parent_owner = stack
+                    .last()
+                    .map(|(_, _, o, _)| o.clone())
+                    .unwrap_or_default();
+                let parent_debug = stack.last().is_some_and(|(_, _, _, d)| *d);
                 let test_attr = header.replace(' ', "").contains("cfg(test)");
                 let last_segment = h.rsplit(',').next().unwrap_or("").trim();
                 let (kind, owner) =
@@ -695,11 +839,16 @@ fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Ve
                     } else {
                         (Kind::Other, String::new())
                     };
-                stack.push((kind, i + 1, owner));
+                let debug = match kind {
+                    Kind::Struct | Kind::Enum => derives_debug(header),
+                    Kind::Variant => parent_debug,
+                    Kind::Test | Kind::Other => false,
+                };
+                stack.push((kind, i + 1, owner, debug));
                 last = i + 1;
             }
             '}' => {
-                if let Some((kind, start, owner)) = stack.pop() {
+                if let Some((kind, start, owner, debug)) = stack.pop() {
                     if matches!(kind, Kind::Struct | Kind::Variant) {
                         let body = strip_attrs(&text[start..i]);
                         for (off, part) in split_top(&body) {
@@ -710,6 +859,7 @@ fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Ve
                                 out.push(Field {
                                     line,
                                     owner: owner.clone(),
+                                    debug,
                                     name,
                                     ty,
                                 });
@@ -797,6 +947,20 @@ fn raw_key(name: &str, ty: &str) -> bool {
         && (ty.contains("[u8;") || ty.contains("Vec<u8>"))
 }
 
+/// The key types `f` holds where a derived `Debug` prints them: a [`KEY_TYPES`] type, not under a
+/// `Secret`, not one of the [`REDACTING_TYPES`], in a struct that derives `Debug`.
+fn leaky_key_types(f: &Field) -> Vec<&'static str> {
+    if !f.debug || f.ty.contains("Secret<") {
+        return Vec::new();
+    }
+    KEY_TYPES
+        .iter()
+        .copied()
+        .filter(|k| mentions(&f.ty, k))
+        .filter(|k| !REDACTING_TYPES.iter().any(|(t, _, _)| t == k))
+        .collect()
+}
+
 /// Whether `f` holds a secret in a plain type.
 fn flagged(f: &Field) -> bool {
     plain(&f.ty) && (secret_named(&f.name) || raw_key(&f.name, &f.ty))
@@ -822,49 +986,75 @@ fn sources(root: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// `(file from the repository root, field)` of every flagged field, and every field seen.
-fn scan(
-    repo: &Path,
-) -> (
-    Vec<(String, usize, String, String)>,
-    Vec<(String, String, String, String)>,
-) {
-    let roots = [
-        repo.join("iso/crates"),
-        repo.join("iso/azworker/token/src"),
-        repo.join("iso/azworker/watcher/src"),
-        repo.join("apps/azctl/src"),
-    ];
+/// What the scan read.
+struct Scan {
+    /// `(file, line, field, type)` of every field that holds a secret in a plain type.
+    found: Vec<(String, usize, String, String)>,
+    /// `(file, line, struct, field, key types)` of every field whose key type a derived `Debug`
+    /// prints.
+    leaky: Vec<(String, usize, String, String, Vec<&'static str>)>,
+    /// `(file, struct, field, type)` of every field read.
+    seen: Vec<(String, String, String, String)>,
+    /// The `.rs` files read under each of [`ROOTS`].
+    files: Vec<usize>,
+    /// The cleaned text of every file read, by its path from the repository root.
+    texts: Vec<(String, String)>,
+}
+
+fn scan(repo: &Path) -> Scan {
     let mut files = Vec::new();
-    for r in &roots {
-        sources(r, &mut files);
+    let mut per_root = Vec::new();
+    for (root, _) in ROOTS {
+        let before = files.len();
+        sources(&repo.join(root), &mut files);
+        per_root.push(files.len() - before);
     }
     let mut skip = Vec::new();
     let mut fields = Vec::new();
+    let mut texts = Vec::new();
     for p in &files {
         let orig = std::fs::read(p).unwrap_or_default();
         let text = clean(&orig);
         let orig = String::from_utf8_lossy(&orig);
         fields.push((p.clone(), fields_of(p, &text, &orig, &mut skip)));
+        texts.push((p.clone(), text));
     }
+    let rel_of = |p: &Path| {
+        p.strip_prefix(repo)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     let skipped = |p: &Path| skip.iter().any(|s| p == s || p.starts_with(s));
-    let (mut found, mut seen) = (Vec::new(), Vec::new());
+    let (mut found, mut leaky, mut seen) = (Vec::new(), Vec::new(), Vec::new());
     for (p, fs) in fields {
         if skipped(&p) {
             continue;
         }
-        let rel = p
-            .strip_prefix(repo)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = rel_of(&p);
         for f in fs {
             if flagged(&f) {
                 found.push((rel.clone(), f.line, f.name.clone(), f.ty.clone()));
             }
+            let keys = leaky_key_types(&f);
+            if !keys.is_empty() {
+                leaky.push((rel.clone(), f.line, f.owner.clone(), f.name.clone(), keys));
+            }
             seen.push((rel.clone(), f.owner, f.name, f.ty));
         }
     }
-    (found, seen)
+    let texts = texts
+        .into_iter()
+        .filter(|(p, _)| !skipped(p))
+        .map(|(p, t)| (rel_of(&p), t))
+        .collect();
+    Scan {
+        found,
+        leaky,
+        seen,
+        files: per_root,
+        texts,
+    }
 }
 
 fn repo_root() -> PathBuf {
@@ -876,7 +1066,7 @@ fn repo_root() -> PathBuf {
 #[test]
 fn rf10_no_field_holds_a_secret_outside_a_secret() {
     let repo = repo_root();
-    let (found, seen) = scan(&repo);
+    let Scan { found, seen, .. } = scan(&repo);
     // the scan observed the code: thousands of fields, and node.toml's control token as a Secret
     assert!(seen.len() > 2_000, "only {} fields read", seen.len());
     assert!(
@@ -927,7 +1117,7 @@ fn rf10_no_field_holds_a_secret_outside_a_secret() {
 /// and struct, and its type is a `Secret`.
 #[test]
 fn rf10_every_listed_secret_field_is_a_secret() {
-    let (_, seen) = scan(&repo_root());
+    let Scan { seen, .. } = scan(&repo_root());
     let missing: Vec<String> = MUST_BE_SECRET
         .iter()
         .filter(|(file, owner, name)| {
@@ -1044,4 +1234,177 @@ fn rf10_the_gate_finds_each_word_and_each_plain_type_and_nothing_else() {
     );
     assert!(skip.contains(&PathBuf::from("a/src/t/x.rs")), "{skip:?}");
     assert!(!skip.iter().any(|p| p.ends_with("real.rs")), "{skip:?}");
+}
+
+/// TESTREVIEW27 report 5: the scan's roots are asserted, so a crate, a Worker or the app that
+/// drops out (moved, renamed, a new one not listed) fails the gate instead of passing unread.
+#[test]
+fn rf10_the_scan_reads_every_crate_worker_and_app() {
+    let repo = repo_root();
+    let s = scan(&repo);
+    for ((root, least), n) in ROOTS.iter().zip(&s.files) {
+        assert!(
+            *n >= *least,
+            "{root}: {n} files read, at least {least} expected"
+        );
+    }
+    let total: usize = s.files.iter().sum();
+    assert!(total >= 400, "only {total} files read");
+    // every crate, Worker and app there is is a root
+    let dirs = |at: &str| -> Vec<String> {
+        let mut d: Vec<String> = std::fs::read_dir(repo.join(at))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().join("Cargo.toml").is_file())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        d.sort();
+        d
+    };
+    let listed = |prefix: &str, suffix: &str| -> Vec<String> {
+        let mut l: Vec<String> = ROOTS
+            .iter()
+            .filter_map(|(r, _)| {
+                r.strip_prefix(prefix)?
+                    .strip_suffix(suffix)
+                    .map(String::from)
+            })
+            .collect();
+        l.sort();
+        l
+    };
+    let crates = dirs("iso/crates");
+    assert!(crates.len() >= 7, "{crates:?}");
+    assert_eq!(
+        crates,
+        listed("iso/crates/", ""),
+        "a crate the scan does not read"
+    );
+    let workers = dirs("iso/azworker");
+    assert!(workers.len() >= 2, "{workers:?}");
+    assert_eq!(
+        workers,
+        listed("iso/azworker/", "/src"),
+        "a Worker the scan does not read"
+    );
+    let apps = dirs("apps");
+    assert!(!apps.is_empty(), "{apps:?}");
+    assert_eq!(
+        apps,
+        listed("apps/", "/src"),
+        "an app the scan does not read"
+    );
+}
+
+/// TESTREVIEW27 report 5 (secrets whose role is not in their name): no field holds a key type in a
+/// struct whose derived `Debug` would print it. Each redacting type says how, and the gate checks
+/// it: a hand-written `Debug` is found in the sources, a derived one has its key in
+/// [`MUST_BE_SECRET`].
+#[test]
+fn rf10_no_key_type_prints_in_a_derived_debug() {
+    let s = scan(&repo_root());
+    let left: Vec<String> = s
+        .leaky
+        .iter()
+        .map(|(file, line, owner, name, keys)| format!("{file}:{line}: {owner}.{name}: {keys:?}"))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "key material a derived Debug prints (hold it in a Secret, or give the struct a redacting Debug):\n{}",
+        left.join("\n")
+    );
+    // the scan saw key types in Debug structs at all (node.toml's seed, the drive credentials)
+    assert!(s.seen.iter().any(|(f, o, n, t)| f.ends_with("node_toml.rs")
+        && o == "NodeToml"
+        && n == "seed"
+        && t == "Seed"));
+    for (ty, how, why) in REDACTING_TYPES {
+        assert!(KEY_TYPES.contains(ty), "{ty} is no key type");
+        match how {
+            Redacts::Upstream => assert!(!why.is_empty()),
+            Redacts::HandWritten => assert!(
+                s.texts
+                    .iter()
+                    .any(|(_, t)| t.contains(&format!("Debug for {ty} {{"))),
+                "{ty}: no hand-written Debug found ({why})"
+            ),
+            Redacts::SecretFields => assert!(
+                MUST_BE_SECRET.iter().any(|(_, owner, _)| owner == ty),
+                "{ty}: no field of it in MUST_BE_SECRET ({why})"
+            ),
+        }
+    }
+}
+
+/// The type rule on made-up structs: a `Zeroizing` share, a raw `SecretKey` and a variant's
+/// `StaticSecret` under a derived `Debug` are found, whatever their names; a redacting key type,
+/// a `Secret`, and the same `Zeroizing` in a struct without a derived `Debug` are not.
+#[test]
+fn rf10_the_type_rule_finds_key_material_a_derived_debug_prints() {
+    let src = concat!(
+        "#[derive(Debug, Clone)]\n",
+        "pub struct Printed {\n",
+        "    pub share_c: zeroize::Zeroizing<String>,\n",
+        "    sk: crypto_box::SecretKey,\n",
+        "    pub signer: ed25519_dalek::SigningKey,\n",
+        "    pub seed: Seed,\n",
+        "    pub wrapped: azlin_proto::Secret<Vec<u8>>,\n",
+        "    pub label: String,\n",
+        "}\n",
+        "#[derive(Clone, Default)]\n",
+        "pub struct NotPrinted {\n",
+        "    pub share_c: zeroize::Zeroizing<String>,\n",
+        "}\n",
+        "#[derive(Debug)]\n",
+        "pub enum Exchange {\n",
+        "    Done,\n",
+        "    Pair { ours: x25519_dalek::StaticSecret, peer: [u8; 32] },\n",
+        "}\n",
+        "#[cfg(test)]\n",
+        "mod tests {\n",
+        "    #[derive(Debug)]\n",
+        "    struct Fake { k: zeroize::Zeroizing<String> }\n",
+        "}\n",
+    );
+    let mut skip = Vec::new();
+    let text = clean(src.as_bytes());
+    let fields = fields_of(Path::new("x/src/lib.rs"), &text, src, &mut skip);
+    let leaky: Vec<(String, String, Vec<&str>)> = fields
+        .iter()
+        .map(|f| (f.owner.clone(), f.name.clone(), leaky_key_types(f)))
+        .filter(|(_, _, k)| !k.is_empty())
+        .collect();
+    assert_eq!(
+        leaky,
+        [
+            (
+                "Printed".to_string(),
+                "share_c".to_string(),
+                vec!["Zeroizing"]
+            ),
+            ("Printed".to_string(), "sk".to_string(), vec!["SecretKey"]),
+            (
+                "Exchange::Pair".to_string(),
+                "ours".to_string(),
+                vec!["StaticSecret"]
+            ),
+        ]
+    );
+    // the derives were read: Printed and Exchange's variant print, NotPrinted does not
+    assert!(fields.iter().all(|f| f.debug == (f.owner != "NotPrinted")));
+    // and the name rule, which knows none of these names, finds none of them
+    assert!(!fields.iter().any(flagged));
+    assert!(derives_debug(
+        "#[derive(Clone, serde::Serialize, Debug)]\npub struct X "
+    ));
+    assert!(!derives_debug(
+        "#[derive(Clone)]\n#[doc = DebugText]\npub struct X "
+    ));
+    assert!(mentions(
+        "Option<age::x25519::Identity>",
+        "x25519::Identity"
+    ));
+    assert!(!mentions("EcdsaKeyPair", "KeyPair"));
 }
