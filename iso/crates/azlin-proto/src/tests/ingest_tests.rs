@@ -221,6 +221,23 @@ fn a_receipt_for_another_bucket_or_with_the_wrong_shard_length_does_not_count() 
         }
         other => panic!("{other:?}"),
     }
+    // TESTREVIEW27 (ingest_tests.rs:205): a receipt with no epoch, signed by its server, is
+    // dropped as such; the same receipt with its epoch counts
+    let mut rs = receipts_on_placement(&map, &c, &[0, 1, 2, 3]);
+    let mut no_epoch = receipt(&map, &c, 4, p.disks[4]);
+    no_epoch.epoch = 0;
+    rs.push(no_epoch.signed(&key_of(server)));
+    match check(&map).chunk(ingest::bucket_id(BUCKET), &c, &rs) {
+        Err(AckRefusal::TooFew { have, dropped, .. }) => {
+            assert_eq!(have, 4);
+            assert_eq!(dropped.len(), 1, "{dropped:?}");
+            assert!(dropped[0].contains("no epoch"), "{dropped:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut rs = receipts_on_placement(&map, &c, &[0, 1, 2, 3]);
+    rs.push(receipt(&map, &c, 4, p.disks[4]));
+    assert!(check(&map).chunk(ingest::bucket_id(BUCKET), &c, &rs).is_ok());
 }
 
 #[test]
@@ -370,8 +387,26 @@ fn a_commit_of_a_block_era_chunk_or_with_too_many_receipts_is_refused_before_any
     let one = receipts_on_placement(&map, &c, &[0]);
     let flood = vec![one[0]; MAX_RECEIPTS_PER_CHUNK + 1];
     assert!(matches!(
-        check(&map).commit(ingest::bucket_id(BUCKET), &[c], &flood),
+        check(&map).commit(ingest::bucket_id(BUCKET), std::slice::from_ref(&c), &flood),
         Err(AckRefusal::TooMany { .. })
+    ));
+    // TESTREVIEW27 (ingest_tests.rs:205): the line itself - exactly MAX_RECEIPTS_PER_CHUNK per
+    // chunk is judged (one position: too few), one more is too many, two chunks take twice
+    let at_max = vec![one[0]; MAX_RECEIPTS_PER_CHUNK];
+    assert!(matches!(
+        check(&map).commit(ingest::bucket_id(BUCKET), std::slice::from_ref(&c), &at_max),
+        Err(AckRefusal::TooFew { have: 1, .. })
+    ));
+    let d = chunk(17, map.epoch);
+    let twice = vec![one[0]; 2 * MAX_RECEIPTS_PER_CHUNK];
+    assert!(!matches!(
+        check(&map).commit(ingest::bucket_id(BUCKET), &[c.clone(), d.clone()], &twice),
+        Err(AckRefusal::TooMany { .. })
+    ));
+    let over = vec![one[0]; 2 * MAX_RECEIPTS_PER_CHUNK + 1];
+    assert!(matches!(
+        check(&map).commit(ingest::bucket_id(BUCKET), &[c, d], &over),
+        Err(AckRefusal::TooMany { receipts, chunks: 2, max: MAX_RECEIPTS_PER_CHUNK }) if receipts == over.len()
     ));
 }
 
