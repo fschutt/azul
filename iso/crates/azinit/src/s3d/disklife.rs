@@ -610,6 +610,12 @@ struct HistoryFile {
     v: u32,
     history: Vec<Sample>,
     scrub_bad: u64,
+    /// The read timeouts' looks of the last hour (`(at, the store's running count)`): kept, so a
+    /// restart does not start the hour over (DURABLE27 round 2: a node restarted more often than
+    /// hourly never counted a timing-out disk's hour). The count starts over with the store,
+    /// which [`timeouts_within_hour`] takes as a new count.
+    #[serde(default)]
+    timeouts: Vec<(i64, u64)>,
 }
 
 /// The node's lifecycle state of its data disks.
@@ -1240,6 +1246,9 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 if e.history.is_empty() {
                     e.history = file.history;
                 }
+                if e.timeouts.is_empty() {
+                    e.timeouts = file.timeouts;
+                }
                 e.scrub_bad = e.scrub_bad.max(file.scrub_bad);
             }
             let s = sample(
@@ -1399,6 +1408,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 v: 1,
                 history: e.history.clone(),
                 scrub_bad: e.scrub_bad,
+                timeouts: e.timeouts.clone(),
             };
             (row, due, unmount, keep)
         };

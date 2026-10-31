@@ -590,3 +590,43 @@ fn a_failed_first_disk_look_does_not_release_the_drain_advice() {
     note_look(&start, true);
     assert!(start.disks_looked());
 }
+
+/// DURABLE27 round 2 (a K4 pattern): the read timeouts' hour lived in memory. A node restarted more
+/// often than hourly started it over each time, and the store's count starts over too, so a disk
+/// whose reads time out never reached the hour's limit. The looks are kept in the disk's history
+/// file, and the count's restart is taken as a new count.
+#[test]
+fn round2_the_read_timeouts_hour_survives_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let t = 1_800_000_000i64;
+    let before = HistoryFile {
+        v: 1,
+        history: Vec::new(),
+        scrub_bad: 0,
+        timeouts: vec![(t - 3000, 0), (t - 1800, 5)],
+    };
+    save_history(d.path(), &before);
+    let file = load_history(d.path());
+    assert_eq!(
+        file.timeouts, before.timeouts,
+        "the hour's looks were not kept"
+    );
+    // after the restart the store counts from 0 again
+    let mut seen = file.timeouts;
+    seen.push((t - 60, 0));
+    seen.push((t, 2));
+    assert_eq!(
+        timeouts_within_hour(&seen, t),
+        7,
+        "the timeouts before the restart left the hour"
+    );
+    // without the kept looks only the 2 since the restart counted
+    assert_eq!(timeouts_within_hour(&[(t - 60, 0), (t, 2)], t), 2);
+    // a file from before the field reads as no looks
+    std::fs::write(
+        d.path().join(HISTORY_FILE),
+        br#"{"v":1,"history":[],"scrub_bad":0}"#,
+    )
+    .unwrap();
+    assert!(load_history(d.path()).timeouts.is_empty());
+}
