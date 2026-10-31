@@ -776,12 +776,19 @@ impl<'a> DiskSide<'a> {
 /// the group from the node's first start, is burned in as every other disk before the map.
 async fn stored_bytes(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
-    let v1 = blocking(move || {
-        super::store::dir_size(&dir.join("volumes"))
-            .saturating_add(super::store::dir_size(&dir.join("cold")))
+    // K5: bytes that cannot be counted are some, never none (a disk with data is not wiped as
+    // an empty one)
+    let v1 = blocking(move || -> std::io::Result<u64> {
+        Ok(super::store::dir_bytes(&dir.join("volumes"))?
+            .saturating_add(super::store::dir_bytes(&dir.join("cold"))?))
     })
     .await
-    .unwrap_or(1);
+    .map_or(1, |r| {
+        r.unwrap_or_else(|e| {
+            log::warn!(target: "azlin::disk", "{}: the volumes cannot be counted ({e})", d.label);
+            1
+        })
+    });
     let v2 = match (side.shards, map) {
         // a failed disk's index is not read; what it holds is rebuilt from the other disks
         (Some(store), Some((id, _))) if store.is_failed(id) => 1,

@@ -614,6 +614,32 @@ pub fn fs_usage(path: &Path) -> (u64, u64) {
     }
 }
 
+/// The bytes under `path`, every file counted; a directory that is not there holds none, and a
+/// file gone while it is counted holds none. Any other entry that does not read is an error,
+/// never 0 bytes (K5: a burn-in's "nothing stored here" rests on it, and an unreadable volume
+/// directory read as empty let a disk with data be wiped).
+pub fn dir_bytes(path: &Path) -> io::Result<u64> {
+    let rd = match std::fs::read_dir(path) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut sum = 0u64;
+    for e in rd {
+        let e = e?;
+        let bytes = match e.metadata() {
+            Ok(m) if m.is_dir() => dir_bytes(&e.path())?,
+            Ok(m) => m.len(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+            Err(err) => return Err(err),
+        };
+        sum = sum.saturating_add(bytes);
+    }
+    Ok(sum)
+}
+
+/// The bytes under `path` for a usage figure: what reads is counted (see [`dir_bytes`] where a
+/// decision rests on it).
 pub fn dir_size(path: &Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(path) else {
         return 0;
@@ -659,6 +685,36 @@ mod tests {
         );
         let disk = Disk::open(d.path(), 1 << 20, Arc::new(Faults::default())).unwrap();
         assert!(disk.writable());
+    }
+
+    /// K5 (ARCH27 PATTERN store/mod.rs:530-539): what a disk stores is an error when part of it
+    /// does not read, never 0 bytes. Before the fix `dir_size` counted an unreadable directory as
+    /// empty, so a burn-in took a disk with data for an empty one. (The fault: a symlink to
+    /// itself, which root cannot list either.)
+    #[cfg(unix)]
+    #[test]
+    fn k5_a_directory_that_does_not_read_counts_no_bytes_as_none() {
+        let d = tempfile::tempdir().unwrap();
+        let vols = d.path().join("volumes");
+        std::fs::create_dir(&vols).unwrap();
+        std::fs::write(vols.join("v00000001"), vec![7u8; 1000]).unwrap();
+        assert_eq!(dir_bytes(&vols).unwrap(), 1000, "setup: it reads");
+        assert_eq!(
+            dir_bytes(&d.path().join("cold")).unwrap(),
+            0,
+            "no directory: none"
+        );
+        let looped = d.path().join("looped");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert!(
+            std::fs::read_dir(&looped).is_err(),
+            "setup: the directory does not read (the fault fired)"
+        );
+        assert!(
+            dir_bytes(&looped).is_err(),
+            "K5: a directory that does not read counts as empty"
+        );
+        assert_eq!(dir_size(&looped), 0, "the usage figure counts what reads");
     }
 
     /// K10 (TESTREVIEW27 review27/pg.rs:89): a process-mode disk's given size belongs to its own
