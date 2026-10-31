@@ -53,9 +53,15 @@ pub enum ProposeReply {
     NotLeader {
         leader: Option<u64>,
     },
-    /// Refused for now (the delete throttle, D42): the client sees 503 SlowDown.
+    /// Refused for now (the delete throttle, D42): the client sees 503 SlowDown. Nothing of it
+    /// applies.
     Unavailable(String),
     Error(String),
+    /// Logged, or maybe, with no answer in time (ARCH27 K6): it may still apply, so the node that
+    /// forwarded it never proposes it again as if it had not been. The client sees 503 too.
+    /// Last, so a node from before decodes every other answer; this one it fails to decode, which
+    /// it handles as before.
+    MaybeApplied(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

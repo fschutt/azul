@@ -39,6 +39,9 @@ pub use tls::Pins;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
+    /// No connection to the peer (refused, no route, its TLS refused): the request was never sent.
+    #[error("not sent: {0}")]
+    Unsent(String),
     /// The request or reading the answer failed, or the blackhole test fault is on.
     #[error("unreachable: {0}")]
     Unreachable(String),
@@ -54,6 +57,22 @@ pub enum ClusterError {
     /// The answer did not decode.
     #[error("decode: {0}")]
     Decode(String),
+}
+
+/// K6 (ARCH27 RF2): which failures of an RPC leave it surely undone at the peer. Not sent, an
+/// unknown node and a 4xx (refused before anything ran) are definite. A request sent with no
+/// answer (a timeout, a connection that broke off, the blackhole fault), an answer that does not
+/// decode, and a 5xx may have taken effect.
+impl azlin_proto::outcome::MayHaveApplied for ClusterError {
+    fn may_have_applied(&self) -> bool {
+        match self {
+            ClusterError::Unsent(_) | ClusterError::UnknownNode(_) => false,
+            ClusterError::Remote(status, _) => *status >= 500,
+            ClusterError::Unreachable(_) | ClusterError::Timeout(_) | ClusterError::Decode(_) => {
+                true
+            }
+        }
+    }
 }
 
 /// What the node does with an RPC: `(path, headers, body) -> (status, body)`. `peer` is what the
@@ -307,6 +326,8 @@ impl Client {
         let resp = match tokio::time::timeout(timeout, req.timeout(timeout).send()).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) if e.is_timeout() => return Err(ClusterError::Timeout(e.to_string())),
+            // no connection: nothing of the request reached the peer
+            Ok(Err(e)) if e.is_connect() => return Err(ClusterError::Unsent(e.to_string())),
             Ok(Err(e)) => return Err(ClusterError::Unreachable(e.to_string())),
             Err(_) => return Err(ClusterError::Timeout("rpc".into())),
         };

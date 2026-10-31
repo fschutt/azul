@@ -52,7 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
-use azlin_proto::outcome::{Read, ReadFailed};
+use azlin_proto::outcome::{MayHaveApplied, Read, ReadFailed};
 use azlin_proto::raft::{
     ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
 };
@@ -141,6 +141,47 @@ pub enum NodeError {
     /// The bucket's quota has no room for the upload (its session could not hold the bytes).
     #[error("quota exceeded")]
     QuotaExceeded,
+    /// A proposal got no answer and may still apply (ARCH27 K6): the client hears 503 as for
+    /// [`NodeError::Unavailable`], but the node never undoes the steps before it as for a refusal
+    /// and never proposes it again as if it had not been.
+    #[error("may still apply: {0}")]
+    MaybeApplied(String),
+}
+
+impl azlin_proto::outcome::MayHaveApplied for NodeError {
+    fn may_have_applied(&self) -> bool {
+        matches!(self, NodeError::MaybeApplied(_))
+    }
+}
+
+/// What a proposal forwarded to the leader came to: an answer for the client, or another
+/// attempt (with why the last one failed, when it says).
+#[derive(Debug)]
+pub(crate) enum Forwarded {
+    Done(Result<RaftResponse, NodeError>),
+    Again(Option<String>),
+}
+
+/// One forwarded proposal's answer (ARCH27 K6). Only an answer that says nothing was logged
+/// (not the leader; not sent) is tried again: a request the leader may have logged (a timeout, a
+/// connection that broke off, an answer that does not decode) is never proposed a second time,
+/// where it could apply twice (a second version, a 412 for its own write, a restore twice).
+pub(crate) fn forwarded(answer: Result<ProposeReply, cluster::ClusterError>) -> Forwarded {
+    match answer {
+        Ok(ProposeReply::Applied(r)) => Forwarded::Done(Ok(r)),
+        Ok(ProposeReply::NotLeader { .. }) => Forwarded::Again(None),
+        Ok(ProposeReply::Unavailable(e)) => Forwarded::Done(Err(NodeError::Unavailable(e))),
+        Ok(ProposeReply::MaybeApplied(e)) => Forwarded::Done(Err(NodeError::MaybeApplied(e))),
+        Ok(ProposeReply::Error(e)) => Forwarded::Done(Err(NodeError::Internal(e))),
+        // the leader refused to let this node speak for another: no retry changes that
+        Err(cluster::ClusterError::Remote(403, why)) => Forwarded::Done(Err(NodeError::Internal(
+            format!("the leader refused it: {why}"),
+        ))),
+        Err(e) if e.may_have_applied() => Forwarded::Done(Err(NodeError::MaybeApplied(format!(
+            "the leader did not answer ({e}); it may still apply"
+        )))),
+        Err(e) => Forwarded::Again(Some(e.to_string())),
+    }
 }
 
 /// Everything one s3d holds, shared by its tasks and requests.
@@ -459,7 +500,7 @@ impl Node {
         }
         if !raft::entry_fits(&req) {
             // A forwarded entry whose sender did not check its size.
-            return Err(ProposeError::Throttled(format!(
+            return Err(ProposeError::NotProposed(format!(
                 "an entry of {} chunk refs, over {}",
                 raft::entry_chunks(&req),
                 raft::MAX_CHUNKS_PER_ENTRY
@@ -476,11 +517,11 @@ impl Node {
                 .and_then(|b| b.lockdown_until);
             if s3::auth::delete_paused(until, now()) {
                 let why = "deletes are paused after a lockdown".to_string();
-                return Err(ProposeError::Throttled(why));
+                return Err(ProposeError::NotProposed(why));
             }
             self.delete_throttle(bucket)
                 .await
-                .map_err(|e| ProposeError::Throttled(e.to_string()))?;
+                .map_err(|e| ProposeError::NotProposed(e.to_string()))?;
         }
         // A "missing" mark never leaves a chunk below k locators; one mark per chunk at a time.
         let _mark = match &req {
@@ -506,7 +547,7 @@ impl Node {
                     .and_then(|m| m.current())
                     .is_some_and(|c| placed::own_report_ok(&c.map, *reporter, &pairs));
                 if !ok {
-                    return Err(ProposeError::Throttled(
+                    return Err(ProposeError::NotProposed(
                         "a liveness report about another server's disks".into(),
                     ));
                 }
@@ -530,7 +571,7 @@ impl Node {
                 .and_then(|m| m.current())
                 .is_some_and(|c| placed::own_report_ok(&c.map, *reporter, &pairs));
             if !ok {
-                return Err(ProposeError::Throttled(
+                return Err(ProposeError::NotProposed(
                     "drain advice about another server's disks".into(),
                 ));
             }
@@ -548,7 +589,7 @@ impl Node {
         };
         let req = sealed.map_err(|e| match e {
             SealRefusal::UnknownBucket(why) | SealRefusal::Refused(why) => {
-                ProposeError::Throttled(why)
+                ProposeError::NotProposed(why)
             }
             SealRefusal::Failed(why) => ProposeError::Fatal(why),
         })?;
@@ -590,7 +631,7 @@ impl Node {
         {
             let mut set = self.marking.lock().unwrap_or_else(|p| p.into_inner());
             if !set.insert(chunk_id) {
-                return Err(ProposeError::Throttled(
+                return Err(ProposeError::NotProposed(
                     "another missing mark of this chunk is in flight".into(),
                 ));
             }
@@ -615,7 +656,7 @@ impl Node {
                     "chunk {}: the piece in slot {slot} reads absent and the chunk has {left} locator(s) for k = {k}; the locator stays (a disk may come back)",
                     azlin_proto::hex(&chunk_id)
                 );
-                return Err(ProposeError::Throttled(format!(
+                return Err(ProposeError::NotProposed(format!(
                     "chunk {} would keep fewer than {k} pieces",
                     azlin_proto::hex(&chunk_id)
                 )));
@@ -662,7 +703,8 @@ impl Node {
                 {
                     Ok(r) => return Ok(r),
                     Err(ProposeError::NotLeader(_)) => continue,
-                    Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
+                    Err(ProposeError::NotProposed(e)) => return Err(NodeError::Unavailable(e)),
+                    Err(ProposeError::MaybeApplied(e)) => return Err(NodeError::MaybeApplied(e)),
                     Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
                 }
             }
@@ -678,15 +720,14 @@ impl Node {
                 )
                 .await
             {
-                Ok(ProposeReply::Applied(r)) => return Ok(r),
-                Ok(ProposeReply::NotLeader { .. }) => continue,
-                Ok(ProposeReply::Unavailable(e)) => return Err(NodeError::Unavailable(e)),
-                Ok(ProposeReply::Error(e)) => return Err(NodeError::Internal(e)),
-                // the leader refused to let this node speak for another: no retry changes that
-                Err(cluster::ClusterError::Remote(403, why)) => {
-                    return Err(NodeError::Internal(format!("the leader refused it: {why}")))
-                }
-                Err(e) => last = e.to_string(),
+                answer => match forwarded(answer) {
+                    Forwarded::Done(r) => return r,
+                    Forwarded::Again(why) => {
+                        if let Some(why) = why {
+                            last = why;
+                        }
+                    }
+                },
             }
         }
         Err(NodeError::Unavailable(format!("no majority: {last}")))
@@ -717,7 +758,10 @@ impl Node {
                 match self.raft.ensure_linearizable().await {
                     Ok(()) => return local().await,
                     Err(ProposeError::NotLeader(_)) => continue,
-                    Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
+                    // a read check logs nothing: none of these may apply anything
+                    Err(ProposeError::NotProposed(e) | ProposeError::MaybeApplied(e)) => {
+                        return Err(NodeError::Unavailable(e))
+                    }
                     Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
                 }
             }
@@ -1214,7 +1258,8 @@ impl Node {
                     match self.propose_local(p.request, from, id).await {
                         Ok(r) => ProposeReply::Applied(r),
                         Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
-                        Err(ProposeError::Throttled(e)) => ProposeReply::Unavailable(e),
+                        Err(ProposeError::NotProposed(e)) => ProposeReply::Unavailable(e),
+                        Err(ProposeError::MaybeApplied(e)) => ProposeReply::MaybeApplied(e),
                         Err(ProposeError::Fatal(e)) => ProposeReply::Error(e),
                     }
                 };
@@ -3110,6 +3155,62 @@ mod tests {
                 CONTROL_URL.map(String::from)
             );
         }
+    }
+
+    /// K6 (K2-3): a proposal forwarded to the leader that got no answer (a timeout, a connection
+    /// that broke off, an answer that does not decode, a 5xx) may have been logged: it is answered
+    /// "may still apply" and never proposed again, where it could apply twice. Only an answer that
+    /// says nothing was logged (not sent, not the leader) is tried again.
+    #[test]
+    fn k6_a_forwarded_proposal_without_an_answer_is_never_proposed_again() {
+        use cluster::ClusterError;
+        for lost in [
+            ClusterError::Timeout("rpc".into()),
+            ClusterError::Unreachable("connection reset by peer".into()),
+            ClusterError::Decode("unexpected end of input".into()),
+            ClusterError::Remote(502, "bad gateway".into()),
+        ] {
+            let f = forwarded(Err(lost));
+            assert!(
+                matches!(f, Forwarded::Done(Err(NodeError::MaybeApplied(_)))),
+                "K6: proposed again after {f:?}"
+            );
+        }
+        for unsent in [
+            ClusterError::Unsent("connection refused".into()),
+            ClusterError::UnknownNode(3),
+        ] {
+            let f = forwarded(Err(unsent));
+            assert!(matches!(f, Forwarded::Again(Some(_))), "{f:?}");
+        }
+        assert!(matches!(
+            forwarded(Ok(ProposeReply::NotLeader { leader: None })),
+            Forwarded::Again(None)
+        ));
+        assert!(matches!(
+            forwarded(Ok(ProposeReply::MaybeApplied("no answer".into()))),
+            Forwarded::Done(Err(NodeError::MaybeApplied(_)))
+        ));
+        assert!(matches!(
+            forwarded(Ok(ProposeReply::Unavailable("throttled".into()))),
+            Forwarded::Done(Err(NodeError::Unavailable(_)))
+        ));
+        assert!(matches!(
+            forwarded(Err(ClusterError::Remote(403, "not yours".into()))),
+            Forwarded::Done(Err(NodeError::Internal(_)))
+        ));
+    }
+
+    /// K6: the new answer comes last on the wire, so a node from before decodes every answer it
+    /// knew with the same index (postcard numbers the variants in order).
+    #[test]
+    fn k6_maybe_applied_is_the_last_propose_answer_on_the_wire() {
+        let index = |r: &ProposeReply| rpc::encode(r).first().copied();
+        assert_eq!(index(&ProposeReply::Applied(RaftResponse::Ok)), Some(0));
+        assert_eq!(index(&ProposeReply::NotLeader { leader: None }), Some(1));
+        assert_eq!(index(&ProposeReply::Unavailable(String::new())), Some(2));
+        assert_eq!(index(&ProposeReply::Error(String::new())), Some(3));
+        assert_eq!(index(&ProposeReply::MaybeApplied(String::new())), Some(4));
     }
 
     /// A node that lost its majority answers 503 within one election's wait, not after waiting

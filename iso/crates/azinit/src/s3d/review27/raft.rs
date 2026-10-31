@@ -61,7 +61,8 @@ async fn propose(node: &RaftNode, key: &str) -> Result<RaftResponse, String> {
     match tokio::time::timeout(Duration::from_secs(5), node.propose(put(key))).await {
         Ok(Ok(r)) => Ok(r),
         Ok(Err(ProposeError::NotLeader(l))) => Err(format!("not the leader ({l:?})")),
-        Ok(Err(ProposeError::Throttled(e))) => Err(format!("throttled: {e}")),
+        Ok(Err(ProposeError::NotProposed(e))) => Err(format!("not proposed: {e}")),
+        Ok(Err(ProposeError::MaybeApplied(e))) => Err(format!("may still apply: {e}")),
         Ok(Err(ProposeError::Fatal(e))) => Err(format!("fatal: {e}")),
         Err(_) => Err("no answer within 5 s".into()),
     }

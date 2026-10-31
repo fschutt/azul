@@ -1076,7 +1076,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
     proof.missing.clear();
     proof.shards.clear();
     let Some(view) = node.maps.view() else {
-        return Err(ProposeError::Throttled(
+        return Err(ProposeError::NotProposed(
             "the leader has no cluster map yet".into(),
         ));
     };
@@ -1093,7 +1093,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
         }
         Err(AckRefusal::NewerEpoch { receipt, .. }) => {
             node.maps.saw_newer(receipt);
-            Err(ProposeError::Throttled(format!(
+            Err(ProposeError::NotProposed(format!(
                 "receipts of map epoch {receipt}: fetching it"
             )))
         }
@@ -1103,7 +1103,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
                 "receipt_refused",
                 "a commit to {bucket} was refused: {e}"
             );
-            Err(ProposeError::Throttled(e.to_string()))
+            Err(ProposeError::NotProposed(e.to_string()))
         }
     }
 }

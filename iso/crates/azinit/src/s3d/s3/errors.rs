@@ -74,7 +74,11 @@ pub fn azlin(
 /// Maps a node error to the S3 error the client receives.
 pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
     match e {
-        NodeError::Unavailable(m) => azlin(AzlinError::Unavailable, m, alt, request_id),
+        // a write that may still apply is told as unavailable: the client tries again, which an
+        // idempotent request (or its precondition) makes safe
+        NodeError::Unavailable(m) | NodeError::MaybeApplied(m) => {
+            azlin(AzlinError::Unavailable, m, alt, request_id)
+        }
         NodeError::Integrity => azlin(
             AzlinError::Integrity,
             "stored data could not be verified",

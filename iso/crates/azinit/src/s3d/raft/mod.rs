@@ -38,17 +38,59 @@ openraft::declare_raft_types!(
 
 pub type Metrics = RaftMetrics<u64, BasicNode>;
 
+/// Why a proposal did not answer (ARCH27 K6): the two ways it can fail for now are apart, because
+/// one of them may still apply.
 #[derive(Debug, thiserror::Error)]
 pub enum ProposeError {
-    /// Not the leader: forward there (`None` while an election is running).
+    /// Not the leader: forward there (`None` while an election is running). Nothing was logged.
     #[error("not the leader (leader: {0:?})")]
     NotLeader(Option<u64>),
-    /// The leader refused it for now (the per-bucket delete throttle).
-    #[error("throttled: {0}")]
-    Throttled(String),
-    /// Any other openraft error. The caller reports it as an internal error.
+    /// Refused before the log (the delete throttle, a full metadata disk, the protocol gate, a
+    /// check of the leader's): nothing of it applies, and trying again is safe.
+    #[error("not proposed: {0}")]
+    NotProposed(String),
+    /// Handed to the log with no answer in time, or the core stopped meanwhile: it may still
+    /// apply. It is answered "unavailable", but nothing that undoes the steps before it may run as
+    /// for a refusal, and it is never proposed again as if it had not been (K2-1, K2-3, K2-4).
+    #[error("may still apply: {0}")]
+    MaybeApplied(String),
+    /// Any other openraft error, before the log. The caller reports it as an internal error.
     #[error("raft: {0}")]
     Fatal(String),
+}
+
+impl azlin_proto::outcome::MayHaveApplied for ProposeError {
+    fn may_have_applied(&self) -> bool {
+        matches!(self, ProposeError::MaybeApplied(_))
+    }
+}
+
+/// What one `client_write` came to (`None`: no answer within [`PROPOSE_WAIT`]). ARCH27 K6: the
+/// two ways a proposal fails for now are apart. A write handed to the log that got no answer, or
+/// whose core stopped meanwhile, may still apply ([`ProposeError::MaybeApplied`]); one that was
+/// never logged here is [`ProposeError::NotLeader`] or [`ProposeError::Fatal`].
+pub(crate) fn write_outcome(
+    written: Option<Result<RaftResponse, RaftError<u64, ClientWriteError<u64, BasicNode>>>>,
+) -> Result<RaftResponse, ProposeError> {
+    let Some(written) = written else {
+        return Err(ProposeError::MaybeApplied(format!(
+            "the entry did not commit within {} s (no majority answers this leader); it may still apply",
+            PROPOSE_WAIT.as_secs()
+        )));
+    };
+    match written {
+        Ok(r) => Ok(r),
+        Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
+            Err(ProposeError::NotLeader(f.leader_id))
+        }
+        Err(RaftError::APIError(e)) => Err(ProposeError::Fatal(e.to_string())),
+        // the core stopped on a storage failure and starts again by itself (keep_running): the
+        // entry may be in the log already, so it is answered 503 and never proposed again as if
+        // it had not been
+        Err(RaftError::Fatal(e)) => Err(ProposeError::MaybeApplied(format!(
+            "the Raft core stopped ({e}); the entry may still apply"
+        ))),
+    }
 }
 
 /// This node's Raft instance.
@@ -440,27 +482,15 @@ impl RaftNode {
             } else {
                 crate::event!(log::Level::Error, "disk_full", "{why}");
             }
-            return Err(ProposeError::Throttled(why));
+            return Err(ProposeError::NotProposed(why));
         }
         self.full_told.store(false, Ordering::Relaxed);
-        self.gate(&req).await.map_err(ProposeError::Throttled)?;
+        self.gate(&req).await.map_err(ProposeError::NotProposed)?;
         let raft = self.handle();
-        let Ok(written) = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(req)).await else {
-            return Err(ProposeError::Throttled(format!(
-                "the entry did not commit within {} s (no majority answers this leader); it may still apply",
-                PROPOSE_WAIT.as_secs()
-            )));
-        };
-        match written {
-            Ok(r) => Ok(r.data),
-            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
-                Err(ProposeError::NotLeader(f.leader_id))
-            }
-            Err(RaftError::APIError(e)) => Err(ProposeError::Fatal(e.to_string())),
-            // the core stopped on a storage failure and starts again by itself (keep_running):
-            // until then this node knows no leader, and the write is answered 503, not 500
-            Err(RaftError::Fatal(_)) => Err(ProposeError::NotLeader(None)),
-        }
+        let written = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(req))
+            .await
+            .ok();
+        write_outcome(written.map(|w| w.map(|r| r.data)))
     }
 
     /// OD20, M48: an entry that needs a newer Raft protocol than the base one is logged only
@@ -664,6 +694,39 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K6: a proposal handed to the log that got no answer, or whose core stopped meanwhile, may
+    /// still apply: MaybeApplied, never "throttled" as a refusal before the log is (K2-1, K2-3,
+    /// K2-4 grew from the two being one). Not the leader stays NotLeader.
+    #[test]
+    fn k6_a_write_without_an_answer_may_still_apply_and_is_no_refusal() {
+        use azlin_proto::outcome::MayHaveApplied;
+        use openraft::error::{Fatal, ForwardToLeader};
+        let timed_out = write_outcome(None);
+        assert!(
+            matches!(&timed_out, Err(ProposeError::MaybeApplied(m)) if m.contains("may still apply")),
+            "K6: a write without an answer reads as refused: {timed_out:?}"
+        );
+        let stopped = write_outcome(Some(Err(RaftError::Fatal(Fatal::Stopped))));
+        assert!(
+            matches!(stopped, Err(ProposeError::MaybeApplied(_))),
+            "K6: a core that stopped under the write reads as not the leader: {stopped:?}"
+        );
+        let forward = write_outcome(Some(Err(RaftError::APIError(
+            ClientWriteError::ForwardToLeader(ForwardToLeader {
+                leader_id: Some(2),
+                leader_node: None,
+            }),
+        ))));
+        assert!(matches!(forward, Err(ProposeError::NotLeader(Some(2)))));
+        assert!(matches!(
+            write_outcome(Some(Ok(RaftResponse::Ok))),
+            Ok(RaftResponse::Ok)
+        ));
+        assert!(ProposeError::MaybeApplied(String::new()).may_have_applied());
+        assert!(!ProposeError::NotProposed(String::new()).may_have_applied());
+        assert!(!ProposeError::NotLeader(None).may_have_applied());
+    }
 
     fn pristine() -> Option<PeerRaft> {
         Some(PeerRaft {

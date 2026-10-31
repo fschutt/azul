@@ -44,7 +44,7 @@ impl RaftNetworkFactory<TypeConfig> for Factory {
 /// tries that peer again. Anything else is a network error.
 fn map_err<E: std::error::Error>(e: ClusterError) -> RPCError<u64, BasicNode, E> {
     match e {
-        ClusterError::Unreachable(m) | ClusterError::Timeout(m) => {
+        ClusterError::Unsent(m) | ClusterError::Unreachable(m) | ClusterError::Timeout(m) => {
             RPCError::Unreachable(Unreachable::new(&std::io::Error::other(m)))
         }
         other => RPCError::Network(NetworkError::new(&std::io::Error::other(other.to_string()))),
