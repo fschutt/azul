@@ -54,3 +54,40 @@ fn the_days_kept_are_at_least_one() {
     assert_eq!(plan_of(&cfg, Days::new(0)).unwrap().keep, Days::new(1));
     assert_eq!(plan_of(&cfg, Days::new(90)).unwrap().keep, Days::new(90));
 }
+
+/// TESTREVIEW27 (turso_export_tests.rs:26, :17): the export loop names an export stamped ahead
+/// once per stamp, through the decision it calls: the first look at a stamp ahead names it, the
+/// same stamp on the next polls does not, a newer stamp ahead is named again, and none ahead
+/// names nothing; and `due` goes by the exports stamped before it meanwhile.
+#[test]
+fn an_export_stamped_ahead_is_named_once_per_stamp() {
+    let mut said = None;
+    let polls = [
+        None,
+        Some(NOW + 2 * DAY),
+        Some(NOW + 2 * DAY),
+        None,
+        Some(NOW + 2 * DAY),
+        Some(NOW + 3 * DAY),
+        Some(NOW + 3 * DAY),
+    ];
+    let named: Vec<Option<i64>> = polls
+        .iter()
+        .map(|a| super::ahead_to_name(*a, &mut said))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            None,
+            Some(NOW + 2 * DAY),
+            None,
+            None,
+            None,
+            Some(NOW + 3 * DAY),
+            None
+        ]
+    );
+    // the daily export goes on by the export before the one ahead
+    assert!(super::due(Some(NOW - DAY - 1), NOW));
+    assert!(!super::due(Some(NOW - 3_600), NOW));
+}

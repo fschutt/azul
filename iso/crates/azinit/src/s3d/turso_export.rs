@@ -287,6 +287,15 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
 /// The daily export of a node node_config names: it looks every ten minutes whether one is due,
 /// and after a failure tries again in half an hour. Each new reason it fails for is one
 /// `backup_export` warning; a success is a `backup_export` info event, the watcher's evidence.
+/// The export stamped ahead that [`export_loop`] names now, once per stamp (`said` the last one
+/// named): a new stamp ahead is named, the same one again is not (TESTREVIEW27
+/// turso_export_tests.rs:26).
+pub fn ahead_to_name(ahead: Option<i64>, said: &mut Option<i64>) -> Option<i64> {
+    let t = ahead.filter(|t| *said != Some(*t))?;
+    *said = Some(t);
+    Some(t)
+}
+
 pub async fn export_loop(node: Arc<Node>) {
     let mut said = String::new();
     let mut said_ahead: Option<i64> = None;
@@ -309,14 +318,13 @@ pub async fn export_loop(node: Arc<Node>) {
         let last = match last_export(control, at).await {
             Ok((last, ahead)) => {
                 // named once per stamp: the export goes on by the ones stamped before it
-                if let Some(t) = ahead.filter(|t| said_ahead != Some(*t)) {
+                if let Some(t) = ahead_to_name(ahead, &mut said_ahead) {
                     crate::event!(
                         log::Level::Warn,
                         "backup_export",
                         "an export is stamped {} s ahead of this server's clock: a clock runs ahead (the exporter's or this one's); the daily export goes by the exports stamped before it",
                         t.saturating_sub(at)
                     );
-                    said_ahead = Some(t);
                 }
                 last
             }
