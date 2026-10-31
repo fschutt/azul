@@ -1520,3 +1520,39 @@ async fn an_index_in_short_is_its_rows_and_the_hash_of_its_dump() {
     put(&store, 1, chunk(310), 0, 2000).await;
     assert_ne!(store.index_digest(1).await.unwrap().1, before);
 }
+
+/// TESTREVIEW27 (shard/tests.rs:168): the size limit at the store. A shard of exactly
+/// MAX_SHARD_LEN is stored and reads back byte for byte; one byte more is refused before
+/// anything is written.
+#[tokio::test]
+async fn a_shard_of_exactly_max_len_is_stored_and_read_back_and_one_byte_more_is_refused() {
+    use azlin_proto::needle::MAX_SHARD_LEN;
+    let dir = tempfile::tempdir().unwrap();
+    let big = ShardConfig {
+        volume_bytes: 16 << 20,
+        queue_bytes: 32 << 20,
+        ..cfg()
+    };
+    let store = open(dir.path(), &[1], big);
+    let c = chunk(7);
+    let max = MAX_SHARD_LEN as usize;
+    let bytes = payload(&c, 0, max);
+    let mut req = put_req(1, c, 0, &bytes);
+    req.chunk_len = azlin_proto::raft::CHUNK_SIZE as u32;
+    let r = store.put(&req, Bytes::from(bytes.clone())).await;
+    assert!(r.is_ok(), "{r:?}");
+    let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    assert_eq!(got.len(), max);
+    assert_eq!(&got[..], &bytes[..]);
+    let over_chunk = chunk(8);
+    let over = payload(&over_chunk, 0, max + 1);
+    let mut req = put_req(1, over_chunk, 0, &over);
+    req.chunk_len = azlin_proto::raft::CHUNK_SIZE as u32;
+    let r = store.put(&req, Bytes::from(over)).await;
+    assert!(matches!(r, Err(PutError::Bad(_))), "{r:?}");
+    let gone = store.get(Some(1), &skey(over_chunk, 0), None).await;
+    assert!(
+        matches!(gone, Err(GetError::Missing)),
+        "nothing of it written: {gone:?}"
+    );
+}
