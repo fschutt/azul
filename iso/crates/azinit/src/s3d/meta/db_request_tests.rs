@@ -497,3 +497,144 @@ fn st_34_a_refused_restore_commit_ends_its_session() {
         "its chunk ids go to the GC"
     );
 }
+
+/// RF4 (TESTREVIEW27, report 2, verified at apply_proposed): any entry under a request id that
+/// had answered got that first answer and was never applied, so a server could take a derivable
+/// id first (an operator's restore's) with a Delete and swallow the restore. An id answers only
+/// the entry it was drawn for now: another one under it is refused and applies nothing, the same
+/// one again still gets the first answer. (The leader also scopes a server's ids to that
+/// server, seal_tests.rs.)
+#[test]
+fn rf4_a_request_id_answers_only_the_entry_it_was_drawn_for() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &put("a", "v1", 10));
+    apply(&mut db, 2, &delete("a", 20));
+    let rid = azlin_proto::raft::request_id_of("restore_requests:r1");
+    let taken = RaftRequest::Proposed {
+        id: rid,
+        from: 2,
+        at: 30,
+        inner: Box::new(delete("other", 30)),
+    };
+    assert_eq!(
+        apply_by(&mut db, 3, 1, &taken),
+        RaftResponse::Deleted { existed: false }
+    );
+    let restore = RaftRequest::Proposed {
+        id: rid,
+        from: 1,
+        at: 40,
+        inner: Box::new(RaftRequest::Restore {
+            bucket: B.into(),
+            prefix: String::new(),
+            as_of: 15,
+            at: 40,
+        }),
+    };
+    let r = apply_by(&mut db, 4, 1, &restore);
+    assert!(
+        matches!(r, RaftResponse::Error(_)),
+        "RF4: the restore under a taken id is answered as the other entry: {r:?}"
+    );
+    assert!(db.object(B, "a", false).unwrap().is_none(), "nothing applied");
+    // the entry the id was drawn for, proposed again (another time stamped), gets its answer
+    let again = RaftRequest::Proposed {
+        id: rid,
+        from: 2,
+        at: 50,
+        inner: Box::new(delete("other", 50)),
+    };
+    assert_eq!(
+        apply_by(&mut db, 5, 1, &again),
+        RaftResponse::Deleted { existed: false }
+    );
+}
+
+/// Every table but the request ids' and sm_meta, row by row.
+fn tables(db: &MetaDb) -> Vec<String> {
+    let names: Vec<String> = db
+        .conn
+        .prepare("select name from sqlite_master where type = 'table' order by name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .filter(|n: &String| n != "requests" && n != "sm_meta")
+        .collect();
+    let mut out = Vec::new();
+    for t in names {
+        let mut st = db.conn.prepare(&format!("select * from {t}")).unwrap();
+        let n = st.column_count();
+        let mut rows: Vec<String> = st
+            .query_map([], |r| {
+                let vals = (0..n)
+                    .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(format!("{t}: {vals:?}"))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows.sort();
+        out.extend(rows);
+    }
+    out
+}
+
+/// K2-3 (TESTREVIEW27, report 2): a Put proposed again changes nothing at all, not only the
+/// number of versions: every table but the request ids' is the same before and after.
+#[test]
+fn k2_3_a_put_proposed_again_changes_no_table() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &proposed(7, 2, 10, put("k", "v1", 10)));
+    let before = tables(&db);
+    apply(&mut db, 2, &proposed(7, 2, 12, put("k", "v1", 12)));
+    assert_eq!(tables(&db), before, "K2-3: the replay changed meta.db");
+}
+
+/// K12-1 (TESTREVIEW27, report 2): a session is committed only by the server that opened it: a
+/// Commit from another server is refused, writes no object, and the session stays open.
+#[test]
+fn k12_1_a_session_is_committed_only_by_its_opener() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert_eq!(
+        apply(&mut db, 1, &proposed(1, 3, 10, open(5, 100, 10))),
+        RaftResponse::Ok
+    );
+    let commit = |session: u8| RaftRequest::Commit {
+        bucket: B.into(),
+        key: "k".into(),
+        meta: ObjectMeta {
+            size: 10,
+            etag: "e".into(),
+            created_at: 11,
+            chunks: vec![ChunkRef::placed(
+                azlin_proto::ingest::chunk_id(&[session; 32], 0, 0),
+                10,
+                [1; 32],
+                7,
+            )],
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota: ROOMY,
+        proof: Proof {
+            session: [session; 16],
+            object: 0,
+            receipts: Vec::new(),
+            missing: Vec::new(),
+            shards: Vec::new(),
+            checked: true,
+        },
+    };
+    let foreign = apply(&mut db, 2, &proposed(2, 4, 11, commit(5)));
+    assert!(
+        matches!(foreign, RaftResponse::Error(_)),
+        "K12-1: n4 committed n3's session: {foreign:?}"
+    );
+    assert!(db.object(B, "k", false).unwrap().is_none(), "no object");
+    assert_eq!(db.reserved(B).unwrap(), 100, "the session is still open");
+    let own = apply(&mut db, 3, &proposed(3, 3, 12, commit(5)));
+    assert!(matches!(own, RaftResponse::Written { .. }), "{own:?}");
+}

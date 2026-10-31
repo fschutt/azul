@@ -22,48 +22,6 @@ fn code(src: &str) -> String {
     strip(src.split("#[cfg(test)]").next().unwrap_or(src))
 }
 
-/// The text of function `name` in `src`, from its line to its closing brace at the same
-/// indentation, if `src` defines one.
-fn fn_text<'a>(src: &'a str, name: &str) -> Option<&'a str> {
-    for pat in [format!("fn {name}("), format!("fn {name}<")] {
-        if let Some(at) = src.find(&pat) {
-            let line = src[..at].rfind('\n').map_or(0, |i| i + 1);
-            let indent: String = src[line..].chars().take_while(|c| *c == ' ').collect();
-            let close = format!("\n{indent}}}");
-            let end = src[at..]
-                .find(&close)
-                .map_or(src.len(), |e| at + e + close.len());
-            return Some(&src[line..end]);
-        }
-    }
-    None
-}
-
-/// The names `code` calls (`name(`, `.name(`, `path::name(`), lower case only (no enum variants).
-fn called(code: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (i, c) in code.char_indices() {
-        if c != '(' {
-            continue;
-        }
-        let head = &code[..i];
-        let start = head
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |p| p + 1);
-        let name = &head[start..];
-        if name
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_')
-        {
-            out.push(name.to_string());
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
 /// Every call of `call` (ending in its `(`) in `code`, as the text from that `(` to its matching `)`.
 fn call_args<'a>(code: &'a str, call: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
@@ -91,64 +49,45 @@ fn call_args<'a>(code: &'a str, call: &str) -> Vec<&'a str> {
     out
 }
 
-/// R29: `/rpc/propose` (mod.rs `dispatch`) checks only that a slot claim or a Liveness report
+/// R29: `/rpc/propose` (mod.rs `dispatch`) checked only that a slot claim or a Liveness report
 /// speaks for its caller. Every map server's key is pinned, other blocks' and non-voters'
-/// included, so any of them (or a buggy node, or an old leader whose clock runs ahead) can have
+/// included, so any of them (or a buggy node, or an old leader whose clock runs ahead) could have
 /// the leader apply `Retention { purge: [(bucket, i64::MAX)] }`, which purges every deleted
-/// version now although no API purges early, or a `BucketPurge` that wipes a live bucket; and
-/// `RaftRequest::stamp` keeps a Retention's windows as sent. Only the leader's own ticks may
-/// propose Retention, BucketPurge and FoundGroup: the propose arm (or a function it calls) must
-/// refuse them from a peer.
+/// version now although no API purges early, or a `BucketPurge` that wipes a live bucket. The arm
+/// checks the authority table (`cluster::caller::authorize`) before it proposes (mod.rs's RF4
+/// gate holds that); here the table itself refuses each of them from a member of the group.
+/// (TESTREVIEW27 report 2: the source scan this replaced passed through `kind()`'s names.)
 #[test]
 fn r29_the_propose_rpc_refuses_leader_only_entries_from_a_peer() {
-    let sources = [
-        code(include_str!("../mod.rs")),
-        code(include_str!("../cluster/caller.rs")),
-        code(include_str!("../../../../azlin-proto/src/raft.rs")),
+    use azlin_proto::raft::RaftRequest;
+    let leader_only = [
+        RaftRequest::Retention {
+            at: 0,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: vec![("b".into(), i64::MAX)],
+        },
+        RaftRequest::BucketPurge {
+            bucket: "b".into(),
+            at: 0,
+        },
+        RaftRequest::FoundGroup { id: "g".into() },
     ];
-    let node = &sources[0];
-    let start = node
-        .find("(\"POST\", \"/rpc/propose\")")
-        .expect("the /rpc/propose arm of Node::dispatch");
-    let rest = &node[start + 1..];
-    let end = ["(\"POST\", \"", "(\"GET\", \"", "(\"PUT\", \""]
-        .iter()
-        .filter_map(|p| rest.find(p))
-        .min()
-        .unwrap_or(rest.len());
-    let arm = &rest[..end];
-    // the functions the arm calls count as the arm's code, and the ones they call (RF4 moved
-    // the leader-only list into the authority table, `RaftRequest::origin`, which the arm's
-    // `authorize` reads)
-    let mut seen = arm.to_string();
-    let mut frontier = arm.to_string();
-    let mut expanded: Vec<String> = Vec::new();
-    for _ in 0..3 {
-        let mut next = String::new();
-        for name in called(&frontier) {
-            if expanded.contains(&name) {
-                continue;
-            }
-            expanded.push(name.clone());
-            for src in &sources {
-                if let Some(text) = fn_text(src, &name) {
-                    next.push_str(text);
-                }
-            }
-        }
-        seen.push_str(&next);
-        frontier = next;
+    for req in &leader_only {
+        let r = super::cluster::caller::authorize(
+            &super::cluster::caller::Refusals::default(),
+            Some(2),
+            true,
+            req,
+            |_| true,
+            |_| None,
+        );
+        assert!(
+            matches!(r, Err((http::StatusCode::FORBIDDEN, _))),
+            "R29: /rpc/propose applies {} from a member of the group: {r:?}",
+            req.kind()
+        );
     }
-    let unchecked: Vec<&str> = ["Retention", "BucketPurge", "FoundGroup"]
-        .into_iter()
-        .filter(|v| !seen.contains(v))
-        .collect();
-    assert!(
-        unchecked.is_empty(),
-        "R29: /rpc/propose applies {unchecked:?} from any pinned peer (it checks only slot claims \
-         and Liveness reporters): a forwarded Retention {{ purge: [(b, i64::MAX)] }} purges every \
-         deleted version now, a BucketPurge wipes a live bucket"
-    );
 }
 
 /// R39: placed.rs `write_body` sizes a session's chunk ids by the declared length, and a body of

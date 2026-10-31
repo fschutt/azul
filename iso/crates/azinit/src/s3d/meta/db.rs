@@ -100,7 +100,8 @@ create table if not exists drain_advice(disk integer primary key, reporter integ
 create table if not exists chunk_shards(chunk blob primary key, shards blob not null);
 create table if not exists share_usage(bucket text not null, share text not null, bytes integer not null,
   objects integer not null, primary key(bucket, share));
-create table if not exists requests(id blob primary key, answer blob not null, at integer not null);
+create table if not exists requests(id blob primary key, answer blob not null, at integer not null,
+  fp blob);
 create index if not exists requests_at on requests(at, id);
 "#;
 
@@ -241,6 +242,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     // the server that opened a session (RF4, K12-1): only it commits or aborts the session
     if !columns("sessions")?.iter().any(|c| c == "opener") {
         conn.execute_batch("alter table sessions add column opener integer")?;
+    }
+    // the fingerprint of the entry a request id answered (RF4): another entry under it is refused
+    if !columns("requests")?.iter().any(|c| c == "fp") {
+        conn.execute_batch("alter table requests add column fp blob")?;
     }
     // the purge log's numbers (the off-site copier's cursor) never start again: an
     // autoincrement key outlives the 30-day cleanup that empties the table, and VACUUM keeps it
@@ -2214,16 +2219,21 @@ fn any_version(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<bool> {
         .is_some())
 }
 
-/// The answer request `id` got when it applied, while the `requests` table keeps it.
-fn request_answer(tx: &Transaction<'_>, id: &[u8; 16]) -> Result<Option<RaftResponse>> {
-    let row: Option<Vec<u8>> = tx
+/// The answer request `id` got when it applied and the fingerprint of the entry it answered
+/// (none for a row from before the fingerprints), while the `requests` table keeps it.
+fn request_answer(
+    tx: &Transaction<'_>,
+    id: &[u8; 16],
+) -> Result<Option<(RaftResponse, Option<Vec<u8>>)>> {
+    let row: Option<(Vec<u8>, Option<Vec<u8>>)> = tx
         .query_row(
-            "select answer from requests where id=?1",
+            "select answer, fp from requests where id=?1",
             params![&id[..]],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    row.map(|b| dec::<RaftResponse>(&b)).transpose()
+    row.map(|(b, fp)| Ok((dec::<RaftResponse>(&b)?, fp)))
+        .transpose()
 }
 
 /// The server that opened session `id` (RF4): none for a session unknown here, or opened before
@@ -2272,9 +2282,10 @@ fn authority_at_apply(
     })
 }
 
-/// Applies a [`RaftRequest::Proposed`] entry (RF4): request `id`'s first answer if it applied
-/// before (K2-3, K2-4: nothing changes again); else `inner` as its authority row allows, its
-/// answer kept under `id` for [`REQUEST_TTL_SECS`]. A session's open records who opened it; an
+/// Applies a [`RaftRequest::Proposed`] entry (RF4): request `id`'s first answer if the same
+/// entry ([`RaftRequest::fingerprint`]) applied under it before (K2-3, K2-4: nothing changes
+/// again), a refusal if another one did; else `inner` as its authority row allows, its answer
+/// kept under `id` for [`REQUEST_TTL_SECS`]. A session's open records who opened it; an
 /// abort of a session not open yet ends it for good, so its open, should it still apply, is
 /// refused and holds nothing (K2-1).
 fn apply_proposed(
@@ -2286,8 +2297,18 @@ fn apply_proposed(
     at: i64,
     inner: &RaftRequest,
 ) -> Result<RaftResponse> {
-    if let Some(first) = request_answer(tx, id)? {
-        return Ok(first);
+    // one request id answers only the entry it was drawn for: the same entry again (a retry, a
+    // late apply) gets the first answer; another one under it is refused and applies nothing,
+    // so no id can be taken first to swallow another entry (an operator's restore)
+    let fp = inner.fingerprint();
+    if let Some((first, stored)) = request_answer(tx, id)? {
+        return Ok(match stored {
+            Some(stored) if stored.as_slice() != fp.as_slice() => RaftResponse::Error(format!(
+                "request id {} answered another entry: this one is not applied",
+                azlin_proto::hex(id)
+            )),
+            _ => first,
+        });
     }
     let resp = match authority_at_apply(tx, leader, from, inner)? {
         Err(why) => RaftResponse::Error(why),
@@ -2336,8 +2357,8 @@ fn apply_proposed(
         )?;
     }
     tx.execute(
-        "insert or replace into requests(id, answer, at) values(?1, ?2, ?3)",
-        params![&id[..], enc(&resp)?, at],
+        "insert or replace into requests(id, answer, at, fp) values(?1, ?2, ?3, ?4)",
+        params![&id[..], enc(&resp)?, at, &fp[..]],
     )?;
     // the ids past their window go, a few with each entry, oldest first
     tx.execute(

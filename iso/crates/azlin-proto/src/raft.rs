@@ -598,6 +598,27 @@ pub fn request_id_of(what: &str) -> [u8; 16] {
     id
 }
 
+/// The request id the leader logs `inner` under ([`RaftRequest::Proposed`]), from the id `id`
+/// its proposer `from` sent: a server's entry gets an id within that server's own space (the
+/// proposer the connection proved), so no server can take another's id first, and none can take
+/// an id the leader derives for an entry only it proposes (an operator's restore,
+/// [`request_id_of`]): those keep the id they came with, as only the leader logs them.
+pub fn scoped_request_id(id: [u8; 16], from: u64, inner: &RaftRequest) -> [u8; 16] {
+    if matches!(inner.origin(), Origin::Leader | Origin::Operator) {
+        return id;
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(b"azlin raft request id of a server\0");
+    h.update(&from.to_be_bytes());
+    h.update(&id);
+    let hash = h.finalize();
+    let mut out = [0u8; 16];
+    for (d, b) in out.iter_mut().zip(hash.as_bytes()) {
+        *d = *b;
+    }
+    out
+}
+
 /// The protocol a bucket move's switch and sweep need on every node of both blocks: DeleteMoved
 /// and PutIfMoved (OD21). A move waits for it before its freeze.
 pub const MOVE_PROTOCOL: u32 = 5;
@@ -661,6 +682,8 @@ impl RaftRequest {
 
     /// The object key a write names: the key it writes or deletes, or the one an upload session
     /// replaces. None for an entry of no single key (a part names its upload, not a key).
+    /// Every variant is named here (no `_` arm): a new one does not compile until it says
+    /// whether it names a key, which a share's write is checked against (K12-1).
     pub fn key(&self) -> Option<&str> {
         match self {
             RaftRequest::Put { key, .. }
@@ -674,7 +697,62 @@ impl RaftRequest {
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
             | RaftRequest::Proposed { inner, .. } => inner.key(),
-            _ => None,
+            // a part and an upload's abort name their upload (its key is in meta.db's uploads)
+            RaftRequest::PartPut { .. }
+            | RaftRequest::PartCommit { .. }
+            | RaftRequest::MultipartAbort { .. } => None,
+            // whole buckets, prefixes, chunks, sessions, servers: no single key
+            RaftRequest::PieceRelocated { .. }
+            | RaftRequest::BucketPurge { .. }
+            | RaftRequest::Restore { .. }
+            | RaftRequest::Retention { .. }
+            | RaftRequest::ColdMoved { .. }
+            | RaftRequest::Noop
+            | RaftRequest::SessionAbort { .. }
+            | RaftRequest::Liveness { .. }
+            | RaftRequest::FoundGroup { .. }
+            | RaftRequest::GcDone { .. }
+            | RaftRequest::DrainAdvice { .. }
+            | RaftRequest::PurgeBucketPage { .. }
+            | RaftRequest::RetentionPage { .. }
+            | RaftRequest::RestorePage { .. } => None,
+        }
+    }
+
+    /// What the entry asks for, without what the leader fills in (its time, the quota it stamps,
+    /// a share's cap, the checked receipts): BLAKE3 of that. One request id answers only the
+    /// entry it was drawn for (RF4): the same entry proposed again has the same fingerprint,
+    /// another one under that id has another.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut bare = self.clone();
+        bare.stamp(0);
+        if let Some((_, quota)) = bare.quota_mut() {
+            *quota = QuotaCheck::Enforce(StoredBytes(0));
+        }
+        if let Some((_, _, proof)) = bare.proof_mut() {
+            proof.receipts.clear();
+            proof.missing.clear();
+            proof.shards.clear();
+            proof.checked = false;
+        }
+        bare.zero_caps();
+        let bytes = postcard::to_allocvec(&bare).unwrap_or_default();
+        *blake3::hash(&bytes).as_bytes()
+    }
+
+    /// A share's cap set to 0 wherever it is (the leader fills it from the grant).
+    fn zero_caps(&mut self) {
+        match self {
+            RaftRequest::Charged {
+                cap_bytes, inner, ..
+            } => {
+                *cap_bytes = 0;
+                inner.zero_caps();
+            }
+            RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.zero_caps(),
+            _ => {}
         }
     }
 
@@ -1078,6 +1156,31 @@ mod tests {
             inner: Box::new(inner.clone()),
         };
         assert_eq!(charged.protocol(), inner.protocol());
+    }
+
+    /// RF4 (TESTREVIEW27, report 2): a server's request id lies in that server's own space, so
+    /// another server cannot send it first, and no server's id is an id the leader derives for
+    /// an entry only it proposes (an operator's restore keeps the id derived from its request).
+    #[test]
+    fn rf4_a_server_s_request_id_lies_in_its_own_space() {
+        let write = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 0,
+            if_match: None,
+        };
+        let restore = RaftRequest::Restore {
+            bucket: "b".into(),
+            prefix: String::new(),
+            as_of: 0,
+            at: 0,
+        };
+        let rid = request_id_of("restore_requests:r1");
+        assert_eq!(scoped_request_id(rid, 1, &restore), rid, "the leader's own");
+        let by2 = scoped_request_id(rid, 2, &write);
+        assert_ne!(by2, rid, "a server cannot take the restore's id");
+        assert_ne!(by2, scoped_request_id(rid, 3, &write), "nor another server's");
+        assert_eq!(by2, scoped_request_id(rid, 2, &write), "its own, every time");
     }
 
     /// K8-8: a leader stamps its clock, never earlier than the group's leader time while that is

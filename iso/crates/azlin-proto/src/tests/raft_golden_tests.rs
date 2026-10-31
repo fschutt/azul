@@ -505,3 +505,75 @@ fn every_raft_entry_variant_has_a_name_of_its_own() {
     names.dedup();
     assert_eq!(names.len(), n, "{names:?}");
 }
+
+/// K8-8 (TESTREVIEW27, report 2): every variant whose time the leader stamps reports that time
+/// ([`RaftRequest::time`]), so the group's leader time follows every stamped entry; the leader's
+/// own ticks carry the time they were made with, and the rest carry none.
+#[test]
+fn k8_8_every_stamped_variant_reports_its_time() {
+    const T: i64 = 1_800_000_000;
+    // the leader's ticks: their time is part of what they ask, not stamped
+    let own_time = ["retention", "retention_page"];
+    let no_time = [
+        "piece_relocated",
+        "cold_moved",
+        "noop",
+        "found_group",
+        "gc_done",
+    ];
+    for (name, req) in examples() {
+        let mut stamped = req.clone();
+        stamped.stamp(T);
+        let got = stamped.time();
+        if own_time.contains(&name) {
+            assert_eq!(got, req.time(), "{name} keeps its own time");
+            assert!(got.is_some(), "{name}");
+        } else if no_time.contains(&name) {
+            assert_eq!(got, None, "{name} carries no time");
+        } else {
+            assert_eq!(got, Some(T), "K8-8: {name} stamped at {T} reports {got:?}");
+        }
+    }
+}
+
+/// RF4 (TESTREVIEW27, report 2): an entry's fingerprint leaves out what the leader fills in (its
+/// time, the quota, a share's cap, the checked receipts), so the same entry proposed again has
+/// the same one; another entry has another.
+#[test]
+fn rf4_the_fingerprint_is_what_the_entry_asks_for() {
+    let mut again = put();
+    again.stamp(AT + 99);
+    if let Some((_, q)) = again.quota_mut() {
+        *q = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    }
+    assert_eq!(again.fingerprint(), put().fingerprint(), "stamped again");
+    let mut other = put();
+    if let RaftRequest::Put { key, .. } = &mut other {
+        *key = "other".into();
+    }
+    assert_ne!(other.fingerprint(), put().fingerprint(), "another key");
+    let charged = |cap: u64| RaftRequest::Charged {
+        share: "s1".into(),
+        cap_bytes: cap,
+        inner: Box::new(put()),
+    };
+    assert_eq!(charged(1).fingerprint(), charged(2).fingerprint(), "the cap");
+    let commit = examples()
+        .into_iter()
+        .find(|(n, _)| *n == "commit")
+        .unwrap()
+        .1;
+    let mut unchecked = commit.clone();
+    if let Some((_, _, proof)) = unchecked.proof_mut() {
+        proof.checked = false;
+        proof.missing.clear();
+        proof.shards.clear();
+    }
+    assert_eq!(unchecked.fingerprint(), commit.fingerprint(), "the leader's check");
+    // every example differs from every other
+    let mut fps: Vec<[u8; 32]> = examples().iter().map(|(_, r)| r.fingerprint()).collect();
+    let n = fps.len();
+    fps.sort_unstable();
+    fps.dedup();
+    assert_eq!(fps.len(), n);
+}

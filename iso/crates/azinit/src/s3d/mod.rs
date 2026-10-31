@@ -343,27 +343,14 @@ impl Node {
 
     /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
     pub fn orphaned_share_bytes(&self, bucket: &str) -> u64 {
-        let shares = self.sm.lock().shares_of(bucket).unwrap_or_default();
-        let st = self.control.get();
-        shares
-            .iter()
-            .filter(|(id, _)| !st.share_grant(id).is_some_and(|g| g.live()))
-            .map(|(_, bytes)| *bytes)
-            .fold(0u64, u64::saturating_add)
+        orphaned_share_bytes_in(&self.sm.lock(), &self.control.get().snap, bucket)
     }
 
     /// What `bucket` retains past its quota (OD28, n25): its deleted and overwritten versions
     /// count toward the quota only beyond 1x of it; the leader's stamp and the front's early
     /// check take this much off.
     pub fn retained_over(&self, bucket: &str) -> u64 {
-        let quota = self
-            .control
-            .get()
-            .snap
-            .bucket(bucket)
-            .map_or(0, |b| b.quota_bytes);
-        let retained = self.sm.lock().retained(bucket).unwrap_or(0);
-        meta::db::retained_over(quota, retained)
+        retained_over_in(&self.sm.lock(), &self.control.get().snap, bucket)
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
@@ -454,33 +441,6 @@ impl Node {
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
         }
-        // a session's nonce names its chunk ids, and the GC drops what an ended session's nonce
-        // names: a session under a nonce another write holds is refused (K2-2)
-        if let RaftRequest::SessionOpen {
-            session,
-            nonce,
-            chunk_limit,
-            ..
-        } = req.uncharged()
-        {
-            // no more chunk ids than one entry carries: the GC derives no more from its nonce
-            if *chunk_limit as usize > raft::MAX_CHUNKS_PER_ENTRY {
-                return Err(ProposeError::Throttled(format!(
-                    "an upload session of {chunk_limit} chunk ids, over {}",
-                    raft::MAX_CHUNKS_PER_ENTRY
-                )));
-            }
-            let in_use = self
-                .sm
-                .lock()
-                .nonce_in_use(nonce, session)
-                .map_err(|e| ProposeError::Fatal(e.to_string()))?;
-            if in_use {
-                return Err(ProposeError::Throttled(
-                    "an upload session under a nonce another write holds".into(),
-                ));
-            }
-        }
         // A "missing" mark never leaves a chunk below k locators; one mark per chunk at a time.
         let _mark = match &req {
             RaftRequest::PieceRelocated {
@@ -490,8 +450,6 @@ impl Node {
             } => Some(self.guard_mark(*chunk_id, *slot)?),
             _ => None,
         };
-        let at = self.leader_now();
-        req.stamp(at);
         // a placed commit counts only with receipts that save every chunk under the newest map
         placed::check_proof(self, &mut req)?;
         // another server's liveness report speaks only of its own disks
@@ -536,51 +494,47 @@ impl Node {
                 ));
             }
         }
-        // a write through a share fits the cap its signed grant names; a share revoked or
-        // read-only meanwhile writes nothing (S14)
-        if let RaftRequest::Charged {
-            share,
-            cap_bytes,
-            inner,
-        } = &mut req
-        {
-            let st = self.control.get();
-            let Some(g) = st.share_grant(share).filter(|g| g.writable()) else {
-                return Err(ProposeError::Throttled(format!(
-                    "share {share}: revoked or read-only"
-                )));
-            };
-            share_write_fits(g, inner).map_err(ProposeError::Throttled)?;
-            *cap_bytes = g.cap_bytes.max(0) as u64;
-        }
-        // the state machine leaves every share's bytes out of the owner's; those of a share that
-        // is no longer live are the owner's again, so they come off the owner's quota here, and
-        // so does what the bucket retains past its quota (trash and versions, OD28)
-        let orphaned = req.quota_mut().map_or(0, |(bucket, _)| {
-            self.orphaned_share_bytes(bucket)
-                .saturating_add(self.retained_over(bucket))
-        });
-        let from_peer = from != self.node_id;
-        if stamp_quota(&mut req, &self.control.get().snap, orphaned, from_peer).is_err() {
-            // a bucket made a moment ago may be newer than this leader's last poll
-            self.control.refresh_now().await;
-            stamp_quota(&mut req, &self.control.get().snap, orphaned, from_peer)
-                .map_err(ProposeError::Throttled)?;
-        }
-        // RF4: under its request id, with its proposer and the leader's time, once every node
-        // of the group reads protocol 6; as it is before that (the release before applies it so)
-        let req = match id {
-            Some(id) if self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await => {
-                RaftRequest::Proposed {
-                    id,
-                    from,
-                    at,
-                    inner: Box::new(req),
-                }
+        // the rest is the leader's own seal over its state machine and control rows (seal_entry)
+        let speaks = self
+            .raft
+            .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
+            .await;
+        let sealed = self.seal(req.clone(), from, id, speaks);
+        let sealed = match sealed {
+            Err(SealRefusal::UnknownBucket(_)) => {
+                // a bucket made a moment ago may be newer than this leader's last poll
+                self.control.refresh_now().await;
+                self.seal(req, from, id, speaks)
             }
-            _ => req,
+            other => other,
         };
+        let req = sealed.map_err(|e| match e {
+            SealRefusal::UnknownBucket(why) | SealRefusal::Refused(why) => {
+                ProposeError::Throttled(why)
+            }
+            SealRefusal::Failed(why) => ProposeError::Fatal(why),
+        })?;
         self.raft.propose(req).await
+    }
+
+    /// [`seal_entry`] over this node's state machine and control rows, at its clock.
+    fn seal(
+        &self,
+        req: RaftRequest,
+        from: u64,
+        id: Option<[u8; 16]>,
+        group_speaks_6: bool,
+    ) -> Result<RaftRequest, SealRefusal> {
+        let st = self.control.get();
+        let db = self.sm.lock();
+        let view = LeaderView {
+            db: &db,
+            snap: &st.snap,
+            now: now(),
+            me: self.node_id,
+            group_speaks_6,
+        };
+        seal_entry(&view, req, from, id)
     }
 
     /// The time this leader stamps into an entry (K8-8): its clock, but no earlier than the
@@ -589,8 +543,7 @@ impl Node {
     /// older version for the newer). A floor that does not read leaves the clock's time, as
     /// before the floor.
     pub fn leader_now(&self) -> i64 {
-        let floor = self.sm.lock().leader_time().unwrap_or(0);
-        azlin_proto::raft::leader_stamp(now(), floor)
+        leader_now_over(&self.sm.lock(), now())
     }
 
     /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
@@ -2734,11 +2687,14 @@ pub fn stamp_quota(
 }
 
 /// Whether a write charged to share `g` stays in what the share grants (K12-1): its bucket is the
-/// grant's, and the key it names (if it names one) is under the grant's prefix. The S3 front
-/// checks the credential's prefix; the leader checks the entry, whoever forwarded it.
+/// grant's, and the key it names is under the grant's prefix: the key it writes, the key a session
+/// replaces, or for a part the key of its upload (`upload_key`, from meta.db; a part of an upload
+/// the bucket does not have is refused). The S3 front checks the credential's prefix; the leader
+/// checks the entry, whoever forwarded it.
 pub fn share_write_fits(
     g: &azlin_proto::control::ShareGrant,
     inner: &RaftRequest,
+    upload_key: &dyn Fn(&str, &str) -> Option<String>,
 ) -> Result<(), String> {
     if inner.bucket() != Some(g.bucket.as_str()) {
         return Err(format!(
@@ -2748,13 +2704,171 @@ pub fn share_write_fits(
             g.bucket
         ));
     }
-    match inner.key() {
+    let key = match inner {
+        RaftRequest::PartPut {
+            bucket, upload_id, ..
+        }
+        | RaftRequest::PartCommit {
+            bucket, upload_id, ..
+        } => Some(upload_key(bucket, upload_id).ok_or_else(|| {
+            format!(
+                "share {}: a part of upload {upload_id}, which {bucket} does not have",
+                g.id
+            )
+        })?),
+        other => other.key().map(String::from),
+    };
+    match key {
         Some(key) if !key.starts_with(&g.prefix) => Err(format!(
             "share {}: a write to {key}, outside its prefix {}",
             g.id, g.prefix
         )),
         _ => Ok(()),
     }
+}
+
+/// What the leader reads while it makes a proposed entry ready for its log ([`seal_entry`]): its
+/// state machine, its control rows, its clock, who it is, and whether every node of the group
+/// reads protocol 6. The node builds it in `propose_local`; a test builds it over a MetaDb.
+pub struct LeaderView<'a> {
+    pub db: &'a meta::db::MetaDb,
+    pub snap: &'a azlin_proto::control::ControlSnapshot,
+    pub now: i64,
+    pub me: u64,
+    pub group_speaks_6: bool,
+}
+
+/// Why the leader does not log an entry ([`seal_entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealRefusal {
+    /// The write's bucket is not in the leader's control rows (perhaps newer than its last poll).
+    UnknownBucket(String),
+    /// Refused for what it asks.
+    Refused(String),
+    /// The leader's state machine did not read.
+    Failed(String),
+}
+
+/// The time a leader stamps over `db` at clock `now` (K8-8): no earlier than the group's leader
+/// time ([`azlin_proto::raft::leader_stamp`]); a floor that does not read leaves the clock's.
+pub fn leader_now_over(db: &meta::db::MetaDb, now: i64) -> i64 {
+    azlin_proto::raft::leader_stamp(now, db.leader_time().unwrap_or(0))
+}
+
+/// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
+pub fn orphaned_share_bytes_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> u64 {
+    db.shares_of(bucket)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(id, _)| !snap.share_grant(id).is_some_and(|g| g.live()))
+        .map(|(_, bytes)| *bytes)
+        .fold(0u64, u64::saturating_add)
+}
+
+/// What `bucket` retains past its quota (OD28): its deleted and overwritten versions count
+/// toward the quota only beyond 1x of it.
+pub fn retained_over_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> u64 {
+    let quota = snap.bucket(bucket).map_or(0, |b| b.quota_bytes);
+    meta::db::retained_over(quota, db.retained(bucket).unwrap_or(0))
+}
+
+/// The leader's seal on an entry before its log (RF4), what `propose_local` runs over its own
+/// state machine and control rows once the throttles, the receipts and the reports' own disks
+/// are checked:
+/// - an upload session uses at most one entry's chunk ids, under a nonce no other write holds
+///   (K2-2);
+/// - every time in it is the leader's, no earlier than the group's leader time (K8-8);
+/// - a share's write stays in its grant's bucket and prefix, a part by its upload's key, and
+///   gets the grant's cap (K12-1);
+/// - a write that adds bytes gets its bucket's quota; only the leader's own keeps an
+///   exemption (K12-1);
+/// - once every node reads protocol 6, it goes under its proposer's request id, scoped to that
+///   proposer ([`azlin_proto::raft::scoped_request_id`]), with the proposer and the time.
+pub fn seal_entry(
+    v: &LeaderView<'_>,
+    mut req: RaftRequest,
+    from: u64,
+    id: Option<[u8; 16]>,
+) -> Result<RaftRequest, SealRefusal> {
+    if matches!(req, RaftRequest::Proposed { .. }) {
+        return Err(SealRefusal::Refused(
+            "an entry proposed under a request id names it beside the entry".into(),
+        ));
+    }
+    // a session's nonce names its chunk ids, and the GC drops what an ended session's nonce
+    // names: a session under a nonce another write holds is refused (K2-2)
+    if let RaftRequest::SessionOpen {
+        session,
+        nonce,
+        chunk_limit,
+        ..
+    } = req.uncharged()
+    {
+        // no more chunk ids than one entry carries: the GC derives no more from its nonce
+        if *chunk_limit as usize > raft::MAX_CHUNKS_PER_ENTRY {
+            return Err(SealRefusal::Refused(format!(
+                "an upload session of {chunk_limit} chunk ids, over {}",
+                raft::MAX_CHUNKS_PER_ENTRY
+            )));
+        }
+        let in_use = v
+            .db
+            .nonce_in_use(nonce, session)
+            .map_err(|e| SealRefusal::Failed(e.to_string()))?;
+        if in_use {
+            return Err(SealRefusal::Refused(
+                "an upload session under a nonce another write holds".into(),
+            ));
+        }
+    }
+    let at = leader_now_over(v.db, v.now);
+    req.stamp(at);
+    // a write through a share fits the cap its signed grant names; a share revoked or
+    // read-only meanwhile writes nothing (S14)
+    if let RaftRequest::Charged {
+        share,
+        cap_bytes,
+        inner,
+    } = &mut req
+    {
+        let Some(g) = v.snap.share_grant(share).filter(|g| g.writable()) else {
+            return Err(SealRefusal::Refused(format!(
+                "share {share}: revoked or read-only"
+            )));
+        };
+        let upload_key = |bucket: &str, upload: &str| {
+            v.db.upload(bucket, upload).ok().flatten().map(|u| u.key)
+        };
+        share_write_fits(g, inner, &upload_key).map_err(SealRefusal::Refused)?;
+        *cap_bytes = g.cap_bytes.max(0) as u64;
+    }
+    // the state machine leaves every share's bytes out of the owner's; those of a share that
+    // is no longer live are the owner's again, so they come off the owner's quota here, and
+    // so does what the bucket retains past its quota (trash and versions, OD28)
+    let orphaned = req.quota_mut().map_or(0, |(bucket, _)| {
+        orphaned_share_bytes_in(v.db, v.snap, bucket)
+            .saturating_add(retained_over_in(v.db, v.snap, bucket))
+    });
+    stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
+    // RF4: under its request id, with its proposer and the leader's time, once every node
+    // of the group reads protocol 6; as it is before that (the release before applies it so)
+    Ok(match id {
+        Some(id) if v.group_speaks_6 => RaftRequest::Proposed {
+            id: azlin_proto::raft::scoped_request_id(id, from, &req),
+            from,
+            at,
+            inner: Box::new(req),
+        },
+        _ => req,
+    })
 }
 
 /// Attempts of a request at the leader (a forward, or a read-index check): one more after an
@@ -2792,6 +2906,10 @@ mod quota_tests;
 #[cfg(test)]
 #[path = "review27/node.rs"]
 mod review27;
+
+#[cfg(test)]
+#[path = "seal_tests.rs"]
+mod seal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3105,58 +3223,118 @@ mod tests {
         assert!(!s3::auth::is_presigned(None));
     }
 
-    /// RF4's gate (bypass count 0): a peer's proposal reaches the leader's log only through the
-    /// `/rpc/propose` arm, which checks the authority table (`cluster::caller::authorize`)
-    /// before `propose_local`; `propose_local` is called from that arm and from `propose` alone;
-    /// and `raft.propose` (the log itself) only from `propose_local`, where the leader stamps
-    /// and checks what it logs.
-    #[test]
-    fn rf4_every_proposal_passes_the_authority_table_and_the_leader_s_checks() {
-        let code: String = include_str!("mod.rs")
-            .split("#[cfg(test)]")
+    /// Source text with its `//` comments and its test modules (from the first `#[cfg(test)]`)
+    /// taken out.
+    fn rf4_code(src: &str) -> String {
+        src.split("#[cfg(test)]")
             .next()
-            .unwrap()
+            .unwrap_or("")
             .lines()
             .map(|l| l.split("//").next().unwrap_or(""))
             .collect::<Vec<_>>()
-            .join("\n");
-        let arm_at = code
-            .find("(\"POST\", \"/rpc/propose\")")
-            .expect("the /rpc/propose arm");
-        let arm = &code[arm_at..];
-        let arm = &arm[..arm.find("(\"POST\", \"/rpc/meta/get\")").unwrap()];
-        let auth = arm
-            .find("cluster::caller::authorize(")
-            .expect("RF4: the /rpc/propose arm checks the authority table");
-        let local = arm.find(".propose_local(").expect("the arm proposes");
-        assert!(auth < local, "RF4: the authority check comes first");
-        assert_eq!(
-            code.matches(".propose_local(").count(),
-            2,
-            "RF4: propose_local is called from /rpc/propose and from propose only"
-        );
-        let mut raw = Vec::new();
-        for (name, src) in [
-            ("mod.rs", code.as_str()),
-            ("placed.rs", include_str!("placed.rs")),
-            ("repair.rs", include_str!("repair.rs")),
-            ("status.rs", include_str!("status.rs")),
-            ("offsite.rs", include_str!("offsite.rs")),
-            ("gc.rs", include_str!("gc.rs")),
-            ("s3/mod.rs", include_str!("s3/mod.rs")),
-            ("pg/mod.rs", include_str!("pg/mod.rs")),
-            ("upgrade.rs", include_str!("upgrade.rs")),
-            ("disks.rs", include_str!("disks.rs")),
-        ] {
-            let n = src.matches("raft.propose(").count();
-            if n > 0 {
-                raw.push(format!("{name}: {n}"));
+            .join("\n")
+    }
+
+    /// RF4's gate over `files` (path below s3d/, source): the places that reach the Raft log
+    /// past the leader's checks. `raft.propose(` (the log) only in mod.rs's propose_local,
+    /// `.propose_local(` only from mod.rs's propose and /rpc/propose arm, openraft's
+    /// `client_write(` only in raft/mod.rs's RaftNode::propose; and the arm checks the authority
+    /// table before it proposes. Empty: no bypass.
+    fn rf4_bypasses(files: &[(String, String)]) -> Vec<String> {
+        let allowed = |path: &str, needle: &str| match (path, needle) {
+            ("mod.rs", "raft.propose(") => 1,
+            ("mod.rs", ".propose_local(") => 2,
+            ("raft/mod.rs", "client_write(") => 1,
+            _ => 0,
+        };
+        let mut out = Vec::new();
+        for (path, src) in files {
+            let code = rf4_code(src);
+            for needle in ["raft.propose(", ".propose_local(", "client_write("] {
+                let n = code.matches(needle).count();
+                if n > allowed(path, needle) {
+                    out.push(format!("{path}: {n} x {needle}"));
+                }
+            }
+            if path == "mod.rs" {
+                let arm = code
+                    .find("(\"POST\", \"/rpc/propose\")")
+                    .map(|at| &code[at..])
+                    .map(|a| &a[..a.find("(\"POST\", \"/rpc/meta/get\")").unwrap_or(a.len())]);
+                let checked = arm.is_some_and(|a| {
+                    match (a.find("cluster::caller::authorize("), a.find(".propose_local(")) {
+                        (Some(auth), Some(local)) => auth < local,
+                        _ => false,
+                    }
+                });
+                if !checked {
+                    out.push("mod.rs: /rpc/propose proposes without the authority check first".into());
+                }
             }
         }
-        assert_eq!(
-            raw,
-            vec!["mod.rs: 1".to_string()],
-            "RF4: only propose_local logs an entry"
+        out
+    }
+
+    /// Every `.rs` file below `dir`, as (path below the s3d directory, source).
+    fn rf4_sources(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                rf4_sources(&p, base, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                out.push((rel, std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+
+    /// RF4's gate (bypass count 0, TESTREVIEW27 report 2 P1): over every source file of s3d,
+    /// a peer's proposal reaches the leader's log only through the /rpc/propose arm, which checks
+    /// the authority table before propose_local; propose_local is called from that arm and from
+    /// propose alone; the log (`raft.propose(`, openraft's `client_write(`) only from
+    /// propose_local and RaftNode::propose, where the leader seals what it logs.
+    #[test]
+    fn rf4_every_proposal_passes_the_authority_table_and_the_leader_s_checks() {
+        let base = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/s3d"));
+        let mut files = Vec::new();
+        rf4_sources(base, base, &mut files);
+        assert!(files.len() > 50, "s3d's sources: {}", files.len());
+        assert!(files.iter().any(|(p, _)| p == "mod.rs"));
+        let found = rf4_bypasses(&files);
+        assert!(found.is_empty(), "RF4: entries reach the log past the leader's checks: {found:?}");
+    }
+
+    /// The gate's self-test: one planted line per needle is found, a comment or a test module
+    /// mentioning one is not, and an arm that proposes before (or without) the authority check
+    /// is.
+    #[test]
+    fn rf4_the_bypass_gate_finds_every_planted_bypass() {
+        let file = |p: &str, s: &str| (p.to_string(), s.to_string());
+        let arm_ok = "(\"POST\", \"/rpc/propose\") => { cluster::caller::authorize(x)?; self.propose_local(r, f, i) } (\"POST\", \"/rpc/meta/get\")\n fn propose() { self.propose_local(r, f, i) }\n fn propose_local() { self.raft.propose(req) }";
+        assert!(rf4_bypasses(&[file("mod.rs", arm_ok)]).is_empty(), "the allowed shape");
+        for (path, planted, what) in [
+            ("placed.rs", "fn x() { node.raft.propose(req) }", "raft.propose("),
+            ("compaction.rs", "fn y() { r.handle().client_write(e) }", "client_write("),
+            ("repair.rs", "fn z() { node.propose_local(req, 1, None) }", ".propose_local("),
+        ] {
+            let found = rf4_bypasses(&[file("mod.rs", arm_ok), file(path, planted)]);
+            assert_eq!(found.len(), 1, "{path} {what}: {found:?}");
+            assert!(found[0].contains(what), "{found:?}");
+        }
+        let extra = format!("{arm_ok}\n fn more() {{ self.raft.propose(x) }}");
+        assert_eq!(rf4_bypasses(&[file("mod.rs", &extra)]).len(), 1, "a second raft.propose in mod.rs");
+        let unchecked = arm_ok.replace("cluster::caller::authorize(x)?;", "");
+        assert_eq!(rf4_bypasses(&[file("mod.rs", &unchecked)]).len(), 1, "no authority check");
+        let late = arm_ok.replace(
+            "cluster::caller::authorize(x)?; self.propose_local(r, f, i)",
+            "self.propose_local(r, f, i); cluster::caller::authorize(x)?;",
+        );
+        assert_eq!(rf4_bypasses(&[file("mod.rs", &late)]).len(), 1, "the check after the proposal");
+        let quiet = "// node.raft.propose(req)\n#[cfg(test)]\nfn t() { node.raft.propose(req) }";
+        assert!(
+            rf4_bypasses(&[file("mod.rs", arm_ok), file("gc.rs", quiet)]).is_empty(),
+            "comments and test modules"
         );
     }
 
@@ -3186,13 +3364,14 @@ mod tests {
             if_none_match_any: false,
             quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(0)),
         };
-        assert!(share_write_fits(&g, &put("owner", "shared/a")).is_ok());
-        let other_bucket = share_write_fits(&g, &put("victim", "shared/a"));
+        let none = |_: &str, _: &str| None;
+        assert!(share_write_fits(&g, &put("owner", "shared/a"), &none).is_ok());
+        let other_bucket = share_write_fits(&g, &put("victim", "shared/a"), &none);
         assert!(
             other_bucket.is_err(),
             "K12-1: a share's write into another bucket"
         );
-        let outside = share_write_fits(&g, &put("owner", "private/a"));
+        let outside = share_write_fits(&g, &put("owner", "private/a"), &none);
         assert!(
             outside.is_err(),
             "K12-1: a share's write outside its prefix"
@@ -3209,8 +3388,8 @@ mod tests {
             quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(0)),
             replaces: replaces.map(String::from),
         };
-        assert!(share_write_fits(&g, &open(None)).is_ok());
-        assert!(share_write_fits(&g, &open(Some("private/x"))).is_err());
+        assert!(share_write_fits(&g, &open(None), &none).is_ok());
+        assert!(share_write_fits(&g, &open(Some("private/x")), &none).is_err());
     }
 
     #[test]
