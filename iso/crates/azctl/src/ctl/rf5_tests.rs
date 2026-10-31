@@ -1016,6 +1016,9 @@ fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
         );
         assert_eq!(ctl.block_key("b1").unwrap().public_b64(), row.box_pubkey);
         assert!(block_signed(&ctl, block.id).await, "signed: the nodes take it");
+    });
+}
+
 /// TESTREVIEW27 (rf5_tests.rs:802): the rotation's hand-over fails at its last step, the push to
 /// the token server, after the new master went into a real (temporary) secrets store: the error
 /// says the push failed, no generation 1 is active in Turso, and the keychain keeps generation 0.
