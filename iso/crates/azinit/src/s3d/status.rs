@@ -1533,14 +1533,43 @@ pub(crate) fn frozen_changes(
     (record, thawed)
 }
 
+/// The freeze records to make again (DURABLE27 round 2, a K4 pattern): the read-only buckets with
+/// a record whose row changed since that record was made (its version, `generation`, moved past the
+/// one kept for it in `kept`). A thaw and a refreeze between two polls looked like one long freeze,
+/// and the old bytes stayed the new freeze's baseline. A bucket with no kept version (a new
+/// leader, a record from before) is taken as it is.
+pub(crate) fn refrozen(
+    buckets: &[azlin_proto::control::Bucket],
+    recorded: &std::collections::BTreeSet<String>,
+    ours: impl Fn(&azlin_proto::control::Bucket) -> bool,
+    generation: impl Fn(&str) -> Option<i64>,
+    kept: &std::collections::BTreeMap<String, i64>,
+) -> Vec<String> {
+    buckets
+        .iter()
+        .filter(|b| b.deleted_at.is_none() && b.read_only && ours(b))
+        .filter(|b| recorded.contains(&b.name))
+        .filter(|b| match (generation(&b.name), kept.get(&b.name)) {
+            (Some(now), Some(at_record)) => now > *at_record,
+            _ => false,
+        })
+        .map(|b| b.name.clone())
+        .collect()
+}
+
+/// The freeze records' row versions ([`refrozen`]), kept in the state home: a restart or a new
+/// term keeps knowing which freeze each record is of.
+pub const FROZEN_FILE: &str = "frozen-generations.json";
+
 /// The leader's `bucket_frozen` statements ([`frozen_changes`]): each read-only bucket of its
 /// cluster that has no record gets its stored bytes now (as the state machine counts them for the
 /// quota), sealed to the bucket's block key so the control database holds no bucket's usage in
 /// the clear; written once ("insert or ignore") and dropped once the bucket takes writes again.
-fn frozen_stmts(node: &Node, t: i64) -> Vec<Stmt> {
+fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
     let control = node.control.get();
+    let mut kept = node.frozen_gens.get();
     let Some(own) = control.block().cloned() else {
-        return Vec::new();
+        return (Vec::new(), kept);
     };
     let key_of = |block: i64| -> Option<String> {
         if block == own.id {
@@ -1559,17 +1588,53 @@ fn frozen_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .iter()
         .map(|f| f.bucket.clone())
         .collect();
-    let (record, thawed) = {
+    let generation = |name: &str| {
+        control
+            .snap
+            .sigs
+            .get(&azlin_proto::rowsig::bucket_key(name))
+            .map(|s| s.version)
+    };
+    let (record, thawed, again) = {
         let db = node.sm.lock();
-        frozen_changes(
+        let (record, thawed) = frozen_changes(
             &control.snap.buckets,
             &recorded,
             |b| key_of(b.block_id).is_some(),
             |name| db.held(name).ok(),
+        );
+        let again: Vec<(String, u64)> = refrozen(
+            &control.snap.buckets,
+            &recorded,
+            |b| key_of(b.block_id).is_some(),
+            &generation,
+            &kept,
         )
+        .into_iter()
+        .filter_map(|name| db.held(&name).ok().map(|bytes| (name, bytes)))
+        .collect();
+        (record, thawed, again)
     };
+    // a record of another freeze goes first; the insert below writes this one's bytes
     let mut stmts = Vec::new();
-    for (bucket, bytes) in record {
+    for (bucket, _) in &again {
+        stmts.push(Stmt::new(
+            "delete from bucket_frozen where bucket = ?1",
+            args![bucket.clone()],
+        ));
+    }
+    // a record this server holds no version for (a new term, a record from before) is taken as it is
+    for b in control.snap.buckets.iter().filter(|b| b.read_only) {
+        if recorded.contains(&b.name) && !kept.contains_key(&b.name) {
+            if let Some(g) = generation(&b.name) {
+                kept.insert(b.name.clone(), g);
+            }
+        }
+    }
+    for (bucket, bytes) in record.into_iter().chain(again) {
+        if let Some(g) = generation(&bucket) {
+            kept.insert(bucket.clone(), g);
+        }
         let key = control.bucket(&bucket).and_then(|b| key_of(b.block_id));
         let Some(Ok(sealed)) =
             key.map(|k| azlin_proto::keys::seal_to_b64(&k, bytes.to_string().as_bytes()))
@@ -1582,12 +1647,13 @@ fn frozen_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         ));
     }
     for bucket in thawed {
+        kept.remove(&bucket);
         stmts.push(Stmt::new(
             "delete from bucket_frozen where bucket = ?1",
             args![bucket],
         ));
     }
-    stmts
+    (stmts, kept)
 }
 
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
@@ -1852,13 +1918,26 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // the leader's record of each read-only bucket's bytes at its freeze (CONTRACT27):
             // a database before the table refuses these alone
             if m.state == openraft::ServerState::Leader {
-                let frozen = frozen_stmts(&node, t);
-                if !frozen.is_empty() {
-                    if let Err(e) = client.execute_many(&frozen).await {
-                        if !frozen_table_warned {
-                            log::warn!(target: "azlin::heartbeat", "bucket_frozen not written: {e} (`azctl schema apply`)");
-                            frozen_table_warned = true;
+                let (frozen, gens) = frozen_stmts(&node, t);
+                let written = if frozen.is_empty() {
+                    true
+                } else {
+                    match client.execute_many(&frozen).await {
+                        Ok(_) => true,
+                        Err(e) => {
+                            if !frozen_table_warned {
+                                log::warn!(target: "azlin::heartbeat", "bucket_frozen not written: {e} (`azctl schema apply`)");
+                                frozen_table_warned = true;
+                            }
+                            false
                         }
+                    }
+                };
+                // the versions the records are of, once the records are in
+                if written {
+                    let ((), saved) = node.frozen_gens.update(|k| *k = gens);
+                    if let Err(e) = saved {
+                        log::warn!(target: "azlin::heartbeat", "{FROZEN_FILE}: {e}");
                     }
                 }
             }
@@ -2956,5 +3035,44 @@ mod tests {
         let (record, drop) = frozen_changes(&buckets, &recorded, |b| b.block_id == 1, held);
         assert_eq!(record, vec![("d-new".to_string(), 900 << 20)]);
         assert_eq!(drop, vec!["d-paid".to_string()]);
+    }
+
+    /// DURABLE27 round 2 (a K4 pattern): a freeze record had no generation. A thaw and a refreeze
+    /// between two polls looked like one long freeze, and the old bytes stayed the new freeze's
+    /// baseline. A record whose bucket row moved past the version it was made at is made again; a
+    /// record without a kept version (a new term) is taken as it is.
+    #[test]
+    fn round2_a_bucket_frozen_again_between_two_polls_gets_a_new_record() {
+        let bucket = |name: &str| azlin_proto::control::Bucket {
+            name: name.into(),
+            block_id: 1,
+            quota_bytes: 0,
+            read_only: true,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
+        };
+        let buckets = vec![bucket("d-refrozen"), bucket("d-same"), bucket("d-unknown")];
+        let recorded: std::collections::BTreeSet<String> = ["d-refrozen", "d-same", "d-unknown"]
+            .map(String::from)
+            .into();
+        let generation = |name: &str| match name {
+            "d-refrozen" => Some(9),
+            "d-same" => Some(4),
+            "d-unknown" => Some(2),
+            _ => None,
+        };
+        let kept: std::collections::BTreeMap<String, i64> =
+            [("d-refrozen".to_string(), 7), ("d-same".to_string(), 4)].into();
+        let again = refrozen(&buckets, &recorded, |_| true, generation, &kept);
+        assert_eq!(
+            again,
+            vec!["d-refrozen".to_string()],
+            "the record of the earlier freeze stays"
+        );
     }
 }

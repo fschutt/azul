@@ -217,6 +217,8 @@ pub struct Node {
     pub startup: startup::Startup,
     /// When this server last ran each of the leader's daily jobs ([`leader_jobs::LeaderJobs`]).
     pub jobs: leader_jobs::LeaderJobs,
+    /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
+    pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
     /// them into rate-limited `cluster_identity` events.
     pub refusals: cluster::caller::Refusals,
@@ -1692,6 +1694,19 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let offsite_tried = home.file(state::StateFile::OffsiteTried);
     let offsite_restore = home.file(state::StateFile::OffsiteRestore);
     let leader_jobs_file = home.file(state::StateFile::LeaderJobs);
+    let (frozen_gens, frozen_problem) = crate::util::durable::Durable::load(
+        Some(crate::util::durable::DurableFile::new(
+            home.file(state::StateFile::FrozenGenerations),
+        )),
+        16 << 20,
+    );
+    if let Some(why) = frozen_problem {
+        crate::event!(
+            log::Level::Warn,
+            "heartbeat",
+            "{why}: the freeze records are taken as they are"
+        );
+    }
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1728,6 +1743,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         home,
         startup: startup::Startup::default(),
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
+        frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),
         pg: pg_engine,

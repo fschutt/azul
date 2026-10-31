@@ -105,6 +105,8 @@ registry! {
     OffsiteRestore => super::offsite::RESTORE_FILE, Move;
     /// When this server last ran each of the leader's daily jobs.
     LeaderJobs => super::leader_jobs::FILE, Move;
+    /// The row version each freeze record (`bucket_frozen`) is of.
+    FrozenGenerations => super::status::FROZEN_FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).
