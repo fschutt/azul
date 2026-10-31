@@ -2957,6 +2957,9 @@ pub enum NodeCmd {
         data_disk: Vec<String>,
         #[arg(long)]
         ssh_key: Option<String>,
+        /// The rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, when its API names none: node.toml goes only to a rescue system that shows it.
+        #[arg(long)]
+        host_key: Option<String>,
         /// The site the server stands at (its profile is the default).
         #[arg(long)]
         site: Option<String>,
@@ -3023,6 +3026,9 @@ pub enum NodeCmd {
         keep_data: bool,
         #[arg(long)]
         ssh_key: Option<String>,
+        /// The new server's rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, as for `node provision`.
+        #[arg(long)]
+        host_key: Option<String>,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -4497,6 +4503,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ipv6,
                     data_disk,
                     ssh_key,
+                    host_key,
                     site,
                     profile,
                     boot_disk,
@@ -4525,6 +4532,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ipv6,
                             data_disks: data_disk,
                             ssh_key,
+                            host_key,
                             site,
                             profile,
                             boot_disk,
@@ -4556,6 +4564,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     meta_disk,
                     keep_data,
                     ssh_key,
+                    host_key,
                     cancel_old,
                     dry_run,
                 } => {
@@ -4583,6 +4592,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             meta_disk,
                             keep_data,
                             ssh_key,
+                            host_key,
                             cancel_old,
                             dry_run,
                             yes,

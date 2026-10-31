@@ -214,6 +214,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     ipv6: None,
                     data_disks: vec![],
                     ssh_key: None,
+                    host_key: None,
                     site: None,
                     profile: None,
                     boot_disk: Some("/dev/sda".into()),

@@ -312,6 +312,7 @@ fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
         meta_disk: None,
         keep_data: true,
         ssh_key: None,
+        host_key: None,
         cancel_old: true,
         dry_run,
         yes: false,

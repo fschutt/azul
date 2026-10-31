@@ -298,6 +298,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 ipv6: None,
                 data_disks: vec![],
                 ssh_key: None,
+                host_key: None,
                 site: None,
                 // the overflow VMs' profile: a draft until such a VM is captured, so no image
                 // covers it yet and provisioning refuses (iso/kernel/profiles)

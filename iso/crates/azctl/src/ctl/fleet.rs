@@ -36,6 +36,9 @@ pub struct ProvisionOpts {
     pub ipv6: Option<String>,
     pub data_disks: Vec<String>,
     pub ssh_key: Option<String>,
+    /// `--host-key`: the rescue system's SSH host key fingerprint (`SHA256:...`) as the provider's
+    /// console shows it; node.toml goes over only to a rescue system that shows it (ARCH27 C43).
+    pub host_key: Option<String>,
     /// §7.14: the site the server stands at (its profile is the default) and the server's hardware
     /// profile, which decides the image.
     pub site: Option<String>,
@@ -631,10 +634,13 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// limine.conf, XFS on the boot disk's data partition and the data disks (kept when `keep_data`
 /// and they already carry `azlin-data*` labels). The rescue system fetches nothing. SSH takes only
 /// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
-/// named none, the first key the rescue system shows holds for the rest of the run and its
-/// fingerprint is said, before node.toml goes over, to compare with the provider's console
-/// ([`rescue_ssh_opts`]). OpenSSH's `scp` and `ssh` do the copying and the running (ctl/tools.rs
-/// finds them, and names them when they are missing before anything waits for the server).
+/// named none, the first key the rescue system shows holds for the rest of the run ([`rescue_ssh_opts`]),
+/// and before node.toml (its secrets) goes over it must be the key `host_key` names (the operator
+/// read it in the provider's console), or the operator confirms its fingerprint at the terminal;
+/// a run that cannot ask (`--yes`, `--json`, AzCtl) goes on and answers with the unverified
+/// fingerprint to compare (ARCH27 C43). OpenSSH's `scp` and `ssh` do the copying and the running
+/// (ctl/tools.rs finds them, and names them when they are missing before anything waits for the
+/// server).
 #[allow(clippy::too_many_arguments)]
 pub fn flash(
     ip: &str,
@@ -647,8 +653,10 @@ pub fn flash(
     keep_data: bool,
     password: &str,
     host_keys: &[String],
+    host_key: Option<&str>,
+    yes: bool,
     dry_run: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     use super::tools::{self, Program};
     use std::io::Write;
 
@@ -667,7 +675,7 @@ pub fn flash(
             image.display(),
             toml_path.display(),
         );
-        return Ok(());
+        return Ok(None);
     }
     // both programs before the wait: a missing one is said at once, not after ten minutes
     let copy = "copy the disk image and node.toml to the rescue system";
@@ -704,17 +712,49 @@ pub fn flash(
         tools::status(&mut copy_image, Program::Scp, copy)?.success(),
         "scp of the disk image failed{why}"
     );
+    let mut unverified = None;
     if !pinned {
-        // the key the first copy took, said before node.toml (its secrets) goes over
+        // the key the first copy took, checked before node.toml (its secrets) goes over
         let seen: Vec<String> = std::fs::read_to_string(&known)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| l.split_once(' ').map(|(_, key)| key.to_string()))
             .collect();
-        say!(
-            "the rescue system on {ip} showed SSH host key {} (the provider named none: held for this run; compare it with the rescue system's fingerprint in the provider's console)",
-            fingerprints(&seen).join(", ")
-        );
+        let seen = fingerprints(&seen);
+        match unpinned_key(&seen, host_key) {
+            Err(why) => {
+                let _ = std::fs::remove_file(&known);
+                return Err(out::err(
+                    out::REFUSED,
+                    format!("the rescue system on {ip}: {why}"),
+                ));
+            }
+            Ok(true) => say!(
+                "the rescue system on {ip} shows the SSH host key you named ({})",
+                seen.join(", ")
+            ),
+            Ok(false) if !yes && !out::json() => {
+                let asked = format!(
+                    "the rescue system on {ip} shows SSH host key {} (the provider names none): is it the fingerprint its console shows for the rescue system? No: nothing secret goes over",
+                    seen.join(", ")
+                );
+                if !confirm(&asked, false)? {
+                    let _ = std::fs::remove_file(&known);
+                    return Err(out::err(
+                        out::REFUSED,
+                        format!("the rescue system on {ip} shows a host key you did not confirm: node.toml stayed here (only the public disk image went over)"),
+                    ));
+                }
+            }
+            Ok(false) => {
+                let w = format!(
+                    "the rescue system on {ip} showed SSH host key {} and the provider names none: it was taken unconfirmed. Compare it with the rescue system's fingerprint in the provider's console; if it differs, node.toml's secrets went elsewhere: give the node a new Turso token (`azctl node token give`) and admin token. `--host-key <fingerprint>` (read in the console first) checks it before anything secret goes",
+                    seen.join(", ")
+                );
+                say!("{w}");
+                unverified = Some(w);
+            }
+        }
     }
     copy_toml
         .args(&opts)
@@ -739,7 +779,25 @@ pub fn flash(
     let _ = std::fs::remove_file(&known);
     fed.map_err(|e| anyhow::anyhow!("the provisioning script did not reach ssh: {e}"))?;
     anyhow::ensure!(st.success(), "provisioning script failed{why}");
-    Ok(())
+    Ok(unverified)
+}
+
+/// What a rescue system that the provider named no host key for showed (`seen`: OpenSSH
+/// fingerprints), against the fingerprint the operator named (`given`, read in the provider's
+/// console; with or without `SHA256:`): `Ok(true)` it is that one, `Ok(false)` none was named
+/// (the operator still has to compare), `Err` another key showed (ARCH27 C43).
+pub fn unpinned_key(seen: &[String], given: Option<&str>) -> Result<bool, String> {
+    let bare = |f: &str| f.trim().trim_start_matches("SHA256:").to_string();
+    let Some(given) = given.map(bare).filter(|g| !g.is_empty()) else {
+        return Ok(false);
+    };
+    if seen.iter().any(|s| bare(s.as_str()) == given) {
+        return Ok(true);
+    }
+    Err(format!(
+        "it shows SSH host key {}, not SHA256:{given} which you read in the provider's console: someone may stand between this computer and the server. node.toml stayed here (only the public disk image went over)",
+        if seen.is_empty() { "none".to_string() } else { seen.join(", ") }
+    ))
 }
 
 /// The SSH options of a rescue session, its known_hosts file at `known`: `pinned` (the file holds
@@ -1588,7 +1646,7 @@ async fn provision_steps(
         a.warnings.push(w);
     }
     let boot_args = super::profiles::get(&target)?.boot_args;
-    flash(
+    let unverified = flash(
         &ip,
         &media,
         &image.sha256,
@@ -1599,8 +1657,14 @@ async fn provision_steps(
         false,
         rescue.password.expose(),
         &rescue.host_keys,
+        o.host_key.as_deref(),
+        o.yes,
         false,
     )?;
+    if let Some(w) = unverified {
+        p.next(w.clone());
+        a.warnings.push(w);
+    }
     p.did(format!(
         "wrote the image of profile {target} to {} on {ip} and rebooted",
         boot.device
@@ -1820,6 +1884,7 @@ async fn replace_held(
         ipv6: None,
         data_disks: data_disks.clone(),
         ssh_key: None,
+        host_key: None,
         site: o.site.clone(),
         profile: o.profile.clone(),
         boot_disk: Some(boot.device.clone()),
@@ -3459,6 +3524,55 @@ mod move_tests {
     /// A host key the provider named for the rescue system is the only one its SSH session takes:
     /// StrictHostKeyChecking=yes against a known_hosts file that holds the named keys alone (n10).
     /// None named: the first key the rescue system shows holds for the run, its fingerprint said.
+    /// ARCH27 C43 (LEFTOVERS27): where the provider names no rescue host key, the pin was inert:
+    /// the first key held and its fingerprint was only said. The fingerprint the operator read in
+    /// the provider's console (`--host-key`, with or without `SHA256:`) must be the one the rescue
+    /// system shows before node.toml goes over; another refuses, none named leaves the operator to
+    /// confirm (the terminal asks; AzCtl gets the fingerprint as a warning).
+    #[test]
+    fn c43_a_rescue_system_without_named_keys_must_show_the_fingerprint_the_operator_read() {
+        let seen = vec!["SHA256:abcDEF123".to_string(), "SHA256:zzz".to_string()];
+        assert_eq!(unpinned_key(&seen, Some("SHA256:abcDEF123")), Ok(true));
+        assert_eq!(
+            unpinned_key(&seen, Some(" abcDEF123 ")),
+            Ok(true),
+            "bare, trimmed"
+        );
+        let err = unpinned_key(&seen, Some("SHA256:other")).unwrap_err();
+        assert!(
+            err.contains("SHA256:abcDEF123") && err.contains("SHA256:other"),
+            "both named: {err}"
+        );
+        assert!(err.contains("node.toml stayed here"), "{err}");
+        assert!(
+            unpinned_key(&seen, Some("abcdef123")).is_err(),
+            "a fingerprint is case-sensitive base64"
+        );
+        assert_eq!(
+            unpinned_key(&seen, None),
+            Ok(false),
+            "none named: still to confirm"
+        );
+        assert_eq!(unpinned_key(&seen, Some("  ")), Ok(false));
+        assert!(unpinned_key(&[], Some("SHA256:x"))
+            .unwrap_err()
+            .contains("none"));
+        // the flash checks it after the public image and before node.toml goes over
+        let src = include_str!("fleet.rs");
+        let body = src.split("pub fn flash(").nth(1).unwrap();
+        let image = body.find("copy_image\n        .args(&opts)").unwrap_or(0);
+        let check = body
+            .find("unpinned_key(&seen, host_key)")
+            .expect("flash checks the key");
+        let toml = body
+            .find("copy_toml\n        .args(&opts)")
+            .expect("node.toml copy");
+        assert!(
+            image < check && check < toml,
+            "after the image, before node.toml"
+        );
+    }
+
     #[test]
     fn a_rescue_session_takes_only_the_host_keys_the_provider_named() {
         use crate::ctl::providers::adapter::named_host_keys;
@@ -3531,6 +3645,8 @@ mod move_tests {
             false,
             "",
             &[],
+            None,
+            false,
             true,
         )
         .expect("a dry run");

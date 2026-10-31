@@ -878,6 +878,9 @@ pub struct MoveOpts {
     pub meta_disk: Option<String>,
     pub keep_data: bool,
     pub ssh_key: Option<String>,
+    /// `--host-key`: the new server's rescue system's SSH host key fingerprint as the provider's
+    /// console shows it ([`fleet::ProvisionOpts::host_key`], ARCH27 C43).
+    pub host_key: Option<String>,
     pub cancel_old: bool,
     pub dry_run: bool,
     pub yes: bool,
@@ -1247,7 +1250,7 @@ async fn move_to_server(
         o.data_disks.clone()
     };
     let _ = (cfg, env);
-    fleet::flash(
+    let unverified = fleet::flash(
         &ip,
         &media,
         &image.sha256,
@@ -1258,8 +1261,14 @@ async fn move_to_server(
         o.keep_data,
         rescue.password.expose(),
         &rescue.host_keys,
+        o.host_key.as_deref(),
+        o.yes,
         false,
     )?;
+    // said among what the move did: a later step's `next` would hide it
+    if let Some(w) = unverified {
+        p.did(w);
+    }
     p.did(format!(
         "wrote the image of profile {profile} to {} on {ip} and rebooted",
         boot.device

@@ -476,6 +476,7 @@ Options:
       --ipv6 <IPV6>            
       --data-disk <DATA_DISK>  
       --ssh-key <SSH_KEY>      
+      --host-key <HOST_KEY>    The rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, when its API names none: node.toml goes only to a rescue system that shows it
       --site <SITE>            The site the server stands at (its profile is the default)
       --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: kvm-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --boot-disk <BOOT_DISK>  The disk the image goes to (required for a dedicated server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
@@ -520,6 +521,7 @@ Options:
       --meta-disk <META_DISK>  The new server's metadata SSD (required when the node's node.toml names [meta] dir)
       --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
       --ssh-key <SSH_KEY>      
+      --host-key <HOST_KEY>    The new server's rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, as for `node provision`
       --cancel-old             
       --dry-run                
   -h, --help                   Print help
