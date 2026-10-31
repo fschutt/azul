@@ -39,9 +39,30 @@ fn k3_11_a_replace_syncs_the_file_then_renames_then_syncs_the_directory() {
 /// rename then failed. Every replace answers Ok here, and the file is one whole body.
 #[test]
 fn concurrent_replaces_of_one_file_never_tear_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("control-cache.json");
     let bodies: Vec<Vec<u8>> = (0u8..8).map(|i| vec![b'a' + i; 256 * 1024]).collect();
+    DurableFile::new(&p).replace(&bodies[0]).unwrap();
+    // a reader the whole time: every read is one whole body (a torn inode renamed into place by
+    // the other writer's rename shows here, even when its own writer finishes it later)
+    let done = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (p, done, bodies) = (p.clone(), done.clone(), bodies.clone());
+        std::thread::spawn(move || {
+            let mut reads = 0u64;
+            let mut torn = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                let got = std::fs::read(&p).unwrap();
+                if !bodies.iter().any(|b| *b == got) {
+                    torn.push(got.len());
+                }
+                reads += 1;
+            }
+            (reads, torn)
+        })
+    };
     let threads: Vec<_> = bodies
         .iter()
         .cloned()
@@ -63,6 +84,10 @@ fn concurrent_replaces_of_one_file_never_tear_it() {
             assert_eq!(r, Ok(()), "a replace failed under a concurrent one");
         }
     }
+    done.store(true, Ordering::Relaxed);
+    let (reads, torn) = reader.join().unwrap();
+    assert!(reads > 0, "the reader never read: the check saw nothing");
+    assert!(torn.is_empty(), "torn reads (their lengths): {torn:?}");
     let now = std::fs::read(&p).unwrap();
     assert!(
         bodies.iter().any(|b| *b == now),
