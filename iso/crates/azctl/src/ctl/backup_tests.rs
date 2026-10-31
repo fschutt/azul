@@ -573,3 +573,45 @@ fn the_servers_export_needs_its_target_environment_and_recipients() {
         assert!(e.contains(says), "{e}");
     }
 }
+
+/// TESTREVIEW27 (turso_export_tests.rs:17): the last export is read below a stamp a clock that
+/// ran ahead wrote, so one export stamped a year ahead does not stop every node's daily export
+/// for a year; the stamp ahead is named apart. Over the control schema, in SQL.
+#[tokio::test]
+async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named() {
+    use azinit::s3d::turso_export::{due, last_export, STAMP_AHEAD_MAX_SECS};
+    let dir = tempfile::tempdir().unwrap();
+    let db = turso_in(dir.path());
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    let now = 1_791_590_400i64;
+    let day = 86_400i64;
+    let event = |at: i64, level: &str| {
+        Stmt::new(
+            "insert into node_events(node_id, at, level, kind, message, count) values(1, ?, ?, 'backup_export', 'the control database went off site', 1)",
+            vec![Value::Integer(at), Value::Text(level.into())],
+        )
+    };
+    for s in [
+        event(now - 2 * day, "info"),
+        event(now - 600, "warn"),
+        event(now + 365 * day, "info"),
+    ] {
+        db.execute_many(&[s]).await.unwrap();
+    }
+    let (last, ahead) = last_export(&db, now).await.unwrap();
+    assert_eq!(
+        last,
+        Some(now - 2 * day),
+        "the newest export a clock could have made"
+    );
+    assert_eq!(ahead, Some(now + 365 * day), "the one ahead is named");
+    assert!(due(last, now), "two days old: due");
+    // a stamp a little ahead (a clock a few minutes fast) still counts
+    db.execute_many(&[event(now + 600, "info")]).await.unwrap();
+    let (last, _) = last_export(&db, now).await.unwrap();
+    assert_eq!(last, Some(now + 600));
+    assert!(!due(last, now));
+    assert!(600 < STAMP_AHEAD_MAX_SECS);
+}

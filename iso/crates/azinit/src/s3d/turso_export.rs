@@ -102,10 +102,17 @@ pub fn plan_of(cfg: &OffsiteToml, keep_days: u32) -> Result<Plan, String> {
     })
 }
 
+/// How far ahead of this server's clock an export's stamp may be and still count: past it, a
+/// clock ran ahead (the exporter's or this server's). One stamped a year ahead by a node whose
+/// clock jumped would otherwise stop every node's daily export for that year, silently.
+pub const STAMP_AHEAD_MAX_SECS: i64 = 3_600;
+
 /// Whether an export is due at `now` after the last one at `last` (none: never made; 0: never
-/// succeeded).
+/// succeeded; stamped more than [`STAMP_AHEAD_MAX_SECS`] ahead: no export to go by).
 pub fn due(last: Option<i64>, now: i64) -> bool {
-    last.is_none_or(|t| now.saturating_sub(t) >= EVERY_SECS)
+    last.is_none_or(|t| {
+        t > now.saturating_add(STAMP_AHEAD_MAX_SECS) || now.saturating_sub(t) >= EVERY_SECS
+    })
 }
 
 /// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, then
@@ -194,17 +201,32 @@ pub async fn export_to<H: HttpPost>(
     })
 }
 
-/// When the last export went off site (the newest info event [`EVENT_KIND`] of any node); none
-/// when none is on record (events are kept 3 days).
-pub async fn last_export<H: HttpPost>(db: &Client<H>) -> Result<Option<i64>, String> {
+/// When the last export went off site, as of `now`: the newest info event [`EVENT_KIND`] of any
+/// node not stamped more than [`STAMP_AHEAD_MAX_SECS`] ahead (none when none is on record: events
+/// are kept 3 days), and the newest one stamped further ahead, if any, which [`export_loop`]
+/// names: a clock runs ahead, and the exports go on by the ones before it.
+pub async fn last_export<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
+) -> Result<(Option<i64>, Option<i64>), String> {
     let r = db
         .query(
-            "select max(at) as at from node_events where kind = ? and level = 'info'",
-            vec![Value::Text(EVENT_KIND.into())],
+            "select max(case when at <= ? then at end) as at, \
+             max(case when at > ? then at end) as ahead \
+             from node_events where kind = ? and level = 'info'",
+            vec![
+                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
+                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS)),
+                Value::Text(EVENT_KIND.into()),
+            ],
         )
         .await
         .map_err(|e| e.to_string())?;
-    Ok(r.first().and_then(|r| r.opt_i64("at")))
+    let row = r.first();
+    Ok((
+        row.and_then(|r| r.opt_i64("at")),
+        row.and_then(|r| r.opt_i64("ahead")),
+    ))
 }
 
 /// Whether node_config's `value` of [`EXPORT_NODES_KEY`] names `node_id`.
@@ -265,6 +287,7 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
 /// `backup_export` warning; a success is a `backup_export` info event, the watcher's evidence.
 pub async fn export_loop(node: Arc<Node>) {
     let mut said = String::new();
+    let mut said_ahead: Option<i64> = None;
     let mut pause = FIRST;
     loop {
         tokio::time::sleep(pause).await;
@@ -281,8 +304,20 @@ pub async fn export_loop(node: Arc<Node>) {
             return;
         };
         let at = now();
-        let last = match last_export(control).await {
-            Ok(last) => last,
+        let last = match last_export(control, at).await {
+            Ok((last, ahead)) => {
+                // named once per stamp: the export goes on by the ones stamped before it
+                if let Some(t) = ahead.filter(|t| said_ahead != Some(*t)) {
+                    crate::event!(
+                        log::Level::Warn,
+                        "backup_export",
+                        "an export is stamped {} s ahead of this server's clock: a clock runs ahead (the exporter's or this one's); the daily export goes by the exports stamped before it",
+                        t.saturating_sub(at)
+                    );
+                    said_ahead = Some(t);
+                }
+                last
+            }
             // Turso does not answer: nothing can be exported now either
             Err(e) => {
                 log::warn!(target: "azlin::backup_export", "the last export's time: {e}");
