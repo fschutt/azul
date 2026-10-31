@@ -4102,6 +4102,9 @@ pub(crate) async fn node_add_written(
 
 async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
     let cfg = CtlConfig::load()?;
+    if let Some(m) = keychain::backend_refusal() {
+        return Err(out::err(out::USAGE, m));
+    }
     out::set_env(&match &cmd {
         Cmd::Dev { .. } => dev::DEV_ENV.to_string(),
         _ => env_name(&cfg, &env),

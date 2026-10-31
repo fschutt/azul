@@ -289,6 +289,26 @@ fn k10_a_live_run_refuses_the_stand_in_variables_a_trial_run_takes() {
     }
 }
 
+/// K10: `AZLIN_KEYCHAIN` naming no key store (a typo) refuses the run, a typed call too, before
+/// any secret is read or written elsewhere than asked.
+#[test]
+fn k10_a_run_refuses_an_unknown_keychain_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vars = isolated(dir.path());
+    for (k, v) in vars.iter_mut() {
+        if k == "AZLIN_KEYCHAIN" {
+            *v = "macOS".to_string();
+        }
+    }
+    let mut io = azctl::Io::new(Sink::default(), Sink::default());
+    for (k, v) in &vars {
+        io = io.with_var(k, v);
+    }
+    let f = azctl::api::status(io, Some("trial"), None).expect_err("refused");
+    assert_eq!(f.kind, "usage", "{f:?}");
+    assert!(f.message.contains("AZLIN_KEYCHAIN"), "{}", f.message);
+}
+
 #[test]
 fn a_cancelled_typed_call_says_so() {
     let (out, err) = (Sink::default(), Sink::default());

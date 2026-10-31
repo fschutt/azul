@@ -355,6 +355,22 @@ fn the_backend_is_the_one_azlin_keychain_names() {
     }
 }
 
+/// K10: a name `AZLIN_KEYCHAIN` does not know (a typo) is refused, never taken for the file.
+#[test]
+fn k10_an_unknown_keychain_name_is_refused() {
+    for name in BACKEND_NAMES {
+        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("AZLIN_KEYCHAIN", name);
+        let (_run, _entered) = crate::ctx::begin(io);
+        assert_eq!(backend_refusal(), None, "{name}");
+    }
+    for typo in ["macOS", "keychain", "File", ""] {
+        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("AZLIN_KEYCHAIN", typo);
+        let (_run, _entered) = crate::ctx::begin(io);
+        let m = backend_refusal().unwrap_or_else(|| panic!("{typo:?} refused"));
+        assert!(m.contains("AZLIN_KEYCHAIN"), "{m}");
+    }
+}
+
 #[test]
 fn a_keychain_that_cannot_be_read_is_said_and_named_never_taken_for_a_missing_secret() {
     let empty = tempfile::tempdir().unwrap();

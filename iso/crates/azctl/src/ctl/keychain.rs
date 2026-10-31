@@ -262,12 +262,29 @@ pub enum Backend {
     File,
 }
 
+/// The key stores `AZLIN_KEYCHAIN` names.
+pub const BACKEND_NAMES: [&str; 4] = ["macos", "secret-tool", "windows", "file"];
+
+/// Why a run refuses: `AZLIN_KEYCHAIN` names no key store. A typo (`macOS`) once chose the
+/// encrypted file in silence, so the secrets went elsewhere than asked; every run checks it first
+/// (`run`, the typed calls).
+pub fn backend_refusal() -> Option<String> {
+    let b = crate::ctx::var("AZLIN_KEYCHAIN").ok()?;
+    (!BACKEND_NAMES.contains(&b.as_str())).then(|| {
+        format!(
+            "AZLIN_KEYCHAIN={b:?} names no key store: one of {}",
+            BACKEND_NAMES.join(", ")
+        )
+    })
+}
+
 pub fn backend() -> Backend {
     if let Ok(b) = crate::ctx::var("AZLIN_KEYCHAIN") {
         return match b.as_str() {
             "macos" => Backend::MacOs,
             "secret-tool" => Backend::SecretTool,
             "windows" => Backend::Windows,
+            // "file"; another name never gets this far (backend_refusal)
             _ => Backend::File,
         };
     }

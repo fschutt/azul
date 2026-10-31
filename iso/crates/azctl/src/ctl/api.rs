@@ -130,6 +130,9 @@ where
         super::http::init()?;
         super::dev::check_port_base()?;
         let cfg = super::config::CtlConfig::load()?;
+        if let Some(m) = super::keychain::backend_refusal() {
+            return Err(super::out::err(super::out::USAGE, m));
+        }
         let env = super::env_of(&cfg, &env)?;
         f(cfg, env).await
     });
