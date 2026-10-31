@@ -3,10 +3,11 @@
 
 use super::vectors::{even, grid};
 use crate::master::{self, GenerationRow, Pin};
+use crate::placement::map::DiskState;
 use crate::placement::map::{ClusterMap, Rule, ZERO_HASH};
 use crate::placement::sign::{
-    accept, canonical, key_trust, map_hash_hex, verify_row, MapKey, MapMemory, MapRow, Refusal,
-    KEY_OVERLAP_SECS, MAX_BODY,
+    accept, accept_over, canonical, key_trust, map_hash_hex, verify_row, MapKey, MapMemory, MapRow,
+    Refusal, KEY_OVERLAP_SECS, MAX_BODY,
 };
 
 const T0: i64 = 1_760_000_000;
@@ -252,4 +253,92 @@ fn a_key_entry_round_trips_and_its_anchor_parses() {
         !format!("{k:?}").contains(&k.entry()),
         "Debug never prints the key"
     );
+}
+
+/// TESTREVIEW27 (place_tests:298): a signed successor that sends a disk with data back to burn-in
+/// is refused with an alert, whether the epoch below comes in the same poll or only as the map
+/// the node holds; the same successor with the disk draining is taken (the check is the table's).
+#[test]
+fn a_successor_map_that_burns_in_a_disk_with_data_is_refused() {
+    let key = MapKey::generate(0);
+    let trust = anchored(&key);
+    let maps = chain(&key, 1);
+    let (first, first_row) = maps[0].clone();
+    assert_eq!(first.disks[3].state, DiskState::In, "the disk holds shards");
+    let held = memory(&first);
+    let successor = |state: DiskState| {
+        let mut next = first.successor(T0);
+        next.disks[3].state = state;
+        let row = key.sign(&next).expect("signs");
+        (next, row)
+    };
+    // the drain is a move the table allows: taken (the refusal below is not a blanket one)
+    let (_, draining) = successor(DiskState::Draining);
+    let out = accept(
+        &trust,
+        Some(&held),
+        "eu1",
+        &[first_row.clone(), draining.clone()],
+        T0,
+    );
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(out.take.map(|(r, _)| r.epoch), Some(2));
+    for bad in [DiskState::BurnIn, DiskState::New] {
+        let (_, row) = successor(bad);
+        let disk = first.disks[3].id;
+        let want = Refusal::BadTransition {
+            disk,
+            from: DiskState::In,
+            to: bad,
+        };
+        // the held epoch's row is in the poll
+        let out = accept(
+            &trust,
+            Some(&held),
+            "eu1",
+            &[first_row.clone(), row.clone()],
+            T0,
+        );
+        assert!(out.take.is_none(), "{bad:?} taken");
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        assert_eq!((out.refused[0].epoch, &out.refused[0].refusal), (2, &want));
+        assert!(out.refused[0].refusal.alerts(), "the operator is paged");
+        // Turso no longer lists the held epoch: the node checks against the map it holds
+        let alone = std::slice::from_ref(&row);
+        let out = accept_over(&trust, Some(&held), Some(&first), "eu1", alone, T0);
+        assert!(out.take.is_none());
+        assert_eq!(out.refused[0].refusal, want);
+        // a held map that is not the one the memory names is not believed
+        let mut other = first.clone();
+        other.disks[3].state = DiskState::Out;
+        let out = accept_over(&trust, Some(&held), Some(&other), "eu1", alone, T0);
+        assert_eq!(out.take.map(|(r, _)| r.epoch), Some(2));
+    }
+    // a disk never comes back from Out, even two epochs on
+    let mut out_map = first.successor(T0);
+    out_map.disks[3].state = DiskState::Out;
+    let out_row = key.sign(&out_map).expect("signs");
+    let mut back = out_map.successor(T0);
+    back.disks[3].state = DiskState::In;
+    let back_row = key.sign(&back).expect("signs");
+    let out = accept(
+        &trust,
+        Some(&held),
+        "eu1",
+        &[first_row, out_row, back_row],
+        T0,
+    );
+    assert_eq!(
+        out.take.map(|(r, _)| r.epoch),
+        Some(2),
+        "epoch 2 (out) is fine"
+    );
+    assert!(matches!(
+        out.refused[0].refusal,
+        Refusal::BadTransition {
+            from: DiskState::Out,
+            to: DiskState::In,
+            ..
+        }
+    ));
 }

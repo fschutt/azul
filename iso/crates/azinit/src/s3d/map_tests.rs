@@ -132,3 +132,52 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
     assert_eq!(event_kind(&Refusal::NoTrustedKey), "map");
     assert_eq!(event_kind(&Refusal::UntrustedKey { key_gen: 4 }), "map");
 }
+
+/// TESTREVIEW27 (place_tests:298): a node refuses a properly signed successor map that sends a
+/// disk holding shards back to burn-in (a burn-in writes the whole disk), with an alerting event,
+/// and keeps the map it has; also when Turso lists only the successor (the node checks it
+/// against the map it holds). A drain of the same disk is taken.
+#[test]
+fn a_node_refuses_a_successor_map_that_burns_in_a_disk_with_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(1, &key);
+    let keys = vec![key.root_row(T0)];
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(s.judge(&keys, &[maps[0].1.clone()], T0).took, Some(1));
+    let mut burn = maps[0].0.successor(T0);
+    let disk = burn.disks[2].id;
+    burn.disks[2].state = DiskState::BurnIn;
+    let burn_row = key.sign(&burn).unwrap();
+    for rows in [
+        vec![maps[0].1.clone(), burn_row.clone()],
+        vec![burn_row.clone()],
+    ] {
+        let report = s.judge(&keys, &rows, T0);
+        assert_eq!(report.took, None, "{} rows", rows.len());
+        let want = Refusal::BadTransition {
+            disk,
+            from: DiskState::In,
+            to: DiskState::BurnIn,
+        };
+        assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+        assert_eq!(report.refused[0].refusal, want);
+        assert_eq!(event_kind(&report.refused[0].refusal), "map_refused");
+        assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
+        assert_eq!(
+            s.current().map(|c| c.map.disks[2].state),
+            Some(DiskState::In),
+            "the disk keeps its shards"
+        );
+    }
+    // the same disk draining is a move the table allows
+    let mut drain = maps[0].0.successor(T0);
+    drain.disks[2].state = DiskState::Draining;
+    let report = s.judge(&keys, &[key.sign(&drain).unwrap()], T0);
+    assert_eq!(report.took, Some(2), "{:?}", report.refused);
+}

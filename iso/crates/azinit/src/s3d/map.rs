@@ -278,7 +278,17 @@ impl MapState {
     pub fn judge(&self, keys: &[GenerationRow], rows: &[MapRow], now: i64) -> PollReport {
         let trust = self.trust(keys);
         let held = self.memory();
-        let out = sign::accept(&trust, held.as_ref(), &self.cluster, rows, now);
+        // the held map itself, so a successor's disk moves are checked against it even when
+        // Turso no longer lists the held epoch's row
+        let held_map = self.current();
+        let out = sign::accept_over(
+            &trust,
+            held.as_ref(),
+            held_map.as_ref().map(|c| &c.map),
+            &self.cluster,
+            rows,
+            now,
+        );
         for r in &out.refused {
             self.log_refusal(r);
         }

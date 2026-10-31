@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::map::{ClusterMap, MapError};
+use super::map::{ClusterMap, DiskId, DiskState, MapError};
 use crate::keys::ed;
 use crate::master::{self, GenerationRow, Pin, Trust};
 use crate::rowsig::Msg;
@@ -293,6 +293,14 @@ pub enum Refusal {
     BrokenChain {
         prev_epoch: u64,
     },
+    /// A disk changes state in a way [`DiskState::may_become`] does not allow against the epoch
+    /// before it: a disk that holds shards sent back to burn-in (which writes the whole disk), or
+    /// one back from `Out`. azctl never signs such a move; a node that took it could wipe data.
+    BadTransition {
+        disk: DiskId,
+        from: DiskState,
+        to: DiskState,
+    },
 }
 
 impl Refusal {
@@ -305,6 +313,7 @@ impl Refusal {
                 | Refusal::BrokenChain { .. }
                 | Refusal::BadSignature { .. }
                 | Refusal::Older { .. }
+                | Refusal::BadTransition { .. }
         )
     }
 }
@@ -340,6 +349,12 @@ impl std::fmt::Display for Refusal {
             Refusal::BrokenChain { prev_epoch } => {
                 write!(f, "its prev does not name the hash of epoch {prev_epoch}")
             }
+            Refusal::BadTransition { disk, from, to } => write!(
+                f,
+                "disk {disk} cannot go from {} to {} (new -> burn-in -> in -> draining -> out; out is final)",
+                from.as_str(),
+                to.as_str()
+            ),
         }
     }
 }
@@ -422,12 +437,20 @@ pub struct Outcome {
     pub refused: Vec<MapRefusal>,
 }
 
-/// Judges the rows of one poll against what the node holds: every row is verified
-/// ([`verify_row`]); a different map at an epoch already held, or two different good maps at one
-/// epoch, is a fork; a row whose `prev` does not match the epoch below it (when that one is
-/// known) breaks the chain, and nothing at or above it is taken; when every good row is below the
-/// held epoch, the newest of them is reported as older (the newer rows were deleted). The newest
-/// row left above the held epoch is taken.
+/// The first disk of `next` whose change from `below` [`DiskState::may_become`] does not allow:
+/// its id, its state in `below` and in `next`. A disk `below` does not have is new and may enter
+/// in any state the operator gave it.
+pub fn bad_transition(
+    below: &ClusterMap,
+    next: &ClusterMap,
+) -> Option<(DiskId, DiskState, DiskState)> {
+    next.disks.iter().find_map(|k| {
+        let was = below.disks.iter().find(|b| b.id == k.id)?;
+        (!was.state.may_become(k.state)).then_some((k.id, was.state, k.state))
+    })
+}
+
+/// [`accept_over`] for a node that knows only the memory of the map it holds.
 pub fn accept(
     trust: &Trust,
     held: Option<&MapMemory>,
@@ -435,8 +458,33 @@ pub fn accept(
     rows: &[MapRow],
     now: i64,
 ) -> Outcome {
+    accept_over(trust, held, None, cluster, rows, now)
+}
+
+/// Judges the rows of one poll against what the node holds: every row is verified
+/// ([`verify_row`]); a different map at an epoch already held, or two different good maps at one
+/// epoch, is a fork; a row whose `prev` does not match the epoch below it (when that one is
+/// known) breaks the chain, and so does a disk that changes state in a way the table forbids
+/// against the map below it ([`bad_transition`]; `held_map` is the held epoch's map, when the node
+/// has it): nothing at or above either is taken. When every good row is below the held epoch,
+/// the newest of them is reported as older (the newer rows were deleted). The newest row left
+/// above the held epoch is taken.
+pub fn accept_over(
+    trust: &Trust,
+    held: Option<&MapMemory>,
+    held_map: Option<&ClusterMap>,
+    cluster: &str,
+    rows: &[MapRow],
+    now: i64,
+) -> Outcome {
     let mut out = Outcome::default();
     let held = held.filter(|h| h.cluster == cluster);
+    // the held epoch's map, only when it is the one the memory names
+    let held_map = held_map.filter(|m| {
+        held.is_some_and(|h| {
+            m.cluster == h.cluster && m.epoch == h.epoch && map_hash_hex(m) == h.hash
+        })
+    });
     // epoch -> (row, map, hash) of the rows that verify
     let mut good: BTreeMap<u64, (MapRow, ClusterMap, String)> = BTreeMap::new();
     let mut forked: Vec<u64> = Vec::new();
@@ -511,6 +559,18 @@ pub fn accept(
                 });
                 break;
             }
+        }
+        // the map below, when this node knows it: no disk makes a move the table forbids
+        let below_map = match held_map {
+            Some(m) if m.epoch == below => Some(m),
+            _ => good.get(&below).map(|(_, m, _)| m),
+        };
+        if let Some((disk, from, to)) = below_map.and_then(|b| bad_transition(b, map)) {
+            out.refused.push(MapRefusal {
+                epoch,
+                refusal: Refusal::BadTransition { disk, from, to },
+            });
+            break;
         }
         take = Some(epoch);
     }

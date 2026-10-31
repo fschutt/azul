@@ -283,6 +283,52 @@ fn a_disk_never_comes_back_from_out() {
     assert!(!New.may_become(In), "no data before burn-in");
 }
 
+/// TESTREVIEW27 (place_tests:298): every one of the 25 moves against a table written out by
+/// hand, so a refactor that lets a disk with data go back to burn-in (which writes the whole
+/// disk) or come back from `Out` fails here, not in production.
+#[test]
+fn disk_state_transitions_match_the_table_for_all_25_pairs() {
+    use DiskState::*;
+    let states = [New, BurnIn, In, Draining, Out];
+    // rows: from; columns: to, in the order of `states`
+    let table: [[bool; 5]; 5] = [
+        // New     BurnIn  In     Draining Out
+        [true, true, false, false, true],   // New
+        [true, true, true, false, true],    // BurnIn
+        [false, false, true, true, true],   // In
+        [false, false, true, true, true],   // Draining
+        [false, false, false, false, true], // Out
+    ];
+    let mut allowed = 0;
+    for (i, from) in states.iter().enumerate() {
+        for (j, to) in states.iter().enumerate() {
+            let want = table[i][j];
+            assert_eq!(
+                from.may_become(*to),
+                want,
+                "{} -> {}",
+                from.as_str(),
+                to.as_str()
+            );
+            allowed += usize::from(want);
+        }
+    }
+    assert_eq!(allowed, 14, "the table itself: 5 stays and 9 moves");
+    // the moves that would destroy data, named
+    for (from, to) in [
+        (In, BurnIn),
+        (Draining, BurnIn),
+        (In, New),
+        (Draining, New),
+        (Out, Draining),
+        (Out, BurnIn),
+        (Out, In),
+        (Out, New),
+    ] {
+        assert!(!from.may_become(to), "{} -> {}", from.as_str(), to.as_str());
+    }
+}
+
 #[test]
 fn the_loosening_goes_server_first_then_datacenter() {
     let r = Rule::THREE_DCS_TWO_SERVERS;
