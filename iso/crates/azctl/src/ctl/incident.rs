@@ -1252,4 +1252,50 @@ mod revoke_tests {
             );
         });
     }
+
+    /// TESTREVIEW27 (share_tests.rs:439, shares.rs:409): `revoke <drive>` on azctl's real database
+    /// cuts the share credentials the drive holds for other drives' folders - minted under the
+    /// owners' drives, so one revocation of the share's member on each owner's drive - for every
+    /// share it received and took, and only those: not one it was offered and never took, not one
+    /// revoked already, not one it gave; the shares themselves stay. `revoke --member` cuts none.
+    #[test]
+    fn azctl_revoke_cuts_only_the_shares_it_took_on_every_owner_drive() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let grants = "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, cap_bytes, created_at, accepted_at, revoked_at) values \
+                ('s_1', 'd-y', 'team/', 'd_y', 'd_x', 'ro', 0, 1, 2, null), \
+                ('s_2', 'd-y', 'later/', 'd_y', 'd_x', 'ro', 0, 1, null, null), \
+                ('s_3', 'd-z', 'old/', 'd_z', 'd_x', 'ro', 0, 1, 2, 3), \
+                ('s_4', 'd-x', 'mine/', 'd_x', 'd_w', 'ro', 0, 1, 2, null)";
+            ctl.client.execute(grants, vec![]).await.unwrap();
+            let shares_cut = "from revocations where member like 'share:%'";
+            revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
+            assert_eq!(count(&ctl, shares_cut).await, 0, "a member's revocation cuts no share");
+            let done = revoke(&ctl, "d_x", None, false).await.unwrap();
+            let cut = ctl
+                .client
+                .query("select drive, member, sig from revocations where member like 'share:%'", vec![])
+                .await
+                .unwrap();
+            let named: Vec<(String, String)> = cut
+                .iter()
+                .map(|r| (r.str("drive"), r.str("member")))
+                .collect();
+            assert_eq!(
+                named,
+                vec![("d_y".to_string(), "share:s_1".to_string())],
+                "the one share it took and holds"
+            );
+            assert!(
+                cut.first().and_then(|r| r.opt_str("sig")).is_some(),
+                "the revocation is signed"
+            );
+            assert_eq!(done.result["shares_revoked"], json!(1), "{}", done.result);
+            assert_eq!(
+                count(&ctl, "from share_grants where revoked_at is null").await,
+                3,
+                "the shares themselves stay"
+            );
+        });
+    }
 }

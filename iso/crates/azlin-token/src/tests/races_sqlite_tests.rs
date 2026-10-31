@@ -643,3 +643,151 @@ fn two_checkouts_under_one_key_at_once_answer_the_first() {
     assert_eq!(body_of(&third)["checkout_id"], first_id);
     assert_eq!(db.count("from checkouts"), 2);
 }
+
+// ---- the share credentials of a drive that is cut ------------------------------------------
+
+/// The shares drive `d_x` is in, signed as the server writes them: `s_1` from `d_y` it took (its
+/// credentials live), `s_2` from `d_y` it never took, `s_3` from `d_z` revoked already, and `s_4`
+/// it gave to `d_w`.
+fn shares_of_d_x(db: &Sqlite) {
+    use azlin_proto::control::ShareGrant;
+    let grant = |id: &str, owner: &str, grantee: &str, accepted: Option<i64>, revoked: Option<i64>| {
+        ShareGrant {
+            id: id.into(),
+            bucket: owner.replace('_', "-"),
+            prefix: "team/".into(),
+            owner_drive: owner.into(),
+            grantee_drive: grantee.into(),
+            perms: "ro".into(),
+            cap_bytes: 0,
+            created_at: T - DAY,
+            accepted_at: accepted,
+            revoked_at: revoked,
+        }
+    };
+    for g in [
+        grant("s_1", "d_y", "d_x", Some(T - DAY), None),
+        grant("s_2", "d_y", "d_x", None, None),
+        grant("s_3", "d_z", "d_x", Some(T - DAY), Some(T - 60)),
+        grant("s_4", "d_x", "d_w", Some(T - DAY), None),
+    ] {
+        db.stmt(&rowsig::share_grant_insert(&master(), &g));
+    }
+}
+
+/// The share credentials cut: `<owner drive> <member>` of every revocation of a share's member.
+fn share_cuts(db: &Sqlite) -> Vec<Option<String>> {
+    db.column(
+        "select drive || ' ' || member from revocations where member like 'share:%' order by id",
+    )
+}
+
+/// TESTREVIEW27 (share_tests.rs:439, shares.rs:409) on Turso's SQL: share credentials are minted
+/// under the owner's drive, so a grantee that is banned, whose ban's grace ends, that is locked
+/// down from a device or handed over by its recovery key would keep them for their 12 h - unless
+/// each cuts them: one signed revocation of the share's member on the owner's drive, for the
+/// share it took and holds and no other (the query that picks them runs, not a script), the
+/// shares themselves left as they are. A recovery lockdown cuts them at its hand-over, not before.
+#[test]
+fn every_cut_of_a_grantee_cuts_the_share_credentials_it_holds() {
+    let holds = vec![Some("d_y share:s_1".to_string())];
+    let shares_stay = |db: &Sqlite| db.count("from share_grants where revoked_at is null");
+    // a ban
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    ready(crate::ban::ban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "abuse",
+        T + 7 * DAY,
+        "ctl",
+        T,
+        &[],
+    ))
+    .expect("banned");
+    assert_eq!(share_cuts(&db), holds, "the ban");
+    assert_eq!(shares_stay(&db), 3);
+    // the end of a ban's grace
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    banned(&db, T - 60);
+    ready(crate::ban::lock_bans(&svc, T)).expect("the grace's end");
+    assert_eq!(share_cuts(&db), holds, "the grace's end");
+    // a lockdown from one of its devices
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(share_cuts(&db), holds, "the device lockdown");
+    assert_eq!(shares_stay(&db), 3);
+    // a recovery-key lockdown, at its hand-over
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    let kit = key(3);
+    db.exec(&recovery_key("rk_kit", &kit, "kit"));
+    let nonce = "nonce-0123456789abcdef";
+    let sig = azlin_proto::keys::ed::sign_b64(&kit, format!("lockdown:d_x:{nonce}").as_bytes());
+    let body = json!({"nonce": nonce, "signature": sig}).to_string();
+    let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    assert!(share_cuts(&db).is_empty(), "nothing cut while it may be called off");
+    ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("handed over");
+    assert_eq!(share_cuts(&db), holds, "the hand-over");
+}
+
+/// TESTREVIEW27 (share_tests.rs:248): the owner's drive banned past its grace serves nothing more
+/// of itself - its shares' credentials neither (403 `drive_banned`); within the grace the
+/// grantee still gets them.
+#[test]
+fn a_share_of_an_owner_banned_past_its_grace_mints_nothing() {
+    use azlin_proto::control::{Bucket, ShareGrant};
+    let (svc, db) = paid_drive();
+    let until = T + DAY;
+    let mac = rowsig::row_mac(&master(), &rowsig::ban_msg("d_y", "abuse", until));
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, ban_reason, ban_until, ban_mac) values('d_y', 'd-y', 1, '100GB', {}, 'active', {}, {}, 'abuse', {until}, '{mac}')",
+        1i64 << 30,
+        T + 30 * DAY,
+        T - DAY
+    ));
+    let bucket = Bucket {
+        name: "d-y".into(),
+        block_id: 1,
+        quota_bytes: 1 << 30,
+        read_only: false,
+        canary: false,
+        created_at: T - DAY,
+        deleted_at: None,
+        retention_days: 14,
+        lockdown_until: None,
+        ban_until: Some(until),
+        read_only_reason: ReadOnlyWhy::Unpaid,
+    };
+    db.stmt(&rowsig::bucket_insert(&master(), &bucket));
+    let share = ShareGrant {
+        id: "s_1".into(),
+        bucket: "d-y".into(),
+        prefix: "team/".into(),
+        owner_drive: "d_y".into(),
+        grantee_drive: "d_x".into(),
+        perms: "ro".into(),
+        cap_bytes: 0,
+        created_at: T - DAY,
+        accepted_at: Some(T - DAY),
+        revoked_at: None,
+    };
+    db.stmt(&rowsig::share_grant_insert(&master(), &share));
+    let mint = |at: i64| {
+        ready(svc.handle(
+            call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
+            at,
+        ))
+    };
+    let r = mint(T);
+    assert_eq!(r.status, 200, "within the owner's grace: {}", body_of(&r));
+    let r = mint(until + 60);
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "drive_banned");
+}
