@@ -65,6 +65,8 @@ pub mod retry;
 pub mod rowsig;
 pub mod rpc;
 pub mod s3req;
+pub mod scrub;
+pub mod secret;
 #[cfg(feature = "shares")]
 pub mod shamir;
 pub mod shard;
@@ -77,6 +79,7 @@ pub mod voucher;
 pub mod watcher;
 
 pub use errors::AzlinError;
+pub use secret::Secret;
 
 #[cfg(test)]
 #[path = "tests/acme_tests.rs"]
@@ -105,6 +108,9 @@ mod raft_golden_tests;
 #[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
+#[cfg(test)]
+#[path = "tests/secret_tests.rs"]
+mod secret_tests;
 #[cfg(test)]
 #[path = "tests/stmts_tests.rs"]
 mod stmts_tests;

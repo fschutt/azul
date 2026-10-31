@@ -1,7 +1,9 @@
-//! The log scrubber. Every line init stores or ships (the kernel's, init's, s3d's) and every event
-//! s3d reports to `node_events` goes through [`scrub`] first. Logs and events leave the node, so no
-//! secret, no customer object key and no customer IP address may reach the durable ring, the
-//! console or Turso. Customer IP addresses stay in RAM.
+//! The log scrubber. Every line init stores or ships (the kernel's, init's, s3d's), every event
+//! s3d reports to `node_events` and every line the token server logs goes through [`scrub`] first.
+//! Logs and events leave the machine, so no secret, no customer object key and no customer IP
+//! address may reach the durable ring, the console or Turso. Customer IP addresses stay in RAM.
+//! azctl's progress lines and errors (the operator's terminal and the AzCtl GUI) go through
+//! [`scrub_secrets`], its secret rules only (ARCH27 RF10).
 //!
 //! What it replaces, in this order:
 //! - The value of a key whose name contains token, secret, password, passwd, seed, signature,
@@ -81,7 +83,7 @@ pub fn scrub(
     keep_ip: &dyn Fn(IpAddr) -> bool,
     tag: &dyn Fn(&[u8]) -> String,
 ) -> String {
-    let s = key_values(line);
+    let s = key_values(line, true);
     let s = credentials(&s);
     let s = jwts(&s);
     let s = base64_prefixed(&s);
@@ -89,6 +91,18 @@ pub fn scrub(
     let s = object_keys(&s);
     let s = emails(&s);
     ips(&s, keep_ip, tag)
+}
+
+/// `line` with its secrets replaced: the secret rules of [`scrub`] only (a value whose key names a
+/// secret, `Bearer`/`Basic` credentials, JWTs, `base64:` values). For the lines azctl shows the
+/// operator (progress and errors, in the terminal and in the AzCtl GUI): the addresses, hashes,
+/// object keys and e-mail addresses there are what the operator acts on, and they stay on the
+/// operator's machine, so the rules for lines that leave a node do not apply.
+pub fn scrub_secrets(line: &str) -> String {
+    let s = key_values(line, false);
+    let s = credentials(&s);
+    let s = jwts(&s);
+    base64_prefixed(&s)
 }
 
 fn at(b: &[u8], i: usize) -> u8 {
@@ -155,8 +169,9 @@ fn value_end(b: &[u8], mut j: usize) -> usize {
     j
 }
 
-/// `secret_name=value`, `secret_name: value`, `"secret_name":"value"`; `key=...` and friends.
-fn key_values(s: &str) -> String {
+/// `secret_name=value`, `secret_name: value`, `"secret_name":"value"`; `key=...` and friends when
+/// `objects`.
+fn key_values(s: &str, objects: bool) -> String {
     let b = s.as_bytes();
     let n = b.len();
     let mut edits = Vec::new();
@@ -173,7 +188,7 @@ fn key_values(s: &str) -> String {
         let key = s.get(i..end).unwrap_or("").to_ascii_lowercase();
         let rep = if SECRET_KEYS.iter().any(|k| key.contains(k)) {
             "<redacted>"
-        } else if OBJECT_KEYS.contains(&key.as_str()) {
+        } else if objects && OBJECT_KEYS.contains(&key.as_str()) {
             "<key>"
         } else {
             i = end;
@@ -590,6 +605,53 @@ mod tests {
         ] {
             assert_eq!(s(keep), keep);
         }
+    }
+
+    /// ARCH27 RF10: azctl's progress lines and errors lose their secrets (the database URL's
+    /// token, the rescue password, a bearer, a JWT, a seed) and keep what the operator acts on: a
+    /// server's address, a release hash, an object key, an e-mail address, a public key.
+    #[test]
+    fn rf10_scrub_secrets_takes_the_secrets_and_keeps_what_the_operator_acts_on() {
+        let jwt = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicnciLCJleHAiOjE3NjB9.c2lnbmF0dXJlLWJ5dGVz";
+        assert_eq!(
+            scrub_secrets(&format!("libsql://db.example.net?authToken={jwt} refused")),
+            "libsql://db.example.net?authToken=<redacted> refused"
+        );
+        assert_eq!(
+            scrub_secrets("rescue password: hunter2 for 95.216.1.2"),
+            "rescue password: <redacted> for 95.216.1.2"
+        );
+        assert_eq!(
+            scrub_secrets(&format!("probe {jwt} failed")),
+            "probe <jwt> failed"
+        );
+        assert_eq!(
+            scrub_secrets("sent Bearer s3cr3t-t0k3n to n2"),
+            "sent Bearer <redacted> to n2"
+        );
+        assert_eq!(
+            scrub_secrets("seed = \"base64:QUJDREVGR0g=\""),
+            "seed = \"<redacted>\""
+        );
+        assert_eq!(
+            scrub_secrets("{\"webhook_secret\":\"whsec_abc\",\"n\":1}"),
+            "{\"webhook_secret\":\"<redacted>\",\"n\":1}"
+        );
+        for keep in [
+            "server 95.216.1.2 is up",
+            "release 3fa9c1d2e4b5a6978877665544332211aabbccddeeff00112233445566778899 signed",
+            "key=photos/2026/a.jpg in d-abc123/photos/a.jpg",
+            "invoice to a.b@example.org",
+            "master g2:Xk9mQ2vR8tY4wL6pN1sD3fG7hJ0kA5zB2cV9bN4mQ8w= pinned",
+            "the control token ends in 6 days",
+        ] {
+            assert_eq!(scrub_secrets(keep), keep);
+        }
+        // the full scrubber takes the same secrets
+        assert_eq!(
+            s("rescue password: hunter2 now"),
+            "rescue password: <redacted> now"
+        );
     }
 
     #[test]

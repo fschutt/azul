@@ -10,7 +10,8 @@ pub mod logging;
 pub mod logrec;
 pub mod panics;
 pub mod safe_fs;
-pub mod scrub;
+/// The log scrubber, shared with the token server and azctl (it moved to azlin-proto, RF10).
+pub use azlin_proto::scrub;
 pub mod sqlite;
 #[cfg(target_os = "linux")]
 pub mod sys_raw;

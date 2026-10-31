@@ -4,7 +4,7 @@
 //! included as it is.
 use libfuzzer_sys::fuzz_target;
 
-#[path = "../../crates/azinit/src/util/scrub.rs"]
+#[path = "../../crates/azlin-proto/src/scrub.rs"]
 #[allow(dead_code)]
 mod scrub;
 

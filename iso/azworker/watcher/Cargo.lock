@@ -80,6 +80,7 @@ dependencies = [
  "toml",
  "x25519-dalek 2.0.1",
  "x25519-dalek 3.0.0",
+ "zeroize",
 ]
 
 [[package]]
