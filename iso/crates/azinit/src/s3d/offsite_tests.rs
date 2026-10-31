@@ -811,6 +811,265 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
     assert_eq!(keep, vec![("a".to_string(), 3), ("c".to_string(), 5)]);
 }
 
+// ---- the restore, key by key, into an in-memory server ----------------------------------------
+
+/// A restore's target over the in-memory meta.db: the commit applies as the node's does (a Put
+/// with If-None-Match: *, exempt from the quota as the operator's restore), the bytes are kept by
+/// the version they were written under.
+impl RestoreTarget for Mem {
+    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
+        self.db
+            .lock()
+            .unwrap()
+            .object(bucket, key, true)
+            .map(|v| v.is_some())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
+        let mut body = body;
+        let mut bytes = Vec::new();
+        while let Some(piece) = body.next().await {
+            bytes.extend_from_slice(&piece.map_err(|e| e.to_string())?);
+        }
+        if bytes.len() as u64 != s.size {
+            return Err(format!(
+                "{path}: {} bytes back, the copy says {}",
+                bytes.len(),
+                s.size
+            ));
+        }
+        let r = self.apply(RaftRequest::Put {
+            bucket: s.bucket.clone(),
+            key: s.key.clone(),
+            meta: ObjectMeta {
+                size: s.size,
+                etag: s.etag.clone(),
+                created_at: s.created_at,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: true,
+            quota: QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
+        });
+        match r {
+            RaftResponse::Written { version, .. } => {
+                self.bytes.lock().unwrap().insert(version, bytes);
+                Ok(Restored::Written)
+            }
+            RaftResponse::PreconditionFailed => Ok(Restored::Newer),
+            other => Err(format!("{path}: {other:?}")),
+        }
+    }
+}
+
+/// `len` bytes no other seed gives.
+fn payload(seed: &str, len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    blake3::Hasher::new()
+        .update(seed.as_bytes())
+        .finalize_xof()
+        .fill(&mut out);
+    out
+}
+
+/// The bytes `m` serves for `key` in bucket "b" now: its current version's; none when the key
+/// has no live version.
+fn stored(m: &Mem, key: &str) -> Option<Vec<u8>> {
+    let meta = m.db.lock().unwrap().object("b", key, false).unwrap()?;
+    m.bytes.lock().unwrap().get(&meta.version).cloned()
+}
+
+/// Everything the copy at `c` holds put back into `dst` as [`restore`] does it for one group:
+/// the copy's newest snapshot that checks (downloaded to `local`), each bucket directory's
+/// sidecars with the snapshot's deletions, each key's newest live version through
+/// [`restore_one`]. What came of each key it tried.
+async fn restore_into(
+    dst: &Mem,
+    c: &DavClient,
+    local: &std::path::Path,
+) -> BTreeMap<String, Restored> {
+    let snapshot = newest_good_snapshot(c, local)
+        .await
+        .unwrap()
+        .map(|index| (index, local.to_path_buf()));
+    let mut out = BTreeMap::new();
+    for b in c.list("objects/").await.unwrap() {
+        let mut sides = bucket_sidecars(c, &b).await.unwrap();
+        apply_tombstones(&snapshot, &mut sides).await.unwrap();
+        let live = newest_live_across(sides.into_iter().map(|s| (0, s)).collect());
+        for (_, s) in live {
+            let r = restore_one(dst, c, &s).await.unwrap();
+            out.insert(s.key.clone(), r);
+        }
+    }
+    out
+}
+
+/// A version's sidecar as the copy holds it.
+async fn sidecar_of(c: &DavClient, key: &str, version: u64) -> Sidecar {
+    let raw = c
+        .get(
+            &sidecar_path(&object_path("b", key, version)),
+            None,
+            1 << 20,
+        )
+        .await
+        .unwrap()
+        .expect("a sidecar in the copy");
+    serde_json::from_slice(&raw).unwrap()
+}
+
+/// TESTREVIEW27 (offsite.rs:2789): the restore's If-None-Match looked at live versions only, so
+/// a second `POST /admin/offsite/restore` (after a first that reported a failure, say) brought
+/// back every key a client deleted since the first. A key with any version here, a deleted one
+/// too, is newer than the copy: the second run passes over it and writes nothing.
+#[tokio::test]
+async fn a_second_restore_brings_back_no_key_deleted_after_the_first() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let (a, k) = (payload("a", 3_000), payload("k", 5_000));
+    src.put("a", &a, 100);
+    src.put("k", &k, 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("restore-snapshot.db");
+    // the server that took the lost one's place: the first restore puts both keys back
+    let dst = Mem::new();
+    let first = restore_into(&dst, &c, &local).await;
+    assert_eq!(first.get("a"), Some(&Restored::Written));
+    assert_eq!(first.get("k"), Some(&Restored::Written));
+    assert_eq!(stored(&dst, "a"), Some(a.clone()));
+    assert_eq!(stored(&dst, "k"), Some(k.clone()));
+    // a client deletes k; the copy still has it live (no snapshot in the copy knows the delete)
+    let r = dst.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "k".into(),
+        at: 300,
+        if_match: None,
+    });
+    assert_eq!(r, RaftResponse::Deleted { existed: true });
+    assert_eq!(stored(&dst, "k"), None);
+    let versions = dst.db.lock().unwrap().versions("b", "k").unwrap().len();
+    // the operator runs the restore again
+    let second = restore_into(&dst, &c, &local).await;
+    assert_eq!(
+        second.get("k"),
+        Some(&Restored::Newer),
+        "the delete is newer than the copy"
+    );
+    assert_eq!(second.get("a"), Some(&Restored::Newer));
+    assert_eq!(stored(&dst, "k"), None, "the deleted key stays deleted");
+    assert_eq!(stored(&dst, "a"), Some(a));
+    assert_eq!(
+        dst.db.lock().unwrap().versions("b", "k").unwrap().len(),
+        versions,
+        "nothing was written under k"
+    );
+}
+
+/// TESTREVIEW27 (offsite.rs:2609): what a restore puts back, checked byte for byte. The copy is
+/// the copier's own; its snapshot (taken after a delete and a purge, with no copier round after
+/// it) keeps the deleted and the purged key out although their sidecars say live; versions newer
+/// than the snapshot keep what their sidecars say.
+#[tokio::test]
+async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_deleted_one() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let (a1, a2) = (payload("a1", 4_096), payload("a2", 70_000));
+    let (d, p) = (payload("d", 1_500), payload("p", 2_500));
+    src.put("a", &a1, 100);
+    src.put("a", &a2, 101);
+    let vd = src.put("d", &d, 102);
+    let vp = src.put("p", &p, 103);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    // d is deleted, p deleted and purged; the copy's sidecars still say live
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "d".into(),
+        at: 5_000,
+        if_match: None,
+    });
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "p".into(),
+        at: 150,
+        if_match: None,
+    });
+    src.apply(RaftRequest::Retention {
+        at: 6_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 1_000)],
+    });
+    assert!(src
+        .db
+        .lock()
+        .unwrap()
+        .object("b", "p", true)
+        .unwrap()
+        .is_none());
+    assert!(src
+        .db
+        .lock()
+        .unwrap()
+        .object("b", "d", true)
+        .unwrap()
+        .is_some());
+    assert_eq!(sidecar_of(&c, "d", vd).await.deleted_at, None);
+    assert_eq!(sidecar_of(&c, "p", vp).await.deleted_at, None);
+    // the copy's snapshot of that moment
+    let dir = tempfile::tempdir().unwrap();
+    let snap = dir.path().join("snap.db");
+    src.db.lock().unwrap().vacuum_into(&snap).unwrap();
+    let index = *src.index.lock().unwrap();
+    let blake3 = crate::s3d::meta::sm::file_blake3(&snap).unwrap();
+    let verified = VerifiedSnapshot {
+        path: snap,
+        index: Some(index),
+        blake3,
+    };
+    upload_snapshot(&c, &verified, 7_000).await.unwrap();
+    let dst = Mem::new();
+    let got = restore_into(&dst, &c, &dir.path().join("restore-1.db")).await;
+    assert_eq!(
+        got.keys().cloned().collect::<Vec<_>>(),
+        vec!["a".to_string()],
+        "d (deleted) and p (purged) stay out"
+    );
+    assert_eq!(stored(&dst, "a"), Some(a2.clone()), "the newest version");
+    assert_eq!(stored(&dst, "d"), None);
+    assert_eq!(stored(&dst, "p"), None);
+    // versions after the snapshot: n live, x deleted before it was copied
+    let n = payload("n", 9_000);
+    let vn = src.put("n", &n, 7_100);
+    let vx = src.put("x", &payload("x", 800), 7_200);
+    assert!(vn > index && vx > index);
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "x".into(),
+        at: 7_300,
+        if_match: None,
+    });
+    round(&src, &c, &mut st, 8_000).await.unwrap();
+    assert!(sidecar_of(&c, "x", vx).await.deleted_at.is_some());
+    let fresh = Mem::new();
+    let got = restore_into(&fresh, &c, &dir.path().join("restore-2.db")).await;
+    assert_eq!(
+        got.keys().cloned().collect::<Vec<_>>(),
+        vec!["a".to_string(), "n".to_string()]
+    );
+    assert_eq!(stored(&fresh, "a"), Some(a2));
+    assert_eq!(stored(&fresh, "n"), Some(n));
+    for gone in ["d", "p", "x"] {
+        assert_eq!(stored(&fresh, gone), None, "{gone}");
+    }
+}
+
 /// While the target refuses every request, the reported lag grows from the copier's last
 /// success, not only from the versions still to copy: a full or dead target pages even when
 /// little waits. A copier that never succeeded counts from its start. (A round with nothing new

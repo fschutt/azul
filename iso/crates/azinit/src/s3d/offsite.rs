@@ -2784,10 +2784,34 @@ pub fn start_restore(node: &Arc<Node>) -> bool {
     true
 }
 
-/// Writes one key back from the copy, only where the key has no version now (If-None-Match: *):
-/// the endpoint may serve while the restore runs, and a client's newer write must stay. A run
-/// that stopped half way goes on where it was, as the keys it wrote are passed over.
-async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<Restored, String> {
+/// Where a restore writes its keys: this server ([`Node`], through its write path and Raft), or
+/// a test's in-memory metadata.
+trait RestoreTarget: Send + Sync {
+    /// Whether `bucket`/`key` has any version here, live or deleted.
+    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String>;
+    /// Writes `body` (the copy's bytes of `s`, from `path`) as the key's version, only where the
+    /// key has no current version then (If-None-Match: *).
+    fn write(
+        &self,
+        s: &Sidecar,
+        path: &str,
+        body: BodyStream,
+    ) -> impl std::future::Future<Output = Result<Restored, String>> + Send;
+}
+
+/// Writes one key back from the copy, only where the key has no version here at all, live or
+/// deleted: the endpoint may serve while the restore runs, and a client's newer write must stay;
+/// a key a client deleted after a restore put it back (or while this one runs) is newer than the
+/// copy and stays deleted, so a second restore never brings deleted keys back. A run that
+/// stopped half way goes on where it was, as the keys it wrote are passed over.
+async fn restore_one<T: RestoreTarget>(
+    t: &T,
+    dav: &DavClient,
+    s: &Sidecar,
+) -> Result<Restored, String> {
+    if t.has_version(&s.bucket, &s.key)? {
+        return Ok(Restored::Newer);
+    }
     let path = object_path(&s.bucket, &s.key, s.version);
     let body = dav
         .get_stream(&path, s.size)
@@ -2801,79 +2825,118 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<Restor
     } else {
         checked_body(body, s.chunks.clone(), path.clone())
     };
-    // the operator's restore brings back what the drive held, whatever its quota is now
-    let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-    if s.size > super::placed::ONE_ENTRY_BYTES {
-        // more chunks than one Commit entry carries: written and committed in parts, as a
-        // multipart upload is (the object gets the multipart ETag of these parts)
-        let mut body = body;
-        let share = restore_charge(node, s);
-        let r = super::placed::write_in_parts(
+    t.write(s, &path, body).await
+}
+
+/// The restore writes on this server (on the `Arc` the restore holds): the normal write path, the
+/// commit through Raft.
+///
+/// What is left (ST-34): the version check runs on this server's state machine before the
+/// download and again just before the commit is proposed, not inside the commit's apply. A
+/// client's delete committed between that last check and the commit (or not yet applied here,
+/// on a follower) still lets the commit's If-None-Match pass, as the apply looks at live versions
+/// only, and the key comes back. Closing it needs an apply-side condition (no version at all,
+/// deleted ones included) in a new entry variant under the next Raft protocol, never a changed
+/// meaning of an existing one (replicas of two releases would apply it differently).
+impl RestoreTarget for Arc<Node> {
+    fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
+        self.sm
+            .lock()
+            .object(bucket, key, true)
+            .map(|v| v.is_some())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn write(&self, s: &Sidecar, path: &str, body: BodyStream) -> Result<Restored, String> {
+        let node: &Node = self;
+        // the operator's restore brings back what the drive held, whatever its quota is now
+        let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+        if s.size > super::placed::ONE_ENTRY_BYTES {
+            // more chunks than one Commit entry carries: written and committed in parts, as a
+            // multipart upload is (the object gets the multipart ETag of these parts). Its
+            // version check is the one before the download.
+            let mut body = body;
+            let share = restore_charge(node, s);
+            let r = super::placed::write_in_parts(
+                node,
+                share.as_deref(),
+                &s.bucket,
+                &s.key,
+                s.size,
+                s.content_type.clone(),
+                s.user_meta.clone(),
+                quota,
+                &mut body,
+                true,
+            )
+            .await
+            .map_err(|e| format!("{path}: {e}"))?;
+            return match r {
+                RaftResponse::Written { .. } => Ok(Restored::Written),
+                RaftResponse::PreconditionFailed => Ok(Restored::Newer),
+                other => Err(format!("{path}: commit: {other:?}")),
+            };
+        }
+        let written = super::placed::write_body(
             node,
-            share.as_deref(),
             &s.bucket,
-            &s.key,
+            None,
             s.size,
-            s.content_type.clone(),
-            s.user_meta.clone(),
             quota,
-            &mut body,
-            true,
+            body,
+            MAX_OBJECT_SIZE,
+            None,
         )
         .await
-        .map_err(|e| format!("{path}: {e}"))?;
-        return match r {
-            RaftResponse::Written { .. } => Ok(Restored::Written),
-            RaftResponse::PreconditionFailed => Ok(Restored::Newer),
-            other => Err(format!("{path}: commit: {other:?}")),
-        };
-    }
-    let written = super::placed::write_body(
-        node,
-        &s.bucket,
-        None,
-        s.size,
-        quota,
-        body,
-        MAX_OBJECT_SIZE,
-        None,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
-        written.abort(node).await;
-        return Err(format!(
-            "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
-            written.size, written.md5, s.size, s.etag
-        ));
-    }
-    let meta = ObjectMeta {
-        version: 0,
-        size: written.size,
-        // a multipart object keeps its ETag
-        etag: s.etag.clone(),
-        content_type: s.content_type.clone(),
-        user_meta: s.user_meta.clone(),
-        created_at: now(),
-        chunks: written.chunks.clone(),
-        cache_control: s.cache_control.clone(),
-        content_disposition: s.content_disposition.clone(),
-        content_encoding: s.content_encoding.clone(),
-        deleted_at: None,
-    };
-    let share = restore_charge(node, s);
-    let commit = super::s3::charged(
-        share.as_deref(),
-        written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
-    );
-    match node.propose(commit).await {
-        Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
-        // the commit closed the upload session: its chunks go as garbage
-        Ok(RaftResponse::PreconditionFailed) => Ok(Restored::Newer),
-        Ok(other) => Err(format!("commit: {other:?}")),
-        Err(e) => {
+        .map_err(|e| e.to_string())?;
+        if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
             written.abort(node).await;
-            Err(e.to_string())
+            return Err(format!(
+                "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
+                written.size, written.md5, s.size, s.etag
+            ));
+        }
+        // a client may have written or deleted the key while the bytes came: checked again
+        // right before the commit, so the window left is the commit's own (ST-34)
+        match self.has_version(&s.bucket, &s.key) {
+            Ok(false) => {}
+            Ok(true) => {
+                written.abort(node).await;
+                return Ok(Restored::Newer);
+            }
+            Err(e) => {
+                written.abort(node).await;
+                return Err(e);
+            }
+        }
+        let meta = ObjectMeta {
+            version: 0,
+            size: written.size,
+            // a multipart object keeps its ETag
+            etag: s.etag.clone(),
+            content_type: s.content_type.clone(),
+            user_meta: s.user_meta.clone(),
+            created_at: now(),
+            chunks: written.chunks.clone(),
+            cache_control: s.cache_control.clone(),
+            content_disposition: s.content_disposition.clone(),
+            content_encoding: s.content_encoding.clone(),
+            deleted_at: None,
+        };
+        let share = restore_charge(node, s);
+        let commit = super::s3::charged(
+            share.as_deref(),
+            written.put_request(s.bucket.clone(), s.key.clone(), meta, None, true),
+        );
+        match node.propose(commit).await {
+            Ok(RaftResponse::Written { .. }) => Ok(Restored::Written),
+            // the commit closed the upload session: its chunks go as garbage
+            Ok(RaftResponse::PreconditionFailed) => Ok(Restored::Newer),
+            Ok(other) => Err(format!("commit: {other:?}")),
+            Err(e) => {
+                written.abort(node).await;
+                Err(e.to_string())
+            }
         }
     }
 }

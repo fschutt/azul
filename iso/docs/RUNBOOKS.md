@@ -490,7 +490,9 @@ draft. Boot it as `boot.txt` says, `azctl server confirm`, `azctl map apply`, `a
 `azctl offsite restore --node <name> --wait`: every live object of the copy goes through the new
 server's normal write path, in the old block, so the buckets answer at the same endpoint again.
 Objects written within the copier's lag are lost. With more than one server the peers rebuild the
-slot instead of the restore.
+slot instead of the restore. A restore run again (after one that reported failures) passes over
+every key the server has a version of, a deleted one too: a key a client deleted after the first
+run stays deleted (the window left is ST-34 in notes/LEDGER.md).
 
 The replacement forms a new metadata group whose object versions restart (they are its Raft log's
 indexes). So every group copies into a directory of its own in the copy, `groups/<generation>-<id>/`
