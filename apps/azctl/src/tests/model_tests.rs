@@ -54,7 +54,7 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("overflow-up-plan", fixture!("overflow-up-plan.json"), 0),
     ("secrets-rotate-plan", fixture!("secrets-rotate-plan.json"), 0),
     ("secrets-rotate-done", fixture!("secrets-rotate-done.json"), 0),
-    ("issuer-keys-plan", fixture!("issuer-keys-plan.json"), 0),
+    ("secrets-issuer-keys-plan", fixture!("secrets-issuer-keys-plan.json"), 0),
     ("reports-decide-plan", fixture!("reports-decide-plan.json"), 0),
     ("reports-decide-done", fixture!("reports-decide-done.json"), 0),
     ("reports-add-done", fixture!("reports-add-done.json"), 0),
@@ -971,6 +971,47 @@ fn the_next_step_of_a_halfway_run_shows_without_its_command() {
     assert_eq!(next_words("ask the provider; then `azctl block secret-rotate b1`").as_deref(), Some("ask the provider"));
 }
 
+/// TESTREVIEW27 model_tests.rs:945: every fixture file - not only the ones the table above
+/// names; 37 were in no test - reads as a document of the command its file is named after (or
+/// as an error document), never as "no document of this contract", never as a command AzCtl
+/// has no page for; a `-plan` file is a dry run. The test below accepted a fixture that did not
+/// read at all.
+#[test]
+fn every_fixture_file_is_a_document_of_its_command() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).expect("the fixtures") {
+        let path = entry.expect("an entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        let text = std::fs::read_to_string(&path).expect("a fixture");
+        let raw: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let command = raw["command"].as_str().unwrap_or_default().to_string();
+        assert!(
+            !command.is_empty() && stem.starts_with(&command.replace(' ', "-")),
+            "{stem}.json is a document of `{command}`: name it after its command"
+        );
+        match parse(&text, Some(0)) {
+            Parsed::Doc(d) => {
+                assert_eq!(d.head.command.as_deref(), Some(command.as_str()), "{stem}");
+                assert_eq!(d.head.contract, CONTRACT, "{stem}");
+                assert!(!matches!(d.body, Body::Other(_)), "{stem}: read as a command AzCtl has no page for");
+                if let Body::Action(a) = &d.body {
+                    if stem.ends_with("-plan") {
+                        assert!(a.dry_run && !a.done, "{stem}: a plan is a dry run");
+                    }
+                }
+            }
+            Parsed::Error(f) => assert!(!f.kind.is_empty(), "{stem}: an error document names its kind"),
+            Parsed::Bad(why) => panic!("{stem}.json does not read: {why}"),
+        }
+        read += 1;
+    }
+    assert!(read > 150, "{read} fixtures");
+}
+
 /// No document AzCtl reads shows a command to type: every fixture parsed, every word of it.
 #[test]
 fn no_fixture_shows_a_command_to_type_once_read() {
@@ -1051,6 +1092,41 @@ fn the_quick_status_names_the_preset_the_store_and_the_disks() {
     assert_eq!(q.store, "block");
     assert!(!q.hotplug);
     assert_eq!((q.disks_per_node, q.vm_memory_mb), (2, 1024));
+}
+
+/// TESTREVIEW27 model_tests.rs:1028: the GUI's audit model is `#[serde(default)]`, and the test
+/// below feeds it hand-written JSON, so an azctl that renamed `chain` would show a tampered chain
+/// as fine. Here azctl's own document, as the CLI prints it, reads with its broken chain.
+#[test]
+fn azctls_audit_doc_reads_with_its_broken_chain() {
+    let cli = azctl::api::AuditDoc {
+        days: 30,
+        action: None,
+        entries: vec![azctl::api::AuditEntry {
+            at: 1,
+            actor: "felix".into(),
+            action: "block rekey".into(),
+            detail: Some("b1".into()),
+            key_id: Some("op-1a2b".into()),
+        }],
+        truncated: false,
+        chain: "row 7 was changed after it was written".into(),
+    };
+    let mut v = serde_json::to_value(&cli).unwrap();
+    for (k, val) in [
+        ("contract", serde_json::json!(1)),
+        ("command", serde_json::json!("audit")),
+        ("env", serde_json::json!("live")),
+        ("at", serde_json::json!(1)),
+    ] {
+        v[k] = val;
+    }
+    let Body::Audit(a) = doc(&v.to_string()).body else {
+        panic!("not an audit")
+    };
+    assert!(a.chain_broken(), "{a:?}");
+    assert_eq!(a.entries[0].key_id.as_deref(), Some("op-1a2b"));
+    assert_eq!(a.entries.len(), 1);
 }
 
 /// The operator actions name the key that signed each row, and say where the signed chain
