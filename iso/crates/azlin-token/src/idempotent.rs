@@ -93,6 +93,9 @@ pub(crate) enum Guard {
     /// Only while the query (`select 1 from ...`, its arguments) finds a row when the
     /// transaction runs it, after the request's own statements.
     Exists(&'static str, Vec<Value>),
+    /// Only while the check holds before the request's own statements run (what they are about
+    /// to change, as it was read: ARCH27 K2-24).
+    First(Check),
 }
 
 /// How a request's writes ended.
@@ -303,9 +306,12 @@ impl Once {
         let n = before.len();
         let mut tx = Tx::new();
         tx.push(Stmt::new(crate::schema_table("idempotent_answers"), vec![]));
+        if let Guard::First(c) = &guard {
+            tx.check(c.clone(), "the guard of the request");
+        }
         tx.extend(before);
         match guard {
-            Guard::Always => {}
+            Guard::Always | Guard::First(_) => {}
             Guard::Changed => {
                 tx.check(Check::ChangedAny, "the guard of the request");
             }

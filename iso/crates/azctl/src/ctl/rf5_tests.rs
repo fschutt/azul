@@ -522,3 +522,147 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
         assert_eq!(row.bucket.ban_until, Some(5_000));
     });
 }
+
+/// RF5's leases: one holder at a time; a second run is refused while the first holds it, takes
+/// it once the first released it, and takes a crashed run's once its time is up.
+#[test]
+fn rf5_a_lease_has_one_holder_until_it_is_released_or_ends() {
+    use azlin_proto::lease::{self, Taken};
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let db = &ctl.client;
+        let first = match lease::take(db, "bucket-move:d-x", "run-1", 600, 1_000)
+            .await
+            .unwrap()
+        {
+            Taken::Ours(l) => l,
+            other => panic!("{other:?}"),
+        };
+        let second = lease::take(db, "bucket-move:d-x", "run-2", 600, 1_100)
+            .await
+            .unwrap();
+        assert_eq!(
+            second,
+            Taken::Held {
+                holder: "run-1".into(),
+                until: 1_600
+            }
+        );
+        // the holder renews and stays the holder; a check of its own holds, a stranger's not
+        assert!(first.renew(db, 600, 1_500).await.unwrap());
+        let mut tx = Tx::new();
+        tx.check(first.held(1_550), "held");
+        db.commit(&tx).await.unwrap();
+        first.release(db).await.unwrap();
+        let after = lease::take(db, "bucket-move:d-x", "run-2", 600, 1_200)
+            .await
+            .unwrap();
+        assert!(matches!(after, Taken::Ours(_)), "{after:?}");
+        // run-2 crashed: its lease ends, and run-3 takes it then, not before
+        let early = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_700)
+            .await
+            .unwrap();
+        assert!(matches!(early, Taken::Held { .. }), "{early:?}");
+        let late = lease::take(db, "bucket-move:d-x", "run-3", 600, 1_801)
+            .await
+            .unwrap();
+        assert!(matches!(late, Taken::Ours(_)), "{late:?}");
+        // the crashed run's writes under its lease are refused now
+        let mut stale = Tx::new();
+        stale.check(first.held(1_850), "held");
+        assert!(matches!(db.commit(&stale).await, Err(TxError::Refused(_))));
+    });
+}
+
+/// ARCH27 K2-8: a second `bucket move` of a bucket whose move another run holds is refused
+/// before it reads or changes anything.
+#[test]
+fn k2_8_a_second_move_of_one_bucket_is_refused() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let held = ctl
+            .take_lease("bucket-move:d-x", 600)
+            .await
+            .expect("the first run's lease");
+        let second = super::super::fleet::bucket_move(&ctl, "d-x", "b2", false, true).await;
+        let e = second.expect_err("refused");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        held.release().await;
+    });
+}
+
+/// TESTREVIEW27 (fleet.rs:3428): an operator's freeze set while a move ran survives the move's
+/// switch - the switch re-reads the row and changes its block alone.
+#[test]
+fn an_operators_freeze_set_during_a_move_survives_its_switch() {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        let (b2, _) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        // the move read the row before the operator froze it
+        let before = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!before.bucket.read_only);
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        let to = b2.id;
+        let w = ctl
+            .bucket_change_with("d-x", &Tx::new(), |b, _| b.block_id = to)
+            .await
+            .unwrap();
+        assert!(matches!(w, rowsig::BucketWrite::Written { .. }), "{w:?}");
+        let row = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.bucket.block_id, b2.id, "switched");
+        assert_eq!(
+            (row.bucket.read_only, row.bucket.read_only_reason),
+            (true, ReadOnlyWhy::Operator),
+            "the freeze survives the switch"
+        );
+    });
+}
+
+/// ARCH27 K2-9: a token-master generation is written once - a second writer of the same
+/// generation (a second rotation) is refused, and no generation is changed or deleted.
+#[test]
+fn k2_9_a_master_generation_is_written_once() {
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let insert = "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(1, 'A', 0, 'v', 1, 1)";
+        exec(&ctl, insert).await;
+        let again = ctl
+            .client
+            .execute(
+                "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(1, 'B', 0, 'v', 2, 2)",
+                vec![],
+            )
+            .await;
+        assert!(
+            again.is_err(),
+            "the second rotation's generation is refused"
+        );
+        for sql in [
+            "update master_generations set pubkey = 'B' where gen = 1",
+            "delete from master_generations where gen = 1",
+        ] {
+            let r = ctl.client.execute(sql, vec![]).await;
+            assert!(r.is_err(), "{sql}: refused");
+        }
+        let kept = ctl
+            .client
+            .query(
+                "select pubkey from master_generations where gen = 1",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept.first().unwrap().str("pubkey"), "A");
+    });
+}

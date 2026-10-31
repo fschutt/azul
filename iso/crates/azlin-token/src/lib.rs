@@ -1529,6 +1529,12 @@ mod tests {
         /// With [`Scripted::remembering_webhook_ids`]: the `webhook_events` ids it holds, so a
         /// redelivered webhook meets what the first delivery left.
         webhook_ids: Option<Mutex<std::collections::BTreeSet<String>>>,
+        /// [`Scripted::refuse_with`]: the next statement containing the needle is refused with
+        /// the message (a constraint's own words), once.
+        refusals: Mutex<Vec<(&'static str, String)>>,
+        /// [`Scripted::answer_later`]: the needle's statements get no rows the first `n` times,
+        /// then the rows (another writer's row appears between two reads).
+        later: Mutex<Vec<(&'static str, usize, Vec<Row>)>>,
     }
 
     /// How a scripted statement fails.
@@ -1659,6 +1665,44 @@ mod tests {
             None
         }
 
+        /// The next statement containing `needle` is refused with `message` (e.g. SQLite's
+        /// "UNIQUE constraint failed: ..."), once: nothing of it, or of its transaction, written.
+        pub(crate) fn refuse_with(self, needle: &'static str, message: &str) -> Scripted {
+            self.refusals
+                .lock()
+                .unwrap()
+                .push((needle, message.to_string()));
+            self
+        }
+
+        /// The statements containing `needle` find nothing the first `after` times, then `rows`:
+        /// a row another writer made between two reads of one request.
+        pub(crate) fn answer_later(
+            self,
+            needle: &'static str,
+            after: usize,
+            rows: Vec<Row>,
+        ) -> Scripted {
+            self.later.lock().unwrap().push((needle, after, rows));
+            self
+        }
+
+        /// Whether `sql` is refused ([`Scripted::refuse_with`]), without taking it.
+        fn peek_refusal(&self, sql: &str) -> bool {
+            self.refusals
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, _)| sql.contains(n))
+        }
+
+        /// The message `sql` is refused with ([`Scripted::refuse_with`]), taken once.
+        fn refusal(&self, sql: &str) -> Option<String> {
+            let mut list = self.refusals.lock().unwrap();
+            let at = list.iter().position(|(n, _)| sql.contains(n))?;
+            Some(list.remove(at).1)
+        }
+
         /// Every statement containing `needle` is refused ([`Fail::Stmt`]).
         pub(crate) fn fail_containing(self, needle: &'static str) -> Scripted {
             let fault = FailAt {
@@ -1710,8 +1754,24 @@ mod tests {
             if let Some(kept) = self.webhook_ids_result(sql, stmt) {
                 return kept;
             }
-            let found = self.answers.iter().find(|(needle, _)| sql.contains(needle));
-            let Some((_, rows)) = found else {
+            let later = {
+                let mut later = self.later.lock().unwrap();
+                match later.iter_mut().find(|(n, _, _)| sql.contains(n)) {
+                    Some((_, after, _)) if *after > 0 => {
+                        *after -= 1;
+                        return json!({"cols": [], "rows": [], "affected_row_count": 1});
+                    }
+                    Some((_, _, rows)) => Some(rows.clone()),
+                    None => None,
+                }
+            };
+            let found = later.as_ref().or_else(|| {
+                self.answers
+                    .iter()
+                    .find(|(needle, _)| sql.contains(needle))
+                    .map(|(_, rows)| rows)
+            });
+            let Some(rows) = found else {
                 return json!({"cols": [], "rows": [], "affected_row_count": 1});
             };
             let cols: Vec<Value> = match rows.first() {
@@ -1788,6 +1848,13 @@ mod tests {
                         refused = true;
                         continue;
                     }
+                    _ if !control_step(sql) && self.peek_refusal(sql) => {
+                        self.record(&step["stmt"]);
+                        let message = self.refusal(sql).unwrap_or_default();
+                        errors[i] = json!({ "message": message });
+                        refused = true;
+                        continue;
+                    }
                     Some(other) => transport = transport.or(Some(other)),
                     None => {}
                 }
@@ -1825,6 +1892,13 @@ mod tests {
                             Some(Fail::Stmt) => {
                                 self.record(&r["stmt"]);
                                 let error = json!({"message": "scripted failure"});
+                                results.push(json!({"type": "error", "error": error}));
+                                continue;
+                            }
+                            _ if self.peek_refusal(&sql) => {
+                                self.record(&r["stmt"]);
+                                let message = self.refusal(&sql).unwrap_or_default();
+                                let error = json!({ "message": message });
                                 results.push(json!({"type": "error", "error": error}));
                                 continue;
                             }

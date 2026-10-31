@@ -362,3 +362,32 @@ fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
         "no key made: {applied:#?}"
     );
 }
+
+/// TESTREVIEW27 (unpaid_tests.rs:142, ARCH27 K1-1): a refresh past the grace of a drive the
+/// operator froze writes the unpaid hold beneath the operator's - the row keeps the operator's
+/// reason. Before, it overwrote the reason with "unpaid", and a payment then lifted the freeze.
+#[test]
+fn k1_1_a_refresh_past_the_grace_keeps_an_operators_reason() {
+    let mut a = key_answers("active", PERIOD);
+    for (needle, rows) in a.iter_mut() {
+        if *needle == "from buckets where name" {
+            for (col, v) in rows[0].iter_mut() {
+                match *col {
+                    "read_only" => *v = json!(1),
+                    "read_only_reason" => *v = json!("operator"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let (svc, _, sent) = scripted_sent(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let bucket = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update buckets set"))
+        .expect("the unpaid hold is written");
+    assert_eq!(bucket["args"][2]["value"], json!("1"), "{bucket}");
+    assert_eq!(bucket["args"][8]["value"], json!("operator"), "{bucket}");
+}

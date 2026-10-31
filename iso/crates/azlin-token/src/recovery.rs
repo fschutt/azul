@@ -7,7 +7,7 @@
 //! is listed as [`LEGACY_KEY_ID`]; every key registered since is a `recovery_keys` row.
 
 use azlin_contract::IdempotentScope;
-use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt, Value};
+use azlin_proto::hrana::{Check, HranaError, HttpPost, Row, Stmt, Value};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
@@ -439,7 +439,24 @@ pub async fn set_only<H: HttpPost>(
     let label = label_of(&body, KIT_LABEL)?;
     let have = keys_of(svc, &drive).await?;
     let what = format!("recovery:{}:{}", drive.id, given_key(&body));
-    key_consent(svc, &drive, &have, &body, &what, now).await?;
+    let consent = key_consent(svc, &drive, &have, &body, &what, now).await?;
+    // the replacement holds only while what consented is as it was read (ARCH27 K2-24): the
+    // consenting key still the drive's, or - with no key before - still none
+    let guard = match &consent {
+        // the key from before lives in the drive's row
+        Some(k) if k.legacy => Guard::First(Check::Exists(
+            "select 1 from drives where id = ? and recovery_pubkey = ?".into(),
+            args![drive.id.as_str(), k.pubkey.as_str()],
+        )),
+        Some(k) => Guard::First(Check::Exists(
+            "select 1 from recovery_keys where id = ? and drive = ?".into(),
+            args![k.id.as_str(), drive.id.as_str()],
+        )),
+        None => Guard::First(Check::Absent(
+            "select 1 from recovery_keys where drive = ?".into(),
+            args![drive.id.as_str()],
+        )),
+    };
     let master = svc.current_master().await?;
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
@@ -457,13 +474,13 @@ pub async fn set_only<H: HttpPost>(
         status: 200,
         body: answer.clone(),
     };
-    match once
-        .commit(svc, stmts, Guard::Always, vec![], &kept, now)
-        .await?
-    {
+    match once.commit(svc, stmts, guard, vec![], &kept, now).await? {
         Committed::Written(_) => Ok(Response::json(200, answer)),
         Committed::Repeat(kept) => Ok(kept_response(kept)),
-        Committed::GuardFailed => Err(Response::error(503, "try_again", "try the request again")),
+        Committed::GuardFailed => {
+            let why = "the drive's recovery keys changed meanwhile: sign again with a current key";
+            Err(Response::error(503, "try_again", why))
+        }
     }
 }
 
@@ -556,11 +573,11 @@ async fn key_consent<H: HttpPost>(
     body: &J,
     what: &str,
     now: i64,
-) -> Result<(), Response> {
+) -> Result<Option<RecoveryKey>, Response> {
     if have.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    signed_by(svc, drive, body, what, now).await.map(|_| ())
+    signed_by(svc, drive, body, what, now).await.map(Some)
 }
 
 /// The `recovery_pubkey` of a request as sent: what its signature covers.

@@ -326,3 +326,60 @@ fn k2_22_two_reversals_at_once_stop_the_mandate() {
         "the second reversal stops the mandate"
     );
 }
+
+/// TESTREVIEW27 (redeem_tests.rs:277): a voucher that was voided, or redeemed already, adds no
+/// days and is not spent again.
+#[test]
+fn a_voided_or_spent_voucher_adds_no_days() {
+    for column in ["voided", "redeemed"] {
+        let (svc, db) = sqlite_service();
+        let paid = T + 30 * DAY;
+        seed_drive(&db, "active", paid, T);
+        let code = voucher(&db);
+        db.exec(&format!("update vouchers set {column} = 1"));
+        let r = ready(svc.handle(redeem_on_drive(&code), T));
+        assert_eq!(r.status, 400, "{column}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "voucher_invalid", "{column}");
+        assert_eq!(period(&db), paid, "{column}: no days added");
+        assert_eq!(db.count("from idempotent_answers"), 0, "{column}");
+    }
+}
+
+/// TESTREVIEW27 (archive_tests.rs:762, redeem_tests.rs:91): the period arithmetic as the
+/// database runs it. A locked drive's month counts from its old period end and it stays locked;
+/// a lapsed one counts from tomorrow and opens; a paid one adds to its period. A guarded step
+/// that changed nothing writes no log line.
+#[test]
+fn the_period_is_added_by_the_database_as_each_drive_stands() {
+    let tomorrow = T + DAY;
+    let month = 30 * DAY;
+    for (status, was, want, after) in [
+        ("archived", T - 120 * DAY, T - 120 * DAY + month, "archived"),
+        ("read_only", T - 20 * DAY, tomorrow + month, "active"),
+        ("active", T + 10 * DAY, T + 10 * DAY + month, "active"),
+    ] {
+        let (svc, db) = sqlite_service();
+        seed_drive(&db, status, was, T);
+        let add = crate::archive::add_period("d_x", tomorrow, month);
+        ready(svc.db.execute(&add.sql, add.args)).unwrap();
+        assert_eq!(period(&db), want, "{status}");
+        let now = db.column("select status from drives where id = 'd_x'");
+        assert_eq!(now[0].as_deref(), Some(after), "{status}");
+    }
+    // a step guarded by a period that moved changes nothing, and logs nothing
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    let tx = [
+        azlin_proto::hrana::Stmt::new(
+            "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
+            azlin_proto::args!["d_x", T - 21 * DAY],
+        ),
+        crate::archive::logged_if_changed("d_x", T, "read_only", "a stale step"),
+    ];
+    ready(svc.db.transaction(&tx)).unwrap();
+    assert_eq!(
+        db.count("from lockdown_log"),
+        0,
+        "no log line for a step not taken"
+    );
+}

@@ -604,6 +604,67 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
     );
 }
 
+/// TESTREVIEW27 (price_tests.rs:531): two tries of one checkout under one key at the same
+/// moment. The second's lookup finds no kept answer yet, its transaction meets the first's kept
+/// answer (UNIQUE) and writes nothing - no second checkout - and it answers the first's checkout,
+/// not its own.
+#[test]
+fn two_checkouts_under_one_key_at_once_answer_the_first() {
+    use crate::grant_tests::{kept_row, keyed, wrote, KEY};
+    use crate::tests::service_on;
+    let (_, public) = azlin_proto::claim::generate();
+    let order = json!({
+        "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+        "claim_key": azlin_proto::b64(&public),
+    })
+    .to_string();
+    let run = |db: Scripted, now: i64| {
+        let probe = db.probe();
+        let svc = service_on(db);
+        {
+            let mut cfg = svc.cfg.lock().unwrap();
+            let year = cfg.year;
+            for id in tiers::known_tier_ids() {
+                cfg.issuer_keys
+                    .insert(format!("{id}/{year}"), "a key".into());
+            }
+        }
+        let svc = svc.with_prices(prices_cfg());
+        let req = keyed(post("/v1/checkout", &order), KEY);
+        (ready(svc.handle(req, now)), probe)
+    };
+    let (r, first) = run(Scripted::new(priced_answers(&[(decided(1, 0), true)])), T0);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    // the second: nothing kept at its lookup, the first's answer there at its commit
+    let db = Scripted::new(priced_answers(&[(decided(1, 0), true)]))
+        .answer_later("from idempotent_answers where", 1, vec![kept_row(&first)])
+        .refuse_with(
+            "insert into idempotent_answers",
+            "UNIQUE constraint failed: idempotent_answers.scope, idempotent_answers.key_hash, idempotent_answers.caller_hash",
+        );
+    let (again, second) = run(db, T0);
+    assert_eq!(again.status, 201, "{}", body_of(&again));
+    assert_eq!(
+        body_of(&again),
+        body,
+        "the first checkout, not a second one"
+    );
+    assert!(
+        !wrote(&second, "insert into checkouts"),
+        "no second checkout: {:#?}",
+        second.applied()
+    );
+    let refused = second
+        .seen()
+        .iter()
+        .any(|s| s.starts_with("insert into idempotent_answers"));
+    assert!(
+        refused,
+        "the second tried to keep its answer and was refused"
+    );
+}
+
 /// TESTREVIEW27 (price_tests.rs:379, payments.rs:1879; ARCH27 K8-12): an amount voucher on a
 /// drive buys its worth in the drive's tier, read in euros (the voucher's currency): a monthly
 /// price, a twelfth of the year for a tier sold only yearly, and never a price in another
