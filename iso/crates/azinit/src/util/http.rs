@@ -69,7 +69,7 @@ impl Reqwest {
             src = std::error::Error::source(s);
         }
         match self.pinned {
-            Some(end) if super::trust::refused_by_pin(&chain) => {
+            Some(end) if super::trust::refused_by_pin(e) => {
                 super::trust::pin_refused(end);
                 format!("{e}{chain}; {}", end.why())
             }

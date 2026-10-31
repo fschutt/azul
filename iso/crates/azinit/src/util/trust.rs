@@ -35,10 +35,35 @@ impl Pinned {
     }
 }
 
-/// Whether an error (its whole chain, as text) is a certificate that chains to none of the
-/// trusted roots: rustls's `UnknownIssuer`.
-pub fn refused_by_pin(chain: &str) -> bool {
-    chain.contains("UnknownIssuer")
+/// Whether an error is a certificate that chains to none of the trusted roots: rustls's
+/// `UnknownIssuer`, found by its type in the error's source chain (C14, K6), never by the text
+/// of its message. An `io::Error` hides the error it wraps from `source()` (it hands out that
+/// error's own source), so each one is looked into with `get_ref`.
+pub fn refused_by_pin(e: &(dyn std::error::Error + 'static)) -> bool {
+    let unknown_issuer = |x: &(dyn std::error::Error + 'static)| {
+        matches!(
+            x.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer
+            ))
+        )
+    };
+    let mut next = Some(e);
+    while let Some(x) = next {
+        if unknown_issuer(x) {
+            return true;
+        }
+        if let Some(inner) = x
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            if refused_by_pin(inner) {
+                return true;
+            }
+        }
+        next = x.source();
+    }
+    false
 }
 
 /// The `tls_pin` events: at most one an hour per far end, so a node that retries every few
@@ -519,9 +544,53 @@ mod tests {
             .report(Pinned::ControlPlane, 1000 + PIN_REPORT_SECS)
             .is_some());
         assert_eq!(r.last(Pinned::PublicDns), Some(1001));
-        assert!(refused_by_pin("invalid peer certificate: UnknownIssuer"));
-        assert!(!refused_by_pin("invalid peer certificate: Expired"));
-        assert!(!refused_by_pin("connection refused"));
+    }
+
+    /// An error wrapping others, as reqwest and hyper chain theirs.
+    #[derive(Debug)]
+    struct Wrapped(Box<dyn std::error::Error + Send + Sync + 'static>);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("error sending request")
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(self.0.as_ref())
+        }
+    }
+
+    /// C14 (K6): a pin refusal is told by rustls's error type, where the TLS stack puts it: an
+    /// `io::Error` around the rustls error, under the client's own errors. Before the fix it was
+    /// the text "UnknownIssuer" in the chain's messages: another wording (or a message that names
+    /// it) changed the answer.
+    #[test]
+    fn c14_a_pin_refusal_is_told_by_its_type_not_its_text() {
+        let tls = |e: rustls::CertificateError| {
+            Wrapped(Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(e),
+            )))
+        };
+        assert!(refused_by_pin(&tls(
+            rustls::CertificateError::UnknownIssuer
+        )));
+        assert!(refused_by_pin(&Wrapped(Box::new(tls(
+            rustls::CertificateError::UnknownIssuer
+        )))));
+        assert!(!refused_by_pin(&tls(rustls::CertificateError::Expired)));
+        let text_only = Wrapped(Box::new(std::io::Error::other(
+            "invalid peer certificate: UnknownIssuer",
+        )));
+        assert!(
+            !refused_by_pin(&text_only),
+            "C14: a message that names it is no refusal"
+        );
+        assert!(!refused_by_pin(&std::io::Error::other(
+            "connection refused"
+        )));
     }
 
     /// The control plane's client says why a server under another CA is refused, and raises the
