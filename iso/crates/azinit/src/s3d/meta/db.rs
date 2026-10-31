@@ -3200,6 +3200,10 @@ mod request_tests;
 mod page_tests;
 
 #[cfg(test)]
+#[path = "db_apply_golden_tests.rs"]
+mod apply_golden_tests;
+
+#[cfg(test)]
 #[path = "../review27/meta_db.rs"]
 mod review27;
 

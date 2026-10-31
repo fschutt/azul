@@ -1,0 +1,7 @@
+# C06 (ARCH27 RF4 f): what each Raft entry variant's apply does, pinned: the BLAKE3 of its answer
+# and of every table of meta.db after it applied to the same starting state
+# (db_apply_golden_tests.rs). A variant's apply never changes meaning: replicas of two releases
+# would apply it differently. A changed apply is a new variant with a higher protocol.
+# The lines below are printed by the test when they are missing (RAFT27 left them for the first
+# full test run to print; paste them here once, then they hold).
+# name blake3
