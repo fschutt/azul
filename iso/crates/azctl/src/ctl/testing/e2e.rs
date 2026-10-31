@@ -1072,12 +1072,23 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let seen_by_b = || async {
                 let (st, v) = getj(format!("/v1/drives/{b_id}"), Some(b_token.clone())).await?;
                 expect(st == 200, format!("B's own view: {st} {v}"))?;
+                // TESTREVIEW27 (e2e.rs:953): its keys and shares too, not only its period
+                let (st, shares) =
+                    getj(format!("/v1/drives/{b_id}/shares"), Some(b_token.clone())).await?;
+                expect(st == 200, format!("B's own shares: {st} {shares}"))?;
                 Ok::<Value, String>(json!({
                     "period_until": v["period_until"],
                     "members": v["members"],
                     "status": v["status"],
+                    "keys": v["keys"],
+                    "recovery": v["recovery_keys"],
+                    "shares": shares,
                 }))
             };
+            // the positive control: A's token is good right now, on A's own drive
+            let a_id = a["drive"]["id"].as_str().unwrap_or("").to_string();
+            let (st, own) = getj(format!("/v1/drives/{a_id}"), Some(a_token.clone())).await?;
+            expect(st == 200, format!("A's token on A's own drive: {st} {own}"))?;
             let before = seen_by_b().await?;
             let as_of = azlin_proto::time::rfc3339((t.now)() - 60);
             let tried: Vec<(&str, String, Value)> = vec![
