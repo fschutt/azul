@@ -249,3 +249,83 @@ fn a_node_refuses_a_successor_map_that_burns_in_a_disk_with_data() {
     let report = s.judge(&keys, &[key.sign(&drain).unwrap()], T0);
     assert_eq!(report.took, Some(2), "{:?}", report.refused);
 }
+
+/// K5-6: a cached map file that exists but does not read is not "no map yet". Read as absent,
+/// the node forgot the newest epoch it took and accepted an older map Turso still lists (a
+/// restored database). The start stops on it instead.
+#[test]
+fn k5_6_a_map_file_that_does_not_read_is_listed_not_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(3, &key);
+    let keys = vec![key.root_row(T0)];
+    let rows: Vec<MapRow> = maps.iter().map(|(_, r)| r.clone()).collect();
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(s.judge(&keys, &rows, T0).took, Some(3), "setup");
+    assert!(s.unreadable_state().is_empty(), "setup: everything reads");
+    drop(s);
+    // the file is damaged: a bad sector, a half-written copy
+    std::fs::write(dir.path().join(MAP_FILE), b"{\"row\": tru").unwrap();
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    let bad = s.unreadable_state();
+    assert_eq!(
+        bad.len(),
+        1,
+        "K5-6: an unreadable map file reads as no map: {bad:?}"
+    );
+    assert!(bad[0].contains(MAP_FILE), "{bad:?}");
+    // the hazard the start stops on: with the memory gone an older epoch would be taken
+    assert_eq!(s.memory(), None);
+}
+
+/// K5-6: map pins that exist but do not read are not "nothing pinned". Read as empty, a dev
+/// build trusted the first root it saw again, so a Turso writer could pick the key that signs
+/// the maps. Now no key is trusted until they read, and they are never written over.
+#[test]
+fn k5_6_map_pins_that_do_not_read_trust_no_new_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(1, &key);
+    let s = MapState::load("eu1", Vec::new(), true, Some(dir.path().to_path_buf()));
+    assert_eq!(
+        s.judge(&[key.root_row(T0)], &[maps[0].1.clone()], T0).took,
+        Some(1),
+        "setup: the first key is pinned"
+    );
+    drop(s);
+    // only the pins remain, and they do not read
+    std::fs::remove_file(dir.path().join(MAP_FILE)).unwrap();
+    let _ = std::fs::remove_file(dir.path().join(MAP_KEYS_FILE));
+    std::fs::write(dir.path().join(MAP_PINS_FILE), b"not json").unwrap();
+    let s = MapState::load("eu1", Vec::new(), true, Some(dir.path().to_path_buf()));
+    assert_eq!(
+        s.unreadable_state().len(),
+        1,
+        "K5-6: unreadable pins are not listed"
+    );
+    let other = MapKey::generate(0);
+    let r = s.judge(
+        &[other.root_row(T0)],
+        &[other.sign(&maps[0].0).unwrap()],
+        T0,
+    );
+    assert_eq!(
+        r.took, None,
+        "K5-6: unreadable pins let another root be trusted on first use"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join(MAP_PINS_FILE)).unwrap(),
+        b"not json",
+        "the unreadable pins were written over"
+    );
+}

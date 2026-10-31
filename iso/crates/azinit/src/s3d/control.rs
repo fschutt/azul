@@ -26,6 +26,7 @@ use azlin_proto::creds::{self, EpochSecret};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::{ed, BoxKey};
 use azlin_proto::master::{self, AccessKeyFields, GenerationRow, Pin, Trust};
+use azlin_proto::outcome::Read;
 use azlin_proto::rowsig::{self, Sticky};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -187,17 +188,23 @@ pub const STICKY_FILE: &str = "control-sticky.json";
 /// cannot undo a rotation.
 pub const REMEMBERED_FILE: &str = "master-generations.json";
 
-fn load_remembered(p: &Path) -> Vec<GenerationRow> {
-    let Ok(bytes) = std::fs::read(p) else {
-        return Vec::new();
-    };
-    match serde_json::from_slice::<Vec<GenerationRow>>(&bytes) {
-        Ok(rows) => rows,
-        Err(e) => {
-            log::error!(target: "azlin::master_trust", "{}: {e}; the generations Turso lists count alone", p.display());
-            Vec::new()
-        }
+/// A JSON state file the node must not forget (K5-6): absent when it is not there (a first start,
+/// a new state home), failed when it does not read or decode. Never read as empty on a doubt: an
+/// empty sticky file forgets every revocation and the newest row versions, an empty generation
+/// list undoes rotations, an empty map memory takes an older epoch.
+pub(crate) fn read_json_state<T: for<'de> Deserialize<'de>>(p: &Path) -> Read<T> {
+    match std::fs::read(p) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(v) => Read::Found(v),
+            Err(e) => Read::Failed(format!("{}: {e}", p.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Absent,
+        Err(e) => Read::Failed(format!("{}: {e}", p.display())),
     }
+}
+
+fn load_remembered(p: &Path) -> Read<Vec<GenerationRow>> {
+    read_json_state(p)
 }
 
 fn save_remembered(p: &Path, rows: &[GenerationRow]) {
@@ -213,14 +220,8 @@ fn save_remembered(p: &Path, rows: &[GenerationRow]) {
 /// them.
 pub const TEST_BUCKET_PREFIX: &str = "s3t-";
 
-fn load_sticky(p: &Path) -> Sticky {
-    let Ok(bytes) = std::fs::read(p) else {
-        return Sticky::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-        log::warn!(target: "azlin::control_cache", "{}: unreadable ({e})", p.display());
-        Sticky::default()
-    })
+fn load_sticky(p: &Path) -> Read<Sticky> {
+    read_json_state(p)
 }
 
 fn save_sticky(p: &Path, sticky: &Sticky) {
@@ -241,17 +242,8 @@ struct PinsFile {
     pins: Vec<Pin>,
 }
 
-fn load_pins(p: &Path) -> Vec<Pin> {
-    let Ok(bytes) = std::fs::read(p) else {
-        return Vec::new();
-    };
-    match serde_json::from_slice::<PinsFile>(&bytes) {
-        Ok(f) => f.pins,
-        Err(e) => {
-            log::warn!(target: "azlin::master_trust", "{}: unreadable ({e}); trusting on first use again", p.display());
-            Vec::new()
-        }
-    }
+fn load_pins(p: &Path) -> Read<Vec<Pin>> {
+    read_json_state::<PinsFile>(p).map(|f| f.pins)
 }
 
 fn save_pins(p: &Path, pins: &[Pin]) {
@@ -326,6 +318,8 @@ pub struct Control {
     removed: std::sync::atomic::AtomicBool,
     /// The cluster map, read after every control poll ([`super::map`]); None in tests.
     map: Option<Arc<super::map::MapState>>,
+    /// State files that did not read at the start ([`Control::unreadable_state`]).
+    unreadable: std::sync::Mutex<Vec<String>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -366,7 +360,16 @@ impl Control {
             overlap: master::DEFAULT_OVERLAP_SECS,
         };
         let sticky_path = cache_path.as_ref().map(|p| p.with_file_name(STICKY_FILE));
-        let sticky = sticky_path.as_deref().map(load_sticky).unwrap_or_default();
+        let mut unreadable = Vec::new();
+        // absent: a first start; unreadable: recorded, and s3d does not start (K5-6)
+        let sticky = match sticky_path.as_deref().map(load_sticky) {
+            Some(Read::Found(s)) => s,
+            None | Some(Read::Absent) => Sticky::default(),
+            Some(Read::Failed(e)) => {
+                unreadable.push(e);
+                Sticky::default()
+            }
+        };
         Control {
             node_id,
             client,
@@ -385,7 +388,31 @@ impl Control {
             sticky_path,
             removed: std::sync::atomic::AtomicBool::new(false),
             map: None,
+            unreadable: std::sync::Mutex::new(unreadable),
         }
+    }
+
+    /// The state files that exist but did not read or decode (K5-6): the sticky rows, the
+    /// remembered generations, the pins. s3d does not start while any is listed. Read as empty,
+    /// they forgot every signed revocation and the newest row versions (a Turso writer could
+    /// replay older rows or undo revocations), undid rotations, or trusted on first use again.
+    pub fn unreadable_state(&self) -> Vec<String> {
+        let mut out = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let cfg = self
+            .trust_cfg
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let (Some(p), true) = (&cfg.pins_path, cfg.anchors.is_empty()) {
+            if let Read::Failed(e) = load_pins(p) {
+                out.push(e);
+            }
+        }
+        out
     }
 
     /// Reads the cluster map with every control poll.
@@ -441,7 +468,18 @@ impl Control {
     /// overlap.
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
         if let Some(p) = &pins_path {
-            let rows = load_remembered(&p.with_file_name(REMEMBERED_FILE));
+            let rows = match load_remembered(&p.with_file_name(REMEMBERED_FILE)) {
+                Read::Found(rows) => rows,
+                Read::Absent => Vec::new(),
+                // recorded: s3d does not start (K5-6)
+                Read::Failed(e) => {
+                    self.unreadable
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(e);
+                    Vec::new()
+                }
+            };
             *self.remembered.write().unwrap_or_else(|e| e.into_inner()) = rows;
         }
         let allow_tofu = self
@@ -651,7 +689,19 @@ impl Control {
             .clone();
         let pins = match (&cfg.pins_path, cfg.anchors.is_empty()) {
             (Some(p), true) => load_pins(p),
-            _ => Vec::new(),
+            _ => Read::Absent,
+        };
+        // K5-6: pins that do not read are not "none pinned": no trust on first use again (a Turso
+        // writer would pick the root), nothing is trusted until they read
+        let (pins, allow_tofu) = match pins {
+            Read::Found(p) => (p, cfg.allow_tofu),
+            Read::Absent => (Vec::new(), cfg.allow_tofu),
+            Read::Failed(e) => {
+                self.log_once(format!(
+                    "{e}: the pins do not read; no generation is trusted"
+                ));
+                (Vec::new(), false)
+            }
         };
         // Turso's rows plus every row this node trusted before.
         let remembered = self
@@ -660,7 +710,7 @@ impl Control {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let merged = master::merge_remembered(&remembered, gens);
-        let trust = master::evaluate_with(&cfg.anchors, &pins, &merged, cfg.allow_tofu);
+        let trust = master::evaluate_with(&cfg.anchors, &pins, &merged, allow_tofu);
         // what to remember from now on: the rows this evaluation trusted, anchored or not
         let keep = trust.rows_to_remember(&merged);
         if !keep.is_empty() && keep != remembered {
@@ -2019,6 +2069,45 @@ mod tests {
             .secret
             .expose_owned();
         assert_eq!(outside, own);
+    }
+
+    /// K5-6: the sticky rows (signed revocations, revoked keys, link blocks, the newest row
+    /// versions) and the remembered generations are files the node must not forget. One that
+    /// exists but does not read was read as empty before the fix: a Turso writer could replay
+    /// older rows or undo revocations. Now it is listed, and s3d does not start on it.
+    #[test]
+    fn k5_6_sticky_and_remembered_files_that_do_not_read_are_listed_not_emptied() {
+        let f = fx();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("control-cache.json");
+        let pins = dir.path().join(PINS_FILE);
+        let box_secret = || BoxKey(f.seed.box_secret());
+        let poll = Duration::from_secs(10);
+        let fresh = Control::new(1, None, Some(cache.clone()), box_secret(), poll, 86_400)
+            .with_trust(Vec::new(), Some(pins.clone()), master::DEFAULT_OVERLAP_SECS);
+        assert!(
+            fresh.unreadable_state().is_empty(),
+            "setup: a first start (no files) starts"
+        );
+        std::fs::write(dir.path().join(STICKY_FILE), b"{\"revoked\": [").unwrap();
+        std::fs::write(dir.path().join(REMEMBERED_FILE), b"\xff\xfe").unwrap();
+        let c = Control::new(1, None, Some(cache), box_secret(), poll, 86_400).with_trust(
+            Vec::new(),
+            Some(pins.clone()),
+            master::DEFAULT_OVERLAP_SECS,
+        );
+        let bad = c.unreadable_state();
+        assert!(
+            bad.iter().any(|e| e.contains(STICKY_FILE)),
+            "K5-6: an unreadable sticky file reads as empty: {bad:?}"
+        );
+        assert!(
+            bad.iter().any(|e| e.contains(REMEMBERED_FILE)),
+            "K5-6: unreadable remembered generations read as none: {bad:?}"
+        );
+        // pins that do not read are listed too (trust on first use again otherwise)
+        std::fs::write(&pins, b"[").unwrap();
+        assert!(c.unreadable_state().iter().any(|e| e.contains(PINS_FILE)));
     }
 
     #[test]

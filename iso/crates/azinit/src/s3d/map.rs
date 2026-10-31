@@ -24,11 +24,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use azlin_proto::args;
 use azlin_proto::control::rows;
 use azlin_proto::master::{self, GenerationRow, Pin, Trust};
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::sign::{self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_ROWS};
 use azlin_proto::placement::ClusterMap;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::control::read_json_state;
 use crate::util::http::ControlClient;
 
 /// The map this node took last and its memory, on the first data disk.
@@ -105,17 +107,8 @@ pub struct MapState {
     logged: Mutex<HashSet<String>>,
     /// The last poll, for `/admin/status`.
     last: RwLock<PollReport>,
-}
-
-fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
-    let bytes = std::fs::read(p).ok()?;
-    match serde_json::from_slice(&bytes) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            log::error!(target: "azlin::map", "{}: unreadable ({e})", p.display());
-            None
-        }
-    }
+    /// Files that exist but did not read at the start ([`MapState::unreadable_state`]).
+    unreadable: Vec<String>,
 }
 
 fn write_json<T: Serialize>(p: &Path, v: &T) {
@@ -169,8 +162,19 @@ impl MapState {
     ) -> MapState {
         let mut current = None;
         let mut remembered = Vec::new();
+        let mut unreadable = Vec::new();
         if let Some(d) = &dir {
-            if let Some(f) = read_json::<MapFile>(&d.join(MAP_FILE)) {
+            // K5-6: a map file that does not read is not "no map yet": its memory of the newest
+            // epoch would be lost and an older map taken. Recorded; s3d does not start.
+            let file = match read_json_state::<MapFile>(&d.join(MAP_FILE)) {
+                Read::Found(f) => Some(f),
+                Read::Absent => None,
+                Read::Failed(e) => {
+                    unreadable.push(e);
+                    None
+                }
+            };
+            if let Some(f) = file {
                 match f.row.parse() {
                     Ok(map)
                         if sign::map_hash_hex(&map) == f.memory.hash
@@ -206,8 +210,15 @@ impl MapState {
                     }
                 }
             }
-            remembered =
-                read_json::<Vec<GenerationRow>>(&d.join(MAP_KEYS_FILE)).unwrap_or_default();
+            remembered = match read_json_state::<Vec<GenerationRow>>(&d.join(MAP_KEYS_FILE)) {
+                Read::Found(rows) => rows,
+                Read::Absent => Vec::new(),
+                // recorded: s3d does not start (K5-6)
+                Read::Failed(e) => {
+                    unreadable.push(e);
+                    Vec::new()
+                }
+            };
         }
         MapState {
             cluster: cluster.to_string(),
@@ -218,7 +229,18 @@ impl MapState {
             remembered: RwLock::new(remembered),
             logged: Mutex::new(HashSet::new()),
             last: RwLock::new(PollReport::default()),
+            unreadable,
         }
+    }
+
+    /// The map files that exist but did not read or decode at the start (K5-6), and the pins when
+    /// they do not read now. s3d does not start while any is listed.
+    pub fn unreadable_state(&self) -> Vec<String> {
+        let mut out = self.unreadable.clone();
+        if let Read::Failed(e) = self.pins() {
+            out.push(e);
+        }
+        out
     }
 
     /// The map in use; None before the first good map (or when only its memory survived).
@@ -237,15 +259,14 @@ impl MapState {
         c.as_ref().map(|c| c.memory.clone())
     }
 
-    fn pins(&self) -> Vec<Pin> {
+    fn pins(&self) -> Read<Vec<Pin>> {
         if !self.anchors.is_empty() {
-            return Vec::new();
+            return Read::Absent;
         }
-        self.dir
-            .as_ref()
-            .and_then(|d| read_json::<PinsFile>(&d.join(MAP_PINS_FILE)))
-            .map(|f| f.pins)
-            .unwrap_or_default()
+        match &self.dir {
+            Some(d) => read_json_state::<PinsFile>(&d.join(MAP_PINS_FILE)).map(|f| f.pins),
+            None => Read::Absent,
+        }
     }
 
     /// The map keys this node trusts, given Turso's `map_keys` rows; remembers what it trusted.
@@ -256,8 +277,17 @@ impl MapState {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let merged = master::merge_remembered(&remembered, rows);
-        let pins = self.pins();
-        let trust = sign::key_trust(&self.anchors, &pins, &merged, self.allow_tofu);
+        // K5-6: pins that do not read are not "none pinned": no trust on first use again,
+        // nothing is trusted until they read (and they are never written over meanwhile)
+        let (pins, allow_tofu) = match self.pins() {
+            Read::Found(p) => (p, self.allow_tofu),
+            Read::Absent => (Vec::new(), self.allow_tofu),
+            Read::Failed(e) => {
+                log::error!(target: "azlin::map", "{e}: the map pins do not read; no map key is trusted");
+                (Vec::new(), false)
+            }
+        };
+        let trust = sign::key_trust(&self.anchors, &pins, &merged, allow_tofu);
         let keep = sign::keys_to_remember(&trust, &merged);
         if let Some(d) = &self.dir {
             if !keep.is_empty() && keep != remembered {

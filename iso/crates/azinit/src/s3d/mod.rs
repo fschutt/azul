@@ -1549,6 +1549,22 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         map::anchors(&cfg.map.keys),
         Some(home.dir().to_path_buf()),
     )));
+    // K5-6: a state file that exists but does not read is never taken as empty (forgotten
+    // revocations, rotations undone, an older map epoch accepted). The node does not start; the
+    // operator restores or removes the file (rescue boot), knowing what is forgotten.
+    let unreadable = state_unreadable(&control);
+    if !unreadable.is_empty() {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "state the node must not forget does not read: {}; s3d does not start",
+            unreadable.join("; ")
+        );
+        anyhow::bail!(
+            "state the node must not forget does not read: {}",
+            unreadable.join("; ")
+        );
+    }
     let control = Arc::new(control);
     control.start().await;
     // the node's certificate from its identity key: the cluster port's mutual TLS and the admin
@@ -1989,6 +2005,15 @@ fn is_mount_point(p: &std::path::Path) -> bool {
 
 /// The node's state home: the disk that holds its metadata (`meta/`'s parent: the SSD, or the data
 /// disk whose `meta/` is the group's), placed by what the disks hold (`placed::meta_paths`).
+/// The control and map state files that exist but did not read or decode (K5-6).
+pub(crate) fn state_unreadable(control: &Control) -> Vec<String> {
+    let mut out = control.unreadable_state();
+    if let Some(m) = control.map() {
+        out.extend(m.unreadable_state());
+    }
+    out
+}
+
 fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<PathBuf> {
     meta.dir
         .parent()
