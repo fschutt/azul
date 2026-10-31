@@ -249,6 +249,48 @@ fn k3_1_an_unban_after_the_grace_whose_bucket_write_failed_clears_the_deletion_w
     assert_eq!(one(&db, "select ban_until from drives where id = 'd_x'"), None);
 }
 
+/// TESTREVIEW27 (archive_tests.rs:898, :490): an archived drive whose token families were all
+/// forgotten (the retention drops an unpaid drive's idle families after 120 days) comes back with
+/// its recovery code alone, end to end on Turso's SQL. The recovery-key lockdown makes a pending
+/// family and answers its token; while the 48 h notice runs that token gets no archive challenge
+/// (the lockdown can still be called off); once the notice ends and the family is handed over as
+/// the owner's, the same token gets the challenge - the proof and the payment follow (the
+/// archive tests). Before, the test stopped at the scripted hand-over.
+#[test]
+fn an_archived_drive_without_families_gets_its_archive_challenge_through_its_recovery_code() {
+    let (svc, db) = locked_drive();
+    db.exec("delete from drive_tokens");
+    let kit = key(3);
+    db.exec(&recovery_key("rk_kit", &kit, "kit"));
+    let nonce = "nonce-0123456789abcdef";
+    let sig = azlin_proto::keys::ed::sign_b64(&kit, format!("lockdown:d_x:{nonce}").as_bytes());
+    let body = json!({"nonce": nonce, "signature": sig}).to_string();
+    let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    let token = body_of(&r)["drive_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(token.starts_with("dt_"), "the pending family's token: {}", body_of(&r));
+    let challenge = |at: i64| {
+        let req = crate::Request {
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            ..post("/v1/drives/d_x/archive/challenge", "{}")
+        };
+        ready(svc.handle(req, at))
+    };
+    let r = challenge(T + 60);
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "lockdown_pending");
+    ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("handed over");
+    let member = one(&db, "select member from drive_tokens where revoked_at is null");
+    assert_eq!(member.as_deref(), Some("owner"), "the pending family is the owner's");
+    let r = challenge(T + 3 * DAY + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let c = body_of(&r)["challenge"].as_str().unwrap_or_default().to_string();
+    assert!(c.starts_with("ac1.d_x."), "{c}");
+}
+
 /// ARCH27 K2-16, a kept answer's found-means-repeat branch (TESTREVIEW27 redeem_tests.rs:428):
 /// a voucher redeemed under an idempotency key whose transaction went in but whose answer was
 /// lost finds its own kept answer and answers as written - the days added once, the voucher spent

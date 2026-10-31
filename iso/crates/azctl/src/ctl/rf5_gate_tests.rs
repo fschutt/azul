@@ -37,7 +37,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         what: "a token-master generation is written once, never replaced (K2-9)",
-        needles: &["or replace into master_generations"],
+        needles: &["replace into master_generations"],
         helpers: &[],
     },
     Rule {
@@ -105,6 +105,54 @@ fn without_tests(text: &str) -> String {
     out
 }
 
+/// `text` as the gate reads it, with the line each byte came from: lower case, a string's line
+/// continuation (`\` and its line break) taken out, every run of white space one space, none
+/// before `(`. So `INSERT INTO webhook_events (` reads `insert into webhook_events(`, also when
+/// the code splits it over lines (TESTREVIEW27 rf5_gate_tests.rs:20: a needle was matched as
+/// written, and `into webhook_events (` passed `into webhook_events(`).
+fn normalized(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut lines = Vec::new();
+    let mut line = 1;
+    let mut space = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        if c.is_whitespace() {
+            if c == '\n' {
+                line += 1;
+            }
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() && c != '(' {
+            out.push(' ');
+            lines.push(line);
+        }
+        space = false;
+        for l in c.to_lowercase() {
+            let before = out.len();
+            out.push(l);
+            lines.extend(std::iter::repeat(line).take(out.len() - before));
+        }
+    }
+    (out, lines)
+}
+
+/// The lines (from 1) of `text` where `needle` is written, as [`normalized`] reads both.
+fn hits(text: &str, needle: &str) -> Vec<usize> {
+    let (read, lines) = normalized(text);
+    let (needle, _) = normalized(needle);
+    let mut found: Vec<usize> = read
+        .match_indices(needle.as_str())
+        .map(|(at, _)| lines[at])
+        .collect();
+    found.dedup();
+    found
+}
+
 #[test]
 fn rf5_gate_no_control_database_write_bypasses_its_helper() {
     let root = crates_dir();
@@ -127,14 +175,20 @@ fn rf5_gate_no_control_database_write_bypasses_its_helper() {
             .to_string_lossy()
             .replace('\\', "/");
         let text = without_tests(&std::fs::read_to_string(f).unwrap());
+        let source: Vec<&str> = text.lines().collect();
         for (i, rule) in RULES.iter().enumerate() {
-            for (n, line) in text.lines().enumerate() {
-                if !rule.needles.iter().any(|needle| line.contains(needle)) {
-                    continue;
-                }
+            let mut at: Vec<usize> = rule
+                .needles
+                .iter()
+                .flat_map(|needle| hits(&text, needle))
+                .collect();
+            at.sort_unstable();
+            at.dedup();
+            for n in at {
                 seen[i] += 1;
                 if !rule.helpers.contains(&rel.as_str()) {
-                    bypasses.push(format!("{rel}:{}: {} ({})", n + 1, line.trim(), rule.what));
+                    let line = source.get(n - 1).map_or("", |l| l.trim());
+                    bypasses.push(format!("{rel}:{n}: {line} ({})", rule.what));
                 }
             }
         }
@@ -165,4 +219,43 @@ fn rf5_gate_reads_code_and_leaves_out_test_modules() {
     assert!(!kept.contains("fn helper()"), "{kept}");
     assert!(!kept.contains("fn t()"), "{kept}");
     assert_eq!(kept.matches("update buckets set").count(), 1);
+}
+
+/// TESTREVIEW27 (rf5_gate_tests.rs:20, :151, P1): every needle of every rule is found in a line
+/// planted for it, written each way code may write it - as is, in capitals, with a space before
+/// `(`, with two spaces, and split over two lines by a string's continuation - not only one
+/// needle per rule; and a statement of another kind is no hit.
+#[test]
+fn rf5_gate_finds_every_needle_however_it_is_written() {
+    for rule in RULES {
+        for needle in rule.needles {
+            let variants = [
+                needle.to_string(),
+                needle.to_uppercase(),
+                needle.replace('(', " ("),
+                needle.replacen(' ', "  ", 1),
+                needle.replacen(' ', " \\\n            ", 1),
+            ];
+            for v in variants {
+                let src = format!("fn planted() {{\n    let sql = \"{v} x\";\n}}\n");
+                assert_eq!(
+                    hits(&src, needle),
+                    vec![2],
+                    "{needle}: not found in {src:?} ({})",
+                    rule.what
+                );
+            }
+        }
+    }
+    for other in [
+        "let q = \"select * from webhook_events where event_id = ?\";",
+        "let q = \"update buckets_stats set n = 1\";",
+        "let q = \"select gen from master_generations\";",
+    ] {
+        for rule in RULES {
+            for needle in rule.needles {
+                assert!(hits(other, needle).is_empty(), "{needle} in {other}");
+            }
+        }
+    }
 }
