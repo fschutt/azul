@@ -45,35 +45,50 @@ async fn faults(cx: &Ctx, f: Value) -> Result<(), String> {
     }
 }
 
-/// The mock's state: certificates issued, orders, TXT records.
-async fn mock_state(cx: &Ctx) -> Value {
-    match cx.target.http.get(mock_url("/mock/state")).send().await {
-        Ok(r) => r.json().await.unwrap_or(Value::Null),
-        Err(_) => Value::Null,
-    }
+/// What the harness reads of the mock's state.
+#[derive(Debug, serde::Deserialize)]
+struct MockState {
+    /// Certificates issued.
+    issued: u64,
+    /// TXT records left in the challenge zone.
+    records: Vec<Value>,
 }
 
-/// `tls_node_certs` by node: the end entity's SHA-256 (hex) and `not_after`.
-async fn cert_rows(ctl: &Ctl) -> BTreeMap<i64, (String, i64)> {
-    let mut out = BTreeMap::new();
-    let Ok(rows) = ctl
+/// The mock's state; an error when it does not answer or its answer does not read (a mock that
+/// did not answer left no record behind and issued nothing, RF11).
+async fn mock_state(cx: &Ctx) -> Result<MockState, String> {
+    let r = cx
+        .target
+        .http
+        .get(mock_url("/mock/state"))
+        .send()
+        .await
+        .map_err(|e| format!("the mock CA: {e}"))?;
+    r.json()
+        .await
+        .map_err(|e| format!("the mock CA's state: {e}"))
+}
+
+/// `tls_node_certs` by node: the end entity's SHA-256 (hex) and `not_after`; an error when
+/// Turso does not answer or a row holds no certificate.
+async fn cert_rows(ctl: &Ctl) -> Result<BTreeMap<i64, (String, i64)>, String> {
+    let rows = ctl
         .client
         .query(
             "select node_id, cert_pem, not_after from tls_node_certs",
             vec![],
         )
         .await
-    else {
-        return out;
-    };
+        .map_err(|e| format!("tls_node_certs: {e}"))?;
+    let mut out = BTreeMap::new();
     for r in rows.iter() {
         let der = azlin_proto::der::pem_blocks(&r.str("cert_pem"), "CERTIFICATE")
             .and_then(|b| b.into_iter().next())
-            .unwrap_or_default();
+            .ok_or_else(|| format!("node {}: a row without a certificate", r.i64("node_id")))?;
         let fp = azlin_proto::hex(&azlin_proto::sha256(&der));
         out.insert(r.i64("node_id"), (fp, r.i64("not_after")));
     }
-    out
+    Ok(out)
 }
 
 /// A node's `acme_orders` row: phase, transient attempts, error; none without one. A read that
@@ -155,13 +170,11 @@ async fn said_once(ctl: &Ctl, t: i64, secs: u64) -> Result<String, String> {
     }
 }
 
-/// The fingerprint of the certificate a node serves as its own, from `/admin/status`.
-async fn served_own(n: &DevNode) -> Option<String> {
-    let st = dh::admin_json(n, "/admin/status").await;
-    let own = &st["tls"]["own"];
-    (own["loaded"] == true)
-        .then(|| own["fingerprint"].as_str().map(String::from))
-        .flatten()
+/// The fingerprint of the certificate a node serves as its own, from `/admin/status`; None
+/// while it serves none; an error when the node does not answer.
+async fn served_own(n: &DevNode) -> Result<Option<String>, String> {
+    let own = dh::node_status(n).await?.tls.own;
+    Ok(own.fingerprint.filter(|_| own.loaded))
 }
 
 /// Polls `check` every second for up to `secs`: its last answer.
@@ -182,12 +195,12 @@ where
 
 /// Every node has its own certificate in Turso and serves it.
 async fn every_node_served(cx: &Ctx, ctl: &Ctl) -> Result<String, String> {
-    let rows = cert_rows(ctl).await;
+    let rows = cert_rows(ctl).await?;
     for n in &cx.dev.nodes {
         let Some((fp, _)) = rows.get(&n.id) else {
             return Err(format!("{}: no row in tls_node_certs yet", n.name));
         };
-        match served_own(n).await {
+        match served_own(n).await? {
             Some(s) if s == *fp => {}
             Some(_) => {
                 return Err(format!(
@@ -221,7 +234,7 @@ async fn make_due(ctl: &Ctl, id: i64) -> Result<(), String> {
 /// done.
 async fn renewed(ctl: &Ctl, id: i64, secs: u64) -> Result<String, String> {
     within(secs, || async {
-        let rows = cert_rows(ctl).await;
+        let rows = cert_rows(ctl).await?;
         let fresh = rows
             .get(&id)
             .is_some_and(|(_, na)| *na > azinit::util::now() + 80 * DAY);
@@ -284,10 +297,13 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
             "no order failed and the token server reported no renewal error",
             || async {
                 for n in &cx.dev.nodes {
-                    if let Some((phase, _, err)) = order_row(&ctl, n.id).await? {
-                        if phase == "failed" {
+                    // every node ordered (a node without an order had nothing to fail)
+                    match order_row(&ctl, n.id).await? {
+                        Some((phase, _, err)) if phase == "failed" => {
                             return Err(format!("{}: {err:?}", n.name));
                         }
+                        Some(_) => {}
+                        None => return Err(format!("{}: no order", n.name)),
                     }
                 }
                 match renew_errors(&ctl, t0).await? {
@@ -304,11 +320,15 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
         .run(
             "a certificate two thirds through its life is renewed with a new one",
             || async {
-                let before = cert_rows(&ctl).await.get(&first.id).cloned();
+                let before = cert_rows(&ctl)
+                    .await?
+                    .get(&first.id)
+                    .cloned()
+                    .ok_or("no certificate row before the renewal")?;
                 make_due(&ctl, first.id).await?;
                 let r = renewed(&ctl, first.id, 120).await?;
-                let after = cert_rows(&ctl).await.get(&first.id).cloned();
-                if before.map(|b| b.0) == after.as_ref().map(|a| a.0.clone()) {
+                let after = cert_rows(&ctl).await?.get(&first.id).cloned();
+                if Some(&before.0) == after.as_ref().map(|a| &a.0) {
                     return Err("the same certificate".into());
                 }
                 // the node serves it, not only Turso holding it (TESTREVIEW27 chaos_tls.rs:251)
@@ -318,7 +338,7 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
                 let served = within(60, || {
                     let (n, want) = (first.clone(), new_fp.clone());
                     async move {
-                        match served_own(&n).await {
+                        match served_own(&n).await? {
                             Some(fp) if fp == want => Ok(format!("serves {fp}")),
                             other => Err(format!("serves {other:?}, the renewed one is {want}")),
                         }
@@ -331,10 +351,11 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
         .await;
     suite
         .run("no TXT record is left in the challenge zone", || async {
-            let st = mock_state(cx).await;
-            match st["records"].as_array().map(Vec::len) {
-                Some(0) => Ok("none".into()),
-                other => Err(format!("records: {other:?}")),
+            let st = mock_state(cx).await?;
+            match st.records.len() {
+                0 if st.issued > 0 => Ok(format!("none, {} issued", st.issued)),
+                0 => Err("the mock issued no certificate".into()),
+                n => Err(format!("{n} records: {:?}", st.records)),
             }
         })
         .await;
@@ -350,7 +371,17 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
     let Some(n) = cx.dev.nodes.first().cloned() else {
         return;
     };
-    let served = served_own(&n).await;
+    let served = match served_own(&n).await {
+        Ok(Some(fp)) => fp,
+        Ok(None) => {
+            suite.add("the certificate it serves", Instant::now(), Err("none".into()));
+            return;
+        }
+        Err(e) => {
+            suite.add("the certificate it serves", Instant::now(), Err(e));
+            return;
+        }
+    };
     let t0 = azinit::util::now();
     suite
         .run(
@@ -389,14 +420,14 @@ async fn failing_order(cx: &Ctx, suite: &mut Suite, fault: Value, why: &str, fai
         .run(
             "the node keeps serving its certificate and no TXT record is left",
             || async {
-                let now_served = served_own(&n).await;
-                if now_served.is_none() || now_served != served {
+                let now_served = served_own(&n).await?;
+                if now_served.as_deref() != Some(served.as_str()) {
                     return Err(format!("{}: serves {now_served:?}", n.name));
                 }
-                let st = mock_state(cx).await;
-                match st["records"].as_array().map(Vec::len) {
-                    Some(0) => Ok("unchanged, zone clean".into()),
-                    other => Err(format!("records: {other:?}")),
+                let st = mock_state(cx).await?;
+                match st.records.len() {
+                    0 => Ok("unchanged, zone clean".into()),
+                    k => Err(format!("{k} records: {:?}", st.records)),
                 }
             },
         )
@@ -447,7 +478,7 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         .client
         .query("select * from tls_requests where node_id = ?", args![n.id])
         .await
-        .ok()
+        .map_err(|e| e.to_string())
         .and_then(|r| {
             r.first().map(|r| {
                 (
@@ -458,17 +489,16 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
                     r.str("sig"),
                 )
             })
+            .ok_or_else(|| "no tls_requests row".to_string())
         });
-    let Some((csr, key_sha, names, created, sig)) = saved else {
-        suite
-            .run("the node's request is there", || async {
-                Err("no tls_requests row".to_string())
-            })
-            .await;
-        return;
+    let before = match (saved, mock_state(cx).await, cert_rows(&ctl).await) {
+        (Ok(saved), Ok(mock), Ok(rows)) => (saved, mock.issued, rows.get(&n.id).cloned()),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            suite.add("the node's request, the CA's count and the certificate rows", Instant::now(), Err(e));
+            return;
+        }
     };
-    let issued_before = mock_state(cx).await["issued"].as_i64().unwrap_or(0);
-    let cert_before = cert_rows(&ctl).await.get(&n.id).cloned();
+    let ((csr, key_sha, names, created, sig), issued_before, cert_before) = before;
     let t0 = azinit::util::now();
     suite
         .run(
@@ -512,11 +542,11 @@ pub async fn bad_csr(cx: &Ctx, suite: &mut Suite) {
         .run(
             "the CA never heard of it and the certificate row is the node's",
             || async {
-                let issued = mock_state(cx).await["issued"].as_i64().unwrap_or(0);
+                let issued = mock_state(cx).await?.issued;
                 if issued != issued_before {
-                    return Err(format!("{} certificate(s) issued", issued - issued_before));
+                    return Err(format!("{} certificate(s) issued", issued.saturating_sub(issued_before)));
                 }
-                let now = cert_rows(&ctl).await.get(&n.id).cloned();
+                let now = cert_rows(&ctl).await?.get(&n.id).cloned();
                 if now.as_ref().map(|c| &c.0) != cert_before.as_ref().map(|c| &c.0) {
                     return Err("the certificate row changed".into());
                 }

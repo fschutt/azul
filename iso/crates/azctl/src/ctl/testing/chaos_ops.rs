@@ -301,10 +301,15 @@ async fn gone(n: &dev::DevNode, limit: Duration) -> bool {
     false
 }
 
-/// What a node's log gained since `from` bytes.
-fn log_since(n: &dev::DevNode, from: u64) -> String {
-    let text = std::fs::read(Path::new(&n.dir).join("s3d.log")).unwrap_or_default();
-    String::from_utf8_lossy(text.get(from as usize..).unwrap_or_default()).to_string()
+/// What a node's log gained since `from` bytes; a log that cannot be read is an error, not an
+/// empty log.
+fn log_since(n: &dev::DevNode, from: u64) -> Result<String, String> {
+    let path = Path::new(&n.dir).join("s3d.log");
+    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let tail = text
+        .get(from as usize..)
+        .ok_or_else(|| format!("{}: shorter than {from} bytes", path.display()))?;
+    Ok(String::from_utf8_lossy(tail).to_string())
 }
 
 fn log_len(n: &dev::DevNode) -> u64 {
@@ -377,7 +382,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 victim.name
             ),
             || async {
-                dh::kill_node(&victim, false);
+                dh::kill_node(&victim, false)?;
                 expect(
                     gone(&victim, Duration::from_secs(60)).await,
                     "it did not stop".into(),
@@ -390,7 +395,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                     gone(&victim, Duration::from_secs(20)).await,
                     "it runs on a node.toml that does not parse".into(),
                 )?;
-                let log = log_since(&victim, from);
+                let log = log_since(&victim, from)?;
                 expect(
                     log.contains("node.toml"),
                     format!(
@@ -415,8 +420,8 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                 dh::restart_node(dev, &victim).map_err(|e| format!("{e:#}"))?;
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 let alive = dh::node_pid(&victim).map(dev::pid_alive).unwrap_or(false);
-                let st = dh::admin_json(&victim, "/admin/status").await;
-                let ready = st.get("ready").and_then(|r| r.as_bool()) == Some(true);
+                // a node that does not answer is not ready either
+                let ready = dh::node_status(&victim).await.is_ok_and(|st| st.ready);
                 let theirs_ok =
                     crate::ctl::ops::dev_admin_wait(&other, Duration::from_secs(5), true).await;
                 expect(theirs_ok, format!("{} is not healthy any more", other.name))?;
@@ -424,7 +429,7 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                     !(alive && ready),
                     format!("it runs and reports ready under {}'s identity", other.name),
                 )?;
-                let log = log_since(&victim, from);
+                let log = log_since(&victim, from)?;
                 Ok(if alive {
                     format!("runs, not ready: {}", super::truncate(&log, 200))
                 } else {
@@ -437,7 +442,10 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
         .run(
             &format!("{} on its own node.toml again: it rejoins", victim.name),
             || async {
-                dh::kill_node(&victim, true);
+                // it may have refused to start on the mixed identity: then nothing runs to kill
+                if let Err(e) = dh::kill_node(&victim, true) {
+                    say!("  {e}");
+                }
                 let _ = gone(&victim, Duration::from_secs(30)).await;
                 std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
                 dh::restart_node(dev, &victim).map_err(|e| format!("{e:#}"))?;

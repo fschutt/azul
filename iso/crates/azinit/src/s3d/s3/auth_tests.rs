@@ -696,6 +696,7 @@ async fn auth_drive_state_by_op_table() {
         }
     }
 }
+
 /// TESTREVIEW27 s3/tests.rs:373: the fence was checked by finding its call before the
 /// credentials in auth.rs's text, so `let _ = fence(..)` passed. Run through the real hooks: a
 /// valid signed GET to a node whose `nodes` row is gone is 503 ServiceUnavailable and reaches no
