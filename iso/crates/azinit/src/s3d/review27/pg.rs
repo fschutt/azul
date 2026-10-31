@@ -440,13 +440,15 @@ async fn r40_a_full_home_is_not_pushed_to_once_per_stray_and_errors_stay_bounded
             ..Default::default()
         },
     );
+    // the source disk's own counters and its own push report: a missing one is a failure, never
+    // a 0 that passes both bounds (TESTREVIEW27 review27/pg.rs:409, 419)
     let reads = || {
         s.store
             .stats()
             .into_iter()
             .find(|d| d.disk == source)
             .map(|d| d.read.reads)
-            .unwrap_or(0)
+            .expect("the source disk's stats")
     };
     let read_before = reads();
     let r = s.pass(NOW).await;
@@ -456,7 +458,15 @@ async fn r40_a_full_home_is_not_pushed_to_once_per_stray_and_errors_stay_bounded
         .iter()
         .find(|(d, _)| *d == source)
         .map(|(_, p)| p.clone())
-        .unwrap_or_default();
+        .expect("the source disk pushed (or tried to)");
+    assert_eq!(
+        pushed.left, strays as u64,
+        "every stray is left for a home that cannot be written: {pushed:?}"
+    );
+    assert!(
+        !pushed.errors.is_empty() || pushed.errors_more > 0,
+        "the full home was tried and said so: {pushed:?}"
+    );
     assert!(
         pushed.errors.len() <= ERRORS_SHOWN + 1,
         "R40: the pass kept {} error strings for one full home ({} strays)",
