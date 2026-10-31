@@ -539,14 +539,7 @@ fn line_column(text: &str, at: usize) -> (usize, usize) {
 
 impl NodeToml {
     pub fn parse(s: &str) -> Result<Self, ParseError> {
-        toml::from_str(s).map_err(|e: toml::de::Error| {
-            let (line, column) = e.span().map_or((0, 0), |at| line_column(s, at.start));
-            ParseError {
-                line,
-                column,
-                message: e.message().trim().to_string(),
-            }
-        })
+        toml::from_str(s).map_err(|e: toml::de::Error| de_error(s, &e))
     }
 
     // NodeToml derives Serialize with plain fields (no maps with non-string keys): it serializes
@@ -556,12 +549,28 @@ impl NodeToml {
     }
 }
 
+/// A TOML error in `s` as [`ParseError`]: where it is and what is wrong, never the text around
+/// it (node.toml holds the seed and the control token, ARCH27 K11-1).
+fn de_error(s: &str, e: &toml::de::Error) -> ParseError {
+    let (line, column) = e.span().map_or((0, 0), |at| line_column(s, at.start));
+    ParseError {
+        line,
+        column,
+        message: e.message().trim().to_string(),
+    }
+}
+
+/// `text` as a TOML table, its error as [`de_error`] says it.
+fn table_of(text: &str) -> Result<toml::Table, String> {
+    toml::from_str(text).map_err(|e: toml::de::Error| de_error(text, &e).to_string())
+}
+
 /// `text` (a node.toml) with its top-level `key` set to `value`. Every other key - one
 /// [`NodeToml`] knows or one a newer release wrote - is kept, and the result must still parse as a
 /// [`NodeToml`]: the two keys that change at runtime (`admin_token_sha256`, `master_keys`, §4.8) are
 /// written through this.
 pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, String> {
-    let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut table = table_of(text)?;
     table.insert(key.to_string(), value);
     let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
     NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
@@ -571,7 +580,7 @@ pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, Stri
 /// `text` (a node.toml) without its top-level `key`; every other key kept, and the result must
 /// still parse as a [`NodeToml`] (`[vswitch]` removed at runtime).
 pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
-    let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut table = table_of(text)?;
     table.remove(key);
     let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
     NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
@@ -679,6 +688,32 @@ mod tests {
                 "the error quotes node.toml: {shown}"
             );
             assert!(shown.contains("line "), "the error says where: {shown}");
+        }
+    }
+
+    /// TESTREVIEW27 (node_toml.rs:686, ARCH27 K11-1): `set_key` and `remove_key` on a broken
+    /// node.toml said only `is_err()`, and their error was toml's own, which quotes the line: the
+    /// seed or the control token. Now it says where and what, as `parse` does.
+    #[test]
+    fn set_key_on_a_broken_node_toml_never_quotes_it() {
+        let secret = "c2VjcmV0LXNlZWQtbmV2ZXItaW4tYS1sb2c";
+        for text in [
+            format!("node_id = 1\nseed = \"base64:{secret}\ncontrol_url = \"x\"\n"),
+            format!("node_id = 1\ncontrol_token = {secret}\n"),
+            format!("node_id = 1\nseed = \"base64:{secret}\"\n[[[\n"),
+        ] {
+            for e in [
+                set_key(
+                    &text,
+                    "admin_token_sha256",
+                    toml::Value::String("aa".into()),
+                )
+                .unwrap_err(),
+                remove_key(&text, "master_keys").unwrap_err(),
+            ] {
+                assert!(!e.contains(secret), "the error quotes node.toml: {e}");
+                assert!(e.contains("line "), "the error says where: {e}");
+            }
         }
     }
 
