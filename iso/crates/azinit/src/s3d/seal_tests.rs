@@ -352,3 +352,35 @@ fn rf4_the_leader_s_seal_scopes_a_server_s_request_id() {
         "as it is before protocol 6"
     );
 }
+
+/// K5-1 (TESTREVIEW27 mod.rs:357): what the leader takes off a bucket's quota (the bytes of shares
+/// that are no longer live, what the drive retains past its quota) comes from meta.db. When either
+/// does not read, the entry is not logged: before the fix `retained(..).unwrap_or(0)` and
+/// `shares_of(..).unwrap_or_default()` took nothing off, and the write was stamped with the full
+/// quota on a meta.db error.
+#[test]
+fn a_failed_retained_read_does_not_stamp_the_full_quota() {
+    let st = snap();
+    let put = || RaftRequest::Put {
+        bucket: "owner".into(),
+        key: "k".into(),
+        meta: ObjectMeta::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: ANY,
+    };
+    let db = MetaDb::open_memory().unwrap();
+    assert!(
+        seal(&db, &st, 100, put(), ME, None).is_ok(),
+        "setup: a write to a known bucket is sealed"
+    );
+    for table in ["objects", "share_usage"] {
+        let db = MetaDb::open_memory().unwrap();
+        db.break_table_for_test(table);
+        let sealed = seal(&db, &st, 100, put(), ME, None);
+        assert!(
+            matches!(sealed, Err(SealRefusal::Failed(_))),
+            "K5-1: with {table} unread the write was sealed: {sealed:?}"
+        );
+    }
+}
