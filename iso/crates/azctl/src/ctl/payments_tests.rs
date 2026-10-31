@@ -227,3 +227,64 @@ fn checkouts_that_moved_no_money_go_with_their_traces_and_the_books_stay() {
         1
     );
 }
+
+/// TESTREVIEW27 (payments_tests.rs:137): an expired or pending checkout past its 90 days that did
+/// move money (a payment that arrived after the checkout expired, a refund of it) keeps its books:
+/// only the `not exists (... kind != 'declined')` guard of the retention tells it from one that
+/// moved none, and without it the books lost a sale.
+#[test]
+fn an_expired_checkout_with_money_keeps_its_books() {
+    let db = control_db();
+    checkout(&db, "late_paid", "expired", 200, false, false);
+    event(&db, "late_paid", "declined", 200);
+    event(&db, "late_paid", "paid", 150);
+    checkout(&db, "refunded", "pending", 200, false, false);
+    event(&db, "refunded", "paid", 199);
+    event(&db, "refunded", "refund", 190);
+    checkout(&db, "returned", "declined", 200, false, false);
+    event(&db, "returned", "sepa_return", 190);
+    // and one that moved nothing, beside them, does go
+    checkout(&db, "nothing", "expired", 200, false, false);
+    event(&db, "nothing", "declined", 200);
+    for s in azlin_token::retention(NOW) {
+        let args: Vec<rusqlite::types::Value> = s.args.iter().map(sql_value).collect();
+        db.execute(&s.sql, rusqlite::params_from_iter(args))
+            .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
+    }
+    let n = |sql: &str, id: &str| count(&db, sql, id);
+    for (id, kind) in [
+        ("late_paid", "paid"),
+        ("refunded", "paid"),
+        ("refunded", "refund"),
+        ("returned", "sepa_return"),
+    ] {
+        assert_eq!(
+            n("select count(*) from checkouts where id = ?1", id),
+            1,
+            "{id}: its checkout stays"
+        );
+        assert_eq!(
+            n(
+                &format!(
+                    "select count(*) from payment_events where checkout_id = ?1 and kind = '{kind}'"
+                ),
+                id
+            ),
+            1,
+            "{id}: its {kind} stays"
+        );
+        assert_eq!(
+            n(
+                "select count(*) from tax_evidence where checkout_id = ?1",
+                id
+            ),
+            1,
+            "{id}: its evidence stays"
+        );
+    }
+    assert_eq!(
+        n("select count(*) from checkouts where id = ?1", "nothing"),
+        0,
+        "the retention ran: a checkout without money went"
+    );
+}
