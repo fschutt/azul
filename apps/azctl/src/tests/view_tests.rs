@@ -36,6 +36,15 @@ fn what_a_layout_survives_follows_its_rule_and_its_servers() {
     assert_eq!(survives(1, 2, 6, 1), (true, true, false));
 }
 
+/// TESTREVIEW27 (view_tests.rs:28): two servers at two pieces each hold four of a chunk's six:
+/// the placement goes past the rule, and a lost server takes more than a chunk may lose.
+#[test]
+fn too_few_servers_for_the_rule_survives_nothing_on_that_level() {
+    assert_eq!(survives(2, 6, 2, 1), (true, false, false));
+    assert_eq!(survives(2, 2, 3, 2), (true, true, false), "two datacenters at two each: four of six");
+    assert_eq!(survives(2, 6, 3, 1), (true, true, false), "three at two each hold all six");
+}
+
 /// What would make a layout survive more, in words: the servers or datacenters it needs.
 #[test]
 fn the_next_step_names_what_more_the_layout_needs() {

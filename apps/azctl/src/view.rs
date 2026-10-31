@@ -1239,12 +1239,20 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
 }
 
 /// What a published layout survives: a lost disk, a lost server, a lost datacenter. A loss is
-/// survived when the rule puts no more of a chunk's pieces in it than a chunk may lose, and
-/// there is more than one of them (`max_per_server`, `max_per_dc`: the map's rule).
+/// survived when the rule puts no more of a chunk's pieces in it than a chunk may lose, there is
+/// more than one of them, and there are enough of them to hold a chunk's pieces within the rule
+/// (`max_per_server`, `max_per_dc`: the map's rule). Too few, and the placement goes past the rule
+/// on that level, so a loss there takes more pieces than a chunk may lose (TESTREVIEW27
+/// view_tests.rs:28: two servers at two each claimed to survive a lost server).
 pub(crate) fn survives(max_per_server: u8, max_per_dc: u8, servers: usize, dcs: usize) -> (bool, bool, bool) {
-    let spare = azctl::api::PARITY_SHARDS;
+    let (total, spare) = (azctl::api::SHARDS, azctl::api::PARITY_SHARDS);
     let losable = |at_most: u8| usize::from(at_most) <= spare;
-    (spare >= 1, servers > 1 && losable(max_per_server), dcs > 1 && losable(max_per_dc))
+    let holds = |count: usize, at_most: u8| count.saturating_mul(usize::from(at_most)) >= total;
+    (
+        spare >= 1,
+        servers > 1 && losable(max_per_server) && holds(servers, max_per_server),
+        dcs > 1 && losable(max_per_dc) && holds(dcs, max_per_dc),
+    )
 }
 
 /// What would make a layout survive more, in words: as many servers, then datacenters, as hold
