@@ -463,3 +463,268 @@ async fn the_stand_in_answers_the_same_over_its_own_port() {
     let refused = anonymous.query("select 1", vec![]).await.unwrap_err();
     assert!(matches!(refused, HranaError::Http(401, _)), "{refused}");
 }
+
+// ---- the control plane's statements against the control schema on the stand-in -------------------
+
+const NOW: i64 = 1_790_000_000;
+const DAY: i64 = 86_400;
+
+/// A stand-in with the control schema, one block and `nodes` in it.
+async fn control_db(nodes: &[i64]) -> (Arc<Standin>, Client<Direct>) {
+    let db = standin();
+    let c = client(&db, Some(rw()));
+    c.apply_schema(include_str!("../../../schema/control.sql"))
+        .await
+        .unwrap();
+    c.execute(
+        "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'x', 0)",
+        vec![],
+    )
+    .await
+    .unwrap();
+    for (slot, id) in nodes.iter().enumerate() {
+        c.execute(
+            "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(?, 1, ?, ?, 'x', 'x', 'h:1', 'http://n', 0)",
+            vec![
+                Value::Integer(*id),
+                Value::Integer(slot as i64),
+                Value::Text(format!("n{id}")),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    (db, c)
+}
+
+async fn event(c: &Client<Direct>, node: i64, at: i64, level: &str, kind: &str) {
+    c.execute(
+        "insert into node_events(node_id, at, level, kind, message) values(?,?,?,?,'x')",
+        vec![
+            Value::Integer(node),
+            Value::Integer(at),
+            Value::Text(level.into()),
+            Value::Text(kind.into()),
+        ],
+    )
+    .await
+    .unwrap();
+}
+
+/// TESTREVIEW27 watcher_rows_tests.rs:233: the watcher's events query, run on the control
+/// schema, reads the metadata disk's `disk_full` (error level) and not a data disk's (a
+/// warning): node 1's data disk filled, node 2's metadata disk did; only node 2 pages
+/// `meta-disk-full`. The old test checked the SQL's text.
+#[tokio::test]
+async fn a_data_disks_disk_full_is_not_a_meta_disk_page() {
+    use azlin_proto::alerts::{self, Alert};
+    let (_db, c) = control_db(&[1, 2]).await;
+    event(&c, 1, NOW - 3600, "warn", "disk_full").await;
+    event(&c, 2, NOW - 3600, "error", "disk_full").await;
+    let t = azlin_proto::watcher::read_tables(&c, NOW).await.unwrap();
+    assert!(t.missing.is_empty(), "{:?}", t.missing);
+    assert_eq!(t.events.rows.len(), 1, "{:?}", t.events.rows);
+    let f = azlin_proto::watcher::facts_from(&t, NOW, 120, None);
+    let at = |id: i64| f.nodes.iter().find(|n| n.id == id).map(|n| n.meta_disk_full_at);
+    assert_eq!(at(1), Some(None), "a data disk's disk_full is a warning");
+    assert_eq!(at(2), Some(Some(NOW - 3600)));
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    assert!(keys.iter().any(|k| k == "meta-disk-full:n2"), "{keys:?}");
+    assert!(!keys.iter().any(|k| k == "meta-disk-full:n1"), "{keys:?}");
+}
+
+/// TESTREVIEW27 watcher_rows_tests.rs:637: on a populated database with the current schema
+/// the watcher reads through the current queries, not the older-schema fallbacks the mock's
+/// empty answers ran: a node's token is its own report (node_status.token_until) before the
+/// newest one delivered, a node without a report falls back to the delivered one, and a run
+/// over it has no problem.
+#[tokio::test]
+async fn a_populated_database_reads_through_the_current_queries() {
+    let (_db, c) = control_db(&[1, 2, 3]).await;
+    // every node beats (no node or block is down); node 1 reports its token, the others do not
+    for (node, until) in [(1, Value::Integer(NOW + 10 * DAY)), (2, Value::Null), (3, Value::Null)] {
+        c.execute(
+            "insert into node_status(node_id, release, reported_at, ready, token_until) values(?, 'v1', ?, 1, ?)",
+            vec![Value::Integer(node), Value::Integer(NOW - 30), until],
+        )
+        .await
+        .unwrap();
+    }
+    for (node, until) in [(1, NOW + 30 * DAY), (2, NOW + 20 * DAY)] {
+        c.execute(
+            "insert into node_tokens(node_id, not_after, sealed, created_at) values(?, ?, 'x', ?)",
+            vec![
+                Value::Integer(node),
+                Value::Integer(until),
+                Value::Integer(NOW - DAY),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    event(&c, 1, NOW - 600, "error", "piece_lost").await;
+    let t = azlin_proto::watcher::read_tables(&c, NOW).await.unwrap();
+    assert!(t.missing.is_empty(), "{:?}", t.missing);
+    assert!(
+        t.tokens.cols.iter().any(|c| c == "token_until"),
+        "the current tokens query: {:?}",
+        t.tokens.cols
+    );
+    assert_eq!(t.nodes.rows.len(), 3);
+    assert_eq!(t.status.rows.len(), 3);
+    let f = azlin_proto::watcher::facts_from(&t, NOW, 120, None);
+    let node = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap();
+    assert_eq!(node(1).token_until, Some(NOW + 10 * DAY), "its own report");
+    assert_eq!(node(2).token_until, Some(NOW + 20 * DAY), "the delivered one");
+    assert_eq!(node(1).reported_at, Some(NOW - 30));
+    assert_eq!(node(1).piece_lost_at, Some(NOW - 600));
+    let out = azlin_proto::watcher::run_once(&c, NOW, None).await.unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    let lost = azlin_proto::alerts::key_of(azlin_proto::alerts::Class::ChunksLost, Some(1), None);
+    assert!(
+        out.opened.iter().any(|a| a.key() == lost),
+        "{lost}: {:?}",
+        out.opened.iter().map(|a| a.key()).collect::<Vec<_>>()
+    );
+}
+
+/// TESTREVIEW27 watcher_rows_tests.rs:696: `silence expire` on the control schema moves the
+/// live silence's end to now and touches nothing else - not another silence, not one that
+/// already ended (its end stays where it was). Swapped arguments would end the wrong one or
+/// none; the old test checked only the SQL's text.
+#[tokio::test]
+async fn expire_moves_ends_at_to_now_only_for_a_live_silence() {
+    use azlin_proto::{alerts, watcher};
+    let (_db, c) = control_db(&[7]).await;
+    let silence = |reason: &str, starts: i64, secs: i64| {
+        alerts::Silence::new(
+            0,
+            vec![alerts::Matcher::parse("node=7").unwrap()],
+            starts,
+            secs,
+            reason,
+            "felix",
+        )
+        .unwrap()
+    };
+    let mut ids = Vec::new();
+    for s in [
+        silence("live", NOW, 14 * DAY),
+        silence("other", NOW, 14 * DAY),
+        silence("ended", NOW - 3 * DAY, DAY),
+    ] {
+        let r = c
+            .execute_many(&[watcher::silence_insert_stmt(&s, NOW)])
+            .await
+            .unwrap();
+        ids.push(r[0].rows[0][0].clone());
+    }
+    let id = |i: usize| match &ids[i] {
+        Value::Integer(n) => *n,
+        v => panic!("{v:?}"),
+    };
+    let at = NOW + 60;
+    let changed = c
+        .execute_many(&[watcher::silence_expire_stmt(id(0), at)])
+        .await
+        .unwrap();
+    assert_eq!(changed[0].affected_rows, 1);
+    let ended = c
+        .execute_many(&[watcher::silence_expire_stmt(id(2), at)])
+        .await
+        .unwrap();
+    assert_eq!(ended[0].affected_rows, 0, "an ended silence is not moved");
+    let ends = |i: usize| {
+        let c = &c;
+        let n = id(i);
+        async move {
+            let r = c
+                .query(
+                    "select ends_at from alert_silences where id = ?",
+                    vec![Value::Integer(n)],
+                )
+                .await
+                .unwrap();
+            r.rows[0][0].clone()
+        }
+    };
+    assert_eq!(ends(0).await, Value::Integer(at));
+    assert_eq!(ends(1).await, Value::Integer(NOW + 14 * DAY));
+    assert_eq!(ends(2).await, Value::Integer(NOW - 2 * DAY));
+    let live = c
+        .query(watcher::SILENCES_SQL, vec![Value::Integer(at + 1)])
+        .await
+        .unwrap();
+    let back = watcher::silences_from(&live);
+    assert_eq!(
+        back.iter().map(|s| s.reason.as_str()).collect::<Vec<_>>(),
+        ["other"]
+    );
+}
+
+/// TESTREVIEW27 acme_tests.rs:750: a node's second certificate request replaces its first on
+/// the control schema (one row per node, the second's fields), and so does its second
+/// certificate; another node's rows stay. The old test pinned the SQL's text.
+#[tokio::test]
+async fn a_second_request_replaces_the_first() {
+    use azlin_proto::acme::node::{node_cert_upsert, TlsRequest};
+    let (_db, c) = control_db(&[3, 4]).await;
+    let req = |node: i64, names: &str, at: i64| TlsRequest {
+        node_id: node,
+        csr_pem: format!("CSR {node} {at}"),
+        key_sha256: format!("{at:064x}"),
+        names: names.into(),
+        created_at: at,
+        sig: format!("sig {at}"),
+    };
+    let stmts = [
+        req(3, "n3.a", NOW).upsert(),
+        req(4, "n4.a", NOW).upsert(),
+        req(3, "n3.a,b1.a", NOW + 60).upsert(),
+        node_cert_upsert(3, "PEM1", "k1", "n3.a", NOW, NOW + 90 * DAY, NOW),
+        node_cert_upsert(4, "PEM4", "k4", "n4.a", NOW, NOW + 90 * DAY, NOW),
+        node_cert_upsert(3, "PEM2", "k2", "n3.a,b1.a", NOW + 60, NOW + 91 * DAY, NOW + 60),
+    ];
+    c.execute_many(&stmts).await.unwrap();
+    let rows = |sql: &str| {
+        let c = &c;
+        let sql = sql.to_string();
+        async move { c.query(&sql, vec![]).await.unwrap().rows }
+    };
+    assert_eq!(
+        rows("select node_id, names, created_at, sig from tls_requests order by node_id").await,
+        vec![
+            vec![
+                Value::Integer(3),
+                Value::Text("n3.a,b1.a".into()),
+                Value::Integer(NOW + 60),
+                Value::Text(format!("sig {}", NOW + 60)),
+            ],
+            vec![
+                Value::Integer(4),
+                Value::Text("n4.a".into()),
+                Value::Integer(NOW),
+                Value::Text(format!("sig {NOW}")),
+            ],
+        ]
+    );
+    assert_eq!(
+        rows("select node_id, cert_pem, key_sha256, names, not_after from tls_node_certs order by node_id").await,
+        vec![
+            vec![
+                Value::Integer(3),
+                Value::Text("PEM2".into()),
+                Value::Text("k2".into()),
+                Value::Text("n3.a,b1.a".into()),
+                Value::Integer(NOW + 91 * DAY),
+            ],
+            vec![
+                Value::Integer(4),
+                Value::Text("PEM4".into()),
+                Value::Text("k4".into()),
+                Value::Text("n4.a".into()),
+                Value::Integer(NOW + 90 * DAY),
+            ],
+        ]
+    );
+}
