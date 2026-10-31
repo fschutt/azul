@@ -250,10 +250,6 @@ pub fn now_amz() -> String {
     azlin_proto::time::amz_date(crate::util::now())
 }
 
-fn params(amz_date: &str) -> azlin_proto::sigv4::SigningParams<'_> {
-    params_of(AK, SK, "s3", amz_date)
-}
-
 /// The signing parameters of key `ak` with secret `sk`, for `service` (the credential scope's).
 fn params_of<'a>(
     ak: &'a str,
