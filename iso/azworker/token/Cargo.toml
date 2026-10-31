@@ -22,6 +22,8 @@ wasm-bindgen = "0.2"
 # awaiting WebCrypto's promises (the account key signs there); already in Cargo.lock through worker
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
+# reading a request body in pieces under its cap (ARCH27 K8-16); already in Cargo.lock through worker
+futures-util = { version = "0.3", default-features = false }
 base64 = "0.22"
 
 [profile.release]

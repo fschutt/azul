@@ -175,6 +175,65 @@ pub type ApiResult = Result<Response, Response>;
 /// reading; [`Service::handle`] answers 413 `body_too_large` above it whatever the host did.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
+/// Why a host refuses a request body before it holds it whole (ARCH27 K8-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyRefusal {
+    /// Over [`MAX_BODY_BYTES`], declared or as it streamed in: 413.
+    TooLarge,
+    /// A `content-length` that is not a number: 400.
+    BadLength,
+}
+
+impl BodyRefusal {
+    pub fn response(self) -> Response {
+        match self {
+            BodyRefusal::TooLarge => {
+                Response::error(413, "body_too_large", "the request body is too large")
+            }
+            BodyRefusal::BadLength => Response::error(
+                400,
+                "bad_request",
+                "the request's content-length is not a number",
+            ),
+        }
+    }
+}
+
+/// What a host does with a request's declared `content-length` before it reads the body: one
+/// over [`MAX_BODY_BYTES`] or one that does not parse is refused unread; none declared (a chunked
+/// body) is read through [`CappedBody`]. The Worker read a body whole whenever the length was
+/// missing or did not parse, so the cap held only for bodies that declared a small one (K8-16).
+pub fn declared_body(content_length: Option<&str>) -> Result<(), BodyRefusal> {
+    match content_length.map(|v| v.trim().parse::<u64>()) {
+        None => Ok(()),
+        Some(Ok(n)) if n > MAX_BODY_BYTES as u64 => Err(BodyRefusal::TooLarge),
+        Some(Ok(_)) => Ok(()),
+        Some(Err(_)) => Err(BodyRefusal::BadLength),
+    }
+}
+
+/// A request body taken in pieces as it streams in, refused at the first piece that passes
+/// [`MAX_BODY_BYTES`]: it never holds more than the cap (ARCH27 K8-16).
+#[derive(Debug, Default)]
+pub struct CappedBody {
+    bytes: Vec<u8>,
+}
+
+impl CappedBody {
+    /// Takes the next piece of the body.
+    pub fn push(&mut self, piece: &[u8]) -> Result<(), BodyRefusal> {
+        if self.bytes.len().saturating_add(piece.len()) > MAX_BODY_BYTES {
+            return Err(BodyRefusal::TooLarge);
+        }
+        self.bytes.extend_from_slice(piece);
+        Ok(())
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
 /// How long a host waits for one answer of the control database before it gives up (n13): a
 /// Turso that hangs must not hold every request and the tick. The Worker aborts the exchange.
 pub const DB_TIMEOUT_SECS: u64 = 10;
@@ -1435,6 +1494,10 @@ mod hello_tests;
 #[cfg(test)]
 #[path = "tests/secret_tests.rs"]
 mod secret_tests;
+
+#[cfg(test)]
+#[path = "tests/body_cap_tests.rs"]
+mod body_cap_tests;
 
 #[cfg(test)]
 #[path = "tests/scripted_faults_tests.rs"]

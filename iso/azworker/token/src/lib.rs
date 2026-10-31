@@ -647,22 +647,18 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         headers.push((k, v));
     }
     let client_ip = req.headers().get("cf-connecting-ip").ok().flatten();
-    // bounded before it is read (RCONTROL17 RC8): a declared length over the limit is refused
-    // unread; `Service::handle` checks what was read
+    // bounded before it is read (RCONTROL17 RC8, ARCH27 K8-16): a declared length over the
+    // limit, or one that is not a number, is refused unread; a body without one (chunked) is
+    // read in pieces and refused at the first past the limit, never read whole first
     let declared = req.headers().get("content-length").ok().flatten();
-    if declared
-        .and_then(|n| n.trim().parse::<usize>().ok())
-        .is_some_and(|n| n > azlin_token::MAX_BODY_BYTES)
-    {
-        let r =
-            azlin_token::Response::error(413, "body_too_large", "the request body is too large");
-        return respond(r);
+    if let Err(why) = azlin_token::declared_body(declared.as_deref()) {
+        return respond(why.response());
     }
-    let body = match req.bytes().await {
+    let body = match read_body(&mut req).await {
         Ok(b) => b,
+        Err(Some(why)) => return respond(why.response()),
         // a body that did not arrive is a bad request, not an empty one
-        Err(e) => {
-            console_sink(&format!("a request body could not be read: {e}"));
+        Err(None) => {
             return respond(azlin_token::Response::error(
                 400,
                 "bad_request",
@@ -679,6 +675,30 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         client_ip,
     };
     respond(svc.handle(r, now()).await)
+}
+
+/// The request's body, read in pieces under [`azlin_token::MAX_BODY_BYTES`] ([`azlin_token::CappedBody`],
+/// ARCH27 K8-16); a request without a body is an empty one. `Err(None)`: it could not be read.
+async fn read_body(
+    req: &mut Request,
+) -> std::result::Result<Vec<u8>, Option<azlin_token::BodyRefusal>> {
+    use futures_util::StreamExt;
+    if req.inner().body().is_none() {
+        return Ok(Vec::new());
+    }
+    let mut stream = req.stream().map_err(|e| {
+        console_sink(&format!("a request body could not be read: {e}"));
+        None
+    })?;
+    let mut body = azlin_token::CappedBody::default();
+    while let Some(piece) = stream.next().await {
+        let piece = piece.map_err(|e| {
+            console_sink(&format!("a request body could not be read: {e}"));
+            None
+        })?;
+        body.push(&piece).map_err(Some)?;
+    }
+    Ok(body.into_bytes())
 }
 
 /// Whether `url` came in on the pay site (`PAY_BASE_URL`), when that is an origin of its own.

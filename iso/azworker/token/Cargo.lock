@@ -133,6 +133,7 @@ dependencies = [
  "azlin-token",
  "base64",
  "console_error_panic_hook",
+ "futures-util",
  "js-sys",
  "serde_json",
  "wasm-bindgen",
