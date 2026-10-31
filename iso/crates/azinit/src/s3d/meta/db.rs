@@ -60,6 +60,7 @@ create unique index if not exists objects_current on objects(bucket, key) where 
 create index if not exists objects_tomb on objects(deleted_at) where deleted_at is not null;
 create index if not exists objects_hist on objects(bucket, key, created_at);
 create index if not exists objects_retained on objects(bucket, size) where deleted_at is not null;
+create index if not exists objects_version on objects(version, bucket, key);
 create table if not exists chunks(id blob primary key, len integer not null, piece_len integer not null,
   rot integer not null, pieces blob not null, refs integer not null, blake3 blob,
   epoch integer not null default 0);
@@ -102,6 +103,11 @@ create table if not exists share_usage(bucket text not null, share text not null
 create table if not exists requests(id blob primary key, answer blob not null, at integer not null);
 create index if not exists requests_at on requests(at, id);
 "#;
+
+/// The off-site copier's work list (`versions_after`). It runs under the apply mutex every few
+/// seconds on the leader, so `objects_version` serves it as a range seek; without that index it
+/// was a scan of the whole table (K7-1).
+const VERSIONS_AFTER: &str = "select bucket, key, version, size, created_at, deleted_at from objects where (version, bucket, key) > (?1, ?2, ?3) order by version, bucket, key limit ?4";
 
 /// The columns placed chunks added to `chunks`, for a meta.db made before them.
 const CHUNK_COLUMNS: [(&str, &str); 2] = [
@@ -1436,9 +1442,7 @@ impl MetaDb {
             Some(c) => (sql_u64(c.version), c.bucket.as_str(), c.key.as_str()),
             None => (-1, "", ""),
         };
-        let mut st = self.conn.prepare(
-            "select bucket, key, version, size, created_at, deleted_at from objects where (version, bucket, key) > (?1, ?2, ?3) order by version, bucket, key limit ?4",
-        )?;
+        let mut st = self.conn.prepare(VERSIONS_AFTER)?;
         let rows = st.query_map(params![v, b, k, limit as i64], |r| {
             Ok(VersionRow {
                 bucket: r.get(0)?,
@@ -3019,6 +3023,40 @@ mod tests {
             db.purges_after(last, 10).unwrap(),
             next,
             "a copier at {last} sees it"
+        );
+    }
+
+    /// K7-1: the off-site copier's work list seeks `objects_version`, not a scan of `objects`
+    /// and a sort, and a meta.db made before the index gets it when it opens.
+    #[test]
+    fn k7_1_the_offsite_work_list_seeks_an_index_on_version() {
+        let plan = |db: &MetaDb| -> Vec<String> {
+            let mut st = db
+                .conn
+                .prepare(&format!("explain query plan {VERSIONS_AFTER}"))
+                .unwrap();
+            let rows = st
+                .query_map(params![-1i64, "", "", 64i64], |r| r.get::<_, String>(3))
+                .unwrap();
+            rows.collect::<std::result::Result<Vec<_>, _>>().unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meta.db");
+        {
+            let db = MetaDb::open(&path).unwrap();
+            db.conn.execute_batch("drop index objects_version").unwrap();
+        }
+        let db = MetaDb::open(&path).unwrap();
+        let steps = plan(&db);
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("USING INDEX objects_version")),
+            "{steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains("TEMP B-TREE")),
+            "{steps:?}"
         );
     }
 
