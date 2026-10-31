@@ -96,3 +96,18 @@ fn k8_4_a_move_or_an_import_of_an_object_over_625_gib_keeps_to_10000_parts() {
             .is_err()
     );
 }
+
+/// K8 PATTERN (`C/ctl/mod.rs:6697`): `offsite announce --as-of` took any number as unix seconds,
+/// so milliseconds named a moment 50,000 years on; and an RFC 3339 time lost its offset.
+#[test]
+fn k8_as_of_takes_seconds_or_rfc_3339_and_refuses_milliseconds() {
+    assert_eq!(super::as_of_secs("1790000000"), Some(1_790_000_000));
+    assert_eq!(super::as_of_secs("1790000000000"), None, "milliseconds");
+    assert_eq!(super::as_of_secs("-5"), None);
+    assert_eq!(
+        super::as_of_secs("2026-10-31T12:00:00+02:00"),
+        super::as_of_secs("2026-10-31T10:00:00Z")
+    );
+    assert!(super::as_of_secs("2026-10-31T10:00:00Z").is_some());
+    assert_eq!(super::as_of_secs("soon"), None);
+}

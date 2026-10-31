@@ -3697,6 +3697,16 @@ fn days_arg(s: &str) -> Result<azlin_proto::units::Days, String> {
         })
 }
 
+/// `--as-of`: an RFC 3339 time (its offset counts) or unix seconds up to the year 9999. Unix
+/// milliseconds were read as seconds, a moment 50,000 years on (ARCH27 K8 PATTERN).
+fn as_of_secs(s: &str) -> Option<i64> {
+    let t = s.trim();
+    match t.parse::<i64>() {
+        Ok(n) => (0..=253_402_300_799).contains(&n).then_some(n),
+        Err(_) => azlin_proto::time::parse_iso(t),
+    }
+}
+
 fn duration_secs(s: &str) -> Result<i64, String> {
     azlin_proto::time::parse_duration_secs(s)
         .ok_or_else(|| format!("{s}: a duration like 30m, 24h, 7d or seconds"))
@@ -6787,18 +6797,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let at = match as_of.as_deref() {
                         None => None,
-                        Some(s) => Some(
-                            s.trim()
-                                .parse::<i64>()
-                                .ok()
-                                .or_else(|| azlin_proto::time::parse_iso(s))
-                                .ok_or_else(|| {
-                                    out::err(
-                                        out::USAGE,
-                                        format!("--as-of {s}: RFC 3339 or unix seconds"),
-                                    )
-                                })?,
-                        ),
+                        Some(s) => Some(as_of_secs(s).ok_or_else(|| {
+                            out::err(
+                                out::USAGE,
+                                format!("--as-of {s}: RFC 3339 or unix seconds (not milliseconds)"),
+                            )
+                        })?),
                     };
                     let mut buckets: Vec<(String, Option<i64>)> =
                         bucket.into_iter().map(|b| (b, at)).collect();

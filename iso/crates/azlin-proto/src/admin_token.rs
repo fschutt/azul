@@ -63,7 +63,9 @@ pub fn renewal_message(node_id: u64, sha256: &str, at: i64) -> Vec<u8> {
 
 /// Whether a renewal signed at `at` is recent enough at `now`.
 pub fn renewal_fresh(at: i64, now: i64) -> bool {
-    at.saturating_sub(now).abs() <= RENEWAL_SKEW_SECS
+    // the distance, never `abs()` of a difference: `i64::MIN.abs()` panics, or wraps to a
+    // negative number that read as fresh (ARCH27 K8 PATTERN)
+    at.abs_diff(now) <= RENEWAL_SKEW_SECS.unsigned_abs()
 }
 
 /// The parsed set-at and expires-at headers of an answer.
@@ -102,6 +104,10 @@ mod tests {
         assert!(renewal_fresh(100, 100 + RENEWAL_SKEW_SECS));
         assert!(!renewal_fresh(100, 101 + RENEWAL_SKEW_SECS));
         assert!(!renewal_fresh(101 + RENEWAL_SKEW_SECS, 100));
+        // K8 PATTERN: a signing time at the end of the range is no renewal, not a wrapped one
+        assert!(!renewal_fresh(i64::MIN, 1_790_000_000));
+        assert!(!renewal_fresh(i64::MAX, 1_790_000_000));
+        assert!(!renewal_fresh(1_790_000_000, i64::MIN));
         assert_eq!(lifetime_of(Some("5"), Some(" 9")), Some((5, 9)));
         assert_eq!(lifetime_of(Some("5"), None), None);
         assert_eq!(lifetime_of(Some("x"), Some("9")), None);

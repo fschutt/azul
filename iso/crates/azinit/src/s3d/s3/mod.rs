@@ -2127,8 +2127,8 @@ fn signed_at<B>(req: &http::Request<B>) -> Option<i64> {
 /// Whether a request signed at `at` is past the skew the front allows at `now`, the check s3s
 /// refuses it with (`RequestTimeTooSkewed`).
 fn skewed(at: i64, now: i64) -> bool {
-    let allowed = i64::from(s3_config().presigned_url_max_skew_time_secs);
-    now.saturating_sub(at).abs() > allowed
+    let allowed = u64::from(s3_config().presigned_url_max_skew_time_secs);
+    now.abs_diff(at) > allowed
 }
 
 struct RecvStream {

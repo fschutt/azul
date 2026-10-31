@@ -382,6 +382,8 @@ async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_
     let now = crate::util::now();
     assert!(!super::skewed(now - 900, now) && !super::skewed(now + 900, now));
     assert!(super::skewed(now - 901, now) && super::skewed(now + 901, now));
+    // K8 PATTERN: the ends of the range are skewed, never a wrapped difference
+    assert!(super::skewed(i64::MIN, now) && super::skewed(i64::MAX, now));
     let (svc, _) = front(super::s3_config());
     let f = super::Front(svc, None);
     let list = [("list-type", "2")];

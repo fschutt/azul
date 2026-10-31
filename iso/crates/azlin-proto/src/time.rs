@@ -183,6 +183,16 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
     let hh: i64 = hms.next()?.parse().ok()?;
     let mm: i64 = hms.next()?.parse().ok()?;
     let ss: i64 = hms.next()?.parse().ok()?;
+    // each field in its range before the arithmetic (ARCH27 K8 PATTERN `P/time.rs:117`): a
+    // client's If-Modified-Since with year 999999999999 overflowed it
+    let in_range = (1..=31).contains(&d)
+        && (0..=9999).contains(&y)
+        && (0..=23).contains(&hh)
+        && (0..=59).contains(&mm)
+        && (0..=60).contains(&ss);
+    if !in_range {
+        return None;
+    }
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
@@ -209,6 +219,27 @@ pub fn parse_duration_secs(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ARCH27 K8 PATTERN (`P/time.rs:117`): an HTTP date's fields were unbounded, so a client's
+    /// header with year 999999999999 or hour 99 overflowed the arithmetic (a panic in a debug
+    /// build, a wrapped time in a release one). Out of range is no date.
+    #[test]
+    fn k8_an_http_date_with_a_field_out_of_range_is_no_date() {
+        assert_eq!(
+            parse_http_date("Tue, 06 Oct 2026 03:00:00 GMT"),
+            Some(1_791_255_600)
+        );
+        for bad in [
+            "Tue, 06 Oct 999999999999 03:00:00 GMT",
+            "Tue, 06 Oct -99999999999 03:00:00 GMT",
+            "Tue, 40 Oct 2026 03:00:00 GMT",
+            "Tue, 06 Oct 2026 99:00:00 GMT",
+            "Tue, 06 Oct 2026 03:61:00 GMT",
+            "Tue, 06 Oct 2026 03:00:9223372036854775807 GMT",
+        ] {
+            assert_eq!(parse_http_date(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn roundtrip() {
