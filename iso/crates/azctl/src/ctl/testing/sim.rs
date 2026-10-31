@@ -95,6 +95,12 @@ enum Msg {
         from: u64,
     },
     Entries(Vec<(u64, RaftRequest)>),
+    /// The leader's snapshot of its `meta.db` at `index`: what a follower that needs entries the
+    /// leader compacted away installs before it catches up from the log.
+    Snapshot {
+        index: u64,
+        db: Vec<u8>,
+    },
     Repair,
     Status,
     Applied {
@@ -111,8 +117,16 @@ struct Host {
     pieces: Mutex<HashMap<[u8; 16], (usize, Vec<u8>)>>,
     db: Mutex<Option<MetaDb>>,
     applied: AtomicU64,
-    /// The leader's log (never truncated: the leader is fixed).
+    /// The leader's log after its last compaction (the leader is fixed): entries above
+    /// `purged`, the ones before are in `snapshot`.
     log: Mutex<Vec<(u64, RaftRequest)>>,
+    /// The last index the leader's log no longer holds.
+    purged: AtomicU64,
+    /// The leader's snapshot of `meta.db` (its index, the file's bytes), as a node keeps one
+    /// when it compacts its log: a follower that lost its `meta.db` starts from it.
+    snapshot: Mutex<Option<(u64, Vec<u8>)>>,
+    /// The file this host's `meta.db` lives in once it installed a snapshot.
+    db_file: Mutex<Option<std::path::PathBuf>>,
     chunk_seq: AtomicU64,
     /// Set by the nemesis: the next restart loses `meta.db`.
     lose_meta: AtomicBool,
@@ -127,6 +141,9 @@ impl Host {
             db: Mutex::new(Some(MetaDb::open_memory().expect("memory db"))),
             applied: AtomicU64::new(0),
             log: Mutex::new(Vec::new()),
+            purged: AtomicU64::new(0),
+            snapshot: Mutex::new(None),
+            db_file: Mutex::new(None),
             chunk_seq: AtomicU64::new(0),
             lose_meta: AtomicBool::new(false),
         }
@@ -174,7 +191,93 @@ impl Host {
             self.applied.store(0, Ordering::SeqCst);
         }
     }
+
+    /// A file of its own under the system's temporary directory.
+    fn temp_file(&self, what: &str) -> std::path::PathBuf {
+        let mut id = [0u8; 8];
+        azlin_proto::random_bytes(&mut id);
+        std::env::temp_dir().join(format!(
+            "azlin-sim-{}-{what}-{}.db",
+            self.slot,
+            azlin_proto::hex(&id)
+        ))
+    }
+
+    /// The leader compacts its log as a node does: a snapshot of `meta.db` at `index` (applied
+    /// here), and the log keeps only the last [`LOG_KEEP`] entries.
+    fn compact(&self, log: &mut Vec<(u64, RaftRequest)>, index: u64) {
+        let file = self.temp_file("snap");
+        let bytes = self
+            .with_db(|db| db.vacuum_into(&file))
+            .ok()
+            .and_then(|()| std::fs::read(&file).ok());
+        let _ = std::fs::remove_file(&file);
+        let Some(bytes) = bytes else { return };
+        *self.snapshot.lock().expect("lock") = Some((index, bytes));
+        let purged = index.saturating_sub(LOG_KEEP);
+        log.retain(|(i, _)| *i > purged);
+        self.purged.store(purged, Ordering::SeqCst);
+    }
+
+    /// Installs the leader's snapshot at `index`: this host's `meta.db` is it from now on.
+    fn install(&self, index: u64, bytes: &[u8]) -> std::io::Result<()> {
+        let file = self.temp_file("meta");
+        std::fs::write(&file, bytes)?;
+        let db = MetaDb::open(&file).map_err(std::io::Error::other)?;
+        *self.db.lock().expect("lock") = Some(db);
+        self.applied.store(index, Ordering::SeqCst);
+        if let Some(old) = self.db_file.lock().expect("lock").replace(file) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    /// The answer to a follower that catches up from `from`: the log's entries from it, or the
+    /// snapshot when the log no longer holds `from`.
+    fn catchup_answer(&self, from: u64) -> Msg {
+        if from <= self.purged.load(Ordering::SeqCst) {
+            if let Some((index, db)) = self.snapshot.lock().expect("lock").clone() {
+                return Msg::Snapshot { index, db };
+            }
+        }
+        let log = self.log.lock().expect("lock");
+        Msg::Entries(
+            log.iter()
+                .filter(|(i, _)| *i >= from)
+                .take(256)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Takes a catch-up answer: a snapshot installs, entries apply in order.
+    fn take_catchup(&self, m: Msg) {
+        match m {
+            Msg::Snapshot { index, db } => {
+                if index > self.applied.load(Ordering::SeqCst) {
+                    let _ = self.install(index, &db);
+                }
+            }
+            Msg::Entries(es) => {
+                self.apply_in_order(es);
+            }
+            _ => {}
+        }
+    }
 }
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(f) = self.db_file.lock().expect("lock").take() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// The entries the leader's log keeps past its snapshot, as a node keeps a window of its log.
+const LOG_KEEP: u64 = 32;
+/// The leader compacts once its log holds this many entries.
+const COMPACT_AT: usize = 64;
 
 fn name(slot: usize) -> String {
     format!("n{}", slot + 1)
@@ -253,8 +356,8 @@ async fn catchup_loop(h: Arc<Host>) {
     loop {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let from = h.applied.load(Ordering::SeqCst) + 1;
-        if let Ok(Msg::Entries(es)) = call(&name(0), &Msg::Catchup { from }).await {
-            h.apply_in_order(es);
+        if let Ok(m) = call(&name(0), &Msg::Catchup { from }).await {
+            h.take_catchup(m);
         }
     }
 }
@@ -298,8 +401,8 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
         Msg::Append { entries } => {
             let gap = h.apply_in_order(entries);
             if let Some(from) = gap {
-                if let Ok(Msg::Entries(es)) = call(&name(0), &Msg::Catchup { from }).await {
-                    h.apply_in_order(es);
+                if let Ok(m) = call(&name(0), &Msg::Catchup { from }).await {
+                    h.take_catchup(m);
                 }
             }
             Msg::Ack {
@@ -311,11 +414,7 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
             Msg::Ok
         }
         Msg::GetPiece { chunk } => Msg::Piece(h.pieces.lock().expect("lock").get(&chunk).cloned()),
-        Msg::Catchup { from } => {
-            let log = h.log.lock().expect("lock");
-            let start = (from.max(1) - 1) as usize;
-            Msg::Entries(log.iter().skip(start).take(256).cloned().collect())
-        }
+        Msg::Catchup { from } => h.catchup_answer(from),
         Msg::Repair => {
             if !h.is_leader() {
                 return Msg::Unavailable("not leader".into());
@@ -353,9 +452,16 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
 async fn leader_commit(h: &Arc<Host>, req: RaftRequest) -> Result<RaftResponse, String> {
     let (index, resp) = {
         let mut log = h.log.lock().expect("lock");
-        let index = log.len() as u64 + 1;
+        let index = log
+            .last()
+            .map_or(h.purged.load(Ordering::SeqCst), |(i, _)| *i)
+            + 1;
         log.push((index, req.clone()));
-        (index, h.apply(index, &req))
+        let resp = h.apply(index, &req);
+        if log.len() >= COMPACT_AT {
+            h.compact(&mut log, index);
+        }
+        (index, resp)
     };
     let n = h.layout.n();
     let majority = n / 2 + 1;
@@ -1084,4 +1190,88 @@ pub fn run(o: &SimOpts) -> Suite {
         );
     }
     suite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azlin_proto::raft::{QuotaCheck, StoredBytes};
+
+    fn put(key: &str, at: i64) -> RaftRequest {
+        RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: ObjectMeta {
+                size: 1,
+                etag: format!("e-{key}"),
+                created_at: at,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+        }
+    }
+
+    fn objects(h: &Host) -> usize {
+        h.with_db(|db| {
+            (1..=100)
+                .filter(|i| {
+                    db.object("b", &format!("k{i}"), false)
+                        .unwrap()
+                        .is_some()
+                })
+                .count()
+        })
+    }
+
+    /// TESTREVIEW27 (sim.rs:171): a follower that lost its meta.db caught up by replaying the
+    /// leader's whole log from index 1, which no node does (it compacts its log behind a
+    /// snapshot), so I5 under a lost meta.db tested the harness's own model. The leader now
+    /// compacts its log as a node does, and such a follower installs the leader's snapshot first,
+    /// then the entries after it.
+    #[test]
+    fn lost_meta_recovers_from_a_snapshot() {
+        let layout = Layout::new(2, 1);
+        let (leader, follower) = (Host::new(0, layout), Host::new(1, layout));
+        for i in 1..=100u64 {
+            let req = put(&format!("k{i}"), i as i64);
+            let mut log = leader.log.lock().unwrap();
+            log.push((i, req.clone()));
+            leader.apply(i, &req);
+            if log.len() >= COMPACT_AT {
+                leader.compact(&mut log, i);
+            }
+        }
+        let purged = leader.purged.load(Ordering::SeqCst);
+        assert!(purged > 0, "the leader compacted its log");
+        assert!(
+            leader.log.lock().unwrap().first().is_some_and(|(i, _)| *i > 1),
+            "entry 1 is no longer in the log"
+        );
+        assert!(
+            matches!(leader.catchup_answer(1), Msg::Snapshot { .. }),
+            "a follower from index 1 gets the snapshot"
+        );
+        // the follower applied the first 10, then lost its meta.db at a restart
+        for i in 1..=10u64 {
+            follower.apply(i, &put(&format!("k{i}"), i as i64));
+        }
+        follower.lose_meta.store(true, Ordering::SeqCst);
+        follower.restart();
+        assert_eq!(follower.applied.load(Ordering::SeqCst), 0);
+        let mut rounds = 0;
+        while follower.applied.load(Ordering::SeqCst) < 100 {
+            let from = follower.applied.load(Ordering::SeqCst) + 1;
+            follower.take_catchup(leader.catchup_answer(from));
+            rounds += 1;
+            assert!(rounds < 10, "caught up in a few rounds");
+        }
+        assert!(
+            follower.db_file.lock().unwrap().is_some(),
+            "it started from the snapshot, not from entry 1"
+        );
+        assert_eq!(objects(&follower), 100, "every write the leader holds");
+        assert_eq!(objects(&leader), 100);
+    }
 }
