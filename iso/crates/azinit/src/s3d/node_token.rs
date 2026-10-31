@@ -223,20 +223,35 @@ pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin:
         .map_err(|e| AdminError::BadRequest(format!("the given token does not answer: {e}")))?;
     let exp = azlin_proto::hrana::jwt_exp(&token);
     let current = client.token().unwrap_or_default();
-    // an older token, replayed, does not push out a newer one that still works
-    if !current.is_empty()
-        && current != token
-        && !takes(&current, exp)
-        && probe(&current).query("select 1", vec![]).await.is_ok()
-    {
-        return Err(AdminError::BadRequest(
-            "the token in use still answers and lasts as long or longer".into(),
-        ));
+    let current_answers = || async { probe(&current).query("select 1", vec![]).await.is_ok() };
+    if let Some(why) = keeps_current(&current, &token, exp, current_answers).await {
+        return Err(AdminError::BadRequest(why));
     }
     super::admin::persist(&node.admin.persist, &persist_request(&token)).await?;
     client.set_token(Some(token));
     log::warn!(target: "azlin::control_token", "a Turso token given by the operator is in use");
     Ok(exp)
+}
+
+/// Why a given token does not replace `current` (none: it does): an older token, replayed, does
+/// not push out the one in use while that one still answers (`answers`, asked only then) and
+/// lasts as long or longer ([`takes`]). The same token again, or none in use, is taken.
+pub async fn keeps_current<F, Fut>(
+    current: &str,
+    given: &str,
+    given_exp: Option<i64>,
+    answers: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    if current.is_empty() || current == given || takes(current, given_exp) {
+        return None;
+    }
+    answers()
+        .await
+        .then(|| "the token in use still answers and lasts as long or longer".to_string())
 }
 
 /// The node's loop (spawned by `s3d::start` when it has a control plane).
@@ -290,6 +305,45 @@ mod tests {
     use azlin_proto::node_toml::NodeToml;
 
     use super::*;
+
+    /// TESTREVIEW27 (node_token.rs:335, :290): give()'s check against an older token replayed.
+    /// An older (or equally long) token is refused while the one in use still answers, and the
+    /// one in use is asked only then; once it no longer answers (a database made again) the
+    /// given one is taken; a newer one, the same one again, or one given to a node holding none
+    /// is taken without asking.
+    #[tokio::test]
+    async fn an_older_given_token_does_not_push_out_the_one_in_use() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = AtomicUsize::new(0);
+        let answers = |ok: bool| {
+            let asked = &asked;
+            move || async move {
+                asked.fetch_add(1, Ordering::SeqCst);
+                ok
+            }
+        };
+        let in_use = jwt(Some(2_000));
+        let older = jwt(Some(1_000));
+        let same_end = jwt(Some(2_000)).replace("h.", "h2.");
+        let newer = jwt(Some(3_000));
+        let why = keeps_current(&in_use, &older, Some(1_000), answers(true)).await;
+        assert!(why.unwrap_or_default().contains("still answers"));
+        assert!(keeps_current(&in_use, &same_end, Some(2_000), answers(true)).await.is_some());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            keeps_current(&in_use, &older, Some(1_000), answers(false)).await,
+            None,
+            "the one in use no longer answers"
+        );
+        let before = asked.load(Ordering::SeqCst);
+        assert_eq!(keeps_current(&in_use, &newer, Some(3_000), answers(true)).await, None);
+        assert_eq!(keeps_current(&in_use, &in_use, Some(2_000), answers(true)).await, None);
+        assert_eq!(keeps_current("", &older, Some(1_000), answers(true)).await, None);
+        assert_eq!(asked.load(Ordering::SeqCst), before, "nothing asked for those");
+        // a token in use without an end is kept against any given one that answers
+        let forever = jwt(None);
+        assert!(keeps_current(&forever, &newer, Some(3_000), answers(true)).await.is_some());
+    }
 
     fn jwt(exp: Option<i64>) -> String {
         let claims = match exp {
