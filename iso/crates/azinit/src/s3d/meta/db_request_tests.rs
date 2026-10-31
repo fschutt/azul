@@ -1,0 +1,308 @@
+//! meta.db and RF4's request ids ([`RaftRequest::Proposed`]): an entry proposed again, or
+//! applied late, applies once and gets its first answer (K2-3, K2-4); an abort of a session not
+//! open yet ends it for good (K2-1); the authority table holds in the log itself (K12-1).
+
+use super::*;
+
+const B: &str = "b";
+
+/// A quota no test write comes near.
+const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+/// The leader of these tests' log.
+const LEADER: u64 = 1;
+
+/// Applies `req` as leader `leader` logged it at `index`.
+fn apply_by(db: &mut MetaDb, index: u64, leader: u64, req: &RaftRequest) -> RaftResponse {
+    let tx = db.conn.transaction().unwrap();
+    let r = MetaDb::apply_logged(&tx, index, Some(leader), req).unwrap();
+    tx.commit().unwrap();
+    r
+}
+
+fn apply(db: &mut MetaDb, index: u64, req: &RaftRequest) -> RaftResponse {
+    apply_by(db, index, LEADER, req)
+}
+
+/// `inner` as the leader logs it: under request `id`, proposed by `from`, at `at`.
+fn proposed(id: u8, from: u64, at: i64, inner: RaftRequest) -> RaftRequest {
+    RaftRequest::Proposed {
+        id: [id; 16],
+        from,
+        at,
+        inner: Box::new(inner),
+    }
+}
+
+fn put(key: &str, etag: &str, at: i64) -> RaftRequest {
+    RaftRequest::Put {
+        bucket: B.into(),
+        key: key.into(),
+        meta: ObjectMeta {
+            size: 10,
+            etag: etag.into(),
+            created_at: at,
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota: ROOMY,
+    }
+}
+
+fn delete(key: &str, at: i64) -> RaftRequest {
+    RaftRequest::Delete {
+        bucket: B.into(),
+        key: key.into(),
+        at,
+        if_match: None,
+    }
+}
+
+fn open(session: u8, reserved: u64, at: i64) -> RaftRequest {
+    RaftRequest::SessionOpen {
+        bucket: B.into(),
+        session: [session; 16],
+        nonce: [session; 32],
+        reserved,
+        chunk_limit: 1,
+        ttl_secs: 3600,
+        at,
+        quota: ROOMY,
+        replaces: None,
+    }
+}
+
+fn abort(session: u8, at: i64) -> RaftRequest {
+    RaftRequest::SessionAbort {
+        session: [session; 16],
+        at,
+    }
+}
+
+/// K2-3: a forward's answer was lost (the 30 s timeout, an election) and the proposer sent the
+/// same Put again. Both applied: two versions of one write, and a conditional write's second
+/// apply answered 412 for a write that exists. Under its request id the second apply gets the
+/// first answer and adds nothing.
+#[test]
+fn k2_3_a_put_proposed_again_applies_once() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let first = apply(&mut db, 1, &proposed(7, 2, 10, put("k", "v1", 10)));
+    assert!(
+        matches!(first, RaftResponse::Written { version: 1, .. }),
+        "{first:?}"
+    );
+    let again = apply(&mut db, 2, &proposed(7, 2, 12, put("k", "v1", 12)));
+    assert_eq!(again, first, "K2-3: the second apply answers as the first");
+    assert_eq!(
+        db.versions(B, "k").unwrap().len(),
+        1,
+        "K2-3: one write, one version"
+    );
+    // another request id is another write
+    let other = apply(&mut db, 3, &proposed(8, 2, 13, put("k", "v2", 13)));
+    assert!(
+        matches!(other, RaftResponse::Written { version: 3, .. }),
+        "{other:?}"
+    );
+    assert_eq!(db.versions(B, "k").unwrap().len(), 2);
+}
+
+/// K2-3: a Delete whose answer was lost is sent again after a client wrote the key anew: the
+/// second apply deleted the new write. Under its request id it does not.
+#[test]
+fn k2_3_a_delete_proposed_again_never_deletes_a_newer_write() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &put("k", "v1", 10));
+    let first = apply(&mut db, 2, &proposed(5, 2, 11, delete("k", 11)));
+    assert_eq!(first, RaftResponse::Deleted { existed: true });
+    apply(&mut db, 3, &put("k", "v2", 12));
+    let again = apply(&mut db, 4, &proposed(5, 2, 13, delete("k", 13)));
+    assert_eq!(again, first, "the first answer");
+    assert_eq!(
+        db.object(B, "k", false).unwrap().map(|m| m.etag),
+        Some("v2".to_string()),
+        "K2-3: the newer write stays"
+    );
+}
+
+/// K2-4: an operator's restore applied; its status did not reach Turso, then leadership moved,
+/// and the new leader read the request still queued and applied it again, tombstoning
+/// everything the drive wrote since. Under the request's own id (both leaders derive it) the
+/// second proposal gets the first answer and the newer write stays.
+#[test]
+fn k2_4_a_restore_proposed_again_by_a_new_leader_applies_once() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &put("a", "v1", 10));
+    apply(&mut db, 2, &delete("a", 20));
+    let rid = azlin_proto::raft::request_id_of("restore_requests:r1");
+    let restore = |from: u64, at: i64| RaftRequest::Proposed {
+        id: rid,
+        from,
+        at,
+        inner: Box::new(RaftRequest::Restore {
+            bucket: B.into(),
+            prefix: String::new(),
+            as_of: 15,
+            at,
+        }),
+    };
+    let first = apply_by(&mut db, 3, 1, &restore(1, 30));
+    assert_eq!(first, RaftResponse::Restored { objects: 1 });
+    // the drive writes on
+    apply(&mut db, 4, &put("a", "v2", 40));
+    // n2 leads now and proposes the queued request again
+    let again = apply_by(&mut db, 5, 2, &restore(2, 50));
+    assert_eq!(again, first, "the first answer");
+    assert_eq!(
+        db.object(B, "a", false).unwrap().map(|m| m.etag),
+        Some("v2".to_string()),
+        "K2-4: the restore applied again and tombstoned the drive's newer write"
+    );
+    assert_eq!(
+        azlin_proto::raft::request_id_of("restore_requests:r1"),
+        rid,
+        "every leader derives the same id"
+    );
+    assert_ne!(azlin_proto::raft::request_id_of("restore_requests:r2"), rid);
+}
+
+/// K2-1: a SessionOpen missed the leader's 10 s wait and was answered 503; the writer aborted
+/// it, the abort met no session (NoSuchSession) and changed nothing, then the open applied and
+/// held its bytes against the drive's quota for the 7 days of a session. An abort under a
+/// request id ends the session whether it opened or not: the late open is refused and holds
+/// nothing.
+#[test]
+fn k2_1_a_session_open_applied_after_its_abort_holds_nothing() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let ended = apply(&mut db, 1, &proposed(1, 3, 10, abort(9, 10)));
+    assert_eq!(ended, RaftResponse::NoSuchSession, "nothing was open");
+    let late = apply(&mut db, 2, &proposed(2, 3, 11, open(9, 1_000_000, 11)));
+    assert!(
+        matches!(late, RaftResponse::Error(_)),
+        "K2-1: the late open applied: {late:?}"
+    );
+    assert_eq!(
+        db.reserved(B).unwrap(),
+        0,
+        "K2-1: the late open holds the drive's quota"
+    );
+    assert!(db.session(&[9; 16]).unwrap().is_none());
+    // the end names no chunk id for the GC
+    let o = db.orphans(10).unwrap();
+    assert_eq!(o.len(), 1);
+    assert_eq!(o[0].chunk_limit, 0);
+    // an open and its abort in the usual order still work
+    assert_eq!(
+        apply(&mut db, 3, &proposed(3, 3, 12, open(4, 100, 12))),
+        RaftResponse::Ok
+    );
+    assert_eq!(db.reserved(B).unwrap(), 100);
+    assert_eq!(
+        apply(&mut db, 4, &proposed(4, 3, 13, abort(4, 13))),
+        RaftResponse::Ok
+    );
+    assert_eq!(db.reserved(B).unwrap(), 0);
+}
+
+/// K12-1: any server of the group could abort (or commit) another server's upload session: a
+/// write in flight failed. The server that opened a session is recorded with it, and the log
+/// applies its abort and its commit only from that server.
+#[test]
+fn k12_1_a_session_is_aborted_only_by_the_server_that_opened_it() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert_eq!(
+        apply(&mut db, 1, &proposed(1, 3, 10, open(5, 100, 10))),
+        RaftResponse::Ok
+    );
+    let foreign = apply(&mut db, 2, &proposed(2, 4, 11, abort(5, 11)));
+    assert!(
+        matches!(foreign, RaftResponse::Error(_)),
+        "K12-1: n4 aborted n3's session: {foreign:?}"
+    );
+    assert!(db.session(&[5; 16]).unwrap().is_some(), "still open");
+    assert_eq!(db.reserved(B).unwrap(), 100);
+    assert_eq!(
+        apply(&mut db, 3, &proposed(3, 3, 12, abort(5, 12))),
+        RaftResponse::Ok,
+        "its opener ends it"
+    );
+    assert!(db.session(&[5; 16]).unwrap().is_none());
+}
+
+/// K12-1: an entry only the leader proposes (its own ticks, an operator's order) applies only
+/// as the logging leader's own: a GcDone { before: i64::MAX } from another server emptied every
+/// delete queue at once.
+#[test]
+fn k12_1_a_leader_only_entry_applies_only_as_the_logging_leader_s_own() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let dead = [5u8; 16];
+    db.conn
+        .execute(
+            "insert into deletes(pg, chunk, bucket, at) values(?1, ?2, 'b', 100)",
+            rusqlite::params![pg_of(&dead), &dead[..]],
+        )
+        .unwrap();
+    let gc = |from: u64, id: u8| proposed(id, from, 200, RaftRequest::GcDone { before: i64::MAX });
+    let r = apply_by(&mut db, 1, 1, &gc(2, 1));
+    assert!(
+        matches!(r, RaftResponse::Error(_)),
+        "K12-1: n2's GcDone applied under leader n1: {r:?}"
+    );
+    assert_eq!(db.deletes(None, 10).unwrap().len(), 1, "the queue stays");
+    assert_eq!(apply_by(&mut db, 2, 1, &gc(1, 2)), RaftResponse::Ok);
+    assert!(db.deletes(None, 10).unwrap().is_empty(), "the leader's own");
+    // a server's report speaks only for itself
+    let report = |reporter: u32| RaftRequest::DrainAdvice {
+        reporter,
+        at: 10,
+        disks: vec![7],
+    };
+    assert!(matches!(
+        apply(&mut db, 3, &proposed(3, 3, 10, report(2))),
+        RaftResponse::Error(_)
+    ));
+    assert!(db.drain_advice().unwrap().is_empty());
+    assert_eq!(
+        apply(&mut db, 4, &proposed(4, 2, 10, report(2))),
+        RaftResponse::Ok
+    );
+    assert!(db.drain_advice().unwrap().contains(&7));
+}
+
+/// RF4: a request id answers again for REQUEST_TTL_SECS, then its row goes (a few with each
+/// later entry), so the table does not grow with every write ever made.
+#[test]
+fn rf4_a_request_id_is_kept_for_its_window_then_forgotten() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, &proposed(1, 2, 10, put("a", "e", 10)));
+    let count = |db: &MetaDb| -> i64 {
+        db.conn
+            .query_row("select count(*) from requests", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&db), 1);
+    apply(&mut db, 2, &proposed(2, 2, 10 + REQUEST_TTL_SECS, put("b", "e", 11)));
+    assert_eq!(count(&db), 2, "within its window");
+    apply(&mut db, 3, &proposed(3, 2, 11 + REQUEST_TTL_SECS, put("c", "e", 12)));
+    assert_eq!(count(&db), 2, "the first id's window ended");
+    // the forgotten id is a new request now
+    let again = apply(&mut db, 4, &proposed(1, 2, 12 + REQUEST_TTL_SECS, put("a", "e", 13)));
+    assert!(
+        matches!(again, RaftResponse::Written { version: 4, .. }),
+        "{again:?}"
+    );
+}
+
+/// RF4: the leader puts an entry under its request id once, outermost; a Proposed inside
+/// another entry is refused and changes nothing.
+#[test]
+fn rf4_a_proposed_entry_inside_another_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let nested = proposed(1, 2, 10, proposed(2, 2, 10, put("a", "e", 10)));
+    assert!(matches!(
+        apply(&mut db, 1, &nested),
+        RaftResponse::Error(_)
+    ));
+    assert!(db.object(B, "a", false).unwrap().is_none());
+}

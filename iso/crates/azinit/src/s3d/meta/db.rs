@@ -76,7 +76,8 @@ create table if not exists garbage(slot integer not null, disk text not null, vo
 create table if not exists bucket_usage(bucket text primary key, bytes integer not null, objects integer not null);
 create table if not exists sessions(id blob primary key, bucket text not null, nonce blob not null,
   reserved integer not null, chunk_limit integer not null, created_at integer not null,
-  expires_at integer not null, state integer not null default 0, result blob, writer text);
+  expires_at integer not null, state integer not null default 0, result blob, writer text,
+  opener integer);
 create index if not exists sessions_open on sessions(bucket, expires_at) where state = 0;
 create index if not exists sessions_exp on sessions(expires_at);
 create index if not exists sessions_nonce on sessions(nonce);
@@ -98,6 +99,8 @@ create table if not exists drain_advice(disk integer primary key, reporter integ
 create table if not exists chunk_shards(chunk blob primary key, shards blob not null);
 create table if not exists share_usage(bucket text not null, share text not null, bytes integer not null,
   objects integer not null, primary key(bucket, share));
+create table if not exists requests(id blob primary key, answer blob not null, at integer not null);
+create index if not exists requests_at on requests(at, id);
 "#;
 
 /// The columns placed chunks added to `chunks`, for a meta.db made before them.
@@ -206,6 +209,10 @@ fn migrate(conn: &Connection) -> Result<()> {
         if !columns(table)?.iter().any(|c| c == "writer") {
             conn.execute_batch(&format!("alter table {table} add column writer text"))?;
         }
+    }
+    // the server that opened a session (RF4, K12-1): only it commits or aborts the session
+    if !columns("sessions")?.iter().any(|c| c == "opener") {
+        conn.execute_batch("alter table sessions add column opener integer")?;
     }
     // the purge log's numbers (the off-site copier's cursor) never start again: an
     // autoincrement key outlives the 30-day cleanup that empties the table, and VACUUM keeps it
@@ -438,9 +445,30 @@ impl MetaDb {
     // ---- apply --------------------------------------------------------------------------------------
 
     /// Applies one entry inside a transaction (the caller commits it together with `last_applied`).
-    /// The entry's leader time, if later than the group's, becomes the group's (K8-8).
+    /// The entry's leader time, if later than the group's, becomes the group's (K8-8). The leader
+    /// that logged it is not known here: [`MetaDb::apply_logged`] is the log's.
     pub fn apply(tx: &Transaction<'_>, index: u64, req: &RaftRequest) -> Result<RaftResponse> {
-        let resp = Self::apply_as(tx, index, req, None)?;
+        Self::apply_logged(tx, index, None, req)
+    }
+
+    /// [`MetaDb::apply`] of an entry `leader` logged (the node of its log id): a
+    /// [`RaftRequest::Proposed`] entry applies once per request id, and only as its authority
+    /// row allows (an entry only the leader proposes must be the logging leader's own).
+    pub fn apply_logged(
+        tx: &Transaction<'_>,
+        index: u64,
+        leader: Option<u64>,
+        req: &RaftRequest,
+    ) -> Result<RaftResponse> {
+        let resp = match req {
+            RaftRequest::Proposed {
+                id,
+                from,
+                at,
+                inner,
+            } => apply_proposed(tx, index, leader, id, *from, *at, inner)?,
+            other => Self::apply_as(tx, index, other, None)?,
+        };
         if let Some(t) = req.time() {
             note_leader_time(tx, t)?;
         }
@@ -465,6 +493,10 @@ impl MetaDb {
     ) -> Result<RaftResponse> {
         Ok(match req {
             RaftRequest::Noop => RaftResponse::Ok,
+            // the leader puts an entry under its request id once, outermost
+            RaftRequest::Proposed { .. } => {
+                RaftResponse::Error("a proposed entry inside another entry".into())
+            }
             RaftRequest::Charged {
                 share,
                 cap_bytes,
@@ -1935,6 +1967,125 @@ impl MetaDb {
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
 
+/// The answer request `id` got when it applied, while the `requests` table keeps it.
+fn request_answer(tx: &Transaction<'_>, id: &[u8; 16]) -> Result<Option<RaftResponse>> {
+    let row: Option<Vec<u8>> = tx
+        .query_row(
+            "select answer from requests where id=?1",
+            params![&id[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    row.map(|b| dec::<RaftResponse>(&b)).transpose()
+}
+
+/// The server that opened session `id` (RF4): none for a session unknown here, or opened before
+/// the servers were recorded, or through a connection that proved nobody.
+fn session_opener(tx: &Transaction<'_>, id: &[u8; 16]) -> Result<Option<u64>> {
+    let row: Option<Option<i64>> = tx
+        .query_row(
+            "select opener from sessions where id=?1",
+            params![&id[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(row.flatten().and_then(|o| u64::try_from(o).ok()))
+}
+
+/// Whether `inner`, proposed by `from` and logged by `leader`, applies as its authority row
+/// ([`RaftRequest::origin`]) says (RF4, K12-1); why not otherwise. The leader checked it where
+/// the proposal came in; this holds it in the log itself: an entry only the leader proposes is
+/// the logging leader's own, a server's report its own, a session's commit or abort its
+/// opener's. `from` 0 is a proposer no connection proved (the simulation's plain one).
+fn authority_at_apply(
+    tx: &Transaction<'_>,
+    leader: Option<u64>,
+    from: u64,
+    inner: &RaftRequest,
+) -> Result<std::result::Result<(), String>> {
+    let kind = inner.kind();
+    Ok(match inner.origin() {
+        Origin::Leader | Origin::Operator => match leader {
+            Some(l) if l != from => Err(format!(
+                "{kind} from n{from}: only the leader's own (n{l}) is applied"
+            )),
+            _ => Ok(()),
+        },
+        Origin::Reporter(Speaker::Server(n)) if from != 0 && u64::from(n) != from => Err(
+            format!("{kind} about n{n} from n{from}: a server reports only for itself"),
+        ),
+        Origin::Opener(session) if from != 0 => match session_opener(tx, &session)? {
+            Some(o) if o != from => Err(format!(
+                "{kind} of session {} from n{from}: the session is n{o}'s",
+                azlin_proto::hex(&session)
+            )),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    })
+}
+
+/// Applies a [`RaftRequest::Proposed`] entry (RF4): request `id`'s first answer if it applied
+/// before (K2-3, K2-4: nothing changes again); else `inner` as its authority row allows, its
+/// answer kept under `id` for [`REQUEST_TTL_SECS`]. A session's open records who opened it; an
+/// abort of a session not open yet ends it for good, so its open, should it still apply, is
+/// refused and holds nothing (K2-1).
+fn apply_proposed(
+    tx: &Transaction<'_>,
+    index: u64,
+    leader: Option<u64>,
+    id: &[u8; 16],
+    from: u64,
+    at: i64,
+    inner: &RaftRequest,
+) -> Result<RaftResponse> {
+    if let Some(first) = request_answer(tx, id)? {
+        return Ok(first);
+    }
+    let resp = match authority_at_apply(tx, leader, from, inner)? {
+        Err(why) => RaftResponse::Error(why),
+        Ok(()) => match inner {
+            RaftRequest::SessionAbort { session, at } => match session_row(tx, session)? {
+                None => {
+                    end_unopened(tx, session, *at)?;
+                    RaftResponse::NoSuchSession
+                }
+                Some(_) => MetaDb::apply_as(tx, index, inner, None)?,
+            },
+            _ => MetaDb::apply_as(tx, index, inner, None)?,
+        },
+    };
+    if let (RaftRequest::SessionOpen { session, .. }, RaftResponse::Ok, true) =
+        (inner.uncharged(), &resp, from != 0)
+    {
+        tx.execute(
+            "update sessions set opener=?1 where id=?2 and opener is null",
+            params![sql_u64(from), &session[..]],
+        )?;
+    }
+    tx.execute(
+        "insert or replace into requests(id, answer, at) values(?1, ?2, ?3)",
+        params![&id[..], enc(&resp)?, at],
+    )?;
+    // the ids past their window go, a few with each entry, oldest first
+    tx.execute(
+        "delete from requests where id in (select id from requests where at < ?1 order by at, id limit 64)",
+        params![at.saturating_sub(REQUEST_TTL_SECS)],
+    )?;
+    Ok(resp)
+}
+
+/// Ends session `id` that is not open (K2-1): an ended session's mark with no nonce and no chunk
+/// ids, which the open refuses ("the session has ended") and the GC passes over. An earlier end
+/// stays as it is.
+fn end_unopened(tx: &Transaction<'_>, id: &[u8; 16], at: i64) -> Result<()> {
+    tx.execute(
+        "insert or ignore into orphans(session, bucket, nonce, chunk_limit, at) values(?1, '', ?2, 0, ?3)",
+        params![&id[..], &[0u8; 32][..], at],
+    )?;
+    Ok(())
+}
+
 /// Keeps `t` as the group's leader time when it is later (K8-8). Big-endian bytes of a time after
 /// 1970 compare as the times do, so the row only moves forward.
 fn note_leader_time(tx: &Transaction<'_>, t: i64) -> Result<()> {
@@ -2768,6 +2919,10 @@ mod placed_tests;
 #[cfg(test)]
 #[path = "db_quota_tests.rs"]
 mod quota_tests;
+
+#[cfg(test)]
+#[path = "db_request_tests.rs"]
+mod request_tests;
 
 #[cfg(test)]
 #[path = "../review27/meta_db.rs"]

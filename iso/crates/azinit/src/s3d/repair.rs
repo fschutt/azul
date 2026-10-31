@@ -56,8 +56,6 @@ pub struct RepairState {
     pub audit: AuditState,
     /// Where the cold mover goes on: the rowid of the last tombstone it read.
     pub cold_cursor: std::sync::atomic::AtomicI64,
-    /// Restore requests applied here.
-    pub restores: AppliedRestores,
 }
 
 /// Pieces the audit checks per second at most (node_config `audit_rate_per_sec`): one 64-byte
@@ -652,44 +650,9 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     Ok(r)
 }
 
-/// Restore requests this node applied. One whose status update did not reach Turso is not
-/// applied again; only its status is written again.
-#[derive(Default)]
-pub struct AppliedRestores {
-    /// The request ids, oldest first, at most [`APPLIED_RESTORES_MAX`].
-    ids: std::sync::Mutex<std::collections::VecDeque<String>>,
-}
-
-pub const APPLIED_RESTORES_MAX: usize = 1000;
-
-impl AppliedRestores {
-    pub fn contains(&self, id: &str) -> bool {
-        self.ids
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .any(|x| x == id)
-    }
-
-    pub fn insert(&self, id: String) {
-        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        if ids.len() >= APPLIED_RESTORES_MAX {
-            ids.pop_front();
-        }
-        ids.push_back(id);
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.lock().unwrap_or_else(|p| p.into_inner()).len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
 /// A restore request's status, written with three tries; a failure is logged (the request stays
-/// queued in Turso and is not applied again here: [`AppliedRestores`]).
+/// queued in Turso, and is proposed again under its request id: it gets its first answer and is
+/// not applied again, K2-4).
 async fn set_restore_status(
     client: &crate::util::http::ControlClient,
     sql: &str,
@@ -737,12 +700,6 @@ pub async fn restore_requests(node: &Node) {
         }
         let id = r.str("id");
         let t = now();
-        if node.repair.restores.contains(&id) {
-            // applied here before; only its status did not reach Turso: write it again
-            let sql = "update restore_requests set status = 'done', done_at = coalesce(done_at, ?) where id = ? and status = 'queued'";
-            set_restore_status(client, sql, azlin_proto::args![t, id.clone()], &id).await;
-            continue;
-        }
         // Only a request the token server signed counts. Otherwise a Turso writer could tombstone
         // any prefix of any bucket of this block.
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
@@ -755,22 +712,34 @@ pub async fn restore_requests(node: &Node) {
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             continue;
         }
-        let res = node
-            .propose(RaftRequest::Restore {
-                bucket,
-                prefix: r.str("prefix"),
-                as_of: r.i64("as_of"),
-                at: t,
-            })
-            .await;
+        // one restore request applies once, whichever leader proposes it and however often
+        // (its status write failing, a new leader reading it queued): its request id is the
+        // request's own (K2-4). Until every node reads protocol 6 a restore waits, queued.
+        if !node
+            .raft
+            .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
+            .await
+        {
+            log::info!(target: "azlin::restore", "restore {id}: waits until every node of the group runs a release that reads protocol {}", azlin_proto::raft::PROPOSED_PROTOCOL);
+            continue;
+        }
+        let request = RaftRequest::Restore {
+            bucket,
+            prefix: r.str("prefix"),
+            as_of: r.i64("as_of"),
+            at: t,
+        };
+        let rid = azlin_proto::raft::request_id_of(&format!("restore_requests:{id}"));
+        let res = node.propose_with_id(request, rid).await;
         let (status, objects, error) = match res {
             Ok(RaftResponse::Restored { objects }) => ("done", Some(objects as i64), None),
             Ok(other) => ("failed", None, Some(format!("{other:?}"))),
-            Err(e) => ("failed", None, Some(e.to_string())),
+            // it may still apply: it stays queued, and proposed again it gets its answer
+            Err(e) => {
+                log::warn!(target: "azlin::restore", "restore {id}: {e} (proposed again under its request id)");
+                continue;
+            }
         };
-        if status == "done" {
-            node.repair.restores.insert(id.clone());
-        }
         let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
         let values = azlin_proto::args![status, t, objects, error, id.clone()];
         set_restore_status(client, sql, values, &id).await;
@@ -960,21 +929,6 @@ mod tests {
             "rebuildable bytes left: still running"
         );
         assert_eq!(st.bytes_left.load(Ordering::Relaxed), 4096);
-    }
-
-    #[test]
-    fn a_restore_applied_once_is_not_applied_again_when_its_status_did_not_reach_turso() {
-        // If the status update fails, the row stays `queued`. The leader must not apply the
-        // restore again every 3 s, which would make a new version of every key each time.
-        let done = AppliedRestores::default();
-        assert!(!done.contains("r1"));
-        done.insert("r1".into());
-        assert!(done.contains("r1"));
-        for i in 0..APPLIED_RESTORES_MAX + 10 {
-            done.insert(format!("x{i}"));
-        }
-        assert!(done.len() <= APPLIED_RESTORES_MAX, "bounded");
-        assert!(!done.contains("r1"), "the oldest go first");
     }
 
     #[test]

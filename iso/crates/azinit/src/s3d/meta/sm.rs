@@ -917,6 +917,7 @@ fn short(req: &RaftRequest) -> String {
         RaftRequest::DeleteMoved { bucket, key, .. } => format!("DeleteMoved {bucket}/{key}"),
         RaftRequest::Charged { share, inner, .. } => format!("{} (share {share})", short(inner)),
         RaftRequest::PutIfMoved { inner } => format!("{} (if moved)", short(inner)),
+        RaftRequest::Proposed { inner, from, .. } => format!("{} (from n{from})", short(inner)),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
@@ -964,7 +965,10 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
     let tx = db.conn.unchecked_transaction()?;
     let resp = match &e.payload {
         EntryPayload::Blank => RaftResponse::Ok,
-        EntryPayload::Normal(req) => MetaDb::apply(&tx, e.log_id.index, req)?,
+        // the leader that logged it: an entry only the leader proposes must be its own (RF4)
+        EntryPayload::Normal(req) => {
+            MetaDb::apply_logged(&tx, e.log_id.index, Some(e.log_id.leader_id.node_id), req)?
+        }
         EntryPayload::Membership(m) => {
             let sm = StoredMembership::new(Some(e.log_id), m.clone());
             tx.execute(

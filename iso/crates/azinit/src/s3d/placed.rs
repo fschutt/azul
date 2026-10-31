@@ -510,6 +510,46 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
     }
 }
 
+/// How often an open whose answer did not come is tried to be ended ([`end_unknown_open`]).
+const END_TRIES: u32 = 6;
+
+/// Ends session `session`, whose open answered with an error that may still apply (K2-1):
+/// otherwise it applies after the 503 and holds up to 5 GiB of the drive's quota for the 7 days
+/// of a session. Its abort is proposed in the background until it is answered, at most
+/// [`END_TRIES`] times. Once every node of the group reads protocol 6 the abort ends the session
+/// whether it opened or not, so an open that applies after it is refused and holds nothing;
+/// before that an abort that finds no session is tried again, which finds a late open.
+fn end_unknown_open(node: &Node, session: [u8; 16]) {
+    let node = node.self_arc();
+    tokio::spawn(async move {
+        let mut wait = Duration::from_secs(2);
+        for _ in 0..END_TRIES {
+            let req = RaftRequest::SessionAbort { session, at: 0 };
+            match node.propose(req).await {
+                Ok(RaftResponse::Ok) => return,
+                Ok(RaftResponse::NoSuchSession)
+                    if node
+                        .raft
+                        .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
+                        .await =>
+                {
+                    return
+                }
+                _ => {}
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(60));
+        }
+        crate::event!(
+            log::Level::Warn,
+            "ingest",
+            "session {}: its open answered with an error and it was not ended in {END_TRIES} tries; if it opened, it holds its bytes until it expires in {} days",
+            azlin_proto::hex(&session),
+            SESSION_SECS / 86_400
+        );
+    });
+}
+
 /// Writes a request body: placed when this server runs placed storage, else through the block
 /// path. A placed write opens its session first (holding `declared` bytes against `quota`, or
 /// against `share`'s cap for a share's write, less the object `replaces` names when it commits),
@@ -562,13 +602,19 @@ where
         quota,
         replaces: replaces.map(str::to_string),
     };
-    match node.propose(super::s3::charged(share, open)).await? {
-        RaftResponse::Ok => {}
-        RaftResponse::QuotaExceeded => return Err(NodeError::QuotaExceeded),
-        other => {
+    match node.propose(super::s3::charged(share, open)).await {
+        Ok(RaftResponse::Ok) => {}
+        Ok(RaftResponse::QuotaExceeded) => return Err(NodeError::QuotaExceeded),
+        Ok(other) => {
             return Err(NodeError::Internal(format!(
                 "opening an upload session: {other:?}"
             )))
+        }
+        // the open may still apply (it missed the leader's wait, or a forward's answer was
+        // lost): it is ended now, and it stays ended should it apply later (K2-1)
+        Err(e) => {
+            end_unknown_open(node, session);
+            return Err(e);
         }
     }
     // each chunk takes the newest map the node has: a body that spans a new epoch writes its

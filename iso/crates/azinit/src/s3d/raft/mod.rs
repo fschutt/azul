@@ -66,9 +66,9 @@ pub struct RaftNode {
     stopping: AtomicBool,
     /// Whether the full metadata disk was said already (once per spell, as an event).
     full_told: AtomicBool,
-    /// The Raft protocol each member of the group said it speaks (its ping), and when
-    /// ([`RaftNode::gate`]).
-    spoke: std::sync::Mutex<BTreeMap<u64, (u32, tokio::time::Instant)>>,
+    /// The Raft protocol each member of the group last said it speaks (its ping; none while it
+    /// never answered), and when it was last asked ([`RaftNode::gate`]).
+    spoke: std::sync::Mutex<BTreeMap<u64, (Option<u32>, tokio::time::Instant)>>,
     /// Until when this node grants no vote ([`RaftNode::vote`]): it started without a vote in
     /// its log (a new node, or one that lost both log copies), so it may have voted in a term
     /// already (R37).
@@ -80,7 +80,7 @@ pub struct RaftNode {
 /// (R23).
 const PROPOSE_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a member's word on its Raft protocol counts before it is asked again.
+/// How often a member is asked for its Raft protocol at most ([`RaftNode::gate`]).
 const SPOKE_FOR: Duration = Duration::from_secs(60);
 
 /// The first pause before a stopped core starts again; it doubles up to [`RESTART_MAX`] while
@@ -123,9 +123,9 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
             part.chunks.len()
         }
-        RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-            entry_chunks(inner)
-        }
+        RaftRequest::Charged { inner, .. }
+        | RaftRequest::PutIfMoved { inner }
+        | RaftRequest::Proposed { inner, .. } => entry_chunks(inner),
         _ => 0,
     }
 }
@@ -440,7 +440,16 @@ impl RaftNode {
     /// SlowDown); it never reaches a log a member could not read. Entries of the base protocol
     /// (every one today) pass without asking.
     async fn gate(&self, req: &RaftRequest) -> Result<(), String> {
-        let need = req.protocol();
+        self.gate_for(req.protocol()).await
+    }
+
+    /// Whether every node of the group speaks protocol `need` ([`Self::gate`]): a leader picks
+    /// the entries it logs by it (RF4: a request id, paged purges, from protocol 6 on).
+    pub async fn speaks(&self, need: u32) -> bool {
+        self.gate_for(need).await.is_ok()
+    }
+
+    async fn gate_for(&self, need: u32) -> Result<(), String> {
         if need <= azlin_proto::raft::PROTOCOL_BASE {
             return Ok(());
         }
@@ -450,32 +459,31 @@ impl RaftNode {
             .nodes()
             .map(|(id, _)| *id)
             .collect();
+        // a member is asked at most once a minute, answering or not (every write asks, RF4:
+        // a member that is down must not cost each one a ping); its last word counts until it
+        // says otherwise, as no node goes back below a release that raised the protocol (the
+        // release floor, C06)
         for id in members.iter().copied().filter(|id| *id != self.id) {
-            let fresh = self
+            let asked = self
                 .spoke
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .get(&id)
                 .is_some_and(|(_, at)| at.elapsed() < SPOKE_FOR);
-            if fresh {
+            if asked {
                 continue;
             }
-            if let Ok(p) = self.net.client.ping(id).await {
-                self.spoke
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(id, (p.protocol, tokio::time::Instant::now()));
-            }
+            let said = self.net.client.ping(id).await.ok().map(|p| p.protocol);
+            let mut spoke = self.spoke.lock().unwrap_or_else(|p| p.into_inner());
+            let before = spoke.get(&id).and_then(|(p, _)| *p);
+            spoke.insert(id, (said.or(before), tokio::time::Instant::now()));
         }
         let spoke = self.spoke.lock().unwrap_or_else(|p| p.into_inner()).clone();
         azlin_proto::raft::protocol_gate(need, members, |id| {
             if id == self.id {
                 return Some(azlin_proto::raft::PROTOCOL);
             }
-            spoke
-                .get(&id)
-                .filter(|(_, at)| at.elapsed() < SPOKE_FOR)
-                .map(|(p, _)| *p)
+            spoke.get(&id).and_then(|(p, _)| *p)
         })
     }
 

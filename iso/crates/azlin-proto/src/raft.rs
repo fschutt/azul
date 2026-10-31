@@ -372,6 +372,20 @@ pub enum RaftRequest {
     PutIfMoved {
         inner: Box<RaftRequest>,
     },
+    /// An entry as the leader logs it once every node of the group reads protocol 6 (RF4):
+    /// `inner` under the request id its first proposer drew, with the server that proposed it
+    /// (`from`, 0 where the connection proved nobody) and the leader's time, both filled in by
+    /// the leader. One request id applies once: the same entry proposed again (a forward retried
+    /// after a timeout or an election, an operator's restore proposed again by a new leader) or
+    /// applied late gets the first answer and changes nothing (K2-3, K2-4). Apply checks
+    /// `inner`'s [`Origin`] against `from` (K12-1); an abort of a session not open yet ends it
+    /// for good (K2-1). Protocol 6.
+    Proposed {
+        id: [u8; 16],
+        from: u64,
+        at: i64,
+        inner: Box<RaftRequest>,
+    },
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -505,8 +519,38 @@ pub enum Speaker {
 ///
 /// 1: every variant up to [`RaftRequest::Charged`]. 2: [`RaftRequest::GcDone`].
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
-/// [`RaftRequest::PutIfMoved`].
-pub const PROTOCOL: u32 = 5;
+/// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`] (RF4).
+pub const PROTOCOL: u32 = 6;
+
+/// The protocol of [`RaftRequest::Proposed`]: a leader puts its entries under their request ids
+/// once every node of the group speaks it, and proposes them as they are before.
+pub const PROPOSED_PROTOCOL: u32 = 6;
+
+/// How long a request id answers again with its first answer ([`RaftRequest::Proposed`]): as
+/// long as an upload session stays open, far past any retry or late apply.
+pub const REQUEST_TTL_SECS: i64 = SESSION_SECS;
+
+/// A request id drawn at random, for an entry proposed once.
+pub fn new_request_id() -> [u8; 16] {
+    let mut id = [0u8; 16];
+    crate::random_bytes(&mut id);
+    id
+}
+
+/// The request id of an entry that stands for a thing with an id of its own (`what`, e.g. an
+/// operator's restore request): every proposer, every leader, derives the same, so the thing
+/// applies once however often it is proposed (K2-4).
+pub fn request_id_of(what: &str) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"azlin raft request id\0");
+    h.update(what.as_bytes());
+    let hash = h.finalize();
+    let mut id = [0u8; 16];
+    for (d, b) in id.iter_mut().zip(hash.as_bytes()) {
+        *d = *b;
+    }
+    id
+}
 
 /// The protocol a bucket move's switch and sweep need on every node of both blocks: DeleteMoved
 /// and PutIfMoved (OD21). A move waits for it before its freeze.
@@ -559,9 +603,9 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { bucket, .. }
             | RaftRequest::Commit { bucket, .. }
             | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                inner.bucket()
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.bucket(),
             _ => None,
         }
     }
@@ -577,7 +621,9 @@ impl RaftRequest {
             | RaftRequest::MultipartComplete { key, .. }
             | RaftRequest::Commit { key, .. } => Some(key),
             RaftRequest::SessionOpen { replaces, .. } => replaces.as_deref(),
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.key(),
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.key(),
             _ => None,
         }
     }
@@ -608,6 +654,7 @@ impl RaftRequest {
             RaftRequest::DrainAdvice { .. } => "DrainAdvice",
             RaftRequest::DeleteMoved { .. } => "DeleteMoved",
             RaftRequest::PutIfMoved { .. } => "PutIfMoved",
+            RaftRequest::Proposed { .. } => "Proposed",
         }
     }
 
@@ -647,7 +694,9 @@ impl RaftRequest {
             | RaftRequest::FoundGroup { .. }
             | RaftRequest::GcDone { .. } => Origin::Leader,
             RaftRequest::Restore { .. } => Origin::Operator,
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.origin(),
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.origin(),
         }
     }
 
@@ -678,16 +727,17 @@ impl RaftRequest {
             RaftRequest::DrainAdvice { .. } => 3,
             RaftRequest::DeleteMoved { .. } => 4,
             RaftRequest::PutIfMoved { inner } => inner.protocol().max(5),
+            RaftRequest::Proposed { inner, .. } => inner.protocol().max(PROPOSED_PROTOCOL),
         }
     }
 
-    /// The write inside a [`RaftRequest::Charged`] or a [`RaftRequest::PutIfMoved`], or the
-    /// entry itself.
+    /// The write inside a [`RaftRequest::Charged`], a [`RaftRequest::PutIfMoved`] or a
+    /// [`RaftRequest::Proposed`], or the entry itself.
     pub fn uncharged(&self) -> &RaftRequest {
         match self {
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                inner.uncharged()
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.uncharged(),
             other => other,
         }
     }
@@ -713,6 +763,10 @@ impl RaftRequest {
                 part.at = now
             }
             RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
+                inner.stamp(now)
+            }
+            RaftRequest::Proposed { at, inner, .. } => {
+                *at = now;
                 inner.stamp(now)
             }
             _ => {}
@@ -743,6 +797,7 @@ impl RaftRequest {
                 Some(part.at)
             }
             RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => inner.time(),
+            RaftRequest::Proposed { at, .. } => Some(*at),
             _ => None,
         }
     }
@@ -763,7 +818,9 @@ impl RaftRequest {
                 | RaftRequest::PartCommit { .. }
         ) || matches!(
             self,
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner }
+            RaftRequest::Charged { inner, .. }
+                | RaftRequest::PutIfMoved { inner }
+                | RaftRequest::Proposed { inner, .. }
                 if inner.is_user_write()
         )
     }
@@ -777,9 +834,9 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { bucket, quota, .. }
             | RaftRequest::Commit { bucket, quota, .. }
             | RaftRequest::PartCommit { bucket, quota, .. } => Some((bucket.as_str(), quota)),
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                inner.quota_mut()
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.quota_mut(),
             _ => None,
         }
     }
@@ -799,9 +856,9 @@ impl RaftRequest {
                 proof,
                 ..
             } => Some((bucket.as_str(), part.chunks.as_slice(), proof)),
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                inner.proof_mut()
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => inner.proof_mut(),
             _ => None,
         }
     }

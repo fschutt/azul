@@ -433,9 +433,9 @@ impl ObjectCache {
         }
         match req {
             // a share's write invalidates as the write inside it
-            RaftRequest::Charged { inner, .. } | RaftRequest::PutIfMoved { inner } => {
-                self.on_applied(inner)
-            }
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::Proposed { inner, .. } => self.on_applied(inner),
             RaftRequest::Put { bucket, key, .. }
             | RaftRequest::Commit { bucket, key, .. }
             | RaftRequest::Delete { bucket, key, .. }

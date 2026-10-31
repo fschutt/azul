@@ -405,7 +405,22 @@ impl Node {
     }
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
-    pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+    /// `from` is the server that proposes it (this one, or the peer a forward came from; 0 where
+    /// the connection proved nobody), `id` the request id its proposer drew: once every node of
+    /// the group reads protocol 6 the entry is logged as a [`RaftRequest::Proposed`] under it, so
+    /// it applies once however often it is proposed (RF4).
+    pub async fn propose_local(
+        &self,
+        mut req: RaftRequest,
+        from: u64,
+        id: Option<[u8; 16]>,
+    ) -> Result<RaftResponse, ProposeError> {
+        if matches!(req, RaftRequest::Proposed { .. }) {
+            // the leader puts an entry under its request id itself, with its own from and time
+            return Err(ProposeError::Fatal(
+                "an entry proposed under a request id names it beside the entry".into(),
+            ));
+        }
         if !raft::entry_fits(&req) {
             // A forwarded entry whose sender did not check its size.
             return Err(ProposeError::Throttled(format!(
@@ -454,7 +469,8 @@ impl Node {
             } => Some(self.guard_mark(*chunk_id, *slot)?),
             _ => None,
         };
-        req.stamp(self.leader_now());
+        let at = self.leader_now();
+        req.stamp(at);
         // a placed commit counts only with receipts that save every chunk under the newest map
         placed::check_proof(self, &mut req)?;
         // another server's liveness report speaks only of its own disks
@@ -529,6 +545,19 @@ impl Node {
             stamp_quota(&mut req, &self.control.get().snap, orphaned)
                 .map_err(ProposeError::Throttled)?;
         }
+        // RF4: under its request id, with its proposer and the leader's time, once every node
+        // of the group reads protocol 6; as it is before that (the release before applies it so)
+        let req = match id {
+            Some(id) if self.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await => {
+                RaftRequest::Proposed {
+                    id,
+                    from,
+                    at,
+                    inner: Box::new(req),
+                }
+            }
+            _ => req,
+        };
         self.raft.propose(req).await
     }
 
@@ -582,7 +611,22 @@ impl Node {
     }
 
     /// Proposes here when leader, else forwards to the leader; retries once over an election.
+    /// The entry goes under a request id drawn here, the same on every attempt: an attempt whose
+    /// answer was lost (a timeout, a leader that changed) and that applied anyway is not applied
+    /// again, the next one gets its answer (K2-3).
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
+        self.propose_with_id(req, azlin_proto::raft::new_request_id())
+            .await
+    }
+
+    /// [`Node::propose`] under request id `id`: the same entry proposed again under the same id
+    /// (after an answer that never came, or by a new leader for the same operator's order) gets
+    /// the first answer, and nothing applies twice (RF4).
+    pub async fn propose_with_id(
+        &self,
+        req: RaftRequest,
+        id: [u8; 16],
+    ) -> Result<RaftResponse, NodeError> {
         // An entry too big for Raft to replicate in time is refused before it is sent.
         if !raft::entry_fits(&req) {
             return Err(NodeError::TooLarge);
@@ -598,7 +642,7 @@ impl Node {
                 continue;
             };
             if leader == self.node_id {
-                match self.propose_local(req.clone()).await {
+                match self.propose_local(req.clone(), self.node_id, Some(id)).await {
                     Ok(r) => return Ok(r),
                     Err(ProposeError::NotLeader(_)) => continue,
                     Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
@@ -607,12 +651,12 @@ impl Node {
             }
             match self
                 .cluster
+                // the request, then its id (rpc::Propose::encode_with_id): a leader of the
+                // release before reads the request alone
                 .post::<_, ProposeReply>(
                     leader,
                     "/rpc/propose",
-                    &rpc::Propose {
-                        request: req.clone(),
-                    },
+                    &(&req, id),
                     Duration::from_secs(30),
                 )
                 .await
@@ -1077,7 +1121,14 @@ impl Node {
                 Ok(Bytes::from(rpc::encode(&())))
             }
             ("POST", "/rpc/propose") => {
-                let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
+                let (request, id) = rpc::Propose::decode_with_id(&body).map_err(bad)?;
+                let p = rpc::Propose { request };
+                if matches!(p.request, RaftRequest::Proposed { .. }) {
+                    // the leader alone puts an entry under its request id, with who sent it
+                    return Err(bad(
+                        "a proposal names its request id beside the entry, never inside it",
+                    ));
+                }
                 // RF4 (K12-1, R29): the authority table says who may have the leader log each
                 // entry. The leader's own ticks and the operator's orders never come from a peer
                 // (a forwarded Retention { purge: [(b, i64::MAX)] } would purge every deleted
@@ -1098,7 +1149,9 @@ impl Node {
                         leader: self.raft.leader().await,
                     }
                 } else {
-                    match self.propose_local(p.request).await {
+                    // the proposer is the node the connection proved (RF4)
+                    let from = self.caller_node(peer).unwrap_or(0);
+                    match self.propose_local(p.request, from, id).await {
                         Ok(r) => ProposeReply::Applied(r),
                         Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
                         Err(ProposeError::Throttled(e)) => ProposeReply::Unavailable(e),

@@ -3,7 +3,7 @@
 //! Paths (bodies are postcard unless noted):
 //! - `PUT  /rpc/piece`        headers `x-chunk`, `x-slot`, `x-blake3`; raw body -> `Locator`
 //! - `POST /rpc/piece/get`    `Locator` -> raw piece bytes (verified against the locator's BLAKE3)
-//! - `POST /rpc/propose`      `RaftRequest` -> `ProposeReply` (the leader applies it)
+//! - `POST /rpc/propose`      `RaftRequest`, then its request id -> `ProposeReply` (the leader applies it)
 //! - `POST /rpc/meta/get`     `MetaGet` -> `Option<ObjectMeta>` (linearizable, at the leader)
 //! - `POST /rpc/meta/list`    `MetaList` -> `ListPage`
 //! - `POST /rpc/meta/upload`  `UploadGet` -> `Option<UploadMeta>`
@@ -61,6 +61,27 @@ pub enum ProposeReply {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Propose {
     pub request: RaftRequest,
+}
+
+impl Propose {
+    /// What a proposer sends (RF4): the request, then the request id it drew, the bytes of
+    /// `(request, id)`. A leader of a release before the ids reads the request alone (postcard
+    /// leaves what follows a value unread); a leader that knows them reads both.
+    pub fn encode_with_id(request: &RaftRequest, id: [u8; 16]) -> Vec<u8> {
+        encode(&(request, id))
+    }
+
+    /// A proposal and its request id: none from a proposer of a release before the ids, which
+    /// sends the request alone.
+    pub fn decode_with_id(b: &[u8]) -> Result<(RaftRequest, Option<[u8; 16]>), String> {
+        let (request, rest): (RaftRequest, &[u8]) =
+            postcard::take_from_bytes(b).map_err(|e| format!("decode: {e}"))?;
+        if rest.is_empty() {
+            return Ok((request, None));
+        }
+        let id: [u8; 16] = decode(rest)?;
+        Ok((request, Some(id)))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,5 +211,28 @@ mod tests {
         let seen_by_old: OldPing = decode(&encode(&new)).unwrap();
         assert_eq!(seen_by_old.applied, 120);
         assert!(Ping::decode(&[1, 2]).is_err(), "a cut-off ping");
+    }
+
+    /// RF4 (K2-3): a proposal carries its request id after the request. A leader of the release
+    /// before reads the request alone; a leader that knows the ids reads both, and reads an
+    /// older proposer's request as one without an id.
+    #[test]
+    fn rf4_a_proposal_s_request_id_follows_it_and_older_leaders_read_past_it() {
+        let req = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "k".into(),
+            at: 5,
+            if_match: None,
+        };
+        let id = [9u8; 16];
+        let bytes = Propose::encode_with_id(&req, id);
+        let old: Propose = decode(&bytes).unwrap();
+        assert_eq!(old.request, req, "an older leader reads the request");
+        assert_eq!(Propose::decode_with_id(&bytes).unwrap(), (req.clone(), Some(id)));
+        let from_old = encode(&Propose {
+            request: req.clone(),
+        });
+        assert_eq!(Propose::decode_with_id(&from_old).unwrap(), (req, None));
+        assert!(Propose::decode_with_id(&bytes[..bytes.len() - 3]).is_err(), "a cut-off id");
     }
 }

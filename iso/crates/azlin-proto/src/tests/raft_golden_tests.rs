@@ -292,6 +292,20 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 inner: Box::new(put()),
             },
         ),
+        (
+            "proposed",
+            RaftRequest::Proposed {
+                id: [4; 16],
+                from: 2,
+                at: AT,
+                inner: Box::new(RaftRequest::Delete {
+                    bucket: b(),
+                    key: "k".into(),
+                    at: AT,
+                    if_match: None,
+                }),
+            },
+        ),
     ]
 }
 
@@ -407,6 +421,7 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
         ("drain_advice", "server 2"),
         ("delete_moved", "member"),
         ("put_if_moved", "member"),
+        ("proposed", "member"),
     ];
     let mut wrong = Vec::new();
     for (name, req) in examples() {
