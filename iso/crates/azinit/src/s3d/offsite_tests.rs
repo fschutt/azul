@@ -1628,10 +1628,20 @@ async fn a_version_whose_read_breaks_off_leaves_nothing_in_the_copy() {
     src.broken.lock().unwrap().insert(bad);
     // the stand-in keeps whatever a PUT sent, as some WebDAV servers do with a broken upload
     let path = format!("/copy/{}", object_path("b", "b", bad));
+    let before: Vec<String> = dav.lock().unwrap().files.keys().cloned().collect();
     let mut st = CopyState::default();
     step(&src, &c, &mut st, 50, 200).await.unwrap();
     assert_eq!(st.unreadable.len(), 1);
-    assert!(!dav.lock().unwrap().files.contains_key(&path), "{path}");
+    // TESTREVIEW27 offsite_tests.rs:954: an upload goes to `<path>.part` first, so the final
+    // path alone was never written whatever happened; no stump of it stays either, and no
+    // object file came or went
+    let after: Vec<String> = dav.lock().unwrap().files.keys().cloned().collect();
+    assert!(after.iter().all(|k| !k.ends_with(".part")), "a stump stays: {after:?}");
+    assert!(!after.iter().any(|k| k.starts_with(&path)), "{path}: {after:?}");
+    let objects = |keys: &[String]| -> Vec<String> {
+        keys.iter().filter(|k| k.contains("/objects/")).cloned().collect()
+    };
+    assert_eq!(objects(&after), objects(&before), "the copy's object files are unchanged");
 }
 
 /// A version the copy holds whole is never lost to a later copy of it that breaks off. After a

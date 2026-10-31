@@ -257,6 +257,17 @@ async fn a_flipped_bit_on_a_disk_never_reaches_the_object_bytes() {
         },
     );
     assert_eq!(read_chunk(&s.shards, &s.view, c).await.unwrap(), b);
+    // TESTREVIEW27 ingest_tests.rs:246: the fault fired - the disk flipped bits of a read, and
+    // the bytes still came back right
+    let left = s
+        .faults
+        .snapshot()
+        .get(&label(p.disks[1]))
+        .map(|f| f.bitflip_reads);
+    assert!(
+        left.is_some_and(|n| n < 10),
+        "no read of the flipping disk: {left:?}"
+    );
 }
 
 #[tokio::test]

@@ -313,11 +313,26 @@ fn a_torn_power_cut_keeps_a_sector_aligned_part_of_the_tail_with_garbage_at_its_
         &[1u8; 4096][..],
         "the synced part is intact"
     );
-    if now > 4096 {
-        let last = &bytes[now as usize - 512..];
-        assert_ne!(last, &[2u8; 512][..], "the last sector is torn");
-    }
     assert_eq!(cut(5), (now, bytes), "the same seed tears the same way");
+    // TESTREVIEW27 faults_tests.rs:316: the torn sector is checked on a cut that kept part of
+    // the tail (the check sat behind `if now > 4096`, so a cut at 4096 checked nothing): the
+    // kept tail before the last sector is the written bytes, the last sector is not
+    let seed = (0..256u64)
+        .find(|s| cut(*s).0 >= 4096 + 1024)
+        .expect("a seed whose cut keeps more than a sector of the tail");
+    let (now, bytes) = cut(seed);
+    let now = now as usize;
+    assert!(now > 4096 + 512 && now % 512 == 0, "{now}");
+    assert_eq!(bytes.len(), now);
+    assert!(
+        bytes[4096..now - 512].iter().all(|b| *b == 2),
+        "seed {seed}: the kept tail is the written bytes"
+    );
+    assert_ne!(
+        &bytes[now - 512..],
+        &[2u8; 512][..],
+        "seed {seed}: the last sector is torn"
+    );
 }
 
 #[test]
