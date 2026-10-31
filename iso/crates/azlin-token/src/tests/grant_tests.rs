@@ -324,6 +324,43 @@ fn a_lockdown_asked_again_ten_minutes_later_or_with_another_key_grants_nothing()
     }
 }
 
+/// TESTREVIEW27 (grant_tests.rs:302): a kept answer is never given to another caller under the
+/// same key - another device's family asking with the first's key looks up its own caller's
+/// answer (none), and the first's, were it handed back, does not verify as this caller's: no
+/// token family of the first is rotated for it.
+#[test]
+fn a_kept_answer_is_never_given_to_another_caller_with_the_same_key() {
+    let (_, first) = run(
+        rows("owner", false),
+        Some(("update buckets", Fail::Stmt)),
+        lockdown(KEY),
+        T,
+    );
+    let granted = family_of_insert(&first);
+    let a = after_first(
+        revoked_caller(rows("owner", false), T),
+        kept_row(&first),
+        &granted,
+    );
+    let mut req = lockdown(KEY);
+    for (name, value) in req.headers.iter_mut() {
+        if name.eq_ignore_ascii_case("authorization") {
+            *value = "Bearer dt_f_q.0.another-device-token".into();
+        }
+    }
+    let (r, again) = run(a, None, req, T + 60);
+    assert_ne!(r.status, 200, "{}", body_of(&r));
+    assert!(!sent_any(&again, "update drive_tokens set current_hash"));
+    let lookup = statement(&again, "select answer, mac from idempotent_answers")
+        .expect("the kept answer is looked up");
+    let theirs = azlin_proto::hex(&azlin_proto::sha256(b"family:f_q"));
+    assert_eq!(
+        plain(&lookup["args"][2]),
+        json!(theirs),
+        "this caller's: {lookup}"
+    );
+}
+
 #[test]
 fn a_kept_answer_a_database_writer_planted_grants_nothing() {
     let (_, first) = run(

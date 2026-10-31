@@ -68,10 +68,27 @@ fn removing_one_member_revokes_its_families_and_credentials_and_sets_removed_at(
     assert!(!a.contains(&json!("owner")), "{revoked}");
     let revocation =
         statement(&probe, "insert into revocations").expect("a signed revocation for the nodes");
-    assert_eq!(
-        args_of(&revocation)[1],
-        json!("laptop"),
-        "its credentials only: {revocation}"
+    let a = args_of(&revocation);
+    assert_eq!(a[1], json!("laptop"), "its credentials only: {revocation}");
+    // TESTREVIEW27 (member_tests.rs:70): of this drive, from now, signed - an unsigned one is not
+    // remembered by the nodes, and a Turso writer could delete it
+    assert_eq!(a[0], json!("d_x"), "{revocation}");
+    assert_eq!(a[2], json!(T), "every credential from now on: {revocation}");
+    let r = azlin_proto::control::Revocation {
+        drive: "d_x".into(),
+        member: Some("laptop".into()),
+        not_before: T,
+        created_at: T,
+    };
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let sig = a[4].as_str().unwrap_or("");
+    assert!(
+        azlin_proto::rowsig::signed_by_any(
+            &[master],
+            &azlin_proto::rowsig::revocation_msg(&r),
+            Some(sig)
+        ),
+        "signed by the master: {revocation}"
     );
 }
 

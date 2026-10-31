@@ -432,6 +432,23 @@ async fn tokens_of(
     Ok(r.1)
 }
 
+/// One period token of [`TIER`] asked for checkout `checkout` with its `issue_key`: the token
+/// server's status and answer (a refusal is no error here).
+async fn issue_one(s: &Stack, checkout: &str, issue_key: &str) -> Result<(u16, Value), String> {
+    let (_, keys) = s.get("/v1/tokens/keys").await?;
+    let k = keys["keys"]
+        .as_array()
+        .and_then(|a| a.iter().find(|k| k["tier"] == TIER))
+        .cloned()
+        .ok_or_else(|| format!("no {TIER} issuer key: {keys}"))?;
+    let pem = k["public_key_pem"].as_str().unwrap_or("").to_string();
+    let year = k["year"].as_i64().unwrap_or(0);
+    let (_, blinded) = azlin_token::blind::client_blind(&pem, TIER, year)?;
+    let body = json!({"checkout_id": checkout, "issue_key": issue_key,
+                      "key_id": k["key_id"], "blinded": [blinded]});
+    s.post("/v1/tokens/issue", body).await
+}
+
 /// The S3 client of a signup's drive.
 fn drive_client(signup: &Value) -> S3Client {
     let c = &signup["credentials"];
@@ -598,11 +615,57 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
         let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
         let su = signup(&p, &poll)?;
         expect(su["drive"]["id"].is_string(), format!("no drive in the signup: {su}"))?;
+        // what the provider charged is the checkout's amount, in its currency (TESTREVIEW27)
+        let pi = secret.split("_secret_").next().unwrap_or("");
+        let (_, intent) = st.stripe_api(reqwest::Method::GET, &format!("/v1/payment_intents/{pi}"), &[]).await?;
+        let euros = intent["currency"].as_str().is_some_and(|c| c.eq_ignore_ascii_case("eur"));
+        expect(
+            euros && intent["amount"] == p.answer["amount_cents"],
+            format!("the provider charged {} {} for a checkout of {}", intent["amount"], intent["currency"], p.answer["amount_cents"]),
+        )?;
         *first.lock().unwrap_or_else(|x| x.into_inner()) = Some((p.clone(), su));
         Ok(format!("checkout {} approved, amount {}", p.id, p.answer["amount_cents"]))
     })
     .await;
     let first = first.lock().unwrap_or_else(|x| x.into_inner()).clone();
+
+    // TESTREVIEW27 (money): the provider's signed word that a payment of a tenth of the price
+    // went through approves nothing - the token server compares what was charged with the
+    // checkout's amount
+    s.run("a payment the provider says was a tenth of the price approves nothing", || async {
+        let p = st.checkout("fake-stripe", "card", "fields", json!({})).await?;
+        let secret = p.answer["surface"]["client_secret"].as_str().unwrap_or("").to_string();
+        let pi = secret.split("_secret_").next().unwrap_or("").to_string();
+        let (_, intent) = st.stripe_api(reqwest::Method::GET, &format!("/v1/payment_intents/{pi}"), &[]).await?;
+        let reference = intent["metadata"]["provider_ref"]
+            .as_str()
+            .ok_or_else(|| format!("no reference on the payment: {intent}"))?
+            .to_string();
+        let amount = p.answer["amount_cents"].as_i64().unwrap_or(0);
+        let (_, keys) = st.json(st.http.get(format!("{}/_dev/keys", st.sandbox))).await?;
+        let whsec = keys["providers"]["fake-stripe"]["webhook_secret"].as_str().unwrap_or("").to_string();
+        let now = azinit::util::now();
+        let short = json!({"id": pi, "object": "payment_intent", "status": "succeeded",
+                           "amount": amount / 10, "amount_received": amount / 10, "currency": "eur",
+                           "metadata": {"provider_ref": reference}});
+        let event = json!({"id": format!("evt_short_{}", p.id), "object": "event", "created": now,
+                           "type": "payment_intent.succeeded", "data": {"object": short}});
+        let body = serde_json::to_vec(&event).map_err(|e| e.to_string())?;
+        let sig = azlin_token::providers::stripe::sign(&whsec, now, &body);
+        let hook = st
+            .http
+            .post(format!("{}/v1/webhook/fake-stripe", st.token))
+            .header("Stripe-Signature", sig)
+            .header("content-type", "application/json")
+            .body(body);
+        let (status, answer) = st.json(hook).await?;
+        expect(status == 200, format!("the webhook: {status} {answer}"))?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
+        expect(poll["status"] == "pending", format!("a tenth of the price approved it: {poll}"))?;
+        Ok(format!("checkout {} stays pending after a payment of {} for {amount}", p.id, amount / 10))
+    })
+    .await;
 
     s.run(
         "the paid months' first period token is issued (one a month) and redeemed on the new drive",
@@ -876,10 +939,25 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .checkout("fake-stripe", "card", "page", json!({}))
                 .await?;
             st.pay_card_page(&p, "4242424242424242").await?;
-            st.poll(&p.id, |v| v["status"] == "approved").await?;
+            let approved = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let su = signup(&p, &approved)?;
             st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            // TESTREVIEW27 (money): the reversed checkout's payer mints no more months
+            let key = su["period_tokens"]["issue_key"].as_str().unwrap_or("");
+            let (status, refused) = issue_one(st, &p.id, key).await?;
+            expect(
+                status == 409 && refused["error"] == "not_paid",
+                format!("a reversed checkout issued a period token: {status} {refused}"),
+            )?;
             *charged_back.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
-            Ok(format!("checkout {} reversed", p.id))
+            Ok(format!(
+                "checkout {} reversed; no period token for it",
+                p.id
+            ))
         },
     )
     .await;

@@ -178,6 +178,37 @@ fn the_end_of_the_grace_marks_the_bucket_deleted_for_the_cancelled_drives_rule()
     let seen = seen.lock().unwrap().clone();
     let cut = seen.iter().any(|s| s.contains("insert into revocations"));
     assert!(cut, "every credential cut: {seen:#?}");
+    // TESTREVIEW27 (ban_tests.rs:179): the revocation is the banned drive's, of every member,
+    // from now (past the grace's end), signed by the master
+    let revocation = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into revocations")
+        })
+        .cloned()
+        .expect("the revocation's arguments");
+    let arg = |i: usize| revocation["args"][i]["value"].clone();
+    assert_eq!(arg(0), json!("d_x"), "{revocation}");
+    assert_eq!(
+        revocation["args"][1]["type"], "null",
+        "every member: {revocation}"
+    );
+    let not_before: i64 = arg(2).as_str().and_then(|v| v.parse().ok()).unwrap_or(0);
+    assert!(not_before >= until, "{revocation}");
+    let r = azlin_proto::control::Revocation {
+        drive: "d_x".into(),
+        member: None,
+        not_before,
+        created_at: not_before,
+    };
+    let sig = arg(4);
+    assert!(
+        rowsig::signed_by_any(&[master()], &rowsig::revocation_msg(&r), sig.as_str()),
+        "signed: {revocation}"
+    );
     let logged = actions.iter().any(|a| a == "ban_locked");
     assert!(logged, "the drive's log says so: {actions:?}");
     // a ban a writer planted marks nothing
