@@ -4872,7 +4872,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 p,
                 Some("ctl".into()),
             );
-            let doc = json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)});
+            let doc = json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key.expose(), "session_token": c.session_token.expose(), "expires_at": azlin_proto::time::rfc3339(c.expires_at)});
             let text = format!("{}\n", serde_json::to_string_pretty(&doc)?);
             out::emit(&doc, |_| text)?;
         }

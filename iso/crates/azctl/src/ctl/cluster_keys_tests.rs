@@ -192,11 +192,15 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         let theirs = secrets_of(&ctl, &b1, t).await;
         let own = secrets_of(&ctl, &b2, t).await;
         for (word, s) in &theirs {
-            let found = st.epoch_secret_of(b1.id as u32, *word, t).map(|e| e.secret);
+            let found = st
+                .epoch_secret_of(b1.id as u32, *word, t)
+                .map(|e| *e.secret.expose());
             assert_eq!(found, Some(*s), "the first block's secret of word {word}");
         }
         for (word, s) in &own {
-            let found = st.epoch_secret_of(b2.id as u32, *word, t).map(|e| e.secret);
+            let found = st
+                .epoch_secret_of(b2.id as u32, *word, t)
+                .map(|e| *e.secret.expose());
             assert_eq!(found, Some(*s), "n3's own block's secret of word {word}");
             assert_ne!(
                 Some(*s),
@@ -217,7 +221,9 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
             let st = view(&ctl, t_n, &cluster).await;
             assert!(st.bucket("bk2").is_some() && st.snap.in_cluster(b2.id));
             for (word, s) in &own {
-                let found = st.epoch_secret_of(b2.id as u32, *word, t).map(|e| e.secret);
+                let found = st
+                    .epoch_secret_of(b2.id as u32, *word, t)
+                    .map(|e| *e.secret.expose());
                 assert_eq!(found, Some(*s));
             }
         }

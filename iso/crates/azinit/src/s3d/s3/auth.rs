@@ -184,7 +184,7 @@ async fn epoch_secret_for(control: &Control, block: u32, word: u32) -> Option<[u
     static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
     let st = control.get();
     if let Some(s) = st.epoch_secret_of(block, word, now()) {
-        return Some(s.secret);
+        return Some(*s.secret.expose());
     }
     if !st.unknown_generation(word) {
         return None;
@@ -194,7 +194,8 @@ async fn epoch_secret_for(control: &Control, block: u32, word: u32) -> Option<[u
     }
     control.refresh_now().await;
     let st = control.get();
-    st.epoch_secret_of(block, word, now()).map(|s| s.secret)
+    st.epoch_secret_of(block, word, now())
+        .map(|s| *s.secret.expose())
 }
 
 #[async_trait::async_trait]
@@ -670,16 +671,14 @@ impl S3Access for Auth {
                     &rid,
                 )
             })?;
-            let principal =
-                creds::verify(&secret.secret, &creds.access_key, &token, t).map_err(|e| {
-                    match cred_refusal(&e) {
-                        Some(code) => errors::azlin(code, format!("{e}"), &alt, &rid),
-                        None => errors::plain(
-                            S3ErrorCode::AccessDenied,
-                            format!("invalid session token: {e}"),
-                            &rid,
-                        ),
-                    }
+            let principal = creds::verify(secret.secret.expose(), &creds.access_key, &token, t)
+                .map_err(|e| match cred_refusal(&e) {
+                    Some(code) => errors::azlin(code, format!("{e}"), &alt, &rid),
+                    None => errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        format!("invalid session token: {e}"),
+                        &rid,
+                    ),
                 })?;
             // A known revocation refuses reads as well as writes. One made while this node cannot
             // reach Turso counts from its next good poll: the cache serves reads meanwhile (D54),

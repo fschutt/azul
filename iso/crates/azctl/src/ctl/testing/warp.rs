@@ -44,7 +44,7 @@ pub async fn run(duration: &str, mode: &str) -> Suite {
             "--access-key",
             &creds.access_key_id,
             "--secret-key",
-            &creds.secret_access_key,
+            creds.secret_access_key.expose(),
             "--bucket",
             &d.test_bucket,
             "--duration",
@@ -57,7 +57,7 @@ pub async fn run(duration: &str, mode: &str) -> Suite {
             "--benchdata",
         ])
         .arg(out.join(&name))
-        .env("WARP_SESSION_TOKEN", &creds.session_token)
+        .env("WARP_SESSION_TOKEN", creds.session_token.expose())
         .output();
     match r {
         Ok(o) => {

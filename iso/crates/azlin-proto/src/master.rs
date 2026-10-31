@@ -792,7 +792,7 @@ mod tests {
         let c1 = m1.issue(p.clone());
         let (block, word, _) = parse_access_key_id(&c1.access_key_id).unwrap();
         assert_eq!((block, word_gen(word)), (4, 1));
-        let (akid, token) = (&c1.access_key_id, &c1.session_token);
+        let (akid, token) = (&c1.access_key_id, c1.session_token.expose());
         let s1 = m1.block_secret(4, word_epoch(word));
         assert!(creds::verify(&s1, akid, token, T0 + 1).is_ok());
         let s0 = m0.block_secret(4, word_epoch(word));

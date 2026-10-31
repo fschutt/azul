@@ -1200,11 +1200,15 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             suite
                 .run("a tampered session token is refused", || async {
                     let mut bad = c.clone();
-                    let mut tok = bad.session_token.clone().unwrap_or_default();
+                    let mut tok = bad
+                        .session_token
+                        .as_ref()
+                        .map(|t| t.expose_owned())
+                        .unwrap_or_default();
                     let i = tok.len() / 2;
                     let ch = if &tok[i..i + 1] == "A" { "B" } else { "A" };
                     tok.replace_range(i..i + 1, ch);
-                    bad.session_token = Some(tok);
+                    bad.session_token = Some(tok.into());
                     let r = send(
                         &cx.target.http,
                         bad.head_object((cx.target.now)(), "chaos/none"),
@@ -3081,11 +3085,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let creds_of = |v: &serde_json::Value| -> Option<azlin_proto::creds::Credentials> {
                 Some(azlin_proto::creds::Credentials {
                     access_key_id: v["credentials"]["access_key_id"].as_str()?.to_string(),
-                    secret_access_key: v["credentials"]["secret_access_key"].as_str()?.to_string(),
+                    secret_access_key: v["credentials"]["secret_access_key"].as_str()?.into(),
                     session_token: v["credentials"]["session_token"]
                         .as_str()
                         .unwrap_or_default()
-                        .to_string(),
+                        .into(),
                     expires_at: v["credentials"]["expires_at"].as_i64().unwrap_or(0),
                 })
             };

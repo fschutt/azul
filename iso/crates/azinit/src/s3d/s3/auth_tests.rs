@@ -163,10 +163,10 @@ fn mint(f: &Fx, p: &Principal) -> Credentials {
 
 /// `method` of `path` signed with `c`, its session token in `x-amz-security-token`.
 fn request(c: &Credentials, method: &str, path: &str, body: &[u8]) -> http::Request<s3s::Body> {
-    let token = [("x-amz-security-token", c.session_token.as_str())];
+    let token = [("x-amz-security-token", c.session_token.expose().as_str())];
     stub::signed_by(
         &c.access_key_id,
-        &c.secret_access_key,
+        c.secret_access_key.expose(),
         method,
         path,
         &[],

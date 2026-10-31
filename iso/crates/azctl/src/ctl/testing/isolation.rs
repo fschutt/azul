@@ -228,8 +228,8 @@ impl Drive {
     fn client(&self) -> S3Client {
         let creds = self.creds.clone().unwrap_or(Credentials {
             access_key_id: String::new(),
-            secret_access_key: String::new(),
-            session_token: String::new(),
+            secret_access_key: Default::default(),
+            session_token: Default::default(),
             expires_at: 0,
         });
         S3Client::new(&self.endpoint, &self.bucket, &creds)
@@ -759,7 +759,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 .iter()
                 .find_map(|m| {
                     let secret = creds::derive_block_secret(&m.key, blk, word);
-                    creds::verify(&secret, &own.access_key_id, &own.session_token, now).ok()
+                    creds::verify(&secret, &own.access_key_id, own.session_token.expose(), now).ok()
                 })
                 .ok_or("A's credentials verify under no token master held here")?;
             let rewritten = creds::Principal {
@@ -782,7 +782,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             let other_key = Credentials {
                 access_key_id: v["access_key_id"].as_str().unwrap_or("").into(),
                 secret_access_key: v["secret_access_key"].as_str().unwrap_or("").into(),
-                session_token: String::new(),
+                session_token: Default::default(),
                 expires_at: 0,
             };
             let kb = b.with(&other_key);

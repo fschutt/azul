@@ -381,7 +381,7 @@ pub async fn azdrive_profile(t: &Target) -> Suite {
 
     s.run("a bad signature is 403 SignatureDoesNotMatch", || async {
         let mut c = t.client.clone();
-        c.secret_access_key.push('x');
+        c.secret_access_key.expose_mut().push('x');
         // a GET, whose answer has a body to name the code in (a HEAD's has none)
         let r = send(&t.http, c.get_object((t.now)(), &big_key, None, vec![]))
             .await
@@ -1959,10 +1959,14 @@ pub async fn aws_cli(t: &Target) -> Suite {
                 // v1 has no --no-cli-pager; the variable works for both
                 .env("AWS_PAGER", "")
                 .env("AWS_ACCESS_KEY_ID", &t.client.access_key_id)
-                .env("AWS_SECRET_ACCESS_KEY", &t.client.secret_access_key)
+                .env("AWS_SECRET_ACCESS_KEY", t.client.secret_access_key.expose())
                 .env(
                     "AWS_SESSION_TOKEN",
-                    t.client.session_token.clone().unwrap_or_default(),
+                    t.client
+                        .session_token
+                        .as_ref()
+                        .map(|t| t.expose_owned())
+                        .unwrap_or_default(),
                 )
                 .env("AWS_EC2_METADATA_DISABLED", "true")
                 .output()
@@ -2118,11 +2122,15 @@ pub async fn rclone(t: &Target) -> Suite {
                 .env("RCLONE_CONFIG_AZ_ACCESS_KEY_ID", &t.client.access_key_id)
                 .env(
                     "RCLONE_CONFIG_AZ_SECRET_ACCESS_KEY",
-                    &t.client.secret_access_key,
+                    t.client.secret_access_key.expose(),
                 )
                 .env(
                     "RCLONE_CONFIG_AZ_SESSION_TOKEN",
-                    t.client.session_token.clone().unwrap_or_default(),
+                    t.client
+                        .session_token
+                        .as_ref()
+                        .map(|t| t.expose_owned())
+                        .unwrap_or_default(),
                 )
                 .env("RCLONE_CONFIG_AZ_FORCE_PATH_STYLE", "true")
                 .env("RCLONE_CONFIG_AZ_REGION", "us-east-1")

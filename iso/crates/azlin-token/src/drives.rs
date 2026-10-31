@@ -1193,7 +1193,7 @@ pub async fn signup_response<H: HttpPost>(
         let c = issue_creds(&master, drive.block_id, drive, member, now);
         (
             json!({"type": "azlin", "drive_id": drive.id, "account_url": cfg.base_url}),
-            json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)}),
+            json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key.expose(), "session_token": c.session_token.expose(), "expires_at": azlin_proto::time::rfc3339(c.expires_at)}),
         )
     };
     let mut out = json!({

@@ -33,7 +33,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
     let endpoint = standin.client.endpoint.clone();
     let (ak, sk) = (
         standin.client.access_key_id.clone(),
-        standin.client.secret_access_key.clone(),
+        standin.client.secret_access_key.expose_owned(),
     );
     let mut nodes = Vec::new();
     setup

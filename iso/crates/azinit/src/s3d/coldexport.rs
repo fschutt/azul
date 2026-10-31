@@ -157,7 +157,7 @@ fn target(node: &Node) -> Option<(String, String, S3Client, reqwest::Client)> {
                 Some("leader".into()),
             )
             .with_gen(es.gen());
-            let c = creds::issue(&es.secret, &p);
+            let c = creds::issue(es.secret.expose(), &p);
             let (url, http) = node.self_target();
             Some((
                 node.public_url(),

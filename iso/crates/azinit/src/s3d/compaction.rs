@@ -104,7 +104,7 @@ async fn put_archive(node: &Node, bucket: &str, key: &str, body: Vec<u8>) -> Res
         Some("leader".into()),
     )
     .with_gen(es.gen());
-    let c = creds::issue(&es.secret, &principal);
+    let c = creds::issue(es.secret.expose(), &principal);
     // Its own S3 port on the loopback, so no DNS lookup is needed.
     let (url, http) = node.self_target();
     let client = S3Client::new(&url, bucket, &c);
@@ -137,7 +137,7 @@ async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), Stri
         Some("leader".into()),
     )
     .with_gen(es.gen());
-    let c = creds::issue(&es.secret, &principal);
+    let c = creds::issue(es.secret.expose(), &principal);
     let (url, http) = node.self_target();
     let client = S3Client::new(&url, bucket, &c);
     let (status, _, _) =

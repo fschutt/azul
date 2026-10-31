@@ -23,8 +23,9 @@ pub struct S3Client {
     pub bucket: String,
     pub path_style: bool,
     pub access_key_id: String,
-    pub secret_access_key: String,
-    pub session_token: Option<String>,
+    /// `Debug` shows neither the secret key nor the session token (ARCH27 RF10).
+    pub secret_access_key: crate::secret::Secret<String>,
+    pub session_token: Option<crate::secret::Secret<String>>,
 }
 
 impl S3Client {
@@ -115,14 +116,14 @@ impl S3Client {
         ];
         headers.extend(extra);
         if let Some(token) = &self.session_token {
-            headers.push(("x-amz-security-token".to_string(), token.clone()));
+            headers.push(("x-amz-security-token".to_string(), token.expose_owned()));
         }
         let mut signed_headers = headers.clone();
         signed_headers.push(("host".to_string(), host.clone()));
         let signed = sigv4::sign(
             &SigningParams {
                 access_key_id: &self.access_key_id,
-                secret_access_key: &self.secret_access_key,
+                secret_access_key: self.secret_access_key.expose(),
                 region: &self.region,
                 service: "s3",
                 amz_date: &date,
@@ -379,7 +380,7 @@ impl S3Client {
         sigv4::presign(
             &SigningParams {
                 access_key_id: &self.access_key_id,
-                secret_access_key: &self.secret_access_key,
+                secret_access_key: self.secret_access_key.expose(),
                 region: &self.region,
                 service: "s3",
                 amz_date: &date,
@@ -389,7 +390,7 @@ impl S3Client {
             &self.object_path(key),
             vec![],
             expires,
-            self.session_token.as_deref(),
+            self.session_token.as_ref().map(|t| t.expose().as_str()),
         )
     }
 }

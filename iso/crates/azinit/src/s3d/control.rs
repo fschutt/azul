@@ -793,7 +793,7 @@ impl Control {
                 Ok(()) => {
                     let es = EpochSecret {
                         epoch: word,
-                        secret,
+                        secret: secret.into(),
                         not_before: nb,
                         not_after: na,
                     };
@@ -1530,7 +1530,7 @@ mod tests {
         let st = c.get();
         assert!(st.epoch_secret(m0.word(f.epoch), f.now).is_some());
         let new = st.epoch_secret(m1.word(f.epoch), f.now).unwrap();
-        assert_eq!(new.secret, m1.block_secret(1, f.epoch));
+        assert_eq!(*new.secret.expose(), m1.block_secret(1, f.epoch));
         let own = st.current_epoch_secret(f.now).unwrap();
         assert_eq!(own.gen(), 1, "the node's own credentials use the newest");
         assert_eq!(own.epoch_number(), f.epoch, "and the current epoch");
@@ -1926,12 +1926,14 @@ mod tests {
         let own = st
             .epoch_secret_of(1, word, f.now)
             .expect("this block's")
-            .secret;
+            .secret
+            .expose_owned();
         assert_eq!(own, m.block_secret(1, f.epoch));
         let other = st
             .epoch_secret_of(2, word, f.now)
             .expect("block 2 with its own")
-            .secret;
+            .secret
+            .expose_owned();
         assert_eq!(other, secret2);
         assert_ne!(other, own);
         assert!(
@@ -1941,7 +1943,8 @@ mod tests {
         let outside = st
             .epoch_secret_of(9, word, f.now)
             .expect("outside the cluster: this block's")
-            .secret;
+            .secret
+            .expose_owned();
         assert_eq!(outside, own);
     }
 

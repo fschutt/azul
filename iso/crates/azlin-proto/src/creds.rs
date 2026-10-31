@@ -14,6 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::secret::Secret;
+
 use crate::{b64url, b64url_decode, ct_eq, hmac_sha256};
 
 pub const TEMP_PREFIX: &str = "AZT";
@@ -68,31 +70,25 @@ pub struct Principal {
     pub nonce: [u8; 8],
 }
 
+/// A drive's S3 credentials. The secret key and the session token are [`Secret`]s: `Debug` shows
+/// neither, and an answer that carries them writes them through `secret::exposed` (ARCH27 RF10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     pub access_key_id: String,
-    pub secret_access_key: String,
-    pub session_token: String,
+    #[serde(serialize_with = "crate::secret::exposed")]
+    pub secret_access_key: Secret<String>,
+    #[serde(serialize_with = "crate::secret::exposed")]
+    pub session_token: Secret<String>,
     pub expires_at: i64,
 }
 
-/// A block secret of one epoch, unsealed in memory.
-#[derive(Clone)]
+/// A block secret of one epoch, unsealed in memory. `Debug` shows the epoch and its window only.
+#[derive(Debug, Clone)]
 pub struct EpochSecret {
     pub epoch: u32,
-    pub secret: [u8; 32],
+    pub secret: Secret<[u8; 32]>,
     pub not_before: i64,
     pub not_after: i64,
-}
-
-impl std::fmt::Debug for EpochSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "EpochSecret(epoch {}, {}..{})",
-            self.epoch, self.not_before, self.not_after
-        )
-    }
 }
 
 /// The block secret of one epoch, derived from the token master secret, so the token server and `ctl`
@@ -225,8 +221,8 @@ pub fn issue(epoch_secret: &[u8; 32], principal: &Principal) -> Credentials {
     let mac = token_mac(epoch_secret, &akid, &payload);
     Credentials {
         access_key_id: akid.clone(),
-        secret_access_key: secret_for(epoch_secret, &akid),
-        session_token: format!("v1.{}.{}", b64url(&payload), b64url(&mac)),
+        secret_access_key: secret_for(epoch_secret, &akid).into(),
+        session_token: format!("v1.{}.{}", b64url(&payload), b64url(&mac)).into(),
         expires_at: principal.expires_at,
     }
 }
@@ -337,20 +333,29 @@ mod tests {
             parse_access_key_id(&c.access_key_id).unwrap().1,
             epoch_of(now)
         );
-        let back = verify(&secret(), &c.access_key_id, &c.session_token, now + 10).unwrap();
+        let back = verify(
+            &secret(),
+            &c.access_key_id,
+            c.session_token.expose(),
+            now + 10,
+        )
+        .unwrap();
         assert_eq!(back, p);
-        assert_eq!(secret_for(&secret(), &c.access_key_id), c.secret_access_key);
+        assert_eq!(
+            &secret_for(&secret(), &c.access_key_id),
+            c.secret_access_key.expose()
+        );
         assert_eq!(
             verify(
                 &secret(),
                 &c.access_key_id,
-                &c.session_token,
+                c.session_token.expose(),
                 now + TEMP_LIFETIME_SECS
             ),
             Err(CredError::Expired)
         );
         assert_eq!(
-            verify(&[8u8; 32], &c.access_key_id, &c.session_token, now),
+            verify(&[8u8; 32], &c.access_key_id, c.session_token.expose(), now),
             Err(CredError::Signature)
         );
         let other = issue(
@@ -358,12 +363,61 @@ mod tests {
             &new_principal(1, now, "d_y", "d-y", Perms::Ro, None, None),
         );
         assert_eq!(
-            verify(&secret(), &other.access_key_id, &c.session_token, now),
+            verify(
+                &secret(),
+                &other.access_key_id,
+                c.session_token.expose(),
+                now
+            ),
             Err(CredError::Signature)
         );
-        let mut tampered = c.session_token.clone();
+        let mut tampered = c.session_token.expose_owned();
         tampered.replace_range(3..4, if &tampered[3..4] == "A" { "B" } else { "A" });
         assert!(verify(&secret(), &c.access_key_id, &tampered, now).is_err());
+    }
+
+    /// ARCH27 RF10 (PATTERN creds.rs:71-75, s3req.rs:18-27): `Credentials`, the S3 client made
+    /// of them and an epoch's block secret derived `Debug` over the secret key, the session token
+    /// and the secret. None of them shows now; an answer that carries the credentials still writes
+    /// them (`secret::exposed`) and reads them back.
+    #[test]
+    fn k11_credentials_their_client_and_an_epoch_secret_show_no_secret() {
+        let now = 1_759_719_600;
+        let p = new_principal(1, now, "d_x", "d-x", Perms::Rw, None, None);
+        let c = issue(&secret(), &p);
+        let (sk, tok) = (
+            c.secret_access_key.expose_owned(),
+            c.session_token.expose_owned(),
+        );
+        assert!(sk.len() > 16 && tok.len() > 16, "real values: {sk} {tok}");
+        let client = crate::s3req::S3Client::new("http://127.0.0.1:9000", "d-x", &c);
+        let es = EpochSecret {
+            epoch: 5,
+            secret: [0x5a; 32].into(),
+            not_before: 0,
+            not_after: 1,
+        };
+        let shown = format!("{c:?} {client:?} {es:?}");
+        assert!(!shown.contains(&sk), "{shown}");
+        assert!(!shown.contains(&tok), "{shown}");
+        assert!(
+            !shown.contains("90, 90"),
+            "the epoch secret's bytes: {shown}"
+        );
+        assert!(
+            shown.contains(&c.access_key_id),
+            "the key id shows: {shown}"
+        );
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(&sk) && json.contains(&tok), "{json}");
+        let back: Credentials = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, c);
+        // the client still signs with them
+        let r = client.get_object(now, "k", None, vec![]);
+        assert!(r
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-amz-security-token" && v == &tok));
     }
 
     #[test]
@@ -375,13 +429,13 @@ mod tests {
         let secrets = vec![
             EpochSecret {
                 epoch: 5,
-                secret: [1; 32],
+                secret: [1; 32].into(),
                 not_before: start,
                 not_after: end + EPOCH_SECS,
             },
             EpochSecret {
                 epoch: 6,
-                secret: [2; 32],
+                secret: [2; 32].into(),
                 not_before: end - EPOCH_LEAD_SECS,
                 not_after: end + 2 * EPOCH_SECS,
             },
@@ -420,7 +474,7 @@ mod tests {
         assert_eq!(parse_access_key_id(&c2.access_key_id).unwrap().1, p2.epoch);
         let es = EpochSecret {
             epoch: epoch_word(7, 1),
-            secret: [0; 32],
+            secret: [0; 32].into(),
             not_before: 0,
             not_after: 1,
         };

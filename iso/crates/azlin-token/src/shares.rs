@@ -422,7 +422,7 @@ pub async fn credentials<H: HttpPost>(
         json!({
             "share": share_json(&g),
             "location": {"kind": "s3", "endpoint": block.endpoint, "region": "us-east-1", "bucket": g.bucket, "prefix": g.prefix, "path_style": true},
-            "credentials": {"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)},
+            "credentials": {"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key.expose(), "session_token": c.session_token.expose(), "expires_at": azlin_proto::time::rfc3339(c.expires_at)},
         }),
     ))
 }
