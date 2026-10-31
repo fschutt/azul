@@ -274,6 +274,18 @@ fn the_backend_is_the_library_unless_the_e2e_names_its_fake() {
     );
 }
 
+/// K10-5: a build without the `dev` feature (a release AzCtl) never spawns the program
+/// `AZCTL_E2E_FAKE` names; only the E2E's build does.
+#[test]
+fn k10_5_a_release_build_never_runs_the_e2e_fake() {
+    let fake = || Some(std::ffi::OsString::from("/tmp/anything"));
+    assert_eq!(Backend::for_build(false, fake()), Backend::Library);
+    assert_eq!(
+        Backend::for_build(true, fake()),
+        Backend::Fake(std::path::PathBuf::from("/tmp/anything"))
+    );
+}
+
 /// The Local page's start, its disk and server adds, an evacuation's plan and run and the moves
 /// are typed calls too; what the typed start does not take stays a command line.
 #[test]

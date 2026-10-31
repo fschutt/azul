@@ -165,10 +165,22 @@ impl Backend {
         }
     }
 
-    /// [`Backend::from_var`] of this process.
+    /// [`Backend::from_var`] in a build with the `dev` feature (`dev_build`, the E2E's); any other
+    /// build runs the library it links, whatever a variable names: the fake would get the job's
+    /// secrets (an IPMI password, the dev key's passphrase), K10-5.
+    #[must_use]
+    pub fn for_build(dev_build: bool, fake: Option<OsString>) -> Backend {
+        if dev_build {
+            Backend::from_var(fake)
+        } else {
+            Backend::Library
+        }
+    }
+
+    /// [`Backend::for_build`] of this process.
     #[must_use]
     pub fn of_this_process() -> Backend {
-        Backend::from_var(std::env::var_os(FAKE_VAR))
+        Backend::for_build(cfg!(feature = "dev"), std::env::var_os(FAKE_VAR))
     }
 
     /// The word on stdout for scripts (`AZCTL_READY <word>`): `library`, or the fake's path.
