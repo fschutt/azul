@@ -167,6 +167,62 @@ pub fn boot_time() -> Option<i64> {
     }
 }
 
+/// When the process `pid` started, unix seconds; none when it is not there or cannot be read. With
+/// its pid it names one process within a boot (K4-13): a pid file that records it never names a
+/// later process that got the same number.
+pub fn process_start(pid: u32) -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_process_start(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // /proc counts in USER_HZ, 100 on every architecture Linux runs this on
+        Some(boot_time()? + start_ticks_of(&stat)? / 100)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Field 22 of /proc/<pid>/stat (`starttime`, clock ticks after the boot). The command name
+/// (field 2) is in parentheses and may hold spaces and parentheses: the fields are counted after
+/// its last `)`.
+#[cfg(any(target_os = "linux", test))]
+pub fn start_ticks_of(stat: &str) -> Option<i64> {
+    let after = stat.rsplit_once(')')?.1;
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// `proc_pidinfo(PROC_PIDTBSDINFO)`'s start time, whole seconds.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn macos_process_start(pid: u32) -> Option<i64> {
+    let pid = i32::try_from(pid).ok()?;
+    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // SAFETY: the buffer is a zeroed proc_bsdinfo and the call is given its size, so it writes
+    // at most that many bytes
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            i32::try_from(size).ok()?,
+        )
+    };
+    if usize::try_from(n).ok()? != size {
+        return None;
+    }
+    // SAFETY: zeroed, then written whole by the call (plain integers and byte arrays)
+    let info = unsafe { info.assume_init() };
+    i64::try_from(info.pbi_start_tvsec).ok()
+}
+
 /// The `btime` line of /proc/stat: the boot, unix seconds.
 #[cfg(any(target_os = "linux", test))]
 pub fn btime_of(stat: &str) -> Option<i64> {

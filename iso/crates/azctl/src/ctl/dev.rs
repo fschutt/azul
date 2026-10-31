@@ -351,7 +351,7 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
     let child = cmd
         .spawn()
         .map_err(|e| super::tools::spawn_error(what, cmd.get_program(), &e))?;
-    std::fs::write(pid_path(dir, what), child.id().to_string())?;
+    write_pid(dir, what, child.id())?;
     // The child outlives this process; detach without waiting (the pid file is the handle).
     std::mem::forget(child);
     Ok(0)
@@ -373,15 +373,48 @@ pub fn pid_alive(pid: u32) -> bool {
     super::procs::alive(pid)
 }
 
+/// Writes the pid file of `what` in `dir`: the pid and when that process started, which together
+/// name one process within a boot (K4-13).
+pub fn write_pid(dir: &Path, what: &str, pid: u32) -> std::io::Result<()> {
+    let line = match super::procs::process_start(pid) {
+        Some(start) => format!("{pid} {start}\n"),
+        None => format!("{pid}\n"),
+    };
+    azinit::util::durable::DurableFile::new(pid_path(dir, what)).replace(line.as_bytes())
+}
+
+/// What a pid file says: the pid, and when its process started (none in a file from before
+/// K4-13's fix).
+pub fn parse_pid_file(text: &str) -> Option<(u32, Option<i64>)> {
+    let mut words = text.split_whitespace();
+    let pid = words.next()?.parse().ok()?;
+    let start = match words.next() {
+        Some(w) => Some(w.parse().ok()?),
+        None => None,
+    };
+    Some((pid, start))
+}
+
+/// Whether the pid file's process may be the one running as `pid` now: a recorded start that
+/// differs from the running process's names another process that got the same number (K4-13).
+pub fn same_process(recorded: Option<i64>, now_running: Option<i64>) -> bool {
+    match (recorded, now_running) {
+        (Some(was), Some(is)) => was == is,
+        _ => true,
+    }
+}
+
 /// The pid in the pid file of `what` in `dir`. A pid file written before this machine started
 /// names nothing: after a restart the same number may belong to an unrelated process, which must
-/// never be signalled or counted as the environment's.
+/// never be signalled or counted as the environment's. Within a boot the same holds after a
+/// crash: a pid file whose process start differs from the running process's names nothing.
 pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
     let path = pid_path(dir, what);
     if written_before_boot(&path) {
         return None;
     }
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    let (pid, start) = parse_pid_file(&std::fs::read_to_string(path).ok()?)?;
+    same_process(start, super::procs::process_start(pid)).then_some(pid)
 }
 
 /// Whether the process `what` of `dir` was started at some point: its pid file is there, even
@@ -407,9 +440,12 @@ fn written_before_boot(path: &Path) -> bool {
 }
 
 /// Whether the process `pid`, which a start recorded at `started_at`, still runs: one recorded
-/// before this machine started never does, whatever has that pid now.
+/// before this machine started never does, whatever has that pid now, and neither does a process
+/// that started after the record (the same number, another process: K4-13).
 pub fn runs_since(pid: u32, started_at: i64) -> bool {
-    !before_boot(started_at, super::procs::boot_time()) && pid_alive(pid)
+    !before_boot(started_at, super::procs::boot_time())
+        && super::procs::process_start(pid).is_none_or(|s| s <= started_at.saturating_add(2))
+        && pid_alive(pid)
 }
 
 /// Stops the process `what` of `dir` and everything it started: it was started as the leader of
@@ -3085,6 +3121,50 @@ mod tests {
         assert!(!pid_alive(pid), "a zombie is not a running process");
         drop(child);
         assert!(pid_alive(std::process::id()), "this test runs");
+    }
+
+    /// K4-13: a pid file named no process identity within a boot. After a crash, a pid the
+    /// system gave to an unrelated process counted as running ("runs already"), and `dev down`
+    /// signalled it. The file records the process's start; another start is another process.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn k4_13_a_reused_pid_names_no_process_of_the_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let me = std::process::id();
+        write_pid(dir.path(), "token", me).unwrap();
+        let text = std::fs::read_to_string(pid_path(dir.path(), "token")).unwrap();
+        let (pid, start) = parse_pid_file(&text).unwrap();
+        assert_eq!(pid, me);
+        let mine = super::super::procs::process_start(me).expect("this process's start reads");
+        assert_eq!(
+            start,
+            Some(mine),
+            "the file names the process, not only its number"
+        );
+        assert_eq!(read_pid(dir.path(), "token"), Some(me));
+        // the same number, a process that started at another time: the crash and the reuse
+        std::fs::write(
+            pid_path(dir.path(), "token"),
+            format!("{me} {}\n", mine - 100),
+        )
+        .unwrap();
+        assert_eq!(
+            read_pid(dir.path(), "token"),
+            None,
+            "a reused pid counted as the environment's process"
+        );
+        // a file from before (no start) reads as it did
+        std::fs::write(pid_path(dir.path(), "token"), me.to_string()).unwrap();
+        assert_eq!(read_pid(dir.path(), "token"), Some(me));
+        assert_eq!(parse_pid_file("12 x"), None);
+        assert!(same_process(None, Some(5)) && same_process(Some(5), None));
+        assert!(!same_process(Some(5), Some(6)));
+        // a marker recorded before this process started is not this process's
+        assert!(
+            !runs_since(me, mine - 100),
+            "a later process with the marker's pid"
+        );
+        assert!(runs_since(me, mine));
     }
 
     /// After a restart of the computer the pid files are still there and their numbers may name

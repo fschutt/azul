@@ -87,3 +87,23 @@ fn the_boot_is_the_btime_line_of_proc_stat() {
     assert_eq!(btime_of(stat), Some(1_761_400_000));
     assert_eq!(btime_of("cpu 1\n"), None);
 }
+
+/// K4-13: the start time of a process is read from /proc/<pid>/stat's 22nd field, counted after the
+/// command name, which may hold spaces and parentheses.
+#[test]
+fn the_start_of_a_process_is_field_22_after_its_command_name() {
+    let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10 18446744073709551615";
+    assert_eq!(start_ticks_of(stat), Some(98765));
+    assert_eq!(start_ticks_of("4242 (short) S 1"), None);
+}
+
+/// This process's start is known, in the past, and the same at each look.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn this_process_has_a_start_time() {
+    let me = std::process::id();
+    let a = process_start(me).expect("reads");
+    assert!(a <= azinit::util::now() + 1 && a > 1_600_000_000, "{a}");
+    assert_eq!(process_start(me), Some(a));
+    assert_eq!(process_start(u32::MAX), None);
+}
