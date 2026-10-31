@@ -806,7 +806,7 @@ impl Slot {
             Parsed::Error(f) => self.error = Some(f),
             Parsed::Bad(why) => {
                 self.error = Some(Failure {
-                    kind: "failed".to_string(),
+                    kind: azctl::api::kinds::FAILED.to_string(),
                     message: why,
                     ..Failure::default()
                 });

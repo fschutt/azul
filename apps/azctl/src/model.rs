@@ -1840,7 +1840,7 @@ fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
         kind: e
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or("failed")
+            .unwrap_or(azctl::api::kinds::FAILED)
             .to_string(),
         message: e
             .get("message")

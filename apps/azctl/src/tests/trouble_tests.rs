@@ -173,3 +173,85 @@ fn a_trial_database_without_tables_says_not_set_up_and_opens_setup() {
     let other = failure("not_configured", None, None);
     assert!(!page_wide(&other, "trial"), "a missing setting of one card is no page banner");
 }
+
+/// The source files of AzCtl's shipped code (not its tests).
+fn shipped_sources() -> Vec<(std::path::PathBuf, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![root.clone()];
+    let mut out = Vec::new();
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p != root.join("tests") {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().ends_with("_tests.rs") {
+                let src = std::fs::read_to_string(&p).unwrap();
+                out.push((p, src));
+            }
+        }
+    }
+    out
+}
+
+/// ARCH27 RF12 (error kind lists): AzCtl names azctl's error kinds only through
+/// `azctl::api::kinds`, so a misspelt kind does not compile. A line that names a `kind` with one
+/// of the kinds as a string of its own, or an arm of a `match` on a kind with one, fails here.
+#[test]
+fn rf12_azctl_names_error_kinds_only_through_azctl_api() {
+    let kinds = azctl::api::kinds::KINDS;
+    assert!(kinds.len() >= 9 && kinds.contains(&"no_environment"), "{kinds:?}");
+    let quoted: Vec<String> = kinds.iter().map(|k| format!("\"{k}\"")).collect();
+    let (mut matches, mut wrong) = (0, Vec::new());
+    for (path, src) in shipped_sources() {
+        // the arms of a `match` on a kind, until its braces close
+        let mut arms_depth: Option<i32> = None;
+        for (n, line) in src.lines().enumerate() {
+            if arms_depth.is_none() && line.contains("match") && line.contains("kind.as_str()") {
+                matches += 1;
+                arms_depth = Some(0);
+            }
+            let in_arms = arms_depth.is_some();
+            let names_kind = line.contains(".kind") || line.contains("kind:");
+            if (in_arms || names_kind) && quoted.iter().any(|q| line.contains(q.as_str())) {
+                wrong.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+            }
+            if let Some(d) = arms_depth.as_mut() {
+                *d += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                if *d <= 0 && line.contains('}') {
+                    arms_depth = None;
+                }
+            }
+        }
+    }
+    assert!(matches >= 3, "the scan saw the matches on a kind ({matches})");
+    assert!(
+        wrong.is_empty(),
+        "an error kind by a string of AzCtl's own (use azctl::api::kinds):\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The fake azctl of the GUI's e2e (e2e/fake_azctl.py) answers only error kinds azctl has: one it
+/// made up would test a banner no real failure shows.
+#[test]
+fn rf12_the_fake_azctl_answers_only_azctl_s_error_kinds() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("e2e/fake_azctl.py");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let mut seen = Vec::new();
+    for line in src.lines().filter(|l| l.contains("error(") && !l.contains("def error(")) {
+        // error(<command>, env, "<kind>", ...)
+        let Some((_, rest)) = line.split_once(", env, \"") else {
+            continue;
+        };
+        let kind = rest.split('"').next().unwrap_or_default().to_string();
+        seen.push(kind);
+    }
+    assert!(seen.len() >= 8, "the fake's error documents: {seen:?}");
+    let unknown: Vec<&String> = seen
+        .iter()
+        .filter(|k| !azctl::api::kinds::KINDS.contains(&k.as_str()))
+        .collect();
+    assert!(unknown.is_empty(), "fake_azctl.py answers kinds azctl has not: {unknown:?}");
+}

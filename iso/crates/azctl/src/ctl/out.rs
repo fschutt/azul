@@ -15,16 +15,30 @@ use serde_json::{json, Value};
 /// The contract version every document carries.
 pub const CONTRACT: u32 = 1;
 
-// The error kinds (AZCTL-JSON.md, "Error kinds").
-pub const USAGE: &str = "usage";
-pub const NEEDS_CONFIRMATION: &str = "needs_confirmation";
-pub const NO_ENVIRONMENT: &str = "no_environment";
-pub const NOT_CONFIGURED: &str = "not_configured";
-pub const NOT_FOUND: &str = "not_found";
-pub const REFUSED: &str = "refused";
-pub const UNREACHABLE: &str = "unreachable";
-pub const DENIED: &str = "denied";
-pub const FAILED: &str = "failed";
+/// The error kinds (AZCTL-JSON.md, "Error kinds") are one table: each row a constant, and [`KINDS`]
+/// all of them in the table's order. The doc's table is checked against it
+/// (`rf12_pin_error_kinds`), and AzCtl names a kind only through `azctl::api::kinds` (ARCH27
+/// RF12: the kinds were kept in three places by hand).
+macro_rules! error_kinds {
+    ($($name:ident = $value:literal;)*) => {
+        $(pub const $name: &str = $value;)*
+
+        /// Every error kind, in AZCTL-JSON.md's order.
+        pub const KINDS: [&str; [$($value),*].len()] = [$($name),*];
+    };
+}
+
+error_kinds! {
+    USAGE = "usage";
+    NEEDS_CONFIRMATION = "needs_confirmation";
+    NO_ENVIRONMENT = "no_environment";
+    NOT_CONFIGURED = "not_configured";
+    NOT_FOUND = "not_found";
+    REFUSED = "refused";
+    UNREACHABLE = "unreachable";
+    DENIED = "denied";
+    FAILED = "failed";
+}
 
 // The machine mode, whether a document went out, and the envelope's command and environment
 // belong to the run (`crate::ctx`): two runs in one process (the GUI's jobs) never share them.
@@ -549,3 +563,7 @@ impl Action {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "out_tests.rs"]
+mod tests;

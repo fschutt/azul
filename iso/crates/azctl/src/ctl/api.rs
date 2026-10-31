@@ -86,6 +86,16 @@ pub struct Failure {
 
 pub use super::out::Peer;
 
+/// The kinds of a [`Failure`] (AZCTL-JSON.md "Error kinds", and [`CANCELLED_KIND`]): AzCtl names
+/// a kind through these, never by a string of its own, so a misspelt one does not compile.
+pub mod kinds {
+    pub use super::super::out::{
+        DENIED, FAILED, KINDS, NEEDS_CONFIRMATION, NOT_CONFIGURED, NOT_FOUND, NO_ENVIRONMENT,
+        REFUSED, UNREACHABLE, USAGE,
+    };
+    pub use super::CANCELLED_KIND;
+}
+
 impl Failure {
     fn of(e: &anyhow::Error) -> Failure {
         let body = super::out::error_body(e).error;

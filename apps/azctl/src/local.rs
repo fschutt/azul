@@ -123,7 +123,7 @@ pub fn light(
                 _ if total > 0 => (LocalState::Degraded, Some(down_words(d))),
                 _ => (LocalState::Stopped, None),
             },
-            (None, Some(f)) if f.kind == "no_environment" => (LocalState::Stopped, None),
+            (None, Some(f)) if f.kind == azctl::api::kinds::NO_ENVIRONMENT => (LocalState::Stopped, None),
             (None, Some(f)) => (LocalState::Failed, Some(f.message.clone())),
             (None, None) => (LocalState::Unknown, None),
         }

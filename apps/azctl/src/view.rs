@@ -3048,7 +3048,7 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         .slots
         .get("secrets-list")
         .and_then(|sl| sl.error.as_ref())
-        .is_some_and(|f| f.kind == "not_configured")
+        .is_some_and(|f| f.kind == azctl::api::kinds::NOT_CONFIGURED)
         || matches!(
             s.doc("secrets-status").map(|d| &d.body),
             Some(Body::SecretsStatus(st)) if st.repo.is_none()
@@ -4990,7 +4990,7 @@ fn local_storage(s: &AzCtl, app: &RefAny) -> Dom {
         .slots
         .get(crate::moves::REBALANCE_KEY)
         .and_then(|x| x.error.as_ref());
-    if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
+    if let Some(f) = failed.filter(|f| f.kind != azctl::api::kinds::NO_ENVIRONMENT) {
         body.add_child(ui::error_banner(s, app, "azctl-local-storage-slot", "azctl-local-storage-slot", f));
     }
     let adding = s.jobs.iter().any(|j| local::is_add(&j.label));
@@ -5137,7 +5137,7 @@ fn node_storage(n: &azctl::api::NodeFill, disk_blocked: Option<&'static str>, ap
 fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_KEYS));
     let failed = s.slots.get("dev-keys").and_then(|x| x.error.as_ref());
-    if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
+    if let Some(f) = failed.filter(|f| f.kind != azctl::api::kinds::NO_ENVIRONMENT) {
         body.add_child(ui::error_banner(s, app, "azctl-local-keys-slot", "azctl-local-keys-slot", f));
     }
     let keys = match s.doc("dev-keys").map(|d| &d.body) {
@@ -5417,7 +5417,7 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         .slots
         .get("dev-status")
         .and_then(|x| x.error.as_ref())
-        .is_some_and(|e| e.kind == "no_environment");
+        .is_some_and(|e| e.kind == azctl::api::kinds::NO_ENVIRONMENT);
     let doc = if stopped {
         dev.add_child(quiet(tr("azctl-settings-dev-stopped")));
         None

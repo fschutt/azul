@@ -6,7 +6,7 @@
 //! shows one banner over everything, not one per card ([`page_wide`]). Starting the local
 //! environment is the sidebar's button alone: a banner never repeats it.
 
-use azctl::api::Peer;
+use azctl::api::{kinds, Peer};
 
 use crate::l10n::{t, t_args, t_label, Arg};
 use crate::model::Failure;
@@ -63,12 +63,12 @@ pub fn page_wide(f: &Failure, env: &str) -> bool {
     }
     let dev = env == "dev";
     match f.kind.as_str() {
-        "no_environment" => dev,
-        "unreachable" => f.peer == Some(Peer::ControlDb) || (dev && f.peer.is_none()),
-        "denied" => f.peer == Some(Peer::ControlDb),
+        kinds::NO_ENVIRONMENT => dev,
+        kinds::UNREACHABLE => f.peer == Some(Peer::ControlDb) || (dev && f.peer.is_none()),
+        kinds::DENIED => f.peer == Some(Peer::ControlDb),
         // M51: a database of another schema, or one not set up yet; nothing on the page can be
         // read from it
-        "refused" | "not_configured" => f.peer == Some(Peer::ControlDb),
+        kinds::REFUSED | kinds::NOT_CONFIGURED => f.peer == Some(Peer::ControlDb),
         _ => false,
     }
 }
@@ -84,10 +84,10 @@ pub fn banner(what: &str, f: &Failure, env: &str) -> Banner {
     let (title, sentence, fix) = match (f.kind.as_str(), f.peer) {
         _ if outdated(&f.message) && dev => (t("azctl-trouble-db-old"), none(), Some(Fix::Rebuild)),
         _ if outdated(&f.message) => (t("azctl-trouble-db-tables"), none(), Some(Fix::OpenTables)),
-        ("no_environment", _) | ("unreachable", Some(Peer::ControlDb) | None) if dev => {
+        (kinds::NO_ENVIRONMENT, _) | (kinds::UNREACHABLE, Some(Peer::ControlDb) | None) if dev => {
             (t("azctl-trouble-local-down"), none(), None)
         }
-        ("unreachable", Some(Peer::ControlDb)) => (
+        (kinds::UNREACHABLE, Some(Peer::ControlDb)) => (
             if address.is_some() {
                 t_args("azctl-trouble-db-silent-at", &host)
             } else {
@@ -96,16 +96,16 @@ pub fn banner(what: &str, f: &Failure, env: &str) -> Banner {
             none(),
             Some(Fix::OpenSetup),
         ),
-        ("denied", Some(Peer::ControlDb)) => (t("azctl-trouble-db-denied"), none(), Some(Fix::OpenSetup)),
+        (kinds::DENIED, Some(Peer::ControlDb)) => (t("azctl-trouble-db-denied"), none(), Some(Fix::OpenSetup)),
         // M51: a newer AzCtl made it; what to do is the one fact the title lacks
-        ("refused", Some(Peer::ControlDb)) => (t("azctl-trouble-db-schema"), t("azctl-trouble-db-schema-why"), None),
-        ("not_configured", Some(Peer::ControlDb)) => (t("azctl-trouble-db-empty"), none(), Some(Fix::OpenSetup)),
-        ("unreachable", Some(Peer::Other)) if address.is_some() => {
+        (kinds::REFUSED, Some(Peer::ControlDb)) => (t("azctl-trouble-db-schema"), t("azctl-trouble-db-schema-why"), None),
+        (kinds::NOT_CONFIGURED, Some(Peer::ControlDb)) => (t("azctl-trouble-db-empty"), none(), Some(Fix::OpenSetup)),
+        (kinds::UNREACHABLE, Some(Peer::Other)) if address.is_some() => {
             (t_args("azctl-trouble-silent-at", &host), none(), None)
         }
-        ("not_configured", _) if !dev => (t_args("azctl-trouble-not-set-up", &named), none(), Some(Fix::OpenSetup)),
+        (kinds::NOT_CONFIGURED, _) if !dev => (t_args("azctl-trouble-not-set-up", &named), none(), Some(Fix::OpenSetup)),
         // AzCtl itself asked wrong: that it is a bug is the one fact worth a line
-        ("usage", _) => (t_args("azctl-trouble-load-failed", &named), t("azctl-trouble-usage"), None),
+        (kinds::USAGE, _) => (t_args("azctl-trouble-load-failed", &named), t("azctl-trouble-usage"), None),
         _ => (t_args("azctl-trouble-load-failed", &named), none(), None),
     };
     Banner {

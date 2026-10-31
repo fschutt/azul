@@ -15,7 +15,7 @@ fn session() -> MutexGuard<'static, Option<Arc<PairSession>>> {
 
 fn none_running() -> Failure {
     Failure {
-        kind: "usage".to_string(),
+        kind: azctl::api::kinds::USAGE.to_string(),
         message: "no pairing is running: start one".to_string(),
         ..Failure::default()
     }

@@ -47,7 +47,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let Some(p) = placed else {
         let why = match failed {
-            Some(f) if f.kind == "usage" => t("azctl-overview-placement-old"),
+            Some(f) if f.kind == azctl::api::kinds::USAGE => t("azctl-overview-placement-old"),
             Some(f) => t_args(
                 "azctl-overview-placement-failed",
                 &[("message", Arg::from(&f.message))],

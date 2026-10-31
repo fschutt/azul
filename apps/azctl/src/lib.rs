@@ -449,8 +449,8 @@ fn failure_fact(f: &Failure) -> Option<String> {
         return Some(t("azctl-trouble-db-tables"));
     }
     match (f.kind.as_str(), f.address.as_deref().filter(|a| !a.trim().is_empty())) {
-        ("no_environment", _) => Some(t("azctl-trouble-local-down")),
-        ("unreachable", Some(host)) => Some(t_args("azctl-trouble-silent-at", &[("host", Arg::from(host))])),
+        (azctl::api::kinds::NO_ENVIRONMENT, _) => Some(t("azctl-trouble-local-down")),
+        (azctl::api::kinds::UNREACHABLE, Some(host)) => Some(t_args("azctl-trouble-silent-at", &[("host", Arg::from(host))])),
         _ => None,
     }
 }
@@ -1451,7 +1451,7 @@ fn mark(page: Page, key: &str, parsed: &Parsed) {
 /// A failure from bad output.
 fn bad(why: String) -> Failure {
     Failure {
-        kind: "failed".to_string(),
+        kind: azctl::api::kinds::FAILED.to_string(),
         message: why,
         ..Failure::default()
     }
@@ -1485,7 +1485,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     }
     let mut parsed = match &done.spawn_error {
         Some(e) => Parsed::Error(Failure {
-            kind: "failed".to_string(),
+            kind: azctl::api::kinds::FAILED.to_string(),
             message: format!("the command did not run to its end: {e}"),
             ..Failure::default()
         }),
@@ -3517,7 +3517,7 @@ mod tests {
     fn a_failed_change_keeps_azctls_message_under_details_and_says_one_fact_at_most() {
         l10n::in_english();
         let raw = Failure {
-            kind: "failed".to_string(),
+            kind: azctl::api::kinds::FAILED.to_string(),
             message: "drives ban: SQLite error: something deep in the library".to_string(),
             ..Failure::default()
         };
@@ -3531,7 +3531,7 @@ mod tests {
         let o = Outcome::failed(Page::Customers, "Ban a drive failed", &old);
         assert_eq!(o.lines, vec!["The control database is missing tables".to_string()]);
         let silent = Failure {
-            kind: "unreachable".to_string(),
+            kind: azctl::api::kinds::UNREACHABLE.to_string(),
             address: Some("10.0.0.7:9101".to_string()),
             ..raw
         };

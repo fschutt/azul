@@ -189,10 +189,15 @@ written only where the rule allows it; otherwise its test fails and says what to
 | control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` (epoch, version) in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line, or at a later `schema::EPOCH`: a squash (control.sql the one schema at version 1 again, the migrations deleted) is one commit and one regeneration |
 | the azul contract | `AZUL_CONTRACT` (`contract`, `fixtures`, `commit`) | `rf12_pin_azul_contract` (azlin-proto) | the version and fixtures digest of the contract this build compiled from `../azul`; `commit` an azul commit that holds exactly that `examples/azlin-contract` and is pushed (a remote branch holds it). The pinned commit stays while it fits; else the checkout's HEAD or upstream is taken. An unpushed contract change cannot be pinned: push it in azul first |
 | the node token's tables | `NODE_READS`, `NODE_WRITES` in `crates/azlin-token/src/upkeep.rs` | `rf12_pin_node_token_tables` (azlin-token) | exactly the control.sql tables the node's SQL reads and writes: the string literals of azinit's shipped modules and of the azlin-proto items the node calls (`azlin_proto::pins::source` reads them). A dev-only statement the token need not cover is named, with why, in the test's `NOT_THE_TOKENS` |
+| azctl's error kinds in the doc | the "Error kinds" table of `docs/AZCTL-JSON.md` | `rf12_pin_error_kinds` (azctl) | the doc lists exactly `out::KINDS`, in order; the test prints the rows to add or remove (the other columns are words for people, so nothing writes them) |
 
-Lists that a type or a macro can make are made, not pinned: the node's state files (`StateFile`, its `ALL`,
-names and carry kinds) are the rows of one `registry!` table in `crates/azinit/src/s3d/state.rs`, and
-`rf12_the_state_registry_is_one_table_and_each_row_states_its_carry` keeps it so.
+Lists that a type or a macro can make are made, not pinned:
+- azctl's error kinds are the rows of one `error_kinds!` table in `crates/azctl/src/ctl/out.rs` (the
+  constants and `KINDS`). AzCtl names them only through `azctl::api::kinds`
+  (`rf12_azctl_names_error_kinds_only_through_azctl_api`), and the e2e fake answers only those
+  (`rf12_the_fake_azctl_answers_only_azctl_s_error_kinds`).
+- The node's state files (`StateFile`, its `ALL`, names and carry kinds) are the rows of one `registry!`
+  table in `crates/azinit/src/s3d/state.rs` (`rf12_the_state_registry_is_one_table_and_each_row_states_its_carry`).
 
 ## CI
 

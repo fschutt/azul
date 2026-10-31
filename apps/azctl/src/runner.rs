@@ -706,7 +706,7 @@ impl Running {
                                 let code = match &answer {
                                     Ok(_) => 0,
                                     Err(f) if f.kind == azctl::api::CANCELLED_KIND => azctl::CANCELLED,
-                                    Err(f) if f.kind == "usage" => 2,
+                                    Err(f) if f.kind == azctl::api::kinds::USAGE => 2,
                                     Err(_) => 1,
                                 };
                                 (code, Some(answer))
