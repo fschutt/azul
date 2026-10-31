@@ -359,3 +359,41 @@ fn k2_17_the_dev_provider_s_paid_event_whose_booking_failed_is_booked_once_at_it
     assert_eq!(body_of(&again)["duplicate"], true, "{}", body_of(&again));
     assert_eq!(booked(), 1);
 }
+
+/// TESTREVIEW27 (cash_tests.rs:267): the edge of the 60 days. A cash checkout paid a second
+/// before its end is activated; at its end it is expired.
+#[test]
+fn a_cash_checkout_is_activated_until_the_last_second_of_its_60_days() {
+    let id = checkout_id();
+    let end = azlin_proto::time::day_start(T) + crate::cash::EXPIRES_SECS;
+    for (at, activated) in [(end - 1, true), (end, false)] {
+        let (svc, seen) = scripted(vec![(
+            "from checkouts where id",
+            vec![cash_row(&id, AWAITING)],
+        )]);
+        svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
+        let event = paid_event(&id, 1188, "whsec_cash");
+        let mut body: J = serde_json::from_slice(&event.body).unwrap_or_default();
+        body["created_at"] = json!(at);
+        let raw = body.to_string();
+        let sig = crate::payments::webhook_signature("whsec_cash", raw.as_bytes());
+        let event = Request {
+            headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+            ..post("/v1/webhook/provider", &raw)
+        };
+        let r = ready(svc.handle(event, at));
+        let approved = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("status = 'approved'"));
+        if activated {
+            assert!(r.status < 300, "{at}: {}", body_of(&r));
+            assert!(approved, "{at}: activated a second before its end");
+        } else {
+            assert_eq!(r.status, 409, "{at}: {}", body_of(&r));
+            assert_eq!(body_of(&r)["error"], "cash_expired");
+            assert!(!approved, "{at}: expired at its end");
+        }
+    }
+}
