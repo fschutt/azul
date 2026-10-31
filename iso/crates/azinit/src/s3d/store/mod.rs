@@ -40,6 +40,37 @@ const READ_THREADS_PER_DISK: usize = 16;
 /// Present in a disk's directory while its pieces move elsewhere. It survives restarts, so the
 /// evacuation resumes.
 pub const EVACUATING_MARKER: &str = "EVACUATING";
+/// Marks the evacuation of the disk at `dir` as ended (it was emptied and may be pulled): if the
+/// disk comes back, it was put back on purpose and serves again instead of evacuating once more
+/// (DURABLE27 round 2: the marker had no generation, and a disk once evacuated evacuated again
+/// at every return, for good).
+pub fn evacuation_done(dir: &Path) -> io::Result<()> {
+    let body = serde_json::json!({ "done_at": crate::util::now() }).to_string();
+    crate::util::durable::DurableFile::new(dir.join(EVACUATING_MARKER)).replace(body.as_bytes())
+}
+
+/// Whether the disk at `dir` goes on evacuating at its open: its marker says an evacuation runs
+/// (a marker from before, empty, says so too). One whose evacuation ended is removed: the disk
+/// is back on purpose.
+pub fn evacuating_at_open(dir: &Path) -> bool {
+    let path = dir.join(EVACUATING_MARKER);
+    let Ok(text) = crate::util::safe_fs::read_regular_string(&path, 4096) else {
+        // none, or one that does not read: an unreadable marker evacuates (the safe side)
+        return path.exists();
+    };
+    let done = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .is_some_and(|v| v.get("done_at").is_some());
+    if done {
+        log::warn!(target: "azlin::disk", "{}: its evacuation ended before; the disk is back and takes pieces again", dir.display());
+        if let Err(e) = crate::util::durable::DurableFile::new(path).remove() {
+            log::warn!(target: "azlin::disk", "{}: {EVACUATING_MARKER} stays: {e}", dir.display());
+        }
+        return false;
+    }
+    true
+}
+
 /// `garbage.json` is written at most this often per disk (seconds).
 const GARBAGE_SAVE_SECS: i64 = 10;
 
@@ -88,7 +119,7 @@ impl Disk {
             garbage: Mutex::new(garbage),
             garbage_saved: std::sync::atomic::AtomicI64::new(0),
             failed: AtomicBool::new(false),
-            evacuating: AtomicBool::new(dir.join(EVACUATING_MARKER).exists()),
+            evacuating: AtomicBool::new(evacuating_at_open(dir)),
         })
     }
 
@@ -236,7 +267,8 @@ impl Store {
         let marker = d.dir.join(EVACUATING_MARKER);
         let marker = crate::util::durable::DurableFile::new(marker);
         if on {
-            marker.replace(b"")?;
+            let body = serde_json::json!({ "since": crate::util::now() }).to_string();
+            marker.replace(body.as_bytes())?;
         } else if let Err(e) = marker.remove() {
             // A marker left behind makes the disk evacuate again after a restart.
             log::warn!(target: "azlin::disk", "{label}: {EVACUATING_MARKER} stays: {e}");
@@ -598,6 +630,36 @@ pub fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DURABLE27 round 2 (a K4 pattern): the EVACUATING marker had no generation. An evacuation
+    /// that ended left it, and the disk put back evacuated again at every open, for good. The marker
+    /// says running or ended; an ended one is removed at the open and the disk takes pieces.
+    #[test]
+    fn round2_a_disk_whose_evacuation_ended_takes_pieces_again_when_put_back() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!evacuating_at_open(d.path()), "no marker");
+        std::fs::write(d.path().join(EVACUATING_MARKER), b"").unwrap();
+        assert!(
+            evacuating_at_open(d.path()),
+            "a marker from before: it runs"
+        );
+        std::fs::write(d.path().join(EVACUATING_MARKER), br#"{"since":5}"#).unwrap();
+        assert!(
+            evacuating_at_open(d.path()),
+            "an evacuation cut off by a restart goes on"
+        );
+        evacuation_done(d.path()).unwrap();
+        assert!(
+            !evacuating_at_open(d.path()),
+            "an ended evacuation started again"
+        );
+        assert!(
+            !d.path().join(EVACUATING_MARKER).exists(),
+            "the ended marker stayed"
+        );
+        let disk = Disk::open(d.path(), 1 << 20, Arc::new(Faults::default())).unwrap();
+        assert!(disk.writable());
+    }
 
     /// K10 (TESTREVIEW27 review27/pg.rs:89): a process-mode disk's given size belongs to its own
     /// directory (and those below it); another disk, another test's, keeps its filesystem's.

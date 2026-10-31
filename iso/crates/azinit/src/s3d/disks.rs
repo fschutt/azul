@@ -311,6 +311,7 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
         .set_evacuating(&label, true)
         .map_err(|e| e.to_string())?;
     log::warn!(target: "azlin::disk_evacuating", "evacuating {label} ({})", disk.dir.display());
+    let disk_dir = disk.dir.clone();
     tokio::spawn(async move {
         let res = move_pieces(&node, &label, None, None, Some(Report::Evacuation(&label))).await;
         let mut ev = node
@@ -325,6 +326,10 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
                 p.bytes = bytes;
                 p.state = "done".into();
                 drop(ev);
+                // the marker says the evacuation ended: a disk put back serves again
+                if let Err(e) = crate::s3d::store::evacuation_done(&disk_dir) {
+                    log::warn!(target: "azlin::disk", "{label}: the evacuation's end was not marked: {e}");
+                }
                 node.store.remove_disk(&label);
                 node.disks
                     .evacuated
