@@ -455,3 +455,72 @@ fn the_cluster_histogram_is_the_sum_of_the_nodes_and_a_gap_is_amber() {
         "10 PGs nobody surveyed"
     );
 }
+
+// ---- K5: no evidence is never green (TESTREVIEW27) ------------------------------------------------
+
+/// A node that could not check part of its groups reports errors; the verdict says so instead of
+/// reading the rest as the whole.
+#[test]
+fn a_node_that_could_not_check_a_group_is_not_green() {
+    let mut i = input(NOW);
+    assert_eq!(assess(&i).verdict, Level::Green, "setup");
+    i.nodes[0]
+        .errors
+        .push("PG 17: a disk did not list its shards".into());
+    let a = assess(&i);
+    let r = row(&a, "node_errors");
+    assert_ne!(r.level, Level::Green);
+    assert!(r.title.contains("PG 17"), "{r:?}");
+    assert_ne!(a.verdict, Level::Green, "K5: a check with errors is green");
+}
+
+/// A histogram from a survey an hour old (or none) says nothing about now.
+#[test]
+fn a_survey_older_than_the_check_window_is_not_green() {
+    for survey_at in [Some(NOW - 3600), None] {
+        let mut i = input(NOW);
+        i.nodes[0].health.survey_at = survey_at;
+        let a = assess(&i);
+        assert_eq!(
+            row(&a, "survey").level,
+            Level::Amber,
+            "K5: survey {survey_at:?}"
+        );
+        assert_ne!(
+            a.verdict,
+            Level::Green,
+            "K5: survey {survey_at:?} reads green"
+        );
+    }
+}
+
+/// No sampled chunk verifies nothing: "0 sampled chunks verified" was green.
+#[test]
+fn no_sampled_chunk_is_not_green() {
+    let mut i = input(NOW);
+    i.nodes[0].chunks.clear();
+    let a = assess(&i);
+    assert_eq!(
+        row(&a, "chunks").level,
+        Level::Amber,
+        "K5: no sample is green"
+    );
+    assert_ne!(a.verdict, Level::Green);
+}
+
+/// Groups at 4 of 6 since a time nobody reported may be past the page: red, never "0 min".
+#[test]
+fn four_of_six_without_a_start_time_is_red() {
+    let mut i = input(NOW);
+    let h = &mut i.nodes[0].health;
+    h.histogram.pgs[6] -= 1;
+    h.histogram.pgs[4] += 1;
+    h.at_risk_since = None;
+    let a = assess(&i);
+    assert_eq!(
+        row(&a, "redundancy").level,
+        Level::Red,
+        "K5: 4 of 6 for an unknown time is amber: {:?}",
+        row(&a, "redundancy")
+    );
+}

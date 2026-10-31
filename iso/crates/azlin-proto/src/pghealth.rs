@@ -23,6 +23,9 @@ use crate::placement::{DiskId, Placement, DATA_SHARDS, PG_COUNT, SHARDS};
 
 /// A placement group at 4 of 6 for longer than this pages the operator (the user's rule).
 pub const AT_RISK_PAGE_SECS: i64 = 3600;
+/// A node's survey of its groups older than this proves nothing about them now: `azctl check`
+/// says so instead of reading the old histogram as today's (K5).
+pub const SURVEY_STALE_SECS: i64 = 30 * 60;
 /// Every disk is read end to end and checked against its hashes this often.
 pub const DEEP_SCRUB_SECS: i64 = 28 * 86_400;
 /// A deep scrub older than this is reported: the 4 weeks plus a week of slack for busy disks.
@@ -589,6 +592,46 @@ pub fn assess(input: &CheckInput) -> Assessment {
         ));
     }
 
+    // K5: what a node could not check is no evidence of health (a group it could not list)
+    let errors: Vec<String> = input
+        .nodes
+        .iter()
+        .flat_map(|n| n.errors.iter().map(move |e| format!("{}: {e}", n.name)))
+        .collect();
+    if !errors.is_empty() {
+        rows.push(row(
+            "node_errors",
+            Level::Amber,
+            format!("{} thing(s) could not be checked: {}", errors.len(), some(&errors)),
+            "A node could not list or read part of what the check covers: that part is unverified, not healthy.",
+            "Run the check again; `azctl logs --node <name>` says why a node could not read.",
+        ));
+    }
+
+    // K5: a histogram from a survey that is old, or never ran, says nothing about now
+    let stale: Vec<String> = input
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.health
+                .survey_at
+                .is_none_or(|t| input.now.saturating_sub(t) > SURVEY_STALE_SECS)
+        })
+        .map(|n| match n.health.survey_at {
+            Some(t) => format!("{} ({} ago)", n.name, minutes(input.now.saturating_sub(t))),
+            None => format!("{} (never)", n.name),
+        })
+        .collect();
+    if !stale.is_empty() {
+        rows.push(row(
+            "survey",
+            Level::Amber,
+            format!("Not surveyed recently: {}", some(&stale)),
+            "Their placement groups' counts are from an older survey, or none: the redundancy below is not known for now.",
+            "A node surveys every few minutes; one that does not is stuck or starting (`azctl logs --node <name>`).",
+        ));
+    }
+
     // the sampled chunks
     let chunks: Vec<&ChunkCheck> = input.nodes.iter().flat_map(|n| n.chunks.iter()).collect();
     let red: Vec<String> = chunks
@@ -605,6 +648,15 @@ pub fn assess(input: &CheckInput) -> Assessment {
             format!("{} of {} sampled chunks failed their check", red.len(), chunks.len()),
             &format!("Short of 4 shards, or parity or hashes that do not match: {}.", some(&red)),
             "The node replaced the shards it could rebuild; run the check again. A chunk short of 4 shards comes back from the off-site copy.",
+        ));
+    } else if chunks.is_empty() {
+        // K5: no sample verifies nothing
+        rows.push(row(
+            "chunks",
+            Level::Amber,
+            "No chunk was sampled".to_string(),
+            "No node read a chunk end to end: the cluster holds no data yet, or the nodes could not sample one.",
+            "Run the check again (`azctl check --sample 20`) once objects are stored.",
         ));
     } else if amber > 0 || fixed > 0 {
         rows.push(row(
@@ -656,16 +708,17 @@ pub fn assess(input: &CheckInput) -> Assessment {
             "Restore them from the off-site copy (`azctl offsite repair`); check the disks that failed together.",
         ));
     } else if low4 > 0 {
-        let since = at_risk.map(|t| input.now.saturating_sub(t)).unwrap_or(0);
-        let level = if since > AT_RISK_PAGE_SECS {
-            Level::Red
-        } else {
-            Level::Amber
+        // K5: groups at 4 of 6 since a time nobody reported may be past the page already
+        let since = at_risk.map(|t| input.now.saturating_sub(t));
+        let level = match since {
+            Some(s) if s <= AT_RISK_PAGE_SECS => Level::Amber,
+            Some(_) | None => Level::Red,
         };
+        let how_long = since.map_or_else(|| "an unknown time".to_string(), minutes);
         rows.push(row(
             "redundancy",
             level,
-            format!("{low4} placement groups at 4 of 6 for {} ({counts})", minutes(since)),
+            format!("{low4} placement groups at 4 of 6 for {how_long} ({counts})"),
             "Readable, with no margin left: one more failure in them loses data. They are rebuilt first.",
             "Find the failed disks (`azctl disks`); keep the server running; after an hour the operator is paged.",
         ));
