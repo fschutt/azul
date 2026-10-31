@@ -257,7 +257,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
             Level::Amber,
             "clock state unknown".to_string(),
             "The node did not say whether its clock is set.",
-            "Check `azctl node status`.",
+            "Check what the node reports with `azctl status`.",
         ),
     });
 
@@ -269,7 +269,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
             Level::Amber,
             "node firewall off".to_string(),
             "The node serves behind mutual TLS and its admin token, but every port is reachable unless the provider's firewall closes them.",
-            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's firewall.",
+            "The node firewall is always on: see why its rules did not apply with `azctl firewall status`, or configure the provider's firewall.",
         ),
     });
 
@@ -302,7 +302,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
                     Level::Amber,
                     "the server has no disks in the map yet".to_string(),
                     "It takes shards once its disks pass burn-in and a new epoch is signed.",
-                    "`azctl server confirm` puts its disks into the draft.",
+                    &format!("`azctl server confirm {sid}` puts its disks into the draft."),
                 ));
             }
         }
@@ -350,7 +350,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
             Level::Amber,
             format!("runs {}{slot}; the current release is {want}", inv.release),
             "An older release lacks fixes the rest of the fleet has.",
-            "Roll it forward with `azctl rollout`.",
+            "Roll it forward with `azctl rollout start <version>`.",
         ),
         _ => row(
             "release",

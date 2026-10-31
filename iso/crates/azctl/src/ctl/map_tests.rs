@@ -496,6 +496,38 @@ fn every_command_the_boot_instructions_name_parses() {
     }
 }
 
+/// TESTREVIEW27 inventory_tests.rs:230: the configuration check's fixes name commands to type;
+/// `azctl firewall enable` and `azctl node status` were named and exist nowhere (the firewall is
+/// always on), `azctl rollout` and `azctl server confirm` lacked what they need. Every backticked
+/// `azctl ...` of the check's rows parses, a placeholder (`<version>`, `{sid}`) taken as `1`.
+#[test]
+fn every_fix_the_configuration_check_names_parses() {
+    use clap::Parser;
+    let src = include_str!("../../../azlin-proto/src/hwcheck.rs");
+    let named: Vec<&str> = src
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|c| c.starts_with("azctl "))
+        .collect();
+    assert!(named.len() >= 3, "{named:?}");
+    for c in named {
+        let words = c.split_whitespace().map(|w| {
+            if (w.starts_with('<') && w.ends_with('>')) || (w.starts_with('{') && w.ends_with('}')) {
+                "1"
+            } else {
+                w
+            }
+        });
+        let r = super::Cli::try_parse_from(words);
+        assert!(
+            r.is_ok(),
+            "`{c}` does not parse: {:?}",
+            r.err().map(|e| e.to_string())
+        );
+    }
+}
+
 /// `server add --offsite` writes the one-server stage's off-site target into node.toml, and its
 /// plan names the target without its password.
 #[test]
