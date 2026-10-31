@@ -574,14 +574,13 @@ fn a_replacement_takes_the_lost_node_s_block_and_slot_and_fences_it_first() {
     };
     let p = servers::replace_plan(&lost_node(), &spec, true).unwrap();
     assert_eq!((p.block_id, p.slot, p.old_id), (3, 0, 7));
-    let sql: Vec<String> = p.fence.iter().map(|s| s.sql.clone()).collect();
-    assert_eq!(
-        sql,
-        vec![
-            "delete from block_keys where node_id = ?".to_string(),
-            "delete from nodes where id = ?".to_string(),
-            "delete from node_tokens where node_id = ?".to_string()
-        ]
+    // the fence is fleet::Fence's, whose effect - no row of the old node left, its blocks
+    // rekeyed - is tested on the stand-in database (cluster_keys_tests.rs, TESTREVIEW27
+    // map_tests.rs:394); the plan names it first
+    assert!(
+        p.steps.first().is_some_and(|s| s.starts_with("fence s1")),
+        "{:?}",
+        p.steps
     );
     // the lost server leaves the map draft for good: its disks go out, its shards come back
     // from the copy or from the peers

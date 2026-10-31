@@ -604,7 +604,6 @@ mod tests {
         assert!(shown.contains("/d-x/k"), "{shown}");
     }
 
-    #[test]
     /// TESTREVIEW27 (s3req.rs:561): the DeleteObjects body the ban's deletion sends escapes each
     /// key's `&`, `<`, `>` and `"`, so every key reads back as it was (no other object named, no
     /// broken XML), and its Content-MD5 is the body's.

@@ -140,10 +140,6 @@ pub struct ReplacePlan {
     pub slot: u32,
     /// The lost node's id: its rows go, and in the map its disks go out.
     pub old_id: i64,
-    /// The fence: the lost node's `block_keys` and `nodes` rows, deleted in one transaction
-    /// before the replacement is registered. Without its row the lost node refuses S3, stops
-    /// copying, and its peers stop trusting its key.
-    pub fence: Vec<azlin_proto::hrana::Stmt>,
     /// The plan's steps, for the action document.
     pub steps: Vec<String>,
 }
@@ -175,7 +171,6 @@ pub fn replace_plan(
         block_id: old.block_id,
         slot,
         old_id: old.id,
-        fence: super::fleet::remove_node_stmts(old.id),
         steps: vec![
             format!(
                 "fence {}: delete its block_keys and nodes rows in one transaction (it refuses S3 and stops copying; its peers stop trusting its key)",
