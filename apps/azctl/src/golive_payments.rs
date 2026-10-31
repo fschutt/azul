@@ -69,8 +69,10 @@ pub fn status(doc: Option<&PaymentsDoc>, live: bool) -> StepStatus {
     if let Some(p) = offered.iter().find(|p| !p.complete()) {
         return StepStatus::to_do(t_args("azctl-golive-pay-status-keys", &[("provider", Arg::from(provider_name(&p.id)))]));
     }
+    // on live, every offered provider is in live mode: "test", "sandbox", "TEST" or any other
+    // word is not
     if live {
-        if let Some(p) = offered.iter().find(|p| p.mode.as_deref() == Some("test")) {
+        if let Some(p) = offered.iter().find(|p| p.mode.as_deref() != Some("live")) {
             return StepStatus::to_do(t_args("azctl-golive-pay-status-test", &[("provider", Arg::from(provider_name(&p.id)))]));
         }
     }

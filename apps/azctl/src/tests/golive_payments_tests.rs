@@ -53,6 +53,31 @@ fn payments_need_a_provider_with_its_keys_and_live_mode_on_live() {
     assert!(st.detail.contains("Stripe"), "{}", st.detail);
 }
 
+/// TESTREVIEW27 golive_payments_tests.rs:29: on live, only a provider in `live` mode is done; a
+/// mode of `sandbox`, `TEST` or anything else than `live` read as done before (only `test` was
+/// caught). Off live, any mode is done.
+#[test]
+fn a_mode_other_than_live_is_not_done_on_live() {
+    crate::l10n::in_english();
+    for mode in ["test", "sandbox", "TEST", "Live", "live ", ""] {
+        let d = PaymentsDoc {
+            env: "live".into(),
+            providers: vec![provider("stripe", Some("live"), true), provider("gocardless", Some(mode), true)],
+            ..PaymentsDoc::default()
+        };
+        let st = status(Some(&d), true);
+        assert_eq!(st.state, StepState::ToDo, "{mode:?} on live");
+        assert!(st.detail.contains("GoCardless"), "{mode:?}: {}", st.detail);
+        assert_eq!(status(Some(&d), false).state, StepState::Done, "{mode:?} off live");
+    }
+    let d = PaymentsDoc {
+        env: "live".into(),
+        providers: vec![provider("stripe", Some("live"), true), provider("gocardless", Some("live"), true)],
+        ..PaymentsDoc::default()
+    };
+    assert_eq!(status(Some(&d), true).state, StepState::Done);
+}
+
 #[test]
 fn a_key_of_the_other_mode_is_refused_before_it_is_stored() {
     crate::l10n::in_english();
