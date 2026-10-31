@@ -80,11 +80,13 @@ fn k9_14_ci_runs_every_supply_chain_gate_and_excuses_none() {
         "the weekly run has the cooldown floor"
     );
     let gates = ["cargo deny", "cargo audit", "cargo vet", "run_all.sh"];
-    for wf in std::fs::read_dir(repo().join(".github/workflows"))
-        .unwrap()
-        .flatten()
-    {
-        let text = std::fs::read_to_string(wf.path()).unwrap();
+    let mut workflows = 0;
+    for wf in std::fs::read_dir(repo().join(".github/workflows")).unwrap() {
+        // a workflow the walk cannot read fails, it is never skipped
+        let wf = wf.unwrap();
+        let text = std::fs::read_to_string(wf.path())
+            .unwrap_or_else(|e| panic!("{}: {e}", wf.path().display()));
+        workflows += 1;
         for l in run_lines(&text) {
             if gates.iter().any(|g| l.contains(g)) {
                 assert!(
@@ -95,6 +97,7 @@ fn k9_14_ci_runs_every_supply_chain_gate_and_excuses_none() {
             }
         }
     }
+    assert!(workflows >= 5, "{workflows} workflows read");
     // the gates need azul's scripts beside the contract crate
     let sibling = read(".github/actions/azul-sibling/action.yml");
     assert!(
