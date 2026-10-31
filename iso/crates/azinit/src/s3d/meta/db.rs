@@ -2087,6 +2087,10 @@ impl MetaDb {
 
 // ---- helpers ----------------------------------------------------------------------------------------
 
+/// The most chunk ids a session may use ([`RaftRequest::Proposed`] holds it): as many as one
+/// entry carries, all the GC derives from an ended session's nonce.
+pub const SESSION_CHUNKS_MAX: usize = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY;
+
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
 
@@ -2245,16 +2249,41 @@ fn apply_proposed(
     }
     let resp = match authority_at_apply(tx, leader, from, inner)? {
         Err(why) => RaftResponse::Error(why),
-        Ok(()) => match inner {
-            RaftRequest::SessionAbort { session, at } => match session_row(tx, session)? {
-                None => {
-                    end_unopened(tx, session, *at)?;
-                    RaftResponse::NoSuchSession
+        Ok(()) => {
+            let resp = match inner.uncharged() {
+                RaftRequest::SessionAbort { session, at } => match session_row(tx, session)? {
+                    None => {
+                        end_unopened(tx, session, *at)?;
+                        RaftResponse::NoSuchSession
+                    }
+                    Some(_) => MetaDb::apply_as(tx, index, inner, None)?,
+                },
+                // a session may use no more chunk ids than one entry carries: the GC derives at
+                // most that many from an ended one's nonce, so more would leak their shards
+                RaftRequest::SessionOpen { chunk_limit, .. }
+                    if *chunk_limit as usize > SESSION_CHUNKS_MAX =>
+                {
+                    RaftResponse::Error(format!(
+                        "a session of {chunk_limit} chunk ids, over the {SESSION_CHUNKS_MAX} one entry carries"
+                    ))
                 }
-                Some(_) => MetaDb::apply_as(tx, index, inner, None)?,
-            },
-            _ => MetaDb::apply_as(tx, index, inner, None)?,
-        },
+                _ => MetaDb::apply_as(tx, index, inner, None)?,
+            };
+            // a placed commit that wrote nothing ends its session, as a commit that ran does
+            // (a move's late write refused before its commit ran left it open for 7 days)
+            if let RaftRequest::Commit { proof, .. } | RaftRequest::PartCommit { proof, .. } =
+                inner.uncharged()
+            {
+                if !matches!(resp, RaftResponse::Written { .. }) {
+                    if let Some(s) = session_row(tx, &proof.session)? {
+                        if s.committed.is_none() {
+                            orphan(tx, &s, at)?;
+                        }
+                    }
+                }
+            }
+            resp
+        }
     };
     if let (RaftRequest::SessionOpen { session, .. }, RaftResponse::Ok, true) =
         (inner.uncharged(), &resp, from != 0)

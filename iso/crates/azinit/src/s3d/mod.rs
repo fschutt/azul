@@ -456,7 +456,20 @@ impl Node {
         }
         // a session's nonce names its chunk ids, and the GC drops what an ended session's nonce
         // names: a session under a nonce another write holds is refused (K2-2)
-        if let RaftRequest::SessionOpen { session, nonce, .. } = req.uncharged() {
+        if let RaftRequest::SessionOpen {
+            session,
+            nonce,
+            chunk_limit,
+            ..
+        } = req.uncharged()
+        {
+            // no more chunk ids than one entry carries: the GC derives no more from its nonce
+            if *chunk_limit as usize > raft::MAX_CHUNKS_PER_ENTRY {
+                return Err(ProposeError::Throttled(format!(
+                    "an upload session of {chunk_limit} chunk ids, over {}",
+                    raft::MAX_CHUNKS_PER_ENTRY
+                )));
+            }
             let in_use = self
                 .sm
                 .lock()

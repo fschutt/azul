@@ -313,3 +313,82 @@ fn rf4_a_proposed_entry_inside_another_is_refused() {
     ));
     assert!(db.object(B, "a", false).unwrap().is_none());
 }
+
+/// TESTREVIEW27: SessionOpen took any chunk limit, and the GC derives at most one entry's worth
+/// (2048) of ids from an ended session's nonce, so a session over it leaked the rest of its
+/// shards. Under its request id an open over one entry's chunk ids is refused and holds nothing.
+#[test]
+fn a_session_open_over_one_entry_s_chunk_ids_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let mut big = open(1, 100, 10);
+    if let RaftRequest::SessionOpen { chunk_limit, .. } = &mut big {
+        *chunk_limit = 1_192_093;
+    }
+    let r = apply(&mut db, 1, &proposed(1, 3, 10, big));
+    assert!(matches!(r, RaftResponse::Error(_)), "{r:?}");
+    assert_eq!(db.reserved(B).unwrap(), 0);
+    assert!(db.session(&[1; 16]).unwrap().is_none());
+    let mut most = open(2, 100, 10);
+    if let RaftRequest::SessionOpen { chunk_limit, .. } = &mut most {
+        *chunk_limit = SESSION_CHUNKS_MAX as u32;
+    }
+    assert_eq!(apply(&mut db, 2, &proposed(2, 3, 10, most)), RaftResponse::Ok);
+}
+
+/// TESTREVIEW27: a bucket move's late write (PutIfMoved) of a placed Commit, refused because the
+/// key is no longer the mover's copy, answered PreconditionFailed before the commit ran, so its
+/// session stayed open and held its bytes for 7 days. Under its request id a commit that writes
+/// nothing ends its session: the hold ends and its chunk ids go to the GC.
+#[test]
+fn a_refused_late_commit_ends_its_session() {
+    let mut db = MetaDb::open_memory().unwrap();
+    // a client's write, not a mover's copy
+    apply(&mut db, 1, &put("k", "client", 10));
+    assert_eq!(
+        apply(&mut db, 2, &proposed(1, 3, 10, open(4, 100, 10))),
+        RaftResponse::Ok
+    );
+    assert_eq!(db.reserved(B).unwrap(), 100);
+    let commit = RaftRequest::Commit {
+        bucket: B.into(),
+        key: "k".into(),
+        meta: ObjectMeta {
+            size: 10,
+            etag: "e".into(),
+            created_at: 11,
+            chunks: vec![ChunkRef::placed(
+                azlin_proto::ingest::chunk_id(&[4; 32], 0, 0),
+                10,
+                [1; 32],
+                7,
+            )],
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota: ROOMY,
+        proof: Proof {
+            session: [4; 16],
+            object: 0,
+            receipts: Vec::new(),
+            missing: Vec::new(),
+            shards: Vec::new(),
+            checked: true,
+        },
+    };
+    let late = RaftRequest::PutIfMoved {
+        inner: Box::new(commit),
+    };
+    let r = apply(&mut db, 3, &proposed(2, 3, 11, late));
+    assert_eq!(r, RaftResponse::PreconditionFailed);
+    assert_eq!(db.reserved(B).unwrap(), 0, "the session's hold ended");
+    assert!(
+        db.orphans(10).unwrap().iter().any(|o| o.session == [4; 16]),
+        "its chunk ids go to the GC"
+    );
+    assert_eq!(
+        db.object(B, "k", false).unwrap().map(|m| m.etag),
+        Some("client".to_string()),
+        "the client's write stays"
+    );
+}
