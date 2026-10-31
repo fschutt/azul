@@ -368,6 +368,74 @@ impl Stack {
         Ok((amount, currency))
     }
 
+    /// What `provider` itself says it charged for the local payment behind `url` (its page),
+    /// read from its API with the sandbox's test keys - dLocal's signed `GET /payments/{id}`,
+    /// EBANX's `ws/query` - not from the token server's answer: the amount in the currency's
+    /// minor unit, the currency, and whether it was paid.
+    pub(super) async fn local_charged(
+        &self,
+        provider: &str,
+        url: &str,
+    ) -> Result<(i64, String, bool), String> {
+        let (_, keys) = self
+            .json(self.http.get(format!("{}/_dev/keys", self.sandbox)))
+            .await?;
+        let k = &keys["providers"][provider];
+        let api = k["api"]
+            .as_str()
+            .ok_or_else(|| format!("{provider} has no API in the sandbox's keys: {keys}"))?;
+        let key = |name: &str| k[name].as_str().unwrap_or("").to_string();
+        let id_after = |marker: &str, ends: &[char]| {
+            url.split(marker)
+                .nth(1)
+                .and_then(|rest| rest.split(ends).next())
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+                .ok_or_else(|| format!("no {provider} payment in {url}"))
+        };
+        let (status, v, payment) = match provider {
+            "fake-dlocal" => {
+                let id = id_after("/pay/", &['?', '/', '#'])?;
+                let date = azlin_proto::time::rfc3339_millis(azinit::util::now());
+                let login = key("login");
+                let sig =
+                    azlin_token::providers::dlocal::signature(&key("secret_key"), &login, &date, b"");
+                let r = self
+                    .http
+                    .get(format!("{api}/payments/{id}"))
+                    .header("X-Date", &date)
+                    .header("X-Login", &login)
+                    .header("X-Trans-Key", key("trans_key"))
+                    .header("X-Version", "2.1")
+                    .header("Authorization", format!("V2-HMAC-SHA256, Signature: {sig}"));
+                let (status, v) = self.json(r).await?;
+                let paid = v["status"] == "PAID";
+                let payment = (v["amount"].clone(), v["currency"].clone(), paid);
+                (status, v, payment)
+            }
+            "fake-ebanx" => {
+                let hash = id_after("hash=", &['&', '#'])?;
+                let body = json!({"integration_key": key("secret_key"), "hash": hash});
+                let r = self.http.post(format!("{api}/ws/query")).json(&body);
+                let (status, v) = self.json(r).await?;
+                let p = &v["payment"];
+                let payment = (p["amount_ext"].clone(), p["currency_ext"].clone(), p["status"] == "CO");
+                (status, v, payment)
+            }
+            other => return Err(format!("no API here to read what {other} charged")),
+        };
+        let (amount, currency, paid) = payment;
+        let currency = currency.as_str().unwrap_or("").to_ascii_uppercase();
+        let text = match &amount {
+            Value::String(t) => t.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        let minor = azul_pay_methods::currency::parse_decimal(&text, &currency)
+            .ok_or_else(|| format!("{provider}'s payment {status}: {v}"))?;
+        Ok((minor, currency, paid))
+    }
+
     /// The sandbox's `/_dev/state`: its webhooks' log, its switches.
     pub(super) async fn sandbox_state(&self) -> Result<Value, String> {
         let (status, state) = self
@@ -1606,6 +1674,20 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
             let su = signup(&p, &poll)?;
             expect(su["drive"]["id"].is_string(), format!("{provider}: no drive in the signup"))?;
+            // what the provider itself charged: the ladder's year in reais, paid - not only what
+            // the checkout's answer said it would charge (TESTREVIEW27 report 5)
+            let (charged, currency, done) = st.local_charged(provider, &url).await?;
+            expect(
+                done && currency == "BRL" && charged == year,
+                format!("{provider} charged {charged} {currency} (paid: {done}); the ladder's year is {year} BRL"),
+            )?;
+            // ... and the token server recorded that payment once, at what was charged
+            let list = azctl(&["payments", "list", "--all"])?;
+            let sale = events(&list, &p.id, "paid");
+            expect(
+                sale.len() == 1 && sale[0]["amount_cents"].as_i64() == Some(charged),
+                format!("{provider}: the sale of {} recorded as {sale:?}; the provider charged {charged} BRL", p.id),
+            )?;
             let (_, state) = st.json(st.http.get(format!("{}/_dev/state", st.sandbox))).await?;
             let seen = format!("{}{}{}", p.answer, poll, state);
             for secret in [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT] {
