@@ -228,3 +228,49 @@ fn run_lines_reads_one_liners_and_blocks() {
     let wf = "steps:\n  - name: a\n    run: echo one\n  - name: b\n    run: |\n      first\n      second\n  - name: c\n    with:\n      x: run: no\n";
     assert_eq!(run_lines(wf), vec!["echo one", "first", "second"]);
 }
+
+/// ARCH27 RF12, the hand-kept lists of K9 (ae0efa7e, 103678e5, 4a89d797): local/e2e.sh's list of
+/// the checks `--only` takes missed one three times. It is now read from the script's own
+/// `check <name> <function>` lines, and every such line names a function the script defines.
+#[test]
+fn rf12_e2e_sh_takes_its_check_names_from_its_check_lines() {
+    let script = read("local/e2e.sh");
+    assert!(
+        !script
+            .lines()
+            .any(|l| l.starts_with("CHECKS=\"") || l.starts_with("APPS_CHECKS=\"")),
+        "a hand-kept list of the checks"
+    );
+    assert!(
+        script.contains("CHECKS=\"$(sed -n 's/^check ")
+            && script.contains("APPS_CHECKS=\"$(sed -n 's/^  check "),
+        "the lists are read from the check lines"
+    );
+    // the same rule as the script's sed: `check <name> t_<fn>`, the apps' indented by two
+    let mut checks = Vec::new();
+    let mut apps = Vec::new();
+    for line in script.lines() {
+        let (list, rest) = if let Some(r) = line.strip_prefix("check ") {
+            (&mut checks, r)
+        } else if let Some(r) = line.strip_prefix("  check ") {
+            (&mut apps, r)
+        } else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        let (Some(name), Some(func), None) = (words.next(), words.next(), words.next()) else {
+            panic!("e2e.sh: a check line is `check <name> <function>`: {line:?}");
+        };
+        assert!(func.starts_with("t_"), "{line:?}");
+        assert!(
+            script.contains(&format!("\n{func}() {{")),
+            "e2e.sh: {name} runs {func}, which the script does not define"
+        );
+        list.push(name.to_string());
+    }
+    assert!(checks.len() >= 15, "{checks:?}");
+    for want in ["stack", "purchase", "contract", "money", "chaos-token"] {
+        assert!(checks.iter().any(|c| c == want), "{want}: {checks:?}");
+    }
+    assert!(apps.iter().any(|c| c == "conformance"), "{apps:?}");
+}
