@@ -7205,8 +7205,8 @@ mod tests {
         write_health(&dir, &health(smr_identity(), smart_with(197, 40))).unwrap();
         let read = azinit::s3d::health::HealthFiles::process()
             .read(&dir)
-            .unwrap()
-            .expect("a reading");
+            .required("a reading")
+            .unwrap();
         assert_eq!(read.label, "azlin-data12");
         assert_eq!(read.smart.pending, Some(40));
         assert_eq!(read.smart.reallocated, Some(0));
