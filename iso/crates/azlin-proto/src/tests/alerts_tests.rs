@@ -1277,6 +1277,25 @@ fn a_node_with_a_disk_that_needs_the_operator_raises_disk_attention() {
 /// One symptom on most of a server's disks at once is a controller, a cable or the kernel: no
 /// disk drains for it, and the operator is paged instead, a day long per report.
 #[test]
+fn round2_a_server_whose_map_disks_none_mount_pages_the_operator() {
+    // DURABLE27 round 2: such a server stayed not ready and refused writes with only a log line
+    // (`shard_disk`), which pages nobody; its own event pages now, a day per report
+    let mut f = healthy(2, 1);
+    f.nodes[0].disks_missing_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["disks-missing:n1"]));
+    let r = Class::DisksMissing.rule();
+    assert_eq!(
+        (r.severity, r.subject, r.event),
+        (Severity::Critical, SubjectKind::Node, true)
+    );
+    assert!(r.todo.contains("azctl disk life"), "{}", r.todo);
+    assert_eq!(Class::from_id("disks-missing"), Some(Class::DisksMissing));
+    f.nodes[0].disks_missing_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "the node repeats it while it lasts");
+    assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
+}
+
+#[test]
 fn a_fault_most_disks_of_a_server_show_at_once_pages_the_operator() {
     let mut f = healthy(2, 1);
     f.nodes[1].disks_server_wide_at = Some(NOW - HOUR);

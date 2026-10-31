@@ -740,3 +740,41 @@ fn k4_7_a_write_before_the_placed_decision_is_refused_and_writes_nothing() {
         "the block path once decided"
     );
 }
+
+/// DURABLE27 round 2: a server whose map names its data disks while none of them mounts serves no
+/// shard and refuses every write; it said so once as a `shard_disk` line, which pages nobody.
+/// Through the placed loop's own report: the `disks_missing` event (the watcher pages it, a day per
+/// report) names the tags and the outage, is said again every 12 hours while it lasts (and at
+/// once when it comes back after another problem), never more often; any other failure stays a
+/// `shard_disk` error.
+#[test]
+fn round2_a_map_whose_disks_none_mount_here_is_the_paged_disks_missing_event() {
+    let none = NotOpened::NoneMounted(vec!["t1".into(), "t2".into()]);
+    let mut said = Said::default();
+    crate::util::logging::tap();
+    said.report(&none, 1_000);
+    said.report(&none, 1_000 + 3_600);
+    said.report(
+        &NotOpened::Failed("the open's thread: gone".into()),
+        1_000 + 3_700,
+    );
+    said.report(&none, 1_000 + 3_800);
+    said.report(&none, 1_000 + 3_800 + NONE_MOUNTED_AGAIN_SECS - 1);
+    said.report(&none, 1_000 + 3_800 + NONE_MOUNTED_AGAIN_SECS);
+    let ev = crate::util::logging::tapped();
+    let kinds: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "disks_missing",
+            "shard_disk",
+            "disks_missing",
+            "disks_missing"
+        ],
+        "{ev:?}"
+    );
+    assert_eq!(ev[0].level, log::Level::Error);
+    for words in ["none of them is mounted", "t1, t2", "refuses writes"] {
+        assert!(ev[0].message.contains(words), "{words}: {}", ev[0].message);
+    }
+}

@@ -61,7 +61,7 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 /// (`move-sweep-pending`, `move-frozen`; the knob is `bucket_move_freeze:<bucket>`).
 const MOVES_SQL: &str = "select substr(c.key, 20) as bucket, c.value as value, b.block_id as block_id from node_config c join buckets b on b.name = substr(c.key, 20) where c.key like 'bucket_move_freeze:%'";
 
-const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where (kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped', 'tls_pin') or (kind = 'disk_full' and level = 'error')) and at > ? group by node_id, kind";
+const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where (kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'disks_missing', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'offsite_gap', 'events_dropped', 'tls_pin') or (kind = 'disk_full' and level = 'error')) and at > ? group by node_id, kind";
 /// The newest boot of every node.
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
@@ -398,6 +398,7 @@ pub fn facts_from(
                 pg_at_risk_at: event_at(n.id, "pg_at_risk"),
                 disk_attention_at: event_at(n.id, "disk_attention"),
                 disks_server_wide_at: event_at(n.id, "disks_server_wide"),
+                disks_missing_at: event_at(n.id, "disks_missing"),
                 meta_corrupt_at: event_at(n.id, "meta_corrupt"),
                 offsite_lag_at: event_at(n.id, "offsite_lag"),
                 offsite_missing_at: event_at(n.id, "offsite_missing"),

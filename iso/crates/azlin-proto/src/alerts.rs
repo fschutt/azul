@@ -102,11 +102,12 @@ pub enum Class {
     OperatorCredential,
     MoveSweepPending,
     MoveFrozen,
+    DisksMissing,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 51] = [
+    pub const ALL: [Class; 52] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -158,6 +159,7 @@ impl Class {
         Class::OperatorCredential,
         Class::MoveSweepPending,
         Class::MoveFrozen,
+        Class::DisksMissing,
     ];
 
     /// The class's entry in the text table.
@@ -283,7 +285,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 51] = [
+pub static RULES: [Rule; 52] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -947,6 +949,19 @@ pub static RULES: [Rule; 51] = [
         clear_secs: 0,
         event: false,
     },
+    Rule {
+        class: Class::DisksMissing,
+        id: "disks-missing",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the map names its data disks and none of them is mounted",
+        cleared: "",
+        todo: "The node serves no shard: it stays not ready and refuses writes until one of its disks mounts (its pieces are rebuilt elsewhere only once the map takes them out). The disks did not come up, or not under their labels: check the server's disks, their cables and controller, and the kernel's log (`azctl logs --node {node} --level warn`); `azctl disk life {node}` lists what the node sees. A server whose disks are gone for good is replaced (`azctl node replace`).",
+        when: "the node reported that the map names its data disks and none of them is mounted, in the last 24 hours (repeated every 12 hours while it lasts)",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1208,6 +1223,9 @@ pub struct NodeFacts {
     /// The node's newest `meta_corrupt` event: a copy of its metadata group's files is damaged
     /// or was left out.
     pub meta_corrupt_at: Option<i64>,
+    /// The node's newest `disks_missing` event: the map names its data disks and none of them is
+    /// mounted, so it serves no shard (repeated every 12 hours while it lasts).
+    pub disks_missing_at: Option<i64>,
     /// The node's newest `offsite_lag` event: the off-site copy is more than an hour behind.
     pub offsite_lag_at: Option<i64>,
     /// The node's newest `offsite_missing` event: it leads its metadata group and has no off-site
@@ -1619,6 +1637,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.disks_server_wide_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::DisksServerWide));
+    }
+    if within(n.disks_missing_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::DisksMissing));
     }
     if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MetaCorrupt));

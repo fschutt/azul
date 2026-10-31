@@ -1094,17 +1094,80 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
     }
 }
 
+/// Why placed storage did not open ([`try_open`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotOpened {
+    /// The map names data disks of this server (their tags) and none of them is mounted here: the
+    /// server serves no shard, a real outage (`disks_missing`, paged).
+    NoneMounted(Vec<String>),
+    /// Anything else, in words.
+    Failed(String),
+}
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotOpened::NoneMounted(tags) => write!(
+                f,
+                "the map names {} data disks of this server ({}) and none of them is mounted here: it serves no shard, stays not ready and refuses writes until one mounts",
+                tags.len(),
+                tags.join(", ")
+            ),
+            NotOpened::Failed(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// How often a lasting [`NotOpened::NoneMounted`] is reported again: the page is an event that
+/// closes a day after its last report.
+pub const NONE_MOUNTED_AGAIN_SECS: i64 = 12 * 3600;
+
+/// What [`placed_loop`] said about placed storage not opening: what, and when.
+#[derive(Debug, Default)]
+pub struct Said {
+    last: Option<(NotOpened, i64)>,
+}
+
+impl Said {
+    /// Reports `e` at `now` when it is news, or a lasting outage due again
+    /// ([`NONE_MOUNTED_AGAIN_SECS`]): a map whose disks none mount is the `disks_missing` event
+    /// (DURABLE27 round 2: it was a `shard_disk` line said once, which pages nobody, while the
+    /// server refused every write); anything else a `shard_disk` error.
+    pub fn report(&mut self, e: &NotOpened, now: i64) {
+        let due = match &self.last {
+            Some((said, at)) if said == e => {
+                matches!(e, NotOpened::NoneMounted(_))
+                    && now.saturating_sub(*at) >= NONE_MOUNTED_AGAIN_SECS
+            }
+            _ => true,
+        };
+        if !due {
+            return;
+        }
+        match e {
+            NotOpened::NoneMounted(_) => {
+                crate::event!(log::Level::Error, "disks_missing", "placed storage: {e}")
+            }
+            NotOpened::Failed(_) => {
+                crate::event!(log::Level::Error, "shard_disk", "placed storage: {e}")
+            }
+        }
+        self.last = Some((e.clone(), now));
+    }
+}
+
 /// Opens the shard store once the map names this server's disks and they are mounted here:
 /// each map disk is matched to a local data disk by its tag. Sets the shard RPCs' service and
 /// the node's placed storage. True once open.
-pub fn try_open(node: &Node) -> Result<bool, String> {
+pub fn try_open(node: &Node) -> Result<bool, NotOpened> {
     if node.placed.get().is_some() {
         return Ok(true);
     }
     let Some(cur) = node.control.map().and_then(|m| m.current()) else {
         return Ok(false);
     };
-    let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
+    let me = u32::try_from(node.node_id)
+        .map_err(|_| NotOpened::Failed("a node id above u32".to_string()))?;
     let mine: Vec<_> = cur
         .map
         .disks
@@ -1118,10 +1181,14 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     let local = local_disks(node);
     let mut specs = Vec::new();
     let mut unmatched = Vec::new();
+    let mut unmatched_tags = Vec::new();
     for d in mine {
         match local.iter().find(|(t, _)| *t == d.tag) {
             Some((_, dir)) => specs.push(disk_spec(node, d.id, dir.clone(), d.tag.clone())),
-            None => unmatched.push(d.id),
+            None => {
+                unmatched.push(d.id);
+                unmatched_tags.push(d.tag.clone());
+            }
         }
     }
     if !unmatched.is_empty() {
@@ -1132,10 +1199,7 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         );
     }
     if specs.is_empty() {
-        return Err(format!(
-            "the map names {} disks of this server and none of them is mounted here",
-            unmatched.len()
-        ));
+        return Err(NotOpened::NoneMounted(unmatched_tags));
     }
     let cfg = ShardConfig {
         volume_bytes: if process_mode {
@@ -1161,7 +1225,7 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         node.store.faults.clone(),
         cfg,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| NotOpened::Failed(e.to_string()))?;
     let svc = Arc::new(ShardService {
         store: store.clone(),
         map: node.maps.clone(),
@@ -1350,14 +1414,14 @@ pub fn block_path_is_mine(map: Option<&super::map::MapState>, me: u32) -> bool {
 }
 
 pub async fn placed_loop(node: Arc<Node>) {
-    let mut said = String::new();
+    let mut said = Said::default();
     loop {
         // the open reads every disk's index (and may wait a minute for slow ones): off the async
         // threads, which also serve Raft and /health
         let n = node.clone();
         let opened = tokio::task::spawn_blocking(move || try_open(&n))
             .await
-            .unwrap_or_else(|e| Err(format!("the open's thread: {e}")));
+            .unwrap_or_else(|e| Err(NotOpened::Failed(format!("the open's thread: {e}"))));
         match opened {
             Ok(true) => {
                 node.startup.placed_decided();
@@ -1369,12 +1433,7 @@ pub async fn placed_loop(node: Arc<Node>) {
                     node.startup.placed_decided();
                 }
             }
-            Err(e) => {
-                if e != said {
-                    crate::event!(log::Level::Error, "shard_disk", "placed storage: {e}");
-                    said = e;
-                }
-            }
+            Err(e) => said.report(&e, crate::util::now()),
         }
         tokio::time::sleep(OPEN_EVERY).await;
     }

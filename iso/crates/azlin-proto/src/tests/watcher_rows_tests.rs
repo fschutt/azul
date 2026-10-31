@@ -242,6 +242,27 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
     );
 }
 
+/// DURABLE27 round 2: a node's `disks_missing` event (the map names its disks and none mounts)
+/// reaches its facts and opens its page; the watcher's query reads that kind.
+#[test]
+fn round2_a_disks_missing_event_reaches_the_facts_and_pages() {
+    let mut t = fixture();
+    t.events.rows.push(args![2i64, "disks_missing", NOW - HOUR]);
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(n(2).disks_missing_at, Some(NOW - HOUR));
+    assert_eq!(n(1).disks_missing_at, None);
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    assert!(keys.iter().any(|x| x == "disks-missing:n2"), "{keys:?}");
+    assert!(EVENTS_SQL.contains("'disks_missing'"), "{EVENTS_SQL}");
+}
+
 /// The bucket moves' freeze knobs reach their blocks' facts: one that names another block than its
 /// bucket's row is a sweep pending onto the row's block (the oldest counts), one that names the
 /// row's own block a move in its freeze there; a knob that does not parse says nothing.

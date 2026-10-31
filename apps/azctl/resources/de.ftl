@@ -3923,6 +3923,7 @@ azctl-setup-alert-class-map-refused = Ein Server hat die Clusterkarte abgelehnt
 azctl-setup-alert-class-disk-failed = Eine Platte ist ausgefallen
 azctl-setup-alert-class-disk-attention = Eine Platte braucht Aufmerksamkeit
 azctl-setup-alert-class-disks-server-wide = Viele Platten eines Servers haben Probleme
+azctl-setup-alert-class-disks-missing = Keine Platte eines Servers ist eingehängt
 azctl-setup-alert-class-meta-corrupt = Der Index eines Servers ist beschädigt
 azctl-setup-alert-class-offsite-lag = Die externe Kopie hinkt hinterher
 azctl-setup-alert-class-offsite-missing = Ein Server hat keine externe Kopie

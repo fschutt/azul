@@ -3925,6 +3925,7 @@ azctl-setup-alert-class-map-refused = A server refused the cluster map
 azctl-setup-alert-class-disk-failed = A disk failed
 azctl-setup-alert-class-disk-attention = A disk needs attention
 azctl-setup-alert-class-disks-server-wide = Many disks of a server have trouble
+azctl-setup-alert-class-disks-missing = None of a server's disks is mounted
 azctl-setup-alert-class-meta-corrupt = A server's index is damaged
 azctl-setup-alert-class-offsite-lag = The off-site copy is behind
 azctl-setup-alert-class-offsite-missing = A server has no off-site copy
