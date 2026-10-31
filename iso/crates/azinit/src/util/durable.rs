@@ -59,7 +59,7 @@ impl DurableFile {
     /// a power cut the file is the new one once this returned.
     pub fn replace(&self, body: &[u8]) -> io::Result<()> {
         let tmp = self.stage(body)?;
-        rename_synced(&tmp, &self.path)
+        put_in_place(&tmp, &self.path)
     }
 
     /// [`DurableFile::replace`] after making the missing directories above the file.
@@ -73,12 +73,11 @@ impl DurableFile {
     /// Removes the file and syncs its directory, so it does not come back after a power cut. A
     /// file that is not there is fine.
     pub fn remove(&self) -> io::Result<()> {
-        match std::fs::remove_file(&self.path) {
+        match remove(&self.path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         }
-        trace(|| format!("remove {}", self.path.display()));
         sync_dir(parent_of(&self.path))
     }
 
@@ -89,18 +88,15 @@ impl DurableFile {
         let tmp = staging_path(&self.path)?;
         let staged = (|| {
             let mut src = std::fs::File::open(from)?;
-            let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
-            trace(|| format!("create {}", tmp.display()));
+            let mut f = create(&tmp, self.mode)?;
             io::copy(&mut src, &mut f)?;
-            f.sync_all()?;
-            trace(|| format!("sync {}", tmp.display()));
-            Ok(())
+            sync_file(&f, &tmp)
         })();
         if let Err(e) = staged {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        rename_synced(&tmp, &self.path)
+        put_in_place(&tmp, &self.path)
     }
 
     /// Writes `body` to a staging file of its own beside the file and syncs it; its path. A
@@ -115,12 +111,9 @@ impl DurableFile {
         }
         let tmp = staging_path(&self.path)?;
         let staged = (|| {
-            let mut f = safe_fs::create_new_file_mode(&tmp, self.mode)?;
-            trace(|| format!("create {}", tmp.display()));
+            let mut f = create(&tmp, self.mode)?;
             f.write_all(body)?;
-            f.sync_all()?;
-            trace(|| format!("sync {}", tmp.display()));
-            Ok(())
+            sync_file(&f, &tmp)
         })();
         if let Err(e) = staged {
             let _ = std::fs::remove_file(&tmp);
@@ -172,18 +165,54 @@ fn parent_of(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+// Each step below acts and records itself in one function, so the order the tests read from
+// `record` is the order of what ran (a step removed is a step missing from the record).
+
+/// Creates the staging file `tmp` ([`safe_fs::create_new_file_mode`]).
+fn create(tmp: &Path, mode: u32) -> io::Result<std::fs::File> {
+    let f = safe_fs::create_new_file_mode(tmp, mode)?;
+    trace(|| format!("create {}", tmp.display()));
+    Ok(f)
+}
+
+/// Syncs the file `f` (at `path`) to the disk.
+fn sync_file(f: &std::fs::File, path: &Path) -> io::Result<()> {
+    f.sync_all()?;
+    trace(|| format!("sync {}", path.display()));
+    Ok(())
+}
+
+/// Renames `from` to `to`.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    trace(|| format!("rename {} -> {}", from.display(), to.display()));
+    Ok(())
+}
+
+/// Unlinks `path`.
+fn remove(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)?;
+    trace(|| format!("remove {}", path.display()));
+    Ok(())
+}
+
 /// Syncs a directory's entries (a create, a rename or an unlink in it) to the disk.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    trace(|| format!("sync dir {}", dir.display()));
     #[cfg(unix)]
-    {
-        std::fs::File::open(dir)?.sync_all()
-    }
+    std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Ok(())
-    }
+    let _ = dir;
+    trace(|| format!("sync dir {}", dir.display()));
+    Ok(())
+}
+
+/// Renames the staged file `tmp` over `to` ([`rename_synced`]); a staged file that could not be
+/// renamed is removed, so a failed replace leaves nothing behind.
+fn put_in_place(tmp: &Path, to: &Path) -> io::Result<()> {
+    rename_synced(tmp, to).inspect_err(|_| {
+        // gone already when the rename worked and only a directory sync failed
+        let _ = std::fs::remove_file(tmp);
+    })
 }
 
 /// Renames `from` to `to` (a file the caller wrote and synced already), then syncs the
@@ -197,8 +226,7 @@ pub fn rename_synced(from: &Path, to: &Path) -> io::Result<()> {
             to.display()
         )));
     }
-    std::fs::rename(from, to)?;
-    trace(|| format!("rename {} -> {}", from.display(), to.display()));
+    rename(from, to)?;
     let (a, b) = (parent_of(from), parent_of(to));
     sync_dir(b)?;
     if a != b {

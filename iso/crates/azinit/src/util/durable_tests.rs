@@ -333,12 +333,13 @@ const NOT_STATE: [(&str, &str, usize, &str); 14] = [
 const OPEN: &str = "open for writing";
 
 /// What writes, copies, renames or creates a file around [`DurableFile`].
-const RAW: [&str; 8] = [
+const RAW: [&str; 9] = [
     "write_atomic",
     "fs::write(",
     "fs::rename(",
     "fs::copy(",
     "File::create(",
+    "File::create_new(",
     "safe_fs::create_new(",
     "fn rename_synced",
     "fn sync_dir",
@@ -460,18 +461,50 @@ fn no_state_file_is_written_outside_durable_file() {
     }
 }
 
-/// The gate finds what it looks for: a raw write, copy or open to write in a module's code counts,
-/// also after a test module in the middle of a file; the same in a test module does not.
+/// The gate finds what it looks for: one planted line per forbidden API (std and tokio), each
+/// counted in a module's code, also after a test module in the middle of a file; the same in a test
+/// module does not count.
 #[test]
 fn the_gate_sees_a_raw_write_and_skips_test_modules() {
-    let src = "fn save() {\n    std::fs::write(p, b)?;\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        std::fs::write(p, b).unwrap();\n        let s = \"{\";\n    }\n}\nfn later() {\n    std::fs::copy(a, b)?;\n    OpenOptions::new().append(true).open(p)?;\n}\n";
-    let code = code_of(src);
-    let hits: Vec<usize> = code
-        .iter()
+    let planted = [
+        "    safe_fs::write_atomic(p, b)?;",
+        "    std::fs::write(p, b)?;",
+        "    tokio::fs::write(p, b).await?;",
+        "    std::fs::rename(a, b)?;",
+        "    tokio::fs::rename(a, b).await?;",
+        "    std::fs::copy(a, b)?;",
+        "    tokio::fs::copy(a, b).await?;",
+        "    let f = std::fs::File::create(p)?;",
+        "    let f = tokio::fs::File::create(p).await?;",
+        "    let f = std::fs::File::create_new(p)?;",
+        "    safe_fs::create_new(p, b)?;",
+        "fn rename_synced(a: &Path, b: &Path) {}",
+        "fn sync_dir(d: &Path) {}",
+        "    OpenOptions::new().write(true).open(p)?;",
+        "    OpenOptions::new().append(true).open(p)?;",
+        "    OpenOptions::new().create(true).open(p)?;",
+        "    OpenOptions::new().create_new(true).open(p)?;",
+    ];
+    let mut src = String::from("fn before() {\n");
+    src.push_str("    let x = \"{\";\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n");
+    for p in &planted {
+        src.push_str(&format!("    {p}\n"));
+    }
+    src.push_str("    }\n}\nfn after() {\n");
+    for p in &planted {
+        src.push_str(&format!("{p}\n"));
+    }
+    src.push_str("}\n");
+    let found: Vec<String> = code_of(&src)
+        .into_iter()
         .filter(|(_, l)| RAW.iter().any(|p| l.contains(p)) || opens_to_write(l))
-        .map(|(n, _)| *n)
+        .map(|(_, l)| l)
         .collect();
-    assert_eq!(hits, vec![2, 12, 13]);
+    assert_eq!(
+        found,
+        planted.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+        "every forbidden line after the test module, none inside it"
+    );
 }
 
 /// A request directory's reader (init's disk and SMART request loops) leaves a request that is
@@ -499,4 +532,35 @@ fn a_staged_request_is_known_as_staging_and_a_request_is_not() {
     ] {
         assert!(!is_staging(request), "{request}");
     }
+}
+
+/// `Durable::update`'s failure path: the write fails, the change stays in memory and the error
+/// is returned (the caller tells the operator), and a restart has the value last written.
+#[test]
+fn a_durable_update_whose_write_fails_returns_the_error_and_a_restart_has_the_old_value() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("fact.json");
+    let (fact, _) = Durable::<Fact>::load(Some(DurableFile::new(&path)), 1 << 20);
+    let ((), saved) = fact.update(|f| f.settled_epoch = Some(1));
+    saved.unwrap();
+    *FAIL_RENAME_TO.lock().unwrap() = Some(path.clone());
+    let ((), saved) = fact.update(|f| f.settled_epoch = Some(2));
+    assert!(
+        FAIL_RENAME_TO.lock().unwrap().is_none(),
+        "the fault never fired"
+    );
+    assert!(saved.is_err(), "a failed write answered Ok");
+    assert_eq!(fact.get().settled_epoch, Some(2), "memory keeps the change");
+    drop(fact);
+    let (again, problem) = Durable::<Fact>::load(Some(DurableFile::new(&path)), 1 << 20);
+    assert_eq!(problem, None);
+    assert_eq!(
+        again.get().settled_epoch,
+        Some(1),
+        "the restart has the value last written"
+    );
+    assert!(
+        !staging_left(d.path()),
+        "the failed write left its staging file"
+    );
 }
