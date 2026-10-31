@@ -1155,10 +1155,9 @@ const DRAIN_ADVICE_AGAIN_SECS: i64 = 600;
 pub async fn run(node: Arc<Node>) {
     node.pg
         .set_catalog(Arc::new(crate::s3d::placed::MetaCatalog::new(&node)));
-    // the first pass and the first drain advice wait until the node looked at the cluster's
-    // liveness and at its disks once: before the disk monitor's first look this server's report
-    // withdrew its advice cluster-wide (K4-8), and before the liveness overlay the pass took every
-    // other server's disks as up
+    // the first pass and the first drain advice wait until the placed storage is decided and the
+    // cluster's liveness is in: before the liveness overlay the pass took every other server's
+    // disks as up. The advice waits for the disks' first look too (below)
     let _observed: crate::s3d::startup::Observed = node.startup.observed().await;
     let mut last_requests = node.stats.requests.load(Ordering::Relaxed);
     let mut last_active_at = 0i64;
@@ -1206,9 +1205,12 @@ pub async fn run(node: Arc<Node>) {
         // acts for move off an advised disk too; a group not reading the entry yet (protocol 3:
         // a release before it) keeps the advice local until every member runs one.
         let advised = node.disklife.drain_advised();
-        let due = advice_sent.as_ref().is_none_or(|(sent, at)| {
-            *sent != advised || t.saturating_sub(*at) >= DRAIN_ADVICE_AGAIN_SECS
-        });
+        // only after the disk monitor's first good look: a report replaces this server's advice
+        // in the group, and an empty one before the look withdrew it cluster-wide (K4-8)
+        let due = node.startup.disks_looked()
+            && advice_sent.as_ref().is_none_or(|(sent, at)| {
+                *sent != advised || t.saturating_sub(*at) >= DRAIN_ADVICE_AGAIN_SECS
+            });
         if due {
             let req = azlin_proto::raft::RaftRequest::DrainAdvice {
                 reporter: me,
