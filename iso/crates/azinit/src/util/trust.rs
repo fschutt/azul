@@ -562,6 +562,26 @@ mod tests {
         }
     }
 
+    /// K5 (TESTREVIEW27 trust.rs:310): a `[tls] control_roots` override that does not load
+    /// trusts no server, never the public set (a broken override must not widen the trust).
+    #[test]
+    fn a_broken_control_roots_override_trusts_no_server() {
+        let broken = control_plane_or_none(&["not a cert".to_string()]);
+        match &broken {
+            TrustPolicy::Pinned(roots) => assert!(
+                roots.is_empty(),
+                "K5: a broken override trusts {} roots",
+                roots.len()
+            ),
+            _ => panic!("K5: a broken override falls back to the public set"),
+        }
+        // the compiled-in roots still load without an override
+        match control_plane_or_none(&[]) {
+            TrustPolicy::Pinned(roots) => assert!(!roots.is_empty(), "setup: the Amazon roots"),
+            _ => panic!("the control plane is pinned"),
+        }
+    }
+
     /// C14 (K6): a pin refusal is told by rustls's error type, where the TLS stack puts it: an
     /// `io::Error` around the rustls error, under the client's own errors. Before the fix it was
     /// the text "UnknownIssuer" in the chain's messages: another wording (or a message that names
