@@ -311,6 +311,18 @@ pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
     now.abs_diff(h.at) <= SETTLED_FRESH_SECS && h.settled && under.is_some_and(|e| e >= epoch)
 }
 
+/// A node's PG report with its time `at` (the node's clock) moved onto the control database's
+/// clock by the node's clock offset at the heartbeat that carried it (ARCH27 K8-5), so it is
+/// judged against the database's clock; as it is without `received_at` (a node of an older
+/// release).
+pub fn on_db_clock(h: &PgHealth, heard: Option<azlin_proto::control::Heard>) -> PgHealth {
+    let mut h = h.clone();
+    if let Some(offset) = heard.and_then(|x| x.clock_offset()) {
+        h.at = h.at.saturating_sub(offset);
+    }
+    h
+}
+
 /// Whether every server of `map` that has a disk not out has settled under the map's epoch at
 /// `now` ([`settled_under`]); `reports` are the servers' PG reports by server id, and a server
 /// missing from them has not. A server whose disks are all out holds nothing and is not asked.
@@ -635,18 +647,24 @@ pub async fn of_heartbeats(
         .into_iter()
         .map(|n| (n.id, n.name))
         .collect();
-    let rows = ctl
-        .rows(
-            "select node_id, disk_used, disk_total, pg_health from node_status order by node_id",
-            vec![],
-        )
-        .await?;
+    // the control database's clock beside each row: a report's age is read on it, never on this
+    // computer's (ARCH27 K8-5); `*`, so a database without `received_at` still answers
+    let sql = format!(
+        "select *, {} as db_now from node_status order by node_id",
+        azlin_proto::control::DB_NOW_SQL
+    );
+    let rows = ctl.rows(&sql, vec![]).await?;
     let mut reports = std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
+    let mut db_now: Option<i64> = None;
     for r in &rows {
         let Some(id) = r.get("node_id").and_then(|v| v.parse::<i64>().ok()) else {
             continue;
         };
+        let num = |k: &str| r.get(k).and_then(|v| v.parse::<i64>().ok());
+        let heard = num("db_now")
+            .map(|t| azlin_proto::control::Heard::new(t, num("received_at"), num("reported_at")));
+        db_now = db_now.or(heard.map(|h| h.db_now.get()));
         let in_map = published
             .as_ref()
             .is_none_or(|m| u32::try_from(id).is_ok_and(|s| m.server(s).is_some()));
@@ -658,7 +676,7 @@ pub async fn of_heartbeats(
             .get("pg_health")
             .and_then(|b| serde_json::from_str::<PgHealth>(b).ok());
         if let (Ok(server), Some(h)) = (ServerId::try_from(id), pg.as_ref()) {
-            reports.insert(server, h.clone());
+            reports.insert(server, on_db_clock(h, heard));
         }
         let name = names.get(&id).cloned().unwrap_or_else(|| id.to_string());
         nodes.push(node_fill_heartbeat(
@@ -671,9 +689,8 @@ pub async fn of_heartbeats(
     }
     // every server of the map, fresh and settled under its epoch: one that never reported, went
     // quiet or settled under an older version has not
-    let settled = published
-        .as_ref()
-        .map(|m| map_settled(m, &reports, at_ms / 1000));
+    let now = db_now.unwrap_or(at_ms / 1000);
+    let settled = published.as_ref().map(|m| map_settled(m, &reports, now));
     Ok(combine(
         StoreKind::V1,
         at_ms,

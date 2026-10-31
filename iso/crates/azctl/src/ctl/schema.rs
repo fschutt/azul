@@ -36,7 +36,7 @@ use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 /// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
 /// beyond control.sql's additive apply; a comment alone when nothing), then regenerate the pin
 /// ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 
 /// The schema's epoch. Epoch 0 is the lineage of migrations 001.. (its `schema_meta` has no epoch
 /// column: read as 0). A squash makes control.sql the one schema again, in one commit: `epoch`
@@ -54,13 +54,13 @@ pub const FIRST: i64 = 0;
 /// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
 /// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "2987c266e834fb2f55609556678a7402a5dae80a00f303015f55ad7f30bb3644";
+pub const SCHEMA_SHA256: &str = "18a5bc37230f577a82052c9c18d2604f45bc060fe30fbdf0fbeb910278d22b41";
 
 /// The (epoch, version) [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (0, 7);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (0, 8);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there.
 pub const STEPS: &[(i64, &str)] = &[
@@ -71,6 +71,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (5, include_str!("../../../../schema/migrations/005.sql")),
     (6, include_str!("../../../../schema/migrations/006.sql")),
     (7, include_str!("../../../../schema/migrations/007.sql")),
+    (8, include_str!("../../../../schema/migrations/008.sql")),
 ];
 
 /// What a database says about its schema.

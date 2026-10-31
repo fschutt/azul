@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use azlin_proto::args;
-use azlin_proto::control::rows;
+use azlin_proto::control::{rows, Heard};
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
 use azlin_proto::master::{GenerationRow, Trust};
 use azlin_proto::placement::diff::{self, Plan};
@@ -24,6 +24,7 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
 };
 use azlin_proto::placement::sign::{self, MapKey, MapRow};
+use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
 use azinit::util::now;
@@ -1183,19 +1184,36 @@ pub fn settle_wait(moves: bool, drained_out: &[DiskId], unsettled: &[u64]) -> Op
 
 /// A node counts for the settled epochs while its heartbeat is this fresh: a server that is
 /// gone (a lost datacenter) must not hold every map change back.
-const SETTLED_FRESH_SECS: i64 = 600;
+const SETTLED_FRESH: Secs = Secs::mins(10);
+
+/// `node_status` with the control database's clock beside each row (`db_now`): a heartbeat's
+/// age is read on that clock alone ([`heard_recently`]). `*`, so a database without
+/// `received_at` (schema 7) still answers.
+fn heartbeats_sql() -> String {
+    format!(
+        "select *, {} as db_now from node_status",
+        azlin_proto::control::DB_NOW_SQL
+    )
+}
+
+/// Whether the `node_status` row `r` (read by [`heartbeats_sql`]) was heard within `fresh`, by
+/// the control database's clock (ARCH27 K8-5): this computer's clock is not read. It counted the
+/// operator's clock minus the node's `reported_at`: a computer ten minutes ahead dropped every
+/// node from the settled gate (a third unsettled epoch was published), and a node whose clock
+/// ran ahead and that died counted as live and held every map change.
+pub fn heard_recently(r: &BTreeMap<String, String>, fresh: Secs) -> bool {
+    let num = |k: &str| r.get(k).and_then(|v| v.parse::<i64>().ok());
+    let Some(db_now) = num("db_now") else {
+        return false;
+    };
+    Heard::new(db_now, num("received_at"), num("reported_at")).within(fresh)
+}
 
 /// The cluster's published epochs above the lowest one its live servers settled under, from the
 /// placement-group engines' reports in their heartbeats (`node_status.pg_health`).
 pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<u64>> {
     let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
-    let t = now();
-    let rows = ctl
-        .rows(
-            "select node_id, reported_at, pg_health from node_status",
-            vec![],
-        )
-        .await?;
+    let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let settled: Vec<Option<u64>> = rows
         .iter()
         .filter(|r| {
@@ -1203,11 +1221,7 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
                 .and_then(|v| v.parse::<i64>().ok())
                 .is_some_and(|id| servers.contains(&id))
         })
-        .filter(|r| {
-            r.get("reported_at")
-                .and_then(|v| v.parse::<i64>().ok())
-                .is_some_and(|at| t.saturating_sub(at) <= SETTLED_FRESH_SECS)
-        })
+        .filter(|r| heard_recently(r, SETTLED_FRESH))
         .map(|r| {
             r.get("pg_health")
                 .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
@@ -1259,15 +1273,10 @@ pub fn missing_epochs(have: u64, theirs: u64, kept: &[u64]) -> Vec<u64> {
 }
 
 /// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
-/// [`SETTLED_FRESH_SECS`]): among `servers` when given, else every node's. None when none does.
+/// [`SETTLED_FRESH`] by the control database's clock): among `servers` when given, else every
+/// node's. None when none does.
 pub async fn servers_epoch(ctl: &Ctl, servers: Option<&[i64]>) -> anyhow::Result<Option<u64>> {
-    let t = now();
-    let rows = ctl
-        .rows(
-            "select node_id, map_epoch, reported_at from node_status",
-            vec![],
-        )
-        .await?;
+    let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
         .filter(|r| {
@@ -1277,11 +1286,7 @@ pub async fn servers_epoch(ctl: &Ctl, servers: Option<&[i64]>) -> anyhow::Result
                     .is_some_and(|id| ids.contains(&id))
             })
         })
-        .filter(|r| {
-            r.get("reported_at")
-                .and_then(|v| v.parse::<i64>().ok())
-                .is_some_and(|at| t.saturating_sub(at) <= SETTLED_FRESH_SECS)
-        })
+        .filter(|r| heard_recently(r, SETTLED_FRESH))
         .filter_map(|r| r.get("map_epoch").and_then(|v| v.parse::<u64>().ok()))
         .max())
 }

@@ -882,3 +882,58 @@ fn k10_skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
     let first = body.trim_start().lines().next().unwrap_or("");
     assert_eq!(first.trim(), "skip_burnin_allowed(env, dev_skip_burnin)?;");
 }
+
+/// A `node_status` row as `Ctl::rows` gives it (a null is an empty text), read with the control
+/// database's clock beside it.
+fn heartbeat(
+    db_now: i64,
+    received_at: Option<i64>,
+    reported_at: Option<i64>,
+) -> BTreeMap<String, String> {
+    let text = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
+    BTreeMap::from([
+        ("node_id".to_string(), "1".to_string()),
+        ("db_now".to_string(), db_now.to_string()),
+        ("received_at".to_string(), text(received_at)),
+        ("reported_at".to_string(), text(reported_at)),
+    ])
+}
+
+/// ARCH27 K8-5: the settled gate read the operator's clock minus the node's `reported_at`. A
+/// computer ten minutes ahead dropped every node (a third unsettled epoch was published), and a
+/// node whose clock ran ahead and that died counted as live and held every map change. A
+/// heartbeat's age is now read on the control database's clock alone, whatever either clock
+/// says.
+#[test]
+fn k8_5_a_heartbeat_s_age_is_read_on_the_control_database_s_clock() {
+    let fresh = azlin_proto::units::Secs::mins(10);
+    let now = 2_000_000_000;
+    // taken 30 s ago by the database, though the node's clock runs 700 s behind
+    assert!(map::heard_recently(
+        &heartbeat(now, Some(now - 30), Some(now - 730)),
+        fresh
+    ));
+    // taken 11 minutes ago: gone, though the node's clock ran an hour ahead
+    assert!(!map::heard_recently(
+        &heartbeat(now, Some(now - 660), Some(now + 3_000)),
+        fresh
+    ));
+    // a node of a release before received_at: its own stamp, and one from the future is not fresh
+    assert!(map::heard_recently(
+        &heartbeat(now, None, Some(now - 100)),
+        fresh
+    ));
+    assert!(!map::heard_recently(
+        &heartbeat(now, None, Some(now + 3_600)),
+        fresh
+    ));
+    assert!(!map::heard_recently(
+        &heartbeat(now, None, Some(now - 601)),
+        fresh
+    ));
+    // never heard, or no database clock in the row
+    assert!(!map::heard_recently(&heartbeat(now, None, None), fresh));
+    let mut no_clock = heartbeat(now, Some(now), Some(now));
+    no_clock.remove("db_now");
+    assert!(!map::heard_recently(&no_clock, fresh));
+}

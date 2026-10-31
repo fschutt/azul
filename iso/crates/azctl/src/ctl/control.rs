@@ -67,6 +67,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("node_status", "token_until", "integer"),
     // the alerts: what the node reports about itself, and the pages' delivery and clear times
     ("node_status", "conditions", "text"),
+    // ARCH27 K8-5, K8-9: the heartbeat on this database's clock (azlin_proto::control::Heard)
+    ("node_status", "received_at", "integer"),
     ("pages", "class", "text"),
     ("pages", "node_id", "integer"),
     ("pages", "severity", "text"),

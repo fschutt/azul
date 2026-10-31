@@ -1625,6 +1625,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut conditions_column_warned = false;
     let mut map_column_warned = false;
     let mut protocol_column_warned = false;
+    let mut received_column_warned = false;
     let mut pg_column_warned = false;
     let mut frozen_table_warned = false;
     let mut last_role = "";
@@ -1782,6 +1783,18 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         } else {
             failing_since = None;
             sent = Some(shows);
+            // the heartbeat on the control database's clock (ARCH27 K8-5, K8-9): first, so its
+            // two stamps are a round trip apart; a statement of its own, as on a database
+            // without the column the heartbeat above goes through whole
+            if let Err(e) = client
+                .execute_many(&[received_stmt(node.node_id as i64, now())])
+                .await
+            {
+                if !received_column_warned {
+                    log::warn!(target: "azlin::heartbeat", "node_status.received_at not written: {e} (`azctl schema apply`)");
+                    received_column_warned = true;
+                }
+            }
             // The token's end goes in a statement of its own, so on a database without the
             // column the heartbeat above still goes through whole.
             if let Some(until) = token_until(client.token().as_deref()) {
@@ -1903,6 +1916,20 @@ pub fn raft_protocol_stmt(node_id: i64) -> Stmt {
     Stmt::new(
         "update node_status set raft_protocol = ?1 where node_id = ?2",
         args![i64::from(azlin_proto::raft::PROTOCOL), node_id],
+    )
+}
+
+/// The heartbeat stamped by the control database's own clock (`received_at`, ARCH27 K8-5, K8-9),
+/// with `reported_at` stamped again by this node at `node_now`: the two differ by this node's
+/// clock offset and one round trip, and a reader judges the heartbeat's age on the database's
+/// clock alone ([`azlin_proto::control::Heard`]).
+pub fn received_stmt(node_id: i64, node_now: i64) -> Stmt {
+    Stmt::new(
+        format!(
+            "update node_status set reported_at = ?1, received_at = {} where node_id = ?2",
+            azlin_proto::control::DB_NOW_SQL
+        ),
+        args![node_now, node_id],
     )
 }
 
@@ -2630,6 +2657,38 @@ mod tests {
 
     /// The heartbeat says which Raft protocol the node speaks, so `azctl bucket move` waits
     /// until every node of both blocks reads DeleteMoved and PutIfMoved (OD21) before its freeze.
+    #[test]
+    fn k8_9_the_heartbeat_is_stamped_by_the_control_database_s_clock() {
+        // a node whose clock runs 700 s behind: its reported_at says so, received_at does not
+        let behind = crate::util::now() - 700;
+        let s = received_stmt(7, behind);
+        assert_eq!(s.args, azlin_proto::args![behind, 7i64]);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "create table node_status(node_id integer primary key, reported_at integer, received_at integer); \
+             insert into node_status(node_id, reported_at) values(7, 1);",
+        )
+        .unwrap();
+        let changed = db.execute(&s.sql, rusqlite::params![behind, 7i64]).unwrap();
+        assert_eq!(changed, 1, "{}", s.sql);
+        let (reported, received): (i64, Option<i64>) = db
+            .query_row(
+                "select reported_at, received_at from node_status where node_id = 7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(reported, behind);
+        let received = received.expect("the database stamped received_at");
+        assert!(
+            (received - crate::util::now()).abs() <= 5,
+            "{received}: the database's clock, not the node's"
+        );
+        let heard = azlin_proto::control::Heard::new(received + 20, Some(received), Some(reported));
+        assert_eq!(heard.age(), Some(azlin_proto::units::Secs::new(20)));
+        assert_eq!(heard.clock_offset(), Some(behind - received));
+    }
+
     #[test]
     fn the_heartbeat_names_the_raft_protocol_the_node_speaks() {
         let s = raft_protocol_stmt(7);

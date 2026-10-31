@@ -122,7 +122,9 @@ pub struct Tables {
     pub blocks: Rows,
     /// `select * from nodes`.
     pub nodes: Rows,
-    /// `select * from node_status`, with the `conditions` column once the schema has it.
+    /// `select * from node_status`, with the `conditions` column once the schema has it, and the
+    /// control database's clock at the read as `db_now` ([`crate::control::DB_NOW_SQL`]): a
+    /// heartbeat's age is read on that clock (ARCH27 K8-9).
     pub status: Rows,
     /// `disk_health` rows of the last three hours: `node_id, disk, pending, reallocated`.
     pub smart: Rows,
@@ -185,7 +187,15 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
         nodes: db
             .query("select * from nodes order by block_id, slot", vec![])
             .await?,
-        status: db.query("select * from node_status", vec![]).await?,
+        status: db
+            .query(
+                &format!(
+                    "select *, {} as db_now from node_status",
+                    crate::control::DB_NOW_SQL
+                ),
+                vec![],
+            )
+            .await?,
         // SMART warnings: pending or reallocated sectors growing over the last hourly samples
         smart: db
             .query(
@@ -345,12 +355,22 @@ pub fn facts_from(
         .map(|n| {
             let raw = t.status.iter().find(|r| r.i64("node_id") == n.id);
             let st = raw.map(row_status);
+            // the heartbeat on the control database's clock (ARCH27 K8-9)
+            let heard = raw.and_then(|r| r.opt_i64("db_now")).map(|db_now| {
+                crate::control::Heard::new(
+                    db_now,
+                    st.as_ref().and_then(|s| s.received_at),
+                    st.as_ref().and_then(|s| s.reported_at),
+                )
+            });
             alerts::NodeFacts {
                 id: n.id,
                 block_id: n.block_id,
                 name: n.name.clone(),
                 created_at: n.created_at,
                 reported_at: st.as_ref().and_then(|s| s.reported_at),
+                heard_age: heard.and_then(|h| h.age()),
+                clock_offset: heard.and_then(|h| h.clock_offset()),
                 ready: st.as_ref().is_some_and(|s| s.ready),
                 missing_pieces: st.as_ref().and_then(|s| s.missing_pieces).unwrap_or(0),
                 failed_disks: st

@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::units::{DbClock, NodeClock, Secs, UnixSecs};
+
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
 /// What each state of a drive takes (the contract's one table, [`DriveAccess::permits`], which
@@ -692,6 +694,73 @@ pub struct NodeStatus {
     /// Disks the node considers failed, comma-separated labels.
     #[serde(default)]
     pub failed_disks: Option<String>,
+    /// When the control database took the node's last heartbeat, by the database's own clock
+    /// ([`DB_NOW_SQL`] in the node's `update`); none from a node of a release before it. Read
+    /// against [`DB_NOW_SQL`] alone ([`Heard`]).
+    #[serde(default)]
+    pub received_at: Option<i64>,
+}
+
+/// The control database's clock in its own SQL (`unixepoch()` from SQLite 3.38 on; this form in
+/// every SQLite and libSQL): what a heartbeat's `received_at` is stamped with and read against,
+/// so a node's clock and the reader's (an operator's computer, a Worker) never meet in one
+/// comparison (ARCH27 K8-5, K8-9).
+pub const DB_NOW_SQL: &str = "cast(strftime('%s','now') as integer)";
+
+/// A node's last heartbeat as one clock sees it (ARCH27 K8-5, K8-9): the control database's
+/// clock when the row was read, when the database took the heartbeat, and what the node's clock
+/// said then. `azctl map apply` read a node's own `reported_at` against the operator's
+/// computer: one ten minutes ahead dropped every node from the settled gate, and a node whose
+/// clock ran ahead and that died held every map change. The watcher read it against its own: a
+/// node 700 s behind paged node-down while it reported, and its clock was never said to be off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    /// The control database's clock at the read ([`DB_NOW_SQL`]).
+    pub db_now: UnixSecs<DbClock>,
+    /// When the database took the node's last heartbeat; none from a node of a release before
+    /// `received_at`.
+    pub received_at: Option<UnixSecs<DbClock>>,
+    /// What the node's clock said at that heartbeat.
+    pub reported_at: Option<UnixSecs<NodeClock>>,
+}
+
+impl Heard {
+    /// From a `node_status` row read with [`DB_NOW_SQL`] beside it.
+    pub fn new(db_now: i64, received_at: Option<i64>, reported_at: Option<i64>) -> Heard {
+        Heard {
+            db_now: UnixSecs::new(db_now),
+            received_at: received_at.map(UnixSecs::new),
+            reported_at: reported_at.map(UnixSecs::new),
+        }
+    }
+
+    /// How long ago the database took the node's last heartbeat, by its own clock; none when it
+    /// never did (or stamped it later than this read: its clock stepped back).
+    pub fn age(&self) -> Option<Secs> {
+        self.db_now.since(self.received_at?)
+    }
+
+    /// [`Heard::age`], or for a node of a release before `received_at` its `reported_at` taken
+    /// on the database's clock (nodes keep theirs in step by SNTP, and a clock that is off
+    /// raises time-sync); a stamp from the future is none, never 0 s old.
+    pub fn age_or_reported(&self) -> Option<Secs> {
+        match self.received_at {
+            Some(_) => self.age(),
+            None => self.db_now.since(self.reported_at?.on::<DbClock>()),
+        }
+    }
+
+    /// Whether the node was heard within `fresh`.
+    pub fn within(&self, fresh: Secs) -> bool {
+        self.age_or_reported().is_some_and(|a| a <= fresh)
+    }
+
+    /// How far the node's clock ran ahead of the database's at its last heartbeat (negative:
+    /// behind; a round trip's time is in it); none without both stamps.
+    pub fn clock_offset(&self) -> Option<i64> {
+        let node = self.reported_at?.get();
+        Some(node.saturating_sub(self.received_at?.get()))
+    }
 }
 
 /// Everything a node reads from Turso, in one struct, written to `control-cache.json` (§4.6).
@@ -1606,6 +1675,7 @@ pub mod rows {
             ready: r.bool("ready"),
             reported_at: r.opt_i64("reported_at"),
             failed_disks: r.opt_str("failed_disks"),
+            received_at: r.opt_i64("received_at"),
         }
     }
 }

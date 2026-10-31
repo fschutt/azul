@@ -446,3 +446,33 @@ fn the_text_says_the_state_the_moves_and_each_node() {
     assert!(text.contains("azlin-data2"), "{text}");
     assert!(!text.contains('`'), "{text}");
 }
+
+/// ARCH27 K8-5 (the heartbeat side of `dev rebalance`): a server's PG report is stamped by its
+/// own clock and was judged against this computer's. A server whose clock runs 700 s behind,
+/// reporting a settled map 30 s ago, counted as stale; it is moved onto the control database's
+/// clock by the offset its heartbeat showed, and judged against that clock.
+#[test]
+fn k8_5_a_pg_report_is_judged_on_the_control_database_s_clock() {
+    const DB_NOW: i64 = 1_760_000_000;
+    let m = three_servers(7);
+    // the node's clock is 700 s behind: its report "30 s ago" says DB_NOW - 730 by its clock
+    let heard = azlin_proto::control::Heard::new(DB_NOW, Some(DB_NOW - 30), Some(DB_NOW - 730));
+    let raw = report(DB_NOW - 730, true, Some(7));
+    let all = |r: PgHealth| -> std::collections::BTreeMap<ServerId, PgHealth> {
+        (1..=3).map(|id| (id, r.clone())).collect()
+    };
+    assert!(
+        !map_settled(&m, &all(raw.clone()), DB_NOW),
+        "the node's own stamp reads as stale"
+    );
+    let moved = on_db_clock(&raw, Some(heard));
+    assert_eq!(moved.at, DB_NOW - 30);
+    assert!(map_settled(&m, &all(moved), DB_NOW));
+    // a node running an hour ahead that went quiet 11 minutes ago is stale on the database's clock
+    let ahead = azlin_proto::control::Heard::new(DB_NOW, Some(DB_NOW - 660), Some(DB_NOW + 2_940));
+    let quiet = on_db_clock(&report(DB_NOW + 2_940, true, Some(7)), Some(ahead));
+    assert_eq!(quiet.at, DB_NOW - 660);
+    assert!(!map_settled(&m, &all(quiet), DB_NOW));
+    // a node of a release before received_at: its report as it is
+    assert_eq!(on_db_clock(&raw, None).at, raw.at);
+}

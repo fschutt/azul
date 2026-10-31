@@ -227,7 +227,8 @@ pub const BOOT_STUCK_SECS: i64 = 900;
 pub const EVENT_WINDOW_SECS: i64 = 86_400;
 /// The node's SNTP sync must fail this long (two periodic attempts) before it notifies.
 pub const TIME_SYNC_SECS: i64 = 3600;
-/// A heartbeat stamped this far in the future means the node's clock is ahead.
+/// A heartbeat stamped this far from the control database's clock (either way), or this far in
+/// the future of the reader's, means the node's clock is off.
 pub const CLOCK_AHEAD_SECS: i64 = 120;
 pub const FIREWALL_SECS: i64 = 600;
 pub const DNS_FALLBACK_SECS: i64 = 1800;
@@ -1155,6 +1156,13 @@ pub struct NodeFacts {
     pub created_at: i64,
     /// The heartbeat's time, by the node's clock; none if it never sent one.
     pub reported_at: Option<i64>,
+    /// How long ago the control database took the node's last heartbeat, by the database's own
+    /// clock ([`crate::control::Heard::age`]); none from a node of a release before
+    /// `received_at`, whose age is read from `reported_at` as before.
+    pub heard_age: Option<crate::units::Secs>,
+    /// How far the node's clock ran ahead of the control database's at its last heartbeat
+    /// (negative: behind; [`crate::control::Heard::clock_offset`]); none without `received_at`.
+    pub clock_offset: Option<i64>,
     /// The heartbeat's readiness; a node that reports but is not ready counts as down for the block.
     pub ready: bool,
     /// Pieces the node should hold and does not; `repair-stuck` watches whether this goes down.
@@ -1223,9 +1231,26 @@ pub struct NodeFacts {
 }
 
 impl NodeFacts {
-    /// Seconds since the heartbeat; none if the node never sent one.
+    /// Seconds since the heartbeat; none if the node never sent one. On the control database's
+    /// clock when the heartbeat carries `received_at` (ARCH27 K8-9: a node 700 s behind paged
+    /// node-down while it reported); else the node's stamp against `now`.
     pub fn heartbeat_age(&self, now: i64) -> Option<i64> {
-        self.reported_at.map(|t| now.saturating_sub(t))
+        match self.heard_age {
+            Some(age) => Some(age.to_i64()),
+            None => self.reported_at.map(|t| now.saturating_sub(t)),
+        }
+    }
+
+    /// Whether the node's clock is off: by more than [`CLOCK_AHEAD_SECS`] either way from the
+    /// control database's at its last heartbeat; a node without `received_at` only when its
+    /// stamp is that far ahead of `now` (a clock behind cannot be told from silence there).
+    pub fn clock_off(&self, now: i64) -> bool {
+        match self.clock_offset {
+            Some(offset) => offset.unsigned_abs() > CLOCK_AHEAD_SECS.unsigned_abs(),
+            None => self
+                .reported_at
+                .is_some_and(|t| t.saturating_sub(now) > CLOCK_AHEAD_SECS),
+        }
     }
 }
 
@@ -1553,9 +1578,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     let reporting = age.is_some_and(|a| a <= down_after);
     if reporting {
         let c = &n.conditions;
-        let ahead = n
-            .reported_at
-            .is_some_and(|t| t.saturating_sub(now) > CLOCK_AHEAD_SECS);
+        let ahead = n.clock_off(now);
         let never_set = n
             .boot
             .as_ref()

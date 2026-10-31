@@ -514,6 +514,31 @@ fn time_sync_fails_after_an_hour_or_when_the_boot_never_set_the_clock_or_the_clo
     assert!(keys(&h).is_empty(), "half a minute ahead is in tolerance");
 }
 
+/// ARCH27 K8-9 (TESTREVIEW27 alerts_tests:498): the heartbeat's age was the watcher's clock minus
+/// the node's own stamp. A node whose clock runs 700 s behind paged node-down while it reported
+/// every 30 s, and its clock was never said to be off. With the heartbeat stamped by the control
+/// database (`received_at`), it is up and raises time-sync; one heard 11 minutes ago is down
+/// whatever its own clock says.
+#[test]
+fn k8_9_a_node_700_s_behind_that_reports_is_up_and_its_clock_is_off() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].reported_at = Some(NOW - 730);
+    // the old reading: node-down, and no time-sync
+    assert_eq!(keys(&f), strings(&["node-down:n3"]));
+    f.nodes[2].heard_age = Some(crate::units::Secs::new(30));
+    f.nodes[2].clock_offset = Some(-700);
+    assert_eq!(keys(&f), strings(&["time-sync:n3"]));
+    // a clock 30 s off is in tolerance
+    f.nodes[2].clock_offset = Some(-30);
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    // heard 11 minutes ago: down, though its own stamp (an hour ahead) looks fresh to `now`
+    let mut g = healthy(2, 1);
+    g.nodes[1].reported_at = Some(NOW + 3_000);
+    g.nodes[1].heard_age = Some(crate::units::Secs::mins(11));
+    g.nodes[1].clock_offset = Some(3_660);
+    assert_eq!(keys(&g), strings(&["node-down:n2"]));
+}
+
 #[test]
 fn the_firewall_and_dns_conditions_count_from_their_thresholds() {
     let mut f = healthy(2, 1);
