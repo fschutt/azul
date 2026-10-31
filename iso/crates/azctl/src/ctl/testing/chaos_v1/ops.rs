@@ -313,10 +313,9 @@ fn node_alive(r: &Run<'_>) -> Result<String, String> {
 /// inodes, under load; then the space comes back.
 pub(super) async fn ssd_full(r: &Run<'_>, suite: &mut Suite, inodes: bool) {
     if inodes && !cfg!(target_os = "linux") {
-        suite.add(
+        suite.skip(
+            "the metadata SSD's inodes",
             "skipped: an inode limit needs Linux (tmpfs nr_inodes; CI's chaos round runs it)",
-            Instant::now(),
-            Ok("skipped".into()),
         );
         return;
     }
@@ -890,10 +889,9 @@ pub(super) async fn cold_start(r: &Run<'_>, suite: &mut Suite) {
         .run(
             "the control database stops, the node is killed and started",
             || async {
-                dh::stop_sqld();
+                dh::stop_sqld()?;
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                dh::kill_node(&r.node, true);
-                super::wait_dead(&r.node, Duration::from_secs(30)).await?;
+                dh::kill_node(&r.node, true)?;
                 r.start()
             },
         )
@@ -946,10 +944,12 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
         .run(
             &format!("SIGSTOP {} for {} s", r.node.name, frozen.as_secs()),
             || async {
-                dh::signal_node(&r.node, "STOP");
+                dh::signal_node(&r.node, "STOP")?;
                 tokio::time::sleep(frozen).await;
-                control_side_alive()?;
-                dh::signal_node(&r.node, "CONT");
+                let alive = control_side_alive();
+                // thawed whatever the control side says: a node left frozen fails every later step
+                dh::signal_node(&r.node, "CONT")?;
+                alive?;
                 Ok("thawed".into())
             },
         )
@@ -984,15 +984,16 @@ pub(super) async fn freeze(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, exp).await;
 }
 
-/// Sends a request head without its body straight to the node's S3 port and waits up to 10 s for
-/// the status line: a size past a limit must be refused before any body byte is sent.
-async fn refused_at_head(
+/// Sends a request head of `length` bytes without its body straight to the node's S3 port and
+/// waits up to `wait` for the status line: whether it timed out, the status, the text.
+async fn head_only(
     r: &Run<'_>,
     method: &str,
     path: String,
     query: Vec<(String, String)>,
     length: u64,
-) -> Result<String, String> {
+    wait: Duration,
+) -> Result<(bool, Option<u16>, String), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let t = &r.cx.target;
     let client = t.for_node(&format!("http://127.0.0.1:{}", r.node.s3));
@@ -1026,7 +1027,7 @@ async fn refused_at_head(
         .map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 4096];
     let mut got = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(10), async {
+    let read = tokio::time::timeout(wait, async {
         loop {
             match s.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
@@ -1046,7 +1047,20 @@ async fn refused_at_head(
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|c| c.parse::<u16>().ok());
-    match (read, status) {
+    Ok((read.is_err(), status, text))
+}
+
+/// A head past a limit is refused before any body byte is sent (within 10 s).
+async fn refused_at_head(
+    r: &Run<'_>,
+    method: &str,
+    path: String,
+    query: Vec<(String, String)>,
+    length: u64,
+) -> Result<String, String> {
+    let (timed_out, status, text) =
+        head_only(r, method, path, query, length, Duration::from_secs(10)).await?;
+    match (timed_out, status) {
         (_, Some(st)) if (400..500).contains(&st) => Ok(format!(
             "{st} {}",
             text.split("<Code>")
@@ -1055,10 +1069,33 @@ async fn refused_at_head(
                 .unwrap_or("")
         )),
         (_, Some(st)) => Err(format!("{st}: the head of {length} bytes was not refused")),
-        (Err(_), None) => Err(format!(
+        (true, None) => Err(format!(
             "no answer within 10 s: the node waits for a body of {length} bytes instead of refusing it"
         )),
-        (Ok(()), None) => Err("the connection closed without an answer".into()),
+        (false, None) => Err("the connection closed without an answer".into()),
+    }
+}
+
+/// A head at a limit is taken: the node waits for the body (no answer within 3 s) instead of
+/// refusing it (TESTREVIEW27 size_limits_accept_boundary: only the sizes past the limits were
+/// tried, so a limit one byte too low passed).
+async fn accepted_at_head(
+    r: &Run<'_>,
+    method: &str,
+    path: String,
+    query: Vec<(String, String)>,
+    length: u64,
+) -> Result<String, String> {
+    let (timed_out, status, text) =
+        head_only(r, method, path, query, length, Duration::from_secs(3)).await?;
+    match (timed_out, status) {
+        (true, None) => Ok(format!("{length} bytes: the node waits for the body")),
+        (_, Some(100)) => Ok(format!("{length} bytes: 100 Continue")),
+        (_, Some(st)) => Err(format!(
+            "{st}: a head of {length} bytes was answered before its body: {}",
+            text.lines().next().unwrap_or("")
+        )),
+        (false, None) => Err("the connection closed without an answer".into()),
     }
 }
 
@@ -1079,6 +1116,17 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("a PutObject of 5 TB + 1 B is refused at its head", || {
             refused_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000_000 + 1)
+        })
+        .await;
+    // at the limits the head is taken (the body never follows: the connection drops)
+    suite
+        .run("a PutObject of exactly 5 GiB is taken at its head", || {
+            accepted_at_head(r, "PUT", path.clone(), vec![], gib5)
+        })
+        .await;
+    suite
+        .run("a PutObject between 5 GB and 5 GiB is taken at its head", || {
+            accepted_at_head(r, "PUT", path.clone(), vec![], 5_000_000_000 + 1)
         })
         .await;
     let mut upload = None;
@@ -1112,6 +1160,11 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
                 refused_at_head(r, "PUT", path.clone(), part(10_001), 1024)
             })
             .await;
+        suite
+            .run("part number 10,000 is taken at its head", || {
+                accepted_at_head(r, "PUT", path.clone(), part(10_000), 1024)
+            })
+            .await;
         let _ = send(&t.http, t.client.abort_multipart((t.now)(), &key, &id)).await;
     }
     suite
@@ -1129,12 +1182,13 @@ pub(super) async fn oversized(r: &Run<'_>, suite: &mut Suite) {
 }
 
 /// The resident memory of a process in bytes (`ps`, on Linux and macOS alike).
-fn rss_of(pid: u32) -> u64 {
-    run_cmd("ps", &["-o", "rss=", "-p", &pid.to_string()])
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0)
-        * 1024
+/// An error when `ps` does not say: a reading that failed was 0 bytes, under every cap.
+fn rss_of(pid: u32) -> Result<u64, String> {
+    let out = run_cmd("ps", &["-o", "rss=", "-p", &pid.to_string()])?;
+    out.trim()
+        .parse::<u64>()
+        .map(|kib| kib * 1024)
+        .map_err(|e| format!("ps said {out:?}: {e}"))
 }
 
 /// `slow-readers`: 16 clients each GET an object of 32 MiB of their own and read it at 32 KiB/s
@@ -1163,9 +1217,15 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
         suite.add("the node's pid", Instant::now(), Err("none".into()));
         return;
     };
+    let base = match rss_of(pid) {
+        Ok(b) => b,
+        Err(e) => {
+            suite.add("the node's memory before the readers", Instant::now(), Err(e));
+            return;
+        }
+    };
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(5)).await;
-    let base = rss_of(pid);
     let reading = r.cx.hold(30);
     let mut tasks = Vec::new();
     for key in objects.iter().map(|(k, _)| k.clone()) {
@@ -1199,20 +1259,34 @@ pub(super) async fn slow_readers(r: &Run<'_>, suite: &mut Suite) {
         }));
     }
     let mut peak = base;
+    let mut samples = 0usize;
     let watch_until = Instant::now() + reading;
     while Instant::now() < watch_until {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        peak = peak.max(rss_of(pid));
+        if let Ok(rss) = rss_of(pid) {
+            peak = peak.max(rss);
+            samples += 1;
+        }
     }
     let mut read = 0u64;
+    let mut idle = 0usize;
     for task in tasks {
-        read += task.await.unwrap_or(0);
+        let got = task.await.unwrap_or(0);
+        if got == 0 {
+            idle += 1;
+        }
+        read += got;
     }
     let cap = 320 * MIB;
+    // readers that read nothing cost nothing: the cap held over no load (ARCH27 K13)
     suite.add(
         &format!("{readers} slow readers cost the node less than 320 MiB"),
         Instant::now(),
-        if peak.saturating_sub(base) < cap {
+        if samples == 0 {
+            Err("no memory sample was taken while they read".into())
+        } else if idle > 0 {
+            Err(format!("{idle} of {readers} readers read nothing"))
+        } else if peak.saturating_sub(base) < cap {
             Ok(format!(
                 "RSS {} -> peak {} MiB; {} MiB read in all",
                 base / MIB,
@@ -1277,10 +1351,9 @@ fn cg_write(file: &Path, value: &str) -> Result<(), String> {
 /// the kernel reclaims from it all the time, while the load and 16 slow readers run.
 pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
     if !cfg!(target_os = "linux") {
-        suite.add(
+        suite.skip(
+            "the node's memory cap",
             "skipped: a memory cap on a running process needs Linux cgroups (CI's chaos round runs it)",
-            Instant::now(),
-            Ok("skipped".into()),
         );
         return;
     }
@@ -1296,7 +1369,7 @@ pub(super) async fn memory_pressure(r: &Run<'_>, suite: &mut Suite) {
                 let home = cgroup_of(pid)?;
                 let group = Path::new("/sys/fs/cgroup").join(format!("azchaos-{pid}"));
                 run_cmd("sudo", &["-n", "mkdir", "-p", &group.display().to_string()])?;
-                let high = rss_of(pid) + 96 * MIB;
+                let high = rss_of(pid)? + 96 * MIB;
                 cg_write(&group.join("memory.high"), &high.to_string())?;
                 cg_write(&group.join("memory.max"), &(high + 1024 * MIB).to_string())?;
                 cg_write(&group.join("cgroup.procs"), &pid.to_string())?;
