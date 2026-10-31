@@ -1309,7 +1309,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let lost = loop {
                 let state = st.sandbox_state().await?;
                 if dropped(&state) >= before + 2 || Instant::now() > deadline {
-                    break dropped(&state) - before;
+                    break dropped(&state).saturating_sub(before);
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             };
