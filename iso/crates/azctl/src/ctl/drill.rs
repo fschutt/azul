@@ -17,8 +17,8 @@
 //! step's result, so a window shows how far it is after a restart. A finished drill is kept as
 //! the environment's last one.
 
+use azlin_proto::admin_doc::{OffsiteStatus, RestoreState};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::control::Ctl;
 use super::out;
@@ -367,12 +367,9 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
 
 /// Whether the copier's state passes step 2: its lag under a minute and no error.
 #[must_use]
-pub fn copy_passes(status: &Value) -> (bool, String) {
-    let lag = status.get("lag_secs").and_then(Value::as_i64);
-    let error = status
-        .get("last_error")
-        .and_then(Value::as_str)
-        .filter(|e| !e.is_empty());
+pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
+    let lag = status.lag_secs;
+    let error = status.last_error.as_deref().filter(|e| !e.is_empty());
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),
         (Some(l), None) if l < 60 => (true, format!("the copy is {l} seconds behind")),
@@ -478,26 +475,13 @@ pub async fn moved(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<DrillState>
     Ok(s)
 }
 
-/// Whether a restore's report passes: done, nothing failed, every object written.
+/// Whether a restore passes: it ran to its end, nothing failed, every object is back. A restore
+/// that stopped (`failed`) never passes (ARCH27 K5-12: it used to read as done).
 #[must_use]
-pub fn restore_passes(report: &Value) -> (bool, String) {
-    let state = report
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let failed = report
-        .get("failed")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    let done = report.get("done").and_then(Value::as_u64).unwrap_or(0);
-    let total = report.get("total").and_then(Value::as_u64).unwrap_or(0);
-    if state == "done" && failed == 0 && done == total {
-        (true, format!("{done} of {total} objects written back"))
-    } else {
-        (
-            false,
-            format!("{done} of {total} objects written back, {failed} failed ({state})"),
-        )
+pub fn restore_passes(restore: &RestoreState) -> (bool, String) {
+    match restore.passes() {
+        Ok(line) => (true, line),
+        Err(why) => (false, why),
     }
 }
 
@@ -508,12 +492,11 @@ pub async fn restore(ops: &super::ops::Ops, env: &str, now: i64) -> anyhow::Resu
     let mut s = need(env)?;
     let id = ops.ctl.node_by_name(&s.node).await?.id;
     let report = super::offsite::restore_announced(ops, &s.node, now).await?;
-    let announced = report
-        .get("announced")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    say!("announced the restore of {announced} buckets to their devices");
-    let (ok, detail) = restore_passes(&report);
+    say!(
+        "announced the restore of {} buckets to their devices",
+        report.announced()
+    );
+    let (ok, detail) = restore_passes(&report.restore);
     s.record(Step::Restore, now, ok, detail, Some(id));
     save(&s)?;
     Ok(s)

@@ -105,29 +105,24 @@ async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
     suite.failed() == before
 }
 
-/// The restore's progress as `/admin/status` shows it (null before one ran).
-async fn restore_state(r: &Run<'_>) -> Value {
-    r.status()
-        .await
-        .offsite
-        .and_then(|o| o.restore)
-        .unwrap_or_default()
-}
-
-/// Waits until the restore's `state` satisfies `ok`; returns its progress then.
+/// Waits until the restore's state satisfies `ok`; returns it then. A restore that failed ends
+/// the wait with its error.
 async fn wait_restore(
     r: &Run<'_>,
-    ok: impl Fn(&str) -> bool,
+    ok: impl Fn(&RestoreState) -> bool,
     limit: Duration,
-) -> Result<Value, String> {
+) -> Result<RestoreState, String> {
     let deadline = Instant::now() + limit;
     loop {
-        let st = restore_state(r).await;
-        if ok(st["state"].as_str().unwrap_or("")) {
+        let st = restore_state(r).await?;
+        if let RestoreState::Failed { error } = &st {
+            return Err(format!("the restore failed: {error}"));
+        }
+        if ok(&st) {
             return Ok(st);
         }
         if Instant::now() > deadline {
-            return Err(format!("after {} s: {st}", limit.as_secs()));
+            return Err(format!("after {} s: {st:?}", limit.as_secs()));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -161,15 +156,17 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
             r.admin("/admin/offsite/restore", json!({}))
         })
         .await;
+    // the node shows `writing` before the first object of a bucket directory (it used to show it
+    // only once the directory was written, so this wait found every key written already)
     suite
         .run("the restore writes", || async {
             wait_restore(
                 r,
-                |s| s == "writing" || s == "done",
+                |s| matches!(s, RestoreState::Writing(_) | RestoreState::Done(_)),
                 Duration::from_secs(600),
             )
             .await
-            .map(|v| v.to_string())
+            .map(|v| format!("{v:?}"))
         })
         .await;
     // the restore writes the keys in their order: the last five are written last
@@ -217,12 +214,34 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
             Err(format!("{errors:?}"))
         },
     );
-    suite
-        .run("the restore ends", || async {
-            let st = wait_restore(r, |s| s == "done", Duration::from_secs(900)).await?;
-            Ok(super::super::truncate(&st.to_string(), 300))
-        })
-        .await;
+    let ended = wait_restore(r, RestoreState::ended, Duration::from_secs(900)).await;
+    let report = ended.as_ref().ok().and_then(|s| s.report()).cloned();
+    suite.add(
+        "the restore ends",
+        started,
+        ended.map(|st| super::super::truncate(&format!("{st:?}"), 300)),
+    );
+    // the race was run: the restore came to each key the clients wrote and kept their version
+    // (Restored::Newer); a restore that reached none of them would pass the read-back below
+    // without testing anything
+    suite.add(
+        "R15: the restore met the clients' 5 keys and kept them",
+        started,
+        match &report {
+            Some(rep) if rep.kept >= newer.len() as u64 && !newer.is_empty() => Ok(format!(
+                "{} kept of {} the clients wrote; {} written",
+                rep.kept,
+                newer.len(),
+                rep.done
+            )),
+            Some(rep) => Err(format!(
+                "the restore kept {} keys, the clients wrote {}: it did not meet them (or wrote over them)",
+                rep.kept,
+                newer.len()
+            )),
+            None => Err("no report: the restore did not run to its end".into()),
+        },
+    );
     suite
         .run("the WebDAV target is fast again", || dav_fault(json!({})))
         .await;
@@ -275,54 +294,37 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         let _ = dav_fault(json!({})).await;
         return;
     }
-    // when the restore was first seen writing, and when it ended
-    let mut writing_at: Option<Instant> = None;
-    let deadline = Instant::now() + Duration::from_secs(900);
-    let ended: Result<(Value, Instant), String> = loop {
-        let st = restore_state(r).await;
-        match st["state"].as_str() {
-            Some("writing") if writing_at.is_none() => writing_at = Some(Instant::now()),
-            Some("done") => break Ok((st, Instant::now())),
-            _ => {}
-        }
-        if Instant::now() > deadline {
-            break Err(format!("the restore is not done after 900 s: {st}"));
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
+    let ended = wait_restore(r, RestoreState::ended, Duration::from_secs(900)).await;
     suite
         .run("the WebDAV target is fast again", || dav_fault(json!({})))
         .await;
+    // the node times its own writing phase (from the first object to the last): before, the
+    // harness timed it from the first `writing` state it saw, which the node showed only once
+    // the bucket's objects were all written, so the check measured nothing (ARCH27 K13)
     let check = match ended {
         Err(e) => Err(e),
-        Ok((st, done_at)) => {
-            let total = done_at.duration_since(started).as_secs_f64();
-            match writing_at {
-                Some(w) => {
-                    let writing = done_at.duration_since(w).as_secs_f64();
-                    if writing < 9.0 {
-                        Ok(format!(
-                            "wrote 60 objects in {writing:.1} s ({total:.1} s in all)"
-                        ))
-                    } else {
-                        Err(format!(
-                            "R44: the restore wrote 60 objects in {writing:.1} s over a target that \
-                             answers in 300 ms: one object at a time (at least 18 s; 1M objects take \
-                             a day); {}",
-                            super::super::truncate(&st.to_string(), 200)
-                        ))
-                    }
+        Ok(st) => match st.report() {
+            None => Err(format!("the restore did not run to its end: {st:?}")),
+            Some(rep) if rep.done != 60 || rep.total != 60 => Err(format!(
+                "the restore wrote {} of {} objects, not the 60 seeded: nothing to time",
+                rep.done, rep.total
+            )),
+            Some(rep) => {
+                let writing = rep.writing_ms as f64 / 1000.0;
+                if writing < 9.0 {
+                    Ok(format!(
+                        "wrote 60 objects in {writing:.1} s (listing {:.1} s)",
+                        rep.listing_ms as f64 / 1000.0
+                    ))
+                } else {
+                    Err(format!(
+                        "R44: the restore wrote 60 objects in {writing:.1} s over a target that \
+                         answers in 300 ms: one object at a time (at least 18 s; 1M objects take \
+                         a day)"
+                    ))
                 }
-                // a restore that never showed a writing state: its whole run, whose listing
-                // alone reads 60 sidecars (18 s one at a time)
-                None if total < 30.0 => Ok(format!("restored 60 objects in {total:.1} s")),
-                None => Err(format!(
-                    "R44: the restore of 60 objects took {total:.1} s over a target that answers \
-                     in 300 ms: one request at a time; {}",
-                    super::super::truncate(&st.to_string(), 200)
-                )),
             }
-        }
+        },
     };
     suite.add(
         "R44: the restore writes with bounded parallelism",

@@ -43,6 +43,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{
+    OffsiteStatus, RestoreProgress, RestoreReport, RestoreState, RestoredBucket,
+};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::outcome::Read;
@@ -1958,7 +1961,7 @@ pub struct Offsite {
     /// The copier's state after its last round.
     pub copy: Volatile<Mutex<Option<CopyState>>>,
     /// The running or last restore.
-    pub restore: Mutex<Option<serde_json::Value>>,
+    pub restore: Mutex<RestoreState>,
     /// Lost chunks the PG engine's repair asked the copy for, when, and what came of it
     /// ([`ask_again`]), so a chunk the copy cannot give back is not fetched every pass. At most
     /// [`REPAIR_TRIED_MAX`] entries. Kept in [`TRIED_FILE`] (none in tests).
@@ -1973,7 +1976,7 @@ pub struct Offsite {
 
 /// The running or last restore's state on this server, in its state home: a restart in the middle
 /// of one no longer forgets it (`azctl offsite restore --wait` waited for a `done` that never came,
-/// DURABLE27 round 2). A restore the start finds unfinished is `done` with an error that says so.
+/// DURABLE27 round 2). A restore the start finds unfinished is `failed` with an error that says so.
 pub const RESTORE_FILE: &str = "offsite-restore.json";
 /// A running restore's progress is written at most this often; a change of its state at once.
 const RESTORE_SAVE_SECS: i64 = 5;
@@ -2068,7 +2071,7 @@ impl Offsite {
     pub fn with_restore_file(mut self, file: std::path::PathBuf) -> Offsite {
         let kept = crate::util::safe_fs::read_regular(&file, SMALL_MAX.get())
             .ok()
-            .map(|b| serde_json::from_slice::<serde_json::Value>(&b));
+            .map(|b| serde_json::from_slice::<RestoreState>(&b));
         let found = match kept {
             Some(Ok(v)) => Some(v),
             Some(Err(e)) => {
@@ -2082,16 +2085,15 @@ impl Offsite {
             }
             None => None,
         };
-        let state = found.map(|v| {
-            if v.get("state").and_then(|s| s.as_str()) == Some("done") {
-                v
-            } else {
-                json!({
-                    "state": "done",
-                    "error": "the restore was cut off by a restart of this server; started again it goes on where it stood",
-                    "before": v,
-                })
-            }
+        let state = found.and_then(|v| match v {
+            RestoreState::Idle => None,
+            ended @ (RestoreState::Done(_) | RestoreState::Failed { .. }) => Some(ended),
+            cut => Some(RestoreState::Failed {
+                error: format!(
+                    "the restore was cut off by a restart of this server while {}; started again it goes on where it stood",
+                    cut.name()
+                ),
+            }),
         });
         self.restore_file = Some(crate::util::durable::DurableFile::new(file));
         if let Some(v) = state {
@@ -2102,23 +2104,28 @@ impl Offsite {
 
     /// Sets the restore's state ([`Offsite::restore`]) and keeps it ([`RESTORE_FILE`]): a change
     /// of its `state` at once, its progress at most every [`RESTORE_SAVE_SECS`].
-    pub fn set_restore(&self, v: serde_json::Value) {
-        let state = v
-            .get("state")
-            .and_then(|s| s.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let body = v.to_string();
-        *self.restore.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+    pub fn set_restore(&self, v: RestoreState) {
+        let state = v.name().to_string();
+        let body = match serde_json::to_vec(&v) {
+            Ok(b) => b,
+            Err(e) => {
+                log::warn!(target: "azlin::offsite", "the restore's state does not encode: {e}");
+                Vec::new()
+            }
+        };
+        *self.restore.lock().unwrap_or_else(|p| p.into_inner()) = v;
         let Some(f) = &self.restore_file else {
             return;
         };
+        if body.is_empty() {
+            return;
+        }
         let t = now();
         let mut saved = self.restore_saved.lock().unwrap_or_else(|p| p.into_inner());
         if saved.0 == state && t.saturating_sub(saved.1) < RESTORE_SAVE_SECS {
             return;
         }
-        match f.replace(body.as_bytes()) {
+        match f.replace(&body) {
             Ok(()) => *saved = (state, t),
             Err(e) => log::warn!(target: "azlin::offsite", "{}: {e}", f.path().display()),
         }
@@ -2447,7 +2454,7 @@ async fn own_group(node: &Node, root: &DavClient) -> Result<DavClient, String> {
 }
 
 /// `/admin/status` `store_v1.offsite` and `/admin/offsite`.
-pub fn status_json(node: &Node) -> serde_json::Value {
+pub fn status(node: &Node) -> OffsiteStatus {
     let copy = node
         .offsite
         .copy
@@ -2460,19 +2467,19 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
-    json!({
-        "target": node.cfg.offsite.url.as_deref().map(shown_url),
-        "lag_secs": copy.as_ref().map(|c| live_lag(node, c, now())),
-        "waiting": copy.as_ref().and_then(|c| waiting(node, c)),
-        "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
-        "copied_objects": copy.as_ref().map(|c| c.copied_objects),
-        "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
-        "snapshot_index": copy.as_ref().and_then(|c| c.snapshot_index),
-        "unreadable": copy.as_ref().map(|c| c.unreadable.len()),
-        "updated_at": copy.as_ref().map(|c| c.updated_at),
-        "audit": copy.as_ref().map(|c| audit::status(&c.audit)),
-        "restore": restore,
-    })
+    OffsiteStatus {
+        target: node.cfg.offsite.url.as_deref().map(shown_url),
+        lag_secs: copy.as_ref().map(|c| live_lag(node, c, now())),
+        waiting: copy.as_ref().and_then(|c| waiting(node, c)),
+        last_error: copy.as_ref().and_then(|c| c.last_error.clone()),
+        copied_objects: copy.as_ref().map(|c| c.copied_objects),
+        copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
+        snapshot_index: copy.as_ref().and_then(|c| c.snapshot_index),
+        unreadable: copy.as_ref().map(|c| c.unreadable.len() as u64),
+        updated_at: copy.as_ref().map(|c| c.updated_at),
+        audit: copy.as_ref().map(|c| audit::status(&c.audit)),
+        restore,
+    }
 }
 
 /// Puts back the chunks of `bucket`/`key` (its newest version) that no longer read, from the
@@ -3007,12 +3014,12 @@ const RESTORE_PARALLEL: usize = 8;
 /// newer generation first, then the version within it; [`newest_live_across`]), tombstones taken
 /// from each group's newest snapshot that checks. `[offsite] restore_from` starts it at a named
 /// group. It goes one bucket directory at a time, holding only that bucket's sidecars, and writes
-/// [`RESTORE_PARALLEL`] objects at once (R44). Progress goes into `/admin/offsite`; returns the
-/// totals.
-pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
+/// [`RESTORE_PARALLEL`] objects at once (R44). Progress goes into `/admin/offsite` (writing at the
+/// start of each bucket directory and every 100 objects); returns the totals.
+pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
     let root = client(&node).ok_or("no [offsite] url")?;
     root.ready().await.map_err(dav_err)?;
-    let progress = |v: serde_json::Value| node.offsite.set_restore(v);
+    let progress = |v: RestoreState| node.offsite.set_restore(v);
     let from = node.cfg.offsite.restore_from.clone();
     let dir = node.meta_paths.dir.clone();
     restore_with(&node, &root, from.as_deref(), &dir, &progress).await
@@ -3025,9 +3032,10 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     root: &DavClient,
     restore_from: Option<&str>,
     local_dir: &std::path::Path,
-    progress: &(dyn Fn(serde_json::Value) + Send + Sync),
-) -> Result<serde_json::Value, String> {
-    progress(json!({ "state": "listing" }));
+    progress: &(dyn Fn(RestoreState) + Send + Sync),
+) -> Result<RestoreReport, String> {
+    let listing = std::time::Instant::now();
+    progress(RestoreState::Listing);
     let groups = restore_groups(&copy_groups(root).await?, restore_from)?;
     // each group's newest snapshot that checks, downloaded once, and the bucket directories over
     // all the groups
@@ -3055,9 +3063,24 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             snapshot,
         });
     }
-    let of_dirs = dirs.len();
-    let (mut done, mut bytes, mut kept, mut total) = (0usize, 0u64, 0usize, 0usize);
+    let of_dirs = dirs.len() as u64;
+    let listing_ms = ms_since(listing);
+    let writing = std::time::Instant::now();
+    let (mut done, mut bytes, mut kept, mut total) = (0u64, 0u64, 0u64, 0u64);
     let mut failed: Vec<String> = Vec::new();
+    // the counts as `/admin/offsite` shows them while the restore writes
+    let counts = |dirs: u64, done: u64, total: u64, bytes: u64, kept: u64, failed: usize| {
+        RestoreState::Writing(RestoreProgress {
+            dirs,
+            of_dirs,
+            done,
+            total,
+            bytes,
+            kept,
+            failed: failed as u64,
+            writing_ms: ms_since(writing),
+        })
+    };
     // each bucket's newest write in the copy: the moment its restored data is from, which the
     // restore's announcement names to the clients
     let mut newest: BTreeMap<String, i64> = BTreeMap::new();
@@ -3073,7 +3096,10 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             *at = (*at).max(s.created_at);
         }
         let live = newest_live_across(all);
-        total += live.len();
+        total += live.len() as u64;
+        // writing from here: shown before the directory's first object, so a reader sees the
+        // restore write (R15, R44: a state set only once a directory ended hid the whole phase)
+        progress(counts(di as u64, done, total, bytes, kept, failed.len()));
         let gs_ref = &gs;
         let mut writes =
             futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
@@ -3102,18 +3128,20 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
                     failed.push(format!("{}/{}: {e}", s.bucket, s.key));
                 }
             }
-            if (done + kept + failed.len()).is_multiple_of(100) {
-                progress(json!({
-                    "state": "writing", "dirs": di, "of_dirs": of_dirs, "done": done,
-                    "total": total, "bytes": bytes, "kept": kept, "failed": failed.len(),
-                }));
+            if (done + kept + failed.len() as u64).is_multiple_of(100) {
+                progress(counts(di as u64, done, total, bytes, kept, failed.len()));
             }
         }
-        progress(json!({
-            "state": "writing", "dirs": di + 1, "of_dirs": of_dirs, "done": done,
-            "total": total, "bytes": bytes, "kept": kept, "failed": failed.len(),
-        }));
+        progress(counts(
+            di as u64 + 1,
+            done,
+            total,
+            bytes,
+            kept,
+            failed.len(),
+        ));
     }
+    let writing_ms = ms_since(writing);
     for g in &gs {
         if let Some((_, p)) = &g.snapshot {
             if let Err(e) = std::fs::remove_file(p) {
@@ -3121,22 +3149,27 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             }
         }
     }
-    let buckets: Vec<serde_json::Value> = newest
+    let buckets: Vec<RestoredBucket> = newest
         .iter()
-        .map(|(b, at)| json!({ "bucket": b, "as_of": at }))
+        .map(|(b, at)| RestoredBucket {
+            bucket: b.clone(),
+            as_of: Some(*at),
+        })
         .collect();
-    let report = json!({
-        "state": "done",
-        "done": done,
-        "total": total,
-        "bytes": bytes,
-        "kept": kept,
-        "failed": failed,
-        "buckets": buckets,
-    });
-    progress(report.clone());
+    let failed_n = failed.len();
+    let report = RestoreReport {
+        done,
+        total,
+        bytes,
+        kept,
+        failed,
+        buckets,
+        listing_ms,
+        writing_ms,
+    };
+    progress(RestoreState::Done(report.clone()));
     // a restore is what a disaster ends with: it reaches node_events either way
-    if failed.is_empty() {
+    if failed_n == 0 {
         super::status::status_event(
             "offsite_repair",
             format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy; {kept} keys had a version already and kept it"),
@@ -3145,8 +3178,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         crate::event!(
             log::Level::Error,
             "offsite_error",
-            "the off-site restore put back {done} of {total} objects; {} failed (each logged)",
-            failed.len()
+            "the off-site restore put back {done} of {total} objects; {failed_n} failed (each logged)"
         );
     }
     Ok(report)
@@ -3164,15 +3196,12 @@ pub enum Restored {
 
 /// Marks a restore as starting in `state` unless one runs (R15): checked and set under one lock,
 /// so of two requests at once exactly one claims it. Whether this one did.
-pub fn claim_restore(state: &std::sync::Mutex<Option<serde_json::Value>>) -> bool {
+pub fn claim_restore(state: &std::sync::Mutex<RestoreState>) -> bool {
     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-    let running = st
-        .as_ref()
-        .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
-    if running {
+    if st.running() {
         return false;
     }
-    *st = Some(json!({ "state": "starting" }));
+    *st = RestoreState::Starting;
     true
 }
 
@@ -3184,16 +3213,22 @@ pub fn start_restore(node: &Arc<Node>) -> bool {
         return false;
     }
     // kept at once: a restart from here on ends it with an error instead of forgetting it
-    node.offsite.set_restore(json!({ "state": "starting" }));
+    node.offsite.set_restore(RestoreState::Starting);
     let n = node.clone();
     tokio::spawn(async move {
-        if let Err(e) = restore(n.clone()).await {
-            crate::event!(log::Level::Error, "offsite_error", "restore: {e}");
-            n.offsite
-                .set_restore(json!({ "state": "done", "error": e }));
+        if let Err(error) = restore(n.clone()).await {
+            crate::event!(log::Level::Error, "offsite_error", "restore: {error}");
+            // a restore that stopped is Failed, never "done" (ARCH27 K5-12: the backup drill and
+            // the R44 check read a done state without its error as a whole restore)
+            n.offsite.set_restore(RestoreState::Failed { error });
         }
     });
     true
+}
+
+/// Milliseconds since `t`.
+fn ms_since(t: std::time::Instant) -> u64 {
+    u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Where a restore writes its keys: this server ([`Node`], through its write path and Raft), or

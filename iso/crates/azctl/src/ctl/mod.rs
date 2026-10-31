@@ -6779,19 +6779,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard(&cfg, &e, yes).await?;
                     // with --wait, the devices of every restored bucket take its older index as
                     // this restore (V3)
-                    let v = if wait {
-                        offsite::restore_announced(&ops, &node, azinit::util::now()).await?
-                    } else {
-                        offsite::restore(&ops, &node, false).await?
-                    };
-                    let failed = v
-                        .get("failed")
-                        .and_then(|f| f.as_array())
-                        .is_some_and(|f| !f.is_empty());
-                    out::emit(&v, |v| format!("{v}\n"))?;
                     if wait {
-                        return Ok(finding(!failed && v.get("error").is_none()));
+                        let r =
+                            offsite::restore_announced(&ops, &node, azinit::util::now()).await?;
+                        // a failed restore, or one with objects not written back, is a finding
+                        let whole = r.restore.passes().is_ok();
+                        out::emit(&r, |r| {
+                            format!(
+                                "restore {}\nannounced {} buckets\n",
+                                offsite::restore_text(&r.restore),
+                                r.announced()
+                            )
+                        })?;
+                        return Ok(finding(whole));
                     }
+                    let st = offsite::restore(&ops, &node, false).await?;
+                    out::emit(&st, |st| format!("restore {}\n", offsite::restore_text(st)))?;
                 }
                 OffsiteCmd::Announce {
                     bucket,

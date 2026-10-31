@@ -2,7 +2,6 @@
 //! state and a restore's report must say, and the test data's bytes.
 
 use super::*;
-use serde_json::json;
 
 fn r(step: Step, ok: bool, id: i64) -> StepResult {
     StepResult {
@@ -88,20 +87,45 @@ fn a_step_stands_by_its_newest_result() {
 
 #[test]
 fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
-    assert!(copy_passes(&json!({ "lag_secs": 12, "last_error": null })).0);
-    assert!(!copy_passes(&json!({ "lag_secs": 75, "last_error": null })).0);
-    assert!(!copy_passes(&json!({ "lag_secs": 3, "last_error": "502 from the box" })).0);
-    assert!(!copy_passes(&json!({})).0, "a server that copies nothing");
+    let copy = |lag: Option<i64>, error: Option<&str>| OffsiteStatus {
+        lag_secs: lag,
+        last_error: error.map(String::from),
+        ..Default::default()
+    };
+    assert!(copy_passes(&copy(Some(12), None)).0);
+    assert!(!copy_passes(&copy(Some(75), None)).0);
+    assert!(!copy_passes(&copy(Some(3), Some("502 from the box"))).0);
+    assert!(
+        !copy_passes(&OffsiteStatus::default()).0,
+        "a server that copies nothing"
+    );
 }
 
 #[test]
 fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
-    assert!(restore_passes(&json!({ "state": "done", "failed": [], "done": 2, "total": 2 })).0);
-    assert!(
-        !restore_passes(&json!({ "state": "done", "failed": ["d1.bin"], "done": 1, "total": 2 })).0
-    );
-    assert!(!restore_passes(&json!({ "state": "running", "failed": [], "done": 1, "total": 2 })).0);
-    assert!(!restore_passes(&json!({ "state": "done", "failed": [], "done": 1, "total": 2 })).0);
+    let done = |done: u64, total: u64, failed: &[&str]| {
+        RestoreState::Done(azlin_proto::admin_doc::RestoreReport {
+            done,
+            total,
+            failed: failed.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        })
+    };
+    assert!(restore_passes(&done(2, 2, &[])).0);
+    assert!(!restore_passes(&done(1, 2, &["d1.bin"])).0);
+    assert!(!restore_passes(&RestoreState::Writing(Default::default())).0);
+    assert!(!restore_passes(&done(1, 2, &[])).0);
+}
+
+/// ARCH27 K5-12: a restore that stopped before its end fails the drill's restore step; the node
+/// used to report it as done with an `error` the drill did not read.
+#[test]
+fn a_failed_restore_fails_the_drill() {
+    let (ok, detail) = restore_passes(&RestoreState::Failed {
+        error: "no [offsite] url".into(),
+    });
+    assert!(!ok);
+    assert!(detail.contains("no [offsite] url"), "{detail}");
 }
 
 #[test]

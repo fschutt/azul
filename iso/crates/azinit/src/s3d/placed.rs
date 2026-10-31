@@ -1781,7 +1781,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
             "copies": node.meta_log.status().get("copies").cloned(),
             "snapshots": node.sm.snapshots_json(),
         },
-        "offsite": super::offsite::status_json(node),
+        "offsite": super::offsite::status(node),
         // the delete queues' last pass here (M31)
         "gc": node.gc.status_json(),
         // what this node counts up, down or in maintenance (disks, servers, datacenters): the

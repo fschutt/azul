@@ -5,7 +5,9 @@
 
 use std::time::Duration;
 
+use azlin_proto::admin_doc::{OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState};
 use azlin_proto::node_toml::OffsiteToml;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::config::CtlConfig;
@@ -188,13 +190,18 @@ pub async fn exports(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<String>> 
 }
 
 /// `offsite status --node N`: the copier's state on that node.
-pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
+pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<OffsiteStatus> {
     let n = ops.ctl.node_by_name(node).await?;
+    status_of(ops, &n).await
+}
+
+/// Node `n`'s `/admin/offsite`.
+pub async fn status_of(ops: &Ops, n: &azlin_proto::control::Node) -> anyhow::Result<OffsiteStatus> {
     let text = ops
-        .admin_get(&n, "/admin/offsite")
+        .admin_get(n, "/admin/offsite")
         .await
-        .map_err(|e| anyhow::anyhow!("{node}: {e}"))?;
-    Ok(serde_json::from_str(&text)?)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", n.name))?;
+    serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: /admin/offsite: {e}", n.name))
 }
 
 /// The action document of `offsite repair`: its plan under `--dry-run`, which [`repair`]'s
@@ -224,21 +231,17 @@ pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::R
 }
 
 /// `offsite restore --node N [--wait]`: the node writes every live object of the copy through
-/// its normal write path; with `wait`, until it is done.
-pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value> {
+/// its normal write path; with `wait`, until it ended: the restore's last state, done or failed
+/// (without `wait`, the state just after it started).
+pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<RestoreState> {
     let n = ops.ctl.node_by_name(node).await?;
     super::sites::admin_post(ops, &n, "/admin/offsite/restore", json!({})).await?;
     if !wait {
-        return Ok(json!({ "started": true }));
+        return Ok(RestoreState::Starting);
     }
     let n = &n;
-    let poll = move || async move {
-        let text = ops
-            .admin_get(n, "/admin/offsite")
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok::<Value, anyhow::Error>(serde_json::from_str::<Value>(&text)?)
-    };
+    let poll =
+        move || async move { Ok::<RestoreState, anyhow::Error>(status_of(ops, n).await?.restore) };
     wait_restore(poll, RESTORE_POLL, RESTORE_STALL)
         .await
         .map_err(|e| anyhow::anyhow!("{node}: {e}"))
@@ -250,48 +253,38 @@ const RESTORE_POLL: Duration = Duration::from_secs(5);
 /// progress, or without an answer of the node, before it gives up (the restore may still go on).
 const RESTORE_STALL: Duration = Duration::from_secs(30 * 60);
 
-/// Asks `poll` (the node's `/admin/offsite`) every `every` until its restore is done: its report,
-/// or the restore's error. DURABLE27 round 2: the wait took only `done` without an error and asked
-/// forever otherwise; a restore that failed counted as done, one the node no longer knew of (a
-/// restart before it kept it) and a node that stopped answering were waited for without end. A
-/// restore gone from the node and one without a change for `stall` end the wait with an error;
-/// a node that does not answer counts toward `stall`.
+/// Asks `poll` (the node's `/admin/offsite` restore) every `every` until the restore ended: its
+/// last state, done or failed (the caller judges it: [`RestoreState::passes`]). DURABLE27 round
+/// 2: the wait asked forever for a restore the node no longer knew of (a restart before it kept
+/// it) and for a node that stopped answering. A restore gone from the node (idle again) and one
+/// without a change for `stall` end the wait with an error; a node that does not answer counts
+/// toward `stall`.
 pub async fn wait_restore<F, Fut>(
     mut poll: F,
     every: Duration,
     stall: Duration,
-) -> anyhow::Result<Value>
+) -> anyhow::Result<RestoreState>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+    Fut: std::future::Future<Output = anyhow::Result<RestoreState>>,
 {
-    let mut seen = Value::Null;
+    let mut seen = RestoreState::Idle;
     let mut since = std::time::Instant::now();
     let mut problem = None;
     loop {
         tokio::time::sleep(every).await;
         match poll().await {
-            Ok(v) => {
+            Ok(RestoreState::Idle) => {
+                anyhow::bail!("the node no longer knows of the restore (it restarted before it kept it): start it again");
+            }
+            Ok(st) if st.ended() => return Ok(st),
+            Ok(st) => {
                 problem = None;
-                let r = v.get("restore").cloned().unwrap_or(Value::Null);
-                if r.is_null() {
-                    anyhow::bail!("the node no longer knows of the restore (it restarted before it kept it): start it again");
-                }
-                if r.get("state").and_then(Value::as_str) == Some("done") {
-                    if let Some(e) = r.get("error").filter(|e| !e.is_null()) {
-                        let e = e.as_str().map_or_else(|| e.to_string(), str::to_string);
-                        anyhow::bail!("the restore failed: {e}");
+                if st != seen {
+                    if let RestoreState::Writing(p) = &st {
+                        log::info!("restore: {} of {} objects", p.done, p.total);
                     }
-                    return Ok(r);
-                }
-                if r != seen {
-                    if let Some(done) = r.get("done") {
-                        log::info!(
-                            "restore: {done} of {} objects",
-                            r.get("total").cloned().unwrap_or(Value::Null)
-                        );
-                    }
-                    seen = r;
+                    seen = st;
                     since = std::time::Instant::now();
                 }
             }
@@ -309,16 +302,11 @@ where
 
 /// The buckets a finished restore wrote, with the moment each one's data is from (the restore
 /// report's `buckets`).
-pub fn restored_buckets(report: &Value) -> Vec<(String, Option<i64>)> {
+pub fn restored_buckets(report: &RestoreReport) -> Vec<(String, Option<i64>)> {
     report
-        .get("buckets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|b| {
-            let name = b.get("bucket").and_then(Value::as_str)?;
-            Some((name.to_string(), b.get("as_of").and_then(Value::as_i64)))
-        })
+        .buckets
+        .iter()
+        .map(|b| (b.bucket.clone(), b.as_of))
         .collect()
 }
 
@@ -356,14 +344,30 @@ pub async fn announce(
     Ok(Value::Array(out))
 }
 
+/// A restore that ended, and the announcement of the buckets it wrote.
+#[derive(Debug, Clone, Serialize)]
+pub struct Restored {
+    pub restore: RestoreState,
+    /// `[{"bucket", "epoch"}]`, one per bucket announced.
+    pub announced: Value,
+}
+
+impl Restored {
+    /// Buckets announced.
+    pub fn announced(&self) -> usize {
+        self.announced.as_array().map_or(0, Vec::len)
+    }
+}
+
 /// `offsite restore --node N --wait`: the restore to its end, then every bucket it wrote
-/// announced to its devices ([`announce`], one epoch up), its report with `announced` added. A
-/// failed restore is announced too: the files it did write are older than the devices' index.
-pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Value> {
-    let mut v = restore(ops, node, true).await?;
-    let buckets = restored_buckets(&v);
-    v["announced"] = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
-    Ok(v)
+/// announced to its devices ([`announce`], one epoch up). A restore that ran to its end with
+/// objects failed is announced too: the files it did write are older than the devices' index. A
+/// restore that stopped before its end reports no buckets and announces none.
+pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Restored> {
+    let restore = restore(ops, node, true).await?;
+    let buckets = restore.report().map(restored_buckets).unwrap_or_default();
+    let announced = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
+    Ok(Restored { restore, announced })
 }
 
 /// The buckets of node `node`'s block that are not deleted: what a restore of that server holds.
@@ -382,73 +386,67 @@ pub async fn block_buckets(ops: &Ops, node: &str) -> anyhow::Result<Vec<(String,
 
 /// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
 /// (only the leader copies; the others report none). None when no server copies.
-pub fn lag_of(docs: &[Value]) -> Option<i64> {
-    docs.iter()
-        .filter_map(|d| d.get("lag_secs").and_then(|l| l.as_i64()))
-        .max()
+pub fn lag_of(docs: &[OffsiteStatus]) -> Option<i64> {
+    docs.iter().filter_map(|d| d.lag_secs).max()
 }
 
 /// `offsite status`'s text.
-pub fn status_text(v: &Value) -> String {
-    let get = |k: &str| {
-        v.get(k)
-            .map(|x| x.to_string())
-            .unwrap_or_else(|| "-".into())
-    };
+pub fn status_text(v: &OffsiteStatus) -> String {
+    fn show<T: std::fmt::Display>(x: &Option<T>) -> String {
+        x.as_ref().map_or_else(|| "-".to_string(), T::to_string)
+    }
     format!(
         "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}restore {}\n",
-        get("target"),
-        get("lag_secs"),
-        get("copied_objects"),
-        get("copied_bytes"),
-        get("snapshot_index"),
-        get("last_error"),
-        audit_text(v.get("audit")),
-        get("restore")
+        show(&v.target),
+        show(&v.lag_secs),
+        show(&v.copied_objects),
+        show(&v.copied_bytes),
+        show(&v.snapshot_index),
+        show(&v.last_error),
+        audit_text(v.audit.as_ref()),
+        restore_text(&v.restore)
     )
 }
 
+/// The restore's part of `offsite status`.
+pub fn restore_text(r: &RestoreState) -> String {
+    match r {
+        RestoreState::Idle => "none since the node started".into(),
+        RestoreState::Starting | RestoreState::Listing => format!("{} the copy", r.name()),
+        RestoreState::Writing(p) => format!(
+            "writing: {} of {} objects ({} bytes), {} kept, {} failed, directory {} of {}",
+            p.done, p.total, p.bytes, p.kept, p.failed, p.dirs, p.of_dirs
+        ),
+        RestoreState::Done(_) => match r.passes() {
+            Ok(line) => format!("done: {line}"),
+            Err(why) => format!("done, not whole: {why}"),
+        },
+        RestoreState::Failed { error } => format!("FAILED: {error}"),
+    }
+}
+
 /// The audit's lines of `offsite status`: the last pass, and every gap it could not write again.
-pub fn audit_text(a: Option<&Value>) -> String {
-    let Some(a) = a.filter(|a| !a.is_null()) else {
+pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
+    let Some(a) = a else {
         return "audit -\n".into();
     };
-    let running = if a.get("running").and_then(Value::as_bool) == Some(true) {
+    let running = if a.running {
         " (a pass is running)"
     } else {
         ""
     };
-    let Some(last) = a.get("last").filter(|l| !l.is_null()) else {
+    let Some(last) = &a.last else {
         return format!("audit: no pass finished yet{running}\n");
     };
-    let n = |k: &str| last.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let done = last
-        .get("done_at")
-        .and_then(Value::as_i64)
-        .map(azlin_proto::time::rfc3339)
-        .unwrap_or_else(|| "-".into());
+    let done = azlin_proto::time::rfc3339(last.done_at);
     let mut out = format!(
         "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
-        n("checked"),
-        n("read_back"),
-        n("read_bytes"),
-        n("found"),
-        n("rewritten")
+        last.checked, last.read_back, last.read_bytes, last.found, last.rewritten
     );
-    for g in last
-        .get("gaps")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if g.get("rewritten").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
+    for g in last.gaps.iter().filter(|g| !g.rewritten) {
         out.push_str(&format!(
-            "  open gap {} (version {}): {}\n",
-            g.get("path").and_then(Value::as_str).unwrap_or("-"),
-            g.get("version").and_then(Value::as_u64).unwrap_or(0),
-            g.get("kind").map(|k| k.to_string()).unwrap_or_default()
+            "  open gap {} (version {}): {:?}\n",
+            g.path, g.version, g.kind
         ));
     }
     out
@@ -462,16 +460,45 @@ mod tests {
     /// announcement tells the devices.
     #[test]
     fn a_restore_report_names_the_buckets_to_announce() {
-        let report = json!({ "state": "done", "failed": [], "buckets": [
-            { "bucket": "d-a", "as_of": 1000 },
-            { "bucket": "d-b", "as_of": null },
-            { "as_of": 5 },
-        ]});
+        let report: RestoreReport = serde_json::from_value(json!({
+            "done": 2, "total": 2, "bytes": 9, "kept": 0, "failed": [],
+            "buckets": [{ "bucket": "d-a", "as_of": 1000 }, { "bucket": "d-b", "as_of": null }],
+        }))
+        .unwrap();
         assert_eq!(
             restored_buckets(&report),
             vec![("d-a".to_string(), Some(1000)), ("d-b".to_string(), None)]
         );
-        assert!(restored_buckets(&json!({ "state": "done" })).is_empty());
+        assert!(restored_buckets(&RestoreReport::default()).is_empty());
+        // a restore that stopped reports no buckets: nothing is announced for it
+        let failed = RestoreState::Failed { error: "x".into() };
+        assert!(failed.report().is_none());
+    }
+
+    /// `offsite status` says how the last restore ended: a failed one says FAILED with its
+    /// error, never done (ARCH27 K5-12).
+    #[test]
+    fn the_status_says_a_failed_restore_failed() {
+        let t = restore_text(&RestoreState::Failed {
+            error: "the copy does not list".into(),
+        });
+        assert!(
+            t.starts_with("FAILED") && t.contains("does not list"),
+            "{t}"
+        );
+        let partial = RestoreState::Done(RestoreReport {
+            done: 1,
+            total: 2,
+            failed: vec!["d-a/k: 500".into()],
+            ..Default::default()
+        });
+        assert!(restore_text(&partial).contains("not whole"));
+        let whole = RestoreState::Done(RestoreReport {
+            done: 2,
+            total: 2,
+            ..Default::default()
+        });
+        assert!(restore_text(&whole).starts_with("done: 2 of 2"));
     }
 
     /// `offsite status` says what the last audit found, and names each gap it could not write
@@ -479,16 +506,18 @@ mod tests {
     #[test]
     fn the_status_names_the_last_audit_and_its_open_gaps() {
         assert_eq!(audit_text(None), "audit -\n");
-        let none_yet = json!({ "running": true, "checked": 3, "last": null });
+        let none_yet: OffsiteAudit =
+            serde_json::from_value(json!({ "running": true, "checked": 3, "last": null })).unwrap();
         assert!(audit_text(Some(&none_yet)).contains("no pass finished yet (a pass is running)"));
-        let a = json!({ "running": false, "last": {
+        let a: OffsiteAudit = serde_json::from_value(json!({ "running": false, "checked": 0, "last": {
             "started_at": 1000, "done_at": 1060, "checked": 40, "read_back": 2, "read_bytes": 10,
             "found": 2, "rewritten": 1,
             "gaps": [
                 { "path": "objects/a/1.obj", "version": 1, "kind": "Missing", "rewritten": true },
                 { "path": "objects/a/2.obj", "version": 2, "kind": "NoSidecar", "rewritten": false },
             ],
-        }});
+        }}))
+        .unwrap();
         let t = audit_text(Some(&a));
         assert!(
             t.contains(
@@ -505,18 +534,14 @@ mod tests {
 
     #[test]
     fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {
-        let docs = vec![
-            json!({ "lag_secs": null }),
-            json!({ "lag_secs": 120, "updated_at": 1000 }),
-            json!({ "error": "unreachable" }),
-        ];
+        let lag = |l: Option<i64>| OffsiteStatus {
+            lag_secs: l,
+            ..Default::default()
+        };
+        let docs = vec![lag(None), lag(Some(120)), OffsiteStatus::default()];
         assert_eq!(lag_of(&docs), Some(120));
-        assert_eq!(
-            lag_of(&[json!({ "lag_secs": null })]),
-            None,
-            "nobody copies"
-        );
-        let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
+        assert_eq!(lag_of(&[lag(None)]), None, "nobody copies");
+        let two = vec![lag(Some(30)), lag(Some(7200))];
         assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
     }
 
@@ -601,8 +626,8 @@ mod tests {
 
     /// The answers of a node, one per poll; the last one again once they run out.
     fn answers(
-        list: Vec<anyhow::Result<Value>>,
-    ) -> impl FnMut() -> std::future::Ready<anyhow::Result<Value>> {
+        list: Vec<anyhow::Result<RestoreState>>,
+    ) -> impl FnMut() -> std::future::Ready<anyhow::Result<RestoreState>> {
         let mut list = std::collections::VecDeque::from(list);
         move || {
             let next = if list.len() > 1 {
@@ -620,15 +645,20 @@ mod tests {
     const FAST: Duration = Duration::from_millis(1);
     const STALL: Duration = Duration::from_millis(200);
 
+    fn writing(done: u64, total: u64) -> RestoreState {
+        RestoreState::Writing(azlin_proto::admin_doc::RestoreProgress {
+            done,
+            total,
+            ..Default::default()
+        })
+    }
+
     /// DURABLE27 round 2: `offsite restore --wait` asked until it saw `done`. A node that
-    /// restarted before it kept the restore answers none: the wait asked forever. It ends now
-    /// with an error that says so.
+    /// restarted before it kept the restore answers none (idle): the wait asked forever. It ends
+    /// now with an error that says so.
     #[tokio::test]
     async fn a_restore_the_node_forgot_ends_the_wait_with_an_error() {
-        let poll = answers(vec![
-            Ok(json!({ "restore": { "state": "writing", "done": 3, "total": 9 } })),
-            Ok(json!({ "restore": null })),
-        ]);
+        let poll = answers(vec![Ok(writing(3, 9)), Ok(RestoreState::Idle)]);
         let e = wait_restore(poll, FAST, Duration::from_secs(3600))
             .await
             .expect_err("the wait went on");
@@ -638,18 +668,27 @@ mod tests {
         );
     }
 
-    /// DURABLE27 round 2: a restore that failed (or a restart cut off) is `done` with an error;
-    /// the wait answered it as a finished restore, and its buckets were announced.
+    /// DURABLE27 round 2 x ARCH27 K5-12: a restore that failed (or a restart cut off) ends the
+    /// wait as Failed with its error, which never passes as a whole restore (it was `done` with an
+    /// error, answered as a finished restore, and its buckets were announced).
     #[tokio::test]
     async fn a_failed_restore_ends_the_wait_with_its_error() {
-        let poll = answers(vec![Ok(json!({ "restore": {
-            "state": "done",
-            "error": "the restore was cut off by a restart of this server",
-        } }))]);
-        let e = wait_restore(poll, FAST, Duration::from_secs(3600))
+        let poll = answers(vec![
+            Ok(writing(3, 9)),
+            Ok(RestoreState::Failed {
+                error: "the restore was cut off by a restart of this server".into(),
+            }),
+        ]);
+        let st = wait_restore(poll, FAST, Duration::from_secs(3600))
             .await
-            .expect_err("a failed restore counted as done");
-        assert!(e.to_string().contains("cut off by a restart"), "{e}");
+            .expect("the wait ends on the failed state");
+        let e = st.passes().expect_err("a failed restore counted as done");
+        assert!(e.contains("cut off by a restart"), "{e}");
+        assert_eq!(
+            st.report(),
+            None,
+            "a failed restore has no buckets to announce"
+        );
     }
 
     /// DURABLE27 round 2: a restore that stops moving, or a node that stops answering, ends the
@@ -657,9 +696,7 @@ mod tests {
     /// then, is waited for to its report.
     #[tokio::test]
     async fn a_restore_that_does_not_move_ends_the_wait_and_one_that_moves_is_waited_for() {
-        let stuck = answers(vec![Ok(
-            json!({ "restore": { "state": "writing", "done": 3, "total": 9 } }),
-        )]);
+        let stuck = answers(vec![Ok(writing(3, 9))]);
         let e = wait_restore(stuck, FAST, STALL)
             .await
             .expect_err("waited without end");
@@ -670,13 +707,17 @@ mod tests {
             .expect_err("waited without end");
         assert!(e.to_string().contains("connection refused"), "{e}");
         let moving = answers(vec![
-            Ok(json!({ "restore": { "state": "listing" } })),
+            Ok(RestoreState::Listing),
             Err(anyhow::anyhow!("timed out")),
-            Ok(json!({ "restore": { "state": "writing", "done": 3, "total": 9 } })),
-            Ok(json!({ "restore": { "state": "writing", "done": 9, "total": 9 } })),
-            Ok(json!({ "restore": { "state": "done", "done": 9, "buckets": [] } })),
+            Ok(writing(3, 9)),
+            Ok(writing(9, 9)),
+            Ok(RestoreState::Done(RestoreReport {
+                done: 9,
+                total: 9,
+                ..Default::default()
+            })),
         ]);
         let r = wait_restore(moving, FAST, STALL).await.unwrap();
-        assert_eq!(r["done"], 9);
+        assert_eq!(r.report().map(|r| r.done), Some(9));
     }
 }

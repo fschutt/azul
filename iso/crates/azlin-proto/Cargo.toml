@@ -50,6 +50,10 @@ approvals = ["dep:p256"]
 shares = []
 # the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
 pins = []
+# The admin documents (src/admin_doc.rs) refuse a field their type does not have: azctl's `dev`
+# (the harness) and the tests, so a node and a type that drifted apart show; a shipped azctl passes
+# such a field over, so it reads the nodes of the release before and after it during a rollout.
+strict-docs = []
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.

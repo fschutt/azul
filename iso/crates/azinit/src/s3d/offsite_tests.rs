@@ -2674,7 +2674,7 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
 #[test]
 fn r15_a_second_restore_post_while_one_runs_is_refused() {
     const THREADS: usize = 8;
-    let state = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let state = Arc::new(Mutex::new(RestoreState::Idle));
     for round in 0..200 {
         let gate = std::sync::Barrier::new(THREADS);
         let claimed: usize = std::thread::scope(|sc| {
@@ -2699,12 +2699,17 @@ fn r15_a_second_restore_post_while_one_runs_is_refused() {
         assert!(!claim_restore(&state), "one runs");
         // the next round starts from a finished restore, or from none
         *state.lock().unwrap() = if round % 2 == 0 {
-            Some(serde_json::json!({ "state": "done" }))
+            RestoreState::Done(Default::default())
         } else {
-            None
+            RestoreState::Idle
         };
     }
+    *state.lock().unwrap() = RestoreState::Done(Default::default());
     assert!(claim_restore(&state), "the next after it is done");
+    *state.lock().unwrap() = RestoreState::Failed {
+        error: "the copy went away".into(),
+    };
+    assert!(claim_restore(&state), "the next after one failed");
 }
 
 /// TESTREVIEW27 (report 2, P2): `restore()` itself, as the node runs it ([`restore_with`] over a
@@ -2739,7 +2744,7 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
     let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
         .await
         .unwrap();
-    assert_eq!(report["done"], 3, "{report}");
+    assert_eq!(report.done, 3, "{report:?}");
     assert_eq!(
         stored(&dst, "a"),
         Some(new_a.clone()),
@@ -2780,7 +2785,7 @@ async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
     let report = restore_with(&dst, &c, None, dir.path(), &|_| {})
         .await
         .unwrap();
-    assert_eq!(report["kept"], 1, "{report}");
+    assert_eq!(report.kept, 1, "{report:?}");
     assert_eq!(
         stored(&dst, "k"),
         None,
@@ -3359,35 +3364,38 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
 
 /// DURABLE27 round 2 (a K4 pattern): a restore's progress lived in memory. A restart in the middle
 /// of one answered `restore: null`, and `azctl offsite restore --wait` (and the drill) waited for a
-/// `done` that never came. It is kept in the state home; one the start finds unfinished is `done`
-/// with an error that says the restart cut it off, and a new one may start.
+/// `done` that never came. It is kept in the state home; one the start finds unfinished is Failed
+/// with an error that says the restart cut it off (never done: ARCH27 K5-12), and a new one may
+/// start.
 #[test]
-fn round2_a_restore_cut_off_by_a_restart_is_done_with_an_error() {
+fn round2_a_restore_cut_off_by_a_restart_is_failed_with_its_error() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join(RESTORE_FILE);
     let o = Offsite::default().with_restore_file(p.clone());
-    o.set_restore(json!({ "state": "writing", "written": 3 }));
+    o.set_restore(RestoreState::Writing(RestoreProgress {
+        done: 3,
+        total: 9,
+        ..Default::default()
+    }));
     drop(o);
     let again = Offsite::default().with_restore_file(p.clone());
-    let st = again
-        .restore
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("the restore was forgotten");
-    assert_eq!(st["state"], "done");
-    assert!(
-        st["error"].as_str().unwrap_or_default().contains("cut off"),
-        "{st}"
-    );
+    let st = again.restore.lock().unwrap().clone();
+    match &st {
+        RestoreState::Failed { error } => assert!(error.contains("cut off"), "{st:?}"),
+        other => panic!("the restore was forgotten or passes: {other:?}"),
+    }
+    assert!(st.passes().is_err());
     assert!(claim_restore(&again.restore), "a new restore may start");
     // a finished one reads as it was
-    again.set_restore(json!({ "state": "done", "objects": 5 }));
+    let report = RestoreReport {
+        done: 5,
+        total: 5,
+        ..Default::default()
+    };
+    again.set_restore(RestoreState::Done(report.clone()));
     drop(again);
     let third = Offsite::default().with_restore_file(p);
-    let st = third.restore.lock().unwrap().clone().unwrap();
-    assert_eq!(st["objects"], 5);
-    assert!(st.get("error").is_none());
+    assert_eq!(*third.restore.lock().unwrap(), RestoreState::Done(report));
 }
 
 /// TESTREVIEW27 (DURABLE27, a194003f without a test): a damaged offsite-tried.json loaded as a
@@ -3460,11 +3468,16 @@ fn rf3_a_restart_keeps_the_restore_and_drops_only_what_is_volatile() {
         ..CopyState::default()
     });
     let _: &Volatile<Mutex<(String, i64)>> = &o.restore_saved;
-    o.set_restore(json!({ "state": "done", "objects": 2 }));
+    let done = RestoreState::Done(RestoreReport {
+        done: 2,
+        total: 2,
+        ..Default::default()
+    });
+    o.set_restore(done.clone());
     drop(o);
     let again = Offsite::default().with_restore_file(p);
     assert_eq!(*again.copy.lock().unwrap(), None);
-    assert_eq!(again.restore.lock().unwrap().clone().unwrap()["objects"], 2);
+    assert_eq!(*again.restore.lock().unwrap(), done);
 }
 
 /// K5 (ARCH27 PATTERN offsite.rs:718): a 2xx answer to a listing that names nothing, not even

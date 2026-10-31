@@ -1125,7 +1125,7 @@ async fn route(
         }
         ("GET", "/admin/offsite") => reply(
             StatusCode::OK,
-            super::offsite::status_json(&node).to_string(),
+            json!(super::offsite::status(&node)).to_string(),
             "application/json",
         ),
         ("POST", "/admin/offsite/repair") => {

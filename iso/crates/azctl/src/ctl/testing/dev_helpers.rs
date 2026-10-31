@@ -77,6 +77,38 @@ pub async fn placed(n: &DevNode) -> bool {
         .unwrap_or(false)
 }
 
+/// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml): the body of a 2xx answer,
+/// else an error naming the path and what came back.
+pub async fn admin_get(n: &DevNode, path: &str) -> Result<String, String> {
+    let r = crate::ctl::ops::dev_admin(n)?
+        .get(path)
+        .timeout(Duration::from_secs(5))
+        .bearer_auth(&n.admin_token)
+        .send()
+        .await
+        .map_err(|e| format!("{} {path}: {e}", n.name))?;
+    let st = r.status();
+    let text = r
+        .text()
+        .await
+        .map_err(|e| format!("{} {path}: {e}", n.name))?;
+    if st.is_success() {
+        Ok(text)
+    } else {
+        Err(format!("{} {path}: {st}: {}", n.name, text.trim()))
+    }
+}
+
+/// [`admin_get`] read as the node's document type `T` (azlin_proto::admin_doc): an error when the
+/// node does not answer or its answer is not a `T`, never a default.
+pub async fn admin_doc<T: serde::de::DeserializeOwned>(
+    n: &DevNode,
+    path: &str,
+) -> Result<T, String> {
+    let text = admin_get(n, path).await?;
+    serde_json::from_str(&text).map_err(|e| format!("{} {path}: {e}", n.name))
+}
+
 /// A GET of `n`'s admin port (TLS, pinned to the key of its node.toml); null when it does not
 /// answer.
 pub async fn admin_json(n: &DevNode, path: &str) -> Value {

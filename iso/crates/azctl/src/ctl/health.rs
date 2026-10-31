@@ -175,10 +175,9 @@ pub async fn check(
     // the off-site copy's lag: the leader copies, every server says what it knows
     let mut offsite = Vec::new();
     for n in &nodes {
-        if let Ok(text) = ops.admin_get(n, "/admin/offsite").await {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                offsite.push(v);
-            }
+        match super::offsite::status_of(ops, n).await {
+            Ok(v) => offsite.push(v),
+            Err(e) => say!("{}: no off-site status: {e:#}", n.name),
         }
     }
     let input = CheckInput {

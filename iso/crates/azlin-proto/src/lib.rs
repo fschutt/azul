@@ -24,6 +24,7 @@
 )]
 
 pub mod acme;
+pub mod admin_doc;
 pub mod admin_token;
 pub mod age;
 pub mod alerts;
@@ -86,6 +87,9 @@ pub use secret::Secret;
 #[cfg(test)]
 #[path = "tests/acme_tests.rs"]
 mod acme_tests;
+#[cfg(test)]
+#[path = "tests/admin_doc_tests.rs"]
+mod admin_doc_tests;
 #[cfg(test)]
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;

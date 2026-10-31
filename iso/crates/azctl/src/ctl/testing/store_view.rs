@@ -252,28 +252,8 @@ pub struct RepairStatus {
     pub shards_repaired: u64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct OffsiteStatus {
-    /// The age of the oldest version not copied yet; none before the copier's first round.
-    pub lag_secs: Option<i64>,
-    /// A version waits for the copier (none: the node cannot say). Exact where the lag is an
-    /// age in whole seconds: a version written this second waits with a lag of 0.
-    pub waiting: Option<bool>,
-    /// Versions the copier set aside because their bytes did not read; each round tries them.
-    pub unreadable: Option<u64>,
-    pub last_error: Option<String>,
-    pub copied_objects: Option<u64>,
-    pub copied_bytes: Option<u64>,
-    /// The newest Raft snapshot in the copy.
-    pub snapshot_index: Option<u64>,
-    /// The copy's base URL; none when no copy is configured.
-    pub target: Option<String>,
-    /// A restore from the copy: running, or how it ended.
-    pub restore: Option<Value>,
-    /// The audit of the copy: whether a pass runs, and the last one (its counts and gaps).
-    pub audit: Option<Value>,
-}
+/// The off-site copier and restore: the node's own type (`store_v1.offsite`, `/admin/offsite`).
+pub use azlin_proto::admin_doc::OffsiteStatus;
 
 impl StoreStatus {
     pub fn has(&self, f: &str) -> bool {
@@ -761,6 +741,10 @@ mod tests {
     /// for, and the monitor's live shards and states with the disks' usage.
     #[test]
     fn the_reports_of_the_phases_make_one_status() {
+        let offsite = OffsiteStatus {
+            target: Some("http://127.0.0.1:8797/".into()),
+            ..Default::default()
+        };
         let v1 = json!({
             "map_epoch": 4,
             "placed": true,
@@ -775,8 +759,7 @@ mod tests {
                 "copies": [{"name": "ssd", "path": "/m/raft.db", "failed": false, "writes": 3, "entries": 10}],
                 "snapshots": {"current": {"file": "snap-1", "index": 7, "blake3": "ab"}, "previous": null}
             },
-            "offsite": {"target": "http://127.0.0.1:8797/", "lag_secs": null, "last_error": null,
-                        "copied_objects": null, "restore": null}
+            "offsite": offsite
         });
         let mut st = from_store_v1(&v1);
         assert_eq!(st.map_epoch, 4);

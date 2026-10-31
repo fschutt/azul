@@ -73,45 +73,9 @@ impl Plan {
     }
 }
 
-/// What is wrong with one version's place in the copy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GapKind {
-    /// The object's file is not listed.
-    Missing,
-    /// The file is there but its sidecar is not: a restore would not find the object.
-    NoSidecar,
-    /// The bytes read back are not the version's (a short, long or changed file), or the
-    /// sidecar names another object.
-    Damaged(String),
-}
-
-/// One gap, as the status lists it. Paths in the copy carry no keys.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Gap {
-    pub path: String,
-    pub version: u64,
-    pub kind: GapKind,
-    /// Written again from this server; false when its bytes could not be read here (then it
-    /// stays listed, and the next pass tries again).
-    pub rewritten: bool,
-}
-
-/// One finished pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Summary {
-    pub started_at: i64,
-    pub done_at: i64,
-    /// Versions whose place in the copy was checked.
-    pub checked: u64,
-    /// Versions read back whole, and their bytes.
-    pub read_back: u64,
-    pub read_bytes: u64,
-    /// Gaps found, and how many of them were written again.
-    pub found: u64,
-    pub rewritten: u64,
-    /// The first [`MAX_LISTED`] gaps.
-    pub gaps: Vec<Gap>,
-}
+// One gap (its path, version, kind and whether it was written again), and one finished pass with
+// the first [`MAX_LISTED`] gaps: the admin documents' types, which the status shows as they are.
+pub use azlin_proto::admin_doc::{AuditGap as Gap, AuditPass as Summary, GapKind};
 
 /// Where the audit stands; part of [`CopyState`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,19 +428,10 @@ async fn check_one<S: Source + ?Sized>(
 }
 
 /// The audit's part of `/admin/status` `store_v1.offsite`.
-pub fn status(a: &AuditState) -> serde_json::Value {
-    json!({
-        "running": a.cursor.is_some(),
-        "checked": a.running.checked,
-        "last": a.last.as_ref().map(|l| json!({
-            "started_at": l.started_at,
-            "done_at": l.done_at,
-            "checked": l.checked,
-            "read_back": l.read_back,
-            "read_bytes": l.read_bytes,
-            "found": l.found,
-            "rewritten": l.rewritten,
-            "gaps": l.gaps,
-        })),
-    })
+pub fn status(a: &AuditState) -> azlin_proto::admin_doc::OffsiteAudit {
+    azlin_proto::admin_doc::OffsiteAudit {
+        running: a.cursor.is_some(),
+        checked: a.running.checked,
+        last: a.last.clone(),
+    }
 }

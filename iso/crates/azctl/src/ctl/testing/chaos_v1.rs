@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use azinit::s3d::health::FAKE_FILE;
 use azinit::s3d::store::shard::volume as shard_volume;
+use azlin_proto::admin_doc::{AuditPass, OffsiteStatus, RestoreState};
 use azlin_proto::disklife::burnin::MARKER_FILE;
 use azlin_proto::disklife::health::{DiskHealth, Identity, Protocol};
 use azlin_proto::disklife::monitor::Level;
@@ -5060,15 +5061,14 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
                 r.admin("/admin/offsite/restore", json!({})).await?;
                 let deadline = Instant::now() + Duration::from_secs(900);
                 loop {
-                    let st = r.status().await;
-                    let restore = st.offsite.and_then(|o| o.restore).unwrap_or_default();
-                    if restore["state"] == "done" {
-                        if let Some(e) = restore.get("error").filter(|e| !e.is_null()) {
-                            return Err(format!("the restore failed: {e}"));
-                        }
+                    let restore = restore_state(r).await?;
+                    if let RestoreState::Failed { error } = &restore {
+                        return Err(format!("the restore failed: {error}"));
+                    }
+                    if let Some(report) = restore.report() {
                         // as `offsite restore --wait` does: the devices take the older index
                         // as this restore, not as a rollback (V3)
-                        let buckets = crate::ctl::offsite::restored_buckets(&restore);
+                        let buckets = crate::ctl::offsite::restored_buckets(report);
                         let announced = crate::ctl::offsite::announce(
                             &r.dev().ctl(),
                             &buckets,
@@ -5078,12 +5078,12 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
                         .await
                         .map_err(|e| format!("the restore's announcement: {e:#}"))?;
                         return Ok(super::truncate(
-                            &format!("{restore}; announced {announced}"),
+                            &format!("{report:?}; announced {announced}"),
                             300,
                         ));
                     }
                     if Instant::now() > deadline {
-                        return Err(format!("the restore is not done after 900 s: {restore}"));
+                        return Err(format!("the restore is not done after 900 s: {restore:?}"));
                     }
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
@@ -5118,39 +5118,46 @@ async fn dav_damage(v: Value) -> Result<Vec<String>, String> {
     Ok(hit)
 }
 
-/// The last finished audit pass in the node's status, as `/admin/offsite` has it.
-async fn last_audit(r: &Run<'_>) -> Option<Value> {
-    let st = r.status().await;
-    st.offsite
-        .and_then(|o| o.audit)
-        .and_then(|a| a.get("last").cloned())
-        .filter(|l| !l.is_null())
+/// The node's `/admin/offsite`; an error when it does not answer or its answer does not read.
+async fn offsite_status(r: &Run<'_>) -> Result<OffsiteStatus, String> {
+    dh::admin_doc(&r.node, "/admin/offsite").await
+}
+
+/// The restore's state as the node reports it.
+async fn restore_state(r: &Run<'_>) -> Result<RestoreState, String> {
+    offsite_status(r).await.map(|o| o.restore)
+}
+
+/// The last finished audit pass, as `/admin/offsite` has it; None before the first.
+async fn last_audit(r: &Run<'_>) -> Result<Option<AuditPass>, String> {
+    Ok(offsite_status(r).await?.audit.and_then(|a| a.last))
 }
 
 /// Waits for an audit pass that ended after `after` and satisfies `ok`.
 async fn wait_audit(
     r: &Run<'_>,
     after: i64,
-    ok: impl Fn(&Value) -> bool,
+    ok: impl Fn(&AuditPass) -> bool,
     timeout: Duration,
 ) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
-    let mut seen = Value::Null;
+    let mut seen = String::from("none");
     loop {
-        if let Some(l) = last_audit(r).await {
-            let done = l["done_at"].as_i64().unwrap_or(0);
-            if done > after {
+        match last_audit(r).await {
+            Ok(Some(l)) if l.done_at > after => {
                 if ok(&l) {
-                    return Ok(super::truncate(&l.to_string(), 300));
+                    return Ok(super::truncate(&format!("{l:?}"), 300));
                 }
-                seen = l;
+                seen = format!("{l:?}");
             }
+            Ok(_) => {}
+            Err(e) => seen = e,
         }
         if Instant::now() > deadline {
             return Err(format!(
                 "no fitting audit within {} s; the last: {}",
                 timeout.as_secs(),
-                super::truncate(&seen.to_string(), 300)
+                super::truncate(&seen, 300)
             ));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -5218,14 +5225,12 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
                     r,
                     before,
                     |l| {
-                        let gaps = l["gaps"].as_array().cloned().unwrap_or_default();
                         // the copy's request paths carry the group's directory, the gaps do not
                         !hit.is_empty()
                             && hit.iter().all(|p| {
-                                gaps.iter().any(|g| {
-                                    g["path"].as_str().is_some_and(|gp| p.ends_with(gp))
-                                        && g["rewritten"].as_bool() == Some(true)
-                                })
+                                l.gaps
+                                    .iter()
+                                    .any(|g| p.ends_with(g.path.as_str()) && g.rewritten)
                             })
                     },
                     Duration::from_secs(300),
@@ -5236,27 +5241,24 @@ async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
     let again = azinit::util::now();
     suite
         .run("the next audit has nothing to write again", || {
-            wait_audit(
-                r,
-                again,
-                |l| l["rewritten"].as_u64() == Some(0),
-                Duration::from_secs(300),
-            )
+            wait_audit(r, again, |l| l.rewritten == 0, Duration::from_secs(300))
         })
         .await;
     lose_and_restore(r, suite).await;
     suite
         .run("the restore's failed list is empty", || async {
-            let st = r.status().await;
-            let restore = st.offsite.and_then(|o| o.restore).unwrap_or_default();
-            let failed = restore["failed"].as_array().map_or(0, Vec::len);
-            if failed == 0 {
-                Ok(format!("{} objects put back", restore["done"]))
-            } else {
-                Err(format!(
-                    "{failed} failed: {}",
-                    super::truncate(&restore["failed"].to_string(), 300)
-                ))
+            // a restore that did not end, or ended failed, has no list to be empty (K5-12)
+            match restore_state(r).await? {
+                RestoreState::Done(report) if report.failed.is_empty() => Ok(format!(
+                    "{} objects put back, {} kept",
+                    report.done, report.kept
+                )),
+                RestoreState::Done(report) => Err(format!(
+                    "{} failed: {}",
+                    report.failed.len(),
+                    super::truncate(&report.failed.join("; "), 300)
+                )),
+                other => Err(format!("the restore did not run to its end: {other:?}")),
             }
         })
         .await;
