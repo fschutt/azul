@@ -387,3 +387,52 @@ fn the_compaction_check_runs_off_the_runtime() {
         }
     }
 }
+
+/// K4-5: a compaction a restart interrupted was launched again at the first look, with no gate
+/// and no partners: it took the disk out with a group short (4 of 6 and below with one more
+/// disk away), and the R25 watch could not abort it. It now waits for the same gate as a new job.
+#[tokio::test]
+async fn k4_5_an_interrupted_compaction_resumes_only_through_the_gate() {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[2]).await;
+    let disk = s.placement(c.pg).disks[0];
+    // what the restart left: the disk's job file says running
+    let (dir, _) = s.store.paths(disk).unwrap();
+    save(&dir, &file(0, None)).unwrap();
+    // nothing surveyed yet: it waits, and the disk stays in
+    let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW);
+    assert_eq!(r.launched, Vec::<DiskId>::new());
+    assert!(
+        r.waiting
+            .iter()
+            .any(|(d, why)| *d == disk && why.contains("no survey")),
+        "{r:?}"
+    );
+    assert!(s.store.has_disk(disk));
+    assert!(s.engine.compaction(disk).is_none(), "launched anyway");
+    // surveyed with the group at 5 of 6: still waits
+    s.engine.pause(NOW + 3600);
+    s.pass(NOW).await;
+    let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW);
+    assert!(
+        r.waiting
+            .iter()
+            .any(|(d, why)| *d == disk && why.contains("below 6 of 6")),
+        "{r:?}"
+    );
+    assert!(s.store.has_disk(disk), "taken out with a group short");
+    assert_eq!(
+        load(&dir).map(|f| f.status),
+        Some(Status::Running),
+        "the job was dropped"
+    );
+    // repaired and surveyed again: it goes on
+    s.engine.resume();
+    s.pass(NOW + 30).await;
+    s.pass(NOW + 60).await;
+    let r = s.engine.resume_compactions(&s.store, &s.map, 1, NOW + 60);
+    assert_eq!(r.launched, vec![disk], "{r:?}");
+    let end = wait_end(&s, disk).await;
+    assert!(end.status.starts_with("done"), "{end:?}");
+}

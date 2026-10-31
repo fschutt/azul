@@ -245,6 +245,15 @@ impl Job {
     }
 }
 
+/// What [`PgEngine::resume_compactions`] did with the jobs a restart interrupted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Resumed {
+    /// Going on now.
+    pub launched: Vec<DiskId>,
+    /// Waiting for the gate, and why.
+    pub waiting: Vec<(DiskId, String)>,
+}
+
 /// The node's compactions: at most one runs at a time.
 #[derive(Default)]
 pub struct Jobs {
@@ -717,6 +726,11 @@ impl PgEngine {
         let (shard_dir, index_path) = store
             .paths(disk)
             .ok_or_else(|| format!("disk {disk} is not open on this server"))?;
+        // a job a restart interrupted on this disk goes on where it stood: a new one would forget
+        // its window's half-written volumes
+        if let Some(file) = load(&shard_dir).filter(|f| f.status == Status::Running) {
+            return Ok(self.launch(store, spec, shard_dir, index_path, file, partners));
+        }
         let stop_at = volume_numbers(&shard_dir)
             .map_err(|e| e.to_string())?
             .last()
@@ -739,8 +753,20 @@ impl PgEngine {
         Ok(self.launch(store, spec, shard_dir, index_path, file, partners))
     }
 
-    /// Resumes the compactions a restart interrupted (their file says running).
-    pub fn resume_compactions(self: &Arc<Self>, store: &Arc<ShardStore>) {
+    /// Resumes the compactions a restart interrupted (their file says running), each only once
+    /// [`PgEngine::may_compact`]'s gate allows it under `map`, as a new job, and with the gate's
+    /// partners for the watch (K4-5: a resumed job used to take the disk out with no check that
+    /// the groups were whole, and the R25 watch had no partners to abort it for). A job the gate
+    /// refuses stays in its file and waits; the disk serves meanwhile, the window it left is
+    /// settled when the job goes on.
+    pub fn resume_compactions(
+        self: &Arc<Self>,
+        store: &Arc<ShardStore>,
+        map: &ClusterMap,
+        me: ServerId,
+        now: i64,
+    ) -> Resumed {
+        let mut r = Resumed::default();
         for disk in store.disk_ids() {
             let (Some(spec), Some((shard_dir, index_path))) = (store.spec(disk), store.paths(disk))
             else {
@@ -749,21 +775,23 @@ impl PgEngine {
             let Some(file) = load(&shard_dir).filter(|f| f.status == Status::Running) else {
                 continue;
             };
-            crate::event!(
-                log::Level::Warn,
-                "compaction",
-                "disk {disk}: resuming the compaction a restart interrupted"
-            );
-            // the map is not at hand here: the watch knows this server's disks only
-            self.launch(
-                store.clone(),
-                spec,
-                shard_dir,
-                index_path,
-                file,
-                Partners::default(),
-            );
+            if self.compactions.running() == Some(disk) {
+                continue;
+            }
+            match self.compaction_gate(store, map, me, disk, now) {
+                Ok(partners) => {
+                    crate::event!(
+                        log::Level::Warn,
+                        "compaction",
+                        "disk {disk}: resuming the compaction a restart interrupted"
+                    );
+                    self.launch(store.clone(), spec, shard_dir, index_path, file, partners);
+                    r.launched.push(disk);
+                }
+                Err(why) => r.waiting.push((disk, why)),
+            }
         }
+        r
     }
 
     fn launch(
@@ -1101,15 +1129,35 @@ fn night(node: &Node) -> Option<(u8, u8)> {
 /// Compactions at night: every 10 minutes inside the window, while users are idle and nothing
 /// else compacts, the disk with the most dead bytes in its sealed volumes (over 30 %) is started.
 pub async fn schedule_loop(node: Arc<Node>) {
-    let mut resumed = false;
+    // the jobs a restart interrupted go on first, once the gate allows them (K4-5); no new job
+    // starts before
+    let mut interrupted = true;
+    let mut said = String::new();
     loop {
-        tokio::time::sleep(Duration::from_secs(if resumed { 600 } else { 15 })).await;
+        tokio::time::sleep(Duration::from_secs(if interrupted { 30 } else { 600 })).await;
         let Some(svc) = node.shards.get() else {
             continue;
         };
-        if !resumed {
-            node.pg.resume_compactions(&svc.store);
-            resumed = true;
+        let Some(current) = node.control.map().and_then(|m| m.current()) else {
+            continue;
+        };
+        let Some(me) = my_server(&node) else {
+            continue;
+        };
+        if interrupted {
+            let (pg, store, cur, t) = (node.pg.clone(), svc.store.clone(), current.clone(), now());
+            let r = off_runtime(move || pg.resume_compactions(&store, &cur.map, me, t)).await;
+            let why: Vec<String> = r
+                .waiting
+                .iter()
+                .map(|(d, w)| format!("disk {d}: {w}"))
+                .collect();
+            let why = why.join("; ");
+            if !why.is_empty() && why != said {
+                log::info!(target: "azlin::compaction", "an interrupted compaction waits: {why}");
+            }
+            said = why;
+            interrupted = !r.waiting.is_empty();
             continue;
         }
         let t = now();
@@ -1119,12 +1167,6 @@ pub async fn schedule_loop(node: Arc<Node>) {
         if !azlin_proto::pghealth::in_window(t, from, to) || node.pg.budgets.active() {
             continue;
         }
-        let Some(current) = node.control.map().and_then(|m| m.current()) else {
-            continue;
-        };
-        let Some(me) = my_server(&node) else {
-            continue;
-        };
         let mut best: Option<(u64, DiskId)> = None;
         for disk in svc.store.serving_ids() {
             let Ok(vs) = svc.store.volumes(disk).await else {
