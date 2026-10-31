@@ -191,3 +191,9 @@ name = "token_webhooks"
 path = "fuzz_targets/token_webhooks.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "der_x509"
+path = "fuzz_targets/der_x509.rs"
+test = false
+doc = false
