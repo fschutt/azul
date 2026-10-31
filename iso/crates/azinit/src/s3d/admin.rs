@@ -402,7 +402,10 @@ impl AdminToken {
         self.rotate_at(new_sha256, crate::util::now()).await
     }
 
-    /// [`AdminToken::rotate`], the new token's life starting at `now`.
+    /// [`AdminToken::rotate`], the new token's life starting at `now`, and never before the
+    /// token it replaces took effect (a renewal may have taken effect at its signer's later
+    /// time): each token is taken after the one before, so a renewal signed for an older one
+    /// stays older than the token in effect, whichever clock signed it.
     pub async fn rotate_at(&self, new_sha256: &str, now: i64) -> Result<(), AdminError> {
         let _one_at_a_time = self.rotating.lock().await;
         let new = new_sha256.trim().to_ascii_lowercase();
@@ -410,6 +413,12 @@ impl AdminToken {
             let why = "sha256: the new token's SHA-256, 64 hex characters";
             return Err(AdminError::BadRequest(why.into()));
         }
+        let (before, known) = *self.set_at.read().unwrap_or_else(|p| p.into_inner());
+        let now = if known {
+            now.max(before.saturating_add(1))
+        } else {
+            now
+        };
         let req = ConfigRequest {
             id: request_id(),
             admin_token_sha256: Some(new.clone()),
@@ -464,7 +473,10 @@ impl AdminToken {
         if let Err(why) = trust.check_row(&msg, Some(renewal.sig.as_str()), now, overlap) {
             return refused(&why);
         }
-        self.rotate_at(&new, now).await
+        // the renewed token takes effect no earlier than its signed time: a signer whose clock
+        // runs ahead of this node's (up to the skew allowed) leaves the token in effect, and
+        // every later one, after it, so the same renewal sent again stays refused
+        self.rotate_at(&new, now.max(renewal.at)).await
     }
 
     /// Writes this run's start as the token's into node.toml when node.toml had none (a node.toml
@@ -948,6 +960,52 @@ mod tests {
             admin.check(Some("later"), now + 131),
             Check::Allowed { .. }
         ));
+    }
+
+    /// TESTREVIEW27 (report 5): the replay check compared the renewal's signed time with the
+    /// token's start, which is this node's clock. A signer whose clock ran ahead (up to the 600 s
+    /// allowed) signed a renewal later than a rotation that followed it here, and the same
+    /// renewal sent again brought the older token back. The renewed token takes effect at its
+    /// signed time and every later one after it, so the replay is refused and the newer token
+    /// stays.
+    #[tokio::test]
+    async fn a_renewal_signed_by_a_clock_ahead_and_sent_again_after_a_rotation_is_refused() {
+        use azlin_proto::admin_token::{renewal_message, Renewal};
+        use azlin_proto::master::{evaluate, MasterKey, Pin};
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let admin = AdminToken::with_lifetime(
+            Some(hash("old")),
+            Some(0),
+            10_000,
+            0,
+            Persist::File(p.clone()),
+        );
+        let master = MasterKey::generate(1);
+        let trust = evaluate(&[Pin::parse_anchor(&master.anchor()).unwrap()], &[], &[]);
+        let now = 50_000;
+        let renewed = hash("renewed");
+        // the signer's clock is 300 s ahead of this node's
+        let ahead = Renewal {
+            at: now + 300,
+            sig: master.sign_row(&renewal_message(3, &renewed, now + 300)),
+        };
+        admin
+            .renew(&renewed, &ahead, 3, &trust, 0, now)
+            .await
+            .unwrap();
+        admin.rotate_at(&hash("newer"), now + 60).await.unwrap();
+        let replay = admin.renew(&renewed, &ahead, 3, &trust, 0, now + 120).await;
+        assert!(
+            replay.is_err(),
+            "the renewal signed ahead and sent again brought the older token back"
+        );
+        assert!(matches!(
+            admin.check(Some("newer"), now + 121),
+            Check::Allowed { .. }
+        ));
+        assert_eq!(admin.check(Some("renewed"), now + 121), Check::Refused);
+        assert_eq!(read(&p).admin_token_sha256, Some(hash("newer")));
     }
 
     #[test]
