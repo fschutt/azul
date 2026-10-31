@@ -293,12 +293,10 @@ pub fn node_token_source(has_platform: bool, has_seed: bool) -> Result<TokenSour
 }
 
 /// Whether `url` is a local sqld (the dev environment, the local stack): only there does the
-/// environment's JWT seed mint tokens anyone accepts. Turso Cloud accepts only its own.
+/// environment's JWT seed mint tokens anyone accepts. Turso Cloud accepts only its own. Decided by
+/// the host alone: `tls=0` on a remote host makes no local sqld (K10).
 pub fn local_sqld(url: Option<&str>) -> bool {
     let Some(url) = url else { return false };
-    if url.contains("tls=0") {
-        return true;
-    }
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let host = rest.split(['/', ':', '?']).next().unwrap_or("");
     matches!(host, "127.0.0.1" | "localhost" | "10.0.2.2" | "::1")

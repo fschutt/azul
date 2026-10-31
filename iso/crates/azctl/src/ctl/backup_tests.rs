@@ -274,7 +274,7 @@ impl azlin_proto::hrana::HttpPost for Direct {
         Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let path = url.trim_start_matches("http://local");
+            let path = url.trim_start_matches("http://db.test");
             let r = self.0.handle("POST", path, None, &body);
             Ok((r.status, r.body))
         })
@@ -316,7 +316,7 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
         let db = crate::localdb::Standin::open(Some(&dir.path().join(name)), None).unwrap();
         Client::new(
             Capped(Direct(std::sync::Arc::new(db))),
-            "http://local",
+            "http://db.test",
             None,
         )
     };
@@ -362,7 +362,7 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
 /// A Turso stand-in kept in `dir`, and its client.
 fn turso_in(dir: &std::path::Path) -> Client<Direct> {
     let db = crate::localdb::Standin::open(Some(dir), None).unwrap();
-    Client::new(Direct(std::sync::Arc::new(db)), "http://local", None)
+    Client::new(Direct(std::sync::Arc::new(db)), "http://db.test", None)
 }
 
 /// The control plane's schema (control.sql and tax.sql, triggers and all) with rows of every
@@ -670,7 +670,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
     let standin = std::sync::Arc::new(
         crate::localdb::Standin::open(Some(&dir.path().join("t")), None).unwrap(),
     );
-    let plain = Client::new(Direct(standin.clone()), "http://local", None);
+    let plain = Client::new(Direct(standin.clone()), "http://db.test", None);
     for sql in [
         "create table aparent(id integer primary key, note text)",
         "create table zchild(id integer primary key, parent integer not null references aparent(id))",
@@ -688,7 +688,7 @@ async fn an_export_taken_while_rows_are_written_restores_with_every_foreign_key_
             then,
             fired: std::sync::Arc::default(),
         };
-        Client::new(http, "http://local", None)
+        Client::new(http, "http://db.test", None)
     };
     let made_at = 1_790_000_000;
     let rows_of = |ex: &Export, table: &str| -> usize {

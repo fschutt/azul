@@ -424,13 +424,16 @@ pub trait HttpPost: 'static {
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + 'a>>;
 }
 
-/// `libsql://host` -> `https://host`; `?tls=0` -> `http://`.
+/// `libsql://host` -> `https://host`; `?tls=0` or `http://` -> `http://`, for a host
+/// [`plaintext_ok`] only: any other host gets TLS whatever the URL says, so the bearer token
+/// never crosses a network in the clear (ARCH27 K10: `tls=0` anywhere once meant plaintext to any
+/// host). A server without TLS there then fails the handshake before anything is sent.
 pub fn normalize_url(url: &str) -> String {
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url, None),
     };
-    let plain = query
+    let tls_off = query
         .map(|q| q.split('&').any(|kv| kv == "tls=0"))
         .unwrap_or(false);
     let base = base.trim_end_matches('/');
@@ -439,10 +442,36 @@ pub fn normalize_url(url: &str) -> String {
         .or_else(|| base.strip_prefix("https://"))
         .or_else(|| base.strip_prefix("http://"));
     match rest {
-        Some(host) if plain || base.starts_with("http://") => format!("http://{host}"),
-        Some(host) => format!("https://{host}"),
+        Some(rest) if (tls_off || base.starts_with("http://")) && plaintext_ok(url_host(rest)) => {
+            format!("http://{rest}")
+        }
+        Some(rest) => format!("https://{rest}"),
         None => base.to_string(),
     }
+}
+
+/// The host of `rest`, a URL after its scheme (`user@host:port/path`).
+fn url_host(rest: &str) -> &str {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    }
+}
+
+/// Whether `host` may be spoken to without TLS: this machine (a loopback address, `localhost`),
+/// a QEMU guest's view of it (`10.0.2.2`), and the names RFC 6761 keeps out of public DNS
+/// (`.localhost`, `.test`, `.invalid`: the tests' and the chaos scenarios' own resolvers).
+pub fn plaintext_ok(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let reserved = [".localhost", ".test", ".invalid"];
+    host == "localhost"
+        || host == "10.0.2.2"
+        || reserved.iter().any(|tld| host.ends_with(tld))
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The control database as seen by one caller (a node, `ctl`, the token server, the watcher).
@@ -1104,6 +1133,40 @@ mod tests {
         let never = format!("h.{}.s", crate::b64url(br#"{"iat":1,"id":"db"}"#));
         assert_eq!(jwt_exp(&never), None, "Turso's expiration=never has no exp");
         assert_eq!(jwt_exp("not a jwt"), None);
+    }
+
+    /// K10 (`tls=0`): plaintext only to this machine, the VMs' host and reserved test names; any
+    /// other host gets TLS whatever `?tls=0` or `http://` says.
+    #[test]
+    fn k10_tls_off_is_for_a_loopback_vm_or_test_host_only() {
+        for (url, want) in [
+            ("libsql://db.example.com?tls=0", "https://db.example.com"),
+            ("http://203.0.113.5:8080", "https://203.0.113.5:8080"),
+            (
+                "http://127.0.0.1@evil.example:80/",
+                "https://127.0.0.1@evil.example:80",
+            ),
+            (
+                "http://localhost.evil.example",
+                "https://localhost.evil.example",
+            ),
+            ("libsql://10.0.0.9:8080?tls=0", "https://10.0.0.9:8080"),
+            ("libsql://127.0.0.1:8080?tls=0", "http://127.0.0.1:8080"),
+            ("libsql://127.0.0.2:8080?tls=0", "http://127.0.0.2:8080"),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("libsql://10.0.2.2:8080?tls=0", "http://10.0.2.2:8080"),
+            (
+                "libsql://turso.dns-outage.test:8080?tls=0",
+                "http://turso.dns-outage.test:8080",
+            ),
+            ("http://turso.invalid", "http://turso.invalid"),
+        ] {
+            assert_eq!(normalize_url(url), want, "{url}");
+        }
+        assert!(!plaintext_ok(""));
+        assert!(!plaintext_ok("test"));
+        assert!(!plaintext_ok("example.com"));
     }
 
     #[test]

@@ -402,6 +402,18 @@ fn a_local_jwt_seed_counts_only_for_a_local_sqld() {
     assert!(!fleet::local_sqld(None));
 }
 
+/// K10: `tls=0` on a remote host makes no local sqld: the JWT seed mints nothing for it.
+#[test]
+fn k10_a_remote_host_with_tls_off_is_not_a_local_sqld() {
+    assert!(!fleet::local_sqld(Some(
+        "libsql://db.example.com:8080?tls=0"
+    )));
+    assert!(!fleet::local_sqld(Some(
+        "libsql://azlin-live-azlin.turso.io?tls=0"
+    )));
+    assert!(fleet::local_sqld(Some("libsql://127.0.0.1:8080?tls=0")));
+}
+
 // ---- the node's network ------------------------------------------------------------------------------
 
 #[test]

@@ -25,7 +25,7 @@ impl HttpPost for Direct {
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
         Box::pin(async move {
-            let path = url.trim_start_matches("http://local");
+            let path = url.trim_start_matches("http://db.test");
             let auth = bearer.map(|t| format!("Bearer {t}"));
             let r = self.0.handle("POST", path, auth.as_deref(), &body);
             Ok((r.status, r.body))
@@ -60,7 +60,7 @@ fn standin() -> Arc<Standin> {
 }
 
 fn client(db: &Arc<Standin>, token: Option<String>) -> Client<Direct> {
-    Client::new(Direct(db.clone()), "http://local", token)
+    Client::new(Direct(db.clone()), "http://db.test", token)
 }
 
 /// One raw pipeline through the handler: its status and its answer.
