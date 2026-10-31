@@ -1612,6 +1612,19 @@ impl Ctl {
         action: &str,
         detail: Option<&str>,
     ) -> anyhow::Result<()> {
+        self.rollout_log_with(actor, action, detail, &[]).await
+    }
+
+    /// [`Ctl::rollout_log`] with `with`, statements that hold only together with the audit row:
+    /// one transaction, so the page about an operator's grant never goes missing while its row
+    /// stands, and a page that does not go in takes the row (and the action) with it (ARCH27 C42).
+    pub async fn rollout_log_with(
+        &self,
+        actor: &str,
+        action: &str,
+        detail: Option<&str>,
+        with: &[Stmt],
+    ) -> anyhow::Result<()> {
         let key = super::audit::audit_key(&self.env)?;
         let who = super::drives::operator();
         let actor = if actor == "ctl" { who.as_str() } else { actor };
@@ -1634,19 +1647,34 @@ impl Ctl {
                 super::audit::pre_chain_digest(&super::audit::chain_rows(&before))
             }
         };
-        let stmts = super::audit::append_stmts(&key, login, &prev, now(), actor, action, detail);
+        let mut stmts =
+            super::audit::append_stmts(&key, login, &prev, now(), actor, action, detail);
+        stmts.extend_from_slice(with);
         self.client.transaction(&stmts).await?;
         Ok(())
     }
 
     /// A live action's audit row before it runs (M13): without the row, no action.
     pub async fn audit_first(&self, action: &str, detail: Option<&str>) -> anyhow::Result<()> {
-        self.rollout_log("ctl", action, detail).await.map_err(|e| {
-            super::out::err(
-                super::out::REFUSED,
-                format!("the audit trail did not take `{action}` ({e:#}): nothing was changed"),
-            )
-        })
+        self.audit_first_with(action, detail, &[]).await
+    }
+
+    /// [`Ctl::audit_first`] with statements that go in with the row or not at all
+    /// ([`Ctl::rollout_log_with`]).
+    pub async fn audit_first_with(
+        &self,
+        action: &str,
+        detail: Option<&str>,
+        with: &[Stmt],
+    ) -> anyhow::Result<()> {
+        self.rollout_log_with("ctl", action, detail, with)
+            .await
+            .map_err(|e| {
+                super::out::err(
+                    super::out::REFUSED,
+                    format!("the audit trail did not take `{action}` ({e:#}): nothing was changed"),
+                )
+            })
     }
 
     /// The `rollout_log` row of a change that is DONE: tried three times, and when Turso still

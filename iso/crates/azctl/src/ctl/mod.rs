@@ -3955,8 +3955,8 @@ async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()>
 /// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked
 /// once more in live, and its audit row written before it is made (not on the local stack). In
 /// live the watcher tells the operators about it (`operator-credential`, informational): an info
-/// event of the control plane beside the audit row, which names only the action (the bucket stays
-/// in the audit row). The watcher knows no environment, so only live writes the event.
+/// event of the control plane in the audit row's own transaction, which names only the action (the
+/// bucket stays in the audit row). The watcher knows no environment, so only live writes the event.
 async fn audited_grant(
     ctl: &Ctl,
     env: &str,
@@ -3977,21 +3977,20 @@ async fn audited_grant(
             "cancelled"
         );
     }
-    ctl.audit_first(action, Some(detail)).await?;
-    if kind.is_live() {
-        let event = azlin_proto::stmts::node_event(
+    // in live the page goes in with the audit row, one transaction (C42): no grant without both
+    let page: Vec<azlin_proto::hrana::Stmt> = if kind.is_live() {
+        vec![azlin_proto::stmts::node_event(
             0,
             azinit::util::now(),
             "info",
             azlin_proto::watcher::OPERATOR_CREDENTIAL_EVENT,
             action,
             1,
-        );
-        // the audit row holds the grant; a lost event only leaves the page out
-        if let Err(e) = ctl.client.execute_many(&[event]).await {
-            say!("warning: the operators are not paged about this {action} ({e:#}); the audit trail holds it");
-        }
-    }
+        )]
+    } else {
+        Vec::new()
+    };
+    ctl.audit_first_with(action, Some(detail), &page).await?;
     Ok(())
 }
 

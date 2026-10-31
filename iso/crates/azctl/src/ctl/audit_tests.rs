@@ -297,3 +297,58 @@ fn ctl_writes_a_chained_signed_trail_the_database_will_not_change() {
         assert!(audit_text(&d).contains("creds"));
     });
 }
+
+/// ARCH27 C42 (LEFTOVERS27): in live, the page about an operator's grant on a customer's bucket
+/// (`operator-credential`) was a second write after the audit row, best effort: a lost one left
+/// the grant made and nobody told. It now goes in with the audit row or neither does, and without
+/// the row nothing is granted.
+#[test]
+fn c42_the_page_about_an_operators_grant_goes_in_with_its_audit_row_or_neither_does() {
+    use azlin_proto::hrana::Stmt;
+    use azlin_proto::watcher::OPERATOR_CREDENTIAL_EVENT;
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let count = |sql: &'static str| {
+            let ctl = &ctl;
+            async move {
+                ctl.client
+                    .query(sql, vec![])
+                    .await
+                    .unwrap()
+                    .first()
+                    .map(|r| r.i64("n"))
+            }
+        };
+        let page =
+            azlin_proto::stmts::node_event(0, 1_000, "info", OPERATOR_CREDENTIAL_EVENT, "creds", 1);
+        ctl.audit_first_with("creds", Some("bucket d-1"), &[page])
+            .await
+            .unwrap();
+        assert_eq!(
+            count("select count(*) as n from rollout_log where action = 'creds'").await,
+            Some(1)
+        );
+        assert_eq!(
+            count("select count(*) as n from node_events where kind = 'operator_credential' and node_id = 0").await,
+            Some(1),
+            "the page beside its row"
+        );
+        assert_eq!(OPERATOR_CREDENTIAL_EVENT, "operator_credential");
+        // a page that does not go in: no audit row either, and the grant is refused
+        let lost = Stmt::new("insert into node_events(node_id) values(0)", vec![]);
+        let err = ctl
+            .audit_first_with("key-create", Some("bucket d-2"), &[lost])
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("nothing was changed"),
+            "{err:#}"
+        );
+        assert_eq!(
+            count("select count(*) as n from rollout_log where action = 'key-create'").await,
+            Some(0),
+            "the row went with the page"
+        );
+    });
+}
