@@ -144,6 +144,30 @@ async fn key_works(drive: &Value) -> Result<String, String> {
     Err(last)
 }
 
+/// Whether `drive`'s S3 key stops working within the nodes' poll (TESTREVIEW27 cli_dev.rs:276):
+/// a deleted test drive's key must be refused (403), not merely gone from `dev keys`.
+async fn key_refused(drive: &Value) -> Result<String, String> {
+    let s3 = azlin_proto::s3req::S3Client::with_static_keys(
+        drive["endpoint"].as_str().unwrap_or_default(),
+        drive["bucket"].as_str().unwrap_or_default(),
+        drive["access_key_id"].as_str().unwrap_or_default(),
+        drive["secret_access_key"].as_str().unwrap_or_default(),
+    );
+    let http = super::http_client();
+    let mut last = String::new();
+    // the nodes poll the control plane every few seconds in the dev environment
+    for _ in 0..60 {
+        let get = s3.get_object(azinit::util::now(), "cli-test.txt", None, vec![]);
+        match super::send(&http, get).await {
+            Ok((403, _, _)) => return Ok("its key is refused".into()),
+            Ok((status, _, _)) => last = format!("get: http {status}"),
+            Err(e) => last = format!("get: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(format!("the deleted drive's key still answers: {last}"))
+}
+
 /// The shared config `dev use-local` wrote: the local profile, the environment's token server,
 /// the look untouched.
 fn local_config(path: &Path, token: &str) -> Result<String, String> {
@@ -288,6 +312,11 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
             Some(d) => Err(format!("still listed: {d}")),
         },
     )
+    .await;
+    let refused = key_refused(&drive).await;
+    s.run("a deleted test drive's S3 key is refused", || async {
+        refused
+    })
     .await;
 
     // the shared Azlin config: a throwaway file, never the user's own
