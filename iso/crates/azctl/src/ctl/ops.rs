@@ -264,19 +264,12 @@ impl Ops {
             .ok_or_else(|| format!("{}: no nodes row", n.name))?;
         let (row, sig) = (rows::row_node(r), rows::row_sig(r));
         let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
-        if gens.is_empty() {
-            return AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey);
-        }
         // the public halves: reading a node's state unlocks no master
         let (newest, next) = self.ctl.master_pins();
         let pins: Vec<_> = newest.into_iter().chain(next).collect();
-        // the one check of a signed node row outside the nodes (RCONTROL17 RC22)
-        if !rowsig::node_signed_by_pins(&pins, &row, &sig) {
-            return Err(format!(
-                "{}: its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")",
-                n.name
-            ));
-        }
+        admin_row_trusted(&pins, !gens.is_empty(), &row, &sig).map_err(|why| {
+            format!("{}: {why}", n.name)
+        })?;
         AdminEndpoint::new(self.admin_url(&row), &row.sign_pubkey)
     }
 
@@ -2690,6 +2683,102 @@ pub fn trace_text(doc: &TraceDoc) -> String {
         out.push_str(&format!("nothing mentions {} (events are kept raw for 3 days; `azctl logs --since 30d --raw`)\n", doc.request_id));
     }
     out
+}
+
+/// Whether the admin token may go to a node whose `nodes` row is `row`, signed `sig`
+/// (AZLINSEC17 F10, RCONTROL17 RC22): the row must carry a signature of the keychain's token
+/// master (`pins`: its newest generation and an unfinished rotation's `-next`). Any row only on a
+/// fresh install, where neither the keychain holds a master nor Turso a generation. An emptied
+/// `master_generations` table does not switch the check off while the keychain holds a master
+/// (TESTREVIEW27 report 2: a Turso writer only had to delete those rows to collect the token).
+pub fn admin_row_trusted(
+    pins: &[azlin_proto::master::Pin],
+    generations_in_turso: bool,
+    row: &Node,
+    sig: &rowsig::RowSig,
+) -> Result<(), String> {
+    if pins.is_empty() && !generations_in_turso {
+        return Ok(());
+    }
+    if rowsig::node_signed_by_pins(pins, row, sig) {
+        return Ok(());
+    }
+    Err("its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")".into())
+}
+
+#[cfg(test)]
+mod admin_row_tests {
+    use super::*;
+    use azlin_proto::master::{MasterKey, Pin};
+
+    fn node() -> Node {
+        Node {
+            id: 3,
+            block_id: 1,
+            slot: 2,
+            name: "n3".into(),
+            sign_pubkey: "sign3".into(),
+            box_pubkey: "box3".into(),
+            cluster_addr: "10.0.0.3:7000".into(),
+            public_url: "http://10.0.0.3:9000".into(),
+            desired_release: None,
+            created_at: 1,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            profile: None,
+            datacenter: None,
+        }
+    }
+
+    fn signed(m: &MasterKey, n: &Node) -> rowsig::RowSig {
+        rowsig::RowSig {
+            sig: Some(m.sign_row(&rowsig::node_msg(n, 4))),
+            version: 4,
+        }
+    }
+
+    /// TESTREVIEW27 (report 2, K12): with no generation in Turso (the table emptied, or gone)
+    /// azctl skipped the row check and sent the admin token to whatever address and key the row
+    /// named, although the keychain held the token master. An unsigned or foreign-signed row is
+    /// refused now whenever the keychain holds a master; only a fresh install takes any row.
+    #[test]
+    fn an_emptied_generations_table_does_not_switch_off_the_row_check() {
+        let master = MasterKey::generate(1);
+        let pins = vec![Pin::parse_anchor(&master.anchor()).unwrap()];
+        let row = node();
+        let unsigned = rowsig::RowSig::default();
+        let foreign = signed(&MasterKey::generate(1), &row);
+        assert!(
+            admin_row_trusted(&pins, false, &row, &unsigned).is_err(),
+            "an unsigned row with the generations gone"
+        );
+        assert!(admin_row_trusted(&pins, false, &row, &foreign).is_err());
+        assert!(admin_row_trusted(&pins, true, &row, &unsigned).is_err());
+        assert!(admin_row_trusted(&pins, false, &row, &signed(&master, &row)).is_ok());
+        assert!(
+            admin_row_trusted(&[], false, &row, &unsigned).is_ok(),
+            "a fresh install"
+        );
+        assert!(
+            admin_row_trusted(&[], true, &row, &signed(&master, &row)).is_err(),
+            "generations in Turso and no master here: nothing to check against"
+        );
+    }
+
+    /// A row an unfinished rotation's next master signed counts (the keychain's `-next`).
+    #[test]
+    fn a_row_signed_by_token_master_next_is_accepted() {
+        let (old, next) = (MasterKey::generate(1), MasterKey::generate(2));
+        let pins = vec![
+            Pin::parse_anchor(&old.anchor()).unwrap(),
+            Pin::parse_anchor(&next.anchor()).unwrap(),
+        ];
+        let row = node();
+        assert!(admin_row_trusted(&pins, true, &row, &signed(&next, &row)).is_ok());
+        let only_old = &pins[..1];
+        assert!(admin_row_trusted(only_old, true, &row, &signed(&next, &row)).is_err());
+    }
 }
 
 #[cfg(test)]
