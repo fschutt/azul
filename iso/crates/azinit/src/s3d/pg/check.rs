@@ -10,6 +10,7 @@
 //! or the epoch its header names against the one the store recorded) is replaced at once (taken
 //! out, rebuilt from the chunk), so the check repairs what it finds; the report still names it.
 
+use azlin_proto::outcome;
 use azlin_proto::pghealth::{ChunkCheck, ShardSeen, ShardState};
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::receipt::Receipt;
@@ -29,11 +30,15 @@ pub const DEFAULT_SAMPLE: u32 = 20;
 
 /// What the metadata group knows about a chunk. It implements this once it runs here; until
 /// then the check compares nothing with the metadata and says so (`catalog_ok: null`).
+///
+/// Each answer is a [`outcome::Read`]: absent is a chunk no commit references, failed is metadata
+/// that did not read. The two never mix (K5-3: an unread chunk counted as an orphan was neither
+/// repaired nor paged).
 pub trait Catalog: Send + Sync {
     /// The chunk's length and BLAKE3 as the object's chunk list has them.
-    fn chunk(&self, chunk: &[u8; 16]) -> Option<(u32, [u8; 32])>;
+    fn chunk(&self, chunk: &[u8; 16]) -> outcome::Read<(u32, [u8; 32])>;
     /// The receipts the commit checked for the chunk.
-    fn receipts(&self, chunk: &[u8; 16]) -> Option<Vec<Receipt>>;
+    fn receipts(&self, chunk: &[u8; 16]) -> outcome::Read<Vec<Receipt>>;
 }
 
 /// `POST /admin/pg/check`'s body.
@@ -304,18 +309,28 @@ pub async fn check_chunk(
         return out;
     };
     if let Some(cat) = catalog {
-        out.catalog_ok = cat
-            .chunk(&chunk)
-            .map(|(len, hash)| len == c.chunk_len && hash == c.chunk_blake3);
+        // metadata that does not read confirms nothing: the check says so (red, with the reason
+        // in the log), never "no metadata to compare with"
+        let unread = |what: &str, e: &str| {
+            log::warn!(target: "azlin::pg_check", "chunk {}: its {what} in the metadata does not read: {e}", azlin_proto::hex(&chunk));
+            Some(false)
+        };
+        out.catalog_ok = match cat.chunk(&chunk) {
+            outcome::Read::Found((len, hash)) => Some(len == c.chunk_len && hash == c.chunk_blake3),
+            outcome::Read::Absent => None,
+            outcome::Read::Failed(e) => unread("chunk row", &e),
+        };
         // every shard read matches its receipt; a shard not read (a dead disk's) is the
         // repair's, counted as missing by `present`, not a receipt that fails
-        out.receipts_ok = cat.receipts(&chunk).map(|rs| {
-            rs.iter().all(|r| {
+        out.receipts_ok = match cat.receipts(&chunk) {
+            outcome::Read::Found(rs) => Some(rs.iter().all(|r| {
                 have.iter()
                     .filter(|(p, _)| *p == r.pos)
                     .all(|(_, b)| blake3::hash(b).as_bytes() == &r.blake3)
-            })
-        });
+            })),
+            outcome::Read::Absent => None,
+            outcome::Read::Failed(e) => unread("receipts", &e),
+        };
     }
     if have.len() < DATA_SHARDS {
         return out;

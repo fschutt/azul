@@ -1,0 +1,131 @@
+//! RF2 (ARCH27 K5): what the placement-group engine and its check do when the metadata does
+//! not read. A failed read is never "no commit references it".
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use azlin_proto::hwcheck::Level;
+use azlin_proto::outcome::Read;
+use azlin_proto::receipt::Receipt;
+
+use super::check::{Catalog, CheckRequest};
+use super::tests::{chunk, write, Stage0};
+use super::*;
+
+/// Later than any shard the tests write, so none counts as young.
+const NOW: i64 = 4_000_000_000;
+
+/// A metadata group whose rows for one chunk do not read (a meta.db I/O error, a row that does
+/// not decode). It counts the questions about that chunk: the proof the fault fired.
+struct Unreadable {
+    chunk: [u8; 16],
+    asked: AtomicU64,
+}
+
+impl Unreadable {
+    fn new(chunk: [u8; 16]) -> Arc<Unreadable> {
+        Arc::new(Unreadable {
+            chunk,
+            asked: AtomicU64::new(0),
+        })
+    }
+}
+
+impl Catalog for Unreadable {
+    fn chunk(&self, chunk: &[u8; 16]) -> Read<(u32, [u8; 32])> {
+        if *chunk != self.chunk {
+            return Read::Absent;
+        }
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Read::Failed("database disk image is malformed".into())
+    }
+
+    fn receipts(&self, chunk: &[u8; 16]) -> Read<Vec<Receipt>> {
+        if *chunk != self.chunk {
+            return Read::Absent;
+        }
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Read::Failed("database disk image is malformed".into())
+    }
+}
+
+/// K5-3: a chunk below 4 of 6 whose chunk row does not read is lost, named for the off-site
+/// repair and counted toward chunks-lost. Before the fix the failed read was `None`, the same as
+/// "no commit references it", and the chunk was counted as an orphan: no repair, no page.
+#[tokio::test]
+async fn k5_3_a_short_chunk_whose_metadata_does_not_read_is_lost_not_an_orphan() {
+    let s = Stage0::new();
+    let c = chunk(3);
+    // 3 of 6 shards: short
+    write(&s, &c, &[0, 1, 2]).await;
+    let cat = Unreadable::new(c.id);
+    s.engine.set_catalog(cat.clone());
+    let r = s.pass(NOW).await;
+    assert!(
+        cat.asked.load(Ordering::Relaxed) > 0,
+        "setup: the engine asked the metadata about the short chunk (the fault fired)"
+    );
+    let h = r
+        .healed
+        .iter()
+        .find(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.clone())
+        .expect("the short chunk's group was healed");
+    assert_eq!(h.orphans, 0, "K5-3: an unread chunk counted as an orphan");
+    assert_eq!(
+        h.lost, 1,
+        "K5-3: the unread short chunk is not counted lost"
+    );
+    assert_eq!(
+        r.lost,
+        vec![(c.pg, c.id)],
+        "K5-3: the unread short chunk is not named for the off-site repair"
+    );
+    assert_eq!(
+        s.engine.health().lost_chunks,
+        1,
+        "K5-3: the unread short chunk does not count toward chunks-lost"
+    );
+    assert!(
+        h.errors.iter().any(|e| e.contains("does not read")),
+        "the failed read is reported: {:?}",
+        h.errors
+    );
+}
+
+/// K5-3, the check's side: metadata that does not read confirms nothing. The chunk's check is
+/// red with `catalog_ok: false`, never `null` ("no metadata to compare with").
+#[tokio::test]
+async fn k5_3_the_check_of_a_chunk_whose_metadata_does_not_read_is_red() {
+    let s = Stage0::new();
+    let c = chunk(3);
+    write(&s, &c, &[]).await;
+    let cat = Unreadable::new(c.id);
+    let req = CheckRequest {
+        sample: None,
+        pg: Some(c.pg),
+        deep: false,
+    };
+    let (checks, _) = s
+        .engine
+        .check(
+            &s.members(),
+            s.map.clone(),
+            NOW,
+            &req,
+            Some(cat.as_ref() as &dyn Catalog),
+        )
+        .await;
+    assert!(
+        cat.asked.load(Ordering::Relaxed) >= 2,
+        "setup: the check asked the metadata for the chunk row and its receipts"
+    );
+    let one = checks.first().expect("the group's chunk was checked");
+    assert_eq!(
+        one.catalog_ok,
+        Some(false),
+        "K5-3: an unread chunk row passes"
+    );
+    assert_eq!(one.receipts_ok, Some(false), "K5-3: unread receipts pass");
+    assert_eq!(one.level(), Level::Red);
+}

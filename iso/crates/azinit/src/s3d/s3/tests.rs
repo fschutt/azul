@@ -1304,3 +1304,38 @@ fn an_index_commit_s_quota_is_never_past_its_line() {
     };
     assert_eq!(top.quota(enforce(7)), enforce(7));
 }
+
+/// K5-1: HeadBucket's usage proof is signed only over bytes that were read. Before the fix a
+/// meta.db read error made the drive's usage 0 (`held(..).unwrap_or(0)`), the node signed a proof
+/// of 0 bytes, and the token server let the drive move to a tier its data does not fit.
+#[test]
+fn k5_1_a_usage_that_does_not_read_signs_no_proof() {
+    use crate::s3d::meta::db::MetaDb;
+    use azlin_proto::outcome::Read;
+    let seed = azlin_proto::keys::Seed([7; 32]);
+    let db = MetaDb::open_memory().unwrap();
+    assert_eq!(db.held("drive-a"), Read::Found(0), "setup: an empty drive");
+    let retained = || db.retained("drive-a").required("retained");
+    let (held, proof) = owner_usage(
+        1,
+        "drive-a",
+        db.held("drive-a").required("held"),
+        retained(),
+        &seed,
+        100,
+    )
+    .expect("setup: a usage that reads is signed");
+    assert_eq!(held, 0);
+    assert!(!proof.is_empty());
+    db.break_table_for_test("parts");
+    let read = db.held("drive-a");
+    assert!(
+        read.is_failed(),
+        "setup: the broken table fails the read (the fault fired)"
+    );
+    let signed = owner_usage(1, "drive-a", read.required("held"), retained(), &seed, 100);
+    assert!(
+        signed.is_err(),
+        "K5-1: a usage proof was signed for a usage that did not read: {signed:?}"
+    );
+}

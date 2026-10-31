@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use azlin_proto::outcome::Read;
 use azlin_proto::raft::{
     Locator, RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
 };
@@ -513,7 +514,15 @@ pub async fn run(node: Arc<Node>) {
         }
         let slot = node.my_slot();
         let k = node.layout().k;
-        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        // unread: no verdict this round (read as 0, the repair would call itself finished and
+        // the heartbeat would say no work is left)
+        let total = match node.sm.lock().missing_bytes(slot) {
+            Read::Found(b) => b.max(0) as u64,
+            Read::Absent | Read::Failed(_) => {
+                log::warn!(target: "azlin::repair", "repair: the missing pieces' bytes do not read; tried again");
+                continue;
+            }
+        };
         let left = total.saturating_sub(lost_bytes);
         if left == 0 {
             if node.repair.running.load(Ordering::Relaxed) {
@@ -542,9 +551,10 @@ pub async fn run(node: Arc<Node>) {
                 continue;
             }
             let chunk = match node.sm.lock().chunk(&id) {
-                Ok(Some(c)) => c,
-                Ok(None) => continue,
-                Err(e) => {
+                Read::Found(c) => c,
+                Read::Absent => continue,
+                // unread: neither rebuilt nor counted lost on a doubt; the next pass reads it again
+                Read::Failed(e) => {
                     log::warn!(target: "azlin::repair", "repair: chunk {} does not read: {e}", azlin_proto::hex(&id));
                     continue;
                 }
@@ -623,7 +633,14 @@ pub async fn run(node: Arc<Node>) {
             );
         }
         cursor = next;
-        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        // unread: the bytes left stay as last counted, and no pass ends on a doubt
+        let total = match node.sm.lock().missing_bytes(slot) {
+            Read::Found(b) => b.max(0) as u64,
+            Read::Absent | Read::Failed(_) => {
+                log::warn!(target: "azlin::repair", "repair: the missing pieces' bytes do not read; tried again");
+                continue;
+            }
+        };
         let left = total.saturating_sub(lost_bytes);
         if cursor.is_none() {
             // the end of the table: a pass is over

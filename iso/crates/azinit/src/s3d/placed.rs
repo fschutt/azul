@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
+use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState};
 use azlin_proto::raft::{
@@ -231,6 +232,19 @@ pub fn track_down(
                 .map_or(now, |since| since.min(now))
         });
     }
+}
+
+/// The committed liveness table the leader judges the other servers with this round, and its
+/// maintenance flags. A table that does not read gives none, and the leader makes no report that
+/// round (K5-4): read as empty, a server in planned maintenance would be judged down, its
+/// Maintenance entry overwritten, and a rebuild started for a reboot.
+pub fn leader_view(
+    committed: Read<Vec<(Subject, Liveness)>>,
+) -> Result<(Vec<(Subject, Liveness)>, BTreeMap<u32, i64>), ReadFailed> {
+    // the table is a total: never absent; were it, no flags is what it holds
+    let table = committed.absent_is(Vec::new())?;
+    let flags = maintenance_flags(&table);
+    Ok((table, flags))
 }
 
 /// The leader's judgement of the other servers from whether they answered its pings: up, or down
@@ -1463,30 +1477,34 @@ impl MetaCatalog {
 }
 
 impl super::pg::check::Catalog for MetaCatalog {
-    fn chunk(&self, chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
-        let c = self.sm.lock().chunk(chunk).ok().flatten()?;
-        c.is_placed().then_some((c.len, c.blake3))
+    fn chunk(&self, chunk: &[u8; 16]) -> Read<(u32, [u8; 32])> {
+        match self.sm.lock().chunk(chunk) {
+            Read::Found(c) if c.is_placed() => Read::Found((c.len, c.blake3)),
+            // a row of the block store is no commit of a placement group
+            Read::Found(_) | Read::Absent => Read::Absent,
+            Read::Failed(e) => Read::Failed(e),
+        }
     }
 
-    fn receipts(&self, chunk: &[u8; 16]) -> Option<Vec<Receipt>> {
+    fn receipts(&self, chunk: &[u8; 16]) -> Read<Vec<Receipt>> {
         let db = self.sm.lock();
-        let c = db.chunk(chunk).ok().flatten()?;
-        let shards = db.chunk_shards(chunk).ok().flatten()?;
-        Some(
-            shards
-                .into_iter()
-                .map(|(pos, disk, blake3)| Receipt {
-                    epoch: c.epoch,
-                    bucket: 0,
-                    chunk: *chunk,
-                    pos,
-                    disk,
-                    len: c.piece_len,
-                    blake3,
-                    sig: [0; 64],
-                })
-                .collect(),
-        )
+        db.chunk(chunk).and_then(|c| {
+            db.chunk_shards(chunk).map(|shards| {
+                shards
+                    .into_iter()
+                    .map(|(pos, disk, blake3)| Receipt {
+                        epoch: c.epoch,
+                        bucket: 0,
+                        chunk: *chunk,
+                        pos,
+                        disk,
+                        len: c.piece_len,
+                        blake3,
+                        sig: [0; 64],
+                    })
+                    .collect()
+            })
+        })
     }
 }
 
@@ -1533,8 +1551,8 @@ pub(crate) trait LivenessSide: Sync {
     fn me(&self) -> Option<u32>;
     /// This server's disks and its own maintenance as it sees them at `t`.
     fn own(&self, map: &ClusterMap, me: u32, t: i64) -> Vec<(Subject, Liveness)>;
-    /// The group's committed liveness table.
-    fn committed(&self) -> Vec<(Subject, Liveness)>;
+    /// The group's committed liveness table; failed when it does not read (K5-4).
+    fn committed(&self) -> Read<Vec<(Subject, Liveness)>>;
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>);
     /// The start-up's mark that the first overlay is in.
     fn overlay_seen(&self);
@@ -1570,8 +1588,8 @@ impl LivenessSide for Node {
         own
     }
 
-    fn committed(&self) -> Vec<(Subject, Liveness)> {
-        self.sm.lock().liveness().unwrap_or_default()
+    fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
+        self.sm.lock().liveness()
     }
 
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
@@ -1635,8 +1653,14 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
     side.overlay_seen();
     let mut report = own.clone();
     if side.is_leader().await {
-        let table = side.committed();
-        let flags = maintenance_flags(&table);
+        // K5-4: an unread table is not an empty one (see leader_view)
+        let (table, flags) = match leader_view(side.committed()) {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); no report this round");
+                return;
+            }
+        };
         let others: Vec<u32> = cur
             .map
             .servers
@@ -1680,7 +1704,15 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
 /// The overlay the placement uses: the group's committed table, with this server's own disks
 /// (`own`) as it sees them this moment.
 fn install_overlay<S: LivenessSide + ?Sized>(side: &S, own: &[(Subject, Liveness)]) {
-    let committed = side.committed();
+    // unread: the overlay stays as it was (read as empty, every other server would look up)
+    let committed = match side.committed() {
+        Read::Found(l) => l,
+        Read::Absent => Vec::new(),
+        Read::Failed(e) => {
+            log::warn!(target: "azlin::liveness", "the liveness table does not read ({e}); the overlay stays as it was");
+            return;
+        }
+    };
     let mut overlay: Vec<(Subject, Liveness)> = committed
         .into_iter()
         .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))

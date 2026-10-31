@@ -1007,7 +1007,9 @@ pub async fn rollout(
                     statuses
                         .iter()
                         .find(|s| s.node_id == x.id)
-                        .map(|s| !s.ready || s.missing_pieces.unwrap_or(0) > 0)
+                        // K5-2: only a reported 0 is "nothing missing"; an unread count
+                        // (-1) or none keeps the gate closed
+                        .map(|s| !s.ready || !s.nothing_missing())
                         .unwrap_or(true)
                 })
                 .map(|x| x.name.clone())
@@ -1102,6 +1104,33 @@ pub async fn rollout(
 #[cfg(test)]
 mod tests {
     use super::trusted_keys_from;
+
+    /// K5-2: the rollout gate takes only a reported 0 as "nothing missing". A node whose meta.db
+    /// did not read reports -1 (unknown); before the fix it reported 0 and the gate opened, and a
+    /// count read as `unwrap_or(0)` here opened it for a node that reported nothing.
+    #[test]
+    fn k5_2_an_unknown_missing_count_keeps_the_rollout_gate_closed() {
+        use azlin_proto::control::{NodeStatus, MISSING_UNKNOWN};
+        let status = |missing: Option<i64>| NodeStatus {
+            node_id: 1,
+            ready: true,
+            missing_pieces: missing,
+            ..Default::default()
+        };
+        assert!(
+            status(Some(0)).nothing_missing(),
+            "setup: a whole node passes"
+        );
+        assert!(!status(Some(3)).nothing_missing());
+        assert!(
+            !status(Some(MISSING_UNKNOWN)).nothing_missing(),
+            "K5-2: an unread missing count opens the gate"
+        );
+        assert!(
+            !status(None).nothing_missing(),
+            "K5-2: a node that reported no count opens the gate"
+        );
+    }
 
     /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:
     /// a release-configured azctl that also trusted whatever key sits in its state directory

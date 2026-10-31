@@ -636,6 +636,56 @@ fn k1_2_the_map_state_writes_only_registry_files_in_the_state_home() {
     assert!(
         home.path().join(crate::s3d::map::MAP_FILE).exists(),
         "the map was not written: the check saw nothing"
+}
+
+/// K5-4: the leader judges the other servers with the maintenance flags of the committed liveness
+/// table. When the table does not read it judges nobody that round: read as empty, the server
+/// in maintenance below would be judged down (a rebuild for a reboot) and its flag overwritten.
+#[test]
+fn k5_4_an_unread_liveness_table_gives_the_leader_no_flags_to_judge_with() {
+    use crate::s3d::meta::db::MetaDb;
+    let m = map(3);
+    let until = 1000 + 1800;
+    let mut db = MetaDb::open_memory().unwrap();
+    let report = RaftRequest::Liveness {
+        reporter: 3,
+        at: 1000,
+        entries: vec![LiveFact::from((
+            Subject::Server(3),
+            Liveness::Maintenance { until },
+        ))],
+    };
+    assert_eq!(db.apply_for_test(1, &report), RaftResponse::Ok);
+    let (_, flags) = leader_view(db.liveness()).expect("setup: the table reads");
+    assert_eq!(
+        flags,
+        BTreeMap::from([(3u32, until)]),
+        "setup: the flag is committed"
+    );
+    db.break_table_for_test("liveness");
+    let read = db.liveness();
+    assert!(
+        read.is_failed(),
+        "setup: the broken table fails (the fault fired)"
+    );
+    assert!(
+        leader_view(read).is_err(),
+        "K5-4: an unread liveness table reads as no maintenance flags"
+    );
+    // what judging with no flags would have done: the server in maintenance judged down
+    let judged = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::from([(3u32, 1000)]),
+        &BTreeMap::new(),
+        1100,
+    );
+    assert!(
+        judged
+            .iter()
+            .any(|(s, l)| *s == Subject::Server(3) && matches!(l, Liveness::Down { .. })),
+        "setup: without its flag the server in maintenance is judged down: {judged:?}"
     );
 }
 
@@ -837,8 +887,8 @@ impl LivenessSide for FakeLiveness {
     fn own(&self, _map: &ClusterMap, _me: u32, _t: i64) -> Vec<(Subject, Liveness)> {
         self.own.clone()
     }
-    fn committed(&self) -> Vec<(Subject, Liveness)> {
-        self.committed.clone()
+    fn committed(&self) -> Read<Vec<(Subject, Liveness)>> {
+        Read::Found(self.committed.clone())
     }
     fn set_overlay(&self, overlay: Vec<(Subject, Liveness)>) {
         self.log.lock().unwrap().push("overlay");

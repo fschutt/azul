@@ -788,6 +788,19 @@ impl Heard {
     }
 }
 
+/// What a node's heartbeat says of its missing pieces when its meta.db did not read them (K5-2):
+/// unknown, as `/admin/status` shows it. Never 0: a 0 silenced the pieces-missing and repair-stuck
+/// pages and opened the rollout gate. The failure itself pages as `meta_corrupt`.
+pub const MISSING_UNKNOWN: i64 = -1;
+
+impl NodeStatus {
+    /// Whether the node reported that nothing is missing: only a reported 0. A count it could not
+    /// read ([`MISSING_UNKNOWN`]) or did not report is not "nothing" (K5-2).
+    pub fn nothing_missing(&self) -> bool {
+        self.missing_pieces == Some(0)
+    }
+}
+
 /// Everything a node reads from Turso, in one struct, written to `control-cache.json` (§4.6).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ControlSnapshot {

@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_proto::outcome::Read;
 use azlin_proto::release;
 
 use super::Node;
@@ -155,7 +156,11 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
     match rebuildable {
         Ok(Some(false)) => {}
         Ok(Some(true)) => {
-            let n = node.sm.lock().missing_count(None).unwrap_or(-1);
+            // the count is for the message only: the gate is already closed
+            let n = match node.sm.lock().missing_count(None) {
+                Read::Found(n) => n.to_string(),
+                Read::Absent | Read::Failed(_) => "an unknown number of".into(),
+            };
             return Err(format!(
                 "{n} missing piece(s) in the block, rebuildable ones among them"
             ));

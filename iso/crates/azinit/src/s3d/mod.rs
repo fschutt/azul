@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
+use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::raft::{
     ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
 };
@@ -344,42 +345,58 @@ impl Node {
             .collect()
     }
 
-    pub fn usage(&self, bucket: &str) -> (u64, u64) {
-        self.sm.lock().usage(bucket).unwrap_or((0, 0))
+    /// The bucket's stored bytes and objects (absent: it never stored anything).
+    pub fn usage(&self, bucket: &str) -> Read<(u64, u64)> {
+        self.sm.lock().usage(bucket)
     }
 
     /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
     /// unfinished uploads, and what shares that are no longer live store there (S14: a revoked
     /// or left share's bytes stay in the owner's folder and are the owner's).
-    pub fn held(&self, bucket: &str) -> u64 {
-        let own = self.sm.lock().held(bucket).unwrap_or(0);
-        own.saturating_add(self.orphaned_share_bytes(bucket))
+    ///
+    /// An error when meta.db does not read, never 0 (K5-1: a 0 signed a usage proof of 0 bytes
+    /// and let the drive move to a tier its data does not fit). Its callers answer 503.
+    pub fn held(&self, bucket: &str) -> Result<u64, ReadFailed> {
+        let own = self
+            .sm
+            .lock()
+            .held(bucket)
+            .required("the drive's stored bytes")?;
+        Ok(own.saturating_add(self.orphaned_share_bytes(bucket)?))
     }
 
     /// What an overwrite of `key` in `bucket` by `account` (a share, or none for the owner)
     /// frees: the stored size of the current version when it is charged there, else 0.
-    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> u64 {
+    pub fn charged_size(
+        &self,
+        bucket: &str,
+        key: &str,
+        account: Option<&str>,
+    ) -> Result<u64, ReadFailed> {
         self.sm
             .lock()
             .charged_size(bucket, key, account)
-            .unwrap_or(0)
+            .required("the size an overwrite frees")
     }
 
     /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
-    pub fn orphaned_share_bytes(&self, bucket: &str) -> u64 {
+    pub fn orphaned_share_bytes(&self, bucket: &str) -> Result<u64, ReadFailed> {
         orphaned_share_bytes_in(&self.sm.lock(), &self.control.get().snap, bucket)
     }
 
     /// What `bucket` retains past its quota (OD28, n25): its deleted and overwritten versions
     /// count toward the quota only beyond 1x of it; the leader's stamp and the front's early
     /// check take this much off.
-    pub fn retained_over(&self, bucket: &str) -> u64 {
+    pub fn retained_over(&self, bucket: &str) -> Result<u64, ReadFailed> {
         retained_over_in(&self.sm.lock(), &self.control.get().snap, bucket)
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
-    pub fn share_held(&self, bucket: &str, share: &str) -> u64 {
-        self.sm.lock().share_held(bucket, share).unwrap_or(0)
+    pub fn share_held(&self, bucket: &str, share: &str) -> Result<u64, ReadFailed> {
+        self.sm
+            .lock()
+            .share_held(bucket, share)
+            .required("the share's stored bytes")
     }
 
     pub fn uploads_list(
@@ -387,11 +404,11 @@ impl Node {
         bucket: &str,
         prefix: &str,
         max: usize,
-    ) -> Vec<(String, String, i64)> {
+    ) -> Result<Vec<(String, String, i64)>, ReadFailed> {
         self.sm
             .lock()
             .uploads(bucket, prefix, max)
-            .unwrap_or_default()
+            .map_err(|e| ReadFailed(format!("the drive's unfinished uploads: {e}")))
     }
 
     /// Deletes above 2,000 per bucket per 10 s (node_config `delete_rate_per_10s`) answer
@@ -582,11 +599,12 @@ impl Node {
             set: &self.marking,
             id: chunk_id,
         };
-        let chunk = self
-            .sm
-            .lock()
-            .chunk(&chunk_id)
-            .map_err(|e| ProposeError::Fatal(e.to_string()))?;
+        // unread: no mark on a doubt, it could leave the chunk below k
+        let chunk = match self.sm.lock().chunk(&chunk_id) {
+            Read::Found(c) => Some(c),
+            Read::Absent => None,
+            Read::Failed(e) => return Err(ProposeError::Fatal(e)),
+        };
         if let Some(c) = chunk {
             let k = self.layout().k;
             if !repair::mark_keeps_k(&c.pieces, slot, k) {
@@ -1628,20 +1646,27 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let meta_dir = meta_paths.dir.clone();
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
+    // an unread purge point is not "never purged": a meta.db behind it would be kept, and an
+    // empty start called a restore from the log with the purged entries gone
+    let purged = match log.purged_index() {
+        Read::Found(i) => Some(i),
+        Read::Absent => None,
+        Read::Failed(e) => anyhow::bail!("raft.db: the log's purge point does not read: {e}"),
+    };
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
     let (sm, opened) = meta::StateMachine::open_checked(
         &meta_dir.join("meta.db"),
         &meta_dir.join("snapshots"),
         snap_mirror.as_deref(),
-        log.purged_index(),
+        purged,
     )?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
-    if let Some(note) = meta::sm::replay_restores(&opened, log.purged_index()) {
+    if let Some(note) = meta::sm::replay_restores(&opened, purged) {
         crate::event!(log::Level::Warn, "meta_restored", "{note}");
     }
     // a snapshot damaged or lost on one device comes back from the other's copy
@@ -2884,13 +2909,14 @@ pub fn orphaned_share_bytes_in(
     db: &meta::db::MetaDb,
     snap: &azlin_proto::control::ControlSnapshot,
     bucket: &str,
-) -> u64 {
-    db.shares_of(bucket)
-        .unwrap_or_default()
+) -> Result<u64, ReadFailed> {
+    Ok(db
+        .shares_of(bucket)
+        .required("the shares' stored bytes")?
         .iter()
         .filter(|(id, _)| !snap.share_grant(id).is_some_and(|g| g.live()))
         .map(|(_, bytes)| *bytes)
-        .fold(0u64, u64::saturating_add)
+        .fold(0u64, u64::saturating_add))
 }
 
 /// What `bucket` retains past its quota (OD28): its deleted and overwritten versions count
@@ -2899,9 +2925,12 @@ pub fn retained_over_in(
     db: &meta::db::MetaDb,
     snap: &azlin_proto::control::ControlSnapshot,
     bucket: &str,
-) -> u64 {
+) -> Result<u64, ReadFailed> {
     let quota = snap.bucket(bucket).map_or(0, |b| b.quota_bytes);
-    meta::db::retained_over(quota, db.retained(bucket).unwrap_or(0))
+    let retained = db
+        .retained(bucket)
+        .required("the drive's retained versions")?;
+    Ok(meta::db::retained_over(quota, retained))
 }
 
 /// The leader's seal on an entry before its log (RF4), what `propose_local` runs over its own
@@ -2974,11 +3003,14 @@ pub fn seal_entry(
     }
     // the state machine leaves every share's bytes out of the owner's; those of a share that
     // is no longer live are the owner's again, so they come off the owner's quota here, and
-    // so does what the bucket retains past its quota (trash and versions, OD28)
-    let orphaned = req.quota_mut().map_or(0, |(bucket, _)| {
-        orphaned_share_bytes_in(v.db, v.snap, bucket)
-            .saturating_add(retained_over_in(v.db, v.snap, bucket))
-    });
+    // so does what the bucket retains past its quota (trash and versions, OD28); unread
+    // (K5-1), the stamp would count 0 where the drive holds bytes, so the entry is not logged
+    let orphaned = match req.quota_mut() {
+        Some((bucket, _)) => orphaned_share_bytes_in(v.db, v.snap, bucket)
+            .and_then(|o| Ok(o.saturating_add(retained_over_in(v.db, v.snap, bucket)?)))
+            .map_err(|e| SealRefusal::Failed(e.to_string()))?,
+        None => 0,
+    };
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
     // RF4: under its request id, with its proposer and the leader's time, once every node
     // of the group reads protocol 6; as it is before that (the release before applies it so)
@@ -3024,6 +3056,9 @@ where
 
 #[cfg(test)]
 mod quota_tests;
+
+#[cfg(test)]
+mod outcome_gate_tests;
 
 #[cfg(test)]
 #[path = "review27/node.rs"]
@@ -3761,9 +3796,9 @@ mod tests {
         let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
         let told = azlin_proto::usage::UsageProof::verify(&header, "drive-a", t, key_of).unwrap();
         assert_eq!((told.held, told.retained), (57, Some(gate)));
-        // the retained bytes do not read: no statement at all
+        // the retained bytes do not read: no statement at all (the front answers 503)
         db.conn.execute_batch("drop table objects").unwrap();
-        assert_eq!(s3::owner_usage_proof(&db, 7, "drive-a", 57, &seed, t), None);
+        assert!(s3::owner_usage_proof(&db, 7, "drive-a", 57, &seed, t).is_err());
     }
 
     #[test]

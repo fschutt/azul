@@ -111,7 +111,7 @@ fn the_parts_of_an_unfinished_upload_count_against_the_quota() {
     apply(&mut db, 2, create("u"));
     assert!(written(&apply(&mut db, 3, part("u", 1, 5 * MIB))));
     assert_eq!(
-        db.held(B).unwrap(),
+        db.held(B).required("held").unwrap(),
         Q - MIB,
         "the stored bytes and the part"
     );
@@ -132,7 +132,7 @@ fn the_parts_of_an_unfinished_upload_count_against_the_quota() {
     );
     // a part sent again replaces the earlier one: it is not counted twice
     assert!(written(&apply(&mut db, 7, part("u", 1, 5 * MIB))));
-    assert_eq!(db.held(B).unwrap(), Q - MIB);
+    assert_eq!(db.held(B).required("held").unwrap(), Q - MIB);
 }
 
 /// Two uploads that each fit alone and overflow together: the first part to apply lands, the
@@ -148,7 +148,7 @@ fn of_two_uploads_that_overflow_together_only_one_lands() {
         RaftResponse::QuotaExceeded
     );
     assert!(written(&apply(&mut db, 5, complete("a", &[1]))));
-    assert!(db.held(B).unwrap() <= Q);
+    assert!(db.held(B).required("held").unwrap() <= Q);
 }
 
 /// Two 1 MiB writes at 1.5 MiB below the quota: exactly one of them lands, whether they come as
@@ -184,10 +184,10 @@ fn a_completion_holds_its_parts_once_and_an_abort_frees_them() {
     assert!(written(&apply(&mut db, 3, part("u", 1, 5 * MIB))));
     assert!(written(&apply(&mut db, 4, part("u", 2, 5 * MIB))));
     assert!(written(&apply(&mut db, 5, part("u", 3, 5 * MIB))));
-    assert_eq!(db.held(B).unwrap(), Q - MIB);
+    assert_eq!(db.held(B).required("held").unwrap(), Q - MIB);
     assert!(written(&apply(&mut db, 6, complete("u", &[1, 2]))));
     assert_eq!(
-        db.held(B).unwrap(),
+        db.held(B).required("held").unwrap(),
         Q - 6 * MIB,
         "the left-out part went with the upload"
     );
@@ -203,7 +203,7 @@ fn a_completion_holds_its_parts_once_and_an_abort_frees_them() {
         at: 10,
     };
     assert_eq!(apply(&mut db, 10, abort), RaftResponse::Ok);
-    assert_eq!(db.held(B).unwrap(), Q - 6 * MIB);
+    assert_eq!(db.held(B).required("held").unwrap(), Q - 6 * MIB);
     assert!(written(&apply(&mut db, 11, put("small", 2 * MIB, quota()))));
 }
 
@@ -267,7 +267,7 @@ fn a_session_for_an_overwrite_holds_only_what_it_adds_over_the_version_it_replac
         2,
         put("fill", Q - 4 * MIB, quota())
     )));
-    assert_eq!(db.held(B).unwrap(), Q, "the drive is full");
+    assert_eq!(db.held(B).required("held").unwrap(), Q, "the drive is full");
     assert_eq!(
         apply(&mut db, 3, open_replacing(1, 4 * MIB, "index")),
         RaftResponse::Ok
@@ -323,7 +323,7 @@ fn a_share_s_parts_and_sessions_count_against_its_cap_not_the_owner_s_quota() {
         assert!(written(&r), "part {n}: {r:?}");
     }
     assert_eq!(
-        db.held(B).unwrap(),
+        db.held(B).required("held").unwrap(),
         Q - MIB,
         "the owner holds its own bytes only"
     );
@@ -347,7 +347,7 @@ fn a_share_s_parts_and_sessions_count_against_its_cap_not_the_owner_s_quota() {
     let done = apply(&mut db, 9, charged("s1", cap, complete("u", &[1, 2])));
     assert!(written(&done), "{done:?}");
     assert_eq!(db.share_usage(B, "s1").unwrap(), (10 * MIB, 1));
-    assert_eq!(db.held(B).unwrap(), Q - MIB);
+    assert_eq!(db.held(B).required("held").unwrap(), Q - MIB);
 }
 
 /// OD28 (n25): trash and versions do not count toward the quota during their retention, but
@@ -362,7 +362,7 @@ fn what_a_drive_retains_past_its_quota_counts_toward_it() {
         written(&apply(&mut db, 2, put("a", 40 * MIB, quota()))),
         "an overwrite: the old version is retained"
     );
-    assert_eq!(db.retained(B).unwrap(), 40 * MIB);
+    assert_eq!(db.retained(B).required("retained").unwrap(), 40 * MIB);
     apply(
         &mut db,
         3,
@@ -373,10 +373,10 @@ fn what_a_drive_retains_past_its_quota_counts_toward_it() {
             if_match: None,
         },
     );
-    assert_eq!(db.retained(B).unwrap(), 80 * MIB);
+    assert_eq!(db.retained(B).required("retained").unwrap(), 80 * MIB);
     let q = Q as i64;
     assert_eq!(
-        retained_over(q, db.retained(B).unwrap()),
+        retained_over(q, db.retained(B).required("retained").unwrap()),
         16 * MIB,
         "80 MiB retained against a 64 MiB quota"
     );
@@ -396,7 +396,11 @@ fn what_a_drive_retains_past_its_quota_counts_toward_it() {
             purge: vec![(B.into(), 11)],
         },
     );
-    assert_eq!(db.retained(B).unwrap(), 0, "the purge gives it back");
+    assert_eq!(
+        db.retained(B).required("retained").unwrap(),
+        0,
+        "the purge gives it back"
+    );
 }
 
 /// TESTREVIEW27 (new, quota_tests.rs:110), the state machine's half: a drive that retains 80 MiB

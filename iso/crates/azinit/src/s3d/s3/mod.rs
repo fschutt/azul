@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
+use azlin_proto::outcome::ReadFailed;
 use azlin_proto::raft::{
     ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, MAX_OBJECT_SIZE, MAX_PARTS,
     MAX_PUT_SIZE,
@@ -110,9 +111,9 @@ pub fn usage_proof(
 
 /// HeadBucket's statement for the drive's owner: `held` and the retained bytes of `bucket` in
 /// `db` as the write gate counts them ([`super::meta::db::MetaDb::retained`], what
-/// `Node::retained_over` weighs), signed; none when they do not read - a statement that
-/// under-counts them would let the drive move to a tier its trash and versions do not fit
-/// (TESTREVIEW27 mod.rs:3096).
+/// `Node::retained_over` weighs), signed; an error when they do not read, and the caller answers
+/// 503 - a statement that under-counts them would let the drive move to a tier its trash and
+/// versions do not fit (TESTREVIEW27 mod.rs:3096; K5-1, K1-3).
 pub fn owner_usage_proof(
     db: &super::meta::db::MetaDb,
     node_id: i64,
@@ -120,9 +121,11 @@ pub fn owner_usage_proof(
     held: u64,
     seed: &azlin_proto::keys::Seed,
     now: i64,
-) -> Option<String> {
-    let retained = db.retained(bucket).ok()?;
-    Some(usage_proof(node_id, bucket, held, retained, seed, now))
+) -> Result<String, ReadFailed> {
+    let retained = db
+        .retained(bucket)
+        .required("the drive's retained versions")?;
+    Ok(usage_proof(node_id, bucket, held, retained, seed, now))
 }
 
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
@@ -206,6 +209,15 @@ impl AzlinS3 {
         errors::from_node(e, &self.node.alt_endpoints(), &cx.rid)
     }
 
+    /// A metadata read an answer rests on failed (K5): 503, so the client tries again, maybe at
+    /// another node. Never an answer computed from a default (a usage of 0, a drive that fits).
+    fn unread(&self, cx: &Ctx, e: ReadFailed) -> S3Error {
+        self.node_err(
+            cx,
+            NodeError::Unavailable(format!("the metadata does not read: {e}")),
+        )
+    }
+
     /// A crash test's point on the commit path: the node ends here when a test armed it (with
     /// hooks on and nothing armed, one atomic load). Where the crash only returns an error (unit
     /// tests), a body not yet committed is given up as an abort would.
@@ -249,9 +261,19 @@ impl AzlinS3 {
         let Some(held) = held else {
             return Ok(None);
         };
-        // as the state machine counts the owner's bytes for the quota; unread: nothing fits
-        let stored_now = self.node.sm.lock().held(bucket).unwrap_or(u64::MAX);
-        let replaced = self.node.charged_size(bucket, key, None);
+        // as the state machine counts the owner's bytes for the quota; unread: 503, nothing is
+        // decided from a default
+        let stored_now = self
+            .node
+            .sm
+            .lock()
+            .held(bucket)
+            .required("the drive's stored bytes")
+            .map_err(|e| self.unread(cx, e))?;
+        let replaced = self
+            .node
+            .charged_size(bucket, key, None)
+            .map_err(|e| self.unread(cx, e))?;
         let fits = auth::index_put_fits(
             held.access,
             held.credential,
@@ -319,14 +341,24 @@ impl AzlinS3 {
         incoming: u64,
     ) -> S3Result<()> {
         let share = cx.caller.share();
-        let freed = replaces.map_or(0, |key| self.node.charged_size(bucket, key, share));
+        // every read below that fails answers 503: the early answer is never made from a 0
+        let freed = match replaces {
+            Some(key) => self
+                .node
+                .charged_size(bucket, key, share)
+                .map_err(|e| self.unread(cx, e))?,
+            None => 0,
+        };
         if let Some(share) = share {
             let st = self.node.control.get();
             let cap = st
                 .share_grant(share)
                 .filter(|g| g.writable())
                 .map_or(0, |g| g.cap_bytes.max(0) as u64);
-            let held = self.node.share_held(bucket, share);
+            let held = self
+                .node
+                .share_held(bucket, share)
+                .map_err(|e| self.unread(cx, e))?;
             if QuotaCheck::Enforce(StoredBytes(cap)).refuses(held, incoming, freed) {
                 return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
             }
@@ -336,7 +368,8 @@ impl AzlinS3 {
         let held = self
             .node
             .held(bucket)
-            .saturating_add(self.node.retained_over(bucket));
+            .and_then(|h| Ok(h.saturating_add(self.node.retained_over(bucket)?)))
+            .map_err(|e| self.unread(cx, e))?;
         if self.quota_of(bucket).refuses(held, incoming, freed) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
@@ -1616,19 +1649,26 @@ impl S3 for AzlinS3 {
         // drive.
         let bucket = req.input.bucket.to_string();
         let st = self.node.control.get();
+        // K5-1: a usage that does not read answers 503; no proof is signed for a 0 that was
+        // never counted
         let (used, quota, proof) = match cx.caller.share() {
             Some(share) => (
-                self.node.share_held(&bucket, share),
+                match self.node.share_held(&bucket, share) {
+                    Ok(h) => h,
+                    Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
+                },
                 st.share_grant(share).map_or(0, |g| g.cap_bytes),
                 None,
             ),
             None => {
-                let held = self.node.held(&bucket);
                 let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
                 let now = crate::util::now();
-                // the retained bytes as the write gate counts them; a read error signs nothing
-                // (a statement that under-counts them would let the drive move to a tier its
-                // trash and versions do not fit)
+                // the bytes held and the retained bytes as the write gate counts them; either
+                // unread signs nothing and answers 503 (K5-1, K1-3)
+                let held = match self.node.held(&bucket) {
+                    Ok(h) => h,
+                    Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
+                };
                 let proof = owner_usage_proof(
                     &self.node.sm.lock(),
                     node_id,
@@ -1637,6 +1677,10 @@ impl S3 for AzlinS3 {
                     &self.node.cfg.seed,
                     now,
                 );
+                let proof = match proof {
+                    Ok(p) => Some(p),
+                    Err(e) => return self.done(&cx, Err(self.unread(&cx, e))),
+                };
                 let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
                 (held, quota, proof)
             }
@@ -1957,7 +2001,10 @@ impl S3 for AzlinS3 {
             let prefix = input.prefix.clone().unwrap_or_default();
             self.prefix_in_scope(&cx, &prefix)?;
             let max = input.max_uploads.unwrap_or(1000).clamp(0, 1000) as usize;
-            let rows = self.node.uploads_list(&input.bucket, &prefix, max + 1);
+            let rows = self
+                .node
+                .uploads_list(&input.bucket, &prefix, max + 1)
+                .map_err(|e| self.unread(&cx, e))?;
             let truncated = rows.len() > max;
             let uploads: Vec<MultipartUpload> = rows
                 .iter()

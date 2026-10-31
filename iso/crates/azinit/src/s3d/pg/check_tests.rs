@@ -196,14 +196,19 @@ async fn a_wrong_shard_among_only_four_is_red_and_nothing_is_rewritten() {
 struct Known(Vec<([u8; 16], u32, [u8; 32])>);
 
 impl Catalog for Known {
-    fn chunk(&self, chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
-        self.0
-            .iter()
-            .find(|(id, _, _)| id == chunk)
-            .map(|(_, l, h)| (*l, *h))
+    fn chunk(&self, chunk: &[u8; 16]) -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
+        azlin_proto::outcome::Read::lookup(Ok::<_, String>(
+            self.0
+                .iter()
+                .find(|(id, _, _)| id == chunk)
+                .map(|(_, l, h)| (*l, *h)),
+        ))
     }
-    fn receipts(&self, _chunk: &[u8; 16]) -> Option<Vec<azlin_proto::receipt::Receipt>> {
-        None
+    fn receipts(
+        &self,
+        _chunk: &[u8; 16],
+    ) -> azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> {
+        azlin_proto::outcome::Read::Absent
     }
 }
 
@@ -298,11 +303,14 @@ async fn a_shard_whose_header_names_another_epoch_is_stale_and_replaced() {
 struct Receipted(Vec<azlin_proto::receipt::Receipt>);
 
 impl Catalog for Receipted {
-    fn chunk(&self, _chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
-        None
+    fn chunk(&self, _chunk: &[u8; 16]) -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
+        azlin_proto::outcome::Read::Absent
     }
-    fn receipts(&self, _chunk: &[u8; 16]) -> Option<Vec<azlin_proto::receipt::Receipt>> {
-        Some(self.0.clone())
+    fn receipts(
+        &self,
+        _chunk: &[u8; 16],
+    ) -> azlin_proto::outcome::Read<Vec<azlin_proto::receipt::Receipt>> {
+        azlin_proto::outcome::Read::Found(self.0.clone())
     }
 }
 

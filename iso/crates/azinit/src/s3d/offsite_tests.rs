@@ -367,8 +367,8 @@ struct Mem {
     index: Mutex<u64>,
     /// Versions whose bytes cannot be read now (a lost chunk): their stream breaks off.
     broken: Mutex<std::collections::BTreeSet<u64>>,
-    /// The metadata group's id ([`Source::group_id`]); none for a group from before the ids.
-    group: Mutex<Option<String>>,
+    /// The metadata group's id ([`Source::group_id`]); absent for a group from before the ids.
+    group: Mutex<Read<String>>,
     /// A key a client writes and deletes as a restore's write of it is about to commit (after
     /// the restore checked the key, before its commit applies: ST-34).
     before_commit: Mutex<Option<String>>,
@@ -394,7 +394,7 @@ impl Mem {
             snapshot: Mutex::new(None),
             index: Mutex::new(0),
             broken: Mutex::new(Default::default()),
-            group: Mutex::new(None),
+            group: Mutex::new(Read::Absent),
             before_commit: Mutex::new(None),
             during_download: Mutex::new(None),
             before_protocol_6: Mutex::new(false),
@@ -493,7 +493,7 @@ impl Source for Mem {
         self.snapshot.lock().unwrap().clone()
     }
 
-    fn group_id(&self) -> Option<String> {
+    fn group_id(&self) -> Read<String> {
         self.group.lock().unwrap().clone()
     }
 
@@ -1772,7 +1772,10 @@ fn a_fenced_server_neither_copies_nor_reports_a_missing_copy() {
 fn group_src(id: Option<&str>, from: u64) -> Mem {
     let m = Mem::new();
     *m.index.lock().unwrap() = from;
-    *m.group.lock().unwrap() = id.map(String::from);
+    *m.group.lock().unwrap() = match id {
+        Some(id) => Read::Found(id.into()),
+        None => Read::Absent,
+    };
     m
 }
 
@@ -1845,6 +1848,34 @@ async fn a_new_group_without_its_id_yet_copies_nothing() {
     let fresh = group_src(None, 0);
     assert!(open_group(&fresh, &c, None).await.unwrap().is_none());
     assert!(dav.lock().unwrap().files.is_empty());
+}
+
+/// K5-5: a group whose id does not read (meta.db fails) is not a group from before the ids. It
+/// copies nothing, and nothing goes into the copy's root, which belongs to those groups. Before the
+/// fix the failed read was `None`, and the group's versions were uploaded into the root.
+#[tokio::test]
+async fn k5_5_a_group_whose_id_does_not_read_copies_nothing_into_the_root() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = group_src(None, 500);
+    src.put("a", b"a group's write", 100);
+    *src.group.lock().unwrap() = Read::Failed("database disk image is malformed".into());
+    let opened = open_group(&src, &c, None).await;
+    let e = opened
+        .err()
+        .expect("K5-5: a group whose id does not read was opened");
+    assert!(e.contains("does not read"), "{e}");
+    assert!(
+        dav.lock().unwrap().files.is_empty(),
+        "K5-5: something was written into the copy"
+    );
+    // the same source with the id read as absent: the legacy root (the hazard the fix avoids)
+    *src.group.lock().unwrap() = Read::Absent;
+    let g = open_group(&src, &c, None)
+        .await
+        .unwrap()
+        .expect("a legacy group copies");
+    assert_eq!(g.dir, GroupDir::legacy(), "setup: absent is the root");
 }
 
 /// A copier whose directory holds another group's cursor (a mix-up, a hand-copied directory)
@@ -1958,7 +1989,7 @@ fn restore_from_starts_the_restore_at_the_named_group() {
 #[test]
 fn a_group_keeps_the_id_of_its_first_founding_entry() {
     let src = Mem::new();
-    assert_eq!(src.db.lock().unwrap().group_id(), None);
+    assert_eq!(src.db.lock().unwrap().group_id(), Read::Absent);
     src.apply(RaftRequest::FoundGroup {
         id: "1f2e3d4c5b6a7980".into(),
     });
@@ -1966,8 +1997,8 @@ fn a_group_keeps_the_id_of_its_first_founding_entry() {
         id: "ffffffffffffffff".into(),
     });
     assert_eq!(
-        src.db.lock().unwrap().group_id().as_deref(),
-        Some("1f2e3d4c5b6a7980")
+        src.db.lock().unwrap().group_id(),
+        Read::Found("1f2e3d4c5b6a7980".to_string())
     );
 }
 

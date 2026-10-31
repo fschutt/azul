@@ -45,6 +45,7 @@ use std::time::Duration;
 
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
+use azlin_proto::outcome::Read;
 use azlin_proto::raft::{
     ExemptReason, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, CHUNK_SIZE, MAX_OBJECT_SIZE,
     MAX_PARTS,
@@ -1160,7 +1161,13 @@ pub async fn open_group<S: Source + ?Sized>(
     root: &DavClient,
     local: Option<CopyState>,
 ) -> Result<Option<GroupCopy>, String> {
-    let id = src.group_id();
+    // K5-5: an id that does not read is no proof of a group from before the ids; read as
+    // absent, this group's versions went into the copy's root, which belongs to those groups
+    let id = match src.group_id() {
+        Read::Found(id) => Some(id),
+        Read::Absent => None,
+        Read::Failed(e) => return Err(format!("the metadata group's id does not read: {e}")),
+    };
     if id.is_none() && src.versions_after(&VersionCursor::default(), 1)?.is_empty() {
         return Ok(None);
     }
@@ -1478,9 +1485,10 @@ pub trait Source: Send + Sync {
     }
     /// The version's bytes.
     fn read(&self, meta: &ObjectMeta) -> BodyStream;
-    /// The metadata group's id from its founding entry; none for a group from before the ids.
-    fn group_id(&self) -> Option<String> {
-        None
+    /// The metadata group's id from its founding entry; absent for a group from before the ids,
+    /// failed when it does not read (never read as absent: K5-5).
+    fn group_id(&self) -> Read<String> {
+        Read::Absent
     }
     /// The share that wrote the version (S14); none for the bucket's owner.
     fn writer(&self, _row: &VersionRow) -> Result<Option<String>, String> {
@@ -1522,7 +1530,7 @@ impl Source for Node {
         self.sm.snapshot_index()
     }
 
-    fn group_id(&self) -> Option<String> {
+    fn group_id(&self) -> Read<String> {
         self.sm.lock().group_id()
     }
 
@@ -2274,7 +2282,15 @@ pub async fn copier_loop(node: Arc<Node>) {
         let since = *started.get_or_insert(t);
         // the group's founding entry may land after the copier's start: a state of another
         // group (or none) is put aside and the group's own copy opened anew
-        let gid = Source::group_id(&*node);
+        // unread (K5-5): no round; the state is kept, the next round reads again
+        let gid = match Source::group_id(&*node) {
+            Read::Found(id) => Some(id),
+            Read::Absent => None,
+            Read::Failed(e) => {
+                log::warn!(target: "azlin::offsite", "the metadata group's id does not read ({e}); no copy round");
+                continue;
+            }
+        };
         if st.as_ref().is_some_and(|s| s.group != gid) {
             st = None;
             group_dav = None;
@@ -2379,8 +2395,15 @@ pub async fn copier_loop(node: Arc<Node>) {
 /// one exists fail); a group that has its id already is left alone.
 pub async fn found_group(node: Arc<Node>) {
     for _ in 0..90 {
-        if Source::group_id(&*node).is_some() {
-            return;
+        match Source::group_id(&*node) {
+            Read::Found(_) => return,
+            Read::Absent => {}
+            // unread (K5-5): no founding entry beside an id that may be there; read again
+            Read::Failed(e) => {
+                log::warn!(target: "azlin::offsite", "the metadata group's id does not read ({e}); again in 2 s");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
         }
         let id = azlin_proto::hex(&azlin_proto::random_vec(8));
         match node
@@ -2405,7 +2428,11 @@ pub async fn found_group(node: Arc<Node>) {
 /// numbering. The root for a group from before the ids.
 async fn own_group(node: &Node, root: &DavClient) -> Result<DavClient, String> {
     let groups = copy_groups(root).await?;
-    let id = Source::group_id(node);
+    // unread (K5-5): no directory, never the root's numbering for this group's versions
+    let id = Source::group_id(node)
+        .map(Some)
+        .absent_is(None)
+        .map_err(|e| format!("the metadata group's id does not read: {e}"))?;
     Ok(root.at(&dir_for(&groups, id.as_deref()).dir))
 }
 
@@ -3416,7 +3443,11 @@ fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
     let share = s.writer.as_deref()?;
     let st = node.control.get();
     let grant = st.share_grant(share).filter(|g| g.writable())?;
-    let held = node.sm.lock().share_held(&s.bucket, share).ok()?;
+    // unread: the owner's, as for a share that is no longer live; the restore brings it back
+    let held = match node.sm.lock().share_held(&s.bucket, share) {
+        Read::Found(h) => h,
+        Read::Absent | Read::Failed(_) => return None,
+    };
     let cap = u64::try_from(grant.cap_bytes).unwrap_or(0);
     (held.saturating_add(s.size.get()) <= cap).then(|| share.to_string())
 }
@@ -3462,19 +3493,22 @@ pub async fn locate_object(
     let path = object_path(bucket, key, meta.version);
     // a server of this release copies into its group's directory, never into the root
     let (dir, present, detail) = match copy_groups(&root).await {
-        Ok(groups) => {
-            let id = Source::group_id(node);
-            let dir = dir_for(&groups, id.as_deref()).dir;
-            match root
-                .at(&dir)
-                .get(&path, Some((0, 0)), ByteSize::new(1))
-                .await
-            {
-                Ok(Some(_)) => (dir, Some(true), String::new()),
-                Ok(None) => (dir, Some(false), String::new()),
-                Err(e) => (dir, None, e.to_string()),
+        // unread (K5-5): not looked for, never looked for in the root's numbering
+        Ok(groups) => match Source::group_id(node).map(Some).absent_is(None) {
+            Ok(id) => {
+                let dir = dir_for(&groups, id.as_deref()).dir;
+                match root.at(&dir).get(&path, Some((0, 0)), ByteSize::new(1)).await {
+                    Ok(Some(_)) => (dir, Some(true), String::new()),
+                    Ok(None) => (dir, Some(false), String::new()),
+                    Err(e) => (dir, None, e.to_string()),
+                }
             }
-        }
+            Err(e) => (
+                String::new(),
+                None,
+                format!("the metadata group's id does not read: {e}"),
+            ),
+        },
         Err(e) => (String::new(), None, e),
     };
     Ok(json!({

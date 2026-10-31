@@ -95,7 +95,7 @@ fn a_placed_chunk_keeps_its_hash_and_epoch_through_meta_db() {
     assert_eq!(m.chunks[0].epoch, 7);
     assert_eq!(m.chunks[0].blake3, [1; 32]);
     assert!(m.chunks[0].pieces.is_empty());
-    let c = db.chunk(&m.chunks[0].id).unwrap().expect("the chunk row");
+    let c = db.chunk(&m.chunks[0].id).required("the chunk row").unwrap();
     assert_eq!(c, m.chunks[0]);
 }
 
@@ -190,7 +190,7 @@ fn an_open_session_holds_its_bytes_against_the_quota_until_it_commits() {
         RaftResponse::Written { .. }
     ));
     assert_eq!(db.reserved(B).unwrap(), 0, "the commit ends the hold");
-    assert_eq!(db.usage(B).unwrap(), (60, 1));
+    assert_eq!(db.usage(B).absent_is((0, 0)).unwrap(), (60, 1));
     assert_eq!(
         apply(&mut db, 4, open_session(3, 40, 12, quota(100))),
         RaftResponse::Ok
@@ -209,7 +209,7 @@ fn a_commit_repeated_with_the_same_session_gets_the_first_answer_and_no_new_vers
     let again = apply(&mut db, 3, commit(1, "k", 100, 12));
     assert_eq!(first, again);
     assert_eq!(db.versions(B, "k").unwrap().len(), 1);
-    assert_eq!(db.usage(B).unwrap(), (100, 1));
+    assert_eq!(db.usage(B).absent_is((0, 0)).unwrap(), (100, 1));
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn a_commit_that_fails_its_condition_ends_the_session_and_leaves_an_orphan() {
     assert_eq!(apply(&mut db, 4, req), RaftResponse::PreconditionFailed);
     assert_eq!(db.reserved(B).unwrap(), 0);
     assert!(db.orphans(10).unwrap().iter().any(|o| o.session == [2; 16]));
-    assert!(db.chunk(&chunks(2, 1, 100)[0].id).unwrap().is_none());
+    assert!(matches!(db.chunk(&chunks(2, 1, 100)[0].id), Read::Absent));
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_placed_chunk_whose_last_reference_goes_is_queued_for_its_placement_group() 
     let d = db.deletes(None, 10).unwrap();
     assert_eq!(d.len(), 1);
     assert_eq!((d[0].pg, d[0].chunk, d[0].at), (pg_of(&id), id, 100));
-    assert!(db.chunk(&id).unwrap().is_none());
+    assert!(matches!(db.chunk(&id), Read::Absent));
     let p = db.purges_after(0, 10).unwrap();
     assert_eq!(p.len(), 1, "the purge is logged for the off-site copy");
     assert_eq!((p[0].key.as_str(), p[0].version), ("k", 2));
@@ -601,7 +601,7 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
             61,
         ),
     );
-    let all = db.liveness().unwrap();
+    let all = db.liveness().required("liveness").unwrap();
     assert!(all.contains(&(Subject::Disk(3), down)));
     assert!(all.contains(&(Subject::Disk(4), Liveness::Up)));
     // server 2 reports again: it is alive, and disk 4 is no longer in its report
@@ -610,7 +610,7 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
         3,
         report(2, vec![(Subject::Disk(3), Liveness::Up)], 70),
     );
-    let all = db.liveness().unwrap();
+    let all = db.liveness().required("liveness").unwrap();
     assert!(all.contains(&(Subject::Disk(3), Liveness::Up)));
     assert!(!all.iter().any(|(s, _)| *s == Subject::Disk(4)));
     assert!(
@@ -629,16 +629,35 @@ fn drain_advice_is_kept_per_reporter_and_replaced_by_its_next_report() {
         at: 60,
         disks,
     };
-    assert!(db.drain_advice().unwrap().is_empty());
+    assert!(db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .is_empty());
     apply(&mut db, 1, advice(2, vec![4, 7]));
     apply(&mut db, 2, advice(3, vec![9]));
-    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    let all: Vec<u32> = db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .into_iter()
+        .collect();
     assert_eq!(all, [4, 7, 9]);
     apply(&mut db, 3, advice(2, vec![7]));
-    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    let all: Vec<u32> = db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .into_iter()
+        .collect();
     assert_eq!(all, [7, 9], "server 2 no longer advises disk 4");
     apply(&mut db, 4, advice(3, vec![]));
-    let all: Vec<u32> = db.drain_advice().unwrap().into_iter().collect();
+    let all: Vec<u32> = db
+        .drain_advice()
+        .required("drain advice")
+        .unwrap()
+        .into_iter()
+        .collect();
     assert_eq!(all, [7], "server 3 withdrew its advice");
 }
 
@@ -657,7 +676,7 @@ fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
         proof.shards = vec![(id, shards.clone())];
     }
     apply(&mut db, 2, req);
-    assert_eq!(db.chunk_shards(&id).unwrap(), Some(shards));
+    assert_eq!(db.chunk_shards(&id), Read::Found(shards));
     apply(
         &mut db,
         3,
@@ -666,7 +685,7 @@ fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
             at: 20,
         },
     );
-    assert_eq!(db.chunk_shards(&id).unwrap(), None);
+    assert_eq!(db.chunk_shards(&id), Read::Absent);
 }
 
 /// The PG engine names a lost chunk by its id; the off-site repair finds the object versions

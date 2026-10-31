@@ -426,7 +426,13 @@ async fn handle(h: &Arc<Host>, m: Msg) -> Msg {
         }
         Msg::Status => {
             let (missing, objects) = h.with_db(|db| {
-                let missing = db.missing_count(None).unwrap_or(-1);
+                let missing = match db.missing_count(None) {
+                    azlin_proto::outcome::Read::Found(n) => n,
+                    // unread: unknown, as the node reports it (K5-2)
+                    azlin_proto::outcome::Read::Absent | azlin_proto::outcome::Read::Failed(_) => {
+                        azlin_proto::control::MISSING_UNKNOWN
+                    }
+                };
                 let objects = db
                     .list(BUCKET, "", None, None, 1000)
                     .map(|l| {
@@ -1106,11 +1112,10 @@ pub fn run_seed(seed: u64, o: &SimOpts) -> SeedReport {
                         hosts[0].with_db(|db| {
                             ids.into_iter()
                                 .filter(|id| {
-                                    db.chunk(id)
-                                        .ok()
-                                        .flatten()
-                                        .map(|c| c.present() == n)
-                                        .unwrap_or(false)
+                                    matches!(
+                                        db.chunk(id),
+                                        azlin_proto::outcome::Read::Found(c) if c.present() == n
+                                    )
                                 })
                                 .collect()
                         })

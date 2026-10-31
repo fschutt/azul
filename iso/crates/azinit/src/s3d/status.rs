@@ -19,8 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::args;
+use azlin_proto::control::MISSING_UNKNOWN;
 use azlin_proto::hrana::Stmt;
 use azlin_proto::master::Pin;
+use azlin_proto::outcome::Read;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -181,13 +183,22 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     let (ready, reason) = node.is_ready();
     let st = node.control.get();
     let (used, total) = node.store.usage();
+    // shown as read: an unread count is MISSING_UNKNOWN (-1), an unread total null, never a 0
     let db = node.sm.lock();
-    let missing = db.missing_count(Some(node.my_slot())).unwrap_or(-1);
-    let missing_all = db.missing_count(None).unwrap_or(-1);
-    let (bytes, objects) = db.totals().unwrap_or((0, 0));
-    let garbage =
-        db.garbage_for_slot(node.my_slot()).unwrap_or(0) as u64 + node.store.garbage_bytes();
-    let tombstones = db.tombstone_count().unwrap_or(0);
+    let (missing, _) = reported_missing(db.missing_count(Some(node.my_slot())), 0);
+    let (missing_all, _) = reported_missing(db.missing_count(None), 0);
+    let (bytes, objects) = match db.totals() {
+        Read::Found((b, o)) => (json!(b), json!(o)),
+        Read::Absent | Read::Failed(_) => (serde_json::Value::Null, serde_json::Value::Null),
+    };
+    let garbage = match db.garbage_for_slot(node.my_slot()) {
+        Read::Found(g) => json!((g.max(0) as u64).saturating_add(node.store.garbage_bytes())),
+        Read::Absent | Read::Failed(_) => serde_json::Value::Null,
+    };
+    let tombstones = match db.tombstone_count() {
+        Read::Found(n) => json!(n),
+        Read::Absent | Read::Failed(_) => serde_json::Value::Null,
+    };
     drop(db);
     let mut v = json!({
         "node_id": node.node_id,
@@ -1507,24 +1518,39 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
         .collect()
 }
 
+/// What the heartbeat and `/admin/status` report as the missing pieces: meta.db's count plus
+/// `pg_short` (the placement groups short of shards), or [`MISSING_UNKNOWN`] and the reason when
+/// the count did not read (K5-2). Never 0 for a count nobody read: a 0 silenced the pieces-missing
+/// and repair-stuck pages and opened the rollout gate.
+pub(crate) fn reported_missing(read: Read<i64>, pg_short: i64) -> (i64, Option<String>) {
+    match read {
+        Read::Found(n) => (n.saturating_add(pg_short), None),
+        Read::Absent => (MISSING_UNKNOWN, Some("no count".into())),
+        Read::Failed(e) => (MISSING_UNKNOWN, Some(e)),
+    }
+}
+
 /// What the leader writes to `bucket_frozen` ([`frozen_stmts`]): `(bucket, its stored bytes now)`
 /// for each read-only bucket of `ours` it has not `recorded` yet, and the recorded ones that take
 /// writes again. A deleted bucket, one of another cluster and one whose bytes do not read are left
-/// alone. An owner's index commits on a read-only drive may go a fixed allowance past these bytes
-/// (s3 auth `index_commit`).
+/// alone (the record is written once: a 0 for an unread drive would hold its owner's index
+/// commits to 64 MiB). An owner's index commits on a read-only drive may go a fixed allowance past
+/// these bytes (s3 auth `index_commit`).
 pub(crate) fn frozen_changes(
     buckets: &[azlin_proto::control::Bucket],
     recorded: &std::collections::BTreeSet<String>,
     ours: impl Fn(&azlin_proto::control::Bucket) -> bool,
-    held: impl Fn(&str) -> Option<u64>,
+    held: impl Fn(&str) -> Read<u64>,
 ) -> (Vec<(String, u64)>, Vec<String>) {
     let mut record = Vec::new();
     let mut thawed = Vec::new();
     for b in buckets.iter().filter(|b| b.deleted_at.is_none() && ours(b)) {
         let known = recorded.contains(&b.name);
         if b.read_only && !known {
-            if let Some(bytes) = held(&b.name) {
-                record.push((b.name.clone(), bytes));
+            match held(&b.name) {
+                Read::Found(bytes) => record.push((b.name.clone(), bytes)),
+                // unread: left alone, the next heartbeat records it
+                Read::Absent | Read::Failed(_) => {}
             }
         } else if !b.read_only && known {
             thawed.push(b.name.clone());
@@ -1601,7 +1627,7 @@ fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<S
             &control.snap.buckets,
             &recorded,
             |b| key_of(b.block_id).is_some(),
-            |name| db.held(name).ok(),
+            |name| db.held(name),
         );
         let again: Vec<(String, u64)> = refrozen(
             &control.snap.buckets,
@@ -1611,7 +1637,11 @@ fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<S
             &kept,
         )
         .into_iter()
-        .filter_map(|name| db.held(&name).ok().map(|bytes| (name, bytes)))
+        // unread: left alone, the next heartbeat makes the record again
+        .filter_map(|name| match db.held(&name) {
+            Read::Found(bytes) => Some((name, bytes)),
+            Read::Absent | Read::Failed(_) => None,
+        })
         .collect();
         (record, thawed, again)
     };
@@ -1701,6 +1731,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut received_column_warned = false;
     let mut pg_column_warned = false;
     let mut frozen_table_warned = false;
+    // whether the unread missing count was told already (once per spell, as an event)
+    let mut meta_unread_told = false;
     let mut last_role = "";
     // the first report goes out as soon as the control plane answers, not an interval after the
     // start: until a node's first heartbeat, `azctl status` shows it down ("heartbeat never")
@@ -1733,7 +1765,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let mut missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
+        let missing_read = node.sm.lock().missing_count(Some(slot));
         // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
         // left.
         let mut bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
@@ -1741,11 +1773,24 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         // with shard disks, the placement-group engine's groups short of shards and its backlog
         // count too, so the repair-stuck alert and `azctl repair` see them
         let pg = node.shards.get().map(|_| node.pg.health());
+        let mut pg_short = 0i64;
         if let Some(h) = &pg {
-            let short = i64::try_from(h.histogram.below(6)).unwrap_or(i64::MAX);
-            missing = missing.saturating_add(short);
+            pg_short = i64::try_from(h.histogram.below(6)).unwrap_or(i64::MAX);
             bytes_left = bytes_left.saturating_add(i64::try_from(h.bytes_left).unwrap_or(i64::MAX));
             rate = rate.saturating_add(i64::try_from(h.rate).unwrap_or(i64::MAX));
+        }
+        let (missing, unread) = reported_missing(missing_read, pg_short);
+        match unread {
+            Some(e) if !meta_unread_told => {
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "meta.db does not read the missing pieces ({e}): the heartbeat reports them as unknown (-1), which keeps the rollout gate closed"
+                );
+                meta_unread_told = true;
+            }
+            Some(_) => {}
+            None => meta_unread_told = false,
         }
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
         let shard_disks = node
@@ -1830,19 +1875,33 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if m.state == openraft::ServerState::Leader && t - last_stats >= 300 {
             last_stats = t;
             let (req, err, p50, p99) = node.stats.take_window();
-            let (bytes, objects, garbage) = {
+            let stats = {
                 let db = node.sm.lock();
-                let (b, o) = db.totals().unwrap_or((0, 0));
-                let g: i64 = (0..node.layout().n() as u32)
-                    .map(|s| db.garbage_for_slot(s).unwrap_or(0))
-                    .sum();
-                (b, o, g)
+                db.totals()
+                    .required("the stored totals")
+                    .and_then(|(b, o)| {
+                        let mut g = 0i64;
+                        for s in 0..node.layout().n() as u32 {
+                            g = g.saturating_add(db.garbage_for_slot(s).required("the garbage")?);
+                        }
+                        Ok((b, o, g))
+                    })
             };
-            let block_id = node.control.get().block().map(|b| b.id).unwrap_or(0);
-            stmts.push(Stmt::new(
-                "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                args![block_id, t, bytes as i64, objects as i64, garbage, req as i64, err as i64, p50 as i64, p99 as i64],
-            ));
+            match stats {
+                Ok((bytes, objects, garbage)) => {
+                    let block_id = node.control.get().block().map(|b| b.id).unwrap_or(0);
+                    stmts.push(Stmt::new(
+                        "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                        args![block_id, t, bytes as i64, objects as i64, garbage, req as i64, err as i64, p50 as i64, p99 as i64],
+                    ));
+                }
+                // unread: no row this round (a row of 0s would break the growth series and the
+                // capacity ETA); the next heartbeat tries again
+                Err(e) => {
+                    log::warn!(target: "azlin::heartbeat", "block stats: meta.db does not read ({e}); none this round");
+                    last_stats = 0;
+                }
+            }
         }
         if m.state == openraft::ServerState::Leader && t - last_quota >= 3600 {
             last_quota = t;
@@ -2998,6 +3057,36 @@ mod tests {
     /// drops the record when the bucket takes writes again: an owner's index commits on the drive
     /// may go INDEX_ALLOWANCE past that (s3 auth `index_commit`). A bucket of another cluster, a
     /// deleted one or one whose usage it cannot read is left alone.
+    /// K5-2: the heartbeat's missing pieces come from meta.db. When the count does not read, the
+    /// report is MISSING_UNKNOWN (-1) with the reason, never 0: before the fix
+    /// `missing_count(..).unwrap_or(0)` reported 0, the pieces-missing and repair-stuck pages
+    /// stayed silent, and the rollout gate opened.
+    #[test]
+    fn k5_2_an_unread_missing_count_is_reported_unknown_never_0() {
+        use crate::s3d::meta::db::MetaDb;
+        let db = MetaDb::open_memory().unwrap();
+        assert_eq!(
+            reported_missing(db.missing_count(Some(0)), 2),
+            (2, None),
+            "setup: a count that reads, plus the short groups"
+        );
+        db.break_table_for_test("missing");
+        let read = db.missing_count(Some(0));
+        assert!(
+            read.is_failed(),
+            "setup: the broken table fails (the fault fired)"
+        );
+        let (missing, why) = reported_missing(read, 2);
+        assert_eq!(
+            missing, MISSING_UNKNOWN,
+            "K5-2: an unread count is reported as {missing}"
+        );
+        assert!(
+            why.is_some_and(|w| w.contains("missing")),
+            "the reason is kept for the event"
+        );
+    }
+
     #[test]
     fn the_leader_records_a_read_only_bucket_s_bytes_once_and_drops_them_when_it_writes_again() {
         use azlin_proto::control::{Bucket, ReadOnlyWhy};
@@ -3028,9 +3117,9 @@ mod tests {
         let recorded: std::collections::BTreeSet<String> =
             ["d-kept".to_string(), "d-paid".to_string()].into();
         let held = |name: &str| match name {
-            "d-unread" => None,
-            "d-new" => Some(900 << 20),
-            _ => Some(1),
+            "d-unread" => Read::Failed("database disk image is malformed".into()),
+            "d-new" => Read::Found(900 << 20),
+            _ => Read::Found(1),
         };
         let (record, drop) = frozen_changes(&buckets, &recorded, |b| b.block_id == 1, held);
         assert_eq!(record, vec![("d-new".to_string(), 900 << 20)]);

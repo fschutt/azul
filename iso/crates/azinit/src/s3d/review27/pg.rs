@@ -29,15 +29,15 @@ const NOW: i64 = 4_000_000_000;
 struct Committed(Vec<([u8; 16], u32, [u8; 32])>);
 
 impl check::Catalog for Committed {
-    fn chunk(&self, chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
-        self.0
-            .iter()
-            .find(|(id, _, _)| id == chunk)
-            .map(|(_, len, hash)| (*len, *hash))
+    fn chunk(&self, chunk: &[u8; 16]) -> azlin_proto::outcome::Read<(u32, [u8; 32])> {
+        match self.0.iter().find(|(id, _, _)| id == chunk) {
+            Some((_, len, hash)) => azlin_proto::outcome::Read::Found((*len, *hash)),
+            None => azlin_proto::outcome::Read::Absent,
+        }
     }
 
-    fn receipts(&self, _chunk: &[u8; 16]) -> Option<Vec<Receipt>> {
-        None
+    fn receipts(&self, _chunk: &[u8; 16]) -> azlin_proto::outcome::Read<Vec<Receipt>> {
+        azlin_proto::outcome::Read::Absent
     }
 }
 

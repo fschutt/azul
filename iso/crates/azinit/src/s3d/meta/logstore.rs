@@ -30,6 +30,8 @@ use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{LogId, StorageError, StorageIOError, Vote};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use azlin_proto::outcome::Read;
+
 use crate::s3d::raft::TypeConfig;
 
 type Entry = openraft::Entry<TypeConfig>;
@@ -814,10 +816,12 @@ impl LogStore {
         self.lock().kv(key)
     }
 
-    /// The last log index the log was purged up to (entries up to it are only in snapshots).
-    pub fn purged_index(&self) -> Option<u64> {
-        let b = self.get_kv("purged").ok().flatten()?;
-        dec::<LogId<u64>>(&b).ok().map(|l| l.index)
+    /// The last log index the log was purged up to (entries up to it are only in snapshots);
+    /// absent when it never was. Failed when it does not read or decode, never absent: "never
+    /// purged" keeps a meta.db that is behind the log and calls an empty start a restore.
+    pub fn purged_index(&self) -> Read<u64> {
+        Read::lookup(self.get_kv("purged"))
+            .and_then(|b| Read::total(dec::<LogId<u64>>(&b)).map(|l| l.index))
     }
 
     /// The copies for `/admin/status`: where each is, whether it was left out, its write count.
@@ -1329,10 +1333,27 @@ mod tests {
     fn the_log_tells_how_far_it_was_purged() {
         let dir = tempfile::tempdir().unwrap();
         let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
-        assert_eq!(log.purged_index(), None);
+        assert_eq!(log.purged_index(), Read::Absent);
         let id = LogId::new(openraft::CommittedLeaderId::new(1, 1), 40);
         log.set_kv("purged", &enc(&id).unwrap()).unwrap();
-        assert_eq!(log.purged_index(), Some(40));
+        assert_eq!(log.purged_index(), Read::Found(40));
+    }
+
+    /// K5 (ARCH27 PATTERN logstore.rs:819): a purge point that does not decode is failed, not
+    /// "never purged". Read as never purged, a meta.db behind the log was kept and an empty
+    /// start was called a restore from the log, with the purged entries gone.
+    #[test]
+    fn k5_a_purge_point_that_does_not_read_is_failed_not_never_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let id = LogId::new(openraft::CommittedLeaderId::new(1, 1), 40);
+        log.set_kv("purged", &enc(&id).unwrap()).unwrap();
+        assert_eq!(log.purged_index(), Read::Found(40), "setup: it reads");
+        log.set_kv("purged", &[0xff; 3]).unwrap();
+        assert!(
+            log.purged_index().is_failed(),
+            "K5: a purge point that does not decode reads as never purged"
+        );
     }
 
     #[test]

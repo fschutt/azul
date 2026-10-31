@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use azlin_proto::outcome::Read;
 use azlin_proto::pghealth::{
     eta_secs, order, DiskCondition, DiskHealth, Histogram, PgHealth, Priority, Task,
     AT_RISK_PAGE_SECS,
@@ -1168,6 +1169,8 @@ pub async fn run(node: Arc<Node>) {
     let mut wait = Duration::from_secs(30);
     // the drain advice this server's report last committed, and when
     let mut advice_sent: Option<(BTreeSet<DiskId>, i64)> = None;
+    // the servers' committed drain advice as last read
+    let mut shared: BTreeSet<DiskId> = BTreeSet::new();
     loop {
         // a read that took out a bad shard wakes the engine too
         let damaged = async {
@@ -1221,7 +1224,15 @@ pub async fn run(node: Arc<Node>) {
                 Err(e) => log::debug!(target: "azlin::liveness", "drain advice: {e}"),
             }
         }
-        let shared = node.sm.lock().drain_advice().unwrap_or_default();
+        match node.sm.lock().drain_advice() {
+            Read::Found(d) => shared = d,
+            Read::Absent => shared.clear(),
+            // unread: the advice read last stays, never forgotten (writers would place on the
+            // advised disks again)
+            Read::Failed(e) => {
+                log::warn!(target: "azlin::liveness", "the drain advice does not read ({e}); the last one read stays")
+            }
+        }
         let draining: BTreeSet<DiskId> = advised.union(&shared).copied().collect();
         node.pg.set_drain_advised(draining.clone());
         node.maps.set_draining(draining);
@@ -1465,6 +1476,9 @@ impl PgEngine {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod outcome_tests;
 
 #[cfg(test)]
 #[path = "../review27/pg.rs"]

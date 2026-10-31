@@ -17,6 +17,7 @@
 use std::path::Path;
 
 use azlin_proto::ingest::chunk_id;
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
@@ -448,14 +449,33 @@ impl MetaDb {
             .optional()?)
     }
 
-    /// The metadata group's id from its founding entry ([`RaftRequest::FoundGroup`]); none for a
-    /// group formed before the ids, whose off-site copy is the copy's root.
-    pub fn group_id(&self) -> Option<String> {
-        self.meta_get("group")
-            .ok()
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok())
-            .filter(|s| !s.is_empty())
+    /// The metadata group's id from its founding entry ([`RaftRequest::FoundGroup`]); absent for
+    /// a group formed before the ids, whose off-site copy is the copy's root. Failed when meta.db
+    /// does not read or the id does not decode (K5-5: read as absent, the copier opened the
+    /// legacy root and uploaded this group's versions there).
+    pub fn group_id(&self) -> Read<String> {
+        Read::lookup(self.meta_get("group")).and_then(|b| match String::from_utf8(b) {
+            Ok(s) if s.is_empty() => Read::Absent,
+            Ok(s) => Read::Found(s),
+            Err(e) => Read::Failed(format!("the group id: {e}")),
+        })
+    }
+
+    /// Tests: applies one entry in its own transaction.
+    #[cfg(test)]
+    pub(crate) fn apply_for_test(&mut self, index: u64, req: &RaftRequest) -> RaftResponse {
+        let tx = self.conn.transaction().expect("a transaction");
+        let r = MetaDb::apply(&tx, index, req).expect("the entry applies");
+        tx.commit().expect("the commit");
+        r
+    }
+
+    /// Tests: drops `table`, so every read that needs it fails as on a broken meta.db.
+    #[cfg(test)]
+    pub(crate) fn break_table_for_test(&self, table: &str) {
+        self.conn
+            .execute_batch(&format!("drop table {table}"))
+            .expect("drop the table");
     }
 
     pub fn meta_set(&self, key: &str, value: &[u8]) -> Result<()> {
@@ -1393,8 +1413,10 @@ impl MetaDb {
         Ok(found)
     }
 
-    pub fn chunk(&self, id: &[u8; 16]) -> Result<Option<ChunkRef>> {
-        load_chunk(&self.conn, id)
+    /// The chunk's row. A row that does not read or decode is [`Read::Failed`], never absent
+    /// (K5-3: an unread chunk below 4 of 6 was counted as an orphan, so no repair and no page).
+    pub fn chunk(&self, id: &[u8; 16]) -> Read<ChunkRef> {
+        Read::lookup(load_chunk(&self.conn, id))
     }
 
     // ---- placed writes ------------------------------------------------------------------------------
@@ -1651,7 +1673,11 @@ impl MetaDb {
 
     /// The disks the servers' disk monitors advise draining, as their reports committed them
     /// ([`RaftRequest::DrainAdvice`], R07).
-    pub fn drain_advice(&self) -> Result<std::collections::BTreeSet<u32>> {
+    pub fn drain_advice(&self) -> Read<std::collections::BTreeSet<u32>> {
+        Read::total(self.drain_advice_rows())
+    }
+
+    fn drain_advice_rows(&self) -> Result<std::collections::BTreeSet<u32>> {
         let mut st = self.conn.prepare("select disk from drain_advice")?;
         let disks = st
             .query_map([], |r| r.get::<_, i64>(0))?
@@ -1662,8 +1688,14 @@ impl MetaDb {
             .collect())
     }
 
-    /// The liveness overlay as the servers and the leader reported it.
-    pub fn liveness(&self) -> Result<Vec<(Subject, Liveness)>> {
+    /// The liveness overlay as the servers and the leader reported it. A table that does not
+    /// read is [`Read::Failed`], never an empty table (K5-4: every server would look up, and a
+    /// server in planned maintenance would be judged down).
+    pub fn liveness(&self) -> Read<Vec<(Subject, Liveness)>> {
+        Read::total(self.liveness_rows())
+    }
+
+    fn liveness_rows(&self) -> Result<Vec<(Subject, Liveness)>> {
         let mut st = self
             .conn
             .prepare("select state, kind, id from liveness order by kind, id")?;
@@ -1682,19 +1714,16 @@ impl MetaDb {
     }
 
     /// A placed chunk's acknowledged shards (position, disk, BLAKE3), as its commit recorded them.
-    pub fn chunk_shards(
-        &self,
-        id: &[u8; 16],
-    ) -> Result<Option<Vec<azlin_proto::ingest::ShardRecord>>> {
-        let b: Option<Vec<u8>> = self
+    pub fn chunk_shards(&self, id: &[u8; 16]) -> Read<Vec<azlin_proto::ingest::ShardRecord>> {
+        let b = self
             .conn
             .query_row(
                 "select shards from chunk_shards where chunk=?1",
                 params![&id[..]],
-                |r| r.get(0),
+                |r| r.get::<_, Vec<u8>>(0),
             )
-            .optional()?;
-        b.map(|b| dec(&b)).transpose()
+            .optional();
+        Read::lookup(b).and_then(|b| Read::total(dec::<Vec<azlin_proto::ingest::ShardRecord>>(&b)))
     }
 
     /// Purged versions after the purge log position `after`, oldest first.
@@ -1820,30 +1849,33 @@ impl MetaDb {
         Ok(Some(false))
     }
 
-    pub fn missing_count(&self, slot: Option<u32>) -> Result<i64> {
-        Ok(match slot {
+    ///
+    /// Failed when meta.db does not read, never 0 (K5-2: a 0 silenced the pieces-missing and
+    /// repair-stuck pages and opened the rollout gate).
+    pub fn missing_count(&self, slot: Option<u32>) -> Read<i64> {
+        Read::total(match slot {
             Some(s) => self.conn.query_row(
                 "select count(*) from missing where slot=?1",
                 params![s],
-                |r| r.get(0),
-            )?,
+                |r| r.get::<_, i64>(0),
+            ),
             None => self
                 .conn
-                .query_row("select count(*) from missing", [], |r| r.get(0))?,
+                .query_row("select count(*) from missing", [], |r| r.get::<_, i64>(0)),
         })
     }
 
     /// Bytes still to repair for a slot (sum of piece sizes).
-    pub fn missing_bytes(&self, slot: u32) -> Result<i64> {
-        Ok(self.conn.query_row("select coalesce(sum(chunks.piece_len), 0) from missing join chunks on chunks.id = missing.chunk_id where missing.slot=?1", params![slot], |r| r.get(0))?)
+    pub fn missing_bytes(&self, slot: u32) -> Read<i64> {
+        Read::total(self.conn.query_row("select coalesce(sum(chunks.piece_len), 0) from missing join chunks on chunks.id = missing.chunk_id where missing.slot=?1", params![slot], |r| r.get::<_, i64>(0)))
     }
 
-    pub fn garbage_for_slot(&self, slot: u32) -> Result<i64> {
-        Ok(self.conn.query_row(
+    pub fn garbage_for_slot(&self, slot: u32) -> Read<i64> {
+        Read::total(self.conn.query_row(
             "select coalesce(sum(bytes), 0) from garbage where slot=?1",
             params![slot],
-            |r| r.get(0),
-        )?)
+            |r| r.get::<_, i64>(0),
+        ))
     }
 
     /// What `share` stores in `bucket` (S14): bytes and objects.
@@ -1852,14 +1884,17 @@ impl MetaDb {
     }
 
     /// Every share that stores bytes in `bucket`, with its bytes.
-    pub fn shares_of(&self, bucket: &str) -> Result<Vec<(String, u64)>> {
-        let mut st = self.conn.prepare(
-            "select share, bytes from share_usage where bucket=?1 and bytes > 0 order by share",
-        )?;
-        let rows = st.query_map(params![bucket], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    pub fn shares_of(&self, bucket: &str) -> Read<Vec<(String, u64)>> {
+        let rows = || -> Result<Vec<(String, u64)>> {
+            let mut st = self.conn.prepare(
+                "select share, bytes from share_usage where bucket=?1 and bytes > 0 order by share",
+            )?;
+            let rows = st.query_map(params![bucket], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        };
+        Read::total(rows())
     }
 
     /// The bytes of `bucket` its owner's quota counts: all of them but the shares'.
@@ -1867,46 +1902,49 @@ impl MetaDb {
         owner_used_tx(&self.conn, bucket)
     }
 
-    pub fn usage(&self, bucket: &str) -> Result<(u64, u64)> {
-        let r: Option<(i64, i64)> = self
+    /// The bucket's stored bytes and objects; absent for a bucket that never stored anything.
+    pub fn usage(&self, bucket: &str) -> Read<(u64, u64)> {
+        let r = self
             .conn
             .query_row(
                 "select bytes, objects from bucket_usage where bucket=?1",
                 params![bucket],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )
-            .optional()?;
-        Ok(r.map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
-            .unwrap_or((0, 0)))
+            .optional();
+        Read::lookup(r).map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
     }
 
     /// What `bucket` retains: its deleted and overwritten versions not purged yet (OD28), summed
     /// over the `objects_retained` index (the bucket's retained rows only).
-    pub fn retained(&self, bucket: &str) -> Result<u64> {
-        let n: i64 = self.conn.query_row(
+    pub fn retained(&self, bucket: &str) -> Read<u64> {
+        let n = self.conn.query_row(
             "select coalesce(sum(size), 0) from objects where bucket=?1 and deleted_at is not null",
             params![bucket],
-            |r| r.get(0),
-        )?;
-        Ok(u64::try_from(n).unwrap_or(0))
+            |r| r.get::<_, i64>(0),
+        );
+        Read::total(n).map(|n| u64::try_from(n).unwrap_or(0))
     }
 
     /// What `bucket` holds against its owner's quota: the owner's stored bytes and the parts of
     /// its unfinished uploads (the S3 front's early answer; the state machine checks again when
     /// it applies).
-    pub fn held(&self, bucket: &str) -> Result<u64> {
-        held_tx(&self.conn, bucket, None, Skip::Nothing)
+    ///
+    /// Failed when meta.db does not read, never 0 (K5-1: a 0 signed a usage proof of 0 bytes, and
+    /// the drive moved to a tier its data does not fit).
+    pub fn held(&self, bucket: &str) -> Read<u64> {
+        Read::total(held_tx(&self.conn, bucket, None, Skip::Nothing))
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
-    pub fn share_held(&self, bucket: &str, share: &str) -> Result<u64> {
-        held_tx(&self.conn, bucket, Some(share), Skip::Nothing)
+    pub fn share_held(&self, bucket: &str, share: &str) -> Read<u64> {
+        Read::total(held_tx(&self.conn, bucket, Some(share), Skip::Nothing))
     }
 
     /// What an overwrite of `key` by `account` (a share, or none for the owner) frees: the size
     /// of the current version when it is charged there, else 0.
-    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> Result<u64> {
-        charged_size(&self.conn, bucket, key, account)
+    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> Read<u64> {
+        Read::total(charged_size(&self.conn, bucket, key, account))
     }
 
     /// The stored bytes of every bucket with data, at most `max` of them: the leader's hourly
@@ -1926,21 +1964,21 @@ impl MetaDb {
         Ok(out)
     }
 
-    pub fn totals(&self) -> Result<(u64, u64)> {
-        let r: (i64, i64) = self.conn.query_row(
+    pub fn totals(&self) -> Read<(u64, u64)> {
+        let r = self.conn.query_row(
             "select coalesce(sum(bytes),0), coalesce(sum(objects),0) from bucket_usage",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok((r.0.max(0) as u64, r.1.max(0) as u64))
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        );
+        Read::total(r).map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
     }
 
-    pub fn tombstone_count(&self) -> Result<i64> {
-        Ok(self.conn.query_row(
+    pub fn tombstone_count(&self) -> Read<i64> {
+        Read::total(self.conn.query_row(
             "select count(*) from objects where deleted_at is not null",
             [],
-            |r| r.get(0),
-        )?)
+            |r| r.get::<_, i64>(0),
+        ))
     }
 
     /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's
@@ -1967,7 +2005,9 @@ impl MetaDb {
         let mut out = Vec::new();
         for (_, b) in found {
             for id in dec::<Vec<[u8; 16]>>(&b)? {
-                let Some(c) = self.chunk(&id)? else { continue };
+                let Some(c) = load_chunk(&self.conn, &id)? else {
+                    continue;
+                };
                 let Some(loc) = c.pieces.get(slot as usize).and_then(|p| p.clone()) else {
                     continue;
                 };
@@ -2048,7 +2088,7 @@ impl MetaDb {
         for (bucket, key, version, blob, deleted_at) in rows {
             let mut chunks = Vec::new();
             for id in dec::<Vec<[u8; 16]>>(&blob)? {
-                if let Some(c) = self.chunk(&id)? {
+                if let Some(c) = load_chunk(&self.conn, &id)? {
                     chunks.push(c);
                 }
             }
@@ -3226,6 +3266,10 @@ mod page_tests;
 mod apply_golden_tests;
 
 #[cfg(test)]
+#[path = "db_outcome_tests.rs"]
+mod outcome_tests;
+
+#[cfg(test)]
 #[path = "../review27/meta_db.rs"]
 mod review27;
 
@@ -3520,7 +3564,7 @@ mod tests {
             RaftResponse::Error("bad slot".into())
         );
         assert_eq!(apply(&mut db, 3, relocate(2)), RaftResponse::Ok);
-        let pieces = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        let pieces = db.chunk(&id).required("the chunk row").unwrap().pieces;
         assert_eq!(pieces.len(), 3);
         assert_eq!(pieces[2], Some(moved.clone()));
         assert_eq!(pieces[0].as_ref().map(|l| l.disk.as_str()), Some("d0"));
@@ -3530,11 +3574,11 @@ mod tests {
         };
         assert_eq!(apply(&mut db, 4, cold(9)), RaftResponse::Ok);
         assert_eq!(
-            db.chunk(&id).unwrap().expect("the chunk row").pieces,
+            db.chunk(&id).required("the chunk row").unwrap().pieces,
             pieces
         );
         apply(&mut db, 5, cold(0));
-        let after = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        let after = db.chunk(&id).required("the chunk row").unwrap().pieces;
         assert_eq!(after[0], Some(moved));
         assert_eq!(after[1], pieces[1], "the other slots stay");
     }
@@ -3783,7 +3827,7 @@ mod tests {
             quota: ROOMY,
         };
         apply(&mut lost_db, 1, put);
-        assert_eq!(lost_db.missing_count(None).unwrap(), 2);
+        assert_eq!(lost_db.missing_count(None).required("count").unwrap(), 2);
         let open = lost_db.missing_rebuildable(2, 100).unwrap();
         assert_eq!(open, Some(false), "nothing the gate could wait for");
         // more rows than the scan reads and none rebuildable among them: unknown, the gate waits
@@ -3913,9 +3957,9 @@ mod tests {
         ));
         let cur = db.object("b", "k", false).unwrap().unwrap();
         assert_eq!(cur.etag, "e4");
-        assert_eq!(db.usage("b").unwrap(), (100, 1));
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (100, 1));
         assert_eq!(
-            db.missing_count(Some(2)).unwrap(),
+            db.missing_count(Some(2)).required("count").unwrap(),
             2,
             "slot 2 misses both chunks"
         );
@@ -3936,7 +3980,7 @@ mod tests {
         );
         assert!(db.object("b", "k", false).unwrap().is_none());
         assert!(db.object("b", "k", true).unwrap().is_some());
-        assert_eq!(db.usage("b").unwrap(), (0, 0));
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (0, 0));
         // retention: purge nothing before its time, everything after
         let ret = |before| RaftRequest::Retention {
             at: 100,
@@ -3951,7 +3995,7 @@ mod tests {
                 bytes: 0
             }
         );
-        assert_eq!(db.tombstone_count().unwrap(), 2);
+        assert_eq!(db.tombstone_count().required("count").unwrap(), 2);
         assert_eq!(
             apply(&mut db, 7, ret(1000)),
             RaftResponse::Purged {
@@ -3959,9 +4003,9 @@ mod tests {
                 bytes: 200
             }
         );
-        assert_eq!(db.tombstone_count().unwrap(), 0);
-        assert!(db.garbage_for_slot(0).unwrap() > 0);
-        assert_eq!(db.missing_count(None).unwrap(), 0);
+        assert_eq!(db.tombstone_count().required("count").unwrap(), 0);
+        assert!(db.garbage_for_slot(0).required("count").unwrap() > 0);
+        assert_eq!(db.missing_count(None).required("count").unwrap(), 0);
     }
 
     #[test]
@@ -4010,7 +4054,7 @@ mod tests {
             db.object("b", "new", false).unwrap().is_none(),
             "created after as_of: undone"
         );
-        assert_eq!(db.usage("b").unwrap(), (100, 1));
+        assert_eq!(db.usage("b").absent_is((0, 0)).unwrap(), (100, 1));
     }
 
     /// K8-8: leadership moves to a node whose clock is 100 s behind. It stamped its write by its
@@ -4181,10 +4225,10 @@ mod tests {
             },
         );
         assert!(
-            db.chunk(&[1; 16]).unwrap().is_some(),
+            matches!(db.chunk(&[1; 16]), Read::Found(_)),
             "the copy still references the chunk"
         );
-        assert_eq!(db.garbage_for_slot(0).unwrap(), 0);
+        assert_eq!(db.garbage_for_slot(0).required("count").unwrap(), 0);
         // quota ceiling
         let big = RaftRequest::Put {
             bucket: b.clone(),
@@ -4646,7 +4690,7 @@ mod tests {
             "the owner pays for its own only"
         );
         assert_eq!(
-            db.usage("b").unwrap(),
+            db.usage("b").absent_is((0, 0)).unwrap(),
             (400, 4),
             "the bucket holds everything"
         );

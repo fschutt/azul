@@ -20,6 +20,7 @@
     )
 )]
 
+use azlin_proto::outcome::Read;
 use azlin_proto::raft::{ChunkRef, Locator, UPLOAD_EXPIRY_SECS};
 use azlin_proto::s3req::S3Client;
 use bytes::Bytes;
@@ -177,7 +178,7 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                     continue;
                 };
                 // A row that does not read counts as present: never delete on a doubt.
-                let has_row = !matches!(db.chunk(&id), Ok(None));
+                let has_row = !matches!(db.chunk(&id), Read::Absent);
                 if is_orphan(&o.last_modified, t, has_row) {
                     orphans.push(o.key.clone());
                 }

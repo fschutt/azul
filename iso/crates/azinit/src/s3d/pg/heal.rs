@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use azlin_proto::outcome;
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIST, MAX_PEEK};
 use bytes::Bytes;
@@ -384,10 +385,21 @@ async fn run_batch(
             out.in_flight = out.in_flight.saturating_add(1);
             continue;
         }
-        if n.short && cx.catalog.is_some_and(|c| c.chunk(&n.chunk).is_none()) {
-            // no commit references it: the leftovers of a write that failed
-            out.orphans = out.orphans.saturating_add(1);
-            continue;
+        if let (true, Some(cat)) = (n.short, cx.catalog) {
+            match cat.chunk(&n.chunk) {
+                // no commit references it: the leftovers of a write that failed
+                outcome::Read::Absent => {
+                    out.orphans = out.orphans.saturating_add(1);
+                    continue;
+                }
+                outcome::Read::Found(_) => {}
+                // K5-3: metadata that does not read is no proof of "no commit": the chunk counts
+                // as lost below (named for the off-site repair, paged), never as an orphan
+                outcome::Read::Failed(e) => out.error(format!(
+                    "chunk {}: the metadata does not read, so it counts as lost: {e}",
+                    azlin_proto::hex(&n.chunk)
+                )),
+            }
         }
         out.worst = out.worst.min(n.have);
         if n.short {
