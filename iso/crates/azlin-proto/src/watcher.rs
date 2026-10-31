@@ -274,6 +274,25 @@ pub fn turso_export_at(export_nodes: Option<&str>, newest: Option<i64>) -> Optio
     named.then(|| newest.unwrap_or(0))
 }
 
+/// The nodes whose reported conditions do not read (K5): each is a problem of the run, so the
+/// dead-man switch hears "failed" instead of the node's firewall, time, DNS and control-age rules
+/// looking at nothing.
+pub fn conditions_problems(t: &Tables) -> Vec<String> {
+    t.status
+        .iter()
+        .filter_map(|r| {
+            let text = r.opt_str("conditions")?;
+            match alerts::NodeConditions::parse(&text) {
+                crate::outcome::Read::Failed(e) => Some(format!(
+                    "node {}: its conditions do not read ({e}): its condition rules are blind",
+                    r.i64("node_id")
+                )),
+                crate::outcome::Read::Found(_) | crate::outcome::Read::Absent => None,
+            }
+        })
+        .collect()
+}
+
 /// The facts of `t` at `now`; `watcher_token_until` is when the watcher's own Turso token ends.
 pub fn facts_from(
     t: &Tables,
@@ -383,10 +402,16 @@ pub fn facts_from(
                     .filter(|((nid, _), v)| *nid == n.id && v.2)
                     .count() as u32,
                 placed_storage: raw.and_then(|r| r.opt_str("pg_health")).is_some(),
-                conditions: raw
-                    .and_then(|r| r.opt_str("conditions"))
-                    .map(|c| alerts::NodeConditions::parse(&c))
-                    .unwrap_or_default(),
+                // unreadable: none here, and a problem of the run ([`conditions_problems`])
+                conditions: match raw.and_then(|r| r.opt_str("conditions")) {
+                    Some(c) => match alerts::NodeConditions::parse(&c) {
+                        crate::outcome::Read::Found(c) => c,
+                        crate::outcome::Read::Absent | crate::outcome::Read::Failed(_) => {
+                            alerts::NodeConditions::default()
+                        }
+                    },
+                    None => alerts::NodeConditions::default(),
+                },
                 token_until: token_until(n.id),
                 boot: newest_boot(n.id),
                 crash_rollback_at: crash_at(n.id),
@@ -741,6 +766,7 @@ pub async fn run_once<H: HttpPost>(
     let mut out = Outcome::default();
     let tables = read_tables(db, now).await?;
     out.problems.extend(tables.missing.iter().cloned());
+    out.problems.extend(conditions_problems(&tables));
     let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
     let mut facts = facts_from(&tables, now, down_secs, own_token);
     let sql = "select key, tag, value, at from alert_marks";

@@ -761,7 +761,7 @@ fn repair_progress_is_when_the_missing_pieces_last_went_down() {
 }
 
 #[test]
-fn a_nodes_conditions_read_back_and_a_broken_or_huge_text_counts_as_none() {
+fn a_nodes_conditions_read_back_and_a_broken_or_huge_text_is_failed() {
     let c = NodeConditions {
         dns_stale_since: Some(10),
         control_at: Some(20),
@@ -769,16 +769,21 @@ fn a_nodes_conditions_read_back_and_a_broken_or_huge_text_counts_as_none() {
     };
     let text = c.to_json();
     assert_eq!(text, r#"{"dns_stale_since":10,"control_at":20}"#);
-    assert_eq!(NodeConditions::parse(&text), c);
-    assert_eq!(NodeConditions::parse(""), NodeConditions::default());
-    assert_eq!(NodeConditions::parse("not json"), NodeConditions::default());
+    assert_eq!(NodeConditions::parse(&text), crate::outcome::Read::Found(c));
+    assert_eq!(NodeConditions::parse(""), crate::outcome::Read::Absent);
+    assert!(
+        NodeConditions::parse("not json").is_failed(),
+        "K5: a broken text reads as no conditions"
+    );
     let huge = format!(
         r#"{{"dns_stale_since":1,"pad":"{}"}}"#,
         "x".repeat(NodeConditions::MAX_BYTES)
     );
-    assert_eq!(NodeConditions::parse(&huge), NodeConditions::default());
+    assert!(NodeConditions::parse(&huge).is_failed());
     assert_eq!(
         NodeConditions::parse(r#"{"firewall_failed_since":5,"newer_field":true}"#)
+            .required("conditions")
+            .unwrap()
             .firewall_failed_since,
         Some(5),
         "a newer node's fields are ignored"

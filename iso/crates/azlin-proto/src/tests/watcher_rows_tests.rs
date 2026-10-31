@@ -797,3 +797,29 @@ fn facts_from_reads_the_heartbeat_on_the_control_database_s_clock() {
     assert!(has("node-down:n2"), "{keys:?}");
     assert!(!has("node-down:n3") && !has("time-sync:n3"), "{keys:?}");
 }
+
+/// K5 (TESTREVIEW27 alerts_tests.rs:739): a node's conditions that do not read are a problem of
+/// the watcher's run (its dead-man switch hears "failed"), never "no conditions": read as none,
+/// the node's firewall, time, DNS and control-age pages stayed silent.
+#[test]
+fn unreadable_conditions_are_a_problem_of_the_run() {
+    let good = NodeConditions {
+        dns_stale_since: Some(NOW - HOUR),
+        ..Default::default()
+    }
+    .to_json();
+    let t = Tables {
+        status: rows(
+            &["node_id", "conditions"],
+            vec![
+                args![1i64, good],
+                args![2i64, "{\"firewall_failed_since\": tru"],
+                args![3i64, ""],
+            ],
+        ),
+        ..Default::default()
+    };
+    let problems = conditions_problems(&t);
+    assert_eq!(problems.len(), 1, "K5: {problems:?}");
+    assert!(problems[0].contains("node 2"), "{problems:?}");
+}

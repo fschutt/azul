@@ -1094,13 +1094,22 @@ impl NodeConditions {
     /// The longest `conditions` text read; a longer one (a broken or hostile row) counts as none.
     pub const MAX_BYTES: usize = 2048;
 
-    /// The conditions in `text`; none when it is empty, too long or not the JSON object.
-    pub fn parse(text: &str) -> NodeConditions {
+    /// The conditions in `text`: absent when it is empty; failed when it is too long or not the
+    /// JSON object (K5: read as none, its firewall, time, DNS and control-age pages stayed silent;
+    /// the watcher counts it as a problem of its run).
+    pub fn parse(text: &str) -> crate::outcome::Read<NodeConditions> {
+        use crate::outcome::Read;
         let text = text.trim();
-        if text.is_empty() || text.len() > Self::MAX_BYTES {
-            return NodeConditions::default();
+        if text.is_empty() {
+            return Read::Absent;
         }
-        serde_json::from_str(text).unwrap_or_default()
+        if text.len() > Self::MAX_BYTES {
+            return Read::Failed(format!("{} bytes, over {}", text.len(), Self::MAX_BYTES));
+        }
+        match serde_json::from_str(text) {
+            Ok(c) => Read::Found(c),
+            Err(e) => Read::Failed(e.to_string()),
+        }
     }
 
     pub fn to_json(&self) -> String {
