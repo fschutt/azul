@@ -548,3 +548,139 @@ fn a_tick_while_another_isolate_ticks_does_nothing() {
     );
     assert_eq!(db.count("from leases"), 0, "and gave the lease back");
 }
+
+// ---- a period token, and a voucher at sign-up, on Turso's SQL --------------------------------
+
+/// One issuer key for the tests here (an RSA key is slow to make).
+fn issuer() -> &'static crate::blind::Issuer {
+    static ISSUER: std::sync::OnceLock<crate::blind::Issuer> = std::sync::OnceLock::new();
+    ISSUER.get_or_init(|| crate::blind::Issuer::generate().expect("an issuer key"))
+}
+
+/// A 100GB/2026 period token as AzDrive presents it (the redeem body), its issuer's key in
+/// `issuer_keys`.
+fn period_token(db: &Sqlite) -> serde_json::Value {
+    let pem = issuer().public_pem().expect("a pem");
+    db.exec(&format!(
+        "insert or ignore into issuer_keys(tier, year, pubkey_pem) values('100GB', 2026, '{pem}')"
+    ));
+    let (tok, blinded) = crate::blind::client_blind(&pem, "100GB", 2026).expect("blinded");
+    let raw = azlin_proto::b64_decode(&blinded).expect("base64");
+    let blind_sig = issuer().sk.blind_sign(&raw).expect("signed");
+    let (sig, randomizer) = crate::blind::client_finalize(
+        &pem,
+        "100GB",
+        2026,
+        &tok,
+        &azlin_proto::b64(&blind_sig),
+    )
+    .expect("finalized");
+    json!({"tier": "100GB", "year": 2026, "nonce": tok.nonce_hex, "signature": sig,
+           "randomizer": randomizer})
+}
+
+/// TESTREVIEW27 (guards_sqlite_tests.rs:98, redeem_tests.rs:64): a period token redeemed on a
+/// drive read-only for being unpaid makes it writable: active again, its month counted from
+/// tomorrow, its bucket's unpaid hold lifted. Before, only a voucher was shown to do it.
+#[test]
+fn a_period_token_on_an_unpaid_read_only_drive_makes_it_writable() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", T - 20 * DAY, T);
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Unpaid));
+    assert_eq!(bucket_state(&db).0, "1");
+    let body = period_token(&db).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let tomorrow = azlin_proto::time::day_start(T) + DAY;
+    assert_eq!(period(&db), tomorrow + 30 * DAY, "a month from tomorrow");
+    let status = db.column("select status from drives where id = 'd_x'");
+    assert_eq!(status[0].as_deref(), Some("active"));
+    assert_eq!(bucket_state(&db).0, "0", "writable again");
+    assert_eq!(db.count("from period_tokens"), 1, "the token spent");
+}
+
+/// Pool drive `d_x` of 100GB in slot `p_1`, made today: what a voucher's sign-up hands out.
+fn pool_drive(db: &Sqlite) -> i64 {
+    let day = T.div_euclid(DAY);
+    let made = crate::pool::pool_period_until(day);
+    seed_drive(db, "active", made, T);
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let key = crate::pool::pool_key(&master);
+    let sealed = crate::pool::seal_slot(&key, "p_1", "d_x", crate::sqlite_db::TOKEN);
+    db.exec(&format!(
+        "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(1, 'p_1', '100GB', 0, '{sealed}', {day})"
+    ));
+    made
+}
+
+/// The decided ladder sold in zloty (every tier at 4.35 times its euro price), its 100GB tier
+/// also priced in euros at `eur_month` a month when given.
+fn zloty_ladder(eur_month: Option<i64>) -> azlin_proto::prices::Ladder {
+    let mut l = crate::price_tests::decided(1, 0);
+    l.currency = "PLN".into();
+    for t in l.tiers.iter_mut() {
+        let eur = t.prices.get("EUR").cloned();
+        t.prices.clear();
+        if let Some(p) = eur {
+            t.prices.insert(
+                "PLN".into(),
+                azlin_proto::prices::TierPrice {
+                    month_cents: p.month_cents * 435 / 100,
+                    year_cents: p.year_cents * 435 / 100,
+                },
+            );
+        }
+    }
+    match eur_month {
+        Some(m) => crate::price_tests::with_price(l, "100GB", m, m * 10),
+        None => l,
+    }
+}
+
+/// A voucher of `months` or of `value_cents` (euros) for the 100GB tier, redeemed for a new drive.
+fn signup_voucher(svc: &crate::Service<Sqlite>, db: &Sqlite, months: i64, value_cents: i64) -> crate::Response {
+    let code = azlin_proto::voucher::generate();
+    let n = azlin_proto::voucher::normalize(&code).expect("a code");
+    db.exec(&format!(
+        "insert into vouchers(code_hash, tier, months, value_cents, channel) values('{}', '100GB', {months}, {value_cents}, 'site')",
+        azlin_proto::voucher::hash(&n)
+    ));
+    let body = json!({ "code": code }).to_string();
+    ready(svc.handle(crate::tests::post("/v1/vouchers/redeem", &body), T))
+}
+
+/// TESTREVIEW27 (price_tests.rs:746, payments.rs:1879): an amount voucher at sign-up on a ladder
+/// sold in zloty buys its worth in the tier's euro price - EUR 10 at EUR 1.49 a month is 201
+/// days, not the 46 a zloty price would give - and on a ladder with no euro price it buys nothing:
+/// refused, unspent, the pool's drive left in the pool.
+#[test]
+fn an_amount_voucher_at_signup_on_a_zloty_ladder_buys_its_euro_worth() {
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(zloty_ladder(Some(149)), true)]);
+    let made = pool_drive(&db);
+    let r = signup_voucher(&svc, &db, 0, 1000);
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["drive"]["id"], "d_x", "the pool's drive");
+    assert_eq!(period(&db), made + 201 * DAY, "1000 x 30 / 149 days");
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
+    // zloty only: no euro price to read the voucher's euros against
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(zloty_ladder(None), true)]);
+    pool_drive(&db);
+    let r = signup_voucher(&svc, &db, 0, 1000);
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "bad_tier");
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 0, "unspent");
+    assert_eq!(db.count("from drive_pool"), 1, "the drive stays in the pool");
+}
+
+/// TESTREVIEW27 (price_tests.rs:746): a voucher of whole months at sign-up needs no price - on a
+/// ladder with no euro price it still gives its month.
+#[test]
+fn a_month_voucher_at_signup_needs_no_price() {
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(zloty_ladder(None), true)]);
+    let made = pool_drive(&db);
+    let r = signup_voucher(&svc, &db, 1, 0);
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    assert_eq!(period(&db), made + 30 * DAY, "its month");
+    assert_eq!(db.count("from vouchers where redeemed = 1"), 1);
+    assert_eq!(db.count("from drive_pool"), 0, "the pool's drive handed out");
+}
