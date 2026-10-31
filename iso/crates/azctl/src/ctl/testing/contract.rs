@@ -55,11 +55,32 @@ fn names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether `text` holds any of the test payer's details.
+/// Every form a test payer's detail may be stored in: as given, in either case, the document
+/// with its punctuation (`530.333.155-50`) or without, the e-mail URL-encoded (TESTREVIEW27
+/// contract.rs:58: only the exact strings were searched).
+fn payer_forms() -> Vec<(&'static str, String)> {
+    let doc = PAYER_DOCUMENT;
+    let cpf = if doc.len() == 11 {
+        format!("{}.{}.{}-{}", &doc[..3], &doc[3..6], &doc[6..9], &doc[9..])
+    } else {
+        doc.to_string()
+    };
+    vec![
+        (PAYER_NAME, PAYER_NAME.to_lowercase()),
+        (PAYER_EMAIL, PAYER_EMAIL.to_lowercase()),
+        (PAYER_EMAIL, PAYER_EMAIL.replace('@', "%40").to_lowercase()),
+        (PAYER_DOCUMENT, doc.to_string()),
+        (PAYER_DOCUMENT, cpf),
+    ]
+}
+
+/// Whether `text` holds any of the test payer's details, in any form [`payer_forms`] names.
 fn holds_payer(text: &str) -> Option<&'static str> {
-    [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT]
+    let lower = text.to_lowercase();
+    payer_forms()
         .into_iter()
-        .find(|d| text.contains(d))
+        .find(|(_, form)| lower.contains(form.as_str()))
+        .map(|(detail, _)| detail)
 }
 
 /// The test payer's value of `field`.
@@ -525,9 +546,9 @@ pub async fn run(view: &DevView) -> Suite {
             }
             expect(!files.is_empty(), "no stack files found".into())?;
             for f in &files {
-                let Ok(bytes) = std::fs::read(f) else {
-                    continue;
-                };
+                // a file this check cannot read is one it cannot vouch for
+                let bytes = std::fs::read(f)
+                    .map_err(|e| format!("{} could not be read: {e}", f.display()))?;
                 let text = String::from_utf8_lossy(&bytes);
                 if let Some(d) = holds_payer(&text) {
                     return Err(format!("{} holds {d}", f.display()));
@@ -538,4 +559,25 @@ pub async fn run(view: &DevView) -> Suite {
     )
     .await;
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The payer's details are found in every form a file may hold them in, and an unrelated
+    /// text holds none.
+    #[test]
+    fn payer_details_in_no_normalized_form() {
+        for text in [
+            "name=ANA TESTPAGADORA",
+            "{\"email\":\"Ana.D37@Example.Test\"}",
+            "redirect?email=ana.d37%40example.test",
+            "cpf: 530.333.155-50",
+            "document 53033315550",
+        ] {
+            assert!(holds_payer(text).is_some(), "{text}");
+        }
+        assert_eq!(holds_payer("checkout ck_1 approved for 100GB"), None);
+    }
 }
