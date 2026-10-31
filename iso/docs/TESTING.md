@@ -229,6 +229,24 @@ Lists that a type or a macro can make are made, not pinned:
   reads them from the code); one that leaves a variant out on purpose says why in that test's `ALL_SUBSETS`.
 - `local/e2e.sh` reads the checks `--only` takes from its own `check <name> <function>` lines.
 
+## Source gates
+
+A gate that reads the code (RF3's raw writes, RF4's log calls, RF5's control-database writes, RF7's
+environment names and platform probes, RF8's raw units, RF10's plain secrets, RF12's `ALL` lists and
+state file names) reads it one way: `azlin_proto::pins::gate` (the feature `pins`, dev-dependencies only).
+
+- `Root { dir, min_files }`: a crate's `src` or a directory of crates, and the least number of compiled files
+  it holds. `gate::files` follows each crate's module trees from its targets: a test-only file is no compiled
+  file, and a `.rs` file no build compiles, a file it cannot read or a root with too few files fails the gate.
+- `gate::code`: the source with its `#[cfg(test)]` items and comments blanked by the lexer, wherever they
+  stand, every line kept, so a finding's line is the file's.
+- `Needle`: what a gate looks for, as data, with its own cases: lines it must find and lines it must not.
+  `gate::self_test` runs every case (found in code, not in a test module, not in a comment) and fails on a
+  needle without them.
+- `Allow`: where a needle may stand and why: a file, a file and a needle, or an exact count. A hit no
+  allowance takes, a count that moved and an allowance nothing uses fail.
+- `Gate { name, roots, needles, allows }.run()` does all of it.
+
 ## CI
 
 azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The

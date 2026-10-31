@@ -815,6 +815,8 @@ mod tests {
             let azinit = iso.join("crates/azinit/src");
             let mut node = source::modules(&azinit.join("lib.rs"));
             node.extend(source::modules(&azinit.join("main.rs")));
+            // the module trees of azinit's targets (a declared file it cannot read fails the walk)
+            assert!(node.len() >= 100, "azinit's modules: {}", node.len());
             let mut out = Vec::new();
             let mut all: Vec<Tok> = Vec::new();
             for m in &node {
