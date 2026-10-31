@@ -158,10 +158,22 @@ pub fn prepare(
     approvers_min: u64,
     yes: bool,
 ) -> anyhow::Result<()> {
+    prepare_at(&iso_dir()?, tag, floor, min_from, approvers_min, yes)
+}
+
+/// [`prepare`] in the source folder `iso`.
+fn prepare_at(
+    iso: &Path,
+    tag: &str,
+    floor: &str,
+    min_from: &str,
+    approvers_min: u64,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let iso = iso.to_path_buf();
     ordered_tag(tag)?;
     let text = release_file(floor, min_from, approvers_min);
     azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
-    let iso = iso_dir()?;
     let protocol = azlin_proto::raft::PROTOCOL;
     check_protocol_floor(&committed_releases(&iso, tag), tag, floor, protocol)?;
     let dir = iso.join("releases").join(tag);
@@ -207,16 +219,29 @@ pub fn prepare_action(
     approvers_min: u64,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let tag = tag.trim();
-    ordered_tag(tag)?;
-    let text = release_file(floor.trim(), min_from.trim(), approvers_min);
-    azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
     let iso = iso_dir().map_err(|_| {
         out::err(
             out::NOT_CONFIGURED,
             "the system's source folder is not on this computer",
         )
     })?;
+    prepare_action_at(&iso, tag, floor, min_from, approvers_min, dry_run)
+}
+
+/// [`prepare_action`] in the source folder `iso`.
+fn prepare_action_at(
+    iso: &Path,
+    tag: &str,
+    floor: &str,
+    min_from: &str,
+    approvers_min: u64,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let iso = iso.to_path_buf();
+    let tag = tag.trim();
+    ordered_tag(tag)?;
+    let text = release_file(floor.trim(), min_from.trim(), approvers_min);
+    azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
     let protocol = azlin_proto::raft::PROTOCOL;
     check_protocol_floor(&committed_releases(&iso, tag), tag, floor.trim(), protocol)?;
     let mut a = Action::new(
@@ -1161,6 +1186,37 @@ mod tests {
     /// release before it reads, so no later floor may go below it: `release prepare` refuses
     /// such a floor. The first release of a protocol takes itself as its floor; a release file
     /// from before the field counts as an older protocol.
+    /// C06 (TESTREVIEW27 report 5, P3): `release prepare` itself, and the window's prepare, over a
+    /// source folder whose v1.2.0 release speaks this source's protocol: a floor below it is
+    /// refused before anything is written (a dry run too); a floor at it passes the dry run.
+    #[test]
+    fn c06_prepare_itself_refuses_a_floor_below_the_release_that_raised_the_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let raised = dir.path().join("releases").join("v1.2.0");
+        std::fs::create_dir_all(&raised).unwrap();
+        std::fs::write(
+            raised.join("release.toml"),
+            format!(
+                "floor = \"v1.2.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\nprotocol = {}\n",
+                azlin_proto::raft::PROTOCOL
+            ),
+        )
+        .unwrap();
+        let written = dir
+            .path()
+            .join("releases")
+            .join("v1.3.0")
+            .join("release.toml");
+        let r = super::prepare_at(dir.path(), "v1.3.0", "v1.1.0", "v1.0.0", 1, true);
+        assert!(r.is_err(), "C06: release prepare took a floor below v1.2.0");
+        assert!(!written.exists(), "nothing written");
+        let plan = super::prepare_action_at(dir.path(), "v1.3.0", "v1.1.0", "v1.0.0", 1, true);
+        assert!(plan.is_err(), "C06: the window's plan took it");
+        let ok = super::prepare_action_at(dir.path(), "v1.3.0", "v1.2.0", "v1.0.0", 1, true);
+        assert!(ok.is_ok(), "{ok:?}");
+        assert!(!written.exists(), "a dry run writes nothing");
+    }
+
     #[test]
     fn c06_release_prepare_refuses_a_floor_below_the_release_that_raised_the_protocol() {
         let earlier = vec![
