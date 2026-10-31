@@ -499,6 +499,59 @@ mod tests {
         assert_eq!(once.digest, h, "one chunk: its hash");
     }
 
+    /// TESTREVIEW27 (shard.rs:486): adding then removing the same id returns to zero with or
+    /// without carries. The sum is pinned against one computed apart, as two little-endian u128
+    /// halves: two different ids, a sum that wraps past 2^256, and a removal that borrows.
+    #[test]
+    fn the_pg_digest_is_the_little_endian_sum_of_the_hashes_mod_2_256() {
+        fn halves(x: &[u8; 32]) -> (u128, u128) {
+            let lo = u128::from_le_bytes(x[..16].try_into().unwrap());
+            let hi = u128::from_le_bytes(x[16..].try_into().unwrap());
+            (lo, hi)
+        }
+        fn join(lo: u128, hi: u128) -> [u8; 32] {
+            let mut out = [0u8; 32];
+            out[..16].copy_from_slice(&lo.to_le_bytes());
+            out[16..].copy_from_slice(&hi.to_le_bytes());
+            out
+        }
+        fn add(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+            let ((al, ah), (bl, bh)) = (halves(a), halves(b));
+            let (lo, carry) = al.overflowing_add(bl);
+            join(lo, ah.wrapping_add(bh).wrapping_add(u128::from(carry)))
+        }
+        fn sub(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+            let ((al, ah), (bl, bh)) = (halves(a), halves(b));
+            let (lo, borrow) = al.overflowing_sub(bl);
+            join(lo, ah.wrapping_sub(bh).wrapping_sub(u128::from(borrow)))
+        }
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        let (ha, hb) = (*blake3::hash(&a).as_bytes(), *blake3::hash(&b).as_bytes());
+        let mut d = PgDigest::default();
+        d.add(&a);
+        d.add(&b);
+        assert_eq!(d.digest, add(&ha, &hb), "two ids");
+        assert_eq!(d.shards, 2);
+        d.remove(&a);
+        assert_eq!(d.digest, hb, "one taken away");
+        // a sum that wraps: from 2^256 - 1
+        let mut full = PgDigest {
+            shards: 0,
+            digest: [0xff; 32],
+        };
+        full.add(&a);
+        assert_eq!(full.digest, add(&[0xff; 32], &ha));
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        assert_eq!(full.digest, sub(&ha, &one), "2^256 - 1 + h is h - 1");
+        // a removal from nothing borrows round to 2^256 - h
+        let mut empty = PgDigest::default();
+        empty.remove(&b);
+        assert_eq!(empty.digest, sub(&[0u8; 32], &hb));
+        empty.add(&b);
+        assert_eq!(empty.digest, [0u8; 32]);
+    }
+
     #[test]
     fn a_put_reply_names_the_status_of_a_direct_upload() {
         let receipt = Receipt::decode(&[0u8; crate::receipt::RECEIPT_LEN]).unwrap();
