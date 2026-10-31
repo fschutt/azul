@@ -2773,3 +2773,169 @@ fn a_failed_renewal_debit_reverses_only_a_credited_month() {
         "a credited month is reversed, not declined"
     );
 }
+
+// ---- on a real SQLite (TESTREVIEW27: the guards in the SQL run) --------------------------------
+
+/// A server with both providers on a real SQLite with control.sql, and the database.
+fn sqlite_server() -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
+    let (svc, db) = crate::sqlite_db::sqlite_service();
+    let http = Api {
+        answers: vec![],
+        seen: Arc::default(),
+    };
+    let list = Providers::build(keys(), false, BASE).expect("the providers");
+    (svc.with_providers(list, Some(Box::new(http))), db)
+}
+
+/// A signed Stripe event `id` of `kind` about `object`.
+fn stripe_event(id: &str, kind: &str, object: Value) -> Request {
+    let body = serde_json::to_vec(&json!({"id": id, "object": "event", "created": T0 - 5,
+                                          "type": kind, "data": {"object": object}}))
+    .unwrap();
+    Request {
+        headers: vec![(
+            "Stripe-Signature".into(),
+            stripe::sign("whsec_routes", T0, &body),
+        )],
+        body,
+        ..post("/v1/webhook/stripe", "")
+    }
+}
+
+/// Checkout `ck_routes` of [`REF`] at stripe: `status`, a monthly plan (599 cents a month) or
+/// prepaid (5999), in euros.
+fn checkout_row(db: &crate::sqlite_db::Sqlite, status: &str, recurring: bool) {
+    let (months, amount) = if recurring { (1, 599) } else { (12, 5999) };
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', 'stripe', '{REF}', 'card', {})",
+        T0 - 86_400,
+        i64::from(recurring)
+    ));
+}
+
+fn months_of(db: &crate::sqlite_db::Sqlite) -> Option<String> {
+    db.column("select months from checkouts where id = 'ck_routes'")[0].clone()
+}
+
+fn invoice() -> Value {
+    json!({"id": "in_1", "object": "invoice", "amount_paid": 599, "currency": "eur",
+           "billing_reason": "subscription_cycle",
+           "parent": {"subscription_details": {"subscription": "sub_1", "metadata": {"provider_ref": REF}}}})
+}
+
+/// TESTREVIEW27: the same month delivered twice (two event ids, one invoice) books one paid row
+/// and one month.
+#[test]
+fn the_same_month_delivered_twice_books_one_paid_row() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    for (id, at) in [("evt_a", T0), ("evt_b", T0 + 60)] {
+        let r = ready(svc.handle(stripe_event(id, "invoice.paid", invoice()), at));
+        assert_eq!(r.status, 200, "{id}: {}", body_of(&r));
+    }
+    let paid = "from payment_events where kind = 'paid' and provider_ref = 'in_1'";
+    assert_eq!(db.count(paid), 1);
+    assert_eq!(months_of(&db).as_deref(), Some("2"), "one month more");
+}
+
+/// ARCH27 K2-17: another delivery of the same event writes its month and its note between this
+/// one's "seen?" read and its write. This one's note (and the unique index on the paid row) refuse
+/// its transaction - months included - and the provider's retry is a duplicate. Before, both
+/// wrote: two paid rows and two months for one payment.
+#[test]
+fn k2_17_a_month_recorded_by_another_delivery_at_once_is_booked_once() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    db.interleave(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)",
+        &format!(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values({T0}, 'ck_routes', 'paid', 599, 'DE', 'in_1'); update checkouts set months = months + 1 where id = 'ck_routes'; insert into webhook_events(event_id, day) values('stripe:evt_a', {});",
+            T0.div_euclid(86_400)
+        ),
+    );
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
+    let paid = "from payment_events where kind = 'paid' and provider_ref = 'in_1'";
+    assert_eq!(db.count(paid), 1, "one paid row");
+    assert_eq!(months_of(&db).as_deref(), Some("2"), "one month");
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0 + 60));
+    assert_eq!(r.status, 200, "the retry: {}", body_of(&r));
+    assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
+    assert_eq!(db.count(paid), 1);
+    assert_eq!(months_of(&db).as_deref(), Some("2"));
+}
+
+/// ARCH27 K2-17: an event's note is written in its effect's own transaction. An effect that
+/// fails leaves no note (the provider's retry applies it), and one that goes in carries it.
+#[test]
+fn k2_17_a_failed_effect_leaves_no_note_and_the_retry_applies_it() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    db.fail_once("update checkouts set months = months + 1");
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
+    assert!(r.status >= 500, "{}", body_of(&r));
+    let noted = "from webhook_events where event_id = 'stripe:evt_a'";
+    assert_eq!(db.count(noted), 0, "no note without its effect");
+    assert_eq!(db.count("from payment_events"), 0, "nothing of the effect");
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(db.count(noted), 1, "noted with its effect");
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+    assert_eq!(months_of(&db).as_deref(), Some("2"));
+}
+
+/// ARCH27 K2-17, the effect with no record of its own: a recurring plan cancelled at the
+/// provider, delivered twice at once. The second delivery's note is refused by the first's, and
+/// its whole transaction with it: one `recurring_cancelled` event. Before (the id noted after
+/// the effect), both wrote theirs.
+#[test]
+fn k2_17_a_second_delivery_at_once_writes_no_second_effect() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    let day = T0.div_euclid(86_400);
+    db.interleave(
+        "update checkouts set recurring_ended",
+        &format!(
+            "update checkouts set recurring_ended = {T0} where id = 'ck_routes'; insert into payment_events(at, checkout_id, kind, amount_cents, reason) values({T0}, 'ck_routes', 'recurring_cancelled', 0, 'ended at the provider'); insert into webhook_events(event_id, day) values('stripe:evt_end', {day});"
+        ),
+    );
+    let sub = json!({"id": "sub_1", "object": "subscription", "status": "canceled",
+                     "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(
+        stripe_event("evt_end", "customer.subscription.deleted", sub),
+        T0,
+    ));
+    assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
+    let ended = "from payment_events where kind = 'recurring_cancelled'";
+    assert_eq!(db.count(ended), 1, "one cancellation on record");
+}
+
+/// TESTREVIEW27 (money), on Turso's SQL: a session paid with a tenth of the price approves
+/// nothing - the checkout stays pending, no sale is booked, and the shortfall is on record.
+#[test]
+fn an_underpaid_session_leaves_its_checkout_pending() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    let mut session = completed();
+    session["amount_total"] = json!(599);
+    session["currency"] = json!("eur");
+    let r = ready(svc.handle(
+        stripe_event("evt_short", "checkout.session.completed", session),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let status = db.column("select status from checkouts where id = 'ck_routes'");
+    assert_eq!(status[0].as_deref(), Some("pending"), "not approved");
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        0,
+        "no sale"
+    );
+    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
+    let why = db.column("select reason from payment_events where kind = 'declined'");
+    assert!(
+        why.iter().flatten().any(|w| w.contains("charged 599")),
+        "the shortfall on record: {why:?}"
+    );
+}

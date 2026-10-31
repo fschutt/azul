@@ -861,7 +861,7 @@ pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view, now).await {
             return Err(unavailable(p, "a plan was not cancelled", &e));
         }
-        end_recurring(svc, &c.id, "cancelled by the payer", now).await?;
+        end_recurring(svc, &c.id, "cancelled by the payer", now, None).await?;
     }
     Ok(Response::json(
         200,
@@ -874,15 +874,17 @@ async fn end_recurring<H: HttpPost>(
     id: &str,
     reason: &str,
     now: i64,
+    note: Option<Stmt>,
 ) -> Result<(), Response> {
     let day = azlin_proto::time::day_start(now);
-    let stmts = [
+    let mut stmts = vec![
         Stmt::new(
             "update checkouts set recurring_ended = ? where id = ? and recurring_ended is null",
             args![day, id],
         ),
         azlin_proto::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
     ];
+    stmts.extend(note);
     svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
 }
 
@@ -1000,7 +1002,8 @@ async fn take<H: HttpPost>(
     let Some(o) = p.adapter.map(ev) else {
         return Ok(Taken::Ignored);
     };
-    apply(svc, p, &o, now).await?;
+    apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await?;
+    // an event whose effect wrote nothing (or was written before) is noted here
     payments::webhook_applied(&svc.db, &key, now).await;
     Ok(Taken::Applied)
 }
@@ -1056,12 +1059,14 @@ async fn recorded<H: HttpPost>(
 }
 
 /// Records what `o` means for its checkout; `Err` only for what a retry can fix (the database,
-/// a provider read that did not answer). What it did, for the logs of the tests.
+/// a provider read that did not answer). What it did, for the logs of the tests. `note` (the
+/// event's, [`payments::webhook_note`]) goes in the transaction of each effect (ARCH27 K2-17).
 pub(crate) async fn apply<H: HttpPost>(
     svc: &Service<H>,
     p: &Provider,
     o: &Outcome,
     now: i64,
+    note: &Stmt,
 ) -> Result<&'static str, Response> {
     let provider = p.keys.id.as_str();
     let mut o = o.clone();
@@ -1157,33 +1162,42 @@ pub(crate) async fn apply<H: HttpPost>(
     // less, or in another currency, approves and credits nothing - the checkout stays as it is,
     // the shortfall is on record and in the log for the operator
     if let Some(why) = short_payment(&c, &o, pays_by_debit(svc, &c)) {
-        log_err(&format!("{provider}: checkout {}: {why}; nothing approved", c.id));
+        log_err(&format!(
+            "{provider}: checkout {}: {why}; nothing approved",
+            c.id
+        ));
         let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", &why);
-        svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+        svc.db
+            .transaction(&[stmt, note.clone()])
+            .await
+            .map_err(db_err)?;
         return Ok("short payment");
     }
     match &o.kind {
-        OutcomeKind::Authorized => authorize(svc, &c, now).await,
+        OutcomeKind::Authorized => authorize(svc, &c, now, Some(note)).await,
         // a submitted debit is approved in good faith (D37); a voucher, a transfer or a code
         // waits for its money, which arrives as Paid
-        OutcomeKind::Pending if pays_by_debit(svc, &c) => authorize(svc, &c, now).await,
+        OutcomeKind::Pending if pays_by_debit(svc, &c) => authorize(svc, &c, now, Some(note)).await,
         OutcomeKind::Pending => Ok("pending"),
         OutcomeKind::Paid { period } => {
+            // the note goes with the last effect: the month or the euros when there is one, else
+            // the approval (one note per event, so a second delivery at once is refused)
+            let later = matches!(period, Some(_) if c.recurring) || eur.is_some();
             if c.status == "pending" {
-                authorize(svc, &c, now).await?;
+                authorize(svc, &c, now, (!later).then_some(note)).await?;
             }
             match period {
                 Some(period) if c.recurring => {
-                    credit_period(svc, &c, period, amount, eur, now).await
+                    credit_period(svc, &c, period, amount, eur, now, note).await
                 }
                 _ => match eur {
-                    Some(e) => record_settlement(svc, &c, None, e, now).await,
+                    Some(e) => record_settlement(svc, &c, None, e, now, note).await,
                     None => Ok("settled"),
                 },
             }
         }
         OutcomeKind::Settled => match eur {
-            Some(e) => record_settlement(svc, &c, o.settle.as_deref(), e, now).await,
+            Some(e) => record_settlement(svc, &c, o.settle.as_deref(), e, now, note).await,
             None => Ok("linked"),
         },
         OutcomeKind::Failed { reason } => {
@@ -1198,6 +1212,7 @@ pub(crate) async fn apply<H: HttpPost>(
                     &o.event_id,
                     None,
                     now,
+                    note,
                 )
                 .await?;
                 return Ok("open");
@@ -1211,10 +1226,23 @@ pub(crate) async fn apply<H: HttpPost>(
                 // a month that was never credited: nothing to reverse, the month is not paid
                 let stmt =
                     azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason);
-                svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+                svc.db
+                    .transaction(&[stmt, note.clone()])
+                    .await
+                    .map_err(db_err)?;
                 return Ok("period unpaid");
             }
-            reverse(svc, &c, super::Reversal::SepaReturn, amount, key, None, now).await
+            reverse(
+                svc,
+                &c,
+                super::Reversal::SepaReturn,
+                amount,
+                key,
+                None,
+                now,
+                note,
+            )
+            .await
         }
         OutcomeKind::Declined { reason } => {
             if c.status != "pending" {
@@ -1232,6 +1260,7 @@ pub(crate) async fn apply<H: HttpPost>(
                 &o.event_id,
                 Some(closed),
                 now,
+                note,
             )
             .await?;
             Ok("declined")
@@ -1239,15 +1268,17 @@ pub(crate) async fn apply<H: HttpPost>(
         OutcomeKind::Expired => {
             let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
             svc.db
-                .execute(sql, args![c.id.clone()])
+                .transaction(&[Stmt::new(sql, args![c.id.clone()]), note.clone()])
                 .await
                 .map_err(db_err)?;
             Ok("expired")
         }
-        OutcomeKind::Reversal(r) => reverse(svc, &c, *r, amount, o.key.clone(), eur, now).await,
+        OutcomeKind::Reversal(r) => {
+            reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
+        }
         OutcomeKind::RecurringCancelled => {
             if c.recurring && !c.recurring_ended {
-                end_recurring(svc, &c.id, "ended at the provider", now).await?;
+                end_recurring(svc, &c.id, "ended at the provider", now, Some(note.clone())).await?;
             }
             Ok("recurring ended")
         }
@@ -1301,6 +1332,7 @@ async fn keep_decline<H: HttpPost>(
     attempt: &str,
     then: Option<Stmt>,
     now: i64,
+    note: &Stmt,
 ) -> Result<(), Response> {
     if recorded(svc, DECLINE_SEEN, args![c.id.clone(), attempt]).await? {
         return Ok(());
@@ -1319,6 +1351,7 @@ async fn keep_decline<H: HttpPost>(
         azlin_proto::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
     ];
     stmts.extend(then);
+    stmts.push(note.clone());
     match svc.db.transaction(&stmts).await {
         Ok(_) => Ok(()),
         // a database `schema apply` has not given the decline columns yet
@@ -1353,8 +1386,10 @@ async fn authorize<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
     now: i64,
+    note: Option<&Stmt>,
 ) -> Result<&'static str, Response> {
-    match payments::approve_with(svc, &c.id, None, !c.recurring, now).await {
+    let noted = note.cloned();
+    match payments::approve_noted(svc, &c.id, None, !c.recurring, now, noted).await {
         Ok(()) => Ok("approved"),
         Err(r) if r.status < 500 => {
             log_err(&format!(
@@ -1375,6 +1410,7 @@ async fn record_settlement<H: HttpPost>(
     payment: Option<&str>,
     eur: i64,
     now: i64,
+    note: &Stmt,
 ) -> Result<&'static str, Response> {
     let day = azlin_proto::time::day_start(now);
     let sql = "update payment_fx set eur_cents = ?, settled_day = ? where eur_cents is null and event_id = \
@@ -1383,12 +1419,13 @@ async fn record_settlement<H: HttpPost>(
                and (pe.provider_ref = ? or pe.provider_ref is null) order by pe.id desc limit 1)";
     let stmts = [
         Stmt::new(crate::schema_table("payment_fx"), vec![]),
+        note.clone(),
         Stmt::new(
             sql,
             args![eur, day, c.id.clone(), payment.map(String::from)],
         ),
     ];
-    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    svc.db.transaction(&stmts).await.map_err(db_err)?;
     Ok("settled")
 }
 
@@ -1401,6 +1438,7 @@ async fn credit_period<H: HttpPost>(
     amount: i64,
     eur: Option<i64>,
     now: i64,
+    note: &Stmt,
 ) -> Result<&'static str, Response> {
     if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
         return Ok("period counted before");
@@ -1414,13 +1452,17 @@ async fn credit_period<H: HttpPost>(
                 "declined",
                 "mandate stopped",
             );
-            svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+            svc.db
+                .transaction(&[stmt, note.clone()])
+                .await
+                .map_err(db_err)?;
             return Ok("mandate stopped");
         }
     }
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
         Stmt::new(crate::schema_table("payment_fx"), vec![]),
+        note.clone(),
         Stmt::new(
             "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values(?,?,'paid',?,?,?)",
             args![day, c.id.clone(), amount, c.vat_country.clone(), period],
@@ -1445,6 +1487,7 @@ async fn reverse<H: HttpPost>(
     key: Option<String>,
     eur: Option<i64>,
     now: i64,
+    note: &Stmt,
 ) -> Result<&'static str, Response> {
     if let Some(k) = &key {
         if recorded(svc, REVERSAL_SEEN, args![c.id.clone(), r.kind(), k.clone()]).await? {
@@ -1455,7 +1498,8 @@ async fn reverse<H: HttpPost>(
         currency: &c.currency,
         eur_cents: eur,
     };
-    payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now).await?;
+    let noted = Some(note.clone());
+    payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now, noted).await?;
     Ok("reversed")
 }
 
@@ -1525,7 +1569,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
                 continue;
             }
         }
-        match apply(svc, p, &o, now).await {
+        match apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await {
             Ok(_) => payments::webhook_applied(&svc.db, &key, now).await,
             Err(e) => problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e))),
         }

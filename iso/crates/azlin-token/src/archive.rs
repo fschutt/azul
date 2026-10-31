@@ -392,10 +392,9 @@ pub async fn reopen<H: HttpPost>(
     match rowsig::update_bucket_with(db, master, it.bucket, &with, unlock).await? {
         rowsig::BucketWrite::Written { .. } => Ok(true),
         rowsig::BucketWrite::Refused(_) => Ok(false),
-        rowsig::BucketWrite::NoBucket => Err(HranaError::Protocol(format!(
-            "no bucket {}",
-            it.bucket
-        ))),
+        rowsig::BucketWrite::NoBucket => {
+            Err(HranaError::Protocol(format!("no bucket {}", it.bucket)))
+        }
     }
 }
 

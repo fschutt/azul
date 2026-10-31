@@ -987,7 +987,10 @@ mod tests {
             .any(|s| s.contains("from nodes where id = ? and box_pubkey = ?"));
         assert!(checked, "the row is checked against the node as it is now");
         assert!(
-            !probe.applied().iter().any(|s| s.contains("into node_tokens")),
+            !probe
+                .applied()
+                .iter()
+                .any(|s| s.contains("into node_tokens")),
             "no token row for the fenced node: {:#?}",
             probe.applied()
         );

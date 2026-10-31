@@ -353,7 +353,10 @@ fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
     a.insert(0, (guard, vec![]));
     let (r, checked, applied) = key_with(a, guard);
     assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(checked, "the insert is checked against the block's key as it is now");
+    assert!(
+        checked,
+        "the insert is checked against the block's key as it is now"
+    );
     assert!(
         !applied.iter().any(|s| s.contains("into access_keys")),
         "no key made: {applied:#?}"

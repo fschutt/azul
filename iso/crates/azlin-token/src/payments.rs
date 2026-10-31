@@ -6,7 +6,7 @@
 //! bank transfer approves after 5 s; vouchers `AZLIN-TEST-1M` / `AZLIN-TEST-EUR10`; a "fail the next
 //! debit" switch tests the read-only path.
 
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, Tx, TxError};
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
@@ -19,7 +19,9 @@ use azlin_contract::{
 use serde::Serialize;
 
 use crate::idempotent::{Committed, Guard, Kept, Once};
-use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
+use crate::{
+    cash, db_err, drives, log_err, pool, tiers, tx_err, ApiResult, Request, Response, Service,
+};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
@@ -920,6 +922,23 @@ pub async fn approve_with<H: HttpPost>(
     book: bool,
     now: i64,
 ) -> Result<(), Response> {
+    approve_noted(svc, id, paid_cents, book, now, None).await
+}
+
+/// Why an approval's transaction is refused: the checkout was approved (or ended) meanwhile.
+const APPROVED_MEANWHILE: &str = "the checkout was approved or ended meanwhile";
+
+/// [`approve_with`], with `note` (a provider event's, [`webhook_note`]) in the approval's own
+/// transaction. The approval holds only while the checkout is still waiting for it (RF5: a
+/// guarded status, not a read from before), so two approvals at once approve and book once.
+pub(crate) async fn approve_noted<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    paid_cents: Option<i64>,
+    book: bool,
+    now: i64,
+    note: Option<Stmt>,
+) -> Result<(), Response> {
     let r = svc
         .db
         .query("select * from checkouts where id = ?", args![id])
@@ -944,14 +963,15 @@ pub async fn approve_with<H: HttpPost>(
     // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if mandate_stopped(svc, &mandate).await? {
-            let declined = [
+            let mut declined = Tx::new();
+            declined.extend(note.clone()).extend([
                 Stmt::new(
                     "update checkouts set status = 'declined' where id = ? and status = 'pending'",
                     args![id],
                 ),
                 azlin_proto::stmts::payment_without_money(day, id, "declined", "mandate stopped"),
-            ];
-            svc.db.transaction(&declined).await.map_err(db_err)?;
+            ]);
+            svc.db.commit(&declined).await.map_err(tx_err)?;
             return Err(Response::error(
                 409,
                 "mandate_stopped",
@@ -959,10 +979,12 @@ pub async fn approve_with<H: HttpPost>(
             ));
         }
     }
-    let mut paid = vec![Stmt::new(
-        "update checkouts set status = 'approved', approved_at = ? where id = ?",
+    // the approval itself, guarded on the status (RF5): the checks run after it
+    let approval = Stmt::new(
+        "update checkouts set status = 'approved', approved_at = ? where id = ? and status in ('pending', 'awaiting_cash')",
         args![day, id],
-    )];
+    );
+    let mut paid = Vec::new();
     if book {
         let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
         let currency = row
@@ -979,8 +1001,15 @@ pub async fn approve_with<H: HttpPost>(
     let Some(claim_key) = claim_key else {
         // a checkout from before CLAIM CONTRACT v1: no key to seal a drive to, so none is made
         log_err("approve: a checkout without a claim key is approved without a drive");
-        svc.db.transaction(&paid).await.map_err(db_err)?;
-        return Ok(());
+        let mut tx = Tx::new();
+        tx.extend(note.clone())
+            .push(approval)
+            .check(Check::Changed(1), APPROVED_MEANWHILE)
+            .extend(paid);
+        return match svc.db.commit(&tx).await {
+            Ok(_) | Err(TxError::Refused(_)) => Ok(()),
+            Err(TxError::Failed(e)) => Err(db_err(e)),
+        };
     };
     // A renewal (it used an earlier checkout's price lock) or a checkout of period tokens only
     // adds months to a drive its app has: the sealed signup carries only the period tokens' key,
@@ -1025,30 +1054,44 @@ pub async fn approve_with<H: HttpPost>(
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let handoff_day = now.div_euclid(86_400);
-    let mut stmts = vec![Stmt::new(
-        "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
-        args![id, sealed.clone(), handoff_day],
-    )];
-    stmts.extend(paid);
-    stmts.push(Stmt::new(
-        "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
-        args![issue_hash, id],
-    ));
-    let mut done = svc.db.transaction(&stmts).await;
-    if let Err(HranaError::Stmt(msg, _)) = &done {
+    let mut stmts = Tx::new();
+    stmts
+        .extend(note)
+        .push(Stmt::new(
+            "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
+            args![id, sealed.clone(), handoff_day],
+        ))
+        .push(approval)
+        .check(Check::Changed(1), APPROVED_MEANWHILE)
+        .extend(paid)
+        .push(Stmt::new(
+            "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
+            args![issue_hash, id],
+        ));
+    let mut done = svc.db.commit(&stmts).await;
+    if let Err(TxError::Failed(HranaError::Stmt(msg, _))) = &done {
         if msg.contains("issue_key_hash") {
             add_checkouts_column(svc, "issue_key_hash text").await?;
-            done = svc.db.transaction(&stmts).await;
+            done = svc.db.commit(&stmts).await;
         } else if old_handoff(msg) && !msg.contains("UNIQUE") {
             migrate_handoff(&svc.db).await.map_err(db_err)?;
-            done = svc.db.transaction(&stmts).await;
+            done = svc.db.commit(&stmts).await;
         }
     }
     match done {
         Ok(_) => Ok(()),
-        // another approval of this checkout came first (its handoff row exists): this one's drive
-        // goes back to the pool, and nothing about it is logged next to the checkout
-        Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+        // another approval of this checkout came first (its handoff row exists, or its status
+        // moved; or another delivery of the same event, its note there): this one's drive goes
+        // back to the pool - nothing of this try was written - and nothing about it is logged
+        // next to the checkout
+        Err(TxError::Refused(_)) => {
+            if let Some((drive, token)) = &taken {
+                pool::give_back(svc, drive, token, now).await;
+            }
+            log_err("approve: a second approval of one checkout; the first one stands");
+            Ok(())
+        }
+        Err(TxError::Failed(HranaError::Stmt(msg, _))) if msg.contains("UNIQUE") => {
             if let Some((drive, token)) = &taken {
                 pool::give_back(svc, drive, token, now).await;
             }
@@ -1059,14 +1102,14 @@ pub async fn approve_with<H: HttpPost>(
         // out: this try's handoff (its sealed bytes are its own) says whether it did; never back
         // to the pool on a guess - a pool drive nobody holds costs little, one handed out twice
         // is two customers on one drive
-        Err(e) if e.maybe_applied() => {
+        Err(TxError::Failed(e)) if e.maybe_applied() => {
             let ours = "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
             match svc.db.query(ours, args![id, sealed]).await {
                 Ok(rows) if !rows.is_empty() => Ok(()),
                 _ => Err(db_err(e)),
             }
         }
-        Err(e) => {
+        Err(TxError::Failed(e)) => {
             if let Some((drive, token)) = &taken {
                 pool::give_back(svc, drive, token, now).await;
             }
@@ -1323,7 +1366,7 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     if webhook_seen(&svc.db, &event_id).await? {
         return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
     }
-    let applied = record_event(svc, &body, now).await;
+    let applied = record_event(svc, &body, now, webhook_note(&event_id, now)).await;
     if applied.is_ok() {
         webhook_applied(&svc.db, &event_id, now).await;
     }
@@ -1371,11 +1414,24 @@ pub(crate) async fn webhook_applied<H: HttpPost>(db: &Client<H>, id: &str, now: 
     }
 }
 
+/// The note that provider event `id` was applied (ARCH27 K2-17, RF5's Once), for the
+/// transaction of the effect it has: the effect and its note go in together or not at all, and a
+/// second delivery of the same event at the same moment - its note refused by the first's, its
+/// transaction with it - writes no second effect. A plain insert: a note there already refuses
+/// the transaction. [`webhook_applied`] notes an event whose effect wrote nothing.
+pub(crate) fn webhook_note(id: &str, now: i64) -> Stmt {
+    Stmt::new(
+        "insert into webhook_events(event_id, day) values(?, ?)",
+        args![id, now.div_euclid(86_400)],
+    )
+}
+
 /// What a verified, fresh, first-seen provider event does.
 async fn record_event<H: HttpPost>(
     svc: &Service<H>,
     body: &serde_json::Value,
     now: i64,
+    note: Stmt,
 ) -> ApiResult {
     let checkout = body
         .get("checkout_id")
@@ -1419,7 +1475,8 @@ async fn record_event<H: HttpPost>(
         .map_err(db_err)?;
     crate::tax::on_webhook(&svc.db, checkout, body, now).await;
     if event == "paid" {
-        approve_paid(svc, checkout, is_cash.then_some(amount), now).await?;
+        let paid = is_cash.then_some(amount);
+        approve_noted(svc, checkout, paid, true, now, Some(note)).await?;
         return Ok(Response::json(200, json!({"ok": true})));
     }
     // the dev provider is in euros
@@ -1427,7 +1484,17 @@ async fn record_event<H: HttpPost>(
         currency: crate::tax::BOOKS_CURRENCY,
         eur_cents: None,
     };
-    record_reversal(svc, checkout, event, amount, provider_ref, euros, now).await?;
+    record_reversal(
+        svc,
+        checkout,
+        event,
+        amount,
+        provider_ref,
+        euros,
+        now,
+        Some(note),
+    )
+    .await?;
     Ok(Response::json(200, json!({"ok": true})))
 }
 
@@ -1457,6 +1524,7 @@ pub(crate) fn fx_row(currency: &str, charged: i64, eur: Option<i64>, day: i64) -
 /// on the same mandate (or the same checkout without one) stops the mandate.
 /// `provider_ref` is the provider's id of what was reversed (a payment, a refund, a dispute);
 /// `fx` the currency it is in and the euros the provider took back.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_reversal<H: HttpPost>(
     svc: &Service<H>,
     checkout: &str,
@@ -1465,49 +1533,71 @@ pub async fn record_reversal<H: HttpPost>(
     provider_ref: Option<String>,
     fx: Fx<'_>,
     now: i64,
+    note: Option<Stmt>,
 ) -> Result<(), Response> {
-    let earlier = svc
-        .db
-        .query(
-            "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
-             where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
-             and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)",
-            args![REFUNDED_ON_REQUEST, checkout, checkout],
-        )
-        .await
-        .map_err(db_err)?
-        .first()
-        .map(|r| r.i64("n"))
-        .unwrap_or(0);
-    // a refund the operator asked for is the operator's own decision: handled, never a repeat
+    // the reversals before this one on its mandate (or checkout): the second stops the mandate
+    let earlier_sql = "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
+         where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
+         and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)";
+    let earlier_args = args![REFUNDED_ON_REQUEST, checkout, checkout];
+    // a refund the operator asked for is the operator's own decision: handled, never a repeat;
+    // a database that does not answer is an error, never "not asked" (ARCH27 K5-11)
     let asked = kind == "refund"
-        && svc
+        && !svc
             .db
             .query(
                 "select 1 as asked from refund_requests where checkout_id = ? limit 1",
                 args![checkout],
             )
             .await
-            .map(|r| !r.is_empty())
-            .unwrap_or(false);
-    let action = if asked {
-        Some(REFUNDED_ON_REQUEST)
-    } else {
-        reversal_action(kind, earlier)
-    };
+            .map_err(db_err)?
+            .is_empty();
     let day = azlin_proto::time::day_start(now);
-    let mut stmts = vec![
-        Stmt::new(crate::schema_table("payment_fx"), vec![]),
-        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref, action]),
-    ];
-    stmts.extend(fx_row(fx.currency, amount, fx.eur_cents, day));
-    // a refund of a part (goodwill) leaves the checkout paid; every other reversal reverses it
-    stmts.push(Stmt::new(
-        "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or ? >= amount_cents)",
-        args![checkout, kind, amount],
-    ));
-    svc.db.execute_many(&stmts).await.map_err(db_err)?;
-    Ok(())
+    for _ in 0..azlin_proto::rowsig::CAS_TRIES {
+        let earlier = svc
+            .db
+            .query(earlier_sql, earlier_args.clone())
+            .await
+            .map_err(db_err)?
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap_or(0);
+        let action = if asked {
+            Some(REFUNDED_ON_REQUEST)
+        } else {
+            reversal_action(kind, earlier)
+        };
+        let mut tx = Tx::new();
+        tx.extend(note.clone())
+            // the count it decided by still holds (ARCH27 K2-22): two reversals at once are
+            // never both the first, so the second stops the mandate
+            .check(
+                Check::Exists(
+                    format!("select 1 where ({earlier_sql}) = ?"),
+                    {
+                        let mut a = earlier_args.clone();
+                        a.push(azlin_proto::hrana::Value::from(earlier));
+                        a
+                    },
+                ),
+                "another reversal was recorded meanwhile",
+            )
+            .push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
+            .push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref.clone(), action]))
+            .extend(fx_row(fx.currency, amount, fx.eur_cents, day))
+            // a refund of a part (goodwill) leaves the checkout paid until the refunds together
+            // reach its amount (this one counted); every other reversal reverses it
+            .push(Stmt::new(
+                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents)",
+                args![checkout, kind, checkout],
+            ));
+        match svc.db.commit(&tx).await {
+            Ok(_) => return Ok(()),
+            Err(TxError::Refused(_)) => continue,
+            Err(e) => return Err(tx_err(e)),
+        }
+    }
+    Err(Response::error(503, "try_again", "try the request again"))
 }
 
 /// A voucher not redeemed yet: its code hash (`None` for the dev test codes), tier, months and

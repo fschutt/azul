@@ -951,6 +951,9 @@ fn an_archived_drive_whose_families_were_forgotten_comes_back_with_its_recovery_
             .iter()
             .any(|w| w.contains("lockdown_pending_until = null")),
         "the lockdown is over"
+    );
+}
+
 /// The locked drive `d_x` (bucket `d-x`) a reopen opens, paid through its `pay_through`.
 fn reopening(live: bool) -> Reopen<'static> {
     Reopen {
@@ -999,7 +1002,13 @@ fn k3_3_a_reopen_whose_bucket_row_fails_leaves_the_drive_locked() {
 fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     let mut a = rows("owner", false);
     // the transaction finds the drop claimed: release-live came first
-    a.insert(0, ("from drive_archives where drive = ? and locked_at = ? and released_at is null", vec![]));
+    a.insert(
+        0,
+        (
+            "from drive_archives where drive = ? and locked_at = ? and released_at is null",
+            vec![],
+        ),
+    );
     let (svc, _, sent, committed) = crate::tests::scripted_failing(a, vec![]);
     let opened = ready(reopen(&svc.db, &master(), &reopening(true), "policy", T));
     assert_eq!(opened.ok(), Some(false), "not opened");
@@ -1013,7 +1022,8 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     assert!(
         !applied
             .iter()
-            .any(|s| s.contains("update drives set status = 'active'") || s.starts_with("update buckets set")),
+            .any(|s| s.contains("update drives set status = 'active'")
+                || s.starts_with("update buckets set")),
         "nothing written: {applied:#?}"
     );
 }

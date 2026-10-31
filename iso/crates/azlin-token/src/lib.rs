@@ -1293,6 +1293,18 @@ pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
     )
 }
 
+/// A transaction's error as an answer (RF5): a check that did not hold wrote nothing, and the
+/// request may be sent again; the database's own error is [`db_err`]'s.
+pub fn tx_err(e: azlin_proto::hrana::TxError) -> Response {
+    match e {
+        azlin_proto::hrana::TxError::Refused(why) => {
+            log_err(&format!("db: refused: {why}"));
+            Response::error(503, "try_again", "changed meanwhile; try the request again")
+        }
+        azlin_proto::hrana::TxError::Failed(e) => db_err(e),
+    }
+}
+
 /// The drive token format: `dt_<family>.<generation>.<random>`; only `blake3(token)` is stored.
 pub fn token_hash(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
@@ -1348,6 +1360,10 @@ mod policy_tests;
 #[cfg(test)]
 #[path = "tests/sqlite_db.rs"]
 pub(crate) mod sqlite_db;
+
+#[cfg(test)]
+#[path = "tests/guards_sqlite_tests.rs"]
+mod guards_sqlite_tests;
 
 #[cfg(test)]
 mod tests {

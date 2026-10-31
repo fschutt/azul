@@ -213,8 +213,16 @@ pub async fn unban_drive<H: HttpPost>(
             drive, now, "unban", by, None,
         ));
         let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
-        rowsig::lift_link_blocks_in(db, master, &made, args![bucket], now, &mut with, CUT_CHANGED)
-            .await?;
+        rowsig::lift_link_blocks_in(
+            db,
+            master,
+            &made,
+            args![bucket],
+            now,
+            &mut with,
+            CUT_CHANGED,
+        )
+        .await?;
         // the bucket row the nodes act on: the ban lifted, and the deletion the end of the grace
         // marked taken back (before the leader purges it)
         let lift = |b: &mut Bucket, _: &mut Holds| {
@@ -276,9 +284,7 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
             azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
         ]);
         // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
-        let mark = |b: &mut Bucket, _: &mut Holds| {
-            b.deleted_at = Some(ban.until)
-        };
+        let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
         // a ban lifted meanwhile: nothing written, nothing to do
         drives::change_bucket_with(svc, &bucket, &with, mark).await?;
     }

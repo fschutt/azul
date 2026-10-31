@@ -26,6 +26,10 @@ pub(crate) struct Sqlite {
     /// The statements containing one of these fail as a database failure would (the
     /// transaction they are in rolls back), each once.
     faults: Arc<Mutex<Vec<String>>>,
+    /// Another writer's statements, run (and committed) right before the first request that
+    /// sends a statement containing the needle: the write a test interleaves between one
+    /// request's read and its write. Each once.
+    interleaved: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Sqlite {
@@ -38,7 +42,40 @@ impl Sqlite {
             conn: Arc::new(Mutex::new(conn)),
             sent: Arc::default(),
             faults: Arc::default(),
+            interleaved: Arc::default(),
         }
+    }
+
+    /// Another writer's `sql` (statements, committed) runs right before the first request that
+    /// sends a statement containing `needle` (once).
+    pub(crate) fn interleave(&self, needle: &str, sql: &str) {
+        self.interleaved
+            .lock()
+            .unwrap()
+            .push((needle.to_string(), sql.to_string()));
+    }
+
+    /// Runs `sql` directly: SQLite's error, if it refuses.
+    pub(crate) fn try_exec(&self, sql: &str) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute_batch(sql)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Runs `s` directly, with its arguments (a test's own rows, as the server writes them).
+    pub(crate) fn stmt(&self, s: &azlin_proto::hrana::Stmt) {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn
+            .prepare(&s.sql)
+            .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
+        for (i, a) in s.args.iter().enumerate() {
+            st.raw_bind_parameter(i + 1, to_sql(&a.to_json()))
+                .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
+        }
+        st.raw_execute()
+            .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
     }
 
     /// The next statement containing `needle` fails (once).
@@ -161,6 +198,19 @@ impl Sqlite {
     fn pipeline(&self, body: &[u8]) -> J {
         let v: J = serde_json::from_slice(body).unwrap_or_default();
         let conn = self.conn.lock().unwrap();
+        // another writer's statements first, when this request sends what they wait for
+        let text = String::from_utf8_lossy(body);
+        let due = {
+            let mut list = self.interleaved.lock().unwrap();
+            let at = list
+                .iter()
+                .position(|(needle, _)| text.contains(needle.as_str()));
+            at.map(|i| list.remove(i).1)
+        };
+        if let Some(sql) = due {
+            conn.execute_batch(&sql)
+                .unwrap_or_else(|e| panic!("the interleaved writer's {sql}: {e}"));
+        }
         let mut results = Vec::new();
         for r in v["requests"].as_array().cloned().unwrap_or_default() {
             let answer = match r["type"].as_str() {
@@ -242,6 +292,71 @@ impl HttpPost for Sqlite {
     }
 }
 
+/// The token of drive `d_x`'s owner family `f_p` that [`seed_drive`] makes.
+pub(crate) const TOKEN: &str = crate::drives::pending_tests::TOKEN;
+
+/// Drive `d_x` (bucket `d-x` on block 1) in `status`, paid until `period_until`, with its owner's
+/// family `f_p` at [`TOKEN`]: the rows as the server writes them, signed and MAC'd by the test
+/// server's master, at `t`.
+pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
+    use azlin_proto::control::{Bucket, ReadOnlyWhy};
+    use azlin_proto::rowsig::{self, FamilyRow};
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let key = azlin_proto::keys::BoxKey::generate();
+    db.exec(&format!(
+        "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
+        key.public_b64()
+    ));
+    let bucket = Bucket {
+        name: "d-x".into(),
+        block_id: 1,
+        quota_bytes: 1 << 30,
+        read_only: false,
+        canary: false,
+        created_at: t - 86_400,
+        deleted_at: None,
+        retention_days: 14,
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: ReadOnlyWhy::Unpaid,
+    };
+    db.stmt(&rowsig::bucket_insert(&master, &bucket));
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_x', 'd-x', 1, '100GB', {}, '{status}', {period_until}, {})",
+        1i64 << 30,
+        t - 86_400
+    ));
+    let family = FamilyRow {
+        family: "f_p".into(),
+        drive: "d_x".into(),
+        member: "owner".into(),
+        current_hash: crate::token_hash(TOKEN),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: t - 86_400,
+        last_used_at: Some(t - 86_400),
+        revoked_at: None,
+        current_used: true,
+    };
+    db.stmt(&rowsig::family_insert(&master, &family));
+    db.exec(&format!(
+        "insert into drive_members(drive, member, role, added_at) values('d_x', 'owner', 'owner', {})",
+        t - 86_400
+    ));
+}
+
+/// The bucket `d-x` changed by `change` as the server changes it (signed, its holds kept).
+pub(crate) fn change_bucket(
+    svc: &Service<Sqlite>,
+    change: impl Fn(&mut azlin_proto::control::Bucket, &mut azlin_proto::control::Holds),
+) {
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let done = crate::tests::ready(azlin_proto::rowsig::update_bucket(
+        &svc.db, &master, "d-x", change,
+    ));
+    assert_eq!(done.ok(), Some(true), "the bucket changed");
+}
+
 /// A token server on a fresh [`Sqlite`], and the database.
 pub(crate) fn sqlite_service() -> (Service<Sqlite>, Sqlite) {
     let db = Sqlite::new();
@@ -257,17 +372,32 @@ pub(crate) fn sqlite_service() -> (Service<Sqlite>, Sqlite) {
 fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
     let (svc, db) = sqlite_service();
-    db.exec("create table t (id integer primary key, v integer not null); insert into t values (1, 1);");
+    db.exec(
+        "create table t (id integer primary key, v integer not null); insert into t values (1, 1);",
+    );
     use crate::tests::ready;
     let mut tx = Tx::new();
     tx.push(Stmt::new("update t set v = 2 where id = 1", vec![]));
-    tx.cas(Stmt::new("update t set v = 3 where id = 1 and v = 9", vec![]), "stale");
+    tx.cas(
+        Stmt::new("update t set v = 3 where id = 1 and v = 9", vec![]),
+        "stale",
+    );
     let refused = ready(svc.db.commit(&tx));
-    assert!(matches!(refused, Err(TxError::Refused(ref w)) if w == "stale"), "{refused:?}");
-    assert_eq!(db.column("select v from t"), vec![Some("1".into())], "rolled back");
+    assert!(
+        matches!(refused, Err(TxError::Refused(ref w)) if w == "stale"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        db.column("select v from t"),
+        vec![Some("1".into())],
+        "rolled back"
+    );
     let mut tx = Tx::new();
     tx.check(
-        Check::Exists("select 1 from t where v = ?".into(), azlin_proto::args![1i64]),
+        Check::Exists(
+            "select 1 from t where v = ?".into(),
+            azlin_proto::args![1i64],
+        ),
         "there",
     )
     .push(Stmt::new("update t set v = 5 where id = 1", vec![]));

@@ -413,8 +413,14 @@ fn k3_1_an_unban_that_failed_midway_runs_again_and_brings_the_bucket_back() {
         azlin_token::ban::unban_drive(&ctl.client, &m, "d_x", "d-x", "op", 1_200)
             .await
             .unwrap();
-        let row = rowsig::read_bucket(&ctl.client, "d-x").await.unwrap().unwrap();
-        assert_eq!(row.bucket.deleted_at, None, "back before the leader purges it");
+        let row = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.bucket.deleted_at, None,
+            "back before the leader purges it"
+        );
         assert_eq!(row.bucket.ban_until, None);
         let lifted = ctl
             .client
@@ -458,7 +464,11 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
             .query("select ban_until from drives where id = 'd_x'", vec![])
             .await
             .unwrap();
-        assert_eq!(drive_row.first().unwrap().opt_i64("ban_until"), None, "no half ban");
+        assert_eq!(
+            drive_row.first().unwrap().opt_i64("ban_until"),
+            None,
+            "no half ban"
+        );
         assert_eq!(count(&ctl, "revocations").await, 0);
         exec(&ctl, "drop trigger k3_2_fault").await;
         // the ban's revocations, planned from the keys as read; a key made after that read
@@ -492,19 +502,9 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
             "{late:?}"
         );
         // the ban itself, run now: both keys revoked
-        azlin_token::ban::ban_drive(
-            &ctl.client,
-            &m,
-            "d_x",
-            "d-x",
-            "spam",
-            5_000,
-            "op",
-            900,
-            &[],
-        )
-        .await
-        .unwrap();
+        azlin_token::ban::ban_drive(&ctl.client, &m, "d_x", "d-x", "spam", 5_000, "op", 900, &[])
+            .await
+            .unwrap();
         let left = ctl
             .client
             .query(
@@ -515,7 +515,10 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
             .unwrap();
         assert!(left.is_empty(), "every key revoked: {:?}", left.rows);
         assert_eq!(count(&ctl, "access_keys").await, 2);
-        let row = rowsig::read_bucket(&ctl.client, "d-x").await.unwrap().unwrap();
+        let row = rowsig::read_bucket(&ctl.client, "d-x")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.bucket.ban_until, Some(5_000));
     });
 }

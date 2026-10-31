@@ -209,7 +209,11 @@ impl Once {
 
     /// The kept answer under this request's key, named by the client or not (a key of the
     /// server's own is this try's alone: finding it says this try's writes went in).
-    async fn lookup<H: HttpPost>(&self, svc: &Service<H>, now: i64) -> Result<Option<Kept>, Response> {
+    async fn lookup<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        now: i64,
+    ) -> Result<Option<Kept>, Response> {
         let sql = "select answer, mac from idempotent_answers where scope = ? and key_hash = ? and caller_hash = ? and day >= ?";
         let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS;
         let which = args![

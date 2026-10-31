@@ -280,7 +280,8 @@ fn took_effect(committed: &std::sync::Mutex<Vec<String>>, needle: &str) -> bool 
 /// drive row was written on its own first.
 #[test]
 fn k3_2_a_ban_that_fails_at_its_bucket_row_writes_no_part_of_it() {
-    let (svc, _, sent, committed) = scripted_failing(rows("owner", false), vec!["update buckets set"]);
+    let (svc, _, sent, committed) =
+        scripted_failing(rows("owner", false), vec!["update buckets set"]);
     let done = ready(ban_drive(
         &svc.db,
         &master(),
@@ -315,7 +316,8 @@ fn k3_2_a_ban_that_fails_at_its_bucket_row_writes_no_part_of_it() {
 /// the leader purged an unbanned customer's bucket 30 days later.
 #[test]
 fn k3_1_an_unban_that_fails_at_its_bucket_row_leaves_the_ban_whole() {
-    let (svc, _, sent, committed) = scripted_failing(rows("owner", false), vec!["update buckets set"]);
+    let (svc, _, sent, committed) =
+        scripted_failing(rows("owner", false), vec!["update buckets set"]);
     let done = ready(unban_drive(&svc.db, &master(), "d_x", "d-x", "operator", T));
     assert!(done.is_err(), "the bucket row failed: {done:?}");
     let tried = sent.lock().unwrap().iter().any(|s| {

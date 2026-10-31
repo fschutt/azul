@@ -285,7 +285,9 @@ fn k3_9_a_failed_seal_refuses_the_publish_and_the_run_again_seals() {
             .execute("drop trigger k3_9_fault", vec![])
             .await
             .unwrap();
-        let warned = super::super::map::seal_keys_first(&ctl, &row).await.unwrap();
+        let warned = super::super::map::seal_keys_first(&ctl, &row)
+            .await
+            .unwrap();
         assert!(warned.is_empty(), "{warned:?}");
         assert_eq!(
             held(ctl.client.clone()).await,

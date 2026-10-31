@@ -1489,7 +1489,8 @@ async fn claim_release(ctl: &Ctl, drive: &str, locked_at: i64, t: i64) -> anyhow
 /// Whether the drop of drive `drive`'s live copy since its lock at `locked_at` was done (its log
 /// line), not only claimed.
 async fn release_logged(ctl: &Ctl, drive: &str, locked_at: i64) -> anyhow::Result<bool> {
-    let sql = "select 1 from lockdown_log where drive = ? and action = 'archive_released' and at >= ?";
+    let sql =
+        "select 1 from lockdown_log where drive = ? and action = 'archive_released' and at >= ?";
     let found = ctl.client.query(sql, args![drive, locked_at]).await?;
     Ok(!found.is_empty())
 }

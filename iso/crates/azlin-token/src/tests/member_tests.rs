@@ -149,7 +149,13 @@ fn the_device_limit_counts_live_families_only() {
 fn k2_15_a_device_added_by_a_device_revoked_meanwhile_is_not_added() {
     let mut a = with_members(owner_and_laptop());
     // the add's transaction finds the asking family revoked: the lockdown came first
-    a.insert(0, ("from drive_tokens t join drives d on d.id = t.drive", vec![]));
+    a.insert(
+        0,
+        (
+            "from drive_tokens t join drives d on d.id = t.drive",
+            vec![],
+        ),
+    );
     a.insert(0, ("select 1 as live from drive_tokens", vec![]));
     let body = json!({"member": "m_late"}).to_string();
     let req = keyed(call("POST", "/v1/drives/d_x/members", &body), KEY);

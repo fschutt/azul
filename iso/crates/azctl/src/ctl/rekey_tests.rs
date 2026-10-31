@@ -231,10 +231,7 @@ fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_reseale
             .await
             .unwrap();
         let new = BoxKey::generate();
-        let (tx, planned) = ctl
-            .rekey_plan(&block, &old, &new, &master)
-            .await
-            .unwrap();
+        let (tx, planned) = ctl.rekey_plan(&block, &old, &new, &master).await.unwrap();
         assert_eq!(planned.access_keys, 1);
         // the token server's key, made between the read and the commit, sealed to the old key
         let (late, late_secret) = ctl
@@ -247,7 +244,11 @@ fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_reseale
             "{refused:?}"
         );
         let row = ctl.block_by_name("b1").await.unwrap();
-        assert_eq!(row.box_pubkey, old.public_b64(), "nothing of the try written");
+        assert_eq!(
+            row.box_pubkey,
+            old.public_b64(),
+            "nothing of the try written"
+        );
         // the rekey itself: both keys re-sealed to its new key
         let r = ctl.block_rekey(&block).await.unwrap();
         assert_eq!(r.access_keys, 2, "{r:?}");
@@ -255,16 +256,25 @@ fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_reseale
         for id in [first.as_str(), late.as_str()] {
             let k = ctl
                 .client
-                .query("select secret_sealed from access_keys where id = ?", args![id])
+                .query(
+                    "select secret_sealed from access_keys where id = ?",
+                    args![id],
+                )
                 .await
                 .unwrap();
             let sealed = k.first().unwrap().str("secret_sealed");
-            assert!(opens(&rekeyed, &sealed).is_some(), "{id}: the new key opens it");
+            assert!(
+                opens(&rekeyed, &sealed).is_some(),
+                "{id}: the new key opens it"
+            );
             assert!(opens(&old, &sealed).is_none(), "{id}: the old key does not");
         }
         let k = ctl
             .client
-            .query("select secret_sealed from access_keys where id = ?", args![late])
+            .query(
+                "select secret_sealed from access_keys where id = ?",
+                args![late],
+            )
             .await
             .unwrap();
         let opened = opens(&rekeyed, &k.first().unwrap().str("secret_sealed")).unwrap();
@@ -285,10 +295,7 @@ fn a_rekey_interrupted_after_its_transaction_is_finished_from_box_secret_next() 
         let new = BoxKey::generate();
         let next = secret_name("trial", "block/b1/box-secret-next");
         keychain::set(&next, &new.to_b64()).unwrap();
-        let (tx, _) = ctl
-            .rekey_plan(&block, &old, &new, &master)
-            .await
-            .unwrap();
+        let (tx, _) = ctl.rekey_plan(&block, &old, &new, &master).await.unwrap();
         ctl.client.commit(&tx).await.unwrap();
         // the run stopped here: the keychain still holds the old key as box-secret
         assert_eq!(ctl.block_key("b1").unwrap().public_b64(), old.public_b64());
@@ -340,8 +347,13 @@ fn k2_11_a_block_key_is_sealed_only_to_a_node_still_there_with_its_key() {
         assert_eq!(n, 0, "sealed to a key the node does not have");
         assert_eq!(count().await, 0);
         // the node's own key: written
-        let right = azlin_proto::stmts::block_key_sealed(block.id, node.id, &node.box_pubkey, &sealed);
-        let n = ctl.client.execute(&right.sql, right.args.clone()).await.unwrap();
+        let right =
+            azlin_proto::stmts::block_key_sealed(block.id, node.id, &node.box_pubkey, &sealed);
+        let n = ctl
+            .client
+            .execute(&right.sql, right.args.clone())
+            .await
+            .unwrap();
         assert_eq!(n, 1);
         // the node fenced after the read: nothing
         ctl.client

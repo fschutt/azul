@@ -17,17 +17,40 @@ struct Rule {
     helpers: &'static [&'static str],
 }
 
-const RULES: &[Rule] = &[Rule {
-    what: "a signed bucket row changes only by rowsig's compare-and-set (BucketRow::change), its \
-           read-only state only through the holds of its writers (K1-1)",
-    needles: &[
-        "update buckets set",
-        ".set_read_only(",
-        ".lock_archived(",
-        ".unlock_archived(",
-    ],
-    helpers: &["azlin-proto/src/rowsig.rs", "azlin-proto/src/control.rs"],
-}];
+const RULES: &[Rule] = &[
+    Rule {
+        what: "a signed bucket row changes only by rowsig's compare-and-set (BucketRow::change), \
+               its read-only state only through the holds of its writers (K1-1)",
+        needles: &[
+            "update buckets set",
+            ".set_read_only(",
+            ".lock_archived(",
+            ".unlock_archived(",
+        ],
+        helpers: &["azlin-proto/src/rowsig.rs", "azlin-proto/src/control.rs"],
+    },
+    Rule {
+        what: "a provider event's id is noted only by payments' webhook_note (in its effect's \
+               transaction) or webhook_applied (an event whose effect wrote nothing) (K2-17)",
+        needles: &["into webhook_events("],
+        helpers: &["azlin-token/src/payments.rs"],
+    },
+    Rule {
+        what: "a token-master generation is written once, never replaced (K2-9)",
+        needles: &["or replace into master_generations"],
+        helpers: &[],
+    },
+    Rule {
+        what: "a node's token or block key is sealed only while the node is there with its key \
+               (upkeep::sealed_to_node, stmts::block_key_sealed) (K2-11)",
+        needles: &[
+            "into node_tokens(",
+            "into export_tokens(",
+            "into block_keys(",
+        ],
+        helpers: &["azlin-token/src/upkeep.rs", "azlin-proto/src/stmts.rs"],
+    },
+];
 
 /// The crates of the control plane whose sources the gate reads.
 const SCANNED: &[&str] = &["azlin-token/src", "azctl/src", "azlin-proto/src"];
@@ -123,8 +146,9 @@ fn rf5_gate_no_control_database_write_bypasses_its_helper() {
         bypasses.join("\n")
     );
     for (i, rule) in RULES.iter().enumerate() {
+        // a rule with a helper finds the helper's own writes: its needles still match the code
         assert!(
-            seen[i] > 0,
+            rule.helpers.is_empty() || seen[i] > 0,
             "the rule finds its helper's own writes: {}",
             rule.what
         );

@@ -3228,7 +3228,9 @@ mod move_tests {
         let source = include_str!("fleet.rs");
         let start = source.find("pub async fn replace(").expect("replace");
         let body = &source[start..];
-        let end = body[1..].find("\npub async fn ").map_or(body.len(), |n| n + 1);
+        let end = body[1..]
+            .find("\npub async fn ")
+            .map_or(body.len(), |n| n + 1);
         let body = &body[..end];
         let at = |needle: &str| {
             body.find(needle)
