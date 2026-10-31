@@ -8,7 +8,7 @@ use azlin_proto::keys::BoxKey;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, logged_actions, rows, rows_of, writes, T};
-use crate::tests::{ready, scripted_failing, scripted_sent, Row};
+use crate::tests::{ready, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
 /// The tick's query for the unpaid drives past their grace.
@@ -307,60 +307,6 @@ fn a_drive_holds_a_bounded_number_of_long_lived_keys() {
     let (r, written) = create_key(a, "ro");
     assert_eq!(r.status, 201, "{}", body_of(&r));
     assert_eq!(written.len(), 1);
-}
-
-/// A key asked for by drive `d_x`'s device on a database answering `a`: the answer, whether the
-/// insert was checked by `check` (a needle of its query), and what took effect.
-fn key_with(a: Vec<(&'static str, Vec<Row>)>, check: &str) -> (Response, bool, Vec<String>) {
-    let (svc, _, sent, committed) = scripted_failing(a, vec![]);
-    let body = json!({ "perms": "rw" }).to_string();
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/keys", &body), T));
-    let checked = sent
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|s| sql_of(s).contains(check));
-    let applied = committed.lock().unwrap().clone();
-    (r, checked, applied)
-}
-
-/// ARCH27 K2-14: a long-lived key asked for by a device that a lockdown, a removal or a ban
-/// revoked after the request's checks is not made: the insert holds only while the asking family
-/// is still live. Before, the key was inserted unguarded and survived the lockdown for up to 366
-/// days.
-#[test]
-fn k2_14_a_key_asked_by_a_device_revoked_meanwhile_is_not_made() {
-    let guard = "from drive_tokens t join drives d on d.id = t.drive";
-    let mut a = key_answers("active", T + 30 * DAY);
-    a.insert(0, (guard, vec![]));
-    let (r, checked, applied) = key_with(a, guard);
-    assert_eq!(r.status, 401, "{}", body_of(&r));
-    assert_eq!(body_of(&r)["error"], "credentials_revoked");
-    assert!(checked, "the insert is checked as it commits");
-    assert!(
-        !applied.iter().any(|s| s.contains("into access_keys")),
-        "no key made: {applied:#?}"
-    );
-}
-
-/// ARCH27 K2-10, the token server's half: a long-lived key sealed to a block's box key that a
-/// `block rekey` replaced after the read is not made (the fenced node holds the old key). Before,
-/// it was inserted sealed to the old key, which the rekey never saw.
-#[test]
-fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
-    let guard = "from blocks where id = ? and box_pubkey = ?";
-    let mut a = key_answers("active", T + 30 * DAY);
-    a.insert(0, (guard, vec![]));
-    let (r, checked, applied) = key_with(a, guard);
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(
-        checked,
-        "the insert is checked against the block's key as it is now"
-    );
-    assert!(
-        !applied.iter().any(|s| s.contains("into access_keys")),
-        "no key made: {applied:#?}"
-    );
 }
 
 /// TESTREVIEW27 (unpaid_tests.rs:142, ARCH27 K1-1): a refresh past the grace of a drive the

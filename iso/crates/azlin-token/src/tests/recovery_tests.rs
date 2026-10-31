@@ -447,46 +447,6 @@ fn replacing_the_recovery_key_takes_the_current_key_s_signature() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
 }
 
-/// ARCH27 K2-24: a recovery key that consented to its replacement, removed between the
-/// request's check and its write, consents to nothing: the replacement holds only while the
-/// consenting key is still the drive's, and nothing is deleted. Before, the replacement was
-/// written unguarded, and every current key was replaced on a removed key's word.
-#[test]
-fn k2_24_a_replacement_consented_by_a_key_removed_meanwhile_changes_nothing() {
-    use crate::tests::{service_on, Scripted};
-    let (passkey, new_kit) = (key(2), key(4));
-    let what = format!("recovery:d_x:{}", public(&new_kit));
-    let table = vec![key_row("rk_passkey", &passkey, "passkey")];
-    let mut a = answers("owner", false, None, table);
-    // the consenting key is gone by the time the replacement commits
-    a.insert(0, ("from recovery_keys where id = ? and drive = ?", vec![]));
-    let db = Scripted::new(a);
-    let probe = db.probe();
-    let svc = service_on(db);
-    let body = signed(
-        &passkey,
-        &what,
-        json!({"recovery_pubkey": public(&new_kit), "key_id": "rk_passkey"}),
-    );
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery", &body), T));
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    let checked = probe
-        .seen()
-        .iter()
-        .any(|s| s.contains("from recovery_keys where id = ? and drive = ?"));
-    assert!(
-        checked,
-        "the consenting key is checked as the replacement commits"
-    );
-    let applied = probe.applied();
-    assert!(
-        !applied
-            .iter()
-            .any(|s| s.contains("delete from recovery_keys")),
-        "nothing replaced: {applied:#?}"
-    );
-}
-
 #[test]
 fn cancelling_a_recovery_lockdown_takes_the_recovery_key_s_signature_not_a_device() {
     // F12 (option 1): the recovery key wins; a stolen device cannot call the owner's recovery off

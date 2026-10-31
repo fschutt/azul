@@ -1412,6 +1412,10 @@ pub(crate) mod sqlite_db;
 mod guards_sqlite_tests;
 
 #[cfg(test)]
+#[path = "tests/races_sqlite_tests.rs"]
+mod races_sqlite_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;

@@ -364,33 +364,6 @@ fn k3_1_an_unban_that_fails_at_its_bucket_row_leaves_the_ban_whole() {
     assert!(!took_effect(&committed, "insert into lockdown_log"));
 }
 
-/// ARCH27 K2-19: a ban lifted after the tick's query found its grace over is not acted on: the
-/// bucket is marked deleted only while the ban the query read is still there. Before, the tick
-/// marked it from its read, and the leader purged the unbanned bucket 30 days later.
-#[test]
-fn k2_19_a_ban_lifted_after_the_ticks_query_marks_nothing() {
-    let until = T - 60;
-    let mut a = rows("owner", false);
-    a.insert(0, ("from drives d join buckets", vec![due(until, true)]));
-    // the transaction finds the ban gone: the unban came first
-    a.insert(0, ("from drives where id = ? and ban_until = ?", vec![]));
-    let (svc, seen, sent) = scripted_sent(a);
-    let done = ready(lock_bans(&svc, T));
-    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
-    let checked = sent.lock().unwrap().iter().any(|s| {
-        s["sql"]
-            .as_str()
-            .is_some_and(|q| q.contains("from drives where id = ? and ban_until = ?"))
-    });
-    assert!(checked, "the ban is checked as it is now");
-    let seen = seen.lock().unwrap().clone();
-    assert!(
-        !seen.iter().any(|s| s.starts_with("update buckets set")),
-        "the unbanned bucket is not marked deleted: {seen:#?}"
-    );
-    assert!(!seen.iter().any(|s| s.contains("insert into revocations")));
-}
-
 #[test]
 fn the_end_of_the_grace_answers_its_reason_and_its_end() {
     let until = T - 60;

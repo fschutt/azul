@@ -31,6 +31,10 @@ pub(crate) struct Sqlite {
     /// sends a statement containing the needle: the write a test interleaves between one
     /// request's read and its write. Each once.
     interleaved: Arc<Mutex<Vec<(String, String)>>>,
+    /// The first request sending a statement containing the needle meets a transport failure,
+    /// each once: after the database ran it (`true`: the answer was lost) or before (`false`:
+    /// the request never arrived).
+    transport: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 impl Sqlite {
@@ -44,6 +48,7 @@ impl Sqlite {
             sent: Arc::default(),
             faults: Arc::default(),
             interleaved: Arc::default(),
+            transport: Arc::default(),
         }
     }
 
@@ -54,6 +59,41 @@ impl Sqlite {
             .lock()
             .unwrap()
             .push((needle.to_string(), sql.to_string()));
+    }
+
+    /// The first request sending a statement containing `needle` is run and committed, but its
+    /// answer never arrives (once): the database did it, the server cannot tell (ARCH27 K2-16).
+    pub(crate) fn lose_answer_once(&self, needle: &str) {
+        self.transport
+            .lock()
+            .unwrap()
+            .push((needle.to_string(), true));
+    }
+
+    /// The first request sending a statement containing `needle` never reaches the database
+    /// (once): a transport failure before anything ran.
+    pub(crate) fn drop_request_once(&self, needle: &str) {
+        self.transport
+            .lock()
+            .unwrap()
+            .push((needle.to_string(), false));
+    }
+
+    /// `rows` (as the script's answers give them: `(column, value)`, plain JSON values)
+    /// inserted into `table`.
+    pub(crate) fn insert_rows(&self, table: &str, rows: &[crate::tests::Row]) {
+        let conn = self.conn.lock().unwrap();
+        for row in rows {
+            let cols: Vec<&str> = row.iter().map(|(c, _)| *c).collect();
+            let marks = vec!["?"; cols.len()].join(", ");
+            let sql = format!("insert into {table}({}) values({marks})", cols.join(", "));
+            let mut st = conn.prepare(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            for (i, (_, v)) in row.iter().enumerate() {
+                st.raw_bind_parameter(i + 1, plain_sql(v))
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+            st.raw_execute().unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
     }
 
     /// Runs `sql` directly: SQLite's error, if it refuses.
@@ -282,6 +322,21 @@ fn to_sql(v: &J) -> SqlValue {
     }
 }
 
+/// A plain JSON value (a script's row) as SQLite's.
+fn plain_sql(v: &J) -> SqlValue {
+    match v {
+        J::Null => SqlValue::Null,
+        J::Bool(b) => SqlValue::Integer(i64::from(*b)),
+        J::Number(n) => n
+            .as_i64()
+            .map(SqlValue::Integer)
+            .or_else(|| n.as_f64().map(SqlValue::Real))
+            .unwrap_or(SqlValue::Null),
+        J::String(s) => SqlValue::Text(s.clone()),
+        other => SqlValue::Text(other.to_string()),
+    }
+}
+
 fn to_json(v: ValueRef<'_>) -> J {
     match v {
         ValueRef::Null => json!({ "type": "null" }),
@@ -299,6 +354,22 @@ impl HttpPost for Sqlite {
         _bearer: Option<&'a str>,
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        let cut = {
+            let text = String::from_utf8_lossy(&body);
+            let mut list = self.transport.lock().unwrap();
+            let at = list.iter().position(|(n, _)| text.contains(n.as_str()));
+            at.map(|i| list.remove(i).1)
+        };
+        match cut {
+            Some(false) => {
+                return Box::pin(async { Err("injected: the request never arrived".to_string()) })
+            }
+            Some(true) => {
+                let _ran = self.pipeline(&body);
+                return Box::pin(async { Err("injected: the answer was lost".to_string()) });
+            }
+            None => {}
+        }
         let answer = serde_json::to_vec(&self.pipeline(&body)).unwrap_or_default();
         Box::pin(async move { Ok((200, answer)) })
     }
@@ -369,6 +440,27 @@ pub(crate) fn change_bucket(
     assert_eq!(done.ok(), Some(true), "the bucket changed");
 }
 
+/// A token server on a fresh [`Sqlite`] selling from `ladders` (signed or not): the price
+/// tests' operator key, its signed map and this year's issuer keys in place, as
+/// [`crate::price_tests::priced`] has them on a script.
+pub(crate) fn priced_sqlite(
+    ladders: &[(azlin_proto::prices::Ladder, bool)],
+) -> (Service<Sqlite>, Sqlite) {
+    let (svc, db) = sqlite_service();
+    for (needle, rows) in crate::price_tests::priced_answers(ladders) {
+        db.insert_rows(needle.trim_start_matches("from "), &rows);
+    }
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        let year = cfg.year;
+        for id in crate::tiers::known_tier_ids() {
+            cfg.issuer_keys
+                .insert(format!("{id}/{year}"), "a key".into());
+        }
+    }
+    (svc.with_prices(crate::price_tests::prices_cfg()), db)
+}
+
 /// A token server on a fresh [`Sqlite`], and the database.
 pub(crate) fn sqlite_service() -> (Service<Sqlite>, Sqlite) {
     let db = Sqlite::new();
@@ -429,4 +521,13 @@ fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
     assert!(ready(svc.db.execute("update t set v = 8", vec![])).is_err());
     ready(svc.db.execute("update t set v = 9", vec![])).unwrap();
     assert_eq!(db.count("from t where v = 9"), 1);
+    // an answer lost after the database ran it, and a request that never arrived
+    db.lose_answer_once("set v = 10");
+    let lost = ready(svc.db.execute("update t set v = 10", vec![]));
+    assert!(lost.is_err_and(|e| e.maybe_applied()), "maybe applied");
+    assert_eq!(db.count("from t where v = 10"), 1, "and it was");
+    db.drop_request_once("set v = 11");
+    let dropped = ready(svc.db.execute("update t set v = 11", vec![]));
+    assert!(dropped.is_err_and(|e| e.maybe_applied()), "maybe applied");
+    assert_eq!(db.count("from t where v = 11"), 0, "but it was not");
 }

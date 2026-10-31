@@ -3182,3 +3182,42 @@ fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at
     assert_eq!(months_of(&db).as_deref(), Some("4"), "three months more");
     assert_eq!(db.count("from webhook_events"), 3);
 }
+
+/// TESTREVIEW27 (redeem_tests.rs:428), ARCH27 K2-16 for an approval. Its transaction - the
+/// sealed signup, the sale, the note - went in but the answer was lost: this try's own sealed
+/// signup is found, so the approval stands and its drive never goes back to the pool (where it
+/// would be handed out to a second customer). A request that never arrived is as unknown to the
+/// server: no drive goes back on a guess there either (a pool drive nobody holds costs little),
+/// and the provider is told to send it again. Before, only the voucher's lost answer was tested.
+#[test]
+fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
+    let deliver = |svc: &Service<crate::sqlite_db::Sqlite>| {
+        let event = stripe_event("evt_paid", "checkout.session.completed", completed());
+        ready(svc.handle(event, T0))
+    };
+    let status = |db: &crate::sqlite_db::Sqlite| {
+        db.column("select status from checkouts where id = 'ck_routes'")[0].clone()
+    };
+    // applied, its answer lost
+    let (svc, db) = sqlite_server();
+    let secret = checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.lose_answer_once("insert into signup_handoff");
+    let r = deliver(&svc);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status(&db).as_deref(), Some("approved"));
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "the drive handed out");
+    assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
+    assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
+    // never arrived
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    db.drop_request_once("insert into signup_handoff");
+    let r = deliver(&svc);
+    assert!(r.status >= 500, "for the provider's retry: {}", body_of(&r));
+    assert_eq!(status(&db).as_deref(), Some("pending"));
+    assert_eq!(db.count("from signup_handoff"), 0);
+    assert_eq!(db.count("from drive_pool"), 0, "no drive back on a guess");
+    assert_eq!(db.count("from webhook_events"), 0, "no note");
+}

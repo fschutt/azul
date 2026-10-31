@@ -1,0 +1,475 @@
+//! The token server's guards against a write that lands between a request's read and its own
+//! write, on Turso's SQL (TESTREVIEW27, TURSO27 P2): each test runs the request on the real
+//! SQLite stand-in (`tests/sqlite_db.rs`) with the other writer's statements committed right
+//! before the guarded transaction (`Sqlite::interleave`), so the guard's own SQL and arguments
+//! decide - not a script answering it with the empty result it would give. Each has its control:
+//! the same request without the other writer does its write.
+
+use ed25519_dalek::SigningKey;
+use serde_json::json;
+
+use crate::drives::pending_tests::{body_of, call, T};
+use crate::grant_tests::{keyed, KEY};
+use crate::sqlite_db::{change_bucket, priced_sqlite, seed_drive, sqlite_service, Sqlite};
+use crate::tests::{post, ready};
+use azlin_proto::control::ReadOnlyWhy;
+use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig;
+
+const DAY: i64 = 86_400;
+
+fn master() -> MasterKey {
+    MasterKey::new(0, [7; 32])
+}
+
+/// A paid, active drive `d_x` with its owner's device.
+fn paid_drive() -> (crate::Service<Sqlite>, Sqlite) {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    (svc, db)
+}
+
+fn one(db: &Sqlite, sql: &str) -> Option<String> {
+    db.column(sql).first().cloned().flatten()
+}
+
+// ---- K2-19: the end of a ban's grace -------------------------------------------------------
+
+/// Drive `d_x` banned until `until`, its ban MAC'd by the test master as `ban_drive` writes it.
+fn banned(db: &Sqlite, until: i64) {
+    let mac = rowsig::row_mac(&master(), &rowsig::ban_msg("d_x", "spam", until));
+    db.exec(&format!(
+        "update drives set ban_reason = 'spam', ban_until = {until}, ban_mac = '{mac}' where id = 'd_x'"
+    ));
+}
+
+/// ARCH27 K2-19 on Turso's SQL: an unban that commits between the tick's query (the grace is
+/// over) and its write marks nothing: the bucket keeps no `deleted_at` (the leader would purge it
+/// 30 days later), no credential is cut, nothing is logged. The control, without the unban, marks
+/// the bucket deleted at the grace's end.
+#[test]
+fn k2_19_a_ban_lifted_after_the_ticks_query_marks_nothing() {
+    let until = T - 60;
+    let deleted = |db: &Sqlite| one(db, "select deleted_at from buckets where name = 'd-x'");
+    let (svc, db) = paid_drive();
+    banned(&db, until);
+    db.interleave(
+        "insert into revocations",
+        "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = 'd_x'",
+    );
+    let done = ready(crate::ban::lock_bans(&svc, T));
+    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    assert_eq!(deleted(&db), None, "the unbanned bucket is not marked deleted");
+    assert_eq!(db.count("from revocations"), 0, "nothing cut");
+    assert_eq!(
+        db.count("from lockdown_log where action = 'ban_locked'"),
+        0
+    );
+    // the control: the ban still there, the bucket marked at the grace's end
+    let (svc, db) = paid_drive();
+    banned(&db, until);
+    ready(crate::ban::lock_bans(&svc, T)).expect("locked");
+    assert_eq!(deleted(&db), Some(until.to_string()));
+    assert_eq!(db.count("from revocations"), 1);
+}
+
+// ---- K2-21: a locked drive opened at once ----------------------------------------------------
+
+/// Drive `d_x` locked (archived) on `T - 10 days` with its files still on the servers: its
+/// archive row, its bucket held read-only for the lock.
+fn locked_drive() -> (crate::Service<Sqlite>, Sqlite) {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "archived", T + 100 * DAY, T);
+    db.exec(&format!(
+        "insert into drive_archives(drive, bucket, locked_at, period_until, state) values('d_x', 'd-x', {}, {}, 'locked')",
+        T - 10 * DAY,
+        T + 100 * DAY
+    ));
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Archived));
+    (svc, db)
+}
+
+fn reopening() -> crate::archive::Reopen<'static> {
+    crate::archive::Reopen {
+        drive: "d_x",
+        bucket: "d-x",
+        period_until: T + 100 * DAY,
+        pay_through: T + 90 * DAY,
+        locked_at: T - 10 * DAY,
+        live: true,
+    }
+}
+
+/// ARCH27 K2-21 on Turso's SQL: `archive release-live` claims the live copy (`released_at`)
+/// between the restore's read and its write: the drive does not open at once - it stays locked,
+/// its bucket read-only, its archive row not restored. The control opens it.
+#[test]
+fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
+    let state = |db: &Sqlite| {
+        (
+            one(db, "select status from drives where id = 'd_x'"),
+            one(db, "select read_only from buckets where name = 'd-x'"),
+            one(db, "select state from drive_archives where drive = 'd_x'"),
+        )
+    };
+    let (svc, db) = locked_drive();
+    db.interleave(
+        "update drive_archives set state = 'restored'",
+        &format!("update drive_archives set released_at = {T} where drive = 'd_x'"),
+    );
+    let opened = ready(crate::archive::reopen(
+        &svc.db,
+        &master(),
+        &reopening(),
+        "policy",
+        T,
+    ));
+    assert_eq!(opened.ok(), Some(false), "not opened");
+    assert_eq!(
+        state(&db),
+        (
+            Some("archived".into()),
+            Some("1".into()),
+            Some("locked".into())
+        )
+    );
+    let (svc, db) = locked_drive();
+    let opened = ready(crate::archive::reopen(
+        &svc.db,
+        &master(),
+        &reopening(),
+        "policy",
+        T,
+    ));
+    assert_eq!(opened.ok(), Some(true), "the control opens");
+    assert_eq!(
+        state(&db),
+        (
+            Some("active".into()),
+            Some("0".into()),
+            Some("restored".into())
+        )
+    );
+}
+
+// ---- K2-14, K2-10: a long-lived key ----------------------------------------------------------
+
+/// `POST /v1/drives/d_x/keys` of the owner's device, a key that writes.
+fn ask_key(svc: &crate::Service<Sqlite>) -> crate::Response {
+    let body = json!({ "perms": "rw" }).to_string();
+    ready(svc.handle(call("POST", "/v1/drives/d_x/keys", &body), T))
+}
+
+/// ARCH27 K2-14 on Turso's SQL: the asking device revoked (a lockdown) between the key's checks
+/// and its insert: no key is made, the device is told it was removed. The control gets its key.
+#[test]
+fn k2_14_a_key_asked_by_a_device_revoked_meanwhile_is_not_made() {
+    let (svc, db) = paid_drive();
+    db.interleave(
+        "insert into access_keys",
+        &format!("update drive_tokens set revoked_at = {T} where family = 'f_p'"),
+    );
+    let r = ask_key(&svc);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "credentials_revoked");
+    assert_eq!(db.count("from access_keys"), 0, "no key made");
+    let (svc, db) = paid_drive();
+    let r = ask_key(&svc);
+    assert_eq!(r.status, 201, "the control: {}", body_of(&r));
+    assert_eq!(db.count("from access_keys where bucket = 'd-x'"), 1);
+}
+
+/// ARCH27 K2-10 on Turso's SQL: a `block rekey` gives the block a new box key between the key's
+/// seal and its insert: the key sealed to the old box key (which the fenced node holds) is not
+/// made; the app is told to try again, and its next try seals to the new key.
+#[test]
+fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
+    let (svc, db) = paid_drive();
+    let new = azlin_proto::keys::BoxKey::generate();
+    db.interleave(
+        "insert into access_keys",
+        &format!(
+            "update blocks set box_pubkey = '{}' where id = 1",
+            new.public_b64()
+        ),
+    );
+    let r = ask_key(&svc);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "try_again");
+    assert_eq!(db.count("from access_keys"), 0, "nothing sealed to the old key");
+    let r = ask_key(&svc);
+    assert_eq!(r.status, 201, "the next try: {}", body_of(&r));
+    assert_eq!(db.count("from access_keys"), 1);
+}
+
+// ---- K2-15: a device added -----------------------------------------------------------------
+
+/// ARCH27 K2-15 on Turso's SQL: the asking device revoked between the add's checks and its
+/// write: no family, no member, no kept answer; 401. The control adds the device.
+#[test]
+fn k2_15_a_device_added_by_a_device_revoked_meanwhile_is_not_added() {
+    let add = |svc: &crate::Service<Sqlite>| {
+        let body = json!({"member": "m_late"}).to_string();
+        let req = keyed(call("POST", "/v1/drives/d_x/members", &body), KEY);
+        ready(svc.handle(req, T))
+    };
+    let (svc, db) = paid_drive();
+    db.interleave(
+        "insert into idempotent_answers",
+        &format!("update drive_tokens set revoked_at = {T} where family = 'f_p'"),
+    );
+    let r = add(&svc);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "credentials_revoked");
+    assert_eq!(db.count("from drive_tokens"), 1, "no family made");
+    assert_eq!(db.count("from drive_members where member = 'm_late'"), 0);
+    assert_eq!(db.count("from idempotent_answers"), 0);
+    let (svc, db) = paid_drive();
+    let r = add(&svc);
+    assert_eq!(r.status, 201, "the control: {}", body_of(&r));
+    assert_eq!(db.count("from drive_members where member = 'm_late'"), 1);
+    assert_eq!(db.count("from drive_tokens where member = 'm_late'"), 1);
+}
+
+// ---- K2-24: the recovery key replaced ----------------------------------------------------------
+
+fn key(n: u8) -> SigningKey {
+    SigningKey::from_bytes(&[n; 32])
+}
+
+fn public(k: &SigningKey) -> String {
+    azlin_proto::b64(k.verifying_key().as_bytes())
+}
+
+/// A `recovery_keys` row of `d_x`, MAC'd as the server writes it.
+fn recovery_key(id: &str, k: &SigningKey, label: &str) -> String {
+    let pk = public(k);
+    let mac = rowsig::row_mac(&master(), &rowsig::recovery_key_msg(id, "d_x", &pk, label));
+    format!(
+        "insert into recovery_keys(id, drive, pubkey, label, created_at, mac) values('{id}', 'd_x', '{pk}', '{label}', {}, '{mac}')",
+        T - DAY
+    )
+}
+
+/// ARCH27 K2-24 on Turso's SQL: the recovery key that consented to its replacement is removed -
+/// another device's change put another key in its place - between the request's check and its
+/// write. The replacement changes nothing: the other key stays, the new one is not written. The
+/// control replaces the key.
+#[test]
+fn k2_24_a_replacement_consented_by_a_key_removed_meanwhile_changes_nothing() {
+    let (passkey, other, new_kit) = (key(2), key(3), key(4));
+    let body = || {
+        let nonce = "nonce-fedcba9876543210";
+        let what = format!("recovery:d_x:{}", public(&new_kit));
+        let sig = azlin_proto::keys::ed::sign_b64(&passkey, format!("{what}:{nonce}").as_bytes());
+        json!({"recovery_pubkey": public(&new_kit), "key_id": "rk_passkey",
+               "nonce": nonce, "signature": sig})
+        .to_string()
+    };
+    let replace = |svc: &crate::Service<Sqlite>| {
+        ready(svc.handle(call("POST", "/v1/drives/d_x/recovery", &body()), T))
+    };
+    let pubkeys = |db: &Sqlite| db.column("select pubkey from recovery_keys order by id");
+    let (svc, db) = paid_drive();
+    db.exec(&recovery_key("rk_passkey", &passkey, "passkey"));
+    db.interleave(
+        "delete from recovery_keys where drive",
+        &format!(
+            "delete from recovery_keys where id = 'rk_passkey'; {}",
+            recovery_key("rk_other", &other, "kit")
+        ),
+    );
+    let r = replace(&svc);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(
+        pubkeys(&db),
+        vec![Some(public(&other))],
+        "the other device's key stays, the new one is not written"
+    );
+    let (svc, db) = paid_drive();
+    db.exec(&recovery_key("rk_passkey", &passkey, "passkey"));
+    let r = replace(&svc);
+    assert_eq!(r.status, 200, "the control: {}", body_of(&r));
+    assert_eq!(pubkeys(&db), vec![Some(public(&new_kit))]);
+}
+
+// ---- the claim race ------------------------------------------------------------------------
+
+const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
+
+/// Drive `d_x` picked up `claims` times, its claim ticket's row MAC'd, the window open.
+fn claimable(claims: i64) -> (crate::Service<Sqlite>, Sqlite) {
+    let (svc, db) = paid_drive();
+    let hash = crate::token_hash(&crate::pool::claim_ticket(FIRST));
+    let mac = rowsig::row_mac(&master(), &rowsig::claim_msg("d_x", &hash));
+    db.exec(&format!(
+        "insert into drive_claims(drive, ticket_hash, claims, until, mac) values('d_x', '{hash}', {claims}, {}, '{mac}')",
+        T + DAY
+    ));
+    (svc, db)
+}
+
+fn pick_up(svc: &crate::Service<Sqlite>) -> crate::Response {
+    let body = json!({ "ticket": crate::pool::claim_ticket(FIRST) }).to_string();
+    ready(svc.handle(post("/v1/drives/d_x/claim", &body), T))
+}
+
+/// TESTREVIEW27 (claim_tests.rs:192) on Turso's SQL: two pick-ups at once at the last free one.
+/// The other counts first, between this one's read and its write: this one's guarded count
+/// changes no row and it mints nothing - no family, no member, no log - and is told to try
+/// again. The control picks the drive up.
+#[test]
+fn a_pick_up_that_lost_the_race_mints_nothing() {
+    let last = crate::pool::CLAIMS_MAX - 1;
+    let (svc, db) = claimable(last);
+    db.interleave(
+        "update drive_claims set claims = claims + 1",
+        "update drive_claims set claims = claims + 1 where drive = 'd_x'",
+    );
+    let r = pick_up(&svc);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "try_again");
+    assert_eq!(db.count("from drive_tokens"), 1, "no family");
+    assert_eq!(db.count("from drive_members"), 1, "no member");
+    assert_eq!(db.count("from lockdown_log where action = 'claim'"), 0);
+    assert_eq!(
+        one(&db, "select claims from drive_claims"),
+        Some(crate::pool::CLAIMS_MAX.to_string()),
+        "the other's count alone"
+    );
+    let (svc, db) = claimable(last);
+    let r = pick_up(&svc);
+    assert_eq!(r.status, 201, "the control: {}", body_of(&r));
+    assert_eq!(db.count("from drive_tokens"), 2);
+    assert_eq!(db.count("from lockdown_log where action = 'claim'"), 1);
+}
+
+// ---- prices: the lock, one key -------------------------------------------------------------
+
+use crate::price_tests::{decided, with_price, T0};
+
+/// A server selling ladder 1 (1 TB at 59.99 a year) and, since yesterday, ladder 2 (69.99), with
+/// checkout `ck_old` of 1 TB on ladder 1 in `status`: the issue key that renews it.
+fn renewable(status: &str, tier: &str) -> (crate::Service<Sqlite>, Sqlite, String) {
+    let v2 = with_price(decided(2, T0 - DAY), "1TB", 699, 6999);
+    let (svc, db) = priced_sqlite(&[(decided(1, 0), true), (v2, true)]);
+    let (key, hash) = crate::payments::new_issue_key();
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, ladder_version, currency, issue_key_hash) values('ck_old', '{tier}', 'sepa', 12, 5999, '{status}', {}, 1, 'EUR', '{hash}')",
+        T0 - 300 * DAY
+    ));
+    (svc, db, key)
+}
+
+fn renew(svc: &crate::Service<Sqlite>, key: &str) -> crate::Response {
+    let (_, public) = azlin_proto::claim::generate();
+    let body = json!({
+        "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+        "claim_key": azlin_proto::b64(&public),
+        "renews": {"checkout_id": "ck_old", "issue_key": key},
+    });
+    ready(svc.handle(post("/v1/checkout", &body.to_string()), T0))
+}
+
+/// TESTREVIEW27 (price_tests.rs:303) on Turso's SQL: a price lock renews once.
+/// - Another renewal, paid, takes the lock between this one's read and its claim: the guarded
+///   claim changes no row - 409 `lock_used`, no checkout made, the lock stays the other's.
+/// - One whose lock a renewal that was never paid holds takes it over.
+/// - A lock a paid renewal used, an unpaid earlier checkout and another tier renew nothing.
+/// - The control renews at the locked price and holds the lock.
+#[test]
+fn a_price_lock_renews_once() {
+    let renewed_by = |db: &Sqlite| one(db, "select renewed_by from checkouts where id = 'ck_old'");
+    let other = |status: &str| {
+        format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at) values('ck_other', '1TB', 'sepa', 12, 5999, '{status}', {T0}); update checkouts set renewed_by = 'ck_other' where id = 'ck_old'"
+        )
+    };
+    // the race: the other renewal, paid, claims the lock in between
+    let (svc, db, key) = renewable("approved", "1TB");
+    db.interleave("update checkouts set renewed_by", &other("approved"));
+    let r = renew(&svc, &key);
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "lock_used");
+    assert_eq!(db.count("from checkouts"), 2, "no checkout made");
+    assert_eq!(renewed_by(&db).as_deref(), Some("ck_other"));
+    // the other renewal never paid: its lock is given back to this one
+    let (svc, db, key) = renewable("approved", "1TB");
+    db.interleave("update checkouts set renewed_by", &other("pending"));
+    let r = renew(&svc, &key);
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    let id = body_of(&r)["checkout_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(renewed_by(&db), Some(id));
+    // used by a paid renewal before the read; an unpaid earlier checkout; another tier
+    let (svc, db, key) = renewable("approved", "1TB");
+    db.exec(&other("approved"));
+    let r = renew(&svc, &key);
+    assert_eq!(
+        (r.status, body_of(&r)["error"].clone()),
+        (409, json!("lock_used"))
+    );
+    for (status, tier, code, want) in [
+        ("pending", "1TB", "not_paid", 409),
+        ("approved", "100GB", "lock_tier", 400),
+    ] {
+        let (svc, db, key) = renewable(status, tier);
+        let r = renew(&svc, &key);
+        assert_eq!(r.status, want, "{code}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], code);
+        assert_eq!(db.count("from checkouts"), 1, "{code}: no checkout made");
+    }
+    // the control: the locked price, the lock held by the renewal
+    let (svc, db, key) = renewable("approved", "1TB");
+    let r = renew(&svc, &key);
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!(body["amount_cents"], 5999, "ladder 1's price: {body}");
+    assert_eq!(body["ladder_version"], 1);
+    let id = body["checkout_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(renewed_by(&db), Some(id));
+}
+
+/// TESTREVIEW27 (price_tests.rs:685) on Turso's SQL: two tries of one checkout under one
+/// idempotency key at the same moment. The second's lookup finds no kept answer; the first keeps
+/// its answer before the second commits; the second's kept answer meets the first's primary key
+/// (UNIQUE) and it answers the first's checkout - the app pays that one. (The second's own
+/// pending checkout is answered to nobody and expires unpaid, as a try cut off before its answer
+/// does.)
+#[test]
+fn two_checkouts_under_one_key_at_once_answer_the_first() {
+    let (svc, db) = priced_sqlite(&[(decided(1, 0), true)]);
+    let (_, public) = azlin_proto::claim::generate();
+    let order = json!({
+        "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+        "claim_key": azlin_proto::b64(&public),
+    })
+    .to_string();
+    let send = || ready(svc.handle(keyed(post("/v1/checkout", &order), KEY), T0));
+    let first = send();
+    assert_eq!(first.status, 201, "{}", body_of(&first));
+    let first_id = body_of(&first)["checkout_id"].clone();
+    // the second's lookup comes before the first's answer is kept ...
+    db.exec(
+        "create table held as select * from idempotent_answers; delete from idempotent_answers;",
+    );
+    // ... which is there by the time the second has made its checkout
+    db.interleave(
+        "insert into checkouts",
+        "insert into idempotent_answers select * from held",
+    );
+    let second = send();
+    assert_eq!(second.status, 201, "{}", body_of(&second));
+    assert_eq!(
+        body_of(&second)["checkout_id"],
+        first_id,
+        "the first checkout, not its own"
+    );
+    assert_eq!(body_of(&second), body_of(&first));
+    assert_eq!(db.count("from idempotent_answers"), 1, "one answer kept");
+    let made = db.sent.lock().unwrap().iter().filter(|s| s.starts_with("insert into checkouts")).count();
+    assert_eq!(made, 2, "the second made its own, answered to nobody");
+    // and the same order once more is answered from the kept answer, making nothing
+    let third = send();
+    assert_eq!(body_of(&third)["checkout_id"], first_id);
+    assert_eq!(db.count("from checkouts"), 2);
+}

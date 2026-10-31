@@ -185,36 +185,6 @@ fn a_fourth_pick_up_or_one_past_the_30_days_mints_nothing() {
     }
 }
 
-/// TESTREVIEW27 (claim_tests.rs:168): two pick-ups at once at the last free one - the one whose
-/// guarded count changed no row (the other came first) mints nothing: no family, no member, no
-/// log, and it is told to try again.
-#[test]
-fn a_pick_up_that_lost_the_race_mints_nothing() {
-    use crate::tests::{service_on, Scripted};
-    let ticket = pool::claim_ticket(FIRST);
-    let mut a = answers(CLAIMS_MAX - 1, Some(T + 86_400), true);
-    // the other pick-up counted first: this one's count changes no row
-    a.insert(0, ("update drive_claims set claims = claims + 1", vec![]));
-    let db = Scripted::new(a);
-    let probe = db.probe();
-    let svc = service_on(db);
-    let r = ready(svc.handle(post("/v1/drives/d_x/claim", &claim(&ticket)), T));
-    let body = body_of(&r);
-    assert_eq!(r.status, 503, "{body}");
-    assert_eq!(body["error"], "try_again", "{body}");
-    let applied = probe.applied();
-    for part in [
-        "into drive_tokens",
-        "into drive_members",
-        "into lockdown_log",
-    ] {
-        assert!(
-            !applied.iter().any(|s| s.contains(part)),
-            "{part}: {applied:#?}"
-        );
-    }
-}
-
 #[test]
 fn a_wrong_or_planted_ticket_mints_nothing() {
     let ticket = pool::claim_ticket(FIRST);
