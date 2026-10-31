@@ -1059,6 +1059,35 @@ impl Control {
 
     pub async fn poll_once(&self) -> Result<(), ControlError> {
         let Some(c) = &self.client else { return Ok(()) };
+        for attempt in 1..=POLL_TRIES {
+            let (snap, whole) = self.poll_snapshot(c).await?;
+            if whole || attempt == POLL_TRIES {
+                if !whole {
+                    self.log_once(format!(
+                        "a block's key changed under each of {POLL_TRIES} polls in a row: taking the last one as it read"
+                    ));
+                }
+                self.save_cache(&snap);
+                self.install(snap);
+                return Ok(());
+            }
+            log::info!(
+                "control: a block's key changed while the poll read (a rekey): reading again"
+            );
+        }
+        Ok(())
+    }
+
+    /// One read of everything a poll takes ([`Control::poll_once`]), and whether it is whole: no
+    /// block's key changed between its first statement and its last (ARCH27 C18). `block rekey`
+    /// commits a block's new key with everything sealed again to it in one transaction, but a
+    /// poll reads in several statements: one that landed between them left the poll with the old
+    /// key and secrets sealed to the new one (or the reverse), and the node without them until
+    /// its next poll.
+    async fn poll_snapshot(
+        &self,
+        c: &ControlClient,
+    ) -> Result<(ControlSnapshot, bool), ControlError> {
         // the token-master generations first: they decide whether this node's own row counts. A
         // database without the table (before `schema apply`) or a failed read keeps what the last
         // poll saw instead of failing the whole poll
@@ -1236,6 +1265,13 @@ impl Control {
         if let Ok(rows) = again {
             gens = rows.iter().map(rows::row_generation).collect();
         }
+        // the blocks' keys once more, after every other read (C18)
+        let keys_now = c
+            .query(
+                &format!("select id, box_pubkey from blocks where id in ({held})"),
+                vec![],
+            )
+            .await;
         let mut snap = ControlSnapshot {
             fetched_at: t,
             ..Default::default()
@@ -1243,6 +1279,26 @@ impl Control {
         // the batch's answers by position; a missing one reads as no rows
         let none = azlin_proto::hrana::Rows::default();
         let res = |i: usize| results.get(i).unwrap_or(&none);
+        let keys_read: Vec<(i64, String)> = res(0)
+            .iter()
+            .take(1)
+            .chain(res(12).iter())
+            .map(|r| (r.i64("id"), r.str("box_pubkey")))
+            .collect();
+        let whole = match &keys_now {
+            Ok(rows) => {
+                let now: Vec<(i64, String)> = rows
+                    .iter()
+                    .map(|r| (r.i64("id"), r.str("box_pubkey")))
+                    .collect();
+                !keys_moved(&keys_read, &now)
+            }
+            // what cannot be read again is taken as read, as before
+            Err(e) => {
+                log::debug!("control: the blocks' keys again: {e}");
+                true
+            }
+        };
         let sigs = &mut snap.sigs;
         for r in res(0).iter().take(1).chain(res(12).iter()) {
             sigs.insert(rowsig::block_key(r.i64("id")), rows::row_sig(r));
@@ -1347,9 +1403,7 @@ impl Control {
             .map(|r| (r.str("key"), r.str("value")))
             .collect();
         snap.master_generations = gens;
-        self.save_cache(&snap);
-        self.install(snap);
-        Ok(())
+        Ok((snap, whole))
     }
 
     /// The other blocks of this node's cluster (REVIEW27 R03): those of the servers its cluster
@@ -1422,6 +1476,16 @@ impl Control {
 }
 
 pub use azlin_proto::control::rows::{row_block, row_bucket, row_node};
+
+/// How many times [`Control::poll_once`] reads again when a block's key changed under it (C18).
+const POLL_TRIES: usize = 3;
+
+/// Whether a block's key in `read` (`(block, box_pubkey)`, as a poll's first statements read
+/// them) is another one in `now` (read after its last): a rekey landed between them (C18).
+fn keys_moved(read: &[(i64, String)], now: &[(i64, String)]) -> bool {
+    read.iter()
+        .any(|(id, key)| now.iter().any(|(n, k)| n == id && k != key))
+}
 
 /// Ids as an SQL list (`1,5,7`): integers only, so no text a row holds reaches the SQL.
 fn id_list(ids: &[i64]) -> String {

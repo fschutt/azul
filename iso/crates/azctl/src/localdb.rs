@@ -670,6 +670,23 @@ fn to_json(v: ValueRef<'_>) -> Json {
 /// Serves `db` on `listener` until the process ends: one task per connection, the database work
 /// off the runtime's threads.
 pub async fn serve(listener: tokio::net::TcpListener, db: Arc<Standin>) -> anyhow::Result<()> {
+    serve_with(
+        listener,
+        Arc::new(
+            move |method: &str, path: &str, auth: Option<&str>, body: &[u8]| {
+                db.handle(method, path, auth, body)
+            },
+        ),
+    )
+    .await
+}
+
+/// [`serve`] with `handle` answering each request (`method`, `path`, the `authorization` header,
+/// the body) as [`Standin::handle`] does: a test's database in front of stand-ins.
+pub async fn serve_with<H>(listener: tokio::net::TcpListener, handle: Arc<H>) -> anyhow::Result<()>
+where
+    H: Fn(&str, &str, Option<&str>, &[u8]) -> Reply + Send + Sync + 'static,
+{
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
     use hyper::body::Incoming;
@@ -677,7 +694,7 @@ pub async fn serve(listener: tokio::net::TcpListener, db: Arc<Standin>) -> anyho
 
     loop {
         let (stream, _) = listener.accept().await?;
-        let db = db.clone();
+        let db = handle.clone();
         tokio::spawn(async move {
             let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let db = db.clone();
@@ -695,7 +712,7 @@ pub async fn serve(listener: tokio::net::TcpListener, db: Arc<Standin>) -> anyho
                         .map(|b| b.to_bytes().to_vec());
                     let reply = match body {
                         Ok(b) => tokio::task::spawn_blocking(move || {
-                            db.handle(&method, &path, auth.as_deref(), &b)
+                            (*db)(&method, &path, auth.as_deref(), &b)
                         })
                         .await
                         .unwrap_or_else(|e| Reply::text(500, &format!("the request failed: {e}"))),
