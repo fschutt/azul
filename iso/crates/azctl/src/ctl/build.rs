@@ -1472,6 +1472,33 @@ mod tests {
         );
     }
 
+    /// TESTREVIEW27 (iso-nightly.yml:55): the nightly's VM faults run on the kernel and image of
+    /// its own commit - the download names `commit: ${{ github.sha }}` and a successful run -
+    /// and the download action is pinned by its commit, not a tag that can move.
+    #[test]
+    fn the_nightly_vm_step_takes_the_kernel_of_its_own_commit() {
+        let wf = include_str!("../../../../../.github/workflows/iso-nightly.yml");
+        let step = wf
+            .split("- name: ")
+            .find(|s| s.contains("kernel-generic-x86-v1") && s.contains("action-download-artifact"))
+            .expect("the nightly downloads iso.yml's kernel");
+        assert!(step.contains("commit: ${{ github.sha }}"), "{step}");
+        assert!(step.contains("workflow_conclusion: success"), "{step}");
+        let line = step
+            .lines()
+            .find(|l| l.contains("action-download-artifact@"))
+            .unwrap_or_default();
+        let sha = line
+            .split('@')
+            .nth(1)
+            .and_then(|a| a.split_whitespace().next())
+            .unwrap_or_default();
+        assert!(
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "not pinned by commit: {line}"
+        );
+    }
+
     /// CI builds images only when the owner asks, holds no secret, and runs only actions pinned by
     /// their commit: a tag of an action can move, a commit cannot.
     #[test]
