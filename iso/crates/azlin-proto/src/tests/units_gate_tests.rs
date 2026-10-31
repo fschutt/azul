@@ -126,6 +126,8 @@ const NOT_CONVERTED: &[&str] = &[
 /// is 0 (ARCH27 RF8 acceptance).
 const BYPASS: &[(&str, &str)] = &[];
 
+use crate::pins::gate::{self, Needle, Root};
+
 const SUFFIXES: [&str; 6] = ["_bytes", "_size", "_secs", "_ms", "_millis", "_days"];
 const WHOLE: [&str; 6] = ["bytes", "size", "secs", "ms", "millis", "days"];
 const RAW: [&str; 14] = [
@@ -147,104 +149,6 @@ fn raw_type(ty: &str) -> bool {
         .unwrap_or(t)
         .trim();
     RAW.contains(&t)
-}
-
-/// The source without its test items: each item `#[cfg(test)]` marks (an inline test module, a
-/// `mod x;` declaration, a test helper) is cut out, its lines kept as empty ones so the findings'
-/// line numbers stay the file's. Cutting from the first `#[cfg(test)]` to the end left most of a
-/// file unread wherever a test module was declared near its top.
-fn without_tests(src: &str) -> String {
-    const MARK: &str = "#[cfg(test)]";
-    let mut out = String::with_capacity(src.len());
-    let mut rest = src;
-    while let Some(i) = rest.find(MARK) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + MARK.len()..];
-        let len = item_len(after);
-        let cut = &rest[i..i + MARK.len() + len];
-        out.extend(std::iter::repeat_n('\n', cut.matches('\n').count()));
-        rest = &after[len..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The length of the item at the start of `s` (what follows the attribute that marked it):
-/// through its closing brace, or through its `;` when it has no body. Strings, raw strings, char
-/// literals and comments are passed over, so a brace or a `;` in them counts for nothing.
-fn item_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    let ident = |i: usize| i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-    let (mut i, mut depth) = (0usize, 0usize);
-    while i < b.len() {
-        match b[i] {
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                    i += 1;
-                }
-                i += 2;
-                continue;
-            }
-            b'r' if !ident(i) || (i > 0 && b[i - 1] == b'b' && !ident(i - 1)) => {
-                // a raw string: r"..", r#".."#, br#".."#
-                let hashes = b[i + 1..].iter().take_while(|c| **c == b'#').count();
-                if b.get(i + 1 + hashes) == Some(&b'"') {
-                    let close: Vec<u8> = std::iter::once(b'"')
-                        .chain(std::iter::repeat_n(b'#', hashes))
-                        .collect();
-                    let from = i + 2 + hashes;
-                    i = b[from..]
-                        .windows(close.len())
-                        .position(|w| w == close.as_slice())
-                        .map_or(b.len(), |p| from + p + close.len());
-                    continue;
-                }
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-                continue;
-            }
-            b'\'' => {
-                // a char literal ('{', '\'', '\u{7b}', 'é') or a lifetime ('a)
-                if b.get(i + 1) == Some(&b'\\') {
-                    // past the quote, the backslash and the escaped char, to the closing quote
-                    i += 3;
-                    while i < b.len() && b[i] != b'\'' {
-                        i += 1;
-                    }
-                    i += 1;
-                    continue;
-                }
-                let ch = s[i + 1..].chars().next().map_or(1, char::len_utf8);
-                if b.get(i + 1 + ch) == Some(&b'\'') {
-                    i += 2 + ch;
-                    continue;
-                }
-            }
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return i + 1;
-                }
-            }
-            b';' if depth == 0 => return i + 1,
-            _ => {}
-        }
-        i += 1;
-    }
-    b.len()
 }
 
 /// The text up to the bracket that closes the one just before `s` (`open`/`close`); all of `s`
@@ -282,10 +186,25 @@ fn top_level(list: &str) -> Vec<&str> {
     out
 }
 
-/// Every raw unit in `src`'s public signatures and fields, as `line: what`.
+/// Every raw unit in `src`'s public signatures and fields, as `line: what` (the source read as
+/// the shared gate reads it: [`gate::code`]).
 fn raw_units(src: &str) -> Vec<String> {
-    let src = without_tests(src);
-    let src = src.as_str();
+    found_in(&gate::code(src))
+        .into_iter()
+        .map(|r| format!("{}: {}", r.line, r.what))
+        .collect()
+}
+
+/// One raw unit: its line, the name that says the unit, the raw type, and how it reads.
+struct RawUnit {
+    line: usize,
+    name: String,
+    ty: String,
+    what: String,
+}
+
+/// Every raw unit in `src` (a file's [`gate::code`]: test items and comments blanked).
+fn found_in(src: &str) -> Vec<RawUnit> {
     let line_of = |at: usize| src[..at].matches('\n').count() + 1;
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -321,7 +240,12 @@ fn raw_units(src: &str) -> Vec<String> {
                 if let Some((n, ty)) = p.split_once(':') {
                     let n = n.trim().trim_start_matches("mut ").trim();
                     if says_a_unit(n) && raw_type(ty) {
-                        out.push(format!("{}: fn {name}({})", line_of(start), p.trim()));
+                        out.push(RawUnit {
+                            line: line_of(start),
+                            name: n.to_string(),
+                            ty: ty.trim().to_string(),
+                            what: format!("fn {name}({})", p.trim()),
+                        });
                     }
                 }
             }
@@ -332,7 +256,12 @@ fn raw_units(src: &str) -> Vec<String> {
             });
             if let Some(ret) = ret {
                 if says_a_unit(&name) && raw_type(ret) {
-                    out.push(format!("{}: fn {name} -> {}", line_of(start), ret.trim()));
+                    out.push(RawUnit {
+                        line: line_of(start),
+                        name: name.clone(),
+                        ty: ret.trim().to_string(),
+                        what: format!("fn {name} -> {}", ret.trim()),
+                    });
                 }
             }
             continue;
@@ -350,7 +279,12 @@ fn raw_units(src: &str) -> Vec<String> {
         }
         let ty = ty.split([',', '\n', '}']).next().unwrap_or("");
         if says_a_unit(&name) && raw_type(ty) {
-            out.push(format!("{}: {name}: {}", line_of(start), ty.trim()));
+            out.push(RawUnit {
+                line: line_of(start),
+                name: name.clone(),
+                ty: ty.trim().to_string(),
+                what: format!("{name}: {}", ty.trim()),
+            });
         }
     }
     out
@@ -360,69 +294,131 @@ fn crates_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn read(rel: &str) -> String {
-    let path = crates_dir().join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// Whether `rel` is a test file: the gate reads what ships.
-fn test_file(rel: &str) -> bool {
-    rel.contains("/tests/")
-        || rel.contains("/review27/")
-        || rel.ends_with("_tests.rs")
-        || rel.ends_with("/tests.rs")
-}
-
-/// Every Rust file under `dir` (by path from `iso/crates/`) but test files, in order.
-fn rust_files(dir: &str, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(crates_dir().join(dir)) else {
-        return;
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    names.sort();
-    for name in names {
-        let rel = format!("{dir}/{name}");
-        if crates_dir().join(&rel).is_dir() {
-            rust_files(&rel, out);
-        } else if name.ends_with(".rs") && !test_file(&rel) {
-            out.push(rel);
-        }
-    }
-}
+/// Where the gate reads: every file the crates in [`SCANNED`] compile, outside their tests (the
+/// shared gate of `crate::pins::gate`: a file it cannot read, or one no build compiles, fails it),
+/// each crate with the least number of files it holds.
+const ROOTS: [Root; 7] = [
+    Root {
+        dir: "iso/crates/azlin-proto/src",
+        min_files: 60,
+    },
+    Root {
+        dir: "iso/crates/azlin-tax/src",
+        min_files: 20,
+    },
+    Root {
+        dir: "iso/crates/azlin-token/src",
+        min_files: 20,
+    },
+    Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    },
+    Root {
+        dir: "iso/crates/azctl/src",
+        min_files: 120,
+    },
+    Root {
+        dir: "iso/crates/azlin-client/src",
+        min_files: 1,
+    },
+    Root {
+        dir: "iso/crates/azlin-pair/src",
+        min_files: 5,
+    },
+];
 
 /// The gate itself: every converted file is read, and none holds a raw unit in a public
 /// signature or field.
 #[test]
 fn rf8_no_converted_module_holds_a_raw_size_or_span_in_its_public_api() {
     assert!(BYPASS.is_empty(), "the bypass count is 0: {BYPASS:?}");
-    let mut files = Vec::new();
-    for dir in SCANNED {
-        rust_files(dir, &mut files);
-    }
+    assert_eq!(
+        ROOTS.iter().map(|r| r.dir).collect::<Vec<_>>(),
+        SCANNED
+            .iter()
+            .map(|d| format!("iso/crates/{d}"))
+            .collect::<Vec<_>>(),
+        "a root for every scanned crate"
+    );
+    let files = gate::files(&ROOTS);
+    let rel = |f: &gate::Code| f.rel.trim_start_matches("iso/crates/").to_string();
     assert!(
-        files.iter().any(|f| f == "azlin-proto/src/units.rs")
-            && files.iter().any(|f| f == "azinit/src/s3d/offsite.rs"),
+        files.iter().any(|f| rel(f) == "azlin-proto/src/units.rs")
+            && files.iter().any(|f| rel(f) == "azinit/src/s3d/offsite.rs"),
         "the gate reads the crates: {} files",
         files.len()
     );
-    let converted: Vec<&String> = files
+    let converted: Vec<&gate::Code> = files
         .iter()
-        .filter(|f| !NOT_CONVERTED.contains(&f.as_str()))
+        .filter(|f| !NOT_CONVERTED.contains(&rel(f).as_str()))
         .collect();
     assert!(converted.len() > 250, "{} converted files", converted.len());
     let mut found = Vec::new();
-    for rel in converted {
-        let src = read(rel);
-        found.extend(raw_units(&src).into_iter().map(|f| format!("{rel}:{f}")));
+    for f in converted {
+        found.extend(
+            found_in(&f.text)
+                .into_iter()
+                .map(|r| format!("{}:{}: {}", rel(f), r.line, r.what)),
+        );
     }
     assert!(
         found.is_empty(),
         "raw sizes or spans in the public API of a converted file (use azlin_proto::units):\n{}",
         found.join("\n")
     );
+}
+
+/// The rule's needles, each with its own cases (the coordinator's gate rules): every unit ending
+/// and unit name is found on a raw number and not on a unit type; every raw type is found under a
+/// unit's name and not under another name.
+fn needles() -> Vec<Needle> {
+    let lines = |code: &str, hit: &dyn Fn(&RawUnit) -> bool| -> Vec<usize> {
+        found_in(code)
+            .into_iter()
+            .filter(|r| hit(r))
+            .map(|r| r.line)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for s in SUFFIXES {
+        out.push(Needle::spanning(
+            &format!("a name ending in {s}"),
+            move |code| {
+                lines(code, &|r: &RawUnit| {
+                    r.name.to_ascii_lowercase().ends_with(s)
+                })
+            },
+            &[format!("pub fn f(max{s}: u64) {{}}")],
+            &[format!("pub fn f(max{s}: Unit) {{}}")],
+        ));
+    }
+    for w in WHOLE {
+        out.push(Needle::spanning(
+            &format!("the name {w}"),
+            move |code| lines(code, &|r: &RawUnit| r.name.eq_ignore_ascii_case(w)),
+            &[format!("pub struct S {{\n    pub {w}: i64,\n}}")],
+            &[format!("pub struct S {{\n    pub {w}: Unit,\n}}")],
+        ));
+    }
+    for t in RAW {
+        out.push(Needle::spanning(
+            &format!("the raw type {t}"),
+            move |code| lines(code, &|r: &RawUnit| raw_type(&r.ty) && r.ty.contains(t)),
+            &[format!("pub fn f(size: {t}) {{}}")],
+            &[format!("pub fn f(count: {t}) {{}}")],
+        ));
+    }
+    out
+}
+
+/// Each needle finds its planted line, and neither in a test module nor in a comment, nor its
+/// clean line.
+#[test]
+fn rf8_every_unit_name_and_raw_type_has_its_own_cases() {
+    let needles = needles();
+    assert_eq!(needles.len(), SUFFIXES.len() + WHOLE.len() + RAW.len());
+    gate::self_test(&needles);
 }
 
 /// The files left to convert each still hold a raw unit: one that holds none any more
@@ -433,6 +429,7 @@ fn rf8_the_files_left_to_convert_each_still_hold_a_raw_unit() {
         .iter()
         .filter(
             |rel| match std::fs::read_to_string(crates_dir().join(rel)) {
+                // read as the gate reads it
                 Ok(src) => raw_units(&src).is_empty(),
                 Err(_) => true,
             },

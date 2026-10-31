@@ -5,7 +5,8 @@
 //! a key's PEM, issuer keys - or, named `key` or `*_key`, by its raw bytes.
 //!
 //! The scan reads every struct and struct-like enum variant of the crates, the Workers and AzCtl,
-//! outside their tests (`*_tests.rs`, `tests/`, `#[cfg(test)]` modules). A field is flagged when it
+//! outside their tests (the shared gate's reading, `crate::pins::gate`: the files their builds
+//! compile, `#[cfg(test)]` items cut by the lexer, a file it cannot read failing it). A field is flagged when it
 //! holds its value in a plain type (`String`, `Vec<u8>`, `[u8; N]`, `Box<str>`, `Zeroizing<..>`; a
 //! map's value type counts) and not in a `Secret`. A name that only looks like a secret's (a URL,
 //! a hash, a sealed value, a file, an id, a time, a public key) is not one by [`looks_public`]; the
@@ -23,6 +24,8 @@
 //! `~/tools/state/secret27/gate.py` runs the same rules without cargo.
 
 use std::path::{Path, PathBuf};
+
+use crate::pins::gate::{self, Needle, Root};
 
 /// Parts of a name that make it a secret's.
 const SECRET_WORDS: &[&str] = &[
@@ -130,19 +133,24 @@ const BYPASSES: &[(&str, &str)] = &[];
 
 /// Where the scan reads, each with the fewest `.rs` files it must find there (TESTREVIEW27
 /// report 5): a crate, a Worker or the app that drops out of the scan - moved, renamed, a new one
-/// not listed - fails the gate instead of passing it unread.
-const ROOTS: &[(&str, usize)] = &[
-    ("iso/crates/azlin-proto", 50),
-    ("iso/crates/azlin-token", 20),
-    ("iso/crates/azlin-tax", 20),
-    ("iso/crates/azinit", 90),
-    ("iso/crates/azctl", 100),
-    ("iso/crates/azlin-client", 1),
-    ("iso/crates/azlin-pair", 5),
-    ("iso/azworker/token/src", 1),
-    ("iso/azworker/watcher/src", 1),
-    ("apps/azctl/src", 40),
+/// not listed - fails the gate instead of passing it unread. Each is read as `gate::files` reads
+/// it (its compiled files; one no build compiles fails it).
+const ROOTS: &[Root] = &[
+    root("iso/crates/azlin-proto", 50),
+    root("iso/crates/azlin-token", 20),
+    root("iso/crates/azlin-tax", 20),
+    root("iso/crates/azinit", 90),
+    root("iso/crates/azctl", 100),
+    root("iso/crates/azlin-client", 1),
+    root("iso/crates/azlin-pair", 5),
+    root("iso/azworker/token/src", 1),
+    root("iso/azworker/watcher/src", 1),
+    root("apps/azctl/src", 40),
 ];
+
+const fn root(dir: &'static str, min_files: usize) -> Root {
+    Root { dir, min_files }
+}
 
 /// Types that hold key material whatever their field is called (TESTREVIEW27 report 5: a secret
 /// field's role need not be in its name). A field of one of these, in a struct that derives
@@ -966,26 +974,12 @@ fn flagged(f: &Field) -> bool {
     plain(&f.ty) && (secret_named(&f.name) || raw_key(&f.name, &f.ty))
 }
 
-/// The `.rs` files under `root` outside `target`, `tests` and `*_tests.rs`.
-fn sources(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if p.is_dir() {
-            if name != "target" && name != "tests" {
-                sources(&p, out);
-            }
-        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
-            out.push(p);
-        }
-    }
+/// The fields of `code` (a file as [`gate::code`] gives it: test items and comments blanked).
+fn fields_in(path: &Path, code: &str, source: &str) -> Vec<Field> {
+    let mut skip = Vec::new();
+    fields_of(path, &clean(code.as_bytes()), source, &mut skip)
 }
 
-/// `(file from the repository root, field)` of every flagged field, and every field seen.
 /// What the scan read.
 struct Scan {
     /// `(file, line, field, type)` of every field that holds a secret in a plain type.
@@ -995,59 +989,43 @@ struct Scan {
     leaky: Vec<(String, usize, String, String, Vec<&'static str>)>,
     /// `(file, struct, field, type)` of every field read.
     seen: Vec<(String, String, String, String)>,
-    /// The `.rs` files read under each of [`ROOTS`].
+    /// The compiled files read under each of [`ROOTS`].
     files: Vec<usize>,
     /// The cleaned text of every file read, by its path from the repository root.
     texts: Vec<(String, String)>,
 }
 
-fn scan(repo: &Path) -> Scan {
-    let mut files = Vec::new();
-    let mut per_root = Vec::new();
-    for (root, _) in ROOTS {
-        let before = files.len();
-        sources(&repo.join(root), &mut files);
-        per_root.push(files.len() - before);
-    }
-    let mut skip = Vec::new();
-    let mut fields = Vec::new();
-    let mut texts = Vec::new();
-    for p in &files {
-        let orig = std::fs::read(p).unwrap_or_default();
-        let text = clean(&orig);
-        let orig = String::from_utf8_lossy(&orig);
-        fields.push((p.clone(), fields_of(p, &text, &orig, &mut skip)));
-        texts.push((p.clone(), text));
-    }
-    let rel_of = |p: &Path| {
-        p.strip_prefix(repo)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/")
-    };
-    let skipped = |p: &Path| skip.iter().any(|s| p == s || p.starts_with(s));
+fn scan(_repo: &Path) -> Scan {
     let (mut found, mut leaky, mut seen) = (Vec::new(), Vec::new(), Vec::new());
-    for (p, fs) in fields {
-        if skipped(&p) {
-            continue;
-        }
-        let rel = rel_of(&p);
-        for f in fs {
-            if flagged(&f) {
-                found.push((rel.clone(), f.line, f.name.clone(), f.ty.clone()));
+    let (mut per_root, mut texts) = (Vec::new(), Vec::new());
+    for r in ROOTS {
+        let files = gate::files(std::slice::from_ref(r));
+        per_root.push(files.len());
+        for f in files {
+            for field in fields_in(&f.path, &f.text, &f.source) {
+                if flagged(&field) {
+                    found.push((
+                        f.rel.clone(),
+                        field.line,
+                        field.name.clone(),
+                        field.ty.clone(),
+                    ));
+                }
+                let keys = leaky_key_types(&field);
+                if !keys.is_empty() {
+                    leaky.push((
+                        f.rel.clone(),
+                        field.line,
+                        field.owner.clone(),
+                        field.name.clone(),
+                        keys,
+                    ));
+                }
+                seen.push((f.rel.clone(), field.owner, field.name, field.ty));
             }
-            let keys = leaky_key_types(&f);
-            if !keys.is_empty() {
-                leaky.push((rel.clone(), f.line, f.owner.clone(), f.name.clone(), keys));
-            }
-            seen.push((rel.clone(), f.owner, f.name, f.ty));
+            texts.push((f.rel, clean(f.text.as_bytes())));
         }
     }
-    let texts = texts
-        .into_iter()
-        .filter(|(p, _)| !skipped(p))
-        .map(|(p, t)| (rel_of(&p), t))
-        .collect();
     Scan {
         found,
         leaky,
@@ -1055,6 +1033,51 @@ fn scan(repo: &Path) -> Scan {
         files: per_root,
         texts,
     }
+}
+
+/// The rule's needles, each with its own cases: one per secret word (a `String` field so named is
+/// found, the same field in a `Secret` is not) and one per plain type (a token field of that type
+/// is found, in a `Secret` it is not).
+fn needles() -> Vec<Needle> {
+    let flagged_lines = |code: &str, hit: &dyn Fn(&Field) -> bool| -> Vec<usize> {
+        fields_in(Path::new("planted.rs"), code, code)
+            .into_iter()
+            .filter(|f| flagged(f) && hit(f))
+            .map(|f| f.line)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for w in SECRET_WORDS {
+        let word = w.to_string();
+        out.push(Needle::spanning(
+            &format!("a secret named {w}"),
+            move |code| flagged_lines(code, &|f: &Field| f.name.contains(word.as_str())),
+            &[format!("struct Planted {{\n    pub {w}: String,\n}}")],
+            &[format!(
+                "struct Planted {{\n    pub {w}: azlin_proto::Secret<String>,\n}}"
+            )],
+        ));
+    }
+    let types = [
+        "Option<String>",
+        "Vec<u8>",
+        "[u8; 32]",
+        "Box<str>",
+        "zeroize::Zeroizing<String>",
+    ];
+    assert_eq!(types.len(), PLAIN.len(), "one planted type per plain type");
+    for (plain_ty, ty) in PLAIN.iter().zip(types) {
+        let p = plain_ty.to_string();
+        out.push(Needle::spanning(
+            &format!("a secret held in {plain_ty}"),
+            move |code| flagged_lines(code, &|f: &Field| held(&f.ty).contains(p.as_str())),
+            &[format!("struct Planted {{\n    pub api_token: {ty},\n}}")],
+            &[format!(
+                "struct Planted {{\n    pub api_token: azlin_proto::Secret<{ty}>,\n}}"
+            )],
+        ));
+    }
+    out
 }
 
 fn repo_root() -> PathBuf {
@@ -1242,10 +1265,12 @@ fn rf10_the_gate_finds_each_word_and_each_plain_type_and_nothing_else() {
 fn rf10_the_scan_reads_every_crate_worker_and_app() {
     let repo = repo_root();
     let s = scan(&repo);
-    for ((root, least), n) in ROOTS.iter().zip(&s.files) {
+    for (r, n) in ROOTS.iter().zip(&s.files) {
         assert!(
-            *n >= *least,
-            "{root}: {n} files read, at least {least} expected"
+            *n >= r.min_files,
+            "{}: {n} files read, at least {} expected",
+            r.dir,
+            r.min_files
         );
     }
     let total: usize = s.files.iter().sum();
@@ -1266,8 +1291,9 @@ fn rf10_the_scan_reads_every_crate_worker_and_app() {
     let listed = |prefix: &str, suffix: &str| -> Vec<String> {
         let mut l: Vec<String> = ROOTS
             .iter()
-            .filter_map(|(r, _)| {
-                r.strip_prefix(prefix)?
+            .filter_map(|r| {
+                r.dir
+                    .strip_prefix(prefix)?
                     .strip_suffix(suffix)
                     .map(String::from)
             })
@@ -1407,4 +1433,14 @@ fn rf10_the_type_rule_finds_key_material_a_derived_debug_prints() {
         "x25519::Identity"
     ));
     assert!(!mentions("EcdsaKeyPair", "KeyPair"));
+}
+
+/// The coordinator's gate rules (ARCH27 RF12): every needle - each secret word, each plain type -
+/// has its own cases, run through the shared gate's reading (found in code, not in a test module
+/// or a comment; the same field in a `Secret` not found).
+#[test]
+fn rf10_every_secret_word_and_plain_type_has_its_own_cases() {
+    let needles = needles();
+    assert_eq!(needles.len(), SECRET_WORDS.len() + PLAIN.len());
+    gate::self_test(&needles);
 }

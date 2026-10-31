@@ -73,20 +73,25 @@ fn canonical(p: &Path) -> PathBuf {
 }
 
 /// What a root holds: each crate as (the directory whose `.rs` files must all be compiled, the
-/// targets its module trees start from).
+/// targets its module trees start from). A root is a crate's `src`, one package (its
+/// `Cargo.toml` beside `src/`), or a directory of packages.
 fn crates_of(dir: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let is_src = |d: &Path| d.join("lib.rs").is_file() || d.join("main.rs").is_file();
+    let is_package = |p: &Path| p.join("Cargo.toml").is_file() && is_src(&p.join("src"));
     if is_src(dir) {
         return vec![(dir.to_path_buf(), targets(dir))];
     }
-    let rd = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let mut packages: Vec<PathBuf> = rd
-        .map(|e| {
+    let mut packages: Vec<PathBuf> = if is_package(dir) {
+        vec![dir.to_path_buf()]
+    } else {
+        let rd = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        rd.map(|e| {
             e.unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
                 .path()
         })
-        .filter(|p| p.join("Cargo.toml").is_file() && is_src(&p.join("src")))
-        .collect();
+        .filter(|p| is_package(p))
+        .collect()
+    };
     packages.sort();
     assert!(
         !packages.is_empty(),
@@ -571,6 +576,29 @@ mod tests {
             .unwrap();
         assert!(!me.text.contains("fn a_needle_without_its_cases_fails"));
         assert_eq!(me.text.lines().count(), me.source.lines().count());
+    }
+
+    /// A package's directory is a root too (the secret gate lists each crate): its src's files
+    /// and its examples, the same files a directory of crates reads for it.
+    #[test]
+    fn a_package_directory_is_one_crate_with_its_examples() {
+        let rels = |dir: &'static str| -> BTreeSet<String> {
+            files(&[Root { dir, min_files: 1 }])
+                .into_iter()
+                .map(|f| f.rel)
+                .collect()
+        };
+        let package = rels("iso/crates/azlin-client");
+        let src = rels("iso/crates/azlin-client/src");
+        assert!(package.is_superset(&src) && !src.is_empty());
+        assert!(
+            package
+                .iter()
+                .any(|r| r.starts_with("iso/crates/azlin-client/examples/")),
+            "{package:?}"
+        );
+        let all = rels("iso/crates");
+        assert!(all.is_superset(&package));
     }
 
     #[test]
