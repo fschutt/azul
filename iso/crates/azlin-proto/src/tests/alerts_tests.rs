@@ -1147,16 +1147,31 @@ fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
 
 /// The storage canary (`azctl canary`) writes and reads back a bucket around the clock: a round
 /// that found lost or wrong bytes pages at once and stays visible for a day, a canary that stopped
-/// running warns after three hours, and one that never ran says nothing.
+/// running warns after three hours, and one that never ran warns once the first server has been
+/// registered for a day (ENTERPRISE27 M41: it stayed silent for good before).
 #[test]
 fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
     let mut f = healthy(2, 1);
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
     f.service.canary_at = None;
+    assert_eq!(
+        keys(&f),
+        strings(&["canary-stalled"]),
+        "M41: servers for 30 days and never a canary round"
+    );
+    for n in &mut f.nodes {
+        n.created_at = NOW - CANARY_FIRST_SECS + 600;
+    }
     assert!(
         keys(&f).is_empty(),
-        "a canary that never ran makes no claim"
+        "the first server is younger than a day: no claim yet"
     );
+    f.nodes.clear();
+    assert!(
+        !keys(&f).iter().any(|k| k == "canary-stalled"),
+        "no server: nothing to check"
+    );
+    f = healthy(2, 1);
     f.service.canary_at = Some(NOW - 600);
     f.service.canary_failed_at = Some(NOW - 600);
     assert_eq!(keys(&f), strings(&["canary-failed"]));

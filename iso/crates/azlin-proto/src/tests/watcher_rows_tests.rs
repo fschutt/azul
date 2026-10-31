@@ -409,6 +409,8 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
         keys,
         vec![
             "block-second-fault:b1",
+            // no canary round on record, servers for 30 days (M41)
+            "canary-stalled",
             "cert-expired:b2",
             "crash-loop-rollback:n5",
             "dc-loss:b2",

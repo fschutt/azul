@@ -256,6 +256,9 @@ pub const SERVER_ERRORS_SECS: i64 = 3600;
 pub const TOKEN_SERVER_STALLED_SECS: i64 = 3 * 3600;
 /// A canary without a finished round for this long has stopped (`canary-stalled`).
 pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
+/// A canary that never finished a round warns this long after the first server was registered
+/// (`canary-stalled`, ENTERPRISE27 M41): a cluster that stores bytes has its canary running.
+pub const CANARY_FIRST_SECS: i64 = 24 * 3600;
 /// The control database's last off-site export this old is stale (`backup-stale`): the export
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: i64 = 26 * 3600;
@@ -866,10 +869,10 @@ pub static RULES: [Rule; 54] = [
         id: "canary-stalled",
         severity: Severity::Warning,
         subject: SubjectKind::None,
-        title: "the storage canary stopped running",
-        cleared: "the storage canary runs again",
-        todo: "Nobody checks the stored bytes around the clock until it runs. Start it again (`azctl canary --loop`) on its host and read why it stopped.",
-        when: "the canary has not finished a round for 3 hours (once it has run at all)",
+        title: "the storage canary does not run",
+        cleared: "the storage canary runs",
+        todo: "Nobody checks the stored bytes around the clock until it runs. Start it (`azctl canary --loop`) on its host, or start it again and read why it stopped.",
+        when: "the canary has not finished a round for 3 hours, or never one a day after the first server was registered",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: false,
@@ -1796,8 +1799,14 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     {
         out.push(Alert::plain(Class::CanaryFailed));
     }
-    if s.canary_at
-        .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS)
+    // ENTERPRISE27 M41: a canary that never ran is no canary either, once the first server has
+    // been registered for a day
+    let first_server = f.nodes.iter().map(|n| n.created_at).min();
+    let never = s.canary_at.is_none()
+        && first_server.is_some_and(|t| now.saturating_sub(t) >= CANARY_FIRST_SECS);
+    if never
+        || s.canary_at
+            .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS)
     {
         out.push(Alert::plain(Class::CanaryStalled));
     }
