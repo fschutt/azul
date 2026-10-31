@@ -2607,6 +2607,7 @@ async fn k4_6_a_server_that_does_not_copy_reads_where_the_copier_stands_from_the
     // a server that copies now goes on from its own state
     let own = CopyState::default();
     assert_eq!(copier_state(Some(own.clone()), &c, true).await, Some(own));
+}
 
 /// ARCH27 K5-10 and R44: a bucket's sidecars are read several at a time (one GET at a time is a
 /// day's restore for a million objects), and a sidecar that does not read as one is named, so
