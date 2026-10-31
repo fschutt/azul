@@ -429,6 +429,25 @@ pub async fn bad_config(cx: &Ctx, suite: &mut Suite) {
                     !(alive && ready),
                     format!("it runs and reports ready under {}'s identity", other.name),
                 )?;
+                // TESTREVIEW27 chaos_ops.rs:281 (wrong_identity_never_serves): "not ready" was
+                // the only proof, and an admin port that did not answer read as it. Its own S3
+                // port serves nothing (closed, refused or an error, never an object's answer),
+                // and the other node still holds its id
+                let probe = cx
+                    .target
+                    .for_node(&format!("http://127.0.0.1:{}", victim.s3))
+                    .get_object((cx.target.now)(), "chaos/wrong-identity", None, vec![]);
+                if let Ok((st, _, _)) = super::send(&cx.target.http, probe).await {
+                    expect(
+                        !((200..300).contains(&st) || st == 404),
+                        format!("its S3 port answers {st} under {}'s identity", other.name),
+                    )?;
+                }
+                let theirs = dh::node_status(&other).await?;
+                expect(
+                    i64::try_from(theirs.node_id).ok() == Some(other.id),
+                    format!("{} reports node id {}, not {}", other.name, theirs.node_id, other.id),
+                )?;
                 let log = log_since(&victim, from)?;
                 Ok(if alive {
                     format!("runs, not ready: {}", super::truncate(&log, 200))
