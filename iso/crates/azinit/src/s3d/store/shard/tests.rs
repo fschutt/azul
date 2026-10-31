@@ -418,23 +418,28 @@ async fn writes_beyond_a_disk_s_queue_are_answered_busy_and_its_memory_stays_bou
             })
         })
         .collect();
-    let mut peak = 0;
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        peak = peak.max(store.stats()[0].queued_bytes);
-    }
     let mut busy = 0;
-    let mut stored = 0;
-    for t in tasks {
+    let mut stored = Vec::new();
+    for (i, t) in tasks.into_iter().enumerate() {
         match t.await.unwrap() {
-            Ok(_) => stored += 1,
+            Ok(_) => stored.push(chunk(300 + i as u32)),
             Err(PutError::Busy(_)) => busy += 1,
             Err(e) => panic!("{e:?}"),
         }
     }
+    // the disk's own high-water mark: no sample can miss a moment (TESTREVIEW27
+    // shard/tests.rs:415)
+    let peak = store.stats()[0].queued_peak_bytes;
+    assert!(peak > 0, "the mark counts the puts");
     assert!(peak <= 1 << 20, "at most the queue's bytes wait: {peak}");
     assert!(busy > 0, "past the queue a put is told to go elsewhere");
-    assert!(stored > 0);
+    assert!(!stored.is_empty());
+    // every put that was answered Ok reads back as it was sent
+    store.faults().clear();
+    for id in &stored {
+        let (_, got) = store.get(Some(1), &skey(*id, 0), None).await.unwrap();
+        assert_eq!(&got[..], &payload(id, 0, 100_000)[..], "{}", azlin_proto::hex(id));
+    }
 }
 
 #[tokio::test]

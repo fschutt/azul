@@ -235,6 +235,8 @@ pub struct DiskStats {
     pub full: bool,
     /// Bytes of puts in its queue or being written right now.
     pub queued_bytes: u64,
+    /// The most that ever were at once since start ([`writer::DiskStatus::queued_peak_bytes`]).
+    pub queued_peak_bytes: u64,
     /// Shards appended since start.
     pub puts: u64,
     /// Payload bytes appended since start.
@@ -553,7 +555,15 @@ impl ShardDisk {
     ) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
         let take = self.budget.clone().acquire_many_owned(units);
         match tokio::time::timeout(wait, take).await {
-            Ok(Ok(p)) => Ok(p),
+            Ok(Ok(p)) => {
+                // the high-water mark, kept by the disk itself (TESTREVIEW27 shard/tests.rs:415)
+                let free = self.budget.available_permits() as u64;
+                let used = u64::from(self.budget_total).saturating_sub(free);
+                self.status
+                    .queued_peak_bytes
+                    .fetch_max(used.saturating_mul(BUDGET_UNIT), Ordering::Relaxed);
+                Ok(p)
+            }
             Ok(Err(_)) => Err("the disk is closing".into()),
             Err(_) => Err("the disk's write queue is full".into()),
         }
@@ -614,6 +624,7 @@ impl ShardDisk {
             failed: s.failed.load(Ordering::Relaxed),
             full: s.full.load(Ordering::Relaxed),
             queued_bytes: used.saturating_mul(BUDGET_UNIT),
+            queued_peak_bytes: s.queued_peak_bytes.load(Ordering::Relaxed),
             puts: s.puts.load(Ordering::Relaxed),
             written_bytes: s.bytes.load(Ordering::Relaxed),
             batches: s.batches.load(Ordering::Relaxed),

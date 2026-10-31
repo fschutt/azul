@@ -98,6 +98,9 @@ pub struct DiskStatus {
     /// The most needle bytes one synced batch appended, since start: what a crash before a
     /// batch's sync can leave past a volume's end, which the tail clear at the next open covers.
     pub largest_batch_bytes: AtomicU64,
+    /// The most bytes of puts the disk's queue held at once, since start, as the budget counted
+    /// them when each put took its share: what bounds the disk's memory, without sampling.
+    pub queued_peak_bytes: AtomicU64,
 }
 
 impl DiskStatus {
