@@ -80,6 +80,56 @@ async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
     );
 }
 
+/// R35's last case (test review: only the rename's failure was run): the received snapshot is
+/// renamed over meta.db, and then opening it fails (`MetaDb::open` on ENOSPC). The install fails,
+/// and the state machine answers from the file now in meta.db's place, the received snapshot,
+/// never from the empty in-memory placeholder the install swapped in.
+#[tokio::test]
+async fn r35_a_meta_db_that_does_not_open_after_the_install_s_rename_is_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut leader =
+        StateMachine::open(&dir.path().join("l/l.db"), &dir.path().join("ls")).unwrap();
+    leader
+        .apply(vec![entry(1, "k1"), entry(2, "k2")])
+        .await
+        .unwrap();
+    let snap = leader.build_snapshot().await.unwrap();
+    let fdb = dir.path().join("f").join("f.db");
+    let mut follower = StateMachine::open(&fdb, &dir.path().join("fs")).unwrap();
+    follower.apply(vec![entry(1, "old")]).await.unwrap();
+    let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+    let mut from = snap.snapshot;
+    tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+        .await
+        .unwrap();
+    *crate::s3d::meta::sm::FAIL_OPEN_AFTER_INSTALL_AT
+        .lock()
+        .unwrap() = Some(fdb.clone());
+    let installed = follower.install_snapshot(&snap.meta, incoming).await;
+    assert!(
+        crate::s3d::meta::sm::FAIL_OPEN_AFTER_INSTALL_AT
+            .lock()
+            .unwrap()
+            .is_none(),
+        "the fault never fired: the install did not reach its open"
+    );
+    assert!(installed.is_err(), "the open after the rename failed");
+    let db = follower.lock();
+    for key in ["k1", "k2"] {
+        let got = db.object("b", key, false);
+        assert!(
+            matches!(got, Ok(Some(_))),
+            "R35: after the failed open the state machine answers from an empty placeholder, not \
+             from the file in meta.db's place: object b/{key} = {got:?}"
+        );
+    }
+    assert!(
+        matches!(db.object("b", "old", false), Ok(None)),
+        "the old meta.db came back although the new one was renamed over it"
+    );
+}
+
 /// R36: meta.db, the snapshots and raft.db are put in place by `rename` (the mirror's snapshot,
 /// the heal, the restore of meta.db, the snapshot install over meta.db, `rebuild_broken`), and
 /// the snapshot pointers `current.json`/`previous.json` are replaced. No rename was followed by an

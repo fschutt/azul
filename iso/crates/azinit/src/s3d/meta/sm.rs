@@ -75,6 +75,24 @@ fn fail_install_here(db_path: &Path) -> bool {
     false
 }
 
+/// Tests: the meta.db whose next snapshot install renames the received file into place and then
+/// fails to open it (ENOSPC on its first write, R35's last case). Keyed by the path; fires once.
+#[cfg(test)]
+pub(crate) static FAIL_OPEN_AFTER_INSTALL_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Whether the open after the install's rename over `db_path` fails now (taking the fault).
+#[cfg(test)]
+fn fail_open_after_install_here(db_path: &Path) -> bool {
+    let mut at = FAIL_OPEN_AFTER_INSTALL_AT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if at.as_deref() == Some(db_path) {
+        *at = None;
+        return true;
+    }
+    false
+}
+
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
@@ -851,6 +869,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     return Err(io_err("injected: the rename over meta.db failed"));
                 }
                 rename_synced(&incoming, &me.db_path)?;
+                #[cfg(test)]
+                if fail_open_after_install_here(&me.db_path) {
+                    return Err(io_err("injected: meta.db did not open after the rename"));
+                }
                 let db = MetaDb::open(&me.db_path).map_err(io_err)?;
                 db.meta_set("last_applied", &enc(&meta.last_log_id)?)
                     .map_err(io_err)?;
