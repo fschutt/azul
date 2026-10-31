@@ -143,6 +143,31 @@ fn rows_from_before_the_chain_are_no_break() {
     assert_eq!(check_chain(&rows, &keys(&k)), Ok(()));
 }
 
+/// TESTREVIEW27 (audit_tests.rs:125): an unsigned row inserted with a low id but stamped after
+/// the chain began passed as "from before the chain".
+#[test]
+fn an_unsigned_row_newer_than_the_first_signed_one_breaks_the_chain() {
+    let k = key(1);
+    let slipped = ChainRow {
+        id: 1,
+        at: 5_000,
+        actor: "ctl".into(),
+        action: "rollout".into(),
+        detail: None,
+        key_id: None,
+        prev_hash: None,
+        hash: None,
+        sig: None,
+    };
+    let mut rows = vec![slipped];
+    for mut r in chain(&k, &["a", "b"]) {
+        r.id += 1;
+        rows.push(r);
+    }
+    let e = check_chain(&rows, &keys(&k)).unwrap_err();
+    assert!(e.contains("row 1"), "{e}");
+}
+
 #[test]
 fn ctl_writes_a_chained_signed_trail_the_database_will_not_change() {
     let dir = tempfile::tempdir().unwrap();

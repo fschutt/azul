@@ -124,6 +124,13 @@ pub struct ChainRow {
 pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result<(), String> {
     let mut sorted: Vec<&ChainRow> = rows.iter().collect();
     sorted.sort_by_key(|r| r.id);
+    // when the chain began: an unsigned row is from before it only if it is not newer (one
+    // inserted with a low id but stamped later was added outside azctl, TESTREVIEW27
+    // audit_tests.rs:125)
+    let signed = |r: &ChainRow| {
+        r.key_id.is_some() && r.prev_hash.is_some() && r.hash.is_some() && r.sig.is_some()
+    };
+    let began = sorted.iter().filter(|r| signed(r)).map(|r| r.at).min();
     let mut before: Option<&str> = None;
     for r in sorted {
         let (Some(key_id), Some(prev), Some(hash), Some(sig)) =
@@ -132,6 +139,12 @@ pub fn check_chain(rows: &[ChainRow], keys: &BTreeMap<String, String>) -> Result
             if before.is_some() {
                 return Err(format!(
                     "row {} is not signed, after signed rows: added outside azctl",
+                    r.id
+                ));
+            }
+            if began.is_some_and(|t| r.at > t) {
+                return Err(format!(
+                    "row {} is not signed and newer than the first signed row: added outside azctl",
                     r.id
                 ));
             }
