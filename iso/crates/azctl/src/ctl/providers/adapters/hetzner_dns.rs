@@ -286,6 +286,20 @@ impl Cloud<'_> {
     }
 }
 
+/// The action a Cloud API change answers with: one that already says `error` fails the change
+/// (K5: it was taken as done, and a record that never changed looked set). One still `running`
+/// is taken as accepted: polling it needs the actions endpoint, which is UNVERIFIED (see the
+/// module doc) and is checked with the first semi-live server.
+fn action_outcome(answer: &Value, what: &str) -> anyhow::Result<()> {
+    let action = &answer["action"];
+    if action["status"].as_str() == Some("error") {
+        let code = action["error"]["code"].as_str().unwrap_or("");
+        let message = action["error"]["message"].as_str().unwrap_or("");
+        anyhow::bail!("Hetzner DNS (Cloud API): {what} failed: {code} {message}");
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl Zone for Cloud<'_> {
     async fn record_sets(&self) -> anyhow::Result<Vec<RecordSet>> {
@@ -345,13 +359,15 @@ impl Zone for Cloud<'_> {
             Some(_) => {
                 let path = format!("{}/actions/set_records", self.rrset_path(name, typ));
                 let body = json!({"records": [{"value": value}]});
-                self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+                let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+                action_outcome(&r, &format!("setting {name} {typ}"))?;
             }
             None => {
                 let path = format!("/zones/{}/rrsets", self.zone);
                 let body =
                     json!({"name": name, "type": typ, "ttl": ttl, "records": [{"value": value}]});
-                self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+                let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+                action_outcome(&r, &format!("creating {name} {typ}"))?;
             }
         }
         Ok(())
@@ -361,7 +377,8 @@ impl Zone for Cloud<'_> {
         // add_records makes the RRSet when there is none (UNVERIFIED, see the module doc)
         let path = format!("{}/actions/add_records", self.rrset_path(name, "TXT"));
         let body = json!({"ttl": ttl, "records": [{"value": cloud_txt(value)}]});
-        self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+        let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+        action_outcome(&r, &format!("adding a TXT value to {name}"))?;
         // the handle names the RRSet and the value: removing it leaves any other value there
         Ok(serde_json::to_string(&[name, value])?)
     }
@@ -371,8 +388,8 @@ impl Zone for Cloud<'_> {
             .map_err(|e| anyhow::anyhow!("not a TXT handle of the Cloud API ({e}): {handle}"))?;
         let path = format!("{}/actions/remove_records", self.rrset_path(&name, "TXT"));
         let body = json!({"records": [{"value": cloud_txt(&value)}]});
-        self.api.call(&self.ep, "POST", &path, Some(body)).await?;
-        Ok(())
+        let r = self.api.call(&self.ep, "POST", &path, Some(body)).await?;
+        action_outcome(&r, &format!("removing a TXT value from {name}"))
     }
 }
 
@@ -729,6 +746,44 @@ mod tests {
             replace.body,
             Some(json!({"records": [{"value": "203.0.113.12"}]}))
         );
+    }
+
+    /// K5 (TESTREVIEW27 hetzner_dns.rs:655): a Cloud API change whose action answers `error`
+    /// fails the change. Before the fix every action was taken as done, so a record that never
+    /// changed looked set. (An action still `running` is taken as accepted: see `action_outcome`.)
+    #[tokio::test]
+    async fn a_dns_action_that_ends_in_error_fails_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets/n1/A/actions/set_records",
+            json!({"action": {"id": 5, "status": "error",
+                   "error": {"code": "rrset_protected", "message": "the RRSet is protected"}}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets",
+            json!({"rrset": {"id": "n2/A"}, "action": {"id": 6, "status": "running"}}),
+        );
+        let (api, p) = api(dir.path(), DnsApi::Cloud);
+        let z = zone(&api, &p, "fz1");
+        let n1 = set("n1", "A", &["203.0.113.10"], &[]);
+        let r = z.set_one("n1", "A", "203.0.113.12", 86400, Some(&n1)).await;
+        let e = r.expect_err("K5: an action that ended in error was taken as done");
+        assert!(e.to_string().contains("rrset_protected"), "{e:#}");
+        assert!(
+            api.calls()
+                .iter()
+                .any(|c| c.path == "/zones/fz1/rrsets/n1/A/actions/set_records"),
+            "setup: the change was sent (the fault fired)"
+        );
+        z.set_one("n2", "A", "203.0.113.11", 86400, None)
+            .await
+            .expect("a running action is accepted");
     }
 
     #[tokio::test]
