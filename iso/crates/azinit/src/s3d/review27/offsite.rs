@@ -425,9 +425,10 @@ async fn in_copy(c: &DavClient, key: &str, version: u64) -> bool {
 /// from 1 again: the copier, whose `purge_seq` is the last rowid it applied, skipped that many new
 /// purges, and their versions stayed at the provider forever. Every purged version must leave the
 /// copy, whatever happened to the purge log's numbering. Here the copier runs through the quiet
-/// month (the copier's half of the fix, 73fdbb06, sees the cursor's row gone at its first round
-/// after the cleanup); [`r13_purges_after_a_quiet_month_the_copier_missed_all_reach_the_copy`]
-/// is the case only a sequence that never restarts catches.
+/// month; since 5ef50fe0 the new purges are numbered past its `purge_seq` anyway, so the copier's
+/// half (73fdbb06) is [`r13_copier_resets_when_its_cursors_row_is_gone`]'s;
+/// [`r13_purges_after_a_quiet_month_the_copier_missed_all_reach_the_copy`] is the case only a
+/// sequence that never restarts catches.
 #[tokio::test]
 async fn r13_purges_after_a_quiet_month_all_reach_the_copy() {
     let (url, _dav) = dav_server().await;
@@ -532,6 +533,136 @@ async fn r13_purges_after_a_quiet_month_the_copier_missed_all_reach_the_copy() {
          1 again while the copier was down, below its purge_seq {}: {left:?}",
         left.len(),
         st.purge_seq
+    );
+}
+
+/// A copier source whose purge log is the test's own: the versions are a [`Mem`]'s, the purge
+/// rows numbered as the test says, so they can start again at 1 as a rowid table's do once
+/// emptied (a meta.db from before the purge sequence, 5ef50fe0, or one a VACUUM renumbered).
+struct Renumbered {
+    mem: Mem,
+    log: Mutex<Vec<PurgeRow>>,
+}
+
+impl Renumbered {
+    /// The log now holds the versions `purged` (bucket "b"), numbered from `first` up.
+    fn set_log(&self, first: i64, purged: &[(String, u64)]) {
+        *self.log.lock().unwrap() = purged
+            .iter()
+            .zip(first..)
+            .map(|((key, version), seq)| PurgeRow {
+                seq,
+                bucket: "b".into(),
+                key: key.clone(),
+                version: *version,
+                at: 0,
+            })
+            .collect();
+    }
+}
+
+impl Source for Renumbered {
+    fn versions_after(
+        &self,
+        after: &VersionCursor,
+        limit: usize,
+    ) -> Result<Vec<VersionRow>, String> {
+        self.mem.versions_after(after, limit)
+    }
+
+    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+        self.mem.version(row)
+    }
+
+    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+        Ok(self
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.seq > seq)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn snapshot(&self) -> Option<VerifiedSnapshot> {
+        None
+    }
+
+    fn read(&self, meta: &ObjectMeta) -> BodyStream {
+        self.mem.read(meta)
+    }
+}
+
+/// R13, the copier's half alone (73fdbb06): the purge log numbers its rows from 1 again below the
+/// copier's `purge_seq` (a meta.db from before the purge sequence). The copier runs through the
+/// quiet month, finds its cursor's own row gone and reads the log from its start again, so the
+/// purges numbered from 1 reach the copy. Without the reset it skips the first `purge_seq` of
+/// them for good. [`r13_purges_after_a_quiet_month_all_reach_the_copy`] runs on a meta.db whose
+/// sequence never restarts (5ef50fe0), so it passes without this half.
+#[tokio::test]
+async fn r13_copier_resets_when_its_cursors_row_is_gone() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Renumbered {
+        mem: Mem::new(),
+        log: Mutex::new(Vec::new()),
+    };
+    // three overwritten versions, copied, purged as 1..3: the copier's purge_seq is 3
+    let mut first = Vec::new();
+    for k in ["p0", "p1", "p2"] {
+        first.push((k.to_string(), src.mem.put(k, b"old", 100)));
+        src.mem.put(k, b"new", 101);
+    }
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    for (key, v) in &first {
+        assert!(
+            in_copy(&c, key, *v).await,
+            "the setup: {key} v{v} is in the copy"
+        );
+    }
+    src.set_log(1, &first);
+    let done = round(&src, &c, &mut st, 1_001).await.unwrap();
+    assert_eq!(
+        (done.purged, st.purge_seq),
+        (3, 3),
+        "the setup: three purges applied ({done:?})"
+    );
+    // a quiet month empties the log; the copier runs through it
+    src.log.lock().unwrap().clear();
+    let month = 1_000 + 31 * 86_400;
+    round(&src, &c, &mut st, month).await.unwrap();
+    // five versions overwritten, copied, then purged: the log numbers them from 1 again
+    let t = month + 100;
+    let mut old = Vec::new();
+    for i in 0..5 {
+        let key = format!("q{i}");
+        old.push((key.clone(), src.mem.put(&key, b"old", t)));
+        src.mem.put(&key, b"new", t + 1);
+    }
+    round(&src, &c, &mut st, t + 10).await.unwrap();
+    for (key, v) in &old {
+        assert!(
+            in_copy(&c, key, *v).await,
+            "the setup: {key} v{v} is in the copy"
+        );
+    }
+    src.set_log(1, &old);
+    let done = round(&src, &c, &mut st, t + 1_001).await.unwrap();
+    let mut left = Vec::new();
+    for (key, v) in &old {
+        if in_copy(&c, key, *v).await {
+            left.push(format!("{key} v{v}"));
+        }
+    }
+    assert!(
+        left.is_empty() && done.purged == 5,
+        "R13: {} of 5 purges numbered from 1 again were applied, {} purged versions stay in the \
+         off-site copy (the copier kept purge_seq past the emptied log): {left:?}",
+        done.purged,
+        left.len()
     );
 }
 
@@ -680,6 +811,71 @@ async fn r16_a_snapshot_upload_cut_off_leaves_no_torn_snapshot_in_the_copy() {
         taken,
         Ok(Some(5)),
         "R16: the restore does not fall back to the newest snapshot that checks"
+    );
+}
+
+/// The newest snapshot's `.json` is there, but its bytes are not the ones it names (damage at the
+/// provider): restored from, it is a metadata state nobody snapshotted (REVIEW27: live versions
+/// look purged). The restore must check the bytes against the `.json` and take the older one. The
+/// client has no `[offsite] key`, so the flipped byte is caught by the BLAKE3 alone, not by a seal
+/// that does not open.
+#[tokio::test]
+async fn r16_a_snapshot_whose_bytes_do_not_match_its_json_is_passed_over() {
+    let (url, dav) = dav_server().await;
+    let c = plain_client(&url);
+    let dir = tempfile::tempdir().unwrap();
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let snapshot = |index: u64, bytes: &[u8]| {
+        let path = dir.path().join(format!("snap-{index}.db"));
+        std::fs::write(&path, bytes).unwrap();
+        VerifiedSnapshot {
+            path,
+            index: Some(index),
+            blake3: azlin_proto::hex(blake3::hash(bytes).as_bytes()),
+        }
+    };
+    // two snapshots, uploaded whole with their .json
+    let older: Vec<u8> = (0..(1u32 << 18)).flat_map(|i| i.to_le_bytes()).collect();
+    let newer: Vec<u8> = (0..(1u32 << 18))
+        .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let mut st = CopyState::default();
+    *src.snapshot.lock().unwrap() = Some(snapshot(5, &older));
+    round(&src, &c, &mut st, 1_000).await.unwrap();
+    *src.snapshot.lock().unwrap() = Some(snapshot(9, &newer));
+    round(&src, &c, &mut st, 4_600).await.unwrap();
+    assert_eq!(
+        st.snapshot_index,
+        Some(9),
+        "the setup: snapshot 9 in the copy"
+    );
+    let taken = newest_good_snapshot(&c, &dir.path().join("restore-whole.db")).await;
+    assert_eq!(
+        taken,
+        Ok(Some(9)),
+        "the setup: snapshot 9 checks while whole"
+    );
+    // one byte of snapshot 9 flips at the provider; its .json stays
+    {
+        let mut d = dav.lock().unwrap();
+        let side = format!("/copy/{}", sidecar_path(&snapshot_path(9)));
+        assert!(
+            d.files.contains_key(&side),
+            "the setup: {side} is in the copy"
+        );
+        let f = d
+            .files
+            .get_mut(&format!("/copy/{}", snapshot_path(9)))
+            .expect("the setup: snapshot 9 in the copy");
+        let mid = f.len() / 2;
+        *f.get_mut(mid).unwrap() ^= 0x01;
+    }
+    let taken = newest_good_snapshot(&c, &dir.path().join("restore-damaged.db")).await;
+    assert_eq!(
+        taken,
+        Ok(Some(5)),
+        "R16: the restore takes a snapshot whose bytes are not the ones its .json names"
     );
 }
 

@@ -1144,6 +1144,87 @@ mod tests {
         assert_eq!(n, 8, "the mirror holds every entry again");
     }
 
+    /// A copy's entries, read from its file.
+    fn table(path: &Path) -> Vec<(u64, Vec<u8>)> {
+        let c = raw(path);
+        let mut st = c.prepare("select idx, data from log order by idx").unwrap();
+        let it = st
+            .query_map([], |r| {
+                let idx: i64 = r.get(0)?;
+                Ok((u64::try_from(idx).unwrap(), r.get::<_, Vec<u8>>(1)?))
+            })
+            .unwrap();
+        it.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// A copy's write count, read from its file.
+    fn write_count(path: &Path) -> u64 {
+        let b: Vec<u8> = raw(path)
+            .query_row("select value from kv where key = 'gen'", [], |r| r.get(0))
+            .unwrap();
+        dec(&b).unwrap()
+    }
+
+    /// The copy that missed writes is the longer one: a new leader overwrote entries 5.. while
+    /// the other copy was left out, so that one still holds 1..9 of the old term. The write
+    /// count decides, not the length nor the order of the copies: after the reopen both copies
+    /// hold the newer copy's rows, and no entry the truncate removed.
+    #[tokio::test]
+    async fn a_copy_that_missed_a_truncate_is_rebuilt_without_the_truncated_entries() {
+        let new_term = |from: u64, to: u64| -> Vec<(u64, Vec<u8>)> {
+            (from..to)
+                .map(|i| (i, format!("term 2 entry {i}").into_bytes()))
+                .collect()
+        };
+        let mut truth = rows(1, 5);
+        truth.extend(new_term(5, 8));
+        for stale_is_mirror in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (p, m) = files(dir.path());
+            {
+                let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+                log.append_rows(rows(1, 10)).unwrap();
+            }
+            let (fresh, stale) = if stale_is_mirror { (&p, &m) } else { (&m, &p) };
+            // one copy alone takes the truncate at 5 and the new term's 5..7
+            {
+                let mut one = LogStore::open(fresh).unwrap();
+                one.truncate(LogId::new(openraft::CommittedLeaderId::new(1, 1), 5))
+                    .await
+                    .unwrap();
+                one.append_rows(new_term(5, 8)).unwrap();
+            }
+            assert_eq!(table(fresh), truth);
+            assert_eq!(
+                table(stale),
+                rows(1, 10),
+                "the stale copy is the longer one"
+            );
+            assert!(
+                write_count(fresh) > write_count(stale),
+                "{} vs {}",
+                write_count(fresh),
+                write_count(stale)
+            );
+            let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+            assert_eq!(
+                log.read_rows(1, 20).unwrap(),
+                truth,
+                "stale {}",
+                stale.display()
+            );
+            drop(log);
+            for f in [&p, &m] {
+                assert_eq!(
+                    table(f),
+                    truth,
+                    "{}: the new term's rows, no idx 8 or 9",
+                    f.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn losing_the_ssd_loses_no_entry() {
         let dir = tempfile::tempdir().unwrap();

@@ -2957,8 +2957,110 @@ enum MetaDamage {
     StateDb,
 }
 
+/// Objects written after the snapshot (or just before the damage).
+const SUFFIX_WRITES: usize = 10;
+/// Seeded objects deleted then.
+const SUFFIX_DELETES: usize = 5;
+
+/// What only the log's suffix holds: a restore that drops it, or brings deleted objects back,
+/// still reads every seeded object back.
+struct MetaSuffix {
+    written: Vec<(String, [u8; 32])>,
+    deleted: Vec<String>,
+}
+
+/// Writes [`SUFFIX_WRITES`] new objects and deletes [`SUFFIX_DELETES`] of `objs` (taken out of
+/// it), each step recorded.
+async fn meta_suffix_step(
+    r: &Run<'_>,
+    suite: &mut Suite,
+    objs: &mut Vec<(String, [u8; 32])>,
+    when: &str,
+) -> MetaSuffix {
+    let written = seed_step_in(r, suite, "suffix", SUFFIX_WRITES, 64 * 1024).await;
+    let n = SUFFIX_DELETES.min(objs.len());
+    let doomed: Vec<String> = objs.drain(..n).map(|(key, _)| key).collect();
+    let started = Instant::now();
+    let t = &r.cx.target;
+    let mut deleted = Vec::new();
+    let mut failed = None;
+    for key in &doomed {
+        match send(&t.http, t.client.delete_object((t.now)(), key)).await {
+            Ok(resp) if resp.0 == 204 || resp.0 == 200 => deleted.push(key.clone()),
+            Ok(resp) => {
+                failed = Some(format!("DELETE {key}: {}", resp.0));
+                break;
+            }
+            Err(e) => {
+                failed = Some(format!("DELETE {key}: {e:#}"));
+                break;
+            }
+        }
+    }
+    let done = match failed {
+        None if deleted.len() == SUFFIX_DELETES => Ok(format!("{} deleted", deleted.len())),
+        None => Err(format!(
+            "{} of {SUFFIX_DELETES} seeded objects to delete",
+            deleted.len()
+        )),
+        Some(e) => Err(e),
+    };
+    suite.add(
+        &format!("delete {SUFFIX_DELETES} seeded objects {when}"),
+        started,
+        done,
+    );
+    MetaSuffix { written, deleted }
+}
+
+/// A GET once the balancer routes to the node again (as [`Run::reads_back`] waits for it).
+async fn get_routed(r: &Run<'_>, key: &str) -> Result<(u16, Vec<u8>), String> {
+    let mut got = r.get(key).await;
+    for _ in 0..10 {
+        if !matches!(got, Err(_) | Ok((502 | 503, _))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        got = r.get(key).await;
+    }
+    got
+}
+
+/// After a metadata restore: every object of the log's suffix reads back with its bytes, every
+/// key deleted there answers 404. Passes only once all [`SUFFIX_WRITES`] and [`SUFFIX_DELETES`]
+/// were seen so (a setup that wrote or deleted fewer fails it too).
+async fn meta_restore_keeps_suffix_and_deletes(
+    r: &Run<'_>,
+    s: &MetaSuffix,
+) -> Result<String, String> {
+    let (mut read, mut gone, mut bad) = (0usize, 0usize, Vec::new());
+    for (key, hash) in &s.written {
+        match get_routed(r, key).await {
+            Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => read += 1,
+            Ok((200, _)) => bad.push(format!("{key}: WRONG BYTES")),
+            Ok((st, _)) => bad.push(format!("{key}: {st}, the log's suffix is lost")),
+            Err(e) => bad.push(e),
+        }
+    }
+    for key in &s.deleted {
+        match get_routed(r, key).await {
+            Ok((404, _)) => gone += 1,
+            Ok((st, _)) => bad.push(format!("{key}: {st} after its delete")),
+            Err(e) => bad.push(e),
+        }
+    }
+    let seen = format!(
+        "{read} of {SUFFIX_WRITES} written read back, {gone} of {SUFFIX_DELETES} deleted answer 404"
+    );
+    if read == SUFFIX_WRITES && gone == SUFFIX_DELETES && bad.is_empty() {
+        Ok(seen)
+    } else {
+        Err(format!("{seen}: {:?}", &bad[..bad.len().min(5)]))
+    }
+}
+
 async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
-    let objs = seed_step(r, suite, 30, 64 * 1024).await;
+    let mut objs = seed_step(r, suite, 30, 64 * 1024).await;
     if how == MetaDamage::Snapshot {
         // the node snapshots its metadata once an hour; a fresh stack has none to damage yet
         suite
@@ -2977,6 +3079,13 @@ async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
             })
             .await;
     }
+    // the log's suffix: the seed alone passes a restore that drops it or brings deletes back
+    let when = if how == MetaDamage::Snapshot {
+        "after the snapshot"
+    } else {
+        "before the damage"
+    };
+    let suffix = meta_suffix_step(r, suite, &mut objs, when).await;
     let meta = r.status().await.meta;
     let started = Instant::now();
     if meta.primary.is_empty() {
@@ -3060,6 +3169,14 @@ async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
             .await;
         suite
             .run("every committed object reads back", || r.reads_back(&objs))
+            .await;
+        suite
+            .run(
+                &format!(
+                    "the {SUFFIX_WRITES} written {when} read back, the {SUFFIX_DELETES} deleted answer 404"
+                ),
+                || meta_restore_keeps_suffix_and_deletes(r, &suffix),
+            )
             .await;
     }
     events(r, suite).await;

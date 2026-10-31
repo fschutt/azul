@@ -1315,13 +1315,33 @@ mod tests {
             let mut sm = open(dir.path());
             sm.apply(vec![entry(1, "k1")]).await.unwrap();
             sm.build_snapshot().await.unwrap();
+            // after the snapshot: a meta.db kept as it is would still hold it
+            sm.apply(vec![entry(2, "k2")]).await.unwrap();
         }
         std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
-        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
-        assert!(matches!(opened, MetaOpened::Restored { .. }), "{opened:?}");
+        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(1), .. }),
+            "{opened:?}"
+        );
         assert!(
             !dir.path().join("meta").join(RECOVER_FILE).exists(),
             "the mark is used once"
+        );
+        let (applied, _) = sm.applied_state().await.unwrap();
+        assert_eq!(
+            applied.map(|l| l.index),
+            Some(1),
+            "Raft replays entry 2 from the log"
+        );
+        let d = sm.lock();
+        assert!(
+            d.object("b", "k1", false).unwrap().is_some(),
+            "the snapshot's state"
+        );
+        assert!(
+            d.object("b", "k2", false).unwrap().is_none(),
+            "meta.db was replaced, not kept"
         );
     }
 

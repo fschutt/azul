@@ -72,12 +72,12 @@ async fn propose(node: &RaftNode, key: &str) -> Result<RaftResponse, String> {
 /// `current_leader`. The node stayed broken (and `/health` 200) until someone restarted it, even
 /// after the space came back: the copy was left out and openraft kept its fatal error. Fixed by
 /// abd59771 (M57: `keep_running` starts a new core over `LogStore::reopen`) and 54951a79; the
-/// `/health` half (mod.rs `readiness` looks at `running_state`) needs a whole `Node` and is not
-/// tested here. The fix lane's own test (raft/mod.rs
-/// `a_full_meta_disk_freed_again_lets_the_node_go_on_without_a_restart`) fills meta.db; this one
-/// takes the log path REVIEW27 names: the one log copy refuses every new entry for a moment (a
-/// trigger stands in for the full file system), then takes them again, and within a minute the
-/// node takes writes again without an operator.
+/// `/health` half (mod.rs `readiness` looks at `running_state`) needs a whole `Node`: here the
+/// core is seen stopped (`running_state` an error) and running again. The fix lane's own test
+/// (raft/mod.rs `a_full_meta_disk_freed_again_lets_the_node_go_on_without_a_restart`) fills
+/// meta.db; this one takes the log path REVIEW27 names: the one log copy refuses every new entry
+/// for a moment (a trigger stands in for the full file system), then takes them again, and
+/// within a minute the node takes writes again without an operator.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_space() {
     let dir = tempfile::tempdir().unwrap();
@@ -111,6 +111,24 @@ async fn r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_spa
         !matches!(during, Ok(RaftResponse::Written { .. })),
         "a write while the log is full is not acknowledged: {during:?}"
     );
+    // the core stopped on the storage error; a new core may run already (keep_running), and the
+    // next entry stops it again while the log is full
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stopped = node.metrics();
+    while stopped.running_state.is_ok() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let again = propose(&node, "while-full").await;
+        assert!(
+            !matches!(again, Ok(RaftResponse::Written { .. })),
+            "a write while the log is full is not acknowledged: {again:?}"
+        );
+        stopped = node.metrics();
+    }
+    assert!(
+        stopped.running_state.is_err(),
+        "the refused entry stops the core (leader {:?})",
+        stopped.current_leader
+    );
     // the space comes back
     raw.execute_batch("drop trigger r04_full").unwrap();
     drop(raw);
@@ -128,6 +146,11 @@ async fn r04_a_raft_core_stopped_by_a_full_log_disk_serves_again_once_it_has_spa
          core stopped on the storage error and no new core took over; leader {:?}): {last:?}; \
          running state {:?}",
         metrics.current_leader,
+        metrics.running_state
+    );
+    assert!(
+        metrics.running_state.is_ok(),
+        "the core that serves again runs: {:?}",
         metrics.running_state
     );
 }
@@ -167,4 +190,45 @@ async fn r37_a_voter_that_lost_its_log_grants_no_vote_before_an_election_timeout
          its start; before the loss it may have voted for another candidate in that term: {:?}",
         resp.vote
     );
+}
+
+/// R37's other half: the hold ends. A voter that lost its log and hears no leader grants the
+/// same request once two election timeouts have passed since its start; a hold that never ends
+/// leaves a group that lost one voter's log unable to elect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r37_votes_are_granted_after_two_election_timeouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = start(1, dir.path()).await;
+    let started = tokio::time::Instant::now();
+    let candidate = || {
+        openraft::raft::VoteRequest::new(
+            openraft::Vote::new(5, 3),
+            Some(openraft::LogId::new(
+                openraft::CommittedLeaderId::new(4, 2),
+                10,
+            )),
+        )
+    };
+    let held = vote(&node, candidate()).await;
+    assert!(
+        !held.vote_granted,
+        "held back right after the start: {:?}",
+        held.vote
+    );
+    // two election timeouts of the test timings, and a margin
+    let hold = Duration::from_millis(2 * RaftNode::config(true).election_timeout_max);
+    tokio::time::sleep_until(started + hold + Duration::from_millis(300)).await;
+    let leader = node.metrics().current_leader;
+    let resp = vote(&node, candidate()).await;
+    node.shutdown().await;
+    assert_eq!(
+        leader, None,
+        "no leader was heard: the hold ends by its time"
+    );
+    assert!(
+        resp.vote_granted,
+        "R37: the voter still refuses node 3 two election timeouts after its start: {:?}",
+        resp.vote
+    );
+    assert_eq!(resp.vote, openraft::Vote::new(5, 3), "it voted for node 3");
 }
