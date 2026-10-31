@@ -191,6 +191,50 @@ fn two_groups_are_needed_and_two_approvers_are_one() {
     );
 }
 
+/// TESTREVIEW27 (approvers_tests.rs:157): no test had two phones sign, or one line repeated, so
+/// "two approvers are one group" could break unnoticed: then two paired phones alone (one
+/// person's) would change the list without a release key.
+#[test]
+fn two_device_signatures_count_one_group() {
+    let (_row, keys, set) = genesis(7);
+    let (cur, _) = release(41);
+    // list 2 names two phones, 7 and 9; list 3 is signed on top of it
+    let two = plan(Some(&set), &ApproverEdit::Add(record(9, "iPad")), 1).unwrap();
+    let set2 = ApproverSet::parse(&two.doc).unwrap();
+    assert_eq!(set2.approvers.len(), 2);
+    let p = plan(Some(&set2), &ApproverEdit::Add(record(11, "Mac")), 2).unwrap();
+    let phone = |n: u8| {
+        approval::sign_approvers_device(
+            &approval::approval_key_from_seed([n; 32]).unwrap(),
+            &device_id(&phone_key(n).public_key()),
+            &p.doc,
+        )
+    };
+    let (p7, p9) = (phone(7), phone(9));
+    // each phone's signature holds on its own
+    assert_eq!(approval::groups(&p.doc, &p7, &keys, Some(&set2)), 1);
+    assert_eq!(approval::groups(&p.doc, &p9, &keys, Some(&set2)), 1);
+    // both phones are one group: never enough without a release key
+    let phones = format!("{p7}{p9}");
+    assert_eq!(approval::groups(&p.doc, &phones, &keys, Some(&set2)), 1);
+    assert_eq!(groups_of(&p.doc, &phones, &keys, Some(&set2)).len(), 1);
+    // one line twice is one group too
+    let mac = approval::sign_approvers_release(&cur, &p.doc);
+    assert_eq!(
+        approval::groups(&p.doc, &format!("{mac}{mac}"), &keys, Some(&set2)),
+        1
+    );
+    assert_eq!(
+        approval::groups(&p.doc, &format!("{p7}{p7}"), &keys, Some(&set2)),
+        1
+    );
+    // a phone and a release key are two
+    assert_eq!(
+        approval::groups(&p.doc, &format!("{mac}{p9}"), &keys, Some(&set2)),
+        2
+    );
+}
+
 #[test]
 fn the_view_shows_the_list_the_chain_reaches_and_which_paired_phones_approve() {
     let (row, keys, set) = genesis(7);
