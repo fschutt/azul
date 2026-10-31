@@ -383,7 +383,7 @@ impl ProviderAdapter for Komoju {
         &self,
         req: &Request,
         s: &Secrets,
-        now: i64,
+        _now: i64,
     ) -> Result<Verified, WebhookError> {
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
@@ -410,11 +410,13 @@ impl ProviderAdapter for Komoju {
         {
             return Ok(Verified::default());
         }
+        // K5: an event without a time that reads is malformed: dated `now`, it was always
+        // inside the replay window, so an old event replayed counted as fresh
         let created = e
             .created_at
             .as_deref()
             .and_then(azlin_proto::time::parse_iso)
-            .unwrap_or(now);
+            .ok_or_else(|| WebhookError::Malformed("the event's created_at".into()))?;
         Ok(Verified {
             events: vec![event_of(&id, created, &e.kind, &e.data)],
             hints: Vec::new(),

@@ -375,3 +375,25 @@ fn a_komoju_webhook_without_its_whole_signature_is_refused() {
     );
     assert!(adapter().verify_webhook(&good, &komoju_keys(), T).is_ok());
 }
+
+/// K5 (TESTREVIEW27 komoju.rs:416): an event without a `created_at` that reads is malformed.
+/// Before the fix it was dated now, always inside the replay window, so an old event replayed
+/// counted as fresh.
+#[test]
+fn a_komoju_event_without_a_created_at_is_malformed() {
+    for created in [None, Some(json!("yesterday")), Some(json!(17))] {
+        let mut ev = payment_event("payment.captured", "captured");
+        match &created {
+            Some(v) => ev["created_at"] = v.clone(),
+            None => {
+                ev.as_object_mut().unwrap().remove("created_at");
+            }
+        }
+        let r = adapter().verify_webhook(&hook(&ev, "komoju-webhook"), &komoju_keys(), T);
+        assert!(
+            matches!(r, Err(WebhookError::Malformed(_))),
+            "K5: created_at {created:?} reads as now: {:?}",
+            r.map(|v| v.events.len())
+        );
+    }
+}
