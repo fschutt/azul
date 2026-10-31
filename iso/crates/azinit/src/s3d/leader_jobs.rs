@@ -111,4 +111,28 @@ mod tests {
         std::fs::write(&file, b"{torn").unwrap();
         assert!(LeaderJobs::load(Some(file)).due("cold_export", 86_400, t + 600));
     }
+
+    /// TESTREVIEW27 (DURABLE27, a K5 default inside RF3): a `Durable` fact whose file does not
+    /// read loads as its default; the caller must say so. The leader's jobs raise an event
+    /// naming the file, and run at their next look.
+    #[test]
+    fn a_damaged_leader_jobs_file_raises_an_event_not_a_silent_default() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(FILE);
+        std::fs::write(&file, b"{torn").unwrap();
+        crate::util::logging::tap();
+        let jobs = LeaderJobs::load(Some(file.clone()));
+        let ev = crate::util::logging::tapped();
+        assert!(
+            ev.iter()
+                .any(|e| e.kind == "leader_jobs" && e.message.contains(FILE)),
+            "{ev:?}"
+        );
+        assert!(jobs.due("cold_export", 86_400, 1_800_000_000));
+        // a file that is not there is no news
+        let none = d.path().join("other").join(FILE);
+        crate::util::logging::tap();
+        LeaderJobs::load(Some(none));
+        assert!(crate::util::logging::tapped().is_empty());
+    }
 }

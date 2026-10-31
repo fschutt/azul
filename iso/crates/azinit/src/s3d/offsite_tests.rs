@@ -3219,3 +3219,27 @@ fn round2_a_restore_cut_off_by_a_restart_is_done_with_an_error() {
     assert_eq!(st["objects"], 5);
     assert!(st.get("error").is_none());
 }
+
+/// TESTREVIEW27 (DURABLE27, a194003f without a test): a damaged offsite-tried.json loaded as a
+/// silent empty list, so every chunk the copy could never give back was asked again with nobody
+/// told. Its load is an event naming the file, which says the chunks are asked again.
+#[test]
+fn a_damaged_offsite_tried_file_is_an_event_and_keeps_no_empty_list() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(TRIED_FILE);
+    std::fs::write(&p, b"{torn").unwrap();
+    crate::util::logging::tap();
+    let o = Offsite::kept_in(Some(p.clone()));
+    let ev = crate::util::logging::tapped();
+    assert!(
+        ev.iter().any(|e| e.kind == "offsite_error"
+            && e.message.contains(TRIED_FILE)
+            && e.message.contains("asked again")),
+        "{ev:?}"
+    );
+    assert!(o.tried.lock().unwrap().is_empty());
+    // a file that is not there (a first start) is no news
+    crate::util::logging::tap();
+    Offsite::kept_in(Some(d.path().join("none").join(TRIED_FILE)));
+    assert!(crate::util::logging::tapped().is_empty());
+}
