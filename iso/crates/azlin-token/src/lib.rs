@@ -1719,11 +1719,12 @@ mod tests {
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
         pub applied: std::sync::Arc<Mutex<Vec<String>>>,
         faults: Mutex<Vec<FailAt>>,
-        /// [`Scripted::refuse_with`]: the next statement containing the needle is refused with
-        /// the message (a constraint's own words), once.
+        /// The next statement containing the needle is refused with the message (a
+        /// constraint's own words), once. The race tests that queued them run on the SQLite
+        /// stand-in now (`tests/races_sqlite_tests.rs`), where the constraint itself refuses.
         refusals: Mutex<Vec<(&'static str, String)>>,
-        /// [`Scripted::answer_later`]: the needle's statements get no rows the first `n` times,
-        /// then the rows (another writer's row appears between two reads).
+        /// The needle's statements get no rows the first `n` times, then the rows (another
+        /// writer's row appears between two reads).
         later: Mutex<Vec<(&'static str, usize, Vec<Row>)>>,
     }
 
@@ -1820,29 +1821,7 @@ mod tests {
             self
         }
 
-        /// The next statement containing `needle` is refused with `message` (e.g. SQLite's
-        /// "UNIQUE constraint failed: ..."), once: nothing of it, or of its transaction, written.
-        pub(crate) fn refuse_with(self, needle: &'static str, message: &str) -> Scripted {
-            self.refusals
-                .lock()
-                .unwrap()
-                .push((needle, message.to_string()));
-            self
-        }
-
-        /// The statements containing `needle` find nothing the first `after` times, then `rows`:
-        /// a row another writer made between two reads of one request.
-        pub(crate) fn answer_later(
-            self,
-            needle: &'static str,
-            after: usize,
-            rows: Vec<Row>,
-        ) -> Scripted {
-            self.later.lock().unwrap().push((needle, after, rows));
-            self
-        }
-
-        /// Whether `sql` is refused ([`Scripted::refuse_with`]), without taking it.
+        /// Whether `sql` is refused (a refusal queued in `refusals`), without taking it.
         fn peek_refusal(&self, sql: &str) -> bool {
             self.refusals
                 .lock()
@@ -1851,7 +1830,7 @@ mod tests {
                 .any(|(n, _)| sql.contains(n))
         }
 
-        /// The message `sql` is refused with ([`Scripted::refuse_with`]), taken once.
+        /// The message `sql` is refused with (a refusal queued in `refusals`), taken once.
         fn refusal(&self, sql: &str) -> Option<String> {
             let mut list = self.refusals.lock().unwrap();
             let at = list.iter().position(|(n, _)| sql.contains(n))?;
