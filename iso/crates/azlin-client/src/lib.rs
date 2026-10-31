@@ -573,7 +573,16 @@ mod tests {
             let n = s.read(&mut buf).await.unwrap();
             let head = String::from_utf8_lossy(&buf[..n]).to_string();
             let line = head.lines().next().unwrap_or_default().to_string();
-            let (status, body) = if line.starts_with("POST /v1/drives/d_x/credentials ") {
+            // the drive token goes as the bearer (TESTREVIEW27 azlin-client lib.rs:566): without
+            // it the server answers 401, as the token server does
+            let bearer = head.lines().any(|l| {
+                l.split_once(':').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("authorization") && v.trim() == "Bearer dt_old"
+                })
+            });
+            let (status, body) = if !bearer {
+                ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
+            } else if line.starts_with("POST /v1/drives/d_x/credentials ") {
                 (
                     "200 OK",
                     r#"{"drive":{"id":"d_x"},"credentials":{},"drive_token":"dt_new"}"#,
