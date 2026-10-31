@@ -453,3 +453,31 @@ fn the_ci_repository_is_the_source_folders_github_origin_unless_one_is_set() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ARCH27 K11 (setup.rs:372-378, 404-411): a database address with its token (`?authToken=`, or a
+/// password before the host) went into ctl.toml, a plain file, and into the plan's text. It is
+/// refused before anything is written, without quoting it; the address alone goes in.
+#[test]
+fn k11_a_database_address_with_its_token_never_reaches_ctl_toml() {
+    let jwt = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicnciLCJleHAiOjE3NjB9.c2lnbmF0dXJl";
+    for url in [
+        format!("libsql://azlin-trial-acme.turso.io?authToken={jwt}"),
+        "https://admin:hunter2@db.example.com".to_string(),
+    ] {
+        let mut cfg = CtlConfig::default();
+        let e = connect(&mut cfg, "trial", &url, None, true).expect_err("refused");
+        assert_eq!(super::super::out::kind_of(&e), super::super::out::USAGE);
+        let shown = format!("{e:#}");
+        assert!(
+            !shown.contains("c2lnbmF0dXJl") && !shown.contains("hunter2"),
+            "{shown}"
+        );
+        let e = cfg.set("envs.trial.turso_url", &url).expect_err("refused");
+        assert!(!format!("{e:#}").contains("hunter2"), "{e:#}");
+        assert_eq!(cfg.env_config("trial").turso_url, None, "nothing kept");
+    }
+    let mut cfg = CtlConfig::default();
+    let plain = "libsql://azlin-trial-acme.turso.io?tls=1";
+    cfg.set("envs.trial.turso_url", plain).unwrap();
+    assert_eq!(cfg.env_config("trial").turso_url.as_deref(), Some(plain));
+}

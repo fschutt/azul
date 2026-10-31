@@ -398,6 +398,14 @@ pub fn connect(
             format!("{url:?} is no database address (libsql://, https://)"),
         ));
     }
+    // the address goes to ctl.toml, a plain file, and into the plan: never with its token (K11)
+    if super::config::url_carries_secret(url) {
+        return Err(out::err(
+            out::USAGE,
+            "the database address carries its token: give the address without it, and the token \
+             apart (it goes to this computer's key store)",
+        ));
+    }
     let token = token.map(str::trim).filter(|t| !t.is_empty());
     let mut a = Action::new(
         "setup connect",

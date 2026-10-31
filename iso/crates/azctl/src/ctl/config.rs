@@ -274,8 +274,19 @@ impl CtlConfig {
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
-    /// `build.<field>`, `ci.<field>` (providers: `azctl providers`).
+    /// `build.<field>`, `ci.<field>` (providers: `azctl providers`). An address that carries a
+    /// token or a password is refused: ctl.toml is a plain file (ARCH27 K11).
     pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
+        if url_carries_secret(value) {
+            return Err(super::out::err(
+                super::out::USAGE,
+                format!(
+                    "{key}: the address carries a token or a password, and ctl.toml is a plain file: \
+                     give the address without it, and the token apart (it goes to this computer's \
+                     key store)"
+                ),
+            ));
+        }
         let parts: Vec<&str> = key.split('.').collect();
         match parts.as_slice() {
             ["env"] => self.env = value.into(),
@@ -364,6 +375,24 @@ pub fn hour_minute(v: &str) -> Option<(u8, u8)> {
     }
     let (h, m): (u8, u8) = (h.parse().ok()?, m.parse().ok()?);
     (h < 24 && m < 60).then_some((h, m))
+}
+
+/// Whether `url` carries a credential: a password before its host (`user:pass@host`), or a value
+/// the scrubber takes for a secret (`?authToken=..`, `token=`, `password=`, a JWT). Such an
+/// address must not be kept in ctl.toml, a plain file (ARCH27 K11).
+#[must_use]
+pub fn url_carries_secret(url: &str) -> bool {
+    let url = url.trim();
+    if let Some((_, rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority
+            .rsplit_once('@')
+            .is_some_and(|(user, _)| user.contains(':'))
+        {
+            return true;
+        }
+    }
+    azlin_proto::scrub::scrub_secrets(url) != url
 }
 
 fn some(v: &str) -> Option<String> {
