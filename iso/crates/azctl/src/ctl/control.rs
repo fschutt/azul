@@ -1103,7 +1103,9 @@ impl Ctl {
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
         let mut held = vec![next.clone(), prev.clone()];
-        held.extend(self.token_masters().unwrap_or_default());
+        // K5: masters the keychain could not give are no "no older masters": a key signed by one
+        // would be left unsigned by the rotation and refused by every node after it
+        held.extend(self.token_masters()?);
         let (adopt, _) = self.adoption(false);
         let (keys, _) = self.access_key_signatures(&held, next, adopt).await?;
         let resigned = keys.len();

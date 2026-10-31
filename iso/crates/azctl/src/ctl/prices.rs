@@ -75,7 +75,7 @@ async fn rows_or_empty(
 /// The signed ladders and price changes as the token server sees them, verified with the
 /// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await.unwrap_or_default();
+    let keys = map::key_rows(ctl).await?;
     let trust = map::own_trust(env, &keys);
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = rows_or_empty(
@@ -130,7 +130,7 @@ pub async fn competitor_tables(
     ctl: &Ctl,
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await.unwrap_or_default();
+    let keys = map::key_rows(ctl).await?;
     let trust = map::own_trust(env, &keys);
     let rows = rows_or_empty(
         ctl,
@@ -1247,7 +1247,8 @@ async fn plan_of(
         None => t,
     };
     let cap = capacity(ctl, env).await;
-    let sold = sold(ctl).await.unwrap_or_default();
+    // a capacity gate from sales that did not read would show every tier open (K5)
+    let sold = sold(ctl).await?;
     let year = this_year();
     let keys = served_keys(ctl, year).await;
     let p = plan_doc(name, d, &b, cap.as_ref(), &sold, &keys, year, from, t);

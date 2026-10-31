@@ -959,14 +959,14 @@ pub async fn evidence(ctl: &Ctl, env: &str, draft: &Draft) -> anyhow::Result<Vec
 }
 
 /// What the cluster stores (the nodes' used bytes), for the plan's byte estimate.
-pub async fn stored_bytes(ctl: &Ctl) -> u64 {
-    match ctl.statuses().await {
-        Ok(st) => st
-            .iter()
-            .map(|s| u64::try_from(s.disk_used.unwrap_or(0)).unwrap_or(0))
-            .sum(),
-        Err(_) => 0,
-    }
+/// A status table that does not read is an error, never 0 bytes (K5: a plan said a change moves
+/// nothing, and `finance costs` divided by no data).
+pub async fn stored_bytes(ctl: &Ctl) -> anyhow::Result<u64> {
+    let st = ctl.statuses().await?;
+    Ok(st
+        .iter()
+        .map(|s| u64::try_from(s.disk_used.unwrap_or(0)).unwrap_or(0))
+        .sum())
 }
 
 // ---- the map key --------------------------------------------------------------------------------
@@ -1457,7 +1457,7 @@ pub async fn apply(
             promoted.push(k.id);
         }
     }
-    let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
+    let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await?, link);
     // the disks the skip did not take in say why they stay in burn-in
     if !(dev_skip_burnin && Env::of(env).is_dev()) {
         plan.warnings.extend(waits);

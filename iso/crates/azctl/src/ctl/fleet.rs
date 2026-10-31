@@ -375,9 +375,15 @@ pub async fn token_renew(
     let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
     // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2); before generations
     // every row counts, as on the nodes
-    let mut held = ctl.token_masters().unwrap_or_default();
-    held.extend(ctl.token_master_next());
     let generations = !ctl.generations().await?.is_empty();
+    // K5: with generations, masters the keychain could not give stop the run; as none, every
+    // node would be told its row carries no signature of this keychain's master and get no token
+    let mut held = if generations {
+        ctl.token_masters()?
+    } else {
+        Vec::new()
+    };
+    held.extend(ctl.token_master_next());
     let signers = generations.then_some(held.as_slice());
     let done = upkeep::renew_node_tokens(&ctl.client, &http, &platform, signers, now)
         .await

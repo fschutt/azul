@@ -1239,3 +1239,25 @@ fn an_old_release_node_a_few_seconds_ahead_counts_as_heard() {
     let h = azlin_proto::control::Heard::new(now, None, Some(now + 2));
     assert_eq!(h.age_or_reported(), Some(azlin_proto::units::Secs::ZERO));
 }
+
+/// K5 (ARCH27 PATTERN map.rs:954, bookkeeping.rs:805, prices.rs:1238): the plan's stored bytes,
+/// the paying customers and the prices plan's sales are errors when the control database does not
+/// read, never 0 (a plan that moves nothing, a cost per customer from no customers, every tier
+/// shown open).
+#[tokio::test]
+async fn k5_unreadable_counts_are_errors_not_zero() {
+    // nothing listens there: every read fails
+    let url = "http://127.0.0.1:1".to_string();
+    let ctl = super::control::Ctl {
+        client: azinit::util::http::control_client(&url, None),
+        env: "dev".into(),
+        url,
+    };
+    let bytes = map::stored_bytes(&ctl).await;
+    assert!(bytes.is_err(), "K5: stored bytes read as {bytes:?}");
+    let customers = super::bookkeeping::paying_customers(&ctl).await;
+    assert!(
+        customers.is_err(),
+        "K5: paying customers read as {customers:?}"
+    );
+}

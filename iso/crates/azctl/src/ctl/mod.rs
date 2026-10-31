@@ -7566,7 +7566,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         published.as_ref(),
                         &d,
                         &ev,
-                        map::stored_bytes(&ctl).await,
+                        map::stored_bytes(&ctl).await?,
                         link(link_mbps),
                     );
                     p.warnings.extend(waits);

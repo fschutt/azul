@@ -1463,7 +1463,7 @@ pub async fn load(ctl: &Ctl, env: &str, refused: Option<EditError>) -> anyhow::R
     let cluster = cluster_of(draft.as_ref());
     let published = map::published(ctl, env, &cluster).await?.map(|(_, m)| m);
     let facts = server_facts(ctl).await;
-    let used = map::stored_bytes(ctl).await;
+    let used = map::stored_bytes(ctl).await?;
     Ok(editor_doc(
         env,
         &cluster,
@@ -1523,7 +1523,7 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
         published.as_ref(),
         &d,
         &ev,
-        map::stored_bytes(ctl).await,
+        map::stored_bytes(ctl).await?,
         link,
     );
     let stopped = if local {

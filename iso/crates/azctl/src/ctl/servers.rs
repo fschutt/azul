@@ -948,7 +948,7 @@ pub async fn edit(
         published.as_ref(),
         &d,
         &ev,
-        map::stored_bytes(ctl).await,
+        map::stored_bytes(ctl).await?,
         map::DEFAULT_LINK_BYTES_PER_SEC,
     );
     let mut a = Action::new(what, dry_run, said);

@@ -801,16 +801,17 @@ pub async fn assets_cmd(ctl: &Ctl, env: &str, year: Option<i64>) -> anyhow::Resu
     Ok(doc)
 }
 
-/// The paying customers now: active drives paid up to today or later.
-pub async fn paying_customers(ctl: &Ctl) -> u64 {
+/// The paying customers now: active drives paid up to today or later. A count that does not
+/// read is an error, never 0 customers (K5: the month's cost per customer came out of nothing).
+pub async fn paying_customers(ctl: &Ctl) -> anyhow::Result<u64> {
     let sql = "select count(*) as n from drives where status = 'active' and deleted_at is null \
                and coalesce(period_until, 0) >= ?";
-    match ctl.client.query(sql, args![now()]).await {
-        Ok(rows) => rows
-            .first()
-            .map_or(0, |r| u64::try_from(r.i64("n")).unwrap_or(0)),
-        Err(_) => 0,
-    }
+    let rows = ctl.client.query(sql, args![now()]).await?;
+    let n = rows
+        .first()
+        .map(|r| r.i64("n"))
+        .ok_or_else(|| anyhow::anyhow!("the paying customers' count answered no row"))?;
+    Ok(u64::try_from(n).unwrap_or(0))
 }
 
 /// What `finance costs` adds to the configured costs: the month's actual costs and, with
@@ -837,11 +838,11 @@ pub async fn costs_extra(
         None => b.today.month(),
     };
     // the disks hold every byte one and a half times (4+2): the customers' share is two thirds
-    let raw = super::map::stored_bytes(ctl).await;
+    let raw = super::map::stored_bytes(ctl).await?;
     let stored_tb = raw as f64 / 1.5 / 1e12;
     let customers = match a.customers {
         Some(n) => n,
-        None => paying_customers(ctl).await,
+        None => paying_customers(ctl).await?,
     };
     let all = b.asset_list();
     let costs = month_costs(&b.invoices, &all, month, stored_tb, customers);
