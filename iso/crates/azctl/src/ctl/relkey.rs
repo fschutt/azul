@@ -11,7 +11,9 @@
 //! offline machine and only exported ([`offline_export`]).
 //!
 //! The backup is 2-of-3 shares of the 32-byte seed (azlin_proto::shamir): A for the paired
-//! phone (made at pairing, a re-split), B a passphrase-sealed file, C a printed sheet.
+//! phone, B a passphrase-sealed file, C a printed sheet. A is made from B and C at pairing
+//! ([`share_a`]), on the split's own polynomials: a re-split would leave B and C on a polynomial
+//! no longer in use, and only they would rebuild the key.
 
 use std::path::{Path, PathBuf};
 
@@ -350,7 +352,7 @@ pub fn signer_with(
 }
 
 /// The three shares of `seed`, any two of which rebuild it: A (index 1, the phone's, made again
-/// at pairing), B (index 2) and C (index 3).
+/// from B and C at pairing by [`share_a`]), B (index 2) and C (index 3).
 pub fn split_seed(seed: &[u8; 32]) -> Result<Vec<azlin_proto::shamir::Share>, String> {
     azlin_proto::shamir::split(seed, 2, 3, azlin_proto::random_bytes)
 }
@@ -367,9 +369,10 @@ pub struct NewKey {
     pub sealed_key: Option<Vec<u8>>,
 }
 
-/// Makes a key and its backup: the seed, split 2-of-3; share A dropped (the phone's comes with
-/// pairing, by a re-split); share B sealed under `share_pass`; share C as text; for a dev key the
-/// seed sealed under `key_pass`. The seed exists only in memory, zeroized on return.
+/// Makes a key and its backup: the seed, split 2-of-3; share A dropped (the phone's is made from
+/// B and C at pairing, [`share_a`]); share B sealed under `share_pass`; share C as text; for a dev
+/// key the seed sealed under `key_pass`. Before anything is kept, every two of the three shares
+/// are checked to rebuild the key. The seed exists only in memory, zeroized on return.
 pub fn make_key(
     dev: bool,
     key_pass: Option<&str>,
@@ -392,6 +395,8 @@ pub fn make_key(
     if rebuilt.1 != public {
         return Err("the shares do not rebuild the key: nothing was kept".into());
     }
+    // and the phone's share A, made from them as pairing makes it, rebuilds it with B and with C
+    share_a(&[b_back.as_str(), c.as_str()])?;
     let sealed_key = match (dev, key_pass) {
         (true, Some(p)) => Some(seal(p, seed.as_slice(), cost)?),
         (true, None) => return Err("a dev key is sealed under its passphrase".into()),
@@ -436,6 +441,36 @@ pub fn combine_shares(texts: &[&str]) -> Result<(Zeroizing<[u8; 32]>, String), S
         ));
     }
     Ok((seed, public))
+}
+
+/// Share A's text (index 1, the paired phone's) of the split the share texts `texts` (two or
+/// more, B and C) come from: their polynomials at 1, so A rebuilds the key with B and with C,
+/// which a new split would not. Checked: A with each given share rebuilds the key they name.
+pub fn share_a(texts: &[&str]) -> Result<Zeroizing<String>, String> {
+    let (_, public) = combine_shares(texts)?;
+    let mut parsed = Vec::new();
+    for t in texts {
+        parsed.push(azlin_proto::shamir::decode(t)?);
+    }
+    let (kid, n, threshold) = match parsed.first() {
+        Some(p) => (p.0.clone(), p.2, p.3),
+        None => return Err("no shares".into()),
+    };
+    let shares: Vec<&azlin_proto::shamir::Share> = parsed.iter().map(|p| &p.1).collect();
+    let a = azlin_proto::shamir::share_at(&shares, 1)?;
+    let text = azlin_proto::shamir::encode(&kid, &a, n, threshold);
+    for (t, p) in texts.iter().zip(parsed.iter()) {
+        if p.1.x == a.x {
+            continue;
+        }
+        if combine_shares(&[text.as_str(), *t])?.1 != public {
+            return Err(format!(
+                "share A does not rebuild the key with share {}: nothing was kept",
+                p.1.x
+            ));
+        }
+    }
+    Ok(text)
 }
 
 /// Options of `release key new`.
@@ -739,6 +774,35 @@ mod tests {
         assert!(combine_shares(&[b.as_str(), other.share_c.as_str()]).is_err());
     }
 
+    /// TESTREVIEW27 (relkey.rs:729): the backup is 2-of-3, but share A was dropped and the
+    /// pairing's re-split would have been a new polynomial: only B and C rebuilt the key.
+    #[test]
+    fn any_two_of_the_three_shares_rebuild_the_release_key() {
+        let k = make_key(true, Some("p"), "s", TEST_COST).unwrap();
+        let b = open("s", &k.share_b_sealed).unwrap();
+        let b = String::from_utf8(b.to_vec()).unwrap();
+        let c = k.share_c.as_str();
+        let a = share_a(&[b.as_str(), c]).unwrap();
+        assert!(a.starts_with(&format!("azlin-share-v1 {} 1/3 2 ", k.key_id)));
+        for (i, pair) in [[a.as_str(), b.as_str()], [a.as_str(), c], [b.as_str(), c]]
+            .iter()
+            .enumerate()
+        {
+            let (_, public) = combine_shares(pair).unwrap();
+            assert_eq!(public, k.public, "pair {i} (AB, AC, BC)");
+        }
+        // the order of the two does not matter, and A from C and B is the same A
+        assert_eq!(combine_shares(&[c, a.as_str()]).unwrap().1, k.public);
+        assert_eq!(share_a(&[c, b.as_str()]).unwrap().as_str(), a.as_str());
+        // one share alone rebuilds nothing, A included
+        assert!(combine_shares(&[a.as_str()]).is_err());
+        // A of another key does not pair with this key's B
+        let other = make_key(true, Some("p"), "s", TEST_COST).unwrap();
+        let ob = open("s", &other.share_b_sealed).unwrap();
+        let ob = String::from_utf8(ob.to_vec()).unwrap();
+        let other_a = share_a(&[ob.as_str(), other.share_c.as_str()]).unwrap();
+        assert!(combine_shares(&[other_a.as_str(), b.as_str()]).is_err());
+    }
     #[test]
     fn signing_on_a_host_without_a_keychain_is_an_error() {
         let dir = tempfile::tempdir().unwrap();

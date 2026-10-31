@@ -96,6 +96,25 @@ pub fn split(
 /// length). With fewer than the threshold the result is a wrong secret: the caller checks it
 /// against what it must be (the release key's public half).
 pub fn combine(shares: &[&Share]) -> Result<Zeroizing<Vec<u8>>, String> {
+    check_shares(shares)?;
+    Ok(interpolate(shares, 0))
+}
+
+/// The share at `x` of the split `shares` come from (at least its threshold of them, as for
+/// [`combine`]): the same polynomials' values at `x`, so it rebuilds the secret with any share of
+/// that split. A new phone's share A is made this way from B and C: a new split would leave the
+/// shares already kept on a polynomial no longer in use, so that only B and C rebuilt the key.
+pub fn share_at(shares: &[&Share], x: u8) -> Result<Share, String> {
+    if x == 0 {
+        return Err("share 0 is the secret itself".into());
+    }
+    check_shares(shares)?;
+    let y = interpolate(shares, x);
+    Ok(Share { x, y: y.to_vec() })
+}
+
+/// At least two shares, each x once and nonzero, all the same length.
+fn check_shares(shares: &[&Share]) -> Result<(), String> {
     let first = shares.first().ok_or("no shares")?;
     if shares.len() < 2 {
         return Err("one share rebuilds nothing".into());
@@ -108,23 +127,30 @@ pub fn combine(shares: &[&Share]) -> Result<Zeroizing<Vec<u8>>, String> {
             return Err(format!("share {} given twice", s.x));
         }
     }
-    let mut secret = Zeroizing::new(vec![0u8; first.y.len()]);
+    Ok(())
+}
+
+/// The polynomials through `shares` at `at` (0: the secret), by Lagrange interpolation.
+fn interpolate(shares: &[&Share], at: u8) -> Zeroizing<Vec<u8>> {
+    let len = shares.first().map_or(0, |s| s.y.len());
+    let mut out = Zeroizing::new(vec![0u8; len]);
     for (i, si) in shares.iter().enumerate() {
-        // the Lagrange basis at 0: prod over j != i of x_j / (x_j - x_i), and minus is xor
+        // the Lagrange basis at `at`: prod over j != i of (at - x_j) / (x_i - x_j), and minus
+        // is xor
         let mut num = 1u8;
         let mut den = 1u8;
         for (j, sj) in shares.iter().enumerate() {
             if i != j {
-                num = gf_mul(num, sj.x);
+                num = gf_mul(num, at ^ sj.x);
                 den = gf_mul(den, sj.x ^ si.x);
             }
         }
         let l = gf_mul(num, gf_inv(den));
-        for (b, y) in secret.iter_mut().zip(si.y.iter()) {
+        for (b, y) in out.iter_mut().zip(si.y.iter()) {
             *b ^= gf_mul(*y, l);
         }
     }
-    Ok(secret)
+    out
 }
 
 /// A share as text, for a sealed file (share B) or a printed sheet (share C):
@@ -299,6 +325,26 @@ mod tests {
         assert!(
             !format!("{:?}", shares[0]).contains(&crate::hex(&shares[0].y)),
             "never in a log"
+        );
+    }
+
+    /// TESTREVIEW27 (relkey.rs:729): share A made from B and C lies on their polynomials, so it
+    /// rebuilds the seed with either; a fresh split's A would not.
+    #[test]
+    fn a_share_made_from_two_others_is_the_splits_own() {
+        let seed: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(31) ^ 0x5a).collect();
+        let shares = split(&seed, 2, 3, counter_random(3)).unwrap();
+        let a = share_at(&[&shares[1], &shares[2]], 1).unwrap();
+        assert_eq!(a, shares[0], "the split's own share 1");
+        for other in [&shares[1], &shares[2]] {
+            assert_eq!(combine(&[&a, other]).unwrap().as_slice(), seed.as_slice());
+        }
+        // from A and C, B comes back the same way
+        assert_eq!(share_at(&[&a, &shares[2]], 2).unwrap(), shares[1]);
+        assert!(share_at(&[&shares[1], &shares[2]], 0).is_err());
+        assert!(
+            share_at(&[&shares[1]], 1).is_err(),
+            "one share gives no other"
         );
     }
 
