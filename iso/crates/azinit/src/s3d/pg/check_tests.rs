@@ -107,6 +107,92 @@ async fn a_wrong_parity_shard_is_red_and_replaced_on_the_spot() {
     assert_eq!(again[0].level(), Level::Green, "replaced");
 }
 
+/// Writes `c`'s shards to their homes, `wrong` with one bit flipped (its own hash matches it, as
+/// a buggy writer's would), the positions in `skip` left out; the bytes each position now has.
+async fn write_with_wrong(s: &Stage0, c: &Chunk, wrong: u8, skip: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let mut on_disk = vec![None; 6];
+    for pos in (0..6u8).filter(|p| !skip.contains(p)) {
+        let mut bytes = c.shards[pos as usize].clone();
+        if pos == wrong {
+            bytes[7] ^= 0x10;
+        }
+        put_on(s, c, pos, p.disks[pos as usize], &bytes).await;
+        on_disk[pos as usize] = Some(bytes);
+    }
+    on_disk
+}
+
+/// TESTREVIEW27 (check_tests.rs:85, check.rs:345-390): the check rewrites shards, and only a
+/// wrong parity shard with all 6 present was tested. A wrong data shard is found and replaced too.
+#[tokio::test]
+async fn a_wrong_data_shard_is_red_and_replaced_on_the_spot() {
+    let s = Stage0::new();
+    let c = chunk(5);
+    write_with_wrong(&s, &c, 0, &[]).await;
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].parity_ok, Some(false));
+    assert_eq!(checks[0].chunk_hash_ok, Some(true), "4 others decode it");
+    assert_eq!(checks[0].level(), Level::Red);
+    assert_eq!(checks[0].fixed, vec![0]);
+    let got = read(&s, p.disks[0], &c, 0).await;
+    assert_eq!(
+        got.as_deref(),
+        Some(&c.shards[0][..]),
+        "the right bytes now"
+    );
+    assert_eq!(run(&s, only(c.pg), None).await[0].level(), Level::Green);
+}
+
+/// With 5 present and one of them wrong, the other 4 still decode the chunk: the wrong one is
+/// replaced, the missing one is the repair's.
+#[tokio::test]
+async fn a_wrong_shard_among_five_is_replaced_from_the_other_four() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    write_with_wrong(&s, &c, 1, &[5]).await;
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].chunk_hash_ok, Some(true));
+    assert_eq!(checks[0].parity_ok, Some(false));
+    assert_eq!(checks[0].fixed, vec![1]);
+    let got = read(&s, p.disks[1], &c, 1).await;
+    assert_eq!(got.as_deref(), Some(&c.shards[1][..]));
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await,
+        None,
+        "the check writes no missing shard"
+    );
+}
+
+/// TESTREVIEW27 (check_tests.rs:85): with only 4 present and one of them wrong, no 4 decode to the
+/// chunk's hash. The chunk is red and nothing is rewritten: re-encoding from a wrong codeword
+/// would replace the 3 right shards with wrong ones.
+#[tokio::test]
+async fn a_wrong_shard_among_only_four_is_red_and_nothing_is_rewritten() {
+    let s = Stage0::new();
+    let c = chunk(7);
+    let on_disk = write_with_wrong(&s, &c, 1, &[4, 5]).await;
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].chunk_hash_ok, Some(false));
+    assert_eq!(checks[0].level(), Level::Red);
+    assert!(checks[0].fixed.is_empty(), "{:?}", checks[0].fixed);
+    for pos in 0..4u8 {
+        let got = read(&s, p.disks[pos as usize], &c, pos).await;
+        assert_eq!(
+            got, on_disk[pos as usize],
+            "shard {pos} is byte for byte as it was"
+        );
+    }
+    assert_ne!(
+        on_disk[1].as_deref(),
+        Some(&c.shards[1][..]),
+        "setup: shard 1 is wrong"
+    );
+}
+
 struct Known(Vec<([u8; 16], u32, [u8; 32])>);
 
 impl Catalog for Known {
