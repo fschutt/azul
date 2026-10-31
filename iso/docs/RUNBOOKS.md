@@ -641,9 +641,38 @@ azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
 |---|---|---|
 | Turso down | nodes serve from `control-cache.json`; writes stop after 24 h without a refresh (`turso-stale`) | nothing for the first day; `azctl check` reads the servers directly |
 | Turso lost or damaged for good | the same, until a new database holds the newest export | "The control database is lost" above |
-| Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; `azctl token` natively on a VM if it lasts longer |
+| Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; past a few hours "The token server on a VM" below |
 | The server's provider suspends the account or the server is lost | nothing serves until a new server runs; the off-site copy at another provider holds the ciphertext and metadata snapshots | "Losing the server" above |
 | A release is wrong | `azctl rollout halt`; `azctl rollback v1` | then fix forward with a higher version |
 | A Worker release is wrong | the token server or the watcher misbehaves | "A Worker release is wrong" above |
 | An alert in Discord or the second channel | the notice names the node or server and the problem | AzCtl's Alerts page or `azctl alerts list`: what to do is next to each; then `azctl check` and `azctl repair status` |
 | No alert for a while, healthchecks.io says the watcher is down | the cron, the Worker, its Turso token or Turso is gone, or no channel takes notices | `npx wrangler tail --env live` in `iso/azworker/watcher`; `azctl watch --dry-run` shows what it would send |
+
+### The token server on a VM (Cloudflare down for hours, D36)
+
+The token server's logic is the same crate natively (`azctl token`), so it can run on any machine
+that reaches Turso while the Worker cannot run. What it changes: devices refresh their credentials
+again (they last 6-12 h without it); signups, public links and the status page stay paused.
+
+Before it is needed (once, and in the drill):
+1. A VM at the server provider (`azctl server add` or by hand), with azctl of the running release.
+2. The token server's secrets from the secrets repo on it, in files only root reads: the token
+   masters (`token-server.token_master`), `issuer-keys.json`, the webhook secret, the map key's anchor.
+3. A name for it that does not resolve through Cloudflare: the failover domain at the second DNS
+   provider (`lb sync`, `dns_api = cloud`), with its certificate (`azctl cert issue --failover`).
+   `azctl token` speaks plain HTTP: a TLS terminator in front of it is the open part of this path.
+
+During the outage:
+```sh
+azctl token --listen 127.0.0.1:8081 --state /var/lib/azlin-token \
+  --control-url libsql://<db>.turso.io --control-token "$(cat token-server.control_token)" \
+  --token-master token-master.txt --issuer-keys issuer-keys.json --webhook-secret webhook-secret.txt \
+  --map-key <anchor> --cluster eu1 --base-url https://token.<failover domain>
+```
+Then point the token server's name at the VM at the second DNS provider. Devices find it only where
+their token URL resolves there (AzDrive keeps one token URL per drive: that half is AzDrive's). When
+Cloudflare is back: stop the VM's server first, then move the name back; the Worker's hourly upkeep
+goes on from the rows the VM wrote (one Turso, one schema).
+
+The drill (ENTERPRISE27 M56) runs this against trial and is still to be run.
+
