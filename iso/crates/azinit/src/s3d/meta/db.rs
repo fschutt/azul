@@ -3300,12 +3300,15 @@ mod tests {
         }
         let db = MetaDb::open(&path).unwrap();
         let steps = plan(&db);
+        // a seek on the index from the cursor on, not a full ordered SCAN of it (TESTREVIEW27
+        // db.rs:3054: "USING INDEX" alone matched a SCAN too)
         assert!(
-            steps
-                .iter()
-                .any(|s| s.contains("USING INDEX objects_version")),
+            steps.iter().any(|s| s.starts_with("SEARCH")
+                && s.contains("USING INDEX objects_version")
+                && s.contains("(version,bucket,key)>")),
             "{steps:?}"
         );
+        assert!(!steps.iter().any(|s| s.starts_with("SCAN")), "{steps:?}");
         assert!(
             !steps.iter().any(|s| s.contains("TEMP B-TREE")),
             "{steps:?}"
