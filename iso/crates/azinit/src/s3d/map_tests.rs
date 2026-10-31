@@ -72,6 +72,50 @@ fn a_node_keeps_its_epoch_across_a_restart_when_turso_loses_the_newest_rows() {
     assert_eq!(s.current().map(|c| c.map.epoch), Some(3));
 }
 
+/// K5-6 (TESTREVIEW27 map_tests.rs:43, the write's half): a map this node cannot write down is
+/// not taken. Before the fix the failed write was only logged and the map taken in memory, so a
+/// restart forgot the epoch and took an older one Turso still lists. Here the map file's place
+/// is a directory (which no rename replaces, root's included): the poll takes nothing and says
+/// why; once the file can be written the next poll takes the map.
+#[test]
+fn a_map_that_cannot_be_written_down_is_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(3, &key);
+    let keys = vec![key.root_row(T0)];
+    let rows: Vec<MapRow> = maps.iter().map(|(_, r)| r.clone()).collect();
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    std::fs::create_dir(dir.path().join(MAP_FILE)).unwrap();
+    let report = s.judge(&keys, &rows, T0);
+    assert!(
+        report.error.is_some(),
+        "setup: the map file could not be written (the fault fired)"
+    );
+    assert_eq!(
+        report.took, None,
+        "K5-6: a map taken that a restart forgets"
+    );
+    assert_eq!(s.current().map(|c| c.map.epoch), None);
+    std::fs::remove_dir(dir.path().join(MAP_FILE)).unwrap();
+    assert_eq!(
+        s.judge(&keys, &rows, T0).took,
+        Some(3),
+        "a map that is written down is taken"
+    );
+    let reloaded = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(reloaded.current().map(|c| c.map.epoch), Some(3));
+}
+
 #[test]
 fn a_forged_map_is_refused_and_the_node_keeps_the_one_it_has() {
     let dir = tempfile::tempdir().unwrap();

@@ -111,12 +111,19 @@ pub struct MapState {
     unreadable: Vec<String>,
 }
 
-fn write_json<T: Serialize>(p: &Path, v: &T) {
-    let res = serde_json::to_vec_pretty(v)
+/// Writes `v` to `p` durably; the error names the file.
+fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<(), String> {
+    serde_json::to_vec_pretty(v)
         .map_err(std::io::Error::other)
-        .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b));
-    if let Err(e) = res {
-        log::error!(target: "azlin::map", "{}: {e}", p.display());
+        .and_then(|b| crate::util::durable::DurableFile::new(p).replace(&b))
+        .map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// [`write_json`] with its failure logged: the keys and pins files, written again whenever what
+/// this node trusts changes.
+fn write_json_logged<T: Serialize>(p: &Path, v: &T) {
+    if let Err(e) = write_json(p, v) {
+        log::error!(target: "azlin::map", "{e}");
     }
 }
 
@@ -291,10 +298,10 @@ impl MapState {
         let keep = sign::keys_to_remember(&trust, &merged);
         if let Some(d) = &self.dir {
             if !keep.is_empty() && keep != remembered {
-                write_json(&d.join(MAP_KEYS_FILE), &keep);
+                write_json_logged(&d.join(MAP_KEYS_FILE), &keep);
             }
             if self.anchors.is_empty() && !trust.trusted.is_empty() && trust.trusted != pins {
-                write_json(
+                write_json_logged(
                     &d.join(MAP_PINS_FILE),
                     &PinsFile {
                         v: 1,
@@ -340,15 +347,30 @@ impl MapState {
                 epoch: map.epoch,
                 hash: sign::map_hash_hex(&map),
             };
-            if let Some(d) = &self.dir {
-                write_json(
+            // K5-6: a map this node cannot remember is not taken. Taken in memory only, a restart
+            // forgot its epoch and took an older one Turso still lists; the next poll tries again
+            let remembered = match &self.dir {
+                Some(d) => write_json(
                     &d.join(MAP_FILE),
                     &MapFile {
                         v: 1,
                         memory: memory.clone(),
                         row: row.clone(),
                     },
+                ),
+                None => Ok(()),
+            };
+            if let Err(e) = remembered {
+                self.event_once(
+                    &format!("{}:unwritten", map.epoch),
+                    format!(
+                        "cluster map {} epoch {} not taken: it cannot be remembered ({e}); the next poll tries again",
+                        self.cluster, map.epoch
+                    ),
                 );
+                report.error = Some(format!("the map file could not be written: {e}"));
+                *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
+                return report;
             }
             log::info!(target: "azlin::map", "cluster map {} epoch {} taken (signed by map key g{})", self.cluster, map.epoch, row.key_gen);
             report.took = Some(map.epoch);
@@ -357,6 +379,20 @@ impl MapState {
         }
         *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
         report
+    }
+
+    /// A `map_refused` event (the watcher pages on it), once per `key` while it repeats.
+    fn event_once(&self, key: &str, msg: String) {
+        {
+            let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+            if logged.len() >= MAX_LOGGED {
+                logged.clear();
+            }
+            if !logged.insert(key.to_string()) {
+                return;
+            }
+        }
+        crate::event!(log::Level::Error, "map_refused", "{msg}");
     }
 
     fn log_refusal(&self, r: &MapRefusal) {
