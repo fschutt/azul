@@ -284,6 +284,14 @@ fn a_sealed_frame_opens_only_unchanged_in_order_on_its_own_connection() {
         // out of order (a repeat or a skip): never
         let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
         assert!(rx.open(&f2).is_err());
+        // a repeat (TESTREVIEW27 props.rs:264): the frame that opened does not open again, and
+        // the refused repeat costs the stream nothing - the next frame still opens
+        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
+        assert_eq!(rx.open(&f1).unwrap(), msg);
+        assert!(rx.open(&f1).is_err(), "a frame replayed opened twice");
+        assert_eq!(rx.open(&f2).unwrap(), msg);
+        assert!(rx.open(&f2).is_err());
+        assert!(rx.open(&f1).is_err(), "an older frame after a newer one");
         // another connection's nonces, the other direction, another pair: never
         let other_conn = g.bytes32();
         assert!(Sealer::new(&key, &pn, &other_conn, Direction::PhoneToMac)
