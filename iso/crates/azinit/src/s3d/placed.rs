@@ -203,6 +203,36 @@ pub fn maintenance_flags(committed: &[(Subject, Liveness)]) -> BTreeMap<u32, i64
         .collect()
 }
 
+/// Updates the leader's `down_since` from its pings (`reach`): a server that answered is up; one
+/// that did not is down since it first did not answer this leader, or, when the group's table
+/// (`committed`) holds it down already, since the time it says (K4-3). The table is what survives a
+/// leader change: before, every new leader counted a dead server from its own first ping, so
+/// `SERVER_OUT_SECS` started over at each change and a rolling upgrade of the group, or a leader
+/// that crashed in a loop, put the rebuild off for good.
+pub fn track_down(
+    down_since: &mut BTreeMap<u32, i64>,
+    reach: &[(u32, bool)],
+    committed: &[(Subject, Liveness)],
+    now: i64,
+) {
+    for (id, ok) in reach {
+        if *ok {
+            down_since.remove(id);
+            continue;
+        }
+        down_since.entry(*id).or_insert_with(|| {
+            committed
+                .iter()
+                .find_map(|(s, l)| match (s, l) {
+                    (Subject::Server(x), Liveness::Down { since, .. }) if x == id => Some(*since),
+                    _ => None,
+                })
+                // a time ahead of this leader's clock counts from now
+                .map_or(now, |since| since.min(now))
+        });
+    }
+}
+
 /// The leader's judgement of the other servers from whether they answered its pings: up, or down
 /// since they first did not answer (`down_since`); a datacenter whose servers are all down is
 /// down since the last of them went. A server whose maintenance flag holds (`maintenance`, from
@@ -1333,7 +1363,8 @@ pub async fn liveness_loop(node: Arc<Node>) {
         ));
         let mut report = own.clone();
         if node.raft.is_leader().await {
-            let flags = maintenance_flags(&node.sm.lock().liveness().unwrap_or_default());
+            let table = node.sm.lock().liveness().unwrap_or_default();
+            let flags = maintenance_flags(&table);
             let others: Vec<u32> = cur
                 .map
                 .servers
@@ -1350,13 +1381,7 @@ pub async fn liveness_loop(node: Arc<Node>) {
                 .zip(pings)
                 .map(|(id, r)| (*id, r.is_ok()))
                 .collect();
-            for (id, ok) in &reach {
-                if *ok {
-                    down_since.remove(id);
-                } else {
-                    down_since.entry(*id).or_insert(t);
-                }
-            }
+            track_down(&mut down_since, &reach, &table, t);
             report.extend(judge_servers(&cur.map, me, &reach, &down_since, &flags, t));
         } else {
             down_since.clear();

@@ -521,3 +521,64 @@ fn a_server_in_maintenance_is_judged_in_maintenance_until_its_flag_ends() {
     assert_eq!(own_server(3, until, until + 1), None, "it ends by itself");
     assert_eq!(own_server(3, 0, 1100), None, "after the restart: no flag");
 }
+
+/// K4-3: the old leader (1) judged server 3 down since T0 - 4000 and the group committed it. A
+/// new leader (2) used to count it down from its own first ping, so SERVER_OUT_SECS started over
+/// at every leader change and the rebuild never came during a rolling upgrade. It now keeps
+/// counting from the table's time, and the server is out at once.
+#[test]
+fn k4_3_a_new_leader_counts_a_dead_server_down_from_the_tables_time() {
+    use azlin_proto::placement::liveness::{is_out, Liveness, Subject, SERVER_OUT_SECS};
+    let m = map(3);
+    let went = T0 - 4000;
+    let committed = vec![
+        (Subject::Server(1), Liveness::Up),
+        (
+            Subject::Server(3),
+            Liveness::Down {
+                since: went,
+                io_errors: false,
+            },
+        ),
+    ];
+    let reach = [(1u32, true), (3u32, false)];
+    // the new leader's first look: its own map is empty
+    let mut down_since = BTreeMap::new();
+    track_down(&mut down_since, &reach, &committed, T0);
+    assert_eq!(down_since.get(&3), Some(&went), "the clock started over");
+    let judged = judge_servers(&m, 2, &reach, &down_since, &BTreeMap::new(), T0);
+    let three = judged
+        .iter()
+        .find(|(s, _)| *s == Subject::Server(3))
+        .map(|(_, l)| *l)
+        .expect("server 3 is judged");
+    assert_eq!(
+        three,
+        Liveness::Down {
+            since: went,
+            io_errors: false
+        }
+    );
+    assert!(T0 - went > SERVER_OUT_SECS);
+    assert!(
+        is_out(Subject::Server(3), three, T0),
+        "the rebuild waits again"
+    );
+    // a server the table holds up, or one that answers, starts from now / leaves the map
+    let mut fresh = BTreeMap::new();
+    track_down(&mut fresh, &[(1, false)], &committed, T0);
+    assert_eq!(fresh.get(&1), Some(&T0));
+    track_down(&mut fresh, &[(1, true)], &committed, T0 + 10);
+    assert!(fresh.is_empty());
+    // a table time ahead of this leader's clock counts from now
+    let ahead = vec![(
+        Subject::Server(3),
+        Liveness::Down {
+            since: T0 + 500,
+            io_errors: false,
+        },
+    )];
+    let mut skewed = BTreeMap::new();
+    track_down(&mut skewed, &[(3, false)], &ahead, T0);
+    assert_eq!(skewed.get(&3), Some(&T0));
+}
