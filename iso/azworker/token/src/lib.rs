@@ -412,8 +412,9 @@ impl azlin_token::providers::Rsa for WebCryptoRsa {
 }
 
 /// The renewal of the nodes' certificates from the Worker's secrets and vars (module docs); none
-/// when it is not configured, said once per isolate when only part of it is.
-fn renewer(env: &Env) -> Option<Renewer> {
+/// when it is not configured, said once per isolate when only part of it is, or when it names a
+/// stand-in CA or DNS API outside a dev server (`dev_server`, [`azlin_token::renew::renewal_endpoints`]).
+fn renewer(env: &Env, dev_server: bool) -> Option<Renewer> {
     let set = |name: &str| {
         var(env, name)
             .map(|v| v.trim().to_string())
@@ -463,13 +464,23 @@ fn renewer(env: &Env) -> Option<Renewer> {
             return None;
         }
     };
+    // the overrides are a dev server's stand-ins only (ENV27 leftover)
+    let (directory, dns_api) = match azlin_token::renew::renewal_endpoints(
+        set("ACME_DIRECTORY").as_deref(),
+        set("CHALLENGE_DNS_API").as_deref(),
+        dev_server,
+    ) {
+        Ok(e) => e,
+        Err(e) => {
+            azlin_token::log_err(&format!("{e}: the nodes' certificates are not renewed"));
+            return None;
+        }
+    };
     Some(Renewer {
         http: Box::new(WorkerFetch),
         key: Box::new(key),
-        directory: set("ACME_DIRECTORY")
-            .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
-        dns_api: set("CHALLENGE_DNS_API")
-            .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+        directory,
+        dns_api,
         zone_id,
         zone_name,
         zone_token: zone_token.into(),
@@ -566,6 +577,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         azlin_token::log_err(&format!("ISSUER_KEYS has no keys for {this_year}: issuing with {issuing}'s (`azctl token keys --year {this_year}`, then `azctl secrets push token-server`)"));
     }
     let payment = providers(env, &cfg)?;
+    let dev_server = cfg.dev && azlin_token::dev_allowed(&cfg.base_url);
     let db = Client::new(WorkerHttp, &control_url, control_token);
     let platform = match (
         var(env, "TURSO_API_TOKEN"),
@@ -595,7 +607,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         Service::new(db, cfg)
             .with_turso_platform(platform)
             .with_prices(prices)
-            .with_renewer(renewer(env))
+            .with_renewer(renewer(env, dev_server))
             .with_providers(payment, Some(Box::new(WorkerFetch)))
             .with_limiter(Some(Box::new(limits(env)))),
     );

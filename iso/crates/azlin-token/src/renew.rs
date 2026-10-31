@@ -41,6 +41,52 @@ pub const RETRY_AFTER_FAILURE_SECS: i64 = 6 * 3600;
 /// The most requests read in one tick (one per node).
 pub const MAX_REQUESTS: i64 = 500;
 
+/// Let's Encrypt's staging CA: an override a trial may take (its certificates are not trusted,
+/// so a live server on it shows a certificate error, never a key in other hands).
+pub const LETS_ENCRYPT_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+/// The CA and the DNS API the renewal talks to, from the overrides (`ACME_DIRECTORY`,
+/// `CHALLENGE_DNS_API`; the native server's `--acme-directory`, `--challenge-api`; none or empty:
+/// Let's Encrypt and Cloudflare). The overrides point the renewal at stand-ins (the local stack's
+/// mock CA and DNS API) and are taken by a dev server only (`dev_server`: DEV on a loopback
+/// address, [`crate::dev_allowed`]). Elsewhere a DNS API other than Cloudflare's is refused: the
+/// challenge zone's token would go to whatever it names; a CA other than Let's Encrypt's (or its
+/// staging) is refused too (ENV27 leftover: they worked in any environment, live included).
+///
+/// # Errors
+/// An override outside a dev server, named.
+pub fn renewal_endpoints(
+    directory: Option<&str>,
+    dns_api: Option<&str>,
+    dev_server: bool,
+) -> Result<(String, String), String> {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let directory = given(directory);
+    let dns_api = given(dns_api);
+    if !dev_server {
+        if let Some(d) = directory
+            .as_deref()
+            .filter(|d| *d != azlin_proto::acme::LETS_ENCRYPT && *d != LETS_ENCRYPT_STAGING)
+        {
+            return Err(format!(
+                "ACME_DIRECTORY {d} is a stand-in CA: only a dev server takes one (Let's Encrypt or its staging elsewhere)"
+            ));
+        }
+        if let Some(a) = dns_api
+            .as_deref()
+            .filter(|a| *a != azlin_proto::acme::CLOUDFLARE_API)
+        {
+            return Err(format!(
+                "CHALLENGE_DNS_API {a} is a stand-in DNS API: only a dev server takes one (the challenge zone's token goes to Cloudflare's API alone)"
+            ));
+        }
+    }
+    Ok((
+        directory.unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
+        dns_api.unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+    ))
+}
+
 /// Where the token server orders from, and its two secrets.
 pub struct Renewer {
     /// To the CA and to Cloudflare's API (`fetch` in the Worker).

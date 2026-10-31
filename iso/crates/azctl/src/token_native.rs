@@ -346,8 +346,10 @@ fn file_or_value(v: &str) -> String {
 
 /// The renewal of the nodes' certificates (`azlin_token::renew`) from the switches: none when
 /// none of them is given, an error when only some are (a server that silently renews nothing is
-/// worse than one that does not start).
-fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
+/// worse than one that does not start). `--acme-directory` and `--challenge-api` (stand-ins)
+/// count on a dev server only (`dev_server`: `--dev` on a loopback address); elsewhere they are
+/// refused (ENV27 leftover, [`azlin_token::renew::renewal_endpoints`]).
+fn renewer(o: &Opts, dev_server: bool) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
     let parts = [
         (
             "--acme-account-key",
@@ -377,19 +379,19 @@ fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
     let pkcs8 = azlin_proto::b64_decode(account.unwrap_or(""))
         .ok_or_else(|| anyhow::anyhow!("--acme-account-key: not base64 PKCS#8"))?;
     let key = crate::ctl::acme::AccountKey::from_pkcs8(&pkcs8)?;
+    let (directory, dns_api) = azlin_token::renew::renewal_endpoints(
+        o.acme_directory.as_deref(),
+        o.challenge_api.as_deref(),
+        dev_server,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(Some(azlin_token::renew::Renewer {
         http: Box::new(crate::ctl::acme::LiveHttp(
             crate::ctl::testing::http_client(),
         )),
         key: Box::new(key),
-        directory: o
-            .acme_directory
-            .clone()
-            .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
-        dns_api: o
-            .challenge_api
-            .clone()
-            .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+        directory,
+        dns_api,
         zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
         zone_name: o.challenge_zone.clone().unwrap_or_default(),
         zone_token: o.challenge_token.clone().unwrap_or_default().into(),
@@ -473,7 +475,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if prices.map_keys.is_empty() && !o.dev {
         log::warn!("no --map-key: no price ladder counts, nothing is sold");
     }
-    let renewal = renewer(&o)?;
+    let dev_server = o.dev && azlin_token::dev_allowed(&config.base_url);
+    let renewal = renewer(&o, dev_server)?;
     if renewal.is_none() {
         log::info!("no --acme-account-key and challenge zone: the nodes' certificates are not renewed here");
     }
@@ -753,7 +756,7 @@ mod tests {
     fn the_certificate_renewal_needs_the_account_key_and_the_challenge_zone() {
         let o = parse(&args(&[])).expect("parses");
         assert!(
-            renewer(&o).expect("no error").is_none(),
+            renewer(&o, true).expect("no error").is_none(),
             "nothing given: off"
         );
         let key = super::super::ctl::acme::AccountKey::generate().expect("key");
@@ -775,7 +778,7 @@ mod tests {
             "zone-token",
         ]);
         let o = parse(&full).expect("parses");
-        let r = renewer(&o).expect("no error").expect("on");
+        let r = renewer(&o, true).expect("no error").expect("on");
         assert_eq!(r.directory, "http://127.0.0.1:8785/acme/directory");
         assert_eq!(r.dns_api, "http://127.0.0.1:8785/client/v4");
         assert_eq!(
@@ -791,7 +794,7 @@ mod tests {
         );
         let mut quick = full.clone();
         quick.extend(["--acme-wait-secs".to_string(), "2".to_string()]);
-        let r = renewer(&parse(&quick).expect("parses"))
+        let r = renewer(&parse(&quick).expect("parses"), true)
             .expect("no error")
             .expect("on");
         assert_eq!(
@@ -801,10 +804,57 @@ mod tests {
         );
         // a part missing is an error, not a server that silently renews nothing
         let partial = args(&["--acme-account-key", f.to_str().expect("utf-8")]);
-        let err = renewer(&parse(&partial).expect("parses"))
+        let err = renewer(&parse(&partial).expect("parses"), true)
             .err()
             .expect("refused");
         assert!(err.to_string().contains("--challenge-zone"), "{err}");
+        // ENV27 leftover: the stand-in CA and DNS API count on a dev server only; elsewhere they
+        // are refused, and Let's Encrypt with Cloudflare's API (the defaults) or LE's staging go
+        let err = renewer(&o, false).err().expect("stand-ins refused");
+        assert!(err.to_string().contains("ACME_DIRECTORY"), "{err}");
+        let mut real = full.clone();
+        for (flag, v) in [
+            ("--acme-directory", azlin_proto::acme::LETS_ENCRYPT),
+            ("--challenge-api", azlin_proto::acme::CLOUDFLARE_API),
+        ] {
+            let at = real.iter().position(|a| a == flag).expect("the switch");
+            real[at + 1] = v.to_string();
+        }
+        let r = renewer(&parse(&real).expect("parses"), false)
+            .expect("Let's Encrypt and Cloudflare anywhere")
+            .expect("on");
+        assert_eq!(r.directory, azlin_proto::acme::LETS_ENCRYPT);
+    }
+
+    /// ENV27 leftover: the renewal's CA and DNS API overrides worked in any environment, live
+    /// included, so a changed variable sent the challenge zone's token wherever it pointed. A dev
+    /// server takes stand-ins; elsewhere only Let's Encrypt (or its staging) and Cloudflare's API.
+    #[test]
+    fn env27_the_renewals_stand_ins_count_on_a_dev_server_only() {
+        use azlin_token::renew::{renewal_endpoints, LETS_ENCRYPT_STAGING};
+        let mock_ca = "http://127.0.0.1:8785/acme/directory";
+        let mock_dns = "http://127.0.0.1:8785/client/v4";
+        assert_eq!(
+            renewal_endpoints(Some(mock_ca), Some(mock_dns), true),
+            Ok((mock_ca.to_string(), mock_dns.to_string()))
+        );
+        let ca = renewal_endpoints(Some(mock_ca), None, false).unwrap_err();
+        assert!(
+            ca.contains("ACME_DIRECTORY") && ca.contains(mock_ca),
+            "{ca}"
+        );
+        let dns =
+            renewal_endpoints(None, Some("https://evil.example/client/v4"), false).unwrap_err();
+        assert!(dns.contains("CHALLENGE_DNS_API"), "{dns}");
+        assert_eq!(
+            renewal_endpoints(None, Some(" "), false),
+            Ok((
+                azlin_proto::acme::LETS_ENCRYPT.to_string(),
+                azlin_proto::acme::CLOUDFLARE_API.to_string()
+            )),
+            "none or empty: the defaults"
+        );
+        assert!(renewal_endpoints(Some(LETS_ENCRYPT_STAGING), None, false).is_ok());
     }
 
     #[test]
