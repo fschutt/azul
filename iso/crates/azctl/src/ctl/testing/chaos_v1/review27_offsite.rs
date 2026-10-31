@@ -31,6 +31,17 @@ pub(super) const SCENARIOS: &[StoreScenario] = &[
         quick: false,
         body: Body::Own,
     },
+    StoreScenario {
+        name: "r44-offsite-restore-many-objects",
+        injects: "the server is lost and rebuilt from the off-site copy of 50 000 small objects in one bucket",
+        expect: "the restore's memory stays bounded: the node's RSS while it restores rises at most 256 MiB over its RSS before (REVIEW27 R44: a bucket's sidecars held at once grow with the bucket, 0.5-1 GB at 1M objects); every object reads back",
+        events: &[],
+        alert: None,
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
 ];
 
 /// The scenarios above that reproduce a bug not fixed yet: pending with the reason. (R15: fixed
@@ -43,6 +54,7 @@ pub(super) async fn run_own(r: &Run<'_>, suite: &mut Suite) -> bool {
     match r.sc.name {
         "r15-offsite-restore-under-writes" => restore_under_writes(r, suite).await,
         "r44-offsite-restore-in-parallel" => restore_in_parallel(r, suite).await,
+        "r44-offsite-restore-many-objects" => restore_many_under_a_cap(r, suite).await,
         _ => return false,
     }
     true
@@ -52,7 +64,18 @@ pub(super) async fn run_own(r: &Run<'_>, suite: &mut Suite) -> bool {
 /// stopped, its disks wiped but for their burn-in markers and identities (a replacement's
 /// install leaves them), its metadata wiped, started, healthy. False when a step failed.
 async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
-    let meta = r.status().await.meta;
+    let Some(st) = r.status_or(suite, "the metadata directories to wipe").await else {
+        return false;
+    };
+    let meta = st.meta;
+    if meta.primary.is_empty() {
+        suite.add(
+            "the metadata directories to wipe",
+            Instant::now(),
+            Err("the node names no metadata directory".into()),
+        );
+        return false;
+    }
     let before = suite.failed();
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
@@ -105,6 +128,27 @@ async fn lose(r: &Run<'_>, suite: &mut Suite) -> bool {
     suite.failed() == before
 }
 
+/// What the scenarios read of the WebDAV stand-in's `/_stats`.
+#[derive(Debug, serde::Deserialize)]
+struct DavStats {
+    /// GETs the `slow_get` fault held, since it was set.
+    #[serde(default)]
+    slow_gets: u64,
+}
+
+/// The WebDAV stand-in's counters.
+async fn dav_stats() -> Result<DavStats, String> {
+    let r = crate::ctl::http::shared()
+        .get(format!("http://{}/_stats", dav_admin()))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("the WebDAV stand-in: {e}"))?;
+    r.json()
+        .await
+        .map_err(|e| format!("the WebDAV stand-in's stats: {e}"))
+}
+
 /// Waits until the restore's state satisfies `ok`; returns it then. A restore that failed ends
 /// the wait with its error.
 async fn wait_restore(
@@ -145,10 +189,26 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
     if !lose(r, suite).await {
         return;
     }
-    // a slow target: the restore takes about 1.5 s per object, the clients' writes milliseconds
+    // the restore writes the keys in their order: the last one races (the restore's GET of it is
+    // held at the target while a client writes it), the five before it the clients write first
+    let mut keys: Vec<String> = objs.iter().map(|(k, _)| k.clone()).collect();
+    keys.sort();
+    let Some(race) = keys.pop() else {
+        return;
+    };
+    let late: Vec<String> = keys.split_off(keys.len() - 5);
+    let race_suffix = format!(
+        "-{}.obj",
+        azinit::s3d::offsite::key_hash(&r.cx.target.bucket, &race)
+    );
+    // a slow target: the restore takes about 1.5 s per object, the clients' writes milliseconds;
+    // the race key's object 20 s more
     suite
-        .run("the WebDAV target answers in 1.5 s", || {
-            dav_fault(json!({"latency_ms": 1500}))
+        .run("the WebDAV target answers in 1.5 s, the race key's object in 20 s", || {
+            dav_fault(json!({
+                "latency_ms": 1500,
+                "slow_get": {"suffix": race_suffix, "ms": 20_000},
+            }))
         })
         .await;
     suite
@@ -169,10 +229,6 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
             .map(|v| format!("{v:?}"))
         })
         .await;
-    // the restore writes the keys in their order: the last five are written last
-    let mut keys: Vec<String> = objs.iter().map(|(k, _)| k.clone()).collect();
-    keys.sort();
-    let late: Vec<String> = keys.split_off(keys.len() - 5);
     let started = Instant::now();
     let mut newer = Vec::new();
     let mut errors = Vec::new();
@@ -214,6 +270,37 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
             Err(format!("{errors:?}"))
         },
     );
+    // the race the 5 keys above do not run: the restore looked at the key (it held nothing),
+    // started its GET, and the client's write lands meanwhile; only the commit's If-None-Match
+    // keeps the client's bytes (TESTREVIEW27 r15_client_write_during_the_restores_get_of_that_key)
+    let race_body = format!("R15: a client's write during the restore's GET of {race}\n")
+        .repeat(1000)
+        .into_bytes();
+    let mut raced = false;
+    suite
+        .run(
+            "R15: a client writes the last key while the restore's GET of it is in flight",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                while dav_stats().await?.slow_gets == 0 {
+                    if Instant::now() > deadline {
+                        return Err("the restore never read the race key's object".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                match r.put(&race, race_body.clone()).await? {
+                    (200, _) => {
+                        raced = true;
+                        Ok(format!("{race} written while its object is read"))
+                    }
+                    (st, _) => Err(format!("PUT {race}: {st}")),
+                }
+            },
+        )
+        .await;
+    if raced {
+        newer.push((race.clone(), *blake3::hash(&race_body).as_bytes()));
+    }
     let ended = wait_restore(r, RestoreState::ended, Duration::from_secs(900)).await;
     let report = ended.as_ref().ok().and_then(|s| s.report()).cloned();
     suite.add(
@@ -253,7 +340,7 @@ async fn restore_under_writes(r: &Run<'_>, suite: &mut Suite) {
         .await;
     let rest: Vec<(String, [u8; 32])> = objs
         .iter()
-        .filter(|(k, _)| !late.contains(k))
+        .filter(|(k, _)| !late.contains(k) && *k != race)
         .cloned()
         .collect();
     suite
@@ -295,6 +382,9 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         return;
     }
     let ended = wait_restore(r, RestoreState::ended, Duration::from_secs(900)).await;
+    // the harness's own clock as well: the node's timer could misjudge itself (TESTREVIEW27
+    // r44_wall_clock_bound)
+    let wall = started.elapsed();
     suite
         .run("the WebDAV target is fast again", || dav_fault(json!({})))
         .await;
@@ -308,6 +398,11 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
             Some(rep) if rep.done != 60 || rep.total != 60 => Err(format!(
                 "the restore wrote {} of {} objects, not the 60 seeded: nothing to time",
                 rep.done, rep.total
+            )),
+            Some(_) if wall >= Duration::from_secs(18) => Err(format!(
+                "R44: from the request to the end {} s by the harness's clock: one object at a \
+                 time takes 18 s",
+                wall.as_secs()
             )),
             Some(rep) => {
                 let writing = rep.writing_ms as f64 / 1000.0;
@@ -330,6 +425,95 @@ async fn restore_in_parallel(r: &Run<'_>, suite: &mut Suite) {
         "R44: the restore writes with bounded parallelism",
         Instant::now(),
         check,
+    );
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    events(r, suite).await;
+}
+
+/// The node's resident memory now; an error when it cannot be read.
+async fn node_rss(r: &Run<'_>) -> Result<u64, String> {
+    let pid = dh::node_pid(&r.node).ok_or_else(|| format!("{}: no pid file", r.node.name))?;
+    tokio::task::spawn_blocking(move || super::super::invariants::rss_bytes(pid))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("the memory of pid {pid} did not read"))
+}
+
+/// R44's memory half (TESTREVIEW27 r44_restore_of_many_objects_under_an_rss_cap): a restore of
+/// 50 000 objects of one bucket, its RSS sampled every second against the node's RSS before it.
+async fn restore_many_under_a_cap(r: &Run<'_>, suite: &mut Suite) {
+    const COUNT: usize = 50_000;
+    const CAP: u64 = 256 << 20;
+    let objs = seed_step(r, suite, COUNT, 512).await;
+    if objs.len() != COUNT {
+        return;
+    }
+    suite
+        .run("the copy has them all", || {
+            wait_copied(r, Duration::from_secs(3600))
+        })
+        .await;
+    if !lose(r, suite).await {
+        return;
+    }
+    let baseline = match node_rss(r).await {
+        Ok(b) => b,
+        Err(e) => {
+            suite.add("the node's memory before the restore", Instant::now(), Err(e));
+            return;
+        }
+    };
+    let started = Instant::now();
+    let posted = r.admin("/admin/offsite/restore", json!({})).await;
+    let ok = posted.is_ok();
+    suite.add("the off-site restore starts", started, posted);
+    if !ok {
+        return;
+    }
+    let (mut peak, mut samples) = (baseline, 0u64);
+    let deadline = started + Duration::from_secs(3600);
+    let ended = loop {
+        if let Ok(rss) = node_rss(r).await {
+            peak = peak.max(rss);
+            samples += 1;
+        }
+        match restore_state(r).await {
+            Ok(st) if st.ended() => break Ok(st),
+            Ok(_) if Instant::now() > deadline => break Err("not ended after 3600 s".to_string()),
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    suite.add(
+        "the restore of 50 000 objects ends with nothing failed",
+        started,
+        match &ended {
+            Ok(st) => st.passes(),
+            Err(e) => Err(e.clone()),
+        },
+    );
+    let mib = |b: u64| b >> 20;
+    suite.add(
+        "R44: the restore's memory stays within 256 MiB of the node's before it",
+        started,
+        if samples == 0 {
+            Err("no memory sample was taken during the restore".into())
+        } else if peak.saturating_sub(baseline) <= CAP {
+            Ok(format!(
+                "{} MiB before, {} MiB at most over {samples} samples",
+                mib(baseline),
+                mib(peak)
+            ))
+        } else {
+            Err(format!(
+                "{} MiB before, {} MiB at the peak: the restore holds what grows with the bucket",
+                mib(baseline),
+                mib(peak)
+            ))
+        },
     );
     suite
         .run("every object reads back", || r.reads_back(&objs))
