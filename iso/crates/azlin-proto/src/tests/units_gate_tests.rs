@@ -23,6 +23,7 @@ const SCANNED: &[&str] = &[
 /// The files not converted to `azlin_proto::units` yet: each still holds a raw size or span in
 /// its public API (RF8 goes on through them).
 const NOT_CONVERTED: &[&str] = &[
+    "azctl/src/ctl/alerts.rs",
     "azctl/src/ctl/api_golive.rs",
     "azctl/src/ctl/archive.rs",
     "azctl/src/ctl/audit.rs",
@@ -34,6 +35,7 @@ const NOT_CONVERTED: &[&str] = &[
     "azctl/src/ctl/devsim.rs",
     "azctl/src/ctl/disklife.rs",
     "azctl/src/ctl/drill.rs",
+    "azctl/src/ctl/finance.rs",
     "azctl/src/ctl/fleet.rs",
     "azctl/src/ctl/golive.rs",
     "azctl/src/ctl/health.rs",
@@ -85,6 +87,7 @@ const NOT_CONVERTED: &[&str] = &[
     "azinit/src/s3d/placed.rs",
     "azinit/src/s3d/s3/errors.rs",
     "azinit/src/s3d/s3/limits.rs",
+    "azinit/src/s3d/s3/mod.rs",
     "azinit/src/s3d/status.rs",
     "azinit/src/s3d/store/faults.rs",
     "azinit/src/s3d/store/mod.rs",
@@ -119,6 +122,7 @@ const NOT_CONVERTED: &[&str] = &[
     "azlin-proto/src/watcher.rs",
     "azlin-tax/src/day.rs",
     "azlin-token/src/drives.rs",
+    "azlin-token/src/providers/mod.rs",
 ];
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
@@ -148,10 +152,102 @@ fn raw_type(ty: &str) -> bool {
     RAW.contains(&t)
 }
 
-/// The source without its test modules: what `#[cfg(test)]` starts is cut to the file's end
-/// (test modules sit at the bottom, or in files of their own).
-fn without_tests(src: &str) -> &str {
-    src.find("#[cfg(test)]").map_or(src, |i| &src[..i])
+/// The source without its test items: each item `#[cfg(test)]` marks (an inline test module, a
+/// `mod x;` declaration, a test helper) is cut out, its lines kept as empty ones so the findings'
+/// line numbers stay the file's. Cutting from the first `#[cfg(test)]` to the end left most of a
+/// file unread wherever a test module was declared near its top.
+fn without_tests(src: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(MARK) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + MARK.len()..];
+        let len = item_len(after);
+        let cut = &rest[i..i + MARK.len() + len];
+        out.extend(std::iter::repeat_n('\n', cut.matches('\n').count()));
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The length of the item at the start of `s` (what follows the attribute that marked it):
+/// through its closing brace, or through its `;` when it has no body. Strings, raw strings, char
+/// literals and comments are passed over, so a brace or a `;` in them counts for nothing.
+fn item_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let ident = |i: usize| i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+    let (mut i, mut depth) = (0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            b'r' if !ident(i) || (i > 0 && b[i - 1] == b'b' && !ident(i - 1)) => {
+                // a raw string: r"..", r#".."#, br#".."#
+                let hashes = b[i + 1..].iter().take_while(|c| **c == b'#').count();
+                if b.get(i + 1 + hashes) == Some(&b'"') {
+                    let close: Vec<u8> = std::iter::once(b'"')
+                        .chain(std::iter::repeat_n(b'#', hashes))
+                        .collect();
+                    let from = i + 2 + hashes;
+                    i = b[from..]
+                        .windows(close.len())
+                        .position(|w| w == close.as_slice())
+                        .map_or(b.len(), |p| from + p + close.len());
+                    continue;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+                continue;
+            }
+            b'\'' => {
+                // a char literal ('{', '\'', '\u{7b}', 'é') or a lifetime ('a)
+                if b.get(i + 1) == Some(&b'\\') {
+                    // past the quote, the backslash and the escaped char, to the closing quote
+                    i += 3;
+                    while i < b.len() && b[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                let ch = s[i + 1..].chars().next().map_or(1, char::len_utf8);
+                if b.get(i + 1 + ch) == Some(&b'\'') {
+                    i += 2 + ch;
+                    continue;
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b';' if depth == 0 => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
 }
 
 /// The text up to the bracket that closes the one just before `s` (`open`/`close`); all of `s`
@@ -192,6 +288,7 @@ fn top_level(list: &str) -> Vec<&str> {
 /// Every raw unit in `src`'s public signatures and fields, as `line: what`.
 fn raw_units(src: &str) -> Vec<String> {
     let src = without_tests(src);
+    let src = src.as_str();
     let line_of = |at: usize| src[..at].matches('\n').count() + 1;
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -376,4 +473,13 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
                 pub use std::time::Duration;\n\
                 #[cfg(test)]\nmod tests { pub fn t(size: u64) {} }\n";
     assert_eq!(raw_units(good), Vec::<String>::new());
+    // a test module declared near the top no longer hides the rest of the file
+    let declared = "#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\npub fn put(size: u64) {}\n";
+    assert_eq!(
+        raw_units(declared),
+        vec!["4: fn put(size: u64)".to_string()]
+    );
+    // an inline test module is cut whole, braces in its strings and chars included
+    let inline = "#[cfg(test)]\nmod tests {\n    fn f() { let _ = \"}\"; let _ = '}'; }\n    pub fn t(size: u64) {}\n}\npub fn put(size: u64) {}\n";
+    assert_eq!(raw_units(inline), vec!["6: fn put(size: u64)".to_string()]);
 }
