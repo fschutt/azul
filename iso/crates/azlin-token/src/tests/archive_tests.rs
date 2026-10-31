@@ -954,6 +954,65 @@ fn an_archived_drive_whose_families_were_forgotten_comes_back_with_its_recovery_
     );
 }
 
+/// A request to `path` with `token` as the drive token.
+fn with_token(path: &str, token: &str) -> crate::Request {
+    let mut r = post(path, "{}");
+    r.headers
+        .push(("authorization".into(), format!("Bearer {token}")));
+    r
+}
+
+/// TESTREVIEW27 (archive_tests.rs:898, :490), on a real SQLite and through to the challenge: a
+/// locked drive whose families were all forgotten. The recovery code's lockdown gives a pending
+/// token (202); that token gets no archive challenge while the notice runs; once the tick hands
+/// the drive over, the same token is the owner's and gets the challenge (200) that starts the
+/// owner's proof. Before, the test stopped at the scripted hand-over.
+#[test]
+fn a_forgotten_owner_gets_the_archive_challenge_with_the_handed_over_token() {
+    use crate::sqlite_db::{change_bucket, seed_drive, sqlite_service};
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "archived", PERIOD, T);
+    // the retention forgot every family of the unpaid drive
+    db.exec("delete from drive_tokens");
+    let pk = public(&kit());
+    let mac = rowsig::row_mac(&master(), &rowsig::recovery_msg("d_x", Some(&pk)));
+    db.exec(&format!(
+        "update drives set recovery_pubkey = '{pk}', recovery_mac = '{mac}' where id = 'd_x'"
+    ));
+    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Archived));
+    db.exec(&format!(
+        "insert into drive_archives(drive, bucket, locked_at, period_until, state) values('d_x', 'd-x', {LOCKED}, {PERIOD}, 'locked')"
+    ));
+    let challenge = "/v1/drives/d_x/archive/challenge";
+    // the recovery code alone starts the way back
+    let r = ready(svc.handle(lockdown_request(&kit()), T));
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    let token = body_of(&r)["drive_token"]
+        .as_str()
+        .expect("a pending token")
+        .to_string();
+    assert_eq!(db.count("from drive_tokens where member = 'recovery-pending'"), 1);
+    // while the notice runs, the pending token gets no challenge
+    let early = ready(svc.handle(with_token(challenge, &token), T + DAY));
+    assert_ne!(early.status, 200, "{}", body_of(&early));
+    // the notice over: the tick hands the drive over, the token is the owner's
+    ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("the tick");
+    assert_eq!(
+        db.count("from drive_tokens where member = 'owner' and revoked_at is null"),
+        1,
+        "the pending family is the owner's"
+    );
+    let r = ready(svc.handle(with_token(challenge, &token), T + 3 * DAY));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let c = body_of(&r)["challenge"].as_str().unwrap_or("").to_string();
+    assert!(c.starts_with("ac1.d_x."), "{c}");
+    assert_eq!(
+        db.column("select status from drives where id = 'd_x'"),
+        vec![Some("archived".to_string())],
+        "still locked: the proof and the payment open it"
+    );
+}
+
 /// The locked drive `d_x` (bucket `d-x`) a reopen opens, paid through its `pay_through`.
 fn reopening(live: bool) -> Reopen<'static> {
     Reopen {
