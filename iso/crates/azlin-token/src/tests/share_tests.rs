@@ -411,3 +411,68 @@ fn a_drive_outside_the_share_can_neither_accept_end_nor_mint_it() {
         assert_eq!(principal_of(&out["credentials"]).perms, Perms::Ro, "{g:?}");
     }
 }
+
+/// The share `s_1` drive `d_x` received from `d_y`, as the cut of its credentials reads it.
+fn received() -> (&'static str, Vec<Row>) {
+    (
+        "select id, owner_drive from share_grants",
+        vec![vec![("id", json!("s_1")), ("owner_drive", json!("d_y"))]],
+    )
+}
+
+/// Whether `sent` revokes member `share:s_1` on `d_y` (the owner's drive, where share
+/// credentials are minted).
+fn share_cut(sent: &std::sync::Mutex<Vec<J>>) -> bool {
+    sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.starts_with("insert into revocations"))
+            && arg(s, 0) == json!("d_y")
+            && arg(s, 1) == json!("share:s_1")
+    })
+}
+
+/// TESTREVIEW27 (shares.rs:409): share credentials are minted under the owner's drive, so a
+/// grantee banned or locked down kept its live share credentials for their 12 h. Both cut them
+/// (a revocation of the share's member on the owner's drive); the share itself stays.
+#[test]
+fn a_banned_or_locked_down_grantee_s_share_credentials_are_cut() {
+    // a ban of the grantee d_x
+    let mut a = rows("owner", false);
+    a.insert(0, received());
+    let (svc, _, sent) = scripted_sent(a);
+    let banned = ready(crate::ban::ban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "abuse",
+        T + 7 * 86_400,
+        "ctl",
+        T,
+        &[],
+    ));
+    assert!(
+        share_cut(&sent),
+        "the ban cuts the share's credentials ({banned:?})"
+    );
+    // a lockdown from one of the grantee's devices
+    let mut a = rows("owner", false);
+    a.insert(0, received());
+    let (svc, _, sent) = scripted_sent(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(
+        share_cut(&sent),
+        "the lockdown cuts the share's credentials"
+    );
+    assert!(
+        sent_stmt(&sent, "update share_grants").is_none(),
+        "the share itself stays"
+    );
+    // a drive that received no share: the lockdown cuts none
+    let (svc, _, sent) = scripted_sent(rows("owner", false));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(!share_cut(&sent));
+}

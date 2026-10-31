@@ -2195,7 +2195,12 @@ async fn device_lockdown<H: HttpPost>(
     // device lockdown cannot end the owner's recovery; its 48 h and its freeze stay too
     let others = args![id, planned.family.clone()];
     let filter = "drive = ? and family != ? and member != 'recovery-pending'";
-    let revoke = vec![
+    // the shares the drive received: their credentials, minted under their owners' drives, end
+    // with its devices' (TESTREVIEW27 shares.rs:409)
+    let shares = crate::shares::received_share_revocations(&svc.db, &master, id, now)
+        .await
+        .map_err(db_err)?;
+    let mut revoke = vec![
         azlin_proto::stmts::lockdown_log(id, now, "lockdown", &member, Some(&*planned.family)),
         rowsig::family_revoke(filter, others, now, "lockdown"),
         Stmt::new(
@@ -2208,6 +2213,7 @@ async fn device_lockdown<H: HttpPost>(
             args![now, member.clone(), id],
         ),
     ];
+    revoke.extend(shares);
     // only while the asking family is live: a lockdown of another device that came first
     // revoked it, and then this one grants nothing
     let live = Guard::Exists(
@@ -2608,6 +2614,12 @@ async fn finish_lockdown<H: HttpPost>(
         ),
         azlin_proto::stmts::lockdown_log(id, now, "lockdown_completed", "recovery", None),
     ]);
+    // the shares the drive received: their credentials end with its devices'
+    stmts.extend(
+        crate::shares::received_share_revocations(&svc.db, &master, id, now)
+            .await
+            .map_err(db_err)?,
+    );
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
         .await

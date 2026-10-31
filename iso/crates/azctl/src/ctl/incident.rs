@@ -837,14 +837,31 @@ pub async fn revoke(
         "status": d.first().map(|r| col(r, "status")),
         "members": members,
     });
+    if member.is_none() {
+        a.steps.push(
+            "revoke the share credentials it holds for other drives' folders (minted under their owners' drives)".into(),
+        );
+    }
     if !dry_run {
         ctl.revoke(drive, member).await?;
         let mut keys = 0;
+        let mut shares = 0;
         if let Some(b) = &bucket {
             let master = ctl.token_master()?;
             let filter = "bucket = ?";
             keys =
                 rowsig::revoke_keys(&ctl.client, &master, filter, args![b.clone()], now()).await?;
+        }
+        if member.is_none() {
+            // the whole drive: the shares it received end with it (TESTREVIEW27 shares.rs:409)
+            let master = ctl.token_master()?;
+            let cut =
+                azlin_token::shares::received_share_revocations(&ctl.client, &master, drive, now())
+                    .await?;
+            shares = cut.len();
+            if !cut.is_empty() {
+                ctl.client.execute_many(&cut).await?;
+            }
         }
         ctl.log_done(
             "ctl",
@@ -855,7 +872,7 @@ pub async fn revoke(
             )),
         )
         .await;
-        a.finish(json!({ "revoked": true, "keys_revoked": keys }));
+        a.finish(json!({ "revoked": true, "keys_revoked": keys, "shares_revoked": shares }));
     }
     Ok(a)
 }

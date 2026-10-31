@@ -148,6 +148,9 @@ pub async fn ban_drive<H: HttpPost>(
     let mac = rowsig::row_mac(master, &rowsig::ban_msg(drive, reason, until));
     // the drive's log names the end, never another drive or a customer's data
     let detail = format!("until {}", azlin_proto::time::rfc3339(until));
+    // the shares it received: their credentials are minted under their owners' drives
+    // (TESTREVIEW27 shares.rs:409)
+    let shares = crate::shares::received_share_revocations(db, master, drive, now).await?;
     for _ in 0..rowsig::CAS_TRIES {
         let mut with = Tx::new();
         with.push(Stmt::new(
@@ -163,7 +166,8 @@ pub async fn ban_drive<H: HttpPost>(
             ),
             azlin_proto::stmts::lockdown_log(drive, now, "ban", by, Some(&*detail)),
         ])
-        .extend(also.iter().cloned());
+        .extend(also.iter().cloned())
+        .extend(shares.iter().cloned());
         let keys = "bucket = ?";
         rowsig::revoke_keys_in(db, master, keys, args![bucket], now, &mut with, CUT_CHANGED)
             .await?;
@@ -283,6 +287,12 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
             drives::revocation(&master, &id, None, now),
             azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
         ]);
+        // the shares it received: their credentials end with its own
+        with.extend(
+            crate::shares::received_share_revocations(&svc.db, &master, &id, now)
+                .await
+                .map_err(db_err)?,
+        );
         // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
         let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
         // a ban lifted meanwhile: nothing written, nothing to do

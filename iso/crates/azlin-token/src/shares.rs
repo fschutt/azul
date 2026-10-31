@@ -427,6 +427,36 @@ pub async fn credentials<H: HttpPost>(
     ))
 }
 
+/// The revocations that cut the share credentials drive `grantee` holds: one of member
+/// `share:<sid>` on its owner's drive for every live share it received. A drive revoked, banned
+/// or locked down loses its devices' credentials; its shares' are minted under the owner's drive
+/// (the owner's block keeps the revocations), so without these they went on for their 12 h
+/// (TESTREVIEW27 shares.rs:409). The share itself stays: a device the drive trusts again mints
+/// new ones.
+pub async fn received_share_revocations<H: HttpPost>(
+    db: &azlin_proto::hrana::Client<H>,
+    master: &azlin_proto::master::MasterKey,
+    grantee: &str,
+    now: i64,
+) -> Result<Vec<azlin_proto::hrana::Stmt>, azlin_proto::hrana::HranaError> {
+    let sql = "select id, owner_drive from share_grants where grantee_drive = ? and accepted_at is not null and revoked_at is null";
+    let rows = match db.query(sql, args![grantee]).await {
+        Ok(r) => r,
+        // a database before the table: no shares
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            azlin_proto::hrana::Rows::default()
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let member = format!("{SHARE_MEMBER_PREFIX}{}", r.str("id"));
+            drives::revocation(master, &r.str("owner_drive"), Some(member), now)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 #[path = "tests/share_tests.rs"]
 mod share_tests;
