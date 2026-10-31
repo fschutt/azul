@@ -1573,16 +1573,30 @@ pub async fn redeem_code<H: HttpPost>(
     Ok(Some((tier, months, value_cents)))
 }
 
-/// The days a voucher adds on a tier of `cents_month`: its months, and its value pro rata
-/// (AZLINSEC17 F29). 0: worth less than a day there - refused, and not consumed.
+/// The currency of a voucher's value (`azctl voucher` names it `EUR 10.00`): what a month of the
+/// drive's tier costs is read in it, never in the ladder's own currency (ARCH27 K8-12: euros
+/// divided by a zloty price bought a quarter of their worth).
+pub const VOUCHER_CURRENCY: &str = "EUR";
+
+/// The days a voucher adds on a tier of `cents_month` (in [`VOUCHER_CURRENCY`]): its months, and
+/// its value pro rata (AZLINSEC17 F29). 0: worth less than a day there - refused, and not
+/// consumed. At most [`VOUCHER_DAYS_MAX`]: an absurd voucher (a typo in its value) never
+/// overflows into a negative period.
 pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> i64 {
     let worth = if value_cents > 0 && cents_month > 0 {
-        value_cents * 30 / cents_month
+        value_cents.saturating_mul(30) / cents_month
     } else {
         0
     };
-    30 * months.max(0) + worth
+    months
+        .max(0)
+        .saturating_mul(30)
+        .saturating_add(worth)
+        .min(VOUCHER_DAYS_MAX)
 }
+
+/// The most days one voucher adds: a hundred years, so its seconds always fit a period.
+pub const VOUCHER_DAYS_MAX: i64 = 36_525;
 
 fn voucher_invalid() -> Response {
     Response::error(400, "voucher_invalid", "this voucher is not valid")
@@ -1653,16 +1667,18 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let found = find_code(svc, code).await?;
             let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             // whole months are 30 days each on any tier; only an amount is worth what the
-            // drive's tier costs, as the signed ladders price it (a tier no longer sold included)
+            // drive's tier costs in the voucher's euros, as the signed ladders price it (a tier
+            // no longer sold included); a tier without a euro price leaves the voucher unspent
             let cents = if value_cents > 0 {
                 let view = tiers::view(svc, now).await;
-                let currency = view
-                    .active(now)
-                    .map_or_else(|| cash::CURRENCY.to_string(), |l| l.currency);
                 view.tier_anywhere(&d.tier)
-                    .and_then(|t| tiers::cents_per_month(&t, &currency))
+                    .and_then(|t| tiers::cents_per_month(&t, VOUCHER_CURRENCY))
                     .ok_or_else(|| {
-                        Response::error(503, "no_price_ladder", "no price for this drive's tier")
+                        Response::error(
+                            503,
+                            "no_price_ladder",
+                            "no price in euros for this drive's tier",
+                        )
                     })?
             } else {
                 0
@@ -1765,8 +1781,14 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 .tier(&tier_id)
                 .cloned()
                 .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
-            let cents = tiers::cents_per_month(&t, &ladder.currency)
-                .ok_or_else(|| Response::error(400, "bad_tier", "no price for this tier"))?;
+            // an amount buys the tier's months at their price in the voucher's euros
+            let cents = if value_cents > 0 {
+                tiers::cents_per_month(&t, VOUCHER_CURRENCY).ok_or_else(|| {
+                    Response::error(400, "bad_tier", "no price in euros for this tier")
+                })?
+            } else {
+                0
+            };
             let days = voucher_days(months, value_cents, cents);
             if days == 0 {
                 return Err(voucher_too_small());

@@ -603,3 +603,84 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
         third.applied()
     );
 }
+
+/// TESTREVIEW27 (price_tests.rs:379, payments.rs:1879; ARCH27 K8-12): an amount voucher on a
+/// drive buys its worth in the drive's tier, read in euros (the voucher's currency): a monthly
+/// price, a twelfth of the year for a tier sold only yearly, and never a price in another
+/// currency, where the euros bought a quarter of their worth (EUR 10 against PLN 6.49).
+#[test]
+fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
+    use crate::drives::pending_tests::{call, rows, T};
+    let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
+    let redeem = |ladder: Ladder| -> (u16, Value, Vec<String>) {
+        let mut answers = rows("owner", false);
+        let voucher: Row = vec![
+            ("tier", json!(null)),
+            ("months", json!(0)),
+            ("value_cents", json!(1000)),
+            ("redeemed", json!(0)),
+            ("voided", json!(0)),
+        ];
+        answers.push(("from vouchers where code_hash", vec![voucher]));
+        answers.extend(priced_answers(&[(ladder, true)]));
+        let (svc, sent) = priced(answers);
+        let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+        let sql = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["sql"].as_str().map(String::from))
+            .collect();
+        (r.status, body_of(&r), sql)
+    };
+    // EUR 10 on 100GB at EUR 1.49 a month: 1000 x 30 / 149 = 201 days
+    let monthly = with_price(decided(1, 0), "100GB", 149, 1490);
+    let (status, answer, sql) = redeem(monthly.clone());
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["days_added"], 201, "{answer}");
+    assert!(sql.iter().any(|s| s.contains("update vouchers")));
+    // sold only yearly at EUR 14.99: a month is 1499 / 12 = 124 cents, so 241 days
+    let mut yearly = with_price(decided(1, 0), "100GB", 0, 1499);
+    if let Some(t) = yearly.tiers.iter_mut().find(|t| t.id == "100GB") {
+        t.yearly_only = true;
+    }
+    let (status, answer, _) = redeem(yearly);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["days_added"], 241, "{answer}");
+    // a ladder in zloty only: the euros are never divided by zloty; the voucher stays unspent
+    let mut zloty = monthly;
+    zloty.currency = "PLN".into();
+    for t in zloty.tiers.iter_mut() {
+        let p = t.price("EUR").cloned();
+        t.prices.clear();
+        if let Some(p) = p {
+            t.prices.insert(
+                "PLN".into(),
+                TierPrice {
+                    month_cents: p.month_cents * 435 / 100,
+                    year_cents: p.year_cents * 435 / 100,
+                },
+            );
+        }
+    }
+    let (status, answer, sql) = redeem(zloty);
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (503, Some("no_price_ladder")),
+        "{answer}"
+    );
+    assert!(
+        !sql.iter().any(|s| s.contains("update vouchers")),
+        "not spent: {sql:#?}"
+    );
+}
+
+#[test]
+fn a_voucher_of_an_absurd_value_never_overflows_its_days() {
+    use crate::payments::{voucher_days, VOUCHER_DAYS_MAX};
+    assert_eq!(voucher_days(0, i64::MAX, 1), VOUCHER_DAYS_MAX);
+    assert_eq!(voucher_days(i64::MAX, i64::MAX, 1), VOUCHER_DAYS_MAX);
+    assert!(VOUCHER_DAYS_MAX.checked_mul(86_400).is_some());
+    assert_eq!(voucher_days(2, 0, 0), 60);
+    assert_eq!(voucher_days(0, 1000, 599), 50, "EUR 10 on 1TB at 5.99");
+}
