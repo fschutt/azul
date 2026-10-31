@@ -57,9 +57,98 @@ async fn all_on(ctl: &Ctl, version: &str, nodes: usize, limit: Duration) -> Resu
     }
 }
 
+/// The newest node event's id: what a step's events are counted after.
+async fn last_event(ctl: &Ctl) -> Result<i64, String> {
+    ctl.rows("select coalesce(max(id), 0) as n from node_events", vec![])
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .first()
+        .and_then(|r| r.get("n"))
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| "node_events: no max(id)".to_string())
+}
+
+/// Waits until every one of `nodes` nodes logged, after event `after`, the upgrade error that
+/// refuses `want` and names `floor` (the release it holds, which its refusal gives as the floor),
+/// at most `limit`; fails at once when a node leaves `floor`. Each node's own refusal is the
+/// condition, not a fixed sleep (TESTREVIEW27 chaos_ops.rs:90).
+async fn each_refused(
+    ctl: &Ctl,
+    nodes: usize,
+    want: &str,
+    floor: &str,
+    after: i64,
+    limit: Duration,
+) -> Result<usize, String> {
+    let started = Instant::now();
+    loop {
+        let st = ctl.statuses().await.map_err(|e| format!("{e:#}"))?;
+        let moved: Vec<String> = st
+            .iter()
+            .filter(|s| s.release.as_deref() != Some(floor))
+            .map(|s| format!("{}:{:?}", s.node_id, s.release))
+            .collect();
+        expect(moved.is_empty(), format!("left {floor}: {moved:?}"))?;
+        let said = ctl
+            .rows(
+                "select count(distinct node_id) as n from node_events where id > ? and kind = 'upgrade' and lower(level) like 'error%' and instr(message, ?) > 0 and instr(message, ?) > 0",
+                azlin_proto::args![after, want, floor],
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?
+            .first()
+            .and_then(|r| r.get("n"))
+            .and_then(|v| v.parse::<usize>().ok())
+            .ok_or_else(|| "node_events: no count".to_string())?;
+        if said >= nodes {
+            return Ok(said);
+        }
+        if started.elapsed() > limit {
+            return Err(format!(
+                "{said} of {nodes} nodes said within {} s why they refuse {want} (an upgrade error naming the floor {floor})",
+                limit.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Every one of `nodes` nodes stays on `version` for `window`: checked every second, failing at
+/// the first node that leaves it. A node that took a downgrade would leave within its upgrade
+/// poll (2 s in dev), so the window spans several polls.
+async fn stays_on(ctl: &Ctl, version: &str, nodes: usize, window: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    while started.elapsed() < window {
+        let st = ctl.statuses().await.map_err(|e| format!("{e:#}"))?;
+        let on = st
+            .iter()
+            .filter(|s| s.release.as_deref() == Some(version))
+            .count();
+        expect(
+            on >= nodes,
+            format!(
+                "{on} of {nodes} nodes on {version} after {} s",
+                started.elapsed().as_secs()
+            ),
+        )?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
+}
+
+/// How many of `a`'s warnings say a node refused the downgrade permission (each node answers
+/// `POST /admin/allow-downgrade` itself).
+fn refusals(a: &crate::ctl::out::Action) -> usize {
+    a.warnings
+        .iter()
+        .filter(|w| w.contains("the downgrade was not allowed"))
+        .count()
+}
+
 /// `release-rollback`: two ordered test releases roll out one after the other; `azctl rollback` to
 /// the first is refused by every node without a downgrade permission (each node's floor is the
-/// newer one) and done with one the release key signed.
+/// newer one), and with a forged one (signed by a key no node trusts, or signed for another
+/// version), and done with one the release key signed.
 pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let n = dev.nodes.len();
@@ -87,15 +176,18 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
     let ops = ops_for_dev();
     suite
         .run(
-            &format!("rollback to {old} without a permission: every node refuses it and stays on {new}"),
+            &format!(
+                "rollback to {old} without a permission: every node refuses it and stays on {new}"
+            ),
             || async {
                 let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
+                let after = last_event(&ctl).await?;
                 release::rollback(ops, &old, None, None, false, true)
                     .await
                     .map_err(|e| format!("{e:#}"))?;
-                // a node that would follow does so within its upgrade poll (2 s in dev) and a
-                // re-exec; 20 s is many polls
-                tokio::time::sleep(Duration::from_secs(20)).await;
+                // every node's own refusal, naming its floor, is what ends the wait
+                let said =
+                    each_refused(&ctl, n, &old, &new, after, Duration::from_secs(60)).await?;
                 let st = ctl.statuses().await.map_err(|e| format!("{e:#}"))?;
                 let moved: Vec<String> = st
                     .iter()
@@ -103,22 +195,52 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
                     .map(|s| format!("{}:{:?} ready {}", s.node_id, s.release, s.ready))
                     .collect();
                 expect(moved.is_empty(), format!("left {new}: {moved:?}"))?;
-                let said = ctl
-                    .rows(
-                        "select count(*) as n from node_events where kind = 'upgrade' and lower(level) like 'error%' and instr(message, ?) > 0",
-                        azlin_proto::args![old.as_str()],
-                    )
-                    .await
-                    .map_err(|e| format!("{e:#}"))?
-                    .first()
-                    .and_then(|r| r.get("n"))
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                expect(
-                    said > 0,
-                    format!("no node said why it refused {old} (an upgrade error event)"),
-                )?;
-                Ok(format!("{n} nodes stay on {new}; {said} refusal event(s)"))
+                Ok(format!(
+                    "{n} nodes stay on {new}; {said} nodes refused it naming the floor"
+                ))
+            },
+        )
+        .await;
+    // TESTREVIEW27 chaos_ops.rs:90 (`downgrade_permission_forgeries_refused`)
+    suite
+        .run(
+            &format!("rollback to {old} with forged downgrade permissions: every node refuses each and stays on {new}"),
+            || async {
+                let ops = ops.as_ref().map_err(|e| format!("{e:#}"))?;
+                let key = crate::ctl::relkey::run_key(&dev::state_dir())
+                    .map_err(|e| format!("the run's release key: {e:#}"))?;
+                let mut seed = [0u8; 32];
+                azlin_proto::random_bytes(&mut seed);
+                let stranger = ed25519_dalek::SigningKey::from_bytes(&seed);
+                let other = format!("v{major}.0");
+                let forged = [
+                    (
+                        "signed by a key no node trusts".to_string(),
+                        azlin_proto::release::sign_downgrade(&stranger, &old),
+                    ),
+                    (
+                        format!("signed by the release key for {other}"),
+                        azlin_proto::release::sign_downgrade(&key, &other),
+                    ),
+                ];
+                let mut said = Vec::new();
+                for (what, permission) in &forged {
+                    let permission = Some(permission.as_str());
+                    let a = release::rollback(ops, &old, None, permission, false, true)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                    let refused = refusals(&a);
+                    expect(
+                        refused == n,
+                        format!(
+                            "a permission {what}: {refused} of {n} nodes refused it: {:?}",
+                            a.warnings
+                        ),
+                    )?;
+                    said.push(format!("{what}: refused by {refused}"));
+                }
+                stays_on(&ctl, &new, n, Duration::from_secs(10)).await?;
+                Ok(format!("{}; {n} nodes stay on {new}", said.join("; ")))
             },
         )
         .await;
@@ -130,9 +252,15 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
                 let key = crate::ctl::relkey::run_key(&dev::state_dir())
                     .map_err(|e| format!("the run's release key: {e:#}"))?;
                 let permission = azlin_proto::release::sign_downgrade(&key, &old);
-                release::rollback(ops, &old, None, Some(&permission), false, true)
+                let a = release::rollback(ops, &old, None, Some(&permission), false, true)
                     .await
                     .map_err(|e| format!("{e:#}"))?;
+                // the control of the forgeries above: their refusals were the nodes' answers,
+                // not an admin port that answers nobody
+                expect(
+                    refusals(&a) == 0,
+                    format!("a valid permission was refused: {:?}", a.warnings),
+                )?;
                 all_on(&ctl, &old, n, Duration::from_secs(120)).await
             },
         )
