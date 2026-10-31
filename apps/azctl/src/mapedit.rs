@@ -340,15 +340,18 @@ pub fn fresh_moves(key: &str, parsed: &Parsed) -> Option<RebalanceDoc> {
     }
 }
 
-/// Whether the moves are still worth a look: data moves, or the version an Apply published has
-/// not settled on every server yet. `map_epoch` is the published version, not one the servers
-/// reached (ARCH27 K1-4); only `settled` says every server has settled under it, and a look
-/// that cannot say (none) is no proof.
+/// Whether the moves are still worth a look: data moves, a server did not answer, or the version
+/// an Apply published has not settled on every server yet. `map_epoch` is the published version,
+/// not one the servers reached (ARCH27 K1-4); only `settled` says every server has settled under
+/// it, and a look that cannot say (none) is no proof. K5: a server that did not answer is no
+/// "settled" either: watching stopped while a server was silent.
 #[must_use]
 pub fn still_watching(view: &RebalanceView, awaiting: Option<u64>) -> bool {
     let d = &view.doc;
-    let settled = awaiting
-        .is_none_or(|to| d.map_epoch.is_some_and(|e| e >= to) && d.settled == Some(true));
+    let silent = d.nodes.iter().any(|n| n.error.is_some());
+    let settled = awaiting.is_none_or(|to| {
+        d.map_epoch.is_some_and(|e| e >= to) && d.settled == Some(true) && !silent
+    });
     d.state != MoveState::Idle || !settled
 }
 

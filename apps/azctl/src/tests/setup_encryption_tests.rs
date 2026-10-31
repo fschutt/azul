@@ -69,3 +69,15 @@ fn the_local_environments_database_access_says_it_needs_no_seal() {
     let keys = check("block-keys", Seal::Encrypted, 1, 1);
     assert_eq!(found_on(&keys, true), found(&keys), "what the local environment seals says so");
 }
+
+/// K5 (TESTREVIEW27): no check is no evidence: the line is unknown, never "everything
+/// encrypted" as `summary(&[])` was.
+#[test]
+fn no_checks_is_unknown_not_done() {
+    crate::l10n::in_english();
+    assert_eq!(
+        summary(&[]).state,
+        StepState::Unknown,
+        "K5: no encryption check reads as done"
+    );
+}

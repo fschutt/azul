@@ -942,16 +942,46 @@ pub fn drive(
     if !lines.is_empty() {
         events.push(JobEvent::Lines(lines));
     }
-    events.push(JobEvent::Done(Box::new(JobDone {
-        exit: if cancelled || panicked { None } else { exit },
-        stdout,
-        stderr_tail: tail.lines(),
-        millis: elapsed(started),
+    let ran = Ran {
+        exit,
+        answer,
+        panicked,
         cancelled,
-        spawn_error: (panicked && !cancelled).then(|| "azctl panicked".to_string()),
-        answer: if cancelled { None } else { answer },
-    })));
+    };
+    events.push(JobEvent::Done(Box::new(ran.done(
+        stdout,
+        tail.lines(),
+        elapsed(started),
+    ))));
     let _ = deliver(events);
+}
+
+/// How the command of a job ended, before it is a [`JobDone`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ran {
+    /// The command's exit code; none when it did not end (given up after a cancel).
+    pub exit: Option<i32>,
+    pub answer: Option<Result<Answer, azctl::api::Failure>>,
+    pub panicked: bool,
+    /// The window asked the job to stop.
+    pub cancelled: bool,
+}
+
+impl Ran {
+    /// The job's end. A command that ended keeps its exit code and its answer, cancelled or not
+    /// (K6): a `block order --yes` that went through before the cancel reached it has ordered,
+    /// and the window must show that, never "cancelled, no exit code".
+    pub fn done(self, stdout: String, stderr_tail: Vec<String>, millis: u64) -> JobDone {
+        JobDone {
+            exit: if self.panicked { None } else { self.exit },
+            stdout,
+            stderr_tail,
+            millis,
+            cancelled: self.cancelled,
+            spawn_error: (self.panicked && !self.cancelled).then(|| "azctl panicked".to_string()),
+            answer: self.answer,
+        }
+    }
 }
 
 // ==== the job thread (azul types from here on) ====

@@ -123,14 +123,51 @@ fn a_streaming_job_hands_its_stdout_over_as_lines() {
     assert!(done_of(&events).stdout.is_empty(), "a stream keeps no whole stdout");
 }
 
-/// Cancel sets the run's flag: the command stops, the job ends cancelled, with no exit code.
+/// Cancel sets the run's flag: the command stops and the job ends cancelled.
 #[test]
-fn a_cancelled_job_ends_cancelled_without_an_exit_code() {
+fn a_cancelled_job_ends_cancelled() {
     let cancel = Arc::new(AtomicBool::new(true));
     let events = job(&["--json", "config", "show"], &cancel, false);
     let done = done_of(&events);
     assert!(done.cancelled, "{done:?}");
-    assert_eq!(done.exit, None);
+}
+
+/// K6 (TESTREVIEW27): a command that ended keeps its exit code and its answer although the
+/// window asked to cancel meanwhile: a `block order --yes` that went through has ordered. Before
+/// the fix the cancel flag threw both away, and the window showed "cancelled" for an order made.
+#[test]
+fn a_cancel_after_the_command_ended_keeps_its_exit_and_answer() {
+    let failure = azctl::api::Failure {
+        kind: "unavailable".into(),
+        message: "ordered, then the window went".into(),
+        completed: vec!["server ordered".into()],
+        next: None,
+        peer: None,
+        address: None,
+    };
+    let ran = Ran {
+        exit: Some(0),
+        answer: Some(Err(failure.clone())),
+        panicked: false,
+        cancelled: true,
+    };
+    let done = ran.done(String::new(), Vec::new(), 10);
+    assert!(done.cancelled, "the cancel is still told");
+    assert_eq!(done.exit, Some(0), "K6: the exit code of a command that ended was dropped");
+    assert_eq!(
+        done.answer,
+        Some(Err(failure)),
+        "K6: the answer of a command that ended was dropped"
+    );
+    // a command given up after a cancel has no exit code to keep
+    let given_up = Ran {
+        exit: None,
+        answer: None,
+        panicked: false,
+        cancelled: true,
+    }
+    .done(String::new(), Vec::new(), 10);
+    assert_eq!((given_up.exit, given_up.answer), (None, None));
 }
 
 /// The window going away cancels the job the same way.

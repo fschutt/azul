@@ -502,6 +502,39 @@ fn the_watch_waits_for_every_server_to_report_the_applied_epoch() {
     assert!(!still_watching(&look(5, None), None));
 }
 
+/// K5 (TESTREVIEW27): the moves of an applied version stay watched while whether it settled is
+/// unknown (`settled: None`) or a server did not answer. Before the fix `settled != Some(false)`
+/// took an unknown state as settled, and watching stopped while a server was silent.
+#[test]
+fn a_server_that_did_not_answer_keeps_the_moves_watched() {
+    let look = |settled: Option<bool>, error: Option<&str>| RebalanceView {
+        doc: RebalanceDoc {
+            state: MoveState::Idle,
+            map_epoch: Some(5),
+            settled,
+            nodes: vec![azctl::api::NodeFill {
+                name: "ams1-s2".into(),
+                error: error.map(String::from),
+                ..Default::default()
+            }],
+            ..RebalanceDoc::default()
+        },
+        ..RebalanceView::default()
+    };
+    assert!(
+        !still_watching(&look(Some(true), None), Some(5)),
+        "setup: settled and every server answered"
+    );
+    assert!(
+        still_watching(&look(None, None), Some(5)),
+        "K5: an unknown settled state stops the watch"
+    );
+    assert!(
+        still_watching(&look(Some(true), Some("no answer within 10 s")), Some(5)),
+        "K5: a silent server stops the watch"
+    );
+}
+
 #[test]
 fn the_editor_and_its_moves_are_fetched_as_typed_calls() {
     let keys: Vec<String> = fetches().into_iter().map(|f| f.key).collect();

@@ -163,7 +163,8 @@ pub fn summary(checks: &[EncryptionCheck]) -> StepStatus {
     if !open.is_empty() {
         return StepStatus::to_do(t_args("azctl-setup-enc-todo", &[("names", Arg::from(open.join(", ")))]));
     }
-    if checks.iter().any(|c| c.state == Seal::Unknown) {
+    // K5: no check at all verifies nothing ("everything encrypted" for an empty list)
+    if checks.is_empty() || checks.iter().any(|c| c.state == Seal::Unknown) {
         return StepStatus::unknown(t("azctl-setup-enc-unknown"));
     }
     StepStatus::done(t("azctl-setup-enc-done"))
