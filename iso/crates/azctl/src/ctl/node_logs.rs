@@ -8,6 +8,7 @@ use std::time::Duration;
 use azinit::util::logrec::{Level, Record};
 use azlin_proto::args;
 use azlin_proto::control::Node;
+use azlin_proto::hrana::{Client, HttpPost, Value};
 use serde::Serialize;
 use serde_json::json;
 
@@ -129,28 +130,71 @@ async fn newest_boot(ctl: &Ctl, node_id: i64) -> anyhow::Result<Option<String>> 
     Ok(rows.first().and_then(|r| text(r, "boot_id")))
 }
 
-/// Chunks of `boot` whose last line is after `after` and whose last line is not older than
-/// `since` (unix seconds), in order: (last line, NDJSON).
-async fn chunks_after(
-    ctl: &Ctl,
+/// Chunks listed per page at most; [`chunks_after`] reads as many of them as fit
+/// [`azlin_proto::backup::PAGE_BYTES`].
+const PAGE_CHUNKS: usize = 400;
+
+/// Chunks of `boot` whose last line is after `after` and, with `since`, not older than `since`
+/// seconds by the control database's clock (the node stamps `last_at`; this computer's clock is
+/// not read), in order: (last line, NDJSON). A page is cut by bytes (ARCH27 K8-14): a chunk holds
+/// up to 48 KiB of NDJSON, and a page of 400 was about 20 MB of JSON, over sqld's 10 MB answer,
+/// so `node logs` failed for every busy node. The chunks' sizes are listed first, then as many
+/// of them are read as fit the page.
+async fn chunks_after<H: HttpPost>(
+    db: &Client<H>,
     node_id: i64,
     boot: &str,
     after: u64,
-    since: i64,
+    since: Option<i64>,
 ) -> anyhow::Result<Vec<(u64, String)>> {
-    let rows = ctl
-        .rows(
-            "select last_seq, lines from node_logs where node_id = ? and boot_id = ? and last_seq > ? and last_at >= ? \
-             order by seq limit 400",
-            args![node_id, boot, after as i64, since],
+    let window = match since {
+        Some(_) => format!(" and last_at >= {} - ?", azlin_proto::control::DB_NOW_SQL),
+        None => String::new(),
+    };
+    let after = i64::try_from(after).unwrap_or(i64::MAX);
+    let with_window = |mut a: Vec<Value>| {
+        if let Some(s) = since {
+            a.push(Value::Integer(s.max(0)));
+        }
+        a
+    };
+    let listed = db
+        .query(
+            &format!(
+                "select last_seq, length(cast(lines as blob)) as n from node_logs \
+                 where node_id = ? and boot_id = ? and last_seq > ?{window} order by seq limit {PAGE_CHUNKS}"
+            ),
+            with_window(args![node_id, boot, after]),
+        )
+        .await?;
+    let sizes: Vec<(i64, u64)> = listed
+        .iter()
+        .map(|r| (r.i64("last_seq"), u64::try_from(r.i64("n")).unwrap_or(0)))
+        .collect();
+    let bytes: Vec<u64> = sizes.iter().map(|(_, n)| *n).collect();
+    let take = azlin_proto::backup::rows_in_page(&bytes, 2);
+    let Some(upto) = take
+        .checked_sub(1)
+        .and_then(|i| sizes.get(i))
+        .map(|(s, _)| *s)
+    else {
+        return Ok(Vec::new());
+    };
+    let rows = db
+        .query(
+            &format!(
+                "select last_seq, lines from node_logs \
+                 where node_id = ? and boot_id = ? and last_seq > ? and last_seq <= ?{window} order by seq"
+            ),
+            with_window(args![node_id, boot, after, upto]),
         )
         .await?;
     Ok(rows
         .iter()
         .map(|r| {
             (
-                int(r, "last_seq").max(0) as u64,
-                r.get("lines").cloned().unwrap_or_default(),
+                u64::try_from(r.i64("last_seq")).unwrap_or(0),
+                r.str("lines"),
             )
         })
         .collect())
@@ -159,18 +203,19 @@ async fn chunks_after(
 /// At most this many lines are read for one document.
 const MAX_LINES: usize = 100_000;
 
-/// `boot`'s lines after `after`, all pages: the last line read and the lines.
-async fn read_lines(
-    ctl: &Ctl,
+/// `boot`'s lines after `after` (and within the last `since` seconds, by the control database's
+/// clock), all pages: the last line read and the lines.
+async fn read_lines<H: HttpPost>(
+    db: &Client<H>,
     node_id: i64,
     boot: &str,
     mut after: u64,
-    since: i64,
+    since: Option<i64>,
     min: Option<Level>,
 ) -> anyhow::Result<(u64, Vec<LogLine>)> {
     let mut lines = Vec::new();
     loop {
-        let page = chunks_after(ctl, node_id, boot, after, since).await?;
+        let page = chunks_after(db, node_id, boot, after, since).await?;
         let Some(last) = page.last().map(|(s, _)| *s) else {
             break;
         };
@@ -248,14 +293,13 @@ pub async fn run(
         let doc = json!({"node": node.name, "node_id": node.id, "boots": boots});
         return out::emit(&doc, |_| boots_text(&node.name, &boots));
     }
-    let since_at = since.map(|s| azinit::util::now() - s.max(0)).unwrap_or(0);
     let Some(mut boot_id) = newest_boot(ctl, node.id).await? else {
         let doc = json!({"node": node.name, "node_id": node.id, "boot_id": null, "lines": []});
         return out::emit(&doc, |_| {
             format!("{}: no log lines in Turso yet\n", node.name)
         });
     };
-    let (mut after, lines) = read_lines(ctl, node.id, &boot_id, 0, since_at, min).await?;
+    let (mut after, lines) = read_lines(&ctl.client, node.id, &boot_id, 0, since, min).await?;
     let skip = lines.len().saturating_sub(limit);
     let lines: Vec<LogLine> = lines.into_iter().skip(skip).collect();
     if !follow {
@@ -288,7 +332,7 @@ pub async fn run(
                 after = 0;
             }
         }
-        let (last, new) = read_lines(ctl, node.id, &boot_id, after, 0, min).await?;
+        let (last, new) = read_lines(&ctl.client, node.id, &boot_id, after, None, min).await?;
         after = last;
         for l in &new {
             show_line(&node.name, node.id, &boot_id, l)?;
@@ -420,5 +464,92 @@ mod tests {
         assert_eq!(resolve_node(&nodes, "n12").map(|n| n.id), Some(12));
         assert_eq!(resolve_node(&nodes, "1").map(|n| n.id), Some(1));
         assert_eq!(resolve_node(&nodes, "n3").map(|n| n.id), None);
+    }
+
+    /// The Turso stand-in, answering as sqld does: an answer over its 10 MB limit is refused
+    /// (`--max-response-size`, [`azlin_proto::release::SQLD_MAX_RESPONSE_BYTES`]).
+    #[derive(Clone)]
+    struct Capped(std::sync::Arc<crate::localdb::Standin>);
+
+    impl HttpPost for Capped {
+        fn post_json<'a>(
+            &'a self,
+            url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let path = url.trim_start_matches("http://local");
+                let r = self.0.handle("POST", path, None, &body);
+                if r.body.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES {
+                    return Ok((500, br#"{"message":"Response is too large"}"#.to_vec()));
+                }
+                Ok((r.status, r.body))
+            })
+        }
+    }
+
+    /// ARCH27 K8-14: `node logs` read 400 chunks a page, and a chunk holds up to 48 KiB: a busy
+    /// node's page was about 20 MB of JSON, which sqld refuses (10 MB), so its logs could not be
+    /// read at all. Pages are cut by bytes now; every line comes back. `--since` is counted on
+    /// the control database's clock, not this computer's (K8 PATTERN, node_logs.rs:251).
+    #[tokio::test]
+    async fn k8_14_a_busy_node_s_logs_read_in_pages_under_sqld_s_answer_limit() {
+        let db = crate::localdb::Standin::open(None, None).unwrap();
+        let c = Client::new(Capped(std::sync::Arc::new(db)), "http://local", None);
+        c.apply_schema(super::super::control::SCHEMA_SQL)
+            .await
+            .unwrap();
+        // 300 chunks of about 48 KiB; the newer half's last line is now by the database's clock
+        let (mut seq, mut total) = (0u64, 0usize);
+        for chunk in 0..300i64 {
+            let first = seq + 1;
+            let mut text = String::new();
+            while text.len() < 48 * 1024 - 400 {
+                seq += 1;
+                text.push_str(&rec(seq, Level::Info, &"\"quoted\" ".repeat(20)));
+                text.push('\n');
+                total += 1;
+            }
+            let last_at = if chunk < 150 {
+                "0".to_string()
+            } else {
+                azlin_proto::control::DB_NOW_SQL.to_string()
+            };
+            c.execute(
+                &format!(
+                    "insert into node_logs(node_id, boot_id, seq, last_seq, at, last_at, level, lines) \
+                     values(1, 'b1', ?, ?, 0, {last_at}, 'info', ?)"
+                ),
+                args![first as i64, seq as i64, text],
+            )
+            .await
+            .unwrap();
+        }
+        // the old page: refused by the answer limit
+        assert!(
+            c.query(
+                "select last_seq, lines from node_logs where node_id = 1 order by seq limit 400",
+                vec![]
+            )
+            .await
+            .is_err(),
+            "300 chunks of 48 KiB passed the 10 MB answer limit"
+        );
+        let (last, lines) = read_lines(&c, 1, "b1", 0, None, None).await.unwrap();
+        assert_eq!(lines.len(), total, "every line, in pages");
+        assert_eq!(last, seq);
+        assert!(lines.windows(2).all(|w| w[0].seq < w[1].seq));
+        // the last minute by the database's clock: the newer half alone
+        let (_, recent) = read_lines(&c, 1, "b1", 0, Some(60), None).await.unwrap();
+        assert!(
+            !recent.is_empty() && recent.len() < total,
+            "{}",
+            recent.len()
+        );
+        let (_, after) = read_lines(&c, 1, "b1", seq, None, None).await.unwrap();
+        assert!(after.is_empty(), "nothing after the last line");
     }
 }
