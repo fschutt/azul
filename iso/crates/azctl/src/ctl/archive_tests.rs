@@ -514,9 +514,15 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
             .await
             .unwrap();
         for (id, bucket) in [("d_x", "d-x"), ("d_y", "d-y")] {
-            ctl.bucket_create(bucket, &block, 1 << 30, false, 14)
-                .await
-                .unwrap();
+            ctl.bucket_create(
+                bucket,
+                &block,
+                azlin_proto::units::ByteSize::gib(1),
+                false,
+                azlin_proto::units::Days::new(14),
+            )
+            .await
+            .unwrap();
             let lock = |_: &mut azlin_proto::control::Bucket,
                         h: &mut azlin_proto::control::Holds| {
                 h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
@@ -606,7 +612,13 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             .block_create("b1", "http://b1.test", 2, 1, "local")
             .await
             .unwrap();
-        ctl.bucket_create("d-x", &block, 1 << 30, false, 14)
+        ctl.bucket_create(
+            "d-x",
+            &block,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
             .await
             .unwrap();
         let lock = |_: &mut azlin_proto::control::Bucket, h: &mut azlin_proto::control::Holds| {

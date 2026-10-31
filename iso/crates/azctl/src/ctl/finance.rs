@@ -871,10 +871,10 @@ pub struct EvidenceDoc {
 pub fn evidence_doc(
     entries: &[Entry],
     today: Day,
-    days: i64,
+    days: azlin_proto::units::Days,
     settings: &BTreeMap<String, String>,
 ) -> EvidenceDoc {
-    let from = today.plus(-days);
+    let from = today.plus(-i64::from(days.get()));
     let sales: Vec<&Entry> = entries
         .iter()
         .filter(|e| e.kind != Kind::Reversal && within(e, from, today))
@@ -894,7 +894,7 @@ pub fn evidence_doc(
         e.scheme == Scheme::NonEu && policy_of(settings, e.country) == foreign::Policy::Block
     };
     EvidenceDoc {
-        days,
+        days: i64::from(days.get()),
         from: from.to_string(),
         sales: sales.len(),
         review: pick(&|e| e.rule.needs_review()),
@@ -1608,9 +1608,14 @@ pub async fn journal(
 }
 
 /// `finance evidence [--days 90]`.
-pub async fn evidence(ctl: &Ctl, days: i64) -> anyhow::Result<EvidenceDoc> {
+pub async fn evidence(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Result<EvidenceDoc> {
     let b = books(ctl).await?;
-    Ok(evidence_doc(&b.entries, b.today, days.max(1), &b.settings))
+    Ok(evidence_doc(
+        &b.entries,
+        b.today,
+        days.max(azlin_proto::units::Days::new(1)),
+        &b.settings,
+    ))
 }
 
 /// TEDB's standard rates on `day` (`finance rates --check`).

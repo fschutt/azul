@@ -1290,9 +1290,15 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     .await
                     .map_err(|e| e.to_string())?;
                 let quota = super::super::control::parse_size("1GB").map_err(|e| e.to_string())?;
-                ctl.bucket_create("d-revoke", &block, quota, false, 14)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                ctl.bucket_create(
+                    "d-revoke",
+                    &block,
+                    quota,
+                    false,
+                    azlin_proto::units::Days::new(14),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 dev::dev_creds_for(&cx.dev.dev, "d-revoke", "d_revoke").map_err(|e| e.to_string())
             }
             .await;
@@ -1729,9 +1735,15 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .block_by_name(&dev.block)
                         .await
                         .map_err(|e| e.to_string())?;
-                    ctl.bucket_create(&bucket, &b, 1024 * 1024, false, 14)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    ctl.bucket_create(
+                        &bucket,
+                        &b,
+                        azlin_proto::units::ByteSize::mib(1),
+                        false,
+                        azlin_proto::units::Days::new(14),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     Ok(bucket.clone())
                 })

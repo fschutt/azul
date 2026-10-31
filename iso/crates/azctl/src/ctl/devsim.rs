@@ -794,7 +794,7 @@ pub fn parse_disk_size(size: Option<&str>) -> anyhow::Result<Option<u64>> {
     };
     let bytes = super::control::parse_size(s)
         .map_err(|e| out::err(out::USAGE, format!("the size {s:?}: {e} (4GiB, 8GB)")))?;
-    Ok(Some(u64::try_from(bytes).unwrap_or(0)))
+    Ok(Some(bytes.get()))
 }
 
 /// The plan of `dev disk add --dry-run`.

@@ -310,8 +310,14 @@ pub async fn seed(env: &str, ctl: &Ctl, node: &str, now: i64) -> anyhow::Result<
         .find(|b| b.id == n.block_id)
         .ok_or_else(|| anyhow::anyhow!("the block of {node}"))?;
     let bucket = bucket_name(now);
-    ctl.bucket_create(&bucket, &block, 1 << 30, false, 14)
-        .await?;
+    ctl.bucket_create(
+        &bucket,
+        &block,
+        azlin_proto::units::ByteSize::gib(1),
+        false,
+        azlin_proto::units::Days::new(14),
+    )
+    .await?;
     say!("test bucket {bucket} on {node}'s block");
     let mut s = DrillState {
         env: env.to_string(),

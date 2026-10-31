@@ -12,6 +12,7 @@ use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::rowsig;
+use azlin_proto::units::{ByteSize, Days};
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
@@ -1294,21 +1295,21 @@ impl Ctl {
         &self,
         name: &str,
         block: &Block,
-        quota_bytes: i64,
+        quota: ByteSize,
         canary: bool,
-        retention_days: i64,
+        retention: Days,
     ) -> anyhow::Result<Bucket> {
         // signed (AZLINSEC17 fix 5): nodes refuse a bucket row no generation signed
         let master = self.token_master()?;
         let row = Bucket {
             name: name.to_string(),
             block_id: block.id,
-            quota_bytes,
+            quota_bytes: quota_column(quota)?,
             read_only: false,
             canary,
             created_at: now(),
             deleted_at: None,
-            retention_days,
+            retention_days: i64::from(retention.get()),
             lockdown_until: None,
             ban_until: None,
             read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
@@ -1329,9 +1330,11 @@ impl Ctl {
         name: &str,
         read_only: Option<bool>,
         canary: Option<bool>,
-        quota_bytes: Option<i64>,
-        retention_days: Option<i64>,
+        quota: Option<ByteSize>,
+        retention: Option<Days>,
     ) -> anyhow::Result<()> {
+        let quota_bytes = quota.map(quota_column).transpose()?;
+        let retention_days = retention.map(|d| i64::from(d.get()));
         self.bucket_change(name, |b, holds| {
             if let Some(v) = read_only {
                 // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
@@ -1774,27 +1777,22 @@ pub fn parse_layout(s: &str) -> anyhow::Result<(u32, u32)> {
     Ok((k.parse()?, m.parse()?))
 }
 
-/// `100GB`, `1TB`, `12TiB`, `500MB`, or plain bytes.
-pub fn parse_size(s: &str) -> anyhow::Result<i64> {
-    let s = s.trim();
-    let idx = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(s.len());
-    let (num, unit) = s.split_at(idx);
-    let n: f64 = num.parse().map_err(|_| anyhow::anyhow!("bad size {s}"))?;
-    let mult: f64 = match unit.trim().to_ascii_uppercase().as_str() {
-        "" | "B" => 1.0,
-        "KB" => 1e3,
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "TB" => 1e12,
-        "KIB" => 1024.0,
-        "MIB" => 1024.0 * 1024.0,
-        "GIB" => 1024.0 * 1024.0 * 1024.0,
-        "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        other => anyhow::bail!("unknown size unit {other}"),
-    };
-    Ok((n * mult) as i64)
+/// `100GB`, `1TB`, `12TiB`, `500MB`, or plain bytes ([`ByteSize::parse`]): read exactly. It went
+/// through f64 (ARCH27 K8 PATTERN), so `8.2GB` was a byte short and a size past i64 became
+/// i64::MAX.
+pub fn parse_size(s: &str) -> anyhow::Result<ByteSize> {
+    ByteSize::parse(s).map_err(anyhow::Error::msg)
+}
+
+/// A bucket quota as the control database keeps it (an SQL integer): one past i64 is refused,
+/// never cut.
+pub fn quota_column(quota: ByteSize) -> anyhow::Result<i64> {
+    i64::try_from(quota.get()).map_err(|_| {
+        anyhow::anyhow!(
+            "a quota of {} is more than the control database counts",
+            quota.iec()
+        )
+    })
 }
 
 #[cfg(test)]

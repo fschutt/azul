@@ -233,7 +233,12 @@ fn the_evidence_document_lists_what_needs_review_the_conflicts_and_blocked_sales
     ];
     drafts.sort_by_key(|e| e.day);
     let entries = chain(drafts);
-    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &settings(&[]));
+    let doc = evidence_doc(
+        &entries,
+        d("2026-10-10"),
+        azlin_proto::units::Days::new(90),
+        &settings(&[]),
+    );
     assert_eq!(doc.from, "2026-07-12");
     assert_eq!(doc.sales, 4, "the January sale is older than 90 days");
     let review: Vec<&str> = doc.review.iter().map(|e| e.evidence.as_str()).collect();
@@ -245,7 +250,12 @@ fn the_evidence_document_lists_what_needs_review_the_conflicts_and_blocked_sales
     );
     assert_eq!(doc.rules.get("two_items"), Some(&3));
     let blocking = settings(&[("policy:GB", "block")]);
-    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &blocking);
+    let doc = evidence_doc(
+        &entries,
+        d("2026-10-10"),
+        azlin_proto::units::Days::new(90),
+        &blocking,
+    );
     let blocked: Vec<&str> = doc.blocked.iter().map(|e| e.country.as_str()).collect();
     assert_eq!(blocked, vec!["GB"], "the UK blocked by the operator");
 }

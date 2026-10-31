@@ -1034,13 +1034,31 @@ async fn up_inner(
     }
     // test drives: one normal, one canary
     let quota = control::parse_size("100GB")?;
-    ctl.bucket_create("d-devtest", &block, quota, false, 14)
-        .await?;
-    ctl.bucket_create("d-devcanary", &block, quota, true, 14)
-        .await?;
+    ctl.bucket_create(
+        "d-devtest",
+        &block,
+        quota,
+        false,
+        azlin_proto::units::Days::new(14),
+    )
+    .await?;
+    ctl.bucket_create(
+        "d-devcanary",
+        &block,
+        quota,
+        true,
+        azlin_proto::units::Days::new(14),
+    )
+    .await?;
     // the ops bucket: the leader's event archives (§7.8)
-    ctl.bucket_create("azlin-ops", &block, quota, false, 365)
-        .await?;
+    ctl.bucket_create(
+        "azlin-ops",
+        &block,
+        quota,
+        false,
+        azlin_proto::units::Days::new(365),
+    )
+    .await?;
 
     let token_url = format!("http://127.0.0.1:{}", port(TOKEN_PORT));
     let mut dev = DevJson {

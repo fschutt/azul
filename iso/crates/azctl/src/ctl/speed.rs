@@ -104,7 +104,13 @@ async fn sites(
                     .any(|x| x.name == name && x.deleted_at.is_none());
                 if !exists {
                     ops.ctl
-                        .bucket_create(&name, &b, 10_000_000_000, false, 14)
+                        .bucket_create(
+                            &name,
+                            &b,
+                            azlin_proto::units::ByteSize::gb(10),
+                            false,
+                            azlin_proto::units::Days::new(14),
+                        )
                         .await?;
                     say!("created the test bucket {name} on {}", b.name);
                     // the nodes learn the new bucket on their next poll

@@ -53,7 +53,13 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
         let stays = added[0].1.clone();
         let gone = added[1].0.clone();
         let bucket = ctl
-            .bucket_create("bk1", &block, 1 << 30, false, 14)
+            .bucket_create(
+                "bk1",
+                &block,
+                azlin_proto::units::ByteSize::gib(1),
+                false,
+                azlin_proto::units::Days::new(14),
+            )
             .await
             .unwrap();
         let (akid, secret) = ctl
@@ -209,7 +215,13 @@ async fn one_block(ctl: &Ctl) -> (Block, BoxKey, Node, Bucket) {
         .await
         .unwrap();
     let bucket = ctl
-        .bucket_create("bk1", &block, 1 << 30, false, 14)
+        .bucket_create(
+            "bk1",
+            &block,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
         .await
         .unwrap();
     (block, key, node, bucket)

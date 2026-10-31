@@ -1063,7 +1063,11 @@ fn rows(cols: &[&str], data: Vec<Vec<azlin_proto::hrana::Value>>) -> azlin_proto
 #[test]
 fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
     use azlin_proto::hrana::Value;
-    let q = super::audit::audit_query(30, Some("rollout_"), 10_000_000);
+    let q = super::audit::audit_query(
+        azlin_proto::units::Days::new(30),
+        Some("rollout_"),
+        10_000_000,
+    );
     assert_eq!(
         q.sql,
         "select id, at, actor, action, detail, key_id, prev_hash, hash, sig from rollout_log where at >= ? and action like ? escape '\\' order by at desc, id desc limit 1001"
@@ -1074,7 +1078,7 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
         Value::from("rollout\\_%"),
         "the prefix taken literally"
     );
-    let all = super::audit::audit_query(7, None, 1_000_000);
+    let all = super::audit::audit_query(azlin_proto::units::Days::new(7), None, 1_000_000);
     assert!(!all.sql.contains("like"), "{}", all.sql);
     let r = rows(
         &["id", "at", "actor", "action", "detail"],

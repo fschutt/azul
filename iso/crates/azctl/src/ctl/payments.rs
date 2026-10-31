@@ -182,10 +182,12 @@ pub async fn list_doc(
     ctl: &Ctl,
     all: bool,
     kind: Option<&str>,
-    days: i64,
+    days: azlin_proto::units::Days,
 ) -> anyhow::Result<ListDoc> {
     // from the start of the window's first day: `at` is a day's start (D37)
-    let since = azlin_proto::time::day_start(now() - days.max(1) * 86_400);
+    let since = azlin_proto::time::day_start(
+        now().saturating_sub(days.max(azlin_proto::units::Days::new(1)).secs().to_i64()),
+    );
     let filter = match (kind, all) {
         (Some(_), _) => " and pe.kind = ?",
         (None, true) => "",
@@ -204,7 +206,7 @@ pub async fn list_doc(
     Ok(ListDoc {
         all,
         kind: kind.map(String::from),
-        days,
+        days: i64::from(days.get()),
         events,
         summary,
     })

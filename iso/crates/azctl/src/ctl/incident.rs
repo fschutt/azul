@@ -618,8 +618,8 @@ pub struct ClientErrorRow {
 }
 
 /// `incident list [--days 7]`: what happened to customers lately, newest first.
-pub async fn list_doc(ctl: &Ctl, days: i64) -> anyhow::Result<ListDoc> {
-    let since = now() - days.max(1) * 86_400;
+pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Result<ListDoc> {
+    let since = now().saturating_sub(days.max(azlin_proto::units::Days::new(1)).secs().to_i64());
     let lockdowns = ctl
         .rows(
             "select drive, at, action, authorized_by, detail from lockdown_log where at >= ? order by at desc limit 200",
@@ -653,7 +653,7 @@ pub async fn list_doc(ctl: &Ctl, days: i64) -> anyhow::Result<ListDoc> {
         .await
         .unwrap_or_default();
     Ok(ListDoc {
-        days,
+        days: i64::from(days.get()),
         lockdowns: lockdowns
             .iter()
             .map(|r| DriveLockdownRow {
@@ -1111,9 +1111,15 @@ mod revoke_tests {
             .block_create("b1", "http://b1.test", 2, 1, "local")
             .await
             .unwrap();
-        ctl.bucket_create("d-x", &block, 1 << 30, false, 14)
-            .await
-            .unwrap();
+        ctl.bucket_create(
+            "d-x",
+            &block,
+            azlin_proto::units::ByteSize::gib(1),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
         let block_id: i64 = ctl
             .client
             .query("select block_id from buckets where name = 'd-x'", vec![])

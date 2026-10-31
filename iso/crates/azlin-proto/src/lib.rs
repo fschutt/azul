@@ -74,6 +74,7 @@ pub mod share;
 pub mod sigv4;
 pub mod stmts;
 pub mod time;
+pub mod units;
 pub mod usage;
 pub mod voucher;
 pub mod watcher;
@@ -120,6 +121,9 @@ mod stmts_tests;
 #[cfg(test)]
 #[path = "tests/time_twins_tests.rs"]
 mod time_twins_tests;
+#[cfg(test)]
+#[path = "tests/units_gate_tests.rs"]
+mod units_gate_tests;
 #[cfg(test)]
 #[path = "tests/usage_tests.rs"]
 mod usage_tests;

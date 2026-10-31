@@ -217,9 +217,15 @@ async fn bucket(ctl: &Ctl) {
         .block_create("b1", "http://b1.test", 2, 1, "local")
         .await
         .unwrap();
-    ctl.bucket_create("d-x", &block, 1 << 30, false, 14)
-        .await
-        .unwrap();
+    ctl.bucket_create(
+        "d-x",
+        &block,
+        azlin_proto::units::ByteSize::gib(1),
+        false,
+        azlin_proto::units::Days::new(14),
+    )
+    .await
+    .unwrap();
 }
 
 /// ARCH27 K1-1: an operator's freeze (`bucket set --read-only true`) is lifted by the operator
@@ -296,9 +302,15 @@ fn rf5_two_bucket_writers_at_once_keep_both_changes() {
             .unwrap();
         let (_, stale) = seen.change(&m, |b, _| b.lockdown_until = Some(99)).unwrap();
         // writer B changes the row meanwhile
-        ctl.bucket_set("d-x", None, None, Some(5 << 30), None)
-            .await
-            .unwrap();
+        ctl.bucket_set(
+            "d-x",
+            None,
+            None,
+            Some(azlin_proto::units::ByteSize::gib(5)),
+            None,
+        )
+        .await
+        .unwrap();
         let mut tx = Tx::new();
         tx.cas(stale, "bucket changed");
         let refused = ctl.client.commit(&tx).await;

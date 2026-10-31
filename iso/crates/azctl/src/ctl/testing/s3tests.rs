@@ -50,8 +50,14 @@ async fn wildcard_keys(ctl: &Ctl, d: &DevJson) -> anyhow::Result<[(String, Strin
     {
         Some(b) => b,
         None => {
-            ctl.bucket_create("*", &block, 1_000_000_000_000, false, 14)
-                .await?
+            ctl.bucket_create(
+                "*",
+                &block,
+                azlin_proto::units::ByteSize::tb(1),
+                false,
+                azlin_proto::units::Days::new(14),
+            )
+            .await?
         }
     };
     let mut out = Vec::new();

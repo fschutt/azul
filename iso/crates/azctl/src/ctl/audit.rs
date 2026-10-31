@@ -219,8 +219,8 @@ const COLUMNS: &str = "id, at, actor, action, detail, key_id, prev_hash, hash, s
 
 /// The query of the last `days` days (one more row than [`AUDIT_CAP`], to know it was cut),
 /// only actions starting with `action` when given.
-pub fn audit_query(days: i64, action: Option<&str>, now: i64) -> Stmt {
-    let since = now.saturating_sub(days.max(0).saturating_mul(86_400));
+pub fn audit_query(days: azlin_proto::units::Days, action: Option<&str>, now: i64) -> Stmt {
+    let since = now.saturating_sub(days.secs().to_i64());
     let limit = AUDIT_CAP + 1;
     match action.map(str::trim).filter(|a| !a.is_empty()) {
         Some(prefix) => Stmt::new(
@@ -283,7 +283,11 @@ pub fn audit_doc(
 }
 
 /// `azctl audit`.
-pub async fn audit(ctl: &Ctl, days: i64, action: Option<&str>) -> anyhow::Result<AuditDoc> {
+pub async fn audit(
+    ctl: &Ctl,
+    days: azlin_proto::units::Days,
+    action: Option<&str>,
+) -> anyhow::Result<AuditDoc> {
     let q = audit_query(days, action, azinit::util::now());
     let k = Stmt::new("select key_id, pubkey from operator_keys", vec![]);
     let mut r = ctl.client.execute_many(&[q, k]).await?;
@@ -294,7 +298,7 @@ pub async fn audit(ctl: &Ctl, days: i64, action: Option<&str>) -> anyhow::Result
         .map(|row| (row.str("key_id"), row.str("pubkey")))
         .collect();
     let rows = r.pop().unwrap_or_default();
-    Ok(audit_doc(&rows, days, action, &keys))
+    Ok(audit_doc(&rows, i64::from(days.get()), action, &keys))
 }
 
 pub fn audit_text(d: &AuditDoc) -> String {

@@ -141,16 +141,28 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
             ctl.seal_block_secrets(b, &master, false).await.unwrap();
         }
         let first = ctl
-            .bucket_create("bk1", &b1, 1 << 30, false, 14)
+            .bucket_create(
+                "bk1",
+                &b1,
+                azlin_proto::units::ByteSize::gib(1),
+                false,
+                azlin_proto::units::Days::new(14),
+            )
             .await
             .unwrap();
         let (akid, secret) = ctl
             .key_create(&first, &b1, Perms::Rw, 86_400)
             .await
             .unwrap();
-        ctl.bucket_create("bk2", &b2, 2 << 30, false, 14)
-            .await
-            .unwrap();
+        ctl.bucket_create(
+            "bk2",
+            &b2,
+            azlin_proto::units::ByteSize::gib(2),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await
+        .unwrap();
         let key = MapKey::generate(0);
 
         // a map of the first block's servers alone: n1 holds its own block's buckets only

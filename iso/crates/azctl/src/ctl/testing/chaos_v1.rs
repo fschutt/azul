@@ -5355,7 +5355,8 @@ async fn quota_bucket(r: &Run<'_>, quota: i64) -> Result<azlin_proto::s3req::S3C
         .block_by_name(&dev.block)
         .await
         .map_err(|e| e.to_string())?;
-    ctl.bucket_create(&bucket, &b, quota, false, 14)
+    let quota = azlin_proto::units::ByteSize::from_i64(quota).ok_or("a negative quota")?;
+    ctl.bucket_create(&bucket, &b, quota, false, azlin_proto::units::Days::new(14))
         .await
         .map_err(|e| e.to_string())?;
     // the nodes learn of the bucket on their next poll

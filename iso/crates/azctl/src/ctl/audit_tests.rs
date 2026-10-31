@@ -177,7 +177,9 @@ fn ctl_writes_a_chained_signed_trail_the_database_will_not_change() {
         ctl.rollout_log("ctl", "creds", Some("b1 d1 rw"))
             .await
             .unwrap();
-        let d = audit(&ctl, 1, None).await.unwrap();
+        let d = audit(&ctl, azlin_proto::units::Days::new(1), None)
+            .await
+            .unwrap();
         assert_eq!(d.chain, "ok", "{d:?}");
         assert_eq!(d.entries.len(), 2);
         assert!(d.entries[0].actor.starts_with("ctl:"), "{:?}", d.entries[0]);

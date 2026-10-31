@@ -73,9 +73,15 @@ pub async fn run(t: &Target) -> Vec<Suite> {
     setup
         .run("bucket d-overflow on b2", || async {
             let b = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
-            ctl.bucket_create(&bucket, &b, 100_000_000_000, false, 14)
-                .await
-                .map_err(|e| e.to_string())?;
+            ctl.bucket_create(
+                &bucket,
+                &b,
+                azlin_proto::units::ByteSize::gb(100),
+                false,
+                azlin_proto::units::Days::new(14),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             tokio::time::sleep(Duration::from_secs(3)).await;
             Ok("created".into())
         })

@@ -125,6 +125,8 @@ pub(crate) mod stub_http;
 pub(crate) mod test_io;
 #[cfg(test)]
 mod trial_tests;
+#[cfg(test)]
+mod units_tests;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
@@ -421,8 +423,8 @@ pub enum Cmd {
     },
     /// The operator's actions (`rollout_log`): every one of the window, newest first.
     Audit {
-        #[arg(long, default_value_t = 30)]
-        days: i64,
+        #[arg(long, default_value = "30", value_parser = days_arg)]
+        days: azlin_proto::units::Days,
         /// Only actions starting with this (`rollout`, `drives-`, `secrets-rotate`).
         #[arg(long)]
         action: Option<String>,
@@ -1355,8 +1357,8 @@ pub enum IncidentCmd {
     /// Every drive's lockdowns, revocations, restores and token reuse of the last days, and the
     /// opt-in client error counts.
     List {
-        #[arg(long, default_value_t = 7)]
-        days: i64,
+        #[arg(long, default_value = "7", value_parser = days_arg)]
+        days: azlin_proto::units::Days,
     },
 }
 
@@ -1764,8 +1766,8 @@ pub enum PaymentsCmd {
         /// One kind: paid | declined | sepa_return | chargeback | refund.
         #[arg(long)]
         kind: Option<String>,
-        #[arg(long, default_value_t = 90)]
-        days: i64,
+        #[arg(long, default_value = "90", value_parser = days_arg)]
+        days: azlin_proto::units::Days,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
     Show { id: i64 },
@@ -2097,8 +2099,8 @@ pub enum FinanceCmd {
     },
     /// Sales whose country evidence needs a look, conflicts, sales in blocked countries.
     Evidence {
-        #[arg(long, default_value_t = 90)]
-        days: i64,
+        #[arg(long, default_value = "90", value_parser = days_arg)]
+        days: azlin_proto::units::Days,
     },
     /// The rates table, the changes to come, the sales straddling one.
     Rates {
@@ -3142,8 +3144,8 @@ pub enum BucketCmd {
         quota: String,
         #[arg(long)]
         canary: bool,
-        #[arg(long, default_value_t = 14)]
-        retention_days: i64,
+        #[arg(long, default_value = "14", value_parser = days_arg)]
+        retention_days: azlin_proto::units::Days,
     },
     List {
         #[arg(long)]
@@ -3157,8 +3159,8 @@ pub enum BucketCmd {
         canary: Option<bool>,
         #[arg(long)]
         quota: Option<String>,
-        #[arg(long)]
-        retention_days: Option<i64>,
+        #[arg(long, value_parser = days_arg)]
+        retention_days: Option<azlin_proto::units::Days>,
     },
     Delete {
         name: String,
@@ -3680,6 +3682,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 
 /// The subcommand path of a parse (`rollout status`), for the envelope.
 /// A `--since` value: `30m`, `24h`, `7d`, `90s` or plain seconds.
+/// A count of days from the command line: a whole number from 0 to 36525 (100 years). A larger
+/// one became `days * 86_400` past i64 and wrapped (ARCH27 K8 PATTERN, K8-6).
+fn days_arg(s: &str) -> Result<azlin_proto::units::Days, String> {
+    s.trim()
+        .parse::<i64>()
+        .ok()
+        .and_then(azlin_proto::units::Days::from_i64)
+        .ok_or_else(|| {
+            format!(
+                "{s}: a number of days from 0 to {}",
+                azlin_proto::units::Days::MAX.get()
+            )
+        })
+}
+
 fn duration_secs(s: &str) -> Result<i64, String> {
     azlin_proto::time::parse_duration_secs(s)
         .ok_or_else(|| format!("{s}: a duration like 30m, 24h, 7d or seconds"))
@@ -4755,7 +4772,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             "bucket {} on block {} quota {} canary {}",
                             bu.name,
                             b.name,
-                            azinit::util::human_bytes(bu.quota_bytes as u64),
+                            azlin_proto::units::ByteSize::from_i64(bu.quota_bytes)
+                                .unwrap_or_default()
+                                .iec(),
                             bu.canary
                         ),
                         json!({"bucket": bu.name, "block": b.name}),
@@ -4778,7 +4797,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}{}\n",
                                 b.name,
                                 b.block_id,
-                                azinit::util::human_bytes(b.quota_bytes as u64),
+                                azlin_proto::units::ByteSize::from_i64(b.quota_bytes)
+                                    .unwrap_or_default()
+                                    .iec(),
                                 b.read_only,
                                 b.canary,
                                 b.retention_days,
@@ -5268,7 +5289,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     faults: !no_faults,
                     faults_per_hour,
                     heavy,
-                    budget_bytes: control::parse_size(&budget)? as u64,
+                    budget_bytes: control::parse_size(&budget)?.get(),
                 };
                 let code = test_soak(o, report, no_up, keep).await?;
                 record_suite("test-soak", &format!("{minutes} min seed {seed}"), code).await;
@@ -7057,7 +7078,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let o = verify::VerifyOpts {
                 bucket,
                 records,
-                rate_bytes: control::parse_size(&rate)? as u64,
+                rate_bytes: control::parse_size(&rate)?.get(),
                 limit,
             };
             let mut failures = 0u32;
@@ -7957,7 +7978,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let d = speed::speed(
                 &ops,
                 &speed::SpeedOpts {
-                    size: control::parse_size(&size)?.max(1) as u64,
+                    size: control::parse_size(&size)?.get().max(1),
                     count: count.max(1),
                     block,
                     bucket,
@@ -7978,7 +7999,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let d = speed::selftest(
                 &ops,
                 &speed::SelftestOpts {
-                    size: control::parse_size(&size)?.max(1) as u64,
+                    size: control::parse_size(&size)?.get().max(1),
                     block,
                     bucket,
                     nodes,

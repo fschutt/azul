@@ -372,8 +372,14 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
         .iter()
         .any(|b| b.name == bucket)
     {
-        ctl.bucket_create(&bucket, &block, 10_000_000_000, false, 14)
-            .await?;
+        ctl.bucket_create(
+            &bucket,
+            &block,
+            azlin_proto::units::ByteSize::gb(10),
+            false,
+            azlin_proto::units::Days::new(14),
+        )
+        .await?;
         tokio::time::sleep(std::time::Duration::from_secs(
             if super::env::Env::of(&ctl.env).is_dev() {
                 3
