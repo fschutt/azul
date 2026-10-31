@@ -444,20 +444,87 @@ fn startup_and_the_read_only_pages_never_unlock_and_a_signature_unlocks_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The features of a manifest's `[features]` table: name -> what it turns on (an array over
+/// one line or several; comments dropped).
+fn features_of(manifest: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let manifest = format!("\n{manifest}");
+    let Some(start) = manifest.find("\n[features]") else {
+        return out;
+    };
+    let body = &manifest[start + "\n[features]".len()..];
+    let body = body.find("\n[").map_or(body, |end| &body[..end]);
+    let mut current: Option<(String, String)> = None;
+    for line in body.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let text = match current.take() {
+            Some((name, so_far)) => (name, format!("{so_far} {line}")),
+            None => match line.split_once('=') {
+                Some((name, rest)) => (name.trim().to_string(), rest.trim().to_string()),
+                None => continue,
+            },
+        };
+        if text.1.contains(']') {
+            let items = text
+                .1
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(|i| i.trim().trim_matches('"').to_string())
+                .filter(|i| !i.is_empty())
+                .collect();
+            out.insert(text.0, items);
+        } else {
+            current = Some(text);
+        }
+    }
+    out
+}
+
+/// What `default` turns on, through every feature it names (`full = ["dev"]` behind
+/// `default = ["full"]` included).
+fn default_closure(features: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut todo = vec!["default".to_string()];
+    while let Some(f) = todo.pop() {
+        for item in features.get(&f).cloned().unwrap_or_default() {
+            if !seen.contains(&item) {
+                seen.push(item.clone());
+                todo.push(item);
+            }
+        }
+    }
+    seen
+}
+
 /// K10-1: AzCtl as shipped (`cargo build -r -p AzCtl`, no feature named) is no dev build.
 /// `default = ["dev"]` made it one: the shipped window trusted the local dev release key and the
 /// run key as release keys for image checks, approval chains and downgrade permissions.
+/// TESTREVIEW27 (runner_tests.rs:425): the whole `default` is followed, over several lines and
+/// through the features it names, not its first line only - checked on planted examples first.
 #[test]
 fn k10_1_the_shipped_build_names_no_dev_feature() {
+    for (planted, has_dev) in [
+        ("[package]\nname = \"x\"\n[features]\ndefault = [\"dev\"]\ndev = []\n", true),
+        ("[features]\ndefault = [\n  \"a\",\n  \"dev\",\n]\ndev = []\na = []\n", true),
+        ("[features]\ndefault = [\"full\"] # all of it\nfull = [\"dev\"]\ndev = [\"azctl/dev\"]\n", true),
+        ("[features]\ndefault = []\ndev = [\"azctl/dev\"]\n[dependencies]\nx = \"1\"\n", false),
+    ] {
+        let on = default_closure(&features_of(planted));
+        assert_eq!(on.iter().any(|f| f == "dev"), has_dev, "{planted:?}: {on:?}");
+    }
     let manifest = include_str!("../../Cargo.toml");
-    let features = &manifest[manifest.find("[features]").expect("a [features] table")..];
-    let default = features
-        .lines()
-        .find(|l| l.trim_start().starts_with("default"))
-        .expect("a default line");
+    let features = features_of(manifest);
+    assert!(features.contains_key("default"), "a default feature line");
+    let on = default_closure(&features);
     assert!(
-        !default.contains("dev"),
-        "AzCtl's default features name dev: {default}"
+        !on.iter().any(|f| f == "dev" || f.ends_with("/dev")),
+        "AzCtl's default features turn dev on: {on:?}"
     );
 }
 
@@ -465,10 +532,26 @@ fn k10_1_the_shipped_build_names_no_dev_feature() {
 /// built with `dev` (its only way to name azctl/dev), so the shipped build (no feature, as
 /// azctl-standalone.yml builds and tests it) neither makes nor trusts the local dev release key and
 /// the run key (`dev_build` is the cfg(feature = "dev") azctl's `trusted_pubkeys` follows). It
-/// holds and means something in both builds: no ignore.
+/// holds and means something in both builds: no ignore. TESTREVIEW27 (runner_tests.rs:444,
+/// release.rs:1014): with a dev key and a run key planted in the state directory, the shipped
+/// build trusts the compiled release keys alone (the release keys document lists the trusted ids).
 #[test]
 fn k10_1_the_linked_azctl_is_a_dev_build_exactly_when_azctl_is_built_with_dev() {
     let dir = std::env::temp_dir().join(format!("azctl-k10-1-{}", std::process::id()));
+    // the local dev release key's public half (RFC 8032's first test key) and a run key's seed,
+    // where a dev build would find them
+    let state = dir.join("dev");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("release-dev.pub"),
+        "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("release-run.key"),
+        "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+    )
+    .unwrap();
     let keys = std::sync::Arc::new(azctl::api::Keyring::new(std::sync::Arc::new(CountingKeys::default())));
     let io = azctl::Io::new(std::io::sink(), std::io::sink())
         .with_keyring(keys)
@@ -479,4 +562,14 @@ fn k10_1_the_linked_azctl_is_a_dev_build_exactly_when_azctl_is_built_with_dev() 
     let doc = azctl::api::release_keys(io, Some("trial")).expect("the release keys document");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(doc.dev_build, cfg!(feature = "dev"), "{doc:?}");
+    // the shipped build trusts only the compiled release keys: not the dev key, not the run key
+    let compiled: Vec<String> = [doc.current.clone(), doc.next.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if cfg!(feature = "dev") {
+        assert!(compiled.iter().all(|k| doc.trusted.contains(k)), "{doc:?}");
+    } else {
+        assert_eq!(doc.trusted, compiled, "the state directory's keys are trusted");
+    }
 }

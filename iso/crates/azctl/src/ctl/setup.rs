@@ -1215,6 +1215,9 @@ pub struct ReleaseKeysDoc {
     pub next: Option<String>,
     /// The production key's signer (the key store behind Touch ID) is part of this version.
     pub keychain: bool,
+    /// The ids of every key this azctl trusts as a release key: the compiled ones, and in a dev
+    /// build only, the local dev key and the run key (TESTREVIEW27 release.rs:1014).
+    pub trusted: Vec<String>,
     /// The newest approver list in the control database, when there is one.
     pub approvers: Option<ApproverList>,
     /// Why the approver lists could not be read.
@@ -1296,6 +1299,10 @@ pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
         current: compiled.first().map(|k| azlin_proto::release::key_id(k)),
         next: compiled.get(1).map(|k| azlin_proto::release::key_id(k)),
         keychain: super::relkey::KEYCHAIN_SIGNER,
+        trusted: super::release::trusted_pubkeys()
+            .iter()
+            .map(|k| azlin_proto::release::key_id(k))
+            .collect(),
         ..ReleaseKeysDoc::default()
     };
     match super::ctl_for(cfg, env).await {
