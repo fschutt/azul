@@ -255,6 +255,57 @@ fn a_smaller_tier_that_fits_is_taken_at_the_period_end() {
         sql.contains("period_until = max(coalesce(period_until, 0), ?) + ?"),
         "{sql}"
     );
+    // TESTREVIEW27 (tier_change_tests.rs:220): the new tier's quota and one month from the end
+    // of the paid period, only over the drive as it was (a 100 GB drive)
+    let args: Vec<String> = update["args"]
+        .as_array()
+        .expect("arguments")
+        .iter()
+        .map(|a| a["value"].as_str().unwrap_or("").to_string())
+        .collect();
+    let tomorrow = azlin_proto::time::day_start(near_end) + DAY;
+    assert_eq!(
+        args,
+        [
+            "50GB".to_string(),
+            (50 * GB).to_string(),
+            tomorrow.to_string(),
+            "2592000".to_string(),
+            "d_x".to_string(),
+            "100GB".to_string(),
+        ],
+        "{update}"
+    );
+}
+
+/// TESTREVIEW27 (tier_change_tests.rs:163/:220): a drive exactly as full as the smaller tier's
+/// quota moves; one byte more does not.
+#[test]
+fn a_downgrade_fits_at_exactly_its_quota_and_not_one_byte_over() {
+    let near_end = T + 26 * DAY;
+    let seed = azlin_proto::keys::Seed::generate();
+    for (held, fits) in [(50 * GB, true), (50 * GB + 1, false)] {
+        let after: Row = vec![
+            ("period_until", json!(T + 60 * DAY)),
+            ("tier", json!("50GB")),
+            ("quota_bytes", json!(50 * GB)),
+        ];
+        let mut script = answers(after);
+        script.push(node_of_block(&seed));
+        let (svc, _, _, committed) = scripted_failing(script, vec![]);
+        let mut body = token("50GB");
+        body["change_tier"] = json!(true);
+        body["usage_proof"] = usage_proof(&seed, held, near_end - 60);
+        let r = ready(svc.handle(redeem(&body), near_end));
+        if fits {
+            assert_eq!(r.status, 200, "{held}: {}", body_of(&r));
+            assert!(spent(&committed));
+        } else {
+            assert_eq!(r.status, 409, "{held}: {}", body_of(&r));
+            assert_eq!(body_of(&r)["error"], "does_not_fit", "{}", body_of(&r));
+            assert!(!spent(&committed));
+        }
+    }
 }
 
 /// A month of another tier without a change (left from a prepay bought before the drive moved)
@@ -320,4 +371,60 @@ fn a_downgrade_counts_retained_bytes_past_the_new_quota() {
     let r = ready(svc.handle(redeem(&body), near_end));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(spent(&committed));
+}
+
+/// TESTREVIEW27 (tier_change_tests.rs:100, :252): with a signed price ladder the remaining days
+/// are credited at the tiers' prices, not their sizes: 100 GB at 1.49 a month to 1 TB at 5.99
+/// credits left x 149 / 599; a tier sold only yearly is worth a twelfth of its year; a drive
+/// whose period ended is credited nothing.
+#[test]
+fn a_bigger_tier_credits_the_remaining_days_at_the_ladders_prices() {
+    use crate::price_tests::{decided, priced_answers, prices_cfg, with_price};
+    let ladder = with_price(
+        with_price(decided(1, 0), "100GB", 149, 1490),
+        "1TB",
+        599,
+        5990,
+    );
+    let mut yearly = ladder.clone();
+    if let Some(t) = yearly.tiers.iter_mut().find(|t| t.id == "1TB") {
+        t.yearly_only = true;
+        t.prices.get_mut("EUR").expect("a euro price").year_cents = 5999;
+    }
+    let change = |l: &azlin_proto::prices::Ladder, now: i64| {
+        let mut script = answers(Vec::new());
+        script.extend(priced_answers(&[(l.clone(), true)]));
+        let (svc, _, sent, committed) = scripted_failing(script, vec![]);
+        let svc = svc.with_prices(prices_cfg());
+        let mut body = token("1TB");
+        body["change_tier"] = json!(true);
+        let r = ready(svc.handle(redeem(&body), now));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        assert!(spent(&committed));
+        let sent = sent.lock().unwrap().clone();
+        let update = statement(&sent, "update drives set tier")
+            .expect("the change")
+            .clone();
+        let until: i64 = update["args"][2]["value"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .expect("the new period end");
+        (until, body_of(&r))
+    };
+    let tomorrow = azlin_proto::time::day_start(T) + DAY;
+    let left = T + 30 * DAY - tomorrow;
+    let (until, answer) = change(&ladder, T);
+    let credited = left * 149 / 599;
+    assert_eq!(until, tomorrow + credited + 30 * DAY, "{answer}");
+    assert_eq!(answer["credited_days"], json!(credited / DAY));
+    assert_ne!(credited, left / 10, "not by the sizes");
+    // 1 TB sold only yearly at 59.99: a month is 5999 / 12 = 499 cents
+    let (until, answer) = change(&yearly, T);
+    assert_eq!(until, tomorrow + left * 149 / 499 + 30 * DAY, "{answer}");
+    // the period ended ten days ago: nothing left to credit, the token's month from tomorrow
+    let later = T + 40 * DAY;
+    let (until, answer) = change(&ladder, later);
+    let tomorrow = azlin_proto::time::day_start(later) + DAY;
+    assert_eq!(until, tomorrow + 30 * DAY, "{answer}");
+    assert_eq!(answer["credited_days"], json!(0));
 }
