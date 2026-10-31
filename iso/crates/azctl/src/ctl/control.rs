@@ -1609,13 +1609,24 @@ impl Ctl {
         let who = super::drives::operator();
         let actor = if actor == "ctl" { who.as_str() } else { actor };
         let login = who.trim_start_matches("ctl:");
-        let prev = self
+        let newest = self
             .client
             .query(super::audit::NEWEST_HASH, vec![])
             .await?
             .first()
-            .map(|r| r.str("hash"))
-            .unwrap_or_default();
+            .map(|r| r.str("hash"));
+        // the chain's first row commits to the rows from before it (TESTREVIEW27
+        // audit_tests.rs:149)
+        let prev = match newest {
+            Some(h) => h,
+            None => {
+                let before = self
+                    .client
+                    .query(super::audit::PRE_CHAIN_ROWS, vec![])
+                    .await?;
+                super::audit::pre_chain_digest(&super::audit::chain_rows(&before))
+            }
+        };
         let stmts = super::audit::append_stmts(&key, login, &prev, now(), actor, action, detail);
         self.client.transaction(&stmts).await?;
         Ok(())

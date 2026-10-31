@@ -14,9 +14,17 @@ fn key(n: u8) -> AuditKey {
 
 /// Rows as `append_stmts` writes them, one after the other, signed by `k`.
 fn chain(k: &AuditKey, actions: &[&str]) -> Vec<ChainRow> {
+    chain_from(k, "", actions)
+}
+
+/// [`chain`], its first row following `first` (a chain's start: '' or a `pre:` digest).
+fn chain_from(k: &AuditKey, first: &str, actions: &[&str]) -> Vec<ChainRow> {
     let mut out: Vec<ChainRow> = Vec::new();
     for (i, action) in actions.iter().enumerate() {
-        let prev = out.last().and_then(|r| r.hash.clone()).unwrap_or_default();
+        let prev = out
+            .last()
+            .and_then(|r| r.hash.clone())
+            .unwrap_or_else(|| first.to_string());
         let stmts = append_stmts(k, "felix", &prev, 100 + i as i64, "ctl:felix", action, None);
         let a = &stmts[1].args;
         let text = |v: &Value| match v {
@@ -166,6 +174,101 @@ fn an_unsigned_row_newer_than_the_first_signed_one_breaks_the_chain() {
     }
     let e = check_chain(&rows, &keys(&k)).unwrap_err();
     assert!(e.contains("row 1"), "{e}");
+}
+
+/// An unsigned row of the trail from before the chain.
+fn unsigned(id: i64, at: i64, action: &str) -> ChainRow {
+    ChainRow {
+        id,
+        at,
+        actor: "ctl".into(),
+        action: action.into(),
+        detail: None,
+        key_id: None,
+        prev_hash: None,
+        hash: None,
+        sig: None,
+    }
+}
+
+/// TESTREVIEW27 (audit_tests.rs:149): the database writer controls `at`, so an unsigned row
+/// slipped in with a low id and stamped before the chain began passed the chain check as one
+/// from before it. The chain's first row now commits to the rows from before it: one slipped
+/// in, changed or removed breaks the start, while the old check still passes it.
+#[test]
+fn a_backdated_unsigned_row_breaks_the_chain() {
+    let k = key(1);
+    let before = vec![unsigned(1, 10, "rollout"), unsigned(2, 20, "rollout")];
+    let start = pre_chain_digest(&before);
+    assert!(start.starts_with(PRE_CHAIN), "{start}");
+    let mut rows = before.clone();
+    for mut r in chain_from(&k, &start, &["a", "b"]) {
+        r.id += 2;
+        rows.push(r);
+    }
+    assert_eq!(check_chain(&rows, &keys(&k)), Ok(()));
+    assert_eq!(check_pre_chain(&rows), Ok(()));
+    // slipped in later, with a free low id and a time before the chain
+    let mut slipped = rows.clone();
+    slipped.push(unsigned(0, 5, "rollout"));
+    assert_eq!(
+        check_chain(&slipped, &keys(&k)),
+        Ok(()),
+        "what the time rule alone lets through"
+    );
+    let e = check_pre_chain(&slipped).unwrap_err();
+    assert!(e.contains("row 3") && e.contains("commit"), "{e}");
+    // changed or removed
+    let mut changed = rows.clone();
+    changed[1].action = "drives-ban".into();
+    assert!(check_pre_chain(&changed).is_err(), "a row from before changed");
+    let removed: Vec<ChainRow> = rows.iter().filter(|r| r.id != 1).cloned().collect();
+    assert!(check_pre_chain(&removed).is_err(), "a row from before removed");
+    // a second start slipped in
+    let mut twice = rows.clone();
+    let mut other = chain_from(&k, &pre_chain_digest(&[]), &["x"]);
+    other[0].id = 9;
+    twice.extend(other);
+    assert!(check_pre_chain(&twice).unwrap_err().contains("each start a chain"));
+    // a chain begun before the digest (its first prev empty) has nothing to check
+    assert_eq!(check_pre_chain(&chain(&k, &["a"])), Ok(()));
+}
+
+/// The same through azctl on the stand-in database: the chain's first row commits to the rows
+/// written before it, `azctl audit` says ok, and a backdated unsigned row inserted afterwards
+/// makes it say where the start breaks, whatever the window.
+#[test]
+fn ctl_s_chain_start_commits_to_the_rows_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        for sql in [
+            "insert into rollout_log(id, at, actor, action) values(5, 100, 'ctl', 'rollout')",
+            "insert into rollout_log(id, at, actor, action) values(6, 200, 'ctl', 'rollout')",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        ctl.rollout_log("ctl", "node-add", None).await.unwrap();
+        ctl.rollout_log("ctl", "creds", None).await.unwrap();
+        let first = ctl
+            .client
+            .query("select prev_hash from rollout_log where hash is not null order by id limit 1", vec![])
+            .await
+            .unwrap();
+        let prev = first.first().map(|r| r.str("prev_hash")).unwrap_or_default();
+        assert!(prev.starts_with(PRE_CHAIN), "{prev}");
+        let day = azlin_proto::units::Days::new(1);
+        assert_eq!(audit(&ctl, day, None).await.unwrap().chain, "ok");
+        ctl.client
+            .execute(
+                "insert into rollout_log(id, at, actor, action) values(1, 50, 'ctl', 'drives-unban')",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let d = audit(&ctl, day, None).await.unwrap();
+        assert!(d.chain.contains("does not commit"), "{}", d.chain);
+    });
 }
 
 #[test]

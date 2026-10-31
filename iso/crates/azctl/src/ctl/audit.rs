@@ -104,6 +104,65 @@ pub fn append_stmts(
 pub const NEWEST_HASH: &str =
     "select hash from rollout_log where hash is not null order by id desc limit 1";
 
+/// What the `prev` of a chain's first row starts with when it commits to the unsigned rows
+/// from before the chain ([`pre_chain_digest`]).
+pub const PRE_CHAIN: &str = "pre:";
+
+/// The rows from before the chain, at its start (no chained row yet): every row, in id order.
+pub const PRE_CHAIN_ROWS: &str = "select id, at, actor, action, detail, key_id, prev_hash, hash, sig from rollout_log where hash is null order by id";
+
+/// The rows a chain's start commits to and the start itself: the unsigned rows below the first
+/// row whose `prev` is a [`PRE_CHAIN`] digest, and that row (none for a chain begun before it).
+pub const CHAIN_START_ROWS: &str = "select id, at, actor, action, detail, key_id, prev_hash, hash, sig from rollout_log where id <= (select min(id) from rollout_log where prev_hash like 'pre:%') order by id";
+
+/// What the first row of a chain follows: `pre:` and the SHA-256 of the unsigned rows from
+/// before it (id, time, actor, action, detail; in id order). A row slipped in among them later -
+/// with a low id and stamped before the chain, which the database writer controls - or one
+/// changed or removed, no longer matches (TESTREVIEW27 audit_tests.rs:149).
+pub fn pre_chain_digest(rows: &[ChainRow]) -> String {
+    let mut unsigned: Vec<&ChainRow> = rows.iter().filter(|r| r.hash.is_none()).collect();
+    unsigned.sort_by_key(|r| r.id);
+    let body: Vec<serde_json::Value> = unsigned
+        .iter()
+        .map(|r| serde_json::json!([r.id, r.at, r.actor, r.action, r.detail]))
+        .collect();
+    let text = serde_json::json!(["azlin-audit-pre-v1", body]).to_string();
+    format!("{PRE_CHAIN}{}", azlin_proto::hex(&azlin_proto::sha256(text.as_bytes())))
+}
+
+/// Checks the start of the chain in `rows` (the unsigned rows below its first row and that row,
+/// [`CHAIN_START_ROWS`]): the first row's `pre:` digest is that of the unsigned rows below it. A
+/// chain begun before the digest (its first `prev` empty) has nothing to check.
+pub fn check_pre_chain(rows: &[ChainRow]) -> Result<(), String> {
+    let starts: Vec<&ChainRow> = rows
+        .iter()
+        .filter(|r| r.prev_hash.as_deref().is_some_and(|p| p.starts_with(PRE_CHAIN)))
+        .collect();
+    let Some(first) = starts.iter().min_by_key(|r| r.id) else {
+        return Ok(());
+    };
+    if starts.len() > 1 {
+        return Err(format!(
+            "rows {:?} each start a chain: one was added outside azctl",
+            starts.iter().map(|r| r.id).collect::<Vec<_>>()
+        ));
+    }
+    let below: Vec<ChainRow> = rows.iter().filter(|r| r.id < first.id).cloned().collect();
+    if below.iter().any(|r| r.hash.is_some()) {
+        return Err(format!(
+            "row {} starts the chain after chained rows: added outside azctl",
+            first.id
+        ));
+    }
+    if first.prev_hash.as_deref() != Some(pre_chain_digest(&below).as_str()) {
+        return Err(format!(
+            "row {} does not commit to the rows from before the chain: one was added, changed or removed outside azctl",
+            first.id
+        ));
+    }
+    Ok(())
+}
+
 /// One row as the chain check reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainRow {
@@ -282,7 +341,8 @@ pub fn audit_doc(
     }
 }
 
-/// `azctl audit`.
+/// `azctl audit`: the window's rows and their chain, and the chain's start checked against the
+/// rows from before it ([`check_pre_chain`]), whatever the window.
 pub async fn audit(
     ctl: &Ctl,
     days: azlin_proto::units::Days,
@@ -290,7 +350,9 @@ pub async fn audit(
 ) -> anyhow::Result<AuditDoc> {
     let q = audit_query(days, action, azinit::util::now());
     let k = Stmt::new("select key_id, pubkey from operator_keys", vec![]);
-    let mut r = ctl.client.execute_many(&[q, k]).await?;
+    let start = Stmt::new(CHAIN_START_ROWS, vec![]);
+    let mut r = ctl.client.execute_many(&[q, k, start]).await?;
+    let start = chain_rows(&r.pop().unwrap_or_default());
     let keys: BTreeMap<String, String> = r
         .pop()
         .unwrap_or_default()
@@ -298,7 +360,28 @@ pub async fn audit(
         .map(|row| (row.str("key_id"), row.str("pubkey")))
         .collect();
     let rows = r.pop().unwrap_or_default();
-    Ok(audit_doc(&rows, days, action, &keys))
+    let mut doc = audit_doc(&rows, days, action, &keys);
+    if let (true, Err(e)) = (doc.chain == "ok", check_pre_chain(&start)) {
+        doc.chain = e;
+    }
+    Ok(doc)
+}
+
+/// The rows of a `rollout_log` query as the chain check reads them.
+pub fn chain_rows(rows: &Rows) -> Vec<ChainRow> {
+    rows.iter()
+        .map(|r| ChainRow {
+            id: r.i64("id"),
+            at: r.i64("at"),
+            actor: r.str("actor"),
+            action: r.str("action"),
+            detail: r.opt_str("detail"),
+            key_id: r.opt_str("key_id"),
+            prev_hash: r.opt_str("prev_hash"),
+            hash: r.opt_str("hash"),
+            sig: r.opt_str("sig"),
+        })
+        .collect()
 }
 
 pub fn audit_text(d: &AuditDoc) -> String {
