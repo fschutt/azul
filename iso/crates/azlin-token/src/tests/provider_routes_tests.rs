@@ -2579,3 +2579,149 @@ fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at
     );
     assert_eq!(booked(), 3, "each payment booked once");
 }
+
+/// A monthly plan's stored checkout debited from mandate `MD1`.
+fn plan_on_mandate() -> Row {
+    let mut plan = row("approved", "stripe", "sepa_debit", true);
+    for (column, value) in plan.iter_mut() {
+        if *column == "mandate_ref" {
+            *value = json!("MD1");
+        }
+    }
+    plan
+}
+
+const REVERSAL_INSERT: &str =
+    "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)";
+const NO_MONEY_INSERT: &str =
+    "insert into payment_events(at, checkout_id, kind, amount_cents, reason)";
+
+#[test]
+fn a_second_chargeback_on_a_mandate_stops_it_and_no_month_or_token_follows() {
+    let dispute = json!({"id": "du_2", "object": "dispute", "amount": 599, "charge": "ch_2",
+                         "payment_intent": "pi_w1", "reason": "fraudulent"});
+    let action_after = |earlier: i64| {
+        let (svc, sent, _) = server(
+            vec![
+                (
+                    "from provider_objects po join checkouts",
+                    vec![plan_on_mandate()],
+                ),
+                (
+                    "select count(*) as n from payment_events pe join checkouts",
+                    vec![vec![("n", json!(earlier))]],
+                ),
+            ],
+            vec![],
+        );
+        let r = ready(svc.handle(stripe_hook("charge.dispute.created", dispute.clone()), T0));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        let reversal = args_of(&sent, REVERSAL_INSERT);
+        assert!(reversal.contains(&"chargeback".to_string()), "{reversal:?}");
+        reversal.contains(&crate::payments::STOP_MANDATE.to_string())
+    };
+    assert!(
+        !action_after(0),
+        "the first reversal stays open for the operator"
+    );
+    assert!(action_after(1), "a repeat on the same mandate stops it");
+    // the stopped mandate's next renewal: the month is declined, never credited
+    let invoice = json!({"id": "in_2", "object": "invoice", "amount_paid": 599, "billing_reason": "subscription_cycle",
+                         "parent": {"subscription_details": {"subscription": "sub_1", "metadata": {"provider_ref": REF}}}});
+    let (svc, sent, _) = server(
+        vec![
+            (
+                "where provider = ? and provider_ref",
+                vec![plan_on_mandate()],
+            ),
+            (
+                "select 1 as stopped from payment_events",
+                vec![vec![("stopped", json!(1))]],
+            ),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("invoice.paid", invoice.clone()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let declined = args_of(&sent, NO_MONEY_INSERT);
+    assert!(
+        declined.contains(&"declined".to_string())
+            && declined.contains(&"mandate stopped".to_string()),
+        "{declined:?}"
+    );
+    let all = sqls(&sent);
+    assert!(
+        !all.iter()
+            .any(|s| s.starts_with("update checkouts set months")),
+        "no month is credited: {all:#?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|s| s.starts_with("insert") && s.contains("'paid'")),
+        "no sale is booked: {all:#?}"
+    );
+    // the same renewal on a mandate that runs is credited (the stop above is what refused it)
+    let (svc, sent, _) = server(
+        vec![(
+            "where provider = ? and provider_ref",
+            vec![plan_on_mandate()],
+        )],
+        vec![],
+    );
+    ready(svc.handle(stripe_hook("invoice.paid", invoice), T0));
+    assert!(sqls(&sent)
+        .iter()
+        .any(|s| s.starts_with("update checkouts set months = months + 1")));
+}
+
+#[test]
+fn a_failed_renewal_debit_reverses_only_a_credited_month() {
+    let failed = json!({"id": "pi_r2", "object": "payment_intent", "amount": 599,
+                        "metadata": {"provider_ref": REF},
+                        "last_payment_error": {"code": "payment_method_provider_decline"}});
+    let plan = row("approved", "stripe", "sepa_debit", true);
+    // a month never credited: not paid, nothing to reverse, the plan stays as it is
+    let (svc, sent, _) = server(
+        vec![("where provider = ? and provider_ref", vec![plan.clone()])],
+        vec![],
+    );
+    let r = ready(svc.handle(
+        stripe_hook("payment_intent.payment_failed", failed.clone()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let declined = args_of(&sent, NO_MONEY_INSERT);
+    assert!(declined.contains(&"declined".to_string()), "{declined:?}");
+    let all = sqls(&sent);
+    assert!(
+        !all.iter().any(|s| s.starts_with(REVERSAL_INSERT)),
+        "an unpaid month reverses nothing: {all:#?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|s| s.starts_with("update checkouts set status")),
+        "the plan is not reversed for one unpaid month: {all:#?}"
+    );
+    // a month that was credited: its money goes back, as a SEPA return of that month
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![plan]),
+            (
+                "kind = 'paid' and provider_ref",
+                vec![vec![("seen", json!(1))]],
+            ),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let reversal = args_of(&sent, REVERSAL_INSERT);
+    assert!(
+        reversal.contains(&"sepa_return".to_string()) && reversal.contains(&"599".to_string()),
+        "{reversal:?}"
+    );
+    assert!(
+        !sqls(&sent).iter().any(|s| s.starts_with(NO_MONEY_INSERT)),
+        "a credited month is reversed, not declined"
+    );
+}

@@ -249,3 +249,32 @@ fn the_last_paid_month_of_a_running_plan_names_the_next_payment() {
     assert_eq!(answer.schedule, IssueSchedule::recurring_at(2, 2, T, now));
     assert!(!answer.schedule.is_complete());
 }
+
+#[test]
+fn a_stopped_mandate_gets_no_more_period_tokens_and_nothing_is_counted() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let on_mandate = || {
+        let (needle, mut rows) = checkout(&hash, 12, 0, "approved");
+        for (column, value) in rows[0].iter_mut() {
+            if *column == "mandate_ref" {
+                *value = json!("MD1");
+            }
+        }
+        (needle, rows)
+    };
+    let stopped = (
+        "select 1 as stopped from payment_events",
+        vec![vec![("stopped", json!(1))]],
+    );
+    let (svc, probe) = server(vec![on_mandate(), stopped]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + 60));
+    let refusal: IssueRefusal =
+        serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!((r.status, refusal), (409, IssueRefusal::MandateStopped));
+    assert!(!counted(&probe), "nothing counted");
+    // the same checkout on a mandate that runs gets its month
+    let (svc, probe) = server(vec![on_mandate()]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(counted(&probe));
+}
