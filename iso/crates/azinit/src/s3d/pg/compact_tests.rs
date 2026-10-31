@@ -436,3 +436,151 @@ async fn k4_5_an_interrupted_compaction_resumes_only_through_the_gate() {
     let end = wait_end(&s, disk).await;
     assert!(end.status.starts_with("done"), "{end:?}");
 }
+
+/// The volumes an index copy names, read from a copy of it: the disk's own file is not opened.
+fn copy_names(copy: &Path) -> BTreeSet<u32> {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = tmp.path().join(INDEX_COPY);
+    std::fs::copy(copy, &at).unwrap();
+    let rows = Index::open_reader(&at, IndexConfig::default())
+        .unwrap()
+        .volumes()
+        .unwrap();
+    rows.into_iter().map(|v| v.id).collect()
+}
+
+/// A restart after a window's index commit (`relocate`, the copy refreshed) and before `settle`
+/// removed its old volumes: the job goes on from `relocated: true`. The window is the job's last,
+/// so only `settle` removes the old volumes, forgets their rows and refreshes the copy that still
+/// names them (d4cd390c); no later window does it instead.
+#[tokio::test]
+async fn a_restart_after_a_window_relocated_settles_it_and_every_shard_reads() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let sealed: Vec<u32> = before.iter().filter(|v| v.sealed).map(|v| v.id).collect();
+    let (lo, hi) = (*sealed.first().unwrap(), *sealed.last().unwrap());
+    assert_eq!(sealed, (lo..=hi).collect::<Vec<u32>>());
+    let spec = s.store.spec(disk).unwrap();
+    let (dir, ix_path) = s.store.paths(disk).unwrap();
+    let cfg = s.store.config();
+    drop(s.store.detach(disk));
+    // the first run up to the crash: the live shards of lo..=hi copied into new volumes (one per
+    // old volume: its live shards fit, they did before), the rows moved, the copy refreshed
+    let mut next = volume_numbers(&dir).unwrap().last().copied().unwrap() + 1;
+    let (mut ix, rebuilt) = Index::open(&ix_path, cfg.index).unwrap();
+    assert!(!rebuilt);
+    let mut files: HashMap<u32, File> = HashMap::new();
+    let (mut moved, mut fresh, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+    for old in lo..=hi {
+        let (mut items, mut bad) = (Vec::new(), Vec::new());
+        live_items(&ix, &dir, old, &mut items, &mut bad).unwrap();
+        assert_eq!(bad.len(), 0, "volume {old}: rows the scan cannot reach");
+        if items.is_empty() {
+            continue;
+        }
+        let mut v = Volume::create(&dir, next, cfg.volume_bytes, false).unwrap();
+        next += 1;
+        let mut live_bytes = 0u64;
+        for it in &items {
+            let (h, table, payload) = read_needle(&mut files, &dir, it).unwrap().unwrap();
+            let offset = v.append(&h, &table, &payload).unwrap();
+            moved.push(Moved {
+                key: it.key,
+                blake3: it.blake3,
+                volume: v.number,
+                offset,
+            });
+            live_bytes += shard_needle_size(h.len);
+        }
+        v.sync().unwrap();
+        rows.push(VolumeRow {
+            id: v.number,
+            bytes: v.end,
+            live: live_bytes,
+            dead: 0,
+            sealed: true,
+        });
+        fresh.push(v.number);
+    }
+    drop(files);
+    assert!(!moved.is_empty(), "live shards in the window");
+    ix.relocate(&moved, &[], &rows, lo, hi).unwrap();
+    refresh_index_copy(&ix, &dir).unwrap();
+    drop(ix);
+    let copy = dir.join(INDEX_COPY);
+    let named = copy_names(&copy);
+    assert!(
+        (lo..=hi).all(|n| named.contains(&n)),
+        "the copy names the old volumes: {named:?}"
+    );
+    // the restart: the job goes on with the window it kept
+    let w = Work {
+        disk,
+        shard_dir: dir.clone(),
+        index_path: ix_path,
+        cfg,
+        job: job(false),
+    };
+    let window = Window {
+        lo,
+        hi,
+        fresh: fresh.clone(),
+        relocated: true,
+    };
+    let mut f = file(hi, Some(window));
+    assert_eq!(compact(&w, &mut f), Ok(Status::Done));
+    assert_eq!(f.window, None);
+    let on_disk: BTreeSet<u32> = volume_numbers(&dir).unwrap().into_iter().collect();
+    assert!(
+        (lo..=hi).all(|n| !on_disk.contains(&n)),
+        "the old volumes are gone: {on_disk:?}"
+    );
+    assert!(
+        fresh.iter().all(|n| on_disk.contains(n)),
+        "the new volumes stay: {fresh:?}, on the disk {on_disk:?}"
+    );
+    let named = copy_names(&copy);
+    assert!(
+        named.is_subset(&on_disk),
+        "the copy names only volumes held: {named:?}, on the disk {on_disk:?}"
+    );
+    assert!(
+        fresh.iter().all(|n| named.contains(n)),
+        "the copy names the new volumes: {named:?}"
+    );
+    s.store.attach(&spec).unwrap();
+    let after: Vec<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert!(
+        after.iter().all(|n| !(lo..=hi).contains(n)),
+        "the index forgot the old volumes: {after:?}"
+    );
+    let mut relocated = 0usize;
+    for c in &live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] != disk {
+                continue;
+            }
+            let got = read(&s, disk, c, pos).await;
+            assert_eq!(got.as_deref(), Some(&c.shards[pos as usize][..]));
+            let (path, _, _) = s.store.locate(disk, &skey(c, pos)).await.unwrap();
+            if fresh.contains(&volume_of(&path)) {
+                relocated += 1;
+            }
+        }
+    }
+    assert_eq!(
+        relocated,
+        moved.len(),
+        "every moved shard reads from its new volume"
+    );
+}
