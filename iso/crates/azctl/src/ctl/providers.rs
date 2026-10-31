@@ -25,6 +25,7 @@ pub use schema::Capability;
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::env::Env;
 use super::out::{self, Action, Progress};
 use super::secrets;
 
@@ -133,13 +134,13 @@ enum Pick {
 }
 
 /// The transport from `AZLIN_PROVIDER_FIXTURES` (`fixtures`), `AZLIN_PROVIDER_API` (`mock`),
-/// `--dry-run` and whether the environment is the dev one.
-fn pick_transport(
-    fixtures: Option<String>,
-    mock: Option<String>,
-    dry_run: bool,
-    dev: bool,
-) -> Pick {
+/// `--dry-run` and the environment. Live calls its providers (a plan sends nothing), never a
+/// stand-in or recordings, whatever the shell holds (K10-2).
+fn pick_transport(fixtures: Option<String>, mock: Option<String>, dry_run: bool, env: Env) -> Pick {
+    if env.is_live() {
+        return if dry_run { Pick::DryRun } else { Pick::Live };
+    }
+    let dev = env.is_dev();
     let mock = mock
         .map(|m| m.trim().trim_end_matches('/').to_string())
         .filter(|m| !m.is_empty());
@@ -190,7 +191,11 @@ pub struct Api {
 
 /// Where a dry run's GET calls go: the stand-in server when one is named, else the live API outside
 /// the dev environment, else nowhere (the fixtures answer).
-fn read_through(mock: Option<String>, dev: bool) -> Option<Pick> {
+fn read_through(mock: Option<String>, env: Env) -> Option<Pick> {
+    if env.is_live() {
+        return Some(Pick::Live);
+    }
+    let dev = env.is_dev();
     let mock = mock
         .map(|m| m.trim().trim_end_matches('/').to_string())
         .filter(|m| !m.is_empty());
@@ -215,13 +220,12 @@ struct Creds {
 impl Api {
     pub fn new(cfg: CtlConfig, env: String, dry_run: bool) -> Api {
         // live never sends its credentials to a stand-in from the shell (K10-2)
-        let kind = super::env::Env::of(&env);
+        let kind = Env::of(&env);
         let fixtures = super::env::var(kind, "AZLIN_PROVIDER_FIXTURES");
         let mock = super::env::var(kind, "AZLIN_PROVIDER_API");
-        let dev = kind.is_dev();
-        let pick = pick_transport(fixtures, mock.clone(), dry_run, dev);
+        let pick = pick_transport(fixtures, mock.clone(), dry_run, kind);
         let reads = if pick == Pick::DryRun && dry_run {
-            read_through(mock, dev).map(transport_of)
+            read_through(mock, kind).map(transport_of)
         } else {
             None
         };
@@ -1750,44 +1754,66 @@ mod tests {
     #[test]
     fn a_named_stand_in_server_takes_the_calls_even_in_the_dev_environment() {
         assert_eq!(
-            pick_transport(None, Some(format!("{MOCK}/")), false, true),
+            pick_transport(None, Some(format!("{MOCK}/")), false, Env::Dev),
             Pick::Mock(MOCK.to_string())
         );
         assert_eq!(
-            pick_transport(None, Some(MOCK.to_string()), false, false),
+            pick_transport(None, Some(MOCK.to_string()), false, Env::Trial),
             Pick::Mock(MOCK.to_string())
         );
         assert_eq!(
-            pick_transport(None, Some(MOCK.to_string()), true, false),
+            pick_transport(None, Some(MOCK.to_string()), true, Env::Trial),
             Pick::DryRun,
             "--dry-run still sends nothing"
         );
         assert_eq!(
-            pick_transport(Some("fx".into()), Some(MOCK.to_string()), false, false),
+            pick_transport(Some("fx".into()), Some(MOCK.to_string()), false, Env::Trial),
             Pick::Fixtures(PathBuf::from("fx")),
             "recorded fixtures win"
         );
         assert_eq!(
-            pick_transport(None, Some("  ".into()), false, true),
+            pick_transport(None, Some("  ".into()), false, Env::Dev),
             Pick::DryRun
         );
-        assert_eq!(pick_transport(None, None, false, false), Pick::Live);
+        assert_eq!(pick_transport(None, None, false, Env::Trial), Pick::Live);
+    }
+
+    /// K10-2: live never takes a stand-in or recordings, even when they reach the pick; a plan
+    /// still sends nothing, and its reads go to the providers themselves.
+    #[test]
+    fn k10_2_live_refuses_a_provider_stand_in_or_fixtures() {
+        let fx = || Some("fx".to_string());
+        let mock = || Some(MOCK.to_string());
+        assert_eq!(pick_transport(fx(), mock(), false, Env::Live), Pick::Live);
+        assert_eq!(pick_transport(None, mock(), false, Env::Live), Pick::Live);
+        assert_eq!(pick_transport(fx(), None, false, Env::Live), Pick::Live);
+        assert_eq!(pick_transport(fx(), mock(), true, Env::Live), Pick::DryRun);
+        assert_eq!(read_through(mock(), Env::Live), Some(Pick::Live));
+        // trial still takes them (CI, a stand-in)
+        assert_eq!(
+            pick_transport(None, mock(), false, Env::Trial),
+            Pick::Mock(MOCK.to_string())
+        );
     }
 
     #[test]
     fn a_dry_run_reads_from_the_live_api_or_the_stand_in_but_the_dev_environment_from_the_fixtures()
     {
-        assert_eq!(read_through(None, false), Some(Pick::Live));
+        assert_eq!(read_through(None, Env::Trial), Some(Pick::Live));
         assert_eq!(
-            read_through(Some(format!("{MOCK}/")), false),
+            read_through(Some(format!("{MOCK}/")), Env::Trial),
             Some(Pick::Mock(MOCK.to_string()))
         );
         assert_eq!(
-            read_through(Some(MOCK.to_string()), true),
+            read_through(Some(MOCK.to_string()), Env::Dev),
             Some(Pick::Mock(MOCK.to_string())),
             "a named stand-in answers the dev environment's reads too"
         );
-        assert_eq!(read_through(None, true), None, "dev: the fixtures answer");
+        assert_eq!(
+            read_through(None, Env::Dev),
+            None,
+            "dev: the fixtures answer"
+        );
     }
 
     #[test]

@@ -735,13 +735,14 @@ mod tests {
     }
 
     #[test]
-    fn the_configured_domain_wins_over_the_default_and_azlin_domain_over_both() {
+    fn the_configured_domain_wins_over_the_default_and_azlin_domain_over_both_outside_live() {
         assert_eq!(
             domain_from(None, Some("s3.local.test"), "dev"),
             "s3.local.test"
         );
+        // the variable is a trial's (CI's); live never hands it over (CtlConfig::domain, K10-3)
         assert_eq!(
-            domain_from(Some(" s3.ci.test "), Some("s3.local.test"), "live"),
+            domain_from(Some(" s3.ci.test "), Some("s3.local.test"), "trial"),
             "s3.ci.test"
         );
         assert_eq!(domain_from(Some(""), None, "live"), "s3.azlin.io");
