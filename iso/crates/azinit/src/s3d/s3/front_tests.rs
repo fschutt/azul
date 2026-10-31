@@ -387,8 +387,24 @@ async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_
     let (svc, _) = front(super::s3_config());
     let f = super::Front(svc, None);
     let list = [("list-type", "2")];
-    // a margin from the line, as the clock moves while the request is made
-    for (offset, taken) in [(-890, true), (890, true), (-910, false), (910, false)] {
+    // the line itself over HTTP (TESTREVIEW27 front_tests.rs:389): each request is made right
+    // after a second begins, so s3s's clock and the one that dated it read the same second, and
+    // exactly 900 s either way is taken while 901 s is refused and named; a margin either side
+    for (offset, taken) in [
+        (-900, true),
+        (900, true),
+        (-901, false),
+        (901, false),
+        (-890, true),
+        (890, true),
+        (-910, false),
+        (910, false),
+    ] {
+        let into = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_millis();
+        tokio::time::sleep(std::time::Duration::from_millis(u64::from(1_020 - into))).await;
         let date = azlin_proto::time::amz_date(crate::util::now() + offset);
         let a = send_via(&f, signed("GET", "/drive-a", &list, &[], b"", &date)).await;
         if taken {
