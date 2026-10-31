@@ -477,6 +477,31 @@ fn the_moves_are_watched_until_the_applied_version_has_settled() {
     assert!(!still_watching(&look(MoveState::Idle, 5, true), None));
 }
 
+/// ARCH27 K1-4, TESTREVIEW27 (mapedit_tests.rs:463): azctl fills `map_epoch` with the published
+/// version the moment Apply publishes it, so "map_epoch >= the applied version" holds before
+/// any server has polled it. Only `settled` (every map server fresh and settled under that
+/// version, `rebalance::map_settled`) ends the watch; a look without it is no proof.
+#[test]
+fn the_watch_waits_for_every_server_to_report_the_applied_epoch() {
+    let look = |epoch: u64, settled: Option<bool>| RebalanceView {
+        doc: RebalanceDoc {
+            state: MoveState::Idle,
+            map_epoch: Some(epoch),
+            settled,
+            ..RebalanceDoc::default()
+        },
+        ..RebalanceView::default()
+    };
+    // just published: the version is 5, no server has said anything about it
+    assert!(still_watching(&look(5, None), Some(5)), "unknown is not settled");
+    assert!(still_watching(&look(5, Some(false)), Some(5)));
+    assert!(!still_watching(&look(5, Some(true)), Some(5)));
+    // a later version published meanwhile, settled: the awaited one is settled too
+    assert!(!still_watching(&look(6, Some(true)), Some(5)));
+    // nothing awaited: only moving data keeps the watch
+    assert!(!still_watching(&look(5, None), None));
+}
+
 #[test]
 fn the_editor_and_its_moves_are_fetched_as_typed_calls() {
     let keys: Vec<String> = fetches().into_iter().map(|f| f.key).collect();

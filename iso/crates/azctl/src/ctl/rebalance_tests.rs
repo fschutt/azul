@@ -235,6 +235,109 @@ fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
     assert_eq!(v1.map_epoch, Some(4));
 }
 
+/// A map of three servers (ids 1-3) with one disk each, all in, at `epoch`; server 4's only
+/// disk is out.
+fn three_servers(epoch: u64) -> ClusterMap {
+    use azlin_proto::placement::map::{Dc, Disk, Rule, Server};
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    m.epoch = epoch;
+    m.dcs.push(Dc {
+        id: 1,
+        name: "dc1".into(),
+        metro: String::new(),
+    });
+    for id in 1..=4u32 {
+        m.servers.push(Server {
+            id,
+            dc: 1,
+            name: format!("n{id}"),
+            sign_pubkey: format!("key{id}"),
+            cluster_addr: format!("10.0.0.{id}:9100"),
+            public_url: String::new(),
+        });
+        m.disks.push(Disk {
+            id,
+            server: id,
+            tag: "bay0".into(),
+            capacity_gb: 16_000,
+            state: if id == 4 {
+                DiskState::Out
+            } else {
+                DiskState::In
+            },
+            weight_milli: 1000,
+        });
+    }
+    m
+}
+
+/// A PG report taken at `at`, settled under `settled_epoch`.
+fn report(at: i64, settled: bool, settled_epoch: Option<u64>) -> PgHealth {
+    PgHealth {
+        at,
+        epoch: settled_epoch,
+        settled,
+        settled_epoch,
+        ..PgHealth::default()
+    }
+}
+
+/// ARCH27 K1-4, TESTREVIEW27 (rebalance_tests.rs:189): `settled` was every report's `settled`
+/// ANDed, so a server that did not answer, had no report, or settled under an older version
+/// left it true, and the watch stopped before any server had polled the new version.
+#[test]
+fn settled_needs_every_server_fresh_and_settled_under_the_published_epoch() {
+    const NOW: i64 = 1_760_000_000;
+    let m = three_servers(7);
+    let all = |r: PgHealth| -> std::collections::BTreeMap<ServerId, PgHealth> {
+        (1..=3).map(|id| (id, r.clone())).collect()
+    };
+    let good = report(NOW - 30, true, Some(7));
+    assert!(
+        map_settled(&m, &all(good.clone()), NOW),
+        "every server, fresh, under 7"
+    );
+    // a later version settled counts for this one; server 4 (all disks out) is never asked
+    assert!(map_settled(&m, &all(report(NOW, true, Some(8))), NOW));
+    // one server did not answer or never reported
+    let mut missing = all(good.clone());
+    missing.remove(&2);
+    assert!(!map_settled(&m, &missing, NOW));
+    // one settled under the version before: it has not taken 7 yet
+    let mut older = all(good.clone());
+    older.insert(3, report(NOW - 30, true, Some(6)));
+    assert!(!map_settled(&m, &older, NOW));
+    // one still moves
+    let mut busy = all(good.clone());
+    busy.insert(1, report(NOW - 30, false, Some(7)));
+    assert!(!map_settled(&m, &busy, NOW));
+    // one whose report is stale, and one stamped far ahead: neither says anything about now
+    let fresh = i64::try_from(SETTLED_FRESH_SECS).unwrap();
+    let mut stale = all(good.clone());
+    stale.insert(1, report(NOW - fresh - 1, true, Some(7)));
+    assert!(!map_settled(&m, &stale, NOW));
+    let mut ahead = all(good.clone());
+    ahead.insert(1, report(NOW + 3600, true, Some(7)));
+    assert!(!map_settled(&m, &ahead, NOW));
+    let mut edge = all(good.clone());
+    edge.insert(1, report(NOW - fresh, true, Some(7)));
+    assert!(
+        map_settled(&m, &edge, NOW),
+        "at the bound it is still fresh"
+    );
+    // a report from before settled_epoch: settled while working under 7
+    let old_node = PgHealth {
+        at: NOW,
+        epoch: Some(7),
+        settled: true,
+        settled_epoch: None,
+        ..PgHealth::default()
+    };
+    assert!(settled_under(Some(&old_node), 7, NOW));
+    assert!(!settled_under(Some(&old_node), 8, NOW));
+    assert!(!settled_under(None, 7, NOW), "no report is not settled");
+}
+
 /// A document of a run at `at_ms` with `moved` bytes moved and `left` to go.
 fn look(at_ms: i64, state: MoveState, moved: u64, left: u64) -> RebalanceDoc {
     RebalanceDoc {

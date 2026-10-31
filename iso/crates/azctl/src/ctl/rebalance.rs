@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use azinit::util::{human_bytes, human_secs};
 use azlin_proto::pghealth::{eta_secs, PgHealth};
-use azlin_proto::placement::map::{DiskId, DiskState};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -293,6 +293,38 @@ pub fn node_fill_heartbeat(
     }
 }
 
+/// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
+/// older one says nothing about now (`map apply` counts its servers by the same bound).
+pub const SETTLED_FRESH_SECS: u64 = 600;
+
+/// Whether one server has settled under the published map `epoch` at `now` (unix seconds): its
+/// PG engine's report `pg` (none: it did not answer, or never reported) is fresh, says every
+/// group it acts for is whole and in place, and names `epoch` or a later one as settled. ARCH27
+/// K1-4: a server that did not answer, had no report, or settled under an older version counted
+/// as settled, and the watch stopped before any server had polled the new version.
+pub fn settled_under(pg: Option<&PgHealth>, epoch: u64, now: i64) -> bool {
+    let Some(h) = pg else {
+        return false;
+    };
+    // a report from before `settled_epoch` names the epoch it works under while settled
+    let under = h.settled_epoch.or(if h.settled { h.epoch } else { None });
+    now.abs_diff(h.at) <= SETTLED_FRESH_SECS && h.settled && under.is_some_and(|e| e >= epoch)
+}
+
+/// Whether every server of `map` that has a disk not out has settled under the map's epoch at
+/// `now` ([`settled_under`]); `reports` are the servers' PG reports by server id, and a server
+/// missing from them has not. A server whose disks are all out holds nothing and is not asked.
+pub fn map_settled(
+    map: &ClusterMap,
+    reports: &std::collections::BTreeMap<ServerId, PgHealth>,
+    now: i64,
+) -> bool {
+    map.servers
+        .iter()
+        .filter(|s| map.disks_of(s.id).any(|k| k.state != DiskState::Out))
+        .all(|s| settled_under(reports.get(&s.id), map.epoch, now))
+}
+
 /// The environment's look from its nodes' (`map_epoch`, `settled`: the v1 store's map).
 pub fn combine(
     store: StoreKind,
@@ -520,21 +552,23 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
     let dev = dev::load_dev()?;
     let store = dev.store_kind();
     let at_ms = now_ms();
-    let (mut map_epoch, mut draining) = (None, Vec::new());
+    let (mut map, mut draining) = (None, Vec::new());
     if store == StoreKind::V1 {
         let ctl = dev::dev_ctl(&dev);
         if let Ok(Some((_, m))) = super::map::published(&ctl, dev::DEV_ENV, dev::DEV_CLUSTER).await
         {
-            map_epoch = Some(m.epoch);
             draining = m
                 .disks
                 .iter()
                 .filter(|d| d.state == DiskState::Draining)
                 .map(|d| d.id)
                 .collect();
+            map = Some(m);
         }
     }
-    let mut settled = (store == StoreKind::V1).then_some(true);
+    let map_epoch = map.as_ref().map(|m| m.epoch);
+    // each map server's PG report, by its id (a dev node is the map's server of its name)
+    let mut reports = std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
     for nd in &dev.nodes {
         let disks = match ask(nd, "/admin/disks").await {
@@ -552,14 +586,25 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
                     .await
                     .ok()
                     .and_then(|v| serde_json::from_value::<PgHealth>(v).ok());
-                if let (Some(s), Some(h)) = (settled.as_mut(), pg.as_ref()) {
-                    *s &= h.settled;
+                let server = map
+                    .as_ref()
+                    .and_then(|m| m.servers.iter().find(|s| s.name == nd.name));
+                if let (Some(s), Some(h)) = (server, pg.as_ref()) {
+                    reports.insert(s.id, h.clone());
                 }
                 node_fill_v1(&disks, pg.as_ref(), &draining)
             }
         };
         nodes.push(fill);
     }
+    // a store without a map has nothing to settle; a node that did not answer has not settled
+    let settled = match store {
+        StoreKind::V1 => Some(
+            map.as_ref()
+                .is_none_or(|m| map_settled(m, &reports, at_ms / 1000)),
+        ),
+        StoreKind::Block => None,
+    };
     Ok(combine(store, at_ms, nodes, map_epoch, settled))
 }
 
@@ -596,7 +641,7 @@ pub async fn of_heartbeats(
             vec![],
         )
         .await?;
-    let mut settled = published.as_ref().map(|_| true);
+    let mut reports = std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
     for r in &rows {
         let Some(id) = r.get("node_id").and_then(|v| v.parse::<i64>().ok()) else {
@@ -612,8 +657,8 @@ pub async fn of_heartbeats(
         let pg = r
             .get("pg_health")
             .and_then(|b| serde_json::from_str::<PgHealth>(b).ok());
-        if let (Some(s), Some(h)) = (settled.as_mut(), pg.as_ref()) {
-            *s &= h.settled;
+        if let (Ok(server), Some(h)) = (ServerId::try_from(id), pg.as_ref()) {
+            reports.insert(server, h.clone());
         }
         let name = names.get(&id).cloned().unwrap_or_else(|| id.to_string());
         nodes.push(node_fill_heartbeat(
@@ -624,6 +669,11 @@ pub async fn of_heartbeats(
             &draining,
         ));
     }
+    // every server of the map, fresh and settled under its epoch: one that never reported, went
+    // quiet or settled under an older version has not
+    let settled = published
+        .as_ref()
+        .map(|m| map_settled(m, &reports, at_ms / 1000));
     Ok(combine(
         StoreKind::V1,
         at_ms,
