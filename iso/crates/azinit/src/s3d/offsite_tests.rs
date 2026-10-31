@@ -1070,6 +1070,183 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
     }
 }
 
+// ---- the off-site repair of a lost placed chunk --------------------------------------------------
+
+/// One server (id 1) with twelve shard disks in one datacenter, as the ingest tests build it: the
+/// shards of a placed chunk land on the disks its placement names.
+struct TwelveDisks {
+    _dir: tempfile::TempDir,
+    shards: Arc<crate::s3d::ingest::StoreShards>,
+    view: Arc<crate::s3d::ingest::Placed>,
+}
+
+fn twelve_disks() -> TwelveDisks {
+    use crate::s3d::store::faults::Faults;
+    use crate::s3d::store::shard::index::IndexConfig;
+    use crate::s3d::store::shard::reader::ReadConfig;
+    use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
+    use azlin_proto::placement::liveness::OutSet;
+    use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+    let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
+    let mut m = ClusterMap::first("test", Rule::ONE_SERVER, 0);
+    m.epoch = 1;
+    m.dcs.push(Dc {
+        id: 1,
+        name: "dc1".into(),
+        metro: String::new(),
+    });
+    m.servers.push(Server {
+        id: 1,
+        dc: 1,
+        name: "s1".into(),
+        sign_pubkey: azlin_proto::b64(key.verifying_key().as_bytes()),
+        cluster_addr: "127.0.0.1:1".into(),
+        public_url: String::new(),
+    });
+    for id in 1..=12 {
+        m.disks.push(Disk {
+            id,
+            server: 1,
+            tag: format!("t{id}"),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    m.meta_voters = vec![1];
+    let dir = tempfile::tempdir().unwrap();
+    let specs = (1..=12)
+        .map(|id| DiskSpec {
+            id,
+            dir: dir.path().join(format!("azlin-data{id}")),
+            index: None,
+            tag: format!("t{id}"),
+        })
+        .collect();
+    let cfg = ShardConfig {
+        volume_bytes: 64 << 20,
+        preallocate: false,
+        queue_bytes: 64 << 20,
+        queue_wait: Duration::from_secs(2),
+        read: ReadConfig {
+            threads: 2,
+            queue: 64,
+            direct: false,
+            ..ReadConfig::default()
+        },
+        index: IndexConfig { cache_kib: 1024 },
+        burnin: BurnInGate::Off,
+    };
+    let store = Arc::new(ShardStore::open(specs, key, Arc::new(Faults::default()), cfg).unwrap());
+    let shards = Arc::new(crate::s3d::ingest::StoreShards {
+        me: 1,
+        store,
+        cluster: None,
+    });
+    let view = Arc::new(crate::s3d::ingest::Placed::new(m, &OutSet::default()));
+    TwelveDisks {
+        _dir: dir,
+        shards,
+        view,
+    }
+}
+
+/// TESTREVIEW27 (offsite.rs:2177): a placed chunk below four shards comes back from the copy: its
+/// range of the copied version, checked against the chunk's BLAKE3, written as six new shards,
+/// and it reads back as the bytes the client wrote. A range that is not the chunk's fails its
+/// hash and writes nothing; a version the copy lacks is named as not in the copy.
+#[tokio::test]
+async fn a_lost_chunk_comes_back_from_the_copy_byte_for_byte() {
+    use crate::s3d::ingest::{read_chunk, write_body};
+    use azlin_proto::shard::ShardKey;
+    let s = twelve_disks();
+    let body = payload("a three-chunk object", 10 << 20);
+    let pieces = vec![Ok::<Bytes, NodeError>(Bytes::from(body.clone()))];
+    let w = write_body(
+        s.shards.clone(),
+        s.view.clone(),
+        "drive-a",
+        [9; 32],
+        3,
+        futures::stream::iter(pieces),
+        1 << 40,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.chunks.len(), 3);
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let version = 7;
+    c.put_bytes(
+        &object_path("drive-a", "k", version),
+        Bytes::from(body.clone()),
+    )
+    .await
+    .unwrap();
+    // chunk 1 loses three of its six shards: it no longer reads
+    let lost = w.chunks[1].clone();
+    let pg = azlin_proto::placement::pg_of(&lost.id);
+    let cut: Vec<(u32, ShardKey)> = w
+        .receipts
+        .iter()
+        .filter(|r| r.chunk == lost.id && r.pos < 3)
+        .map(|r| {
+            let key = ShardKey {
+                pg,
+                chunk: r.chunk,
+                pos: r.pos,
+            };
+            (r.disk, key)
+        })
+        .collect();
+    assert_eq!(cut.len(), 3);
+    for (disk, key) in &cut {
+        assert!(s.shards.store.delete(*disk, key).await.unwrap());
+    }
+    assert!(read_chunk(&s.shards, &s.view, &lost).await.is_err());
+    let ctx = crate::s3d::placed::PlacedCtx {
+        shards: s.shards.clone(),
+    };
+    let offset = u64::from(w.chunks[0].len);
+    let at = |offset: u64, version: u64| ChunkUse {
+        bucket: "drive-a".into(),
+        key: "k".into(),
+        version,
+        offset,
+        chunk: lost.clone(),
+    };
+    // a wrong range (chunk 0's bytes) does not hash to chunk 1: nothing is written
+    let wrong = repair_chunk(&c, &ctx, &s.view, &at(0, version)).await;
+    assert!(matches!(wrong, Err(Miss::Other(_))));
+    for (disk, key) in &cut {
+        assert_eq!(s.shards.store.has(Some(*disk), key).await.unwrap(), None);
+    }
+    assert!(read_chunk(&s.shards, &s.view, &lost).await.is_err());
+    // a version the copy does not hold
+    let absent = repair_chunk(&c, &ctx, &s.view, &at(offset, version + 1)).await;
+    assert!(matches!(absent, Err(Miss::NotInCopy(_))));
+    // the chunk's own range brings it back, byte for byte
+    if let Err(e) = repair_chunk(&c, &ctx, &s.view, &at(offset, version)).await {
+        panic!("{}", String::from(e));
+    }
+    let from = usize::try_from(offset).unwrap();
+    let to = from + lost.len as usize;
+    let back = read_chunk(&s.shards, &s.view, &lost).await.unwrap();
+    assert_eq!(&back[..], &body[from..to]);
+    for (disk, key) in &cut {
+        assert!(
+            s.shards
+                .store
+                .has(Some(*disk), key)
+                .await
+                .unwrap()
+                .is_some(),
+            "position {} is back on disk {disk}",
+            key.pos
+        );
+    }
+}
+
 /// While the target refuses every request, the reported lag grows from the copier's last
 /// success, not only from the versions still to copy: a full or dead target pages even when
 /// little waits. A copier that never succeeded counts from its start. (A round with nothing new
