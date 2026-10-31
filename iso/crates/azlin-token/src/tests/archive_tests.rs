@@ -887,3 +887,69 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
     );
     assert_eq!(LOCK_AFTER_SECS, 104 * DAY);
 }
+
+/// TESTREVIEW27 (archive_tests.rs:490): every archive test had a live token family, but the
+/// retention forgets an unpaid drive's idle families after 120 days, so an owner may come back
+/// to a locked drive with no token at all. The recovery code alone starts the way back: its
+/// lockdown is taken on the locked drive without any family (a pending one is made), and when
+/// its notice ends the pending family is handed over as the owner's, which then asks for the
+/// archive challenge and proves the drive (the proof itself: the tests above).
+#[test]
+fn an_archived_drive_whose_families_were_forgotten_comes_back_with_its_recovery_code_alone() {
+    // the locked drive, its families all gone
+    let mut answers = locked_answers(archive_row(false, true));
+    answers.retain(|(needle, _)| !needle.contains("from drive_tokens"));
+    answers.push(("from drive_tokens", vec![]));
+    let (svc, seen) = scripted(with_devices(answers, vec![]));
+    let r = ready(svc.handle(lockdown_request(&kit()), T));
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    let written = writes(&seen);
+    assert!(
+        written
+            .iter()
+            .any(|w| w.contains("insert into drive_tokens")),
+        "a pending family for the owner: {written:#?}"
+    );
+    // its notice over: the pending family becomes the owner's on the archived drive
+    let due: Row = vec![
+        ("id", json!("d_x")),
+        ("bucket", json!("d-x")),
+        ("status", json!("archived")),
+    ];
+    let mut answers = crate::drives::pending_tests::rows_of(
+        crate::drives::pending_tests::PENDING,
+        true,
+        "archived",
+    );
+    answers.insert(0, ("from drives where lockdown_pending_until", vec![due]));
+    // the hand-over reads the drive's pending family (MAC'd as the server does)
+    let pending = answers
+        .iter()
+        .find(|(needle, _)| needle.contains("from drive_tokens where family"))
+        .map(|(_, rows)| rows.clone())
+        .expect("the fixture's family");
+    answers.insert(
+        0,
+        (
+            "from drive_tokens where drive = ? and member = 'recovery-pending'",
+            pending,
+        ),
+    );
+    let (svc, seen, sent) = scripted_sent(answers);
+    let done = ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY));
+    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    let handed = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| sql_of(s).starts_with("update drive_tokens set member = ?"))
+        .cloned()
+        .expect("the pending family is handed over");
+    assert_eq!(handed["args"][0]["value"], json!("owner"), "{handed}");
+    assert!(
+        writes(&seen)
+            .iter()
+            .any(|w| w.contains("lockdown_pending_until = null")),
+        "the lockdown is over"
+    );
+}
