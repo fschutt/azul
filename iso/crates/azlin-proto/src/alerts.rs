@@ -846,7 +846,7 @@ pub static RULES: [Rule; 54] = [
         title: "the daily report is ready",
         cleared: "",
         todo: "Read it with `azctl report`.",
-        when: "`azctl report --discord`",
+        when: "once a day from 07:00 UTC while servers are registered (the watcher), or `azctl report --discord`",
         dedup_secs: 0,
         clear_secs: 0,
         event: true,
@@ -1405,7 +1405,13 @@ pub struct ServiceFacts {
     /// When azctl last made access to a customer's bucket in live (`creds`, `key create`): the
     /// newest `operator_credential` event of the control plane.
     pub operator_credential_at: Option<i64>,
+    /// When the newest `daily-report` page opened (the watcher's own notice of the day).
+    pub daily_report_at: Option<i64>,
 }
+
+/// The daily report's notice goes out once a day from this second of the day (07:00 UTC,
+/// ENTERPRISE27 n19): before, only `azctl report --discord` sent it, by hand.
+pub const DAILY_REPORT_SECS_OF_DAY: i64 = 7 * 3600;
 
 /// How far back an undecided SEPA return or chargeback pages the operator.
 pub const REVERSALS_WINDOW_SECS: i64 = 30 * DAY;
@@ -1798,6 +1804,12 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS)
     {
         out.push(Alert::plain(Class::CanaryFailed));
+    }
+    // ENTERPRISE27 n19: the daily report's notice, once a day from 07:00 UTC while there are
+    // servers to report on
+    let due_at = now - now.rem_euclid(86_400) + DAILY_REPORT_SECS_OF_DAY;
+    if !f.nodes.is_empty() && now >= due_at && s.daily_report_at.is_none_or(|t| t < due_at) {
+        out.push(Alert::plain(Class::DailyReport));
     }
     // ENTERPRISE27 M41: a canary that never ran is no canary either, once the first server has
     // been registered for a day

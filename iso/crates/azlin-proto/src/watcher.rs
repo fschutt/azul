@@ -68,6 +68,9 @@ pub fn status_cache_key(url: &str) -> String {
     url.get(..end).unwrap_or(url).to_string()
 }
 
+/// When the newest page of a key (the daily report's) opened.
+pub const DAILY_SQL: &str = "select max(sent_at) as at from pages where kind = ?";
+
 /// Each block's S3 samples over the window: requests, server errors, the lowest p99 and how many.
 pub const S3_SQL: &str = "select block_id, sum(requests) as requests, sum(errors) as errors, min(p99_ms) as p99_min, count(*) as samples from block_stats where at > ? group by block_id";
 
@@ -202,6 +205,8 @@ pub struct Tables {
     /// `block_id, requests, errors, p99_min, samples`: each block's `block_stats` samples over
     /// [`alerts::S3_WINDOW_SECS`] (M39).
     pub s3: Rows,
+    /// `at`: when the newest `daily-report` page opened (n19).
+    pub daily: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -297,6 +302,9 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
     // what the blocks' customers saw (M39): the leaders' 5-minute samples of the window
     t.s3 = rows_or_none(db, S3_SQL, args![now - alerts::S3_WINDOW_SECS], m).await?;
+    // the watcher's own daily-report notice: once a day (n19)
+    let key = alerts::Class::DailyReport.id();
+    t.daily = rows_or_none(db, DAILY_SQL, args![key], m).await?;
     Ok(t)
 }
 
@@ -557,6 +565,7 @@ pub fn facts_from(
                 t.exported.first().and_then(|r| r.opt_i64("at")),
             ),
             operator_credential_at: t.credentials.first().and_then(|r| r.opt_i64("at")),
+            daily_report_at: t.daily.first().and_then(|r| r.opt_i64("at")),
         },
     }
 }

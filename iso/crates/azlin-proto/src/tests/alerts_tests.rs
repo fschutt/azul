@@ -72,6 +72,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             open_reversals: 0,
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
+            daily_report_at: None,
         },
     }
 }
@@ -301,6 +302,7 @@ fn everything_wrong() -> Facts {
         open_reversals: 0,
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
+        daily_report_at: None,
     };
     f
 }
@@ -1709,4 +1711,35 @@ fn m39_a_block_failing_or_slow_for_its_customers_pages() {
     assert_eq!(keys(&f), strings(&["s3-errors:b1", "s3-latency:b1"]));
     f.blocks[0].s3 = None;
     assert!(keys(&f).is_empty(), "no sample says nothing");
+}
+
+/// ENTERPRISE27 n19: the daily report's notice went out only when an operator ran
+/// `azctl report --discord`. The watcher sends it once a day from 07:00 UTC while servers are
+/// registered: not before, not twice the same day, again the next day.
+#[test]
+fn n19_the_daily_report_notice_goes_out_once_a_day_from_seven() {
+    let mut f = healthy(2, 1);
+    assert_eq!(NOW % DAY, 0, "the tests' clock stands at midnight");
+    f.now = NOW + DAILY_REPORT_SECS_OF_DAY - 1;
+    assert!(keys(&f).is_empty(), "not before 07:00: {:?}", keys(&f));
+    f.now = NOW + DAILY_REPORT_SECS_OF_DAY;
+    assert_eq!(keys(&f), strings(&["daily-report"]));
+    let r = Class::DailyReport.rule();
+    assert_eq!((r.severity, r.event), (Severity::Notice, true));
+    // sent at 07:01: nothing more that day
+    f.service.daily_report_at = Some(NOW + DAILY_REPORT_SECS_OF_DAY + 60);
+    f.now = NOW + 20 * HOUR;
+    assert!(keys(&f).is_empty(), "once a day");
+    // the next day from 07:00 again; yesterday's 06:00 report does not count for today
+    f.now = NOW + DAY + DAILY_REPORT_SECS_OF_DAY + 5;
+    assert_eq!(keys(&f), strings(&["daily-report"]));
+    f.service.daily_report_at = Some(NOW + DAY + 6 * HOUR);
+    assert_eq!(
+        keys(&f),
+        strings(&["daily-report"]),
+        "sent before 07:00 by hand"
+    );
+    // nothing to report on without servers
+    f.nodes.clear();
+    assert!(!keys(&f).iter().any(|k| k == "daily-report"));
 }

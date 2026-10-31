@@ -204,6 +204,7 @@ fn fixture() -> Tables {
             &["block_id", "requests", "errors", "p99_min", "samples"],
             vec![],
         ),
+        daily: rows(&["at"], vec![]),
         missing: vec![],
     }
 }
@@ -929,4 +930,18 @@ fn n14_the_status_pages_cache_key_ignores_the_query() {
         k("https://status.azlin.io/"),
         k("https://status.azlin.io/status.json")
     );
+}
+
+/// n19: the newest daily-report page's opening reaches the facts, read by the page's key.
+#[test]
+fn n19_the_newest_daily_report_page_reaches_the_facts() {
+    let mut t = fixture();
+    t.daily = rows(&["at"], vec![args![NOW - HOUR]]);
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(f.service.daily_report_at, Some(NOW - HOUR));
+    t.daily = rows(&["at"], vec![vec![Value::Null]]);
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(f.service.daily_report_at, None, "no page yet");
+    assert!(DAILY_SQL.contains("from pages") && DAILY_SQL.contains("kind = ?"));
+    assert_eq!(Class::DailyReport.id(), "daily-report");
 }
