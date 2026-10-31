@@ -1492,6 +1492,7 @@ async fn provision_steps(
         .join("nodes")
         .join(format!("{name}.toml"));
     super::config::write_private(&toml_path, toml.to_toml().as_bytes())?;
+    ctl.node_toml_written(&name);
     p.did(format!("wrote {} (0600)", toml_path.display()));
     say!(
         "node {} ({name}) registered; node.toml at {}",

@@ -408,13 +408,28 @@ impl Ctl {
         if let Ok(existing) = self.block_by_name(name).await {
             // a run that stopped after its row: its pending key is the row's
             self.finish_rekey(&existing)?;
-            return match self.block_key(name) {
-                Ok(k) if k.public_b64() == existing.box_pubkey.trim() => Ok((existing, k)),
-                _ => Err(super::out::err(
-                    super::out::REFUSED,
-                    format!("block {name} exists already"),
-                )),
+            let exists = || {
+                super::out::err(super::out::REFUSED, format!("block {name} exists already"))
             };
+            let key = match self.block_key(name) {
+                Ok(k) if k.public_b64() == existing.box_pubkey.trim() => k,
+                _ => return Err(exists()),
+            };
+            // the row this run would have written, and nothing else: a row of other settings is
+            // another block's, never signed on this run's word
+            let same = existing.endpoint == endpoint
+                && existing.k == k
+                && existing.m == m
+                && existing.backend == backend;
+            if !same {
+                return Err(exists());
+            }
+            // and signed: a run that stopped before its signature left a row every node refuses
+            // (TESTREVIEW27 control.rs:399; before, the run again answered the unsigned row)
+            if !self.block_row_signed(&existing, &master).await? {
+                rowsig::sign_block(&self.client, &master, existing.id).await?;
+            }
+            return Ok((self.block_by_name(name).await?, key));
         }
         let key = BoxKey::generate();
         let pending = secret_name(&self.env, &format!("block/{name}/box-secret-pending"));
@@ -440,6 +455,18 @@ impl Ctl {
         // signed (AZLINSEC17 fix 5): nodes refuse a block row no generation signed
         rowsig::sign_block(&self.client, &master, block.id).await?;
         Ok((block, key))
+    }
+
+    /// Whether `block`'s row as Turso holds it carries `master`'s signature over what it says.
+    async fn block_row_signed(&self, block: &Block, master: &MasterKey) -> anyhow::Result<bool> {
+        let found = self
+            .client
+            .query("select * from blocks where id = ?", args![block.id])
+            .await?;
+        Ok(found.first().is_some_and(|r| {
+            let sig = azlin_proto::control::rows::row_sig(r);
+            rowsig::block_signed(std::slice::from_ref(master), &row_block(r), &sig)
+        }))
     }
 
     pub fn block_key(&self, name: &str) -> anyhow::Result<BoxKey> {
@@ -1239,9 +1266,21 @@ impl Ctl {
             offsite: Default::default(),
             memory: Default::default(),
         };
-        // the caller writes the node.toml it gets back (its seed with it) now
-        let _ = keychain::delete(&pending);
+        // the seed stays kept until the caller wrote the node.toml it gets back (its seed with
+        // it): a caller that fails before (a site that does not exist, a provider that does not
+        // answer) is finished by the same run again from the kept seed ([`Ctl::node_toml_written`])
         Ok((node, toml))
+    }
+
+    /// The node.toml of node `name` is written: its kept seed ([`Ctl::node_add`]) goes. Every
+    /// caller of `node_add` calls it right after the write, never before (TESTREVIEW27
+    /// rf5_tests.rs:718: the seed was dropped inside `node_add`, before its callers' fallible
+    /// work, and a run stopped there left a row whose seed existed nowhere).
+    pub fn node_toml_written(&self, name: &str) {
+        let pending = secret_name(&self.env, &format!("node/{name}/seed-pending"));
+        if let Err(e) = keychain::delete(&pending) {
+            say!("node {name}: its kept seed stays in the keychain ({e}); node.toml holds it");
+        }
     }
 
     pub fn node_admin_token(&self, name: &str) -> Option<String> {

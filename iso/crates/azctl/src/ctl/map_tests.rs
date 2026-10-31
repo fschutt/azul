@@ -710,9 +710,9 @@ fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
 /// A key store in memory whose writes of one name fail while `refuse` names it: the keychain
 /// gone half way through a rotation.
 #[derive(Default)]
-struct Flaky {
-    items: std::sync::Mutex<BTreeMap<String, String>>,
-    refuse: std::sync::Mutex<Option<String>>,
+pub(crate) struct Flaky {
+    pub(crate) items: std::sync::Mutex<BTreeMap<String, String>>,
+    pub(crate) refuse: std::sync::Mutex<Option<String>>,
 }
 
 impl super::keychain::KeyStore for Flaky {

@@ -477,6 +477,7 @@ pub async fn add(
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
     write_private(&toml_path, toml.to_toml().as_bytes())?;
+    ctl.node_toml_written(&spec.name);
     progress.did(format!("wrote {}", toml_path.display()));
     if let Some(u) = &spec.ipmi_user {
         progress.check(super::secrets::set(

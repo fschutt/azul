@@ -4032,6 +4032,58 @@ fn finding(ok: bool) -> i32 {
     }
 }
 
+/// What `node add` registers.
+pub(crate) struct NodeAdd<'a> {
+    pub block: &'a str,
+    pub slot: u32,
+    pub name: &'a str,
+    pub cluster_addr: &'a str,
+    pub public_url: &'a str,
+    pub ipv4: Option<&'a str>,
+    pub ipv6: Option<&'a str>,
+    pub token: Option<String>,
+    pub data_dir: Vec<String>,
+    pub control_url: Option<String>,
+    pub site: Option<&'a str>,
+    pub profile: Option<&'a str>,
+}
+
+/// `node add`: the node registered ([`Ctl::node_add`]), its site and profile set, its node.toml
+/// written to `path` - and only then its kept seed forgotten ([`Ctl::node_toml_written`]). A run
+/// that fails before the write (a site or a profile that does not exist) is finished by the same
+/// command again from the kept seed: the same row, the same seed in the node.toml.
+pub(crate) async fn node_add_written(
+    ctl: &Ctl,
+    n: NodeAdd<'_>,
+    path: &std::path::Path,
+) -> anyhow::Result<azlin_proto::control::Node> {
+    let b = ctl.block_by_name(n.block).await?;
+    let key = ctl.block_key(n.block)?;
+    let (node, toml) = ctl
+        .node_add(
+            &b,
+            &key,
+            n.slot,
+            n.name,
+            n.cluster_addr,
+            n.public_url,
+            n.ipv4,
+            n.ipv6,
+            n.token,
+            Default::default(),
+            n.data_dir,
+            n.control_url,
+            Default::default(),
+        )
+        .await?;
+    if n.site.is_some() || n.profile.is_some() {
+        sites::node_set_site(ctl, n.name, n.site, n.profile).await?;
+    }
+    config::write_private(path, toml.to_toml().as_bytes())?;
+    ctl.node_toml_written(n.name);
+    Ok(node)
+}
+
 async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
     let cfg = CtlConfig::load()?;
     out::set_env(&match &cmd {
@@ -4352,32 +4404,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let token = token
                         .map(|t| config::secret_arg(t.expose(), "--token"))
                         .transpose()?;
-                    let b = ctl.block_by_name(&block).await?;
-                    let key = ctl.block_key(&block)?;
-                    let (node, toml) = ctl
-                        .node_add(
-                            &b,
-                            &key,
+                    let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
+                    let node = node_add_written(
+                        &ctl,
+                        NodeAdd {
+                            block: &block,
                             slot,
-                            &name,
-                            &cluster_addr,
-                            &public_url,
-                            ipv4.as_deref(),
-                            ipv6.as_deref(),
+                            name: &name,
+                            cluster_addr: &cluster_addr,
+                            public_url: &public_url,
+                            ipv4: ipv4.as_deref(),
+                            ipv6: ipv6.as_deref(),
                             token,
-                            Default::default(),
                             data_dir,
                             control_url,
-                            Default::default(),
-                        )
-                        .await?;
-                    if site.is_some() || profile.is_some() {
-                        sites::node_set_site(&ctl, &name, site.as_deref(), profile.as_deref())
-                            .await?;
-                    }
-                    let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
-                    let text = toml.to_toml();
-                    config::write_private(std::path::Path::new(&path), text.as_bytes())?;
+                            site: site.as_deref(),
+                            profile: profile.as_deref(),
+                        },
+                        std::path::Path::new(&path),
+                    )
+                    .await?;
                     let a = done(
                         "node add",
                         format!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot),

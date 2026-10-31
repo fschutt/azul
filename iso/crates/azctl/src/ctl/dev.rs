@@ -1577,6 +1577,7 @@ pub async fn register_node(
     // loopback: no firewall, the one place it is turned off on purpose
     toml.firewall.enabled = false;
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+    ctl.node_toml_written(&spec.name);
     Ok(DevNode {
         id: node.id,
         name: spec.name.clone(),

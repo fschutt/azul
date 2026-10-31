@@ -761,8 +761,13 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
             "the kept seed in its node.toml"
         );
         assert!(
+            super::super::keychain::get(&pending).is_some(),
+            "kept until the caller wrote node.toml"
+        );
+        ctl.node_toml_written("n1");
+        assert!(
             super::super::keychain::get(&pending).is_none(),
-            "the kept seed is gone"
+            "the kept seed is gone once node.toml holds it"
         );
         let n = ctl
             .client
@@ -850,5 +855,154 @@ fn rotate_pushes_before_activating_and_a_second_rotation_is_refused() {
             .await
             .unwrap();
         assert!(matches!(next, Taken::Ours(_)), "{next:?}");
+    });
+}
+
+/// TESTREVIEW27 (rf5_tests.rs:718): `node add` keeps the node's seed until its node.toml is
+/// written. Here the command fails after the row, at a site that does not exist - before the
+/// node.toml: the seed stays kept, and the command run again (the site fixed) finishes it - the
+/// same row, the kept seed in the node.toml it writes, the kept seed gone after. Before, `node_add`
+/// dropped the seed before its callers' work: the row's seed existed nowhere and the run again
+/// said "exists already".
+#[test]
+fn a_node_add_whose_caller_fails_before_node_toml_is_finished_from_the_kept_seed() {
+    use super::super::{node_add_written, NodeAdd};
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-n1.toml");
+        let add = |site: Option<&'static str>| NodeAdd {
+            block: "b1",
+            slot: 0,
+            name: "n1",
+            cluster_addr: "10.0.0.1:7000",
+            public_url: "http://n1.test",
+            ipv4: None,
+            ipv6: None,
+            token: Some("a token".into()),
+            data_dir: Vec::new(),
+            control_url: None,
+            site,
+            profile: None,
+        };
+        let pending = super::super::config::secret_name("trial", "node/n1/seed-pending");
+        let failed = node_add_written(&ctl, add(Some("no-such-site")), &path).await;
+        assert!(failed.is_err(), "the site does not exist");
+        let row = ctl.node_by_name("n1").await.expect("its row went in");
+        assert!(!path.exists(), "no node.toml");
+        let kept = super::super::keychain::get(&pending).expect("the seed is kept");
+        let kept = azlin_proto::keys::Seed::from_b64(&kept).unwrap();
+        assert_eq!(kept.public_keys().0, row.sign_pubkey, "the row's seed");
+        // the command again: finished from the kept seed
+        let node = node_add_written(&ctl, add(None), &path)
+            .await
+            .expect("finished");
+        assert_eq!(node.id, row.id, "the same row");
+        let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path).unwrap())
+            .unwrap();
+        assert_eq!(
+            toml.seed.public_keys().0,
+            row.sign_pubkey,
+            "the kept seed in its node.toml"
+        );
+        assert!(
+            super::super::keychain::get(&pending).is_none(),
+            "gone once written"
+        );
+        let again = node_add_written(&ctl, add(None), &path).await;
+        assert!(again.is_err(), "a node named n1 exists; no seed is kept for it now");
+    });
+}
+
+/// `f` with a stand-in database and a key store in memory whose writes of one name fail while
+/// `refuse` names it (a keychain gone half way through), the token master in the environment.
+fn with_flaky_db<F, Fut>(f: F)
+where
+    F: FnOnce(Ctl, std::sync::Arc<super::super::map_tests::Flaky>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    use std::sync::Arc;
+    let store = Arc::new(super::super::map_tests::Flaky::default());
+    let keys = Arc::new(super::super::keychain::Keyring::new(store.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let mut io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(keys)
+        .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+        .with_var("AZLIN_DEV_STATE", dir.path());
+    for (k, v) in vars() {
+        io = io.with_var(k, v);
+    }
+    let (_run, _entered) = crate::ctx::begin(io);
+    azinit::util::install_crypto_provider();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        let ctl = Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, "trial");
+        f(ctl, store).await;
+    });
+}
+
+/// Whether block `id`'s row carries the test master's signature over what it says.
+async fn block_signed(ctl: &Ctl, id: i64) -> bool {
+    let rows = ctl
+        .client
+        .query("select * from blocks where id = ?", args![id])
+        .await
+        .unwrap();
+    let r = rows.first().expect("the block row");
+    let sig = azlin_proto::control::rows::row_sig(r);
+    rowsig::block_signed(&[master()], &azlin_proto::control::rows::row_block(r), &sig)
+}
+
+/// TESTREVIEW27 (control.rs:399, 4780aa4a had no test): `block create` keeps the new block's
+/// box secret (pending) before its row names the public half. A run whose keychain refuses the
+/// box secret after the row went in keeps the pending secret; the run again finishes it - the
+/// same block, the same key, the secret promoted, and the row signed. Before, the run again
+/// answered the row a run stopped before `sign_block` left: unsigned, refused by every node. A
+/// run again naming other settings is refused and signs nothing.
+#[test]
+fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
+    use azlin_proto::keys::BoxKey;
+    with_flaky_db(|ctl, store| async move {
+        ctl.apply_schema().await.unwrap();
+        let secret = super::super::config::secret_name("trial", "block/b1/box-secret");
+        let pending = super::super::config::secret_name("trial", "block/b1/box-secret-pending");
+        *store.refuse.lock().unwrap() = Some(secret.clone());
+        let stopped = ctl.block_create("b1", "http://b1.test", 2, 1, "local").await;
+        assert!(stopped.is_err(), "the keychain refused the box secret");
+        let row = ctl.block_by_name("b1").await.expect("the row went in first");
+        let kept = store.items.lock().unwrap().get(&pending).cloned();
+        let kept = BoxKey::from_b64(&kept.expect("the pending secret is kept")).unwrap();
+        assert_eq!(kept.public_b64(), row.box_pubkey, "the row names the kept key");
+        assert!(!block_signed(&ctl, row.id).await, "stopped before its signature");
+        // a run again naming other settings: refused, nothing signed
+        *store.refuse.lock().unwrap() = None;
+        let other = ctl
+            .block_create("b1", "http://elsewhere.test", 2, 1, "local")
+            .await;
+        assert!(other.is_err(), "another block's settings");
+        assert!(!block_signed(&ctl, row.id).await, "signed nothing");
+        // the run again: finished, signed
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .expect("finished");
+        assert_eq!(block.id, row.id, "the same block");
+        assert_eq!(key.public_b64(), row.box_pubkey, "the same key");
+        assert!(
+            store.items.lock().unwrap().get(&pending).is_none(),
+            "the pending secret promoted"
+        );
+        assert_eq!(ctl.block_key("b1").unwrap().public_b64(), row.box_pubkey);
+        assert!(block_signed(&ctl, block.id).await, "signed: the nodes take it");
     });
 }
