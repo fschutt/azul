@@ -826,6 +826,18 @@ impl ShardStore {
         faults: Arc<Faults>,
         cfg: ShardConfig,
     ) -> io::Result<Arc<ShardStore>> {
+        Self::open_shared_within(specs, key, faults, cfg, OPEN_READY)
+    }
+
+    /// [`ShardStore::open_shared`], waiting `ready` (instead of [`OPEN_READY`]) for the slow
+    /// disks before it starts with the open ones.
+    pub fn open_shared_within(
+        specs: Vec<DiskSpec>,
+        key: SigningKey,
+        faults: Arc<Faults>,
+        cfg: ShardConfig,
+        ready: Duration,
+    ) -> io::Result<Arc<ShardStore>> {
         let (tx, rx) = std::sync::mpsc::channel::<(DiskSpec, io::Result<ShardDisk>)>();
         for spec in &specs {
             let (tx, spec, faults) = (tx.clone(), spec.clone(), faults.clone());
@@ -840,7 +852,7 @@ impl ShardStore {
         drop(tx);
         let mut waiting: BTreeSet<u32> = specs.iter().map(|s| s.id).collect();
         let mut ended = Vec::new();
-        let until = Instant::now() + OPEN_READY;
+        let until = Instant::now() + ready;
         while !waiting.is_empty() {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok((spec, opened)) => {
@@ -871,7 +883,7 @@ impl ShardStore {
             "shard_disk",
             "map disks {waiting:?} are still opening after {} s (an index rebuilt from its \
              volumes); the store starts with the {} open ones, and each joins when it is ready",
-            OPEN_READY.as_secs(),
+            ready.as_secs(),
             store.disk_ids().len()
         );
         *store.opening.lock().unwrap_or_else(|p| p.into_inner()) = waiting;

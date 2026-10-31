@@ -202,6 +202,50 @@ async fn r06_a_shard_found_unsynced_after_a_crash_is_never_receipted_before_it_i
 /// handler): disk 2's open must not wait for it, and both serve once disk 1's open ends. (The lock cannot keep
 /// a disk past the store's one-minute wait, since the index's busy timeout is 30 s, so the late join is not
 /// exercised; nor is placed_loop's move to the blocking pool, which needs a node.)
+/// TESTREVIEW27 (review27/shard.rs:189): with a wait shorter than the slow disk's open, the store
+/// starts and serves the disk that opened - a shard put and read back on disk 2 - while disk 1
+/// is still opening (known, not serving, not opened a second time); once its open ends, disk 1
+/// joins late and serves too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r27_store_serves_open_disks_while_one_is_still_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = volume::shard_dir(&dir.path().join("azlin-data1"));
+    std::fs::create_dir_all(&slow).unwrap();
+    let held = crate::util::sqlite::open(&slow.join("index.db")).unwrap();
+    held.execute_batch("create table hold(x); begin exclusive; insert into hold values(1);")
+        .unwrap();
+    let root = dir.path().to_path_buf();
+    let store = tokio::task::spawn_blocking(move || {
+        ShardStore::open_shared_within(
+            specs(&root, &[1, 2]),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+            Duration::from_secs(1),
+        )
+    })
+    .await
+    .unwrap()
+    .expect("the store starts with the disk that opened");
+    assert!(store.has_disk(2), "disk 2 serves");
+    assert!(!store.has_disk(1), "disk 1 is still opening");
+    assert!(store.known(1), "known while it opens: nothing opens it a second time");
+    let c = chunk(41);
+    put(&store, 2, c, 0, 2000).await;
+    let (_, bytes) = store.get(Some(2), &skey(c, 0), None).await.expect("read back");
+    assert_eq!(&bytes[..], &payload(&c, 0, 2000)[..]);
+    // the lock goes: disk 1's open ends and it joins
+    held.execute_batch("rollback").unwrap();
+    drop(held);
+    let started = Instant::now();
+    while !store.has_disk(1) && started.elapsed() < Duration::from_secs(60) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(store.has_disk(1), "disk 1 never joined");
+    put(&store, 1, c, 1, 2000).await;
+    assert!(store.get(Some(1), &skey(c, 1), None).await.is_ok());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r27_one_disk_slow_to_open_does_not_keep_the_others_closed() {
     const HOLD: Duration = Duration::from_secs(4);
