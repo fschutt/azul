@@ -1762,10 +1762,19 @@ impl MetaDb {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let next = rows
-            .last()
-            .filter(|_| rows.len() >= limit)
-            .and_then(|r| <[u8; 16]>::try_from(r.0.as_slice()).ok());
+        // the cursor is the last id that reads: a malformed id is skipped, never the end of the
+        // table (K5: the audit, the evacuation and the rebalance stopped there as if done)
+        let next = if rows.len() >= limit {
+            let last = rows
+                .iter()
+                .rev()
+                .find_map(|r| <[u8; 16]>::try_from(r.0.as_slice()).ok());
+            Some(last.ok_or_else(|| {
+                MetaError::Encoding(format!("chunks: {limit} ids in a row are not 16 bytes"))
+            })?)
+        } else {
+            None
+        };
         let mut out = Vec::new();
         for (id, len, piece_len, rot, pieces) in rows {
             let Ok(id) = <[u8; 16]>::try_from(id.as_slice()) else {
@@ -1810,13 +1819,21 @@ impl MetaDb {
             r.get::<_, Vec<u8>>(0)
         })?;
         let mut ids = Vec::new();
+        let mut read = 0usize;
         for r in rows {
+            read += 1;
             if let Ok(id) = <[u8; 16]>::try_from(r?.as_slice()) {
                 ids.push(id);
             }
         }
-        let next = if ids.len() >= limit {
-            ids.last().copied()
+        // a full page goes on after its last id that reads: a malformed id is skipped, never the
+        // end of the table (K5: the pieces after it were never repaired and the pass counted done)
+        let next = if read >= limit {
+            Some(ids.last().copied().ok_or_else(|| {
+                MetaError::Encoding(format!(
+                    "missing pieces of slot {slot}: {limit} ids in a row are not 16 bytes"
+                ))
+            })?)
         } else {
             None
         };

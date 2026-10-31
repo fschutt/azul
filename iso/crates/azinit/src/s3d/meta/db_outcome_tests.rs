@@ -131,3 +131,38 @@ fn k5_5_a_group_id_that_does_not_read_is_failed_not_absent() {
         "K5-5: an unreadable sm_meta reads as absent"
     );
 }
+
+/// K5 (ARCH27 PATTERN db.rs:1474-1477, 1522-1531): a malformed chunk id in the `missing` table
+/// is skipped, never the end of the table. Before the fix a page holding one came back short, its
+/// cursor read as "no more", and the pieces after it were never repaired while the pass counted
+/// as done.
+#[test]
+fn k5_a_malformed_id_does_not_end_the_repair_cursor() {
+    let db = MetaDb::open_memory().unwrap();
+    let (a, b) = ([1u8; 16], [3u8; 16]);
+    // between a and b in blob order, 3 bytes long
+    let malformed = vec![2u8, 0, 0];
+    for id in [a.to_vec(), malformed, b.to_vec()] {
+        db.conn
+            .execute(
+                "insert into missing(slot, chunk_id) values(?1, ?2)",
+                rusqlite::params![0, id],
+            )
+            .unwrap();
+    }
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    for _ in 0..10 {
+        let (ids, next) = db.missing_for_slot(0, cursor, 2).unwrap();
+        seen.extend(ids);
+        match next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![a, b],
+        "K5: the cursor ended at the malformed id and the piece after it was never reached"
+    );
+}
