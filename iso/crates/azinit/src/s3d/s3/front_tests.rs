@@ -372,3 +372,31 @@ async fn a_put_or_a_part_over_5_gib_is_refused_before_its_body() {
         crate::s3d::raft::MAX_CHUNKS_PER_ENTRY as u64 * azlin_proto::raft::CHUNK_SIZE as u64;
     assert!(5u64 << 30 < raft_cap, "5 GiB fits in one entry");
 }
+
+/// TESTREVIEW27 (front_tests.rs:132): skew was tried at -16 minutes only. The front's own line
+/// and s3s's are the same: 900 s either way is in, 901 s out, a request dated in the future
+/// too; past it s3s answers RequestTimeTooSkewed and the front names `clock_skew`.
+#[tokio::test]
+async fn a_request_signed_up_to_fifteen_minutes_either_way_is_taken_and_past_it_is_named_clock_skew(
+) {
+    let now = crate::util::now();
+    assert!(!super::skewed(now - 900, now) && !super::skewed(now + 900, now));
+    assert!(super::skewed(now - 901, now) && super::skewed(now + 901, now));
+    let (svc, _) = front(super::s3_config());
+    let f = super::Front(svc, None);
+    let list = [("list-type", "2")];
+    // a margin from the line, as the clock moves while the request is made
+    for (offset, taken) in [(-890, true), (890, true), (-910, false), (910, false)] {
+        let date = azlin_proto::time::amz_date(crate::util::now() + offset);
+        let a = send_via(&f, signed("GET", "/drive-a", &list, &[], b"", &date)).await;
+        if taken {
+            assert_eq!(a.status, 200, "{offset}: {a:?}");
+        } else {
+            assert_eq!(
+                (a.status, a.code.as_str(), a.azlin.as_deref()),
+                (403, "RequestTimeTooSkewed", Some("clock_skew")),
+                "{offset}: {a:?}"
+            );
+        }
+    }
+}
