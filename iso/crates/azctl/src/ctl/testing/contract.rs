@@ -26,8 +26,9 @@ const PAYER_FIELDS: [&str; 6] = ["name", "email", "national_id", "phone", "tax_i
 /// Countries the EU's sanctions close, and countries that are sold to (never refused by default).
 const SANCTIONED: [&str; 3] = ["RU", "BY", "KP"];
 const SOLD_TO: [&str; 5] = ["US", "GB", "CH", "BR", "DE"];
-/// A stack file larger than this is no log or database of the token server (a node's data).
-const MAX_SCANNED: u64 = 64 << 20;
+/// How much of a stack file the scan reads at once: a big file (a node's volume, a database)
+/// is read whole in pieces, never skipped.
+const PIECE: usize = 1 << 20;
 
 /// The non-cash methods of an options answer: `(provider, method JSON)`.
 fn methods_of(options: &Value) -> Vec<(String, Value)> {
@@ -69,6 +70,8 @@ fn payer_forms() -> Vec<(&'static str, String)> {
         (PAYER_NAME, PAYER_NAME.to_lowercase()),
         (PAYER_EMAIL, PAYER_EMAIL.to_lowercase()),
         (PAYER_EMAIL, PAYER_EMAIL.replace('@', "%40").to_lowercase()),
+        // a JSON writer that escapes the `@` (TESTREVIEW27 contract.rs:107)
+        (PAYER_EMAIL, PAYER_EMAIL.replace('@', "\\u0040").to_lowercase()),
         (PAYER_DOCUMENT, doc.to_string()),
         (PAYER_DOCUMENT, cpf),
     ]
@@ -93,20 +96,66 @@ fn payer_value(field: &str) -> Option<&'static str> {
     }
 }
 
-/// Every regular file under `dir` (no symlinks followed), at most [`MAX_SCANNED`] bytes each.
-fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+/// Every regular file under `dir` (no symlinks followed), whatever its size. A directory or an
+/// entry that cannot be read is an error - a scan that skipped it could not vouch for it - and
+/// one gone while the scan ran held nothing (TESTREVIEW27 contract.rs:107: files over 64 MiB and
+/// unreadable directories were skipped silently).
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if gone(&e) => return Ok(()),
+        Err(e) => return Err(format!("{} could not be listed: {e}", dir.display())),
     };
-    for e in entries.flatten() {
-        let Ok(meta) = e.path().symlink_metadata() else {
-            continue;
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| format!("an entry of {} could not be read: {e}", dir.display()))?;
+        let path = entry.path();
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         if meta.is_dir() {
-            files_under(&e.path(), out);
-        } else if meta.is_file() && meta.len() <= MAX_SCANNED {
-            out.push(e.path());
+            files_under(&path, out)?;
+        } else if meta.is_file() {
+            out.push(path);
         }
+    }
+    Ok(())
+}
+
+/// Which of the test payer's details the file at `path` holds, if any ([`holds_payer`]): read in
+/// pieces of [`PIECE`] with an overlap as long as the longest form, so no form is cut between two
+/// pieces and a file of any size is read whole. A file gone meanwhile holds nothing; one that
+/// cannot be read is an error.
+fn file_holds_payer(path: &Path) -> Result<Option<&'static str>, String> {
+    use std::io::Read;
+    let overlap = payer_forms()
+        .iter()
+        .map(|(_, form)| form.len())
+        .max()
+        .unwrap_or(0);
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    let mut piece = vec![0u8; PIECE];
+    let mut window: Vec<u8> = Vec::new();
+    loop {
+        let n = file
+            .read(&mut piece)
+            .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+        if n == 0 {
+            return Ok(None);
+        }
+        window.extend_from_slice(&piece[..n]);
+        if let Some(d) = holds_payer(&String::from_utf8_lossy(&window)) {
+            return Ok(Some(d));
+        }
+        let keep = window.len().min(overlap);
+        window.drain(..window.len() - keep);
     }
 }
 
@@ -542,15 +591,12 @@ pub async fn run(view: &DevView) -> Suite {
         || async {
             let mut files = Vec::new();
             for d in stack_dirs() {
-                files_under(&d, &mut files);
+                // a directory this check cannot read is one it cannot vouch for
+                files_under(&d, &mut files)?;
             }
             expect(!files.is_empty(), "no stack files found".into())?;
             for f in &files {
-                // a file this check cannot read is one it cannot vouch for
-                let bytes = std::fs::read(f)
-                    .map_err(|e| format!("{} could not be read: {e}", f.display()))?;
-                let text = String::from_utf8_lossy(&bytes);
-                if let Some(d) = holds_payer(&text) {
+                if let Some(d) = file_holds_payer(f)? {
                     return Err(format!("{} holds {d}", f.display()));
                 }
             }
@@ -575,9 +621,37 @@ mod tests {
             "redirect?email=ana.d37%40example.test",
             "cpf: 530.333.155-50",
             "document 53033315550",
+            "{\"email\":\"ana.d37\\u0040example.test\"}",
         ] {
             assert!(holds_payer(text).is_some(), "{text}");
         }
         assert_eq!(holds_payer("checkout ck_1 approved for 100GB"), None);
+    }
+
+    /// TESTREVIEW27 (contract.rs:107): a file is read whole, also past one piece - a detail cut
+    /// by a piece's end is found - and a big file is read, not skipped; every file of a
+    /// directory tree is listed.
+    #[test]
+    fn a_stack_file_is_read_whole_whatever_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("logs").join("old");
+        std::fs::create_dir_all(&inner).unwrap();
+        // the e-mail straddles the first piece's end, in a file bigger than one piece
+        let mut big = vec![b'x'; PIECE - 5];
+        big.extend_from_slice(PAYER_EMAIL.as_bytes());
+        big.extend(std::iter::repeat(b'y').take(PIECE));
+        let file = inner.join("token.log");
+        std::fs::write(&file, &big).unwrap();
+        std::fs::write(dir.path().join("clean.log"), "checkout approved").unwrap();
+        let mut files = Vec::new();
+        files_under(dir.path(), &mut files).unwrap();
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(file_holds_payer(&file), Ok(Some(PAYER_EMAIL)));
+        assert_eq!(file_holds_payer(&dir.path().join("clean.log")), Ok(None));
+        assert_eq!(
+            file_holds_payer(&dir.path().join("gone.log")),
+            Ok(None),
+            "a file gone meanwhile holds nothing"
+        );
     }
 }

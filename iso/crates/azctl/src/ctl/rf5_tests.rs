@@ -603,6 +603,65 @@ fn k2_8_a_second_move_of_one_bucket_is_refused() {
     });
 }
 
+/// TESTREVIEW27 (guards_sqlite_tests.rs:420; the node-replace lease fleet.rs:1663 added had no
+/// test): one replace per old node at a time. While another run holds `node-replace:<old>`, a
+/// second replace is refused before it reads the provider, removes, rekeys or provisions
+/// anything - the old node's row stays. Modelled on k2_8's bucket move.
+#[test]
+fn k2_8_a_second_replace_of_one_node_is_refused() {
+    use azlin_proto::node_toml::{Dev, Ports};
+    with_db(|ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, key) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.node_add(
+            &block,
+            &key,
+            0,
+            "n1",
+            "10.0.0.1:7000",
+            "http://n1.test",
+            None,
+            None,
+            Some("a token".into()),
+            Ports::default(),
+            Vec::new(),
+            None,
+            Dev::default(),
+        )
+        .await
+        .unwrap();
+        let held = ctl
+            .take_lease("node-replace:n1", 600)
+            .await
+            .expect("the first run's lease");
+        let cfg = super::super::config::CtlConfig::default();
+        let api = super::super::providers::Api::new(cfg.clone(), "trial".into(), false);
+        let second = super::super::fleet::replace(
+            &cfg,
+            "trial",
+            &ctl,
+            &api,
+            "n1",
+            "a-new-server",
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            false,
+            true,
+        )
+        .await;
+        let e = second.expect_err("refused");
+        assert!(format!("{e:#}").contains("held by another run"), "{e:#}");
+        assert_eq!(count(&ctl, "nodes").await, 1, "the old node stays");
+        held.release().await;
+    });
+}
+
 /// TESTREVIEW27 (fleet.rs:3428): an operator's freeze set while a move ran survives the move's
 /// switch - the switch re-reads the row and changes its block alone.
 #[test]

@@ -550,6 +550,31 @@ fn a_tick_while_another_isolate_ticks_does_nothing() {
     assert_eq!(db.count("from leases"), 0, "and gave the lease back");
 }
 
+/// TESTREVIEW27 (guards_sqlite_tests.rs:420): an isolate that died holding the tick's lease
+/// holds it only until the lease's end: the next tick after that takes it over and does its
+/// work - here the account policy's step to read-only - and gives it back. One at its end still
+/// waits.
+#[test]
+fn a_tick_takes_over_the_lease_of_an_isolate_that_died_holding_it() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    let until = T + 300;
+    db.exec(&format!(
+        "insert into leases(name, holder, until, taken_at) values('token-tick', 'a dead isolate', {until}, {T})"
+    ));
+    let status = || db.column("select status from drives where id = 'd_x'")[0].clone();
+    ready(svc.tick(until - 1, &crate::SchedulerToken::scheduler()));
+    assert_eq!(status().as_deref(), Some("active"), "its lease still runs");
+    assert_eq!(db.count("from leases where holder = 'a dead isolate'"), 1);
+    ready(svc.tick(until + 1, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        status().as_deref(),
+        Some("read_only"),
+        "the lease over, this tick took it and its turn"
+    );
+    assert_eq!(db.count("from leases"), 0, "and gave the lease back");
+}
+
 // ---- a period token, and a voucher at sign-up, on Turso's SQL --------------------------------
 
 /// One issuer key for the tests here (an RSA key is slow to make).

@@ -1326,6 +1326,45 @@ mod tests {
         );
     }
 
+    /// TESTREVIEW27 (upkeep.rs:901) on Turso's SQL: the node fenced - its row deleted - between
+    /// the renewal's read and its token row's write gets no row: the guard runs as the database
+    /// runs it, not as a script answers it. The control, the node still there, gets its token row.
+    #[test]
+    fn k2_11_a_node_fenced_while_its_token_was_minted_gets_no_token_row_on_turso_s_sql() {
+        let m = MasterKey::new(0, [7; 32]);
+        let run = |fenced: bool| {
+            let db = crate::sqlite_db::Sqlite::new();
+            let client = Client::new(db.clone(), "http://127.0.0.1:1", None);
+            db.exec(&format!(
+                "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
+                BoxKey::generate().public_b64()
+            ));
+            ready(azlin_proto::rowsig::sign_block(&client, &m, 1)).unwrap();
+            db.exec(&format!(
+                "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'c2lnbg==', '{}', '10.0.0.1:7000', 'http://n1.test', 1)",
+                BoxKey::generate().public_b64()
+            ));
+            ready(azlin_proto::rowsig::update_node(&client, &m, 1, 1, |_| {})).unwrap();
+            if fenced {
+                db.interleave("into node_tokens", "delete from nodes where id = 1");
+            }
+            let api = Platform::new(MINTED, 200);
+            let now = 1_791_590_400;
+            let done =
+                ready(renew_node_tokens(&client, &api, &platform(), Some(&[m.clone()]), now))
+                    .unwrap();
+            assert_eq!(api.asked.lock().unwrap().len(), 1, "the token was minted");
+            (done, db.count("from node_tokens"))
+        };
+        let (done, rows) = run(true);
+        assert!(done.renewed.is_empty(), "{done:?}");
+        assert_eq!(done.refused, vec![1], "{done:?}");
+        assert_eq!(rows, 0, "no token row for the fenced node");
+        let (done, rows) = run(false);
+        assert_eq!(done.renewed, vec![1], "{done:?}");
+        assert_eq!(rows, 1, "the node still there gets its row");
+    }
+
     #[test]
     fn one_failed_mint_does_not_starve_the_other_nodes() {
         let m = MasterKey::new(0, [7; 32]);

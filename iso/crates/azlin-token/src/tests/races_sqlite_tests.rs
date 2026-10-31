@@ -291,6 +291,53 @@ fn an_archived_drive_without_families_gets_its_archive_challenge_through_its_rec
     assert!(c.starts_with("ac1.d_x."), "{c}");
 }
 
+/// ARCH27 K3-2 on Turso's SQL (TESTREVIEW27 ban_tests.rs:195): a ban is one transaction. Its
+/// bucket row failing leaves no part of it - the drive not banned, no revocation, its long-lived
+/// key and public link still live - never a drive that says banned while its bucket, keys and
+/// links work; the ban run again writes it whole.
+#[test]
+fn k3_2_a_ban_whose_bucket_write_fails_leaves_nothing_and_is_whole_when_run_again() {
+    let (svc, db) = paid_drive();
+    db.exec(&format!(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values('AKLIVE', 'd-x', 'x', 'rw', {}, {}); insert into public_links(id, bucket, object_key, created_at) values('l_1', 'd-x', 'a.txt', {})",
+        T - DAY,
+        T + 300 * DAY,
+        T - DAY
+    ));
+    let state = |db: &Sqlite| {
+        (
+            one(db, "select ban_until from drives where id = 'd_x'"),
+            one(db, "select ban_until from buckets where name = 'd-x'"),
+            db.count("from revocations where drive = 'd_x'"),
+            db.count("from access_keys where revoked_at is null"),
+            db.count("from public_links where revoked_at is null"),
+        )
+    };
+    let until = T + 7 * DAY;
+    let ban = |at: i64| {
+        ready(crate::ban::ban_drive(
+            &svc.db,
+            &master(),
+            "d_x",
+            "d-x",
+            "abuse",
+            until,
+            "ctl",
+            at,
+            &[],
+        ))
+    };
+    db.fail_once("update buckets set");
+    assert!(ban(T).is_err(), "the bucket row failed");
+    assert_eq!(state(&db), (None, None, 0, 1, 1), "no part of the ban");
+    ban(T + 60).expect("the ban run again");
+    assert_eq!(
+        state(&db),
+        (Some(until.to_string()), Some(until.to_string()), 1, 0, 0),
+        "the ban whole: drive, bucket, credentials, keys and links"
+    );
+}
+
 /// ARCH27 K2-16, a kept answer's found-means-repeat branch (TESTREVIEW27 redeem_tests.rs:428):
 /// a voucher redeemed under an idempotency key whose transaction went in but whose answer was
 /// lost finds its own kept answer and answers as written - the days added once, the voucher spent
