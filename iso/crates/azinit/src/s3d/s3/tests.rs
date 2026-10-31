@@ -1081,6 +1081,82 @@ fn the_front_decides_by_the_contract_s_table_of_drive_states() {
     }
 }
 
+/// TESTREVIEW27 s3/tests.rs:1020: the test above compares the front's gates with the same table
+/// they are written with, so it pins nothing. Here each drive state's answer to reads, writes and
+/// deletes is written out (the contract's words: an unpaid, an operator's or a moving drive takes
+/// its owner's deletes but no writes; a pending lockdown takes neither; a locked drive serves
+/// nothing; a banned one only reads within its grace and no links), with the code a refusal
+/// carries: a change of the table or of a gate shows here.
+#[test]
+fn the_front_answers_each_drive_state_and_op_as_pinned() {
+    use auth::WriteGate;
+    use azlin_proto::control::ReadOnlyWhy;
+    let now = 1_791_255_600;
+    let reads = ["GetObject", "HeadObject", "ListObjectsV2"];
+    let writes = [
+        "PutObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "CompleteMultipartUpload",
+    ];
+    let deletes = ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"];
+    // (reason, reads, writes, deletes, the code of a refused write)
+    let table = [
+        (ReadOnlyWhy::Unpaid, true, false, true, AzlinError::ReadOnlyUnpaid),
+        (ReadOnlyWhy::Operator, true, false, true, AzlinError::ReadOnlyOperator),
+        (ReadOnlyWhy::Moving, true, false, true, AzlinError::ReadOnlyMoving),
+        (ReadOnlyWhy::LockdownPending, true, false, false, AzlinError::ReadOnlyLockdown),
+        (ReadOnlyWhy::Unknown, true, false, false, AzlinError::ReadOnlyOperator),
+        (ReadOnlyWhy::Archived, false, false, false, AzlinError::DriveArchived),
+    ];
+    for (why, read, write, delete, code) in table {
+        for op in reads {
+            assert_eq!(
+                auth::archived_refusal(Some(why), false).is_none(),
+                read,
+                "{why:?} {op}"
+            );
+        }
+        for (ops, open) in [(&writes[..], write), (&deletes[..], delete)] {
+            for op in ops {
+                match auth::write_gate(op, Some(why), None, now) {
+                    WriteGate::Open => assert!(open, "{why:?} {op}: taken"),
+                    WriteGate::ReadOnly(w) => {
+                        assert!(!open, "{why:?} {op}: refused");
+                        assert_eq!(auth::read_only_refusal(w).0, code, "{why:?} {op}");
+                    }
+                    other => panic!("{why:?} {op}: {other:?}"),
+                }
+            }
+        }
+        // the operator who moves a locked drive's files reads it
+        if why == ReadOnlyWhy::Archived {
+            assert!(auth::archived_refusal(Some(why), true).is_none());
+        }
+    }
+    // a ban: within its grace reads only, no links; past it nothing; the operator always
+    let grace = Some(now + 3_600);
+    for op in reads {
+        assert!(auth::ban_refusal(grace, op, false, false, now).is_none(), "banned {op}");
+        assert!(auth::ban_refusal(grace, op, true, false, now).is_some(), "banned link {op}");
+        assert!(auth::ban_refusal(Some(now), op, false, false, now).is_some(), "closed {op}");
+        assert!(auth::ban_refusal(Some(now), op, false, true, now).is_none(), "operator {op}");
+    }
+    for op in writes.iter().chain(&deletes) {
+        assert!(auth::ban_refusal(grace, op, false, false, now).is_some(), "banned {op}");
+        assert!(auth::ban_refusal(Some(now), op, false, false, now).is_some(), "closed {op}");
+    }
+    // a move's freeze: the owner's deletes and reads go on, writes wait
+    for op in reads.iter().chain(&deletes) {
+        assert!(!auth::move_freeze_refuses(op, false, true), "frozen {op}");
+    }
+    for op in writes {
+        assert!(auth::move_freeze_refuses(op, false, true), "frozen {op}");
+        assert!(!auth::move_freeze_refuses(op, true, true), "the mover's {op}");
+    }
+}
+
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
 /// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
 /// it was a plain AccessDenied the client could not tell from any other.
