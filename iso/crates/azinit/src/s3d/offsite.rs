@@ -2771,18 +2771,29 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(v);
     };
+    let from = node.cfg.offsite.restore_from.clone();
+    let dir = node.meta_paths.dir.clone();
+    restore_with(&node, &root, from.as_deref(), &dir, &progress).await
+}
+
+/// [`restore`] into `target` (this server, or a test's), from the copy at `root`, starting at
+/// group `restore_from`, downloading snapshots into `local_dir`, its progress said to `progress`.
+pub(crate) async fn restore_with<T: RestoreTarget>(
+    target: &T,
+    root: &DavClient,
+    restore_from: Option<&str>,
+    local_dir: &std::path::Path,
+    progress: &(dyn Fn(serde_json::Value) + Send + Sync),
+) -> Result<serde_json::Value, String> {
     progress(json!({ "state": "listing" }));
-    let groups = restore_groups(
-        &copy_groups(&root).await?,
-        node.cfg.offsite.restore_from.as_deref(),
-    )?;
+    let groups = restore_groups(&copy_groups(root).await?, restore_from)?;
     // each group's newest snapshot that checks, downloaded once, and the bucket directories over
     // all the groups
     let mut gs: Vec<RestoreGroup> = Vec::with_capacity(groups.len());
     let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
-        let local = node.meta_paths.dir.join(format!("restore-snapshot-{i}.db"));
+        let local = local_dir.join(format!("restore-snapshot-{i}.db"));
         let snapshot = newest_good_snapshot(&dav, &local)
             .await?
             .map(|index| (index, local));
@@ -2821,11 +2832,11 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
         }
         let live = newest_live_across(all);
         total += live.len();
-        let (node_ref, gs_ref) = (&node, &gs);
+        let gs_ref = &gs;
         let mut writes =
             futures::stream::iter(live.into_iter().map(|(generation, s)| async move {
                 let r = match gs_ref.iter().find(|g| g.generation == generation) {
-                    Some(g) => restore_one(node_ref, &g.dav, &s).await,
+                    Some(g) => restore_one(target, &g.dav, &s).await,
                     None => Err("its group of the copy is not in the restore".to_string()),
                 };
                 (s, r)
@@ -2943,7 +2954,7 @@ pub fn start_restore(node: &Arc<Node>) -> bool {
 
 /// Where a restore writes its keys: this server ([`Node`], through its write path and Raft), or
 /// a test's in-memory metadata.
-trait RestoreTarget: Send + Sync {
+pub(crate) trait RestoreTarget: Send + Sync {
     /// Whether `bucket`/`key` has any version here, live or deleted.
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String>;
     /// Writes `body` (the copy's bytes of `s`, from `path`) as the key's version, only where the

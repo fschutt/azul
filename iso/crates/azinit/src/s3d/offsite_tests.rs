@@ -359,6 +359,9 @@ struct Mem {
     broken: Mutex<std::collections::BTreeSet<u64>>,
     /// The metadata group's id ([`Source::group_id`]); none for a group from before the ids.
     group: Mutex<Option<String>>,
+    /// A key a client writes and deletes as a restore's write of it is about to commit (after
+    /// the restore checked the key, before its commit applies: ST-34).
+    before_commit: Mutex<Option<String>>,
 }
 
 impl Mem {
@@ -370,6 +373,7 @@ impl Mem {
             index: Mutex::new(0),
             broken: Mutex::new(Default::default()),
             group: Mutex::new(None),
+            before_commit: Mutex::new(None),
         }
     }
 
@@ -819,9 +823,9 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
 
 // ---- the restore, key by key, into an in-memory server ----------------------------------------
 
-/// A restore's target over the in-memory meta.db: the commit applies as the node's does (a Put
-/// with If-None-Match: *, exempt from the quota as the operator's restore), the bytes are kept by
-/// the version they were written under.
+/// A restore's target over the in-memory meta.db: the commit applies as the node's does once
+/// every node reads protocol 6 (a PutIfAbsent of a Put with If-None-Match: *, exempt from the
+/// quota as the operator's restore), the bytes are kept by the version they were written under.
 impl RestoreTarget for Mem {
     fn has_version(&self, bucket: &str, key: &str) -> Result<bool, String> {
         self.db
@@ -845,7 +849,17 @@ impl RestoreTarget for Mem {
                 s.size
             ));
         }
-        let r = self.apply(RaftRequest::Put {
+        let late = self.before_commit.lock().unwrap().take();
+        if let Some(key) = late {
+            self.put(&key, b"a client's", s.created_at + 1);
+            self.apply(RaftRequest::Delete {
+                bucket: "b".into(),
+                key,
+                at: s.created_at + 2,
+                if_match: None,
+            });
+        }
+        let put = RaftRequest::Put {
             bucket: s.bucket.clone(),
             key: s.key.clone(),
             meta: ObjectMeta {
@@ -857,6 +871,9 @@ impl RestoreTarget for Mem {
             if_match: None,
             if_none_match_any: true,
             quota: QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
+        };
+        let r = self.apply(RaftRequest::PutIfAbsent {
+            inner: Box::new(put),
         });
         match r {
             RaftResponse::Written { version, .. } => {
@@ -2423,4 +2440,71 @@ fn r15_a_second_restore_post_while_one_runs_is_refused() {
     assert!(!claim_restore(&state), "one runs");
     *state.lock().unwrap() = Some(serde_json::json!({ "state": "done" }));
     assert!(claim_restore(&state), "the next after it is done");
+}
+
+/// TESTREVIEW27 (report 2, P2): `restore()` itself, as the node runs it ([`restore_with`] over a
+/// target), over a copy of two groups: the lost group from before the ids (the root, generation
+/// 0, its versions far above 500) and its replacement (generation 1, its versions near 1). A key
+/// both hold comes back as the newer generation's; a key only one holds comes back from it; a
+/// restore from the newer group on leaves the older out.
+#[tokio::test]
+async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let lost = group_src(None, 500);
+    let (old_a, b) = (payload("old a", 2_000), payload("b", 3_000));
+    lost.put("a", &old_a, 100);
+    lost.put("b", &b, 101);
+    let mut g = open_group(&lost, &c, None).await.unwrap().expect("the lost group");
+    round(&lost, &g.dav, &mut g.state, 200).await.unwrap();
+    let new = group_src(Some("1f2e3d4c5b6a7980"), 0);
+    let (new_a, cc) = (payload("new a", 4_000), payload("c", 1_000));
+    new.put("a", &new_a, 300);
+    new.put("c", &cc, 301);
+    let mut n = open_group(&new, &c, None).await.unwrap().expect("the new group");
+    round(&new, &n.dav, &mut n.state, 400).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dst = Mem::new();
+    let report = restore_with(&dst, &c, None, dir.path(), &|_| {}).await.unwrap();
+    assert_eq!(report["done"], 3, "{report}");
+    assert_eq!(stored(&dst, "a"), Some(new_a.clone()), "the newer generation's a");
+    assert_eq!(stored(&dst, "b"), Some(b));
+    assert_eq!(stored(&dst, "c"), Some(cc.clone()));
+    let only = Mem::new();
+    restore_with(
+        &only,
+        &c,
+        Some("groups/000001-1f2e3d4c5b6a7980/"),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored(&only, "b"), None, "the older group is left out");
+    assert_eq!(stored(&only, "a"), Some(new_a));
+    assert_eq!(stored(&only, "c"), Some(cc));
+}
+
+/// ST-34 (TESTREVIEW27, report 2): a client writes and deletes a key after the restore checked
+/// it and before the restore's commit applies. The commit's If-None-Match: * sees live versions
+/// only, so the deleted key came back; the commit as a PutIfAbsent finds the deleted version in
+/// its own apply and writes nothing.
+#[tokio::test]
+async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("k", &payload("k", 2_000), 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let dst = Mem::new();
+    *dst.before_commit.lock().unwrap() = Some("k".into());
+    let dir = tempfile::tempdir().unwrap();
+    let report = restore_with(&dst, &c, None, dir.path(), &|_| {}).await.unwrap();
+    assert_eq!(report["kept"], 1, "{report}");
+    assert_eq!(
+        stored(&dst, "k"),
+        None,
+        "ST-34: the restore brought back a key deleted before its commit"
+    );
 }
