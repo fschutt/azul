@@ -16,6 +16,7 @@ use rustix::mount::MountFlags;
 
 use super::config::ESP_MOUNT;
 use super::sys;
+use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 
 use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
@@ -510,7 +511,7 @@ pub const ROLLBACK_QUIET_SECS: u64 = 86_400;
 pub const ROLLBACK_WINDOW_SECS: u64 = 86_400;
 
 /// What init knows about the slots when s3d crash-loops ([`rollback_decision`]).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SlotFacts<'a> {
     /// The slot the ESP's `pending` file names: a kexec'd release before its promotion.
     pub pending: Option<&'a str>,
@@ -525,7 +526,9 @@ pub struct SlotFacts<'a> {
     /// The release the other slot holds; none: not recorded.
     pub other_version: Option<&'a str>,
     /// The highest floor a signed manifest set (`image-floor`): no release below it runs.
-    pub signed_floor: Option<&'a str>,
+    /// Absent before the first signed manifest; failed when the ESP's evidence does not read
+    /// (K5: read as "no floor", a crash loop rolled back below it).
+    pub signed_floor: Read<&'a str>,
 }
 
 /// The rollback for a crash-looping s3d. Before its promotion a release falls back by a reboot
@@ -568,13 +571,33 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
             "the release in slot {other} is not recorded: no automatic switch to it"
         ));
     };
-    if let Some(floor) = f
-        .signed_floor
-        .filter(|fl| azlin_proto::release::is_downgrade(version, fl))
-    {
-        return Rollback::Stay(format!(
-            "slot {other} holds {version}, below the signed floor {floor}: it never runs again"
-        ));
+    // K5: the floor is checked on what reads. Evidence that does not read is no "no floor" (a
+    // hand-over refuses everything on it), and a version that does not parse is no "not below"
+    let floor = match &f.signed_floor {
+        Read::Found(fl) => Some(*fl),
+        Read::Absent => None,
+        Read::Failed(why) => {
+            return Rollback::Stay(format!(
+                "the signed floor does not read ({why}): no automatic switch to slot {other}"
+            ))
+        }
+    };
+    if let Some(floor) = floor {
+        use azlin_proto::release::version_key;
+        match (version_key(version), version_key(floor)) {
+            (Some(v), Some(fl)) if v < fl => {
+                return Rollback::Stay(format!(
+                    "slot {other} holds {version}, below the signed floor {floor}: it never runs again"
+                ))
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                return Rollback::Stay(format!(
+                    "slot {other} holds {version:?}, which does not compare with the signed floor \
+                     {floor:?}: no automatic switch to it"
+                ))
+            }
+        }
     }
     Rollback::SwitchTo(other.to_string())
 }
@@ -636,7 +659,14 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     .ok()
     .map(|v| v.trim().to_string())
     .filter(|v| !v.is_empty());
-    let signed_floor = esp_evidence(Some(&esp)).ok().and_then(|e| e.signed_floor);
+    // K5: evidence that does not read stays failed (the decision stays), never "no floor"
+    let signed_floor: Read<String> = match esp_evidence(Some(&esp)) {
+        Ok(e) => match e.signed_floor {
+            Some(f) => Read::Found(f),
+            None => Read::Absent,
+        },
+        Err(why) => Read::Failed(why),
+    };
     let decision = rollback_decision(&SlotFacts {
         pending: pending.as_deref(),
         cur: &cur,
@@ -644,7 +674,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
         last_rollback_age,
         promoted_age: promoted_age(&esp, &cur, now),
         other_version: other_version.as_deref(),
-        signed_floor: signed_floor.as_deref(),
+        signed_floor: signed_floor.as_ref().map(String::as_str),
     });
     let record = |to: &str| -> Result<(), String> {
         let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
@@ -1039,7 +1069,7 @@ mod tests {
             last_rollback_age: None,
             promoted_age: Some(3600),
             other_version: Some("1.2.0"),
-            signed_floor: Some("1.1.0"),
+            signed_floor: Read::Found("1.1.0"),
         }
     }
 
@@ -1102,7 +1132,7 @@ mod tests {
         };
         assert!(matches!(rollback_decision(&unrecorded), Rollback::Stay(_)));
         let below = SlotFacts {
-            signed_floor: Some("1.3.0"),
+            signed_floor: Read::Found("1.3.0"),
             ..facts()
         };
         let Rollback::Stay(why) = rollback_decision(&below) else {
@@ -1116,7 +1146,44 @@ mod tests {
         assert!(matches!(rollback_decision(&unknown), Rollback::Stay(_)));
         // no signed floor yet: the window alone decides
         let open = SlotFacts {
-            signed_floor: None,
+            signed_floor: Read::Absent,
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&open), Rollback::SwitchTo("a".into()));
+    }
+
+    /// K5 (TESTREVIEW27 init/upgrade.rs:886): the floor check of a crash-loop rollback fails
+    /// closed. A release in the other slot whose version does not parse is not "not below the
+    /// floor" (`is_downgrade` said false and the node switched to it), and evidence that does not
+    /// read is not "no floor" (the rollback read it as `.ok()`, while a hand-over refuses
+    /// everything on it). Both stay; with the same facts read, the rollback goes ahead.
+    #[test]
+    fn a_rollback_stays_when_the_other_slots_version_or_the_floor_does_not_read() {
+        assert_eq!(
+            rollback_decision(&facts()),
+            Rollback::SwitchTo("a".into()),
+            "setup: the facts read and allow the switch"
+        );
+        let garbage = SlotFacts {
+            other_version: Some("garbage"),
+            ..facts()
+        };
+        let Rollback::Stay(why) = rollback_decision(&garbage) else {
+            panic!("K5: a version that does not parse was taken as above the floor");
+        };
+        assert!(why.contains("does not compare"), "{why}");
+        let unread = SlotFacts {
+            signed_floor: Read::Failed("/esp/approvers: Input/output error".into()),
+            ..facts()
+        };
+        let Rollback::Stay(why) = rollback_decision(&unread) else {
+            panic!("K5: an unreadable floor was taken as none");
+        };
+        assert!(why.contains("does not read"), "{why}");
+        // without a floor a version that does not parse is judged by the window alone, as before
+        let open = SlotFacts {
+            other_version: Some("garbage"),
+            signed_floor: Read::Absent,
             ..facts()
         };
         assert_eq!(rollback_decision(&open), Rollback::SwitchTo("a".into()));
