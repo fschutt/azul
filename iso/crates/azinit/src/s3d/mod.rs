@@ -3326,16 +3326,52 @@ mod tests {
         assert!(!s3::auth::is_presigned(None));
     }
 
-    /// Source text with its `//` comments and its test modules (from the first `#[cfg(test)]`)
-    /// taken out.
+    /// Source text with its `//` comments and every `#[cfg(test)]` item taken out: the attribute
+    /// and the one item it marks (`mod t;`, or an item up to its closing brace), the code after it
+    /// kept (TESTREVIEW27 report 5: the gate cut each file at its first `#[cfg(test)]`, and most
+    /// of s3/mod.rs went unscanned).
     fn rf4_code(src: &str) -> String {
-        src.split("#[cfg(test)]")
-            .next()
-            .unwrap_or("")
+        let code: String = src
             .lines()
             .map(|l| l.split("//").next().unwrap_or(""))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        let mut out = String::new();
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find("#[cfg(test)]") {
+            out.push_str(&rest[..at]);
+            let item = &rest[at + "#[cfg(test)]".len()..];
+            // the item ends at its first `;` when that comes before any `{`, else at the brace
+            // that closes its first `{`
+            let semi = item.find(';');
+            let open = item.find('{');
+            let end = match (semi, open) {
+                (Some(s), Some(o)) if s < o => s + 1,
+                (Some(s), None) => s + 1,
+                (_, Some(o)) => {
+                    let mut depth = 0usize;
+                    let mut close = item.len();
+                    for (i, c) in item[o..].char_indices() {
+                        match c {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = o + i + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    close
+                }
+                (None, None) => item.len(),
+            };
+            rest = &item[end..];
+        }
+        out.push_str(rest);
+        out
     }
 
     /// RF4's gate over `files` (path below s3d/, source): the places that reach the Raft log
@@ -3481,6 +3517,16 @@ mod tests {
             rf4_bypasses(&[file("mod.rs", arm_ok), file("gc.rs", quiet)]).is_empty(),
             "comments and test modules"
         );
+        // code after a test item is scanned (TESTREVIEW27 report 5: a file was cut at its first
+        // #[cfg(test)], and s3/mod.rs declares one at its top)
+        for planted in [
+            "#[cfg(test)]\nmod t;\nfn later() { node.raft.propose(x) }",
+            "#[cfg(test)]\nmod t {\n fn x() { if a { b() } }\n}\nfn later() { node.raft.propose(x) }",
+            "#[cfg(test)]\n#[path = \"t.rs\"]\nmod t;\nfn later() { node.raft.propose(x) }",
+        ] {
+            let found = rf4_bypasses(&[file("mod.rs", arm_ok), file("s3/mod.rs", planted)]);
+            assert_eq!(found.len(), 1, "after a test item: {planted:?} {found:?}");
+        }
     }
 
     /// K12-1: a write charged to a share was checked against the share's cap only, never
