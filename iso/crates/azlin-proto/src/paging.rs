@@ -43,8 +43,14 @@ impl NodeHealth {
     }
 
     /// `is_down` with another heartbeat threshold (tests use seconds, the watcher minutes).
+    /// A heartbeat stamped further ahead than `down_secs` is no sign of life either: a node whose
+    /// clock ran ahead and then stopped would stay up for as long as it ran ahead (TESTREVIEW27
+    /// paging.rs:260).
     pub fn is_down_after(&self, down_secs: i64) -> bool {
-        self.heartbeat_age.map(|a| a > down_secs).unwrap_or(true) || !self.ready
+        self.heartbeat_age
+            .map(|a| a > down_secs || a < -down_secs)
+            .unwrap_or(true)
+            || !self.ready
     }
 }
 
@@ -268,6 +274,11 @@ mod tests {
         assert!(at(Some(HEARTBEAT_DOWN_SECS + 1)).is_down());
         assert!(at(None).is_down());
         assert!(!at(Some(-30)).is_down(), "a node clock a little ahead");
+        assert!(!at(Some(-HEARTBEAT_DOWN_SECS)).is_down());
+        assert!(
+            at(Some(-3_600)).is_down(),
+            "a stamp an hour ahead is no sign of life"
+        );
         let not_ready = NodeHealth {
             ready: false,
             ..at(Some(5))

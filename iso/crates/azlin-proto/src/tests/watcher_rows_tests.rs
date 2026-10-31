@@ -708,3 +708,71 @@ fn silences_round_trip_through_their_rows_and_expire_ends_them_now() {
     assert_eq!(sites.get(&7).map(String::as_str), Some("ams1"));
     assert!(!sites.contains_key(&8));
 }
+
+/// TESTREVIEW27 (alerts_tests.rs:498, its lane update "facts_from untested"; ARCH27 K8-9): the
+/// watcher's own reading of `node_status` - the control database's `db_now` and `received_at`
+/// beside the node's `reported_at` - reaches the facts. Node 1's clock runs 700 s behind and the
+/// database took its heartbeat 10 s ago: up, with time-sync. Node 2's clock ran an hour ahead and
+/// it went quiet 15 minutes ago: down, though its own stamp lies in the watcher's future. Node 3,
+/// of a release before `received_at`: its age from its own stamp, its clock offset unknown.
+#[test]
+fn facts_from_reads_the_heartbeat_on_the_control_database_s_clock() {
+    let mut t = fixture();
+    let status = |id: i64, reported: i64, received: Option<i64>| {
+        args![
+            id,
+            reported,
+            received,
+            NOW,
+            true,
+            0i64,
+            "",
+            NOW + 20 * DAY,
+            None::<&str>
+        ]
+    };
+    t.status = rows(
+        &[
+            "node_id",
+            "reported_at",
+            "received_at",
+            "db_now",
+            "ready",
+            "missing_pieces",
+            "failed_disks",
+            "token_until",
+            "conditions",
+        ],
+        vec![
+            status(1, NOW - 710, Some(NOW - 10)),
+            status(2, NOW + HOUR - 900, Some(NOW - 900)),
+            status(3, NOW - 20, None),
+        ],
+    );
+    let f = facts_from(&t, NOW, 120, Some(NOW + 3 * DAY));
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(n(1).heard_age, Some(crate::units::Secs::new(10)));
+    assert_eq!(n(1).clock_offset, Some(-700));
+    assert_eq!(n(1).heartbeat_age(NOW), Some(10));
+    assert_eq!(n(2).heard_age, Some(crate::units::Secs::new(900)));
+    assert_eq!(n(2).clock_offset, Some(HOUR));
+    assert_eq!(n(2).heartbeat_age(NOW), Some(900));
+    assert_eq!(n(3).heard_age, None);
+    assert_eq!(n(3).clock_offset, None);
+    assert_eq!(n(3).heartbeat_age(NOW), Some(20));
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    let has = |k: &str| keys.iter().any(|x| x == k);
+    assert!(has("time-sync:n1"), "{keys:?}");
+    assert!(
+        !has("node-down:n1"),
+        "a node 700 s behind that reports is up: {keys:?}"
+    );
+    assert!(has("node-down:n2"), "{keys:?}");
+    assert!(!has("node-down:n3") && !has("time-sync:n3"), "{keys:?}");
+}
