@@ -32,7 +32,7 @@ use std::sync::atomic::Ordering;
 
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{Row, Stmt};
+use azlin_proto::hrana::{HranaError, Row, Rows, Stmt};
 use azlin_proto::raft::Locator;
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::ymd;
@@ -204,6 +204,20 @@ async fn upload(
     Ok(())
 }
 
+/// The keys of the bundles staged in `cold_bundle_bodies`: none when the table is not there (a
+/// database that never staged one). Any other failure is an error, never "nothing staged" (K5,
+/// ARCH27 PATTERN coldexport.rs:227: the export went on as if the staged bundles were uploaded).
+fn staged_keys(answer: Result<Rows, HranaError>) -> Result<Vec<String>, String> {
+    match answer {
+        Ok(rows) => Ok(rows
+            .iter()
+            .map(|r: Row<'_>| r.str("object_key"))
+            .collect()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
+        Err(e) => Err(format!("the staged bundles do not read: {e}")),
+    }
+}
+
 /// Bundles still staged in Turso's `cold_bundle_bodies`, as older releases left them: each is
 /// uploaded, one row at a time, and then dropped.
 async fn drain_staged(
@@ -213,20 +227,14 @@ async fn drain_staged(
     out: &mut Outcome,
 ) -> Result<(), String> {
     let client = node.control.client().ok_or("no control plane")?;
-    let keys = match client
-        .query(
-            "select object_key from cold_bundle_bodies limit 100",
-            vec![],
-        )
-        .await
-    {
-        Ok(rows) => rows
-            .iter()
-            .map(|r: Row<'_>| r.str("object_key"))
-            .collect::<Vec<_>>(),
-        // a database without the staging table has nothing staged
-        Err(_) => return Ok(()),
-    };
+    let keys = staged_keys(
+        client
+            .query(
+                "select object_key from cold_bundle_bodies limit 100",
+                vec![],
+            )
+            .await,
+    )?;
     for key in keys {
         let rows = client
             .query(
@@ -702,6 +710,29 @@ pub async fn export_loop(node: std::sync::Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K5 (ARCH27 PATTERN coldexport.rs:227): a staging table that does not read is an error of
+    /// the export, never "nothing staged"; only a database without the table has none. Before the
+    /// fix any error read as none and the run went on as if the staged bundles were uploaded.
+    #[test]
+    fn k5_a_staging_table_that_does_not_read_is_no_empty_one() {
+        let missing = HranaError::Stmt(
+            "no such table: cold_bundle_bodies".into(),
+            "select object_key".into(),
+        );
+        assert_eq!(staged_keys(Err(missing)), Ok(Vec::new()), "setup: no table");
+        assert_eq!(staged_keys(Ok(Rows::default())), Ok(Vec::new()));
+        for e in [
+            HranaError::Transport("connection reset".into()),
+            HranaError::Http(503, "unavailable".into()),
+            HranaError::Stmt("database is locked".into(), "select object_key".into()),
+        ] {
+            assert!(
+                staged_keys(Err(e)).is_err(),
+                "K5: a staging table that does not read reads as nothing staged"
+            );
+        }
+    }
 
     #[test]
     fn every_pass_writes_bundles_of_its_own_and_never_over_an_earlier_one() {
