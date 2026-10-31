@@ -1081,3 +1081,115 @@ mod announcement_tests {
         assert_eq!((listed[1].epoch, listed[1].verified), (2, true));
     }
 }
+
+#[cfg(test)]
+mod revoke_tests {
+    use super::*;
+    use azlin_proto::control::Revocation;
+    use azlin_proto::master::MasterKey;
+
+    fn master() -> MasterKey {
+        MasterKey::new(0, [3; 32])
+    }
+
+    /// `f` with a stand-in database and a trial environment's keychain holding [`master`].
+    fn with_db<F, Fut>(f: F)
+    where
+        F: FnOnce(Ctl) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+        super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, f);
+    }
+
+    /// Drive `d_x` (bucket `d-x` on block `b1`) with its owner and a laptop, and two long-lived
+    /// keys of its bucket.
+    async fn seed(ctl: &Ctl) {
+        ctl.apply_schema().await.unwrap();
+        let (block, _) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        ctl.bucket_create("d-x", &block, 1 << 30, false, 14)
+            .await
+            .unwrap();
+        let block_id: i64 = ctl
+            .client
+            .query("select block_id from buckets where name = 'd-x'", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("block_id"))
+            .unwrap();
+        let rows = [
+            format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_x', 'd-x', {block_id}, '1TB', 1, 'active', 0)"),
+            "insert into drive_members(drive, member, role, added_at) values('d_x', 'owner', 'owner', 0), ('d_x', 'laptop', 'member', 1)".into(),
+            "insert into access_keys(id, bucket, secret_sealed, created_at, expires_at) values('AKONE', 'd-x', 'x', 0, 4102444800), ('AKTWO', 'd-x', 'x', 0, 4102444800)".into(),
+        ];
+        for sql in rows {
+            ctl.client.execute(&sql, vec![]).await.unwrap();
+        }
+    }
+
+    async fn count(ctl: &Ctl, from_where: &str) -> i64 {
+        let sql = format!("select count(*) as n {from_where}");
+        let rows = ctl.client.query(&sql, vec![]).await.unwrap();
+        rows.first().map(|r| r.i64("n")).unwrap()
+    }
+
+    const LIVE_KEYS: &str = "from access_keys where bucket = 'd-x' and revoked_at is null";
+
+    /// TESTREVIEW27 (incident.rs:776): `revoke --member` cuts that member alone - one signed
+    /// revocation naming it, the drive's long-lived keys untouched - and `--dry-run` writes
+    /// nothing; revoking the whole drive cuts every member (no member named) and its bucket's keys.
+    #[test]
+    fn revoking_a_member_leaves_the_drives_keys_and_other_members() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let plan = revoke(&ctl, "d_x", Some("laptop"), true).await.unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            assert_eq!(
+                count(&ctl, "from revocations").await,
+                0,
+                "a dry run writes nothing"
+            );
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 2);
+            revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
+            let rows = ctl
+                .client
+                .query(
+                    "select drive, member, not_before, created_at, sig from revocations",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "one revocation");
+            let r = rows.first().unwrap();
+            let (drive, member) = (r.str("drive"), r.opt_str("member"));
+            assert_eq!((drive.as_str(), member.as_deref()), ("d_x", Some("laptop")));
+            let signed = Revocation {
+                drive,
+                member,
+                not_before: r.i64("not_before"),
+                created_at: r.i64("created_at"),
+            };
+            let msg = rowsig::revocation_msg(&signed);
+            let sig = r.opt_str("sig");
+            assert!(
+                rowsig::signed_by_any(&[master()], &msg, sig.as_deref()),
+                "signed: {sig:?}"
+            );
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 2, "the drive's keys stay");
+            // the whole drive, planned: nothing more written
+            revoke(&ctl, "d_x", None, true).await.unwrap();
+            assert_eq!(count(&ctl, "from revocations").await, 1);
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 2);
+            // and done: every member, and the bucket's keys
+            revoke(&ctl, "d_x", None, false).await.unwrap();
+            let whole = "from revocations where drive = 'd_x' and member is null";
+            assert_eq!(count(&ctl, whole).await, 1);
+            assert_eq!(count(&ctl, LIVE_KEYS).await, 0, "its keys revoked");
+        });
+    }
+}

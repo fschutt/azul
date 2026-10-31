@@ -296,3 +296,75 @@ fn k3_9_a_failed_seal_refuses_the_publish_and_the_run_again_seals() {
         );
     });
 }
+
+/// REVIEW27 R03, TESTREVIEW27 (rekey_tests.rs:18): a fenced server held the box key of its own
+/// block and, sealed to it for the cluster, the key of the cluster's other block. The fence reads
+/// the blocks it held before its rows go (after, nothing says), removes it, and rekeys each: both
+/// blocks get new keys, sealed to the servers still there - the other block's to its own server and
+/// to the remaining server of the fenced one's block - and to the fenced server none.
+#[test]
+fn a_fence_rekeys_every_block_the_node_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
+        let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
+        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        let holders = |block: i64| {
+            let c = ctl.client.clone();
+            async move {
+                let sql = "select node_id from block_keys where block_id = ? order by node_id";
+                let rows = c.query(sql, azlin_proto::args![block]).await.unwrap();
+                rows.iter().map(|r| r.i64("node_id")).collect::<Vec<i64>>()
+            }
+        };
+        assert!(holders(b2.id).await.contains(&n1.id), "n1 holds b2's key");
+        // the fence, as `node replace` and `server add --replace` run it
+        let others = ctl.held_cluster_blocks(&n1).await.unwrap();
+        let ids: Vec<i64> = others.iter().map(|b| b.id).collect();
+        assert_eq!(ids, [b2.id], "the cluster's other block it held");
+        let gone = super::super::fleet::remove_node_stmts(n1.id);
+        ctl.client.transaction(&gone).await.unwrap();
+        assert!(
+            ctl.held_cluster_blocks(&n1).await.unwrap().is_empty(),
+            "read after the removal, nothing says which blocks it held"
+        );
+        ctl.block_rekey(&b1).await.unwrap();
+        for b in &others {
+            let r = ctl.block_rekey(b).await.unwrap();
+            assert_eq!(r.nodes, 2, "b2's own server and n2 of the cluster");
+        }
+        for (block, old) in [(&b1, &k1), (&b2, &k2)] {
+            let now = ctl.block_by_name(&block.name).await.unwrap();
+            assert_ne!(
+                now.box_pubkey,
+                old.public_b64(),
+                "{}: a new key",
+                block.name
+            );
+            assert!(
+                !holders(block.id).await.contains(&n1.id),
+                "{}: nothing sealed to the fenced server",
+                block.name
+            );
+        }
+        let mut want = vec![n2.id, n3.id];
+        want.sort();
+        assert_eq!(
+            holders(b2.id).await,
+            want,
+            "b2's new key at the servers still there"
+        );
+    });
+}

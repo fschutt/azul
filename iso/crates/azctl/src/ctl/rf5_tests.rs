@@ -791,3 +791,64 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
         assert!(again.is_err(), "a node named n1 exists");
     });
 }
+
+/// ARCH27 K2-9, TESTREVIEW27 (keyrot_tests.rs:68), what the rotation does, not its plan's words:
+/// a second rotation while another run holds the rotation's lease is refused and writes nothing;
+/// a rotation whose hand-over of the new master to the token server fails activates nothing - no
+/// generation row of the new master, the keychain's master unchanged - and frees its lease for
+/// the run after it. Activating before the hand-over would leave a generation the token server
+/// does not hold, and every credential it mints refused.
+#[test]
+fn rotate_pushes_before_activating_and_a_second_rotation_is_refused() {
+    use azlin_proto::lease::{self, Taken};
+    let dir = tempfile::tempdir().unwrap();
+    // no secrets store to hand the master over from: a path that is no directory, so no store of
+    // the machine running the test is ever touched
+    let store = dir.path().join("no-secrets-store");
+    let [master_var] = vars();
+    let run_vars = [
+        master_var,
+        (super::super::secrets::REPO_ENV, store.display().to_string()),
+    ];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &run_vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let cfg = super::super::config::CtlConfig::default();
+        let rotate = || super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false);
+        let new_rows = "master_generations where gen = 1";
+        // another run holds the lease
+        let other = match lease::take(&ctl.client, "token-master", "another-run", 600, now())
+            .await
+            .unwrap()
+        {
+            Taken::Ours(l) => l,
+            held => panic!("{held:?}"),
+        };
+        let refused = rotate().await;
+        let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(why.contains("held by another run"), "{why}");
+        assert_eq!(
+            count(&ctl, "master_generations").await,
+            0,
+            "nothing written"
+        );
+        other.release(&ctl.client).await.unwrap();
+        // this run's hand-over to the token server fails: nothing trusts the new master
+        let failed = rotate().await;
+        assert!(failed.is_err(), "no store, no hand-over");
+        assert_eq!(
+            count(&ctl, new_rows).await,
+            0,
+            "generation 1 activated nowhere"
+        );
+        assert_eq!(
+            ctl.token_master().unwrap().gen,
+            0,
+            "the keychain keeps generation 0"
+        );
+        // and its lease is free for the next run
+        let next = lease::take(&ctl.client, "token-master", "next-run", 600, now())
+            .await
+            .unwrap();
+        assert!(matches!(next, Taken::Ours(_)), "{next:?}");
+    });
+}

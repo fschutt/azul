@@ -987,10 +987,11 @@ mod tests {
         assert_eq!(c.token(), None, "an empty token is none, as in Client::new");
     }
 
-    /// A transport that records every request's body and answers one empty result.
+    /// A transport that records every request's body and answers one empty result (or `answer`).
     #[derive(Default, Clone)]
     struct Bodies {
         sent: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        answer: Option<&'static str>,
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1004,7 +1005,8 @@ mod tests {
             let v = serde_json::from_slice(&body).unwrap_or_default();
             self.sent.lock().unwrap().push(v);
             let ok = r#"{"results":[{"type":"ok","response":{"type":"batch","result":{"step_results":[],"step_errors":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
-            Box::pin(async move { Ok((200, ok.as_bytes().to_vec())) })
+            let answer = self.answer.unwrap_or(ok);
+            Box::pin(async move { Ok((200, answer.as_bytes().to_vec())) })
         }
     }
 
@@ -1019,6 +1021,72 @@ mod tests {
         let sent = c.http().sent.lock().unwrap().clone();
         let steps = &sent[0]["requests"][0]["batch"]["steps"];
         assert_eq!(steps[0]["stmt"]["sql"], "BEGIN IMMEDIATE", "{steps}");
+    }
+
+    /// TESTREVIEW27 (hrana.rs:830): the step conditions are what make the batch one transaction.
+    /// Each statement runs only once the one before it went through, COMMIT only after the last,
+    /// and ROLLBACK whenever COMMIT did not run. A failed step is its statement's error, and a
+    /// batch whose COMMIT did not run is never taken for done.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_failed_step_runs_no_later_step_nor_commit_and_rolls_back() {
+        let stmts = [
+            Stmt::new("insert into a(x) values(1)", vec![]),
+            Stmt::new("insert into b(y) values(2)", vec![]),
+        ];
+        let c = Client::new(Bodies::default(), "http://127.0.0.1:8080", None);
+        let undone = ready(c.transaction(&stmts));
+        assert!(undone.is_err(), "no COMMIT result: not done");
+        let sent = c.http().sent.lock().unwrap().clone();
+        let steps = sent[0]["requests"][0]["batch"]["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let sqls: Vec<&str> = steps
+            .iter()
+            .map(|s| s["stmt"]["sql"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            sqls,
+            [
+                "BEGIN IMMEDIATE",
+                "insert into a(x) values(1)",
+                "insert into b(y) values(2)",
+                "COMMIT",
+                "ROLLBACK"
+            ]
+        );
+        assert!(steps[0].get("condition").is_none(), "BEGIN runs first");
+        for i in 1..=3 {
+            assert_eq!(
+                steps[i]["condition"],
+                json!({"type": "ok", "step": i - 1}),
+                "step {i} runs only after step {} went through",
+                i - 1
+            );
+        }
+        assert_eq!(
+            steps[4]["condition"],
+            json!({"type": "not", "cond": {"type": "ok", "step": 3}}),
+            "ROLLBACK whenever COMMIT did not run"
+        );
+        // the server's answer when the first insert fails: nothing after it ran, ROLLBACK did
+        let failed = r#"{"results":[{"type":"ok","response":{"type":"batch","result":{"step_results":[{"cols":[],"rows":[],"affected_row_count":0},null,null,null,{"cols":[],"rows":[],"affected_row_count":0}],"step_errors":[null,{"message":"UNIQUE constraint failed: a.x"},null,null,null]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+        let http = Bodies {
+            answer: Some(failed),
+            ..Bodies::default()
+        };
+        let c = Client::new(http, "http://127.0.0.1:8080", None);
+        match ready(c.transaction(&stmts)).err() {
+            Some(HranaError::Stmt(msg, sql)) => {
+                assert!(msg.contains("UNIQUE"), "{msg}");
+                assert!(
+                    sql.starts_with("insert into a"),
+                    "the step that failed: {sql}"
+                );
+            }
+            other => panic!("the failed step's error, not {other:?}"),
+        }
     }
 
     #[test]

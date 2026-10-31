@@ -1581,6 +1581,18 @@ pub async fn rotate(
     } else {
         super::control::Ctl::connect(cfg, env)?
     };
+    rotate_on(cfg, env, &ctl, dev, yes, dry_run).await
+}
+
+/// [`rotate`] of the token master on `ctl`, the environment's Turso.
+pub(super) async fn rotate_on(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &super::control::Ctl,
+    dev: bool,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let current = ctl.token_master()?;
     let gens = ctl.generations().await?;
     let pending = if dev { None } else { ctl.token_master_next() };
@@ -1625,7 +1637,7 @@ pub async fn rotate(
     // one rotation at a time (ARCH27 K2-9): two at once would leave the token server on one
     // run's master and Turso on the other's, and every new credential refused fleet-wide
     let lease = ctl.take_lease("token-master", ROTATION_LEASE_SECS).await?;
-    let done = rotate_held(cfg, env, &ctl, &current, &blocks, &epochs, dev, a).await;
+    let done = rotate_held(cfg, env, ctl, &current, &blocks, &epochs, dev, a).await;
     lease.release().await;
     done
 }
