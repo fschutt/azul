@@ -181,16 +181,68 @@ fn a_release_build_without_an_anchored_key_takes_no_map() {
     );
 }
 
+/// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
+/// below has no wildcard, so a new variant does not compile until it has its row). Forks,
+/// forged signatures, older epochs, broken chains, burn-ins of a disk with data and dropped
+/// disks page (`map_refused`, which the watcher pages on); a map signed by a retired key, one
+/// whose hash or row does not match, an unsigned row, no anchor yet, a key not trusted yet and
+/// a body that does not parse only warn (`map`) - the node keeps the map it has, and the next
+/// epoch from a trusted key replaces it.
 #[test]
 fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
-    // forks, forged signatures, older epochs and broken chains page; the rest only warn
-    assert_eq!(event_kind(&Refusal::Older { held: 3 }), "map_refused");
-    assert_eq!(
-        event_kind(&Refusal::BadSignature { key_gen: 0 }),
-        "map_refused"
-    );
-    assert_eq!(event_kind(&Refusal::NoTrustedKey), "map");
-    assert_eq!(event_kind(&Refusal::UntrustedKey { key_gen: 4 }), "map");
+    let disk = 3;
+    let every = [
+        Refusal::NoTrustedKey,
+        Refusal::Unsigned,
+        Refusal::UntrustedKey { key_gen: 4 },
+        Refusal::BadSignature { key_gen: 0 },
+        Refusal::RetiredKey { key_gen: 1 },
+        Refusal::BadBody { why: "x".into() },
+        Refusal::HashMismatch,
+        Refusal::WrongRow { why: "x".into() },
+        Refusal::Older { held: 3 },
+        Refusal::Fork {
+            held_hash: "a".into(),
+            seen_hash: "b".into(),
+        },
+        Refusal::BrokenChain { prev_epoch: 2 },
+        Refusal::BadTransition {
+            disk,
+            from: DiskState::In,
+            to: DiskState::BurnIn,
+        },
+        Refusal::DroppedDisk {
+            disk,
+            was: DiskState::In,
+        },
+    ];
+    for r in &every {
+        let want = match r {
+            Refusal::Fork { .. }
+            | Refusal::BrokenChain { .. }
+            | Refusal::BadSignature { .. }
+            | Refusal::Older { .. }
+            | Refusal::BadTransition { .. }
+            | Refusal::DroppedDisk { .. } => "map_refused",
+            Refusal::NoTrustedKey
+            | Refusal::Unsigned
+            | Refusal::UntrustedKey { .. }
+            | Refusal::RetiredKey { .. }
+            | Refusal::BadBody { .. }
+            | Refusal::HashMismatch
+            | Refusal::WrongRow { .. } => "map",
+        };
+        assert_eq!(event_kind(r), want, "{r:?}");
+        assert_eq!(r.alerts(), want == "map_refused", "{r:?}");
+    }
+    // every variant is in the list above: thirteen, one each
+    let mut names: Vec<String> = every
+        .iter()
+        .map(|r| format!("{r:?}").split([' ', '{', '(']).next().unwrap_or("").to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 13, "{names:?}");
 }
 
 /// TESTREVIEW27 (place_tests:298): a node refuses a properly signed successor map that sends a
