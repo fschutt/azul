@@ -1125,7 +1125,8 @@ async fn restore_into(
         .map(|index| (index, local.to_path_buf()));
     let mut out = BTreeMap::new();
     for b in c.list("objects/").await.unwrap() {
-        let mut sides = bucket_sidecars(c, &b).await.unwrap();
+        let (mut sides, unread) = bucket_sidecars(c, &b).await.unwrap();
+        assert!(unread.is_empty(), "sidecars that did not read: {unread:?}");
         apply_tombstones(&snapshot, &mut sides).await.unwrap();
         let live = newest_live_across(sides.into_iter().map(|s| (0, s)).collect());
         for (_, s) in live {

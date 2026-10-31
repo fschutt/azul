@@ -902,13 +902,12 @@ async fn life_row(
 /// a slow beat: each round asks it to look now (the test hooks every process node has).
 async fn wait_reported(nd: &DevNode, label: &str) -> anyhow::Result<String> {
     let deadline = Instant::now() + REPORT_WAIT;
-    let mut last = String::from("not reported");
     loop {
-        match life_row(nd, label).await {
+        let last = match life_row(nd, label).await {
             Ok(Some(row)) if !row.tag.is_empty() => return Ok(row.tag),
-            Ok(_) => last = "not reported".into(),
-            Err(e) => last = e,
-        }
+            Ok(_) => "not reported".to_string(),
+            Err(e) => e,
+        };
         anyhow::ensure!(
             Instant::now() < deadline,
             "{}: its disk monitor did not report {label} within {} s ({last})",
@@ -956,7 +955,6 @@ async fn burnin(
 async fn wait_passed(nd: &DevNode, label: &str) -> anyhow::Result<()> {
     use azlin_proto::inventory::BurnInResult;
     let deadline = Instant::now() + BURNIN_WAIT;
-    let mut last = String::from("no burn-in listed");
     loop {
         // the newest run of the disk, ended or not: an earlier run that passed is not this one
         // (the last run with a result was taken, so a running burn-in read as passed)
@@ -968,7 +966,7 @@ async fn wait_passed(nd: &DevNode, label: &str) -> anyhow::Result<()> {
                     .filter(|b| b.label == label)
                     .next_back()
             });
-        match newest {
+        let last = match newest {
             Ok(Some(b)) => match b.result {
                 Some(BurnInResult::Passed) => return Ok(()),
                 Some(r @ (BurnInResult::Failed | BurnInResult::Aborted)) => {
@@ -977,11 +975,11 @@ async fn wait_passed(nd: &DevNode, label: &str) -> anyhow::Result<()> {
                         format!("{}: the burn-in of {label} {r:?}: {}", nd.name, b.reason),
                     ))
                 }
-                None => last = format!("{} at {} per mille", b.phase.as_str(), b.permille),
+                None => format!("{} at {} per mille", b.phase.as_str(), b.permille),
             },
-            Ok(None) => last = "no burn-in listed".into(),
-            Err(e) => last = e,
-        }
+            Ok(None) => "no burn-in listed".to_string(),
+            Err(e) => e,
+        };
         anyhow::ensure!(
             Instant::now() < deadline,
             "{}: the burn-in of {label} did not end within {} s ({last})",

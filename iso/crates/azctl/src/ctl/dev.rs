@@ -1330,9 +1330,8 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     // the disk monitor reports the disks once the node read its control rows and init mounted
     // them; a VM boots first
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    let mut last = String::from("no answer yet");
     let rows: Vec<(String, String)> = loop {
-        match disk_life(nd).await {
+        let last = match disk_life(nd).await {
             Ok(v) => {
                 let rows: Vec<(String, String)> = v
                     .disks
@@ -1343,10 +1342,10 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
                 if rows.len() >= disks {
                     break rows;
                 }
-                last = format!("{} disks reported", rows.len());
+                format!("{} disks reported", rows.len())
             }
-            Err(e) => last = e,
-        }
+            Err(e) => e,
+        };
         anyhow::ensure!(
             std::time::Instant::now() < deadline,
             "{}: its disk monitor did not report {disks} disks within 5 minutes ({last})",
