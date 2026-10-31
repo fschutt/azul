@@ -640,16 +640,16 @@ fn scaled(secs: i64, num: i64, den: i64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-/// The bytes the drive's bucket holds as a node of its block counted and signed them
-/// (HeadBucket's `x-azlin-usage-proof`, which the app passes on as `usage_proof`), fresh;
-/// `None` without such a statement. The app's own figure decides nothing: under-reported, it
-/// would let a drive keep more data than the smaller tier it pays for.
+/// What the drive's bucket holds as a node of its block counted and signed it (HeadBucket's
+/// `x-azlin-usage-proof`, which the app passes on as `usage_proof`), fresh; `None` without such
+/// a statement. The app's own figure decides nothing: under-reported, it would let a drive keep
+/// more data than the smaller tier it pays for.
 async fn node_count<H: HttpPost>(
     svc: &Service<H>,
     drive: &drives::Drive,
     body: &serde_json::Value,
     now: i64,
-) -> Result<Option<u64>, Response> {
+) -> Result<Option<azlin_proto::usage::UsageProof>, Response> {
     use azlin_proto::usage::UsageProof;
     let Some(header) = body.get("usage_proof").and_then(|p| p.as_str()) else {
         return Ok(None);
@@ -662,9 +662,7 @@ async fn node_count<H: HttpPost>(
             .find(|n| n.id == id)
             .map(|n| n.sign_pubkey.clone())
     };
-    Ok(UsageProof::verify(header, &drive.bucket, now, key_of)
-        .ok()
-        .map(|proof| proof.held))
+    Ok(UsageProof::verify(header, &drive.bucket, now, key_of).ok())
 }
 
 /// [`redeem`] of a token of another tier than the drive's (`tier`). With `"change_tier": true`
@@ -710,12 +708,17 @@ async fn redeem_other_tier<H: HttpPost>(
             let why = "a smaller tier is taken at the end of the paid period";
             return Err(redeem_refused(RedeemRefusal::ChangeNotDue { from }, why));
         }
-        let Some(stored) = node_count(svc, drive, body, now).await? else {
+        let Some(proof) = node_count(svc, drive, body, now).await? else {
             let why =
                 "a move to a smaller tier needs a node's fresh signed count of the drive's bytes";
             return Err(redeem_refused(RedeemRefusal::StoredBytesRequired, why));
         };
         let quota = u64::try_from(quota_new).unwrap_or(0);
+        // as the node's write gate counts them at the new quota: the held bytes and the trash
+        // and versions past it (ARCH27 K1-3: held alone let a drive move to a tier where every
+        // write was refused until retention purged). A statement of a node from before the
+        // retained bytes names none: its held bytes decide, as before.
+        let stored = proof.counted_against(quota);
         if stored > quota {
             let refusal = RedeemRefusal::DoesNotFit {
                 stored: StoredBytes(stored),

@@ -17,13 +17,29 @@ pub use azlin_contract::USAGE_PROOF_HEADER;
 pub const USAGE_PROOF_MAX_AGE_SECS: i64 = 15 * 60;
 
 /// What node `node_id` counted of `bucket` at `at`: `held` bytes, its objects' stored bytes and
-/// the parts of its unfinished uploads, as the quota counts them.
+/// the parts of its unfinished uploads, as the quota counts them; and `retained`, the bytes of
+/// its deleted and overwritten versions it keeps (trash, versions), which the node's write gate
+/// counts past the quota (OD28). A statement of a node from before them names none
+/// (`<node id>.<at>.<held>.<signature>`); one that names them is
+/// `<node id>.<at>.<held>.<retained>.<signature>`, signed over them too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageProof {
     pub node_id: i64,
     pub bucket: String,
     pub held: u64,
+    pub retained: Option<u64>,
     pub at: i64,
+}
+
+impl UsageProof {
+    /// What the node's write gate counts against `quota`: the held bytes and the retained ones
+    /// past it (ARCH27 K1-3: a smaller tier taken on `held` alone refused every write after the
+    /// move while trash and versions stayed over the new quota).
+    #[must_use]
+    pub fn counted_against(&self, quota: u64) -> u64 {
+        self.held
+            .saturating_add(self.retained.unwrap_or(0).saturating_sub(quota))
+    }
 }
 
 /// A statement the token server does not take.
@@ -40,19 +56,32 @@ pub enum UsageRefused {
 impl UsageProof {
     /// What the signature covers: the bucket, the bytes, the time and the node, typed.
     fn msg(&self) -> Vec<u8> {
-        Msg::new("usage_proof")
-            .int(self.node_id)
-            .text(&self.bucket)
-            .int(i64::try_from(self.held).unwrap_or(i64::MAX))
-            .int(self.at)
-            .bytes()
+        let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        match self.retained {
+            None => Msg::new("usage_proof")
+                .int(self.node_id)
+                .text(&self.bucket)
+                .int(int(self.held))
+                .int(self.at)
+                .bytes(),
+            Some(retained) => Msg::new("usage_proof_retained")
+                .int(self.node_id)
+                .text(&self.bucket)
+                .int(int(self.held))
+                .int(int(retained))
+                .int(self.at)
+                .bytes(),
+        }
     }
 
     /// The header value, signed with the node's identity.
     #[must_use]
     pub fn header(&self, seed: &Seed) -> String {
         let sig = ed::sign_b64(&seed.identity(), &self.msg());
-        format!("{}.{}.{}.{sig}", self.node_id, self.at, self.held)
+        match self.retained {
+            None => format!("{}.{}.{}.{sig}", self.node_id, self.at, self.held),
+            Some(r) => format!("{}.{}.{}.{r}.{sig}", self.node_id, self.at, self.held),
+        }
     }
 
     /// The statement in `header` about `bucket`, checked against the signing key the control
@@ -67,15 +96,23 @@ impl UsageProof {
         now: i64,
         sign_pubkey_of: impl Fn(i64) -> Option<String>,
     ) -> Result<UsageProof, UsageRefused> {
-        let mut parts = header.trim().splitn(4, '.');
-        let mut number = || parts.next().and_then(|p| p.parse::<i64>().ok());
-        let (Some(node_id), Some(at), Some(held)) = (number(), number(), number()) else {
-            return Err(UsageRefused::Unreadable);
+        // four parts from a node before `retained`, five after (a signature has no point)
+        let parts: Vec<&str> = header.trim().split('.').collect();
+        let (numbers, sig) = match parts.split_last() {
+            Some((sig, numbers)) if !sig.is_empty() && matches!(numbers.len(), 3 | 4) => {
+                (numbers, *sig)
+            }
+            _ => return Err(UsageRefused::Unreadable),
         };
-        let Some(sig) = parts.next().filter(|s| !s.is_empty()) else {
+        let number = |i: usize| numbers.get(i).and_then(|p| p.parse::<i64>().ok());
+        let (Some(node_id), Some(at), Some(held)) = (number(0), number(1), number(2)) else {
             return Err(UsageRefused::Unreadable);
         };
         let held = u64::try_from(held).map_err(|_| UsageRefused::Unreadable)?;
+        let retained = match numbers.get(3) {
+            None => None,
+            Some(r) => Some(r.parse::<u64>().map_err(|_| UsageRefused::Unreadable)?),
+        };
         if at > now + 60 || now - at > USAGE_PROOF_MAX_AGE_SECS {
             return Err(UsageRefused::Stale);
         }
@@ -83,6 +120,7 @@ impl UsageProof {
             node_id,
             bucket: bucket.to_string(),
             held,
+            retained,
             at,
         };
         let key = sign_pubkey_of(node_id).ok_or(UsageRefused::Unsigned)?;

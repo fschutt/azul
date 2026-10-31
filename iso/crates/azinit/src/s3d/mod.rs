@@ -3097,14 +3097,14 @@ mod tests {
         let seed = azlin_proto::keys::Seed::generate();
         let (pubkey, _) = seed.public_keys();
         let t = 1_791_255_600;
-        let proof = s3::usage_proof(7, "drive-a", 1_600, &seed, t);
+        let proof = s3::usage_proof(7, "drive-a", 1_600, 300, &seed, t);
         let h = s3::usage_headers(1_600, 2_000, Some(proof));
         let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
         assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
         let header = get(azlin_proto::usage::USAGE_PROOF_HEADER).expect("the signed statement");
         let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
         let told = azlin_proto::usage::UsageProof::verify(&header, "drive-a", t, key_of).unwrap();
-        assert_eq!((told.held, told.at), (1_600, t));
+        assert_eq!((told.held, told.retained, told.at), (1_600, Some(300), t));
     }
 
     #[test]

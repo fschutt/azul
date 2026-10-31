@@ -84,12 +84,15 @@ pub fn usage_headers(used: u64, quota: i64, proof: Option<String>) -> Vec<(&'sta
     headers
 }
 
-/// Node `node_id`'s statement that `bucket` holds `held` bytes at `now`, signed with its
-/// identity: the app hands it to the token server, which takes a smaller tier only when it fits.
+/// Node `node_id`'s statement that `bucket` holds `held` bytes and keeps `retained` bytes of
+/// deleted and overwritten versions at `now`, signed with its identity: the app hands it to the
+/// token server, which takes a smaller tier only when both fit as the write gate counts them
+/// (ARCH27 K1-3).
 pub fn usage_proof(
     node_id: i64,
     bucket: &str,
     held: u64,
+    retained: u64,
     seed: &azlin_proto::keys::Seed,
     now: i64,
 ) -> String {
@@ -97,6 +100,7 @@ pub fn usage_proof(
         node_id,
         bucket: bucket.to_string(),
         held,
+        retained: Some(retained),
         at: now,
     }
     .header(seed)
@@ -1601,9 +1605,15 @@ impl S3 for AzlinS3 {
                 let held = self.node.held(&bucket);
                 let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
                 let now = crate::util::now();
-                let proof = usage_proof(node_id, &bucket, held, &self.node.cfg.seed, now);
+                // the retained bytes as the write gate counts them; a read error signs nothing
+                // (a statement that under-counts them would let the drive move to a tier its
+                // trash and versions do not fit)
+                let retained = self.node.sm.lock().retained(&bucket).ok();
+                let proof = retained.map(|r| {
+                    usage_proof(node_id, &bucket, held, r, &self.node.cfg.seed, now)
+                });
                 let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
-                (held, quota, Some(proof))
+                (held, quota, proof)
             }
         };
         for (name, value) in usage_headers(used, quota, proof) {

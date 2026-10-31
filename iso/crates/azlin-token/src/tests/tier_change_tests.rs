@@ -68,10 +68,21 @@ fn node_of_block(seed: &azlin_proto::keys::Seed) -> (&'static str, Vec<Row>) {
 
 /// What the node of [`node_of_block`] says `d-x` holds at `at`, as HeadBucket sends it.
 fn usage_proof(seed: &azlin_proto::keys::Seed, held: i64, at: i64) -> J {
+    usage_proof_with(seed, held, None, at)
+}
+
+/// [`usage_proof`] of a node that names the bucket's `retained` bytes too.
+fn usage_proof_with(
+    seed: &azlin_proto::keys::Seed,
+    held: i64,
+    retained: Option<i64>,
+    at: i64,
+) -> J {
     let proof = azlin_proto::usage::UsageProof {
         node_id: 3,
         bucket: "d-x".into(),
         held: u64::try_from(held).unwrap(),
+        retained: retained.map(|r| u64::try_from(r).unwrap()),
         at,
     };
     json!(proof.header(seed))
@@ -266,4 +277,47 @@ fn a_token_of_another_tier_without_a_change_buys_its_worth() {
         json!((300 * DAY).to_string()),
         "{update}"
     );
+}
+
+/// ARCH27 K1-3 (TESTREVIEW27 tier_change_tests.rs:163): the downgrade checked the held bytes
+/// only, while the node's write gate counts trash and versions past the quota too. 50 GB held
+/// and 70 GB retained fit 100 GB as held alone; at 50 GB the gate counts 50 + 20 and refuses
+/// every write. Refused with the token unspent; with the retained bytes under the new quota the
+/// move is taken.
+#[test]
+fn a_downgrade_counts_retained_bytes_past_the_new_quota() {
+    let near_end = T + 26 * DAY;
+    let seed = azlin_proto::keys::Seed::generate();
+    let mut script = answers(Vec::new());
+    script.push(node_of_block(&seed));
+    let (svc, _, _, committed) = scripted_failing(script, vec![]);
+    let mut body = token("50GB");
+    body["change_tier"] = json!(true);
+    body["usage_proof"] = usage_proof_with(&seed, 40 * GB, Some(70 * GB), near_end - 60);
+    let r = ready(svc.handle(redeem(&body), near_end));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    let refusal: RedeemRefusal =
+        serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!(
+        refusal,
+        RedeemRefusal::DoesNotFit {
+            stored: StoredBytes(60_000_000_000),
+            quota: StoredBytes(50_000_000_000),
+        },
+        "40 GB held and the 20 GB of versions past 50 GB"
+    );
+    assert!(!spent(&committed));
+    // the same drive with its retained bytes within the new quota moves
+    let after: Row = vec![
+        ("period_until", json!(T + 60 * DAY)),
+        ("tier", json!("50GB")),
+        ("quota_bytes", json!(50 * GB)),
+    ];
+    let mut script = answers(after);
+    script.push(node_of_block(&seed));
+    let (svc, _, _, committed) = scripted_failing(script, vec![]);
+    body["usage_proof"] = usage_proof_with(&seed, 40 * GB, Some(50 * GB), near_end - 60);
+    let r = ready(svc.handle(redeem(&body), near_end));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(spent(&committed));
 }
