@@ -594,15 +594,31 @@ impl<H: HttpPost> Client<H> {
         let responses = self
             .pipeline(requests, stmts.iter().map(|s| s.sql.clone()).collect())
             .await?;
-        Ok(responses
+        // K5: an "ok" without its result (or its rows) is an answer that does not read, never
+        // "no rows": a lookup that decides ("asked?", "seen?") would read it as "none"
+        responses
             .iter()
-            .map(|r| Self::parse_result(r.get("result").unwrap_or(&serde_json::Value::Null)))
-            .collect())
+            .zip(stmts)
+            .map(|(r, s)| match r.get("result") {
+                Some(result) if result.get("rows").is_some_and(|rows| rows.is_array()) => {
+                    Ok(Self::parse_result(result))
+                }
+                _ => Err(HranaError::Protocol(format!(
+                    "an answer without its rows (in: {})",
+                    s.sql
+                        .split_whitespace()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ))),
+            })
+            .collect()
     }
 
     pub async fn query(&self, sql: &str, args: Vec<Value>) -> Result<Rows, HranaError> {
         let mut v = self.execute_many(&[Stmt::new(sql, args)]).await?;
-        Ok(v.pop().unwrap_or_default())
+        v.pop()
+            .ok_or_else(|| HranaError::Protocol("a query answered nothing".into()))
     }
 
     pub async fn execute(&self, sql: &str, args: Vec<Value>) -> Result<u64, HranaError> {
@@ -999,6 +1015,46 @@ mod tests {
             let ok = r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
             Box::pin(async move { Ok((200, ok.as_bytes().to_vec())) })
         }
+    }
+
+    /// A transport that answers every request with the same body.
+    struct Answers(&'static str);
+
+    #[cfg(not(target_family = "wasm"))]
+    impl HttpPost for Answers {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            _body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            let body = self.0.as_bytes().to_vec();
+            Box::pin(async move { Ok((200, body)) })
+        }
+    }
+
+    /// K5 (ARCH27 PATTERN hrana.rs:408): an "ok" without its result or its rows is an answer that
+    /// does not read, never "no rows" (a lookup that decides, "asked?" or "seen?", read it as
+    /// "none").
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn k5_an_ok_without_its_rows_is_a_protocol_error_not_no_rows() {
+        for body in [
+            r#"{"results":[{"type":"ok","response":{"type":"execute"}},{"type":"ok","response":{"type":"close"}}]}"#,
+            r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[]}}},{"type":"ok","response":{"type":"close"}}]}"#,
+        ] {
+            let c = Client::new(Answers(body), "libsql://db.example", None);
+            let r = ready(c.query("select 1 as asked from refund_requests", vec![]));
+            assert!(
+                matches!(r, Err(HranaError::Protocol(_))),
+                "K5: {body} reads as {:?}",
+                r.map(|rows| rows.rows.len())
+            );
+        }
+        let ok = r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+        let c = Client::new(Answers(ok), "libsql://db.example", None);
+        let rows = ready(c.query("select 1", vec![])).unwrap();
+        assert!(rows.rows.is_empty(), "setup: an empty result is no rows");
     }
 
     #[cfg(not(target_family = "wasm"))]
