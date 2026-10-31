@@ -218,47 +218,50 @@ fn file_const(line: &str) -> Option<String> {
     named.then(|| v.to_string())
 }
 
+/// The needle of the scan below: a line that declares a state file's name, with its own cases.
+fn file_name_needle() -> azlin_proto::pins::gate::Needle {
+    azlin_proto::pins::gate::Needle::line(
+        "a state file's name",
+        |l| usize::from(file_const(l).is_some()),
+        &["pub const STATE_FILE: &str = \"x.json\";"],
+        &[
+            "pub const STATE_FILE: &str = \"/run/azlin/x.json\";",
+            "const NOTE: &str = \"x.txt\";",
+        ],
+    )
+}
+
 /// K1-2's class: a file of node state the registry does not list is left behind when the home
 /// moves. Every file name s3d and util declare is a registry file or has its place elsewhere
-/// ([`NOT_IN_HOME`]); a new one needs one or the other.
+/// ([`NOT_IN_HOME`]); a new one needs one or the other. The files are every one azinit compiles
+/// under s3d/ and util/, read as the shared gate reads them (`azlin_proto::pins::gate`: test
+/// items and comments left out by the lexer, a file it cannot read fails it).
 #[test]
 fn k1_2_every_state_file_name_is_in_the_registry_or_lives_elsewhere() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    for sub in ["s3d", "util"] {
-        let mut stack = vec![root.join(sub)];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs")
-                    && !p.to_string_lossy().contains("review27")
-                    && !p.to_string_lossy().ends_with("tests.rs")
-                {
-                    files.push(p);
-                }
-            }
-        }
-    }
+    use azlin_proto::pins::gate::{self, Root};
+    let needle = file_name_needle();
+    gate::self_test(std::slice::from_ref(&needle));
+    let files: Vec<gate::Code> = gate::files(&[Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }])
+    .into_iter()
+    .filter(|f| {
+        f.rel.starts_with("iso/crates/azinit/src/s3d/")
+            || f.rel.starts_with("iso/crates/azinit/src/util/")
+    })
+    .collect();
+    assert!(files.len() > 60, "s3d and util: {} files", files.len());
     let registered: Vec<&str> = StateFile::ALL.iter().map(|f| f.name()).collect();
     let mut found = 0;
     let mut unplaced = Vec::new();
-    for p in files {
-        let src = std::fs::read_to_string(&p).unwrap();
-        let code = src
-            .split("#[cfg(test)]\nmod tests {")
-            .next()
-            .unwrap_or(&src);
-        for line in code.lines() {
-            let Some(name) = file_const(line) else {
-                continue;
-            };
-            found += 1;
-            if !registered.contains(&name.as_str()) && !NOT_IN_HOME.iter().any(|(n, _)| *n == name)
-            {
-                unplaced.push(format!("{}: {name}", p.display()));
-            }
+    for h in gate::hits(&files, std::slice::from_ref(&needle)) {
+        let Some(name) = file_const(&h.text) else {
+            continue;
+        };
+        found += 1;
+        if !registered.contains(&name.as_str()) && !NOT_IN_HOME.iter().any(|(n, _)| *n == name) {
+            unplaced.push(format!("{}:{}: {name}", h.rel, h.line));
         }
     }
     assert!(found >= 20, "the scan found the file names ({found})");

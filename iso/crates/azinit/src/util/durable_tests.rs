@@ -1,4 +1,5 @@
 use super::*;
+use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
 
 /// K3-11: a replace syncs the new file before its rename and the directory after it. Before RF3
 /// `safe_fs::write_atomic` (about 47 callers: the control cache, the pins, the release floor,
@@ -272,96 +273,109 @@ fn a_damaged_durable_file_is_the_default_and_a_problem() {
     assert!(problem.is_some_and(|w| w.contains("fact.json")));
 }
 
-/// What writes a file without [`DurableFile`] and is no file of state: each one counted, each
-/// with its reason. A new raw write anywhere else fails the gate below, and so does one more here.
-const NOT_STATE: [(&str, &str, usize, &str); 14] = [
-    (
-        "init/sys.rs",
+/// Where the RF3 gate reads: every file azinit's build compiles, outside its tests.
+const RF3_ROOTS: &[Root] = &[Root {
+    dir: "iso/crates/azinit/src",
+    min_files: 100,
+}];
+
+/// A line that opens a file to write (`OpenOptions` with write, append or create).
+const OPEN: &str = "open for writing";
+
+/// Where a raw write may stand: [`DurableFile`] and `rename_synced` themselves, and what writes a
+/// file without them and is no file of state - each one counted, each with its reason. A new raw
+/// write anywhere else fails the gate below, and so does one more (or one fewer) here.
+const RF3_ALLOWS: &[Allow] = &[
+    Allow::file(
+        "iso/crates/azinit/src/util/durable.rs",
+        "DurableFile, rename_synced and sync_dir themselves",
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/sys.rs",
         "fs::write(",
         2,
         "/proc/sys and /sys knobs: kernel settings, not files",
     ),
-    (
-        "s3d/offsite_seal.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/offsite_seal.rs",
         "File::create(",
         2,
         "scratch: a snapshot sealed for upload or opened from the copy, streamed and synced, \
          checked by its BLAKE3 before use",
     ),
-    (
-        "s3d/offsite.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/offsite.rs",
         "File::create(",
         1,
         "scratch: a snapshot downloaded from the copy, streamed and synced, checked by its \
          BLAKE3 before it is installed",
     ),
-    ("init/panic.rs", OPEN, 1, "/dev/kmsg, a device"),
-    ("init/log.rs", OPEN, 2, "the console and /dev/kmsg, devices"),
-    ("init/watchdog.rs", OPEN, 1, "/dev/watchdog, a device"),
-    (
-        "init/ring.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/init/panic.rs",
+        OPEN,
+        1,
+        "/dev/kmsg, a device",
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/log.rs",
+        OPEN,
+        2,
+        "the console and /dev/kmsg, devices",
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/watchdog.rs",
+        OPEN,
+        1,
+        "/dev/watchdog, a device",
+    ),
+    Allow::exactly(
+        "iso/crates/azinit/src/init/ring.rs",
         OPEN,
         2,
         "the boot log's segment, appended and synced by the ring (a log, not a replace)",
     ),
-    (
-        "s3d/burnin.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/burnin.rs",
         OPEN,
         1,
         "a burn-in's pattern file, written and read back to test the disk",
     ),
-    (
-        "s3d/meta/sm.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/meta/sm.rs",
         OPEN,
         2,
         "the snapshot Raft streams in, synced and quick-checked before its install renames it",
     ),
-    (
-        "s3d/store/faults.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/store/faults.rs",
         OPEN,
         1,
         "the chaos fault layer cutting a file back to what was synced",
     ),
-    (
-        "s3d/store/volume.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/store/volume.rs",
         OPEN,
         1,
         "the block store's volumes: data, appended and synced by their writer",
     ),
-    (
-        "s3d/store/shard/recover.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/store/shard/recover.rs",
         OPEN,
         1,
         "a shard volume opened again to sync it",
     ),
-    (
-        "s3d/store/shard/volume.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/s3d/store/shard/volume.rs",
         OPEN,
         4,
         "the shard volumes: data, appended and synced by the writer's batches",
     ),
-    (
-        "util/safe_fs.rs",
+    Allow::exactly(
+        "iso/crates/azinit/src/util/safe_fs.rs",
         OPEN,
         1,
         "create_new_file_mode, the new file DurableFile stages in",
     ),
-];
-
-/// A line that opens a file to write (`OpenOptions` with write, append or create).
-const OPEN: &str = "open for writing";
-
-/// What writes, copies, renames or creates a file around [`DurableFile`].
-const RAW: [&str; 9] = [
-    "write_atomic",
-    "fs::write(",
-    "fs::rename(",
-    "fs::copy(",
-    "File::create(",
-    "File::create_new(",
-    "safe_fs::create_new(",
-    "fn rename_synced",
-    "fn sync_dir",
 ];
 
 /// Whether `line` opens a file to write.
@@ -376,154 +390,109 @@ fn opens_to_write(line: &str) -> bool {
     .any(|o| line.contains(o))
 }
 
-/// The code of `src` without its test modules and without comment lines. A test module is a
-/// `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) `mod name {`, wherever it is in the file; it ends at
-/// the `}` of its own indentation (rustfmt's layout), and the code after it is scanned again.
-pub(crate) fn code_of(src: &str) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = src.lines().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let t = lines[i].trim();
-        if t.starts_with("#[cfg(") && t.contains("test") {
-            let mut j = i + 1;
-            while j < lines.len() && lines[j].trim().starts_with("#[") {
-                j += 1;
-            }
-            let m = lines.get(j).copied().unwrap_or("");
-            if m.trim().starts_with("mod ") && m.trim().ends_with('{') {
-                let indent = m.len() - m.trim_start().len();
-                let close = format!("{}}}", " ".repeat(indent));
-                let mut k = j + 1;
-                while k < lines.len() && lines[k].trim_end() != close {
-                    k += 1;
-                }
-                i = k + 1;
-                continue;
-            }
-        }
-        if !t.starts_with("//") {
-            out.push((i + 1, lines[i].to_string()));
-        }
-        i += 1;
-    }
-    out
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
-            out.push(p);
-        }
-    }
+/// What writes, copies, renames, creates or opens a file to write around [`DurableFile`] (std
+/// and tokio), each with the lines it must find and the lines it must not (ARCH27 RF12's gate
+/// rules: a planted and a clean case per needle).
+pub(crate) fn rf3_needles() -> Vec<Needle> {
+    vec![
+        Needle::text(
+            "write_atomic",
+            &["    safe_fs::write_atomic(p, b)?;"],
+            &["    DurableFile::new(p).replace(b)?;"],
+        ),
+        Needle::text(
+            "fs::write(",
+            &[
+                "    std::fs::write(p, b)?;",
+                "    tokio::fs::write(p, b).await?;",
+            ],
+            &["    w.write(b)?;"],
+        ),
+        Needle::text(
+            "fs::rename(",
+            &[
+                "    std::fs::rename(a, b)?;",
+                "    tokio::fs::rename(a, b).await?;",
+            ],
+            &["    rename_synced(a, b)?;"],
+        ),
+        Needle::text(
+            "fs::copy(",
+            &[
+                "    std::fs::copy(a, b)?;",
+                "    tokio::fs::copy(a, b).await?;",
+            ],
+            &["    std::io::copy(&mut r, &mut w)?;"],
+        ),
+        Needle::text(
+            "File::create(",
+            &[
+                "    let f = std::fs::File::create(p)?;",
+                "    let f = tokio::fs::File::create(p).await?;",
+            ],
+            &["    let f = std::fs::File::open(p)?;"],
+        ),
+        Needle::text(
+            "File::create_new(",
+            &["    let f = std::fs::File::create_new(p)?;"],
+            &["    let f = std::fs::File::open(p)?;"],
+        ),
+        Needle::text(
+            "safe_fs::create_new(",
+            &["    safe_fs::create_new(p, b)?;"],
+            &["    safe_fs::create_new_file_mode(p, 0o600)?;"],
+        ),
+        Needle::text(
+            "fn rename_synced",
+            &["fn rename_synced(a: &Path, b: &Path) {}"],
+            &["    rename_synced(a, b)?;"],
+        ),
+        Needle::text(
+            "fn sync_dir",
+            &["fn sync_dir(d: &Path) {}"],
+            &["    sync_dir(d)?;"],
+        ),
+        Needle::line(
+            OPEN,
+            |l| usize::from(opens_to_write(l)),
+            &[
+                "    OpenOptions::new().write(true).open(p)?;",
+                "    OpenOptions::new().append(true).open(p)?;",
+                "    OpenOptions::new().create(true).open(p)?;",
+                "    OpenOptions::new().create_new(true).open(p)?;",
+            ],
+            &["    OpenOptions::new().read(true).open(p)?;"],
+        ),
+    ]
 }
 
 /// The RF3 gate (ARCH27 Acceptance): no file of node state is written, copied, renamed, created
-/// or opened to write in azinit except through [`DurableFile`] and [`rename_synced`] here. Test
-/// files, test modules and the counted non-state sinks ([`NOT_STATE`]) aside, the bypass count is 0.
+/// or opened to write in azinit except through [`DurableFile`] and [`rename_synced`] here. It reads
+/// every file azinit compiles (test files, test items and comments left out by the lexer: the
+/// shared gate of `azlin_proto::pins::gate`); the counted non-state sinks aside ([`RF3_ALLOWS`]),
+/// the bypass count is 0.
 #[test]
 fn no_state_file_is_written_outside_durable_file() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
-    assert!(files.len() > 50, "the scan found the sources");
-    let mut bypasses = Vec::new();
-    let mut sinks: std::collections::BTreeMap<(String, &str), usize> = Default::default();
-    for p in files {
-        let rel = p
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let name = p.file_name().unwrap().to_string_lossy().to_string();
-        if rel == "util/durable.rs"
-            || rel.starts_with("s3d/review27/")
-            || name.ends_with("_tests.rs")
-            || name == "tests.rs"
-        {
-            continue;
-        }
-        let src = std::fs::read_to_string(&p).unwrap();
-        for (n, line) in code_of(&src) {
-            let mut hits: Vec<&str> = RAW
-                .iter()
-                .copied()
-                .filter(|pat| line.contains(pat))
-                .collect();
-            if opens_to_write(&line) {
-                hits.push(OPEN);
-            }
-            for pat in hits {
-                let sink = NOT_STATE
-                    .iter()
-                    .find(|(f, what, _, _)| *f == rel && *what == pat);
-                match sink {
-                    Some((f, what, _, _)) => *sinks.entry((f.to_string(), what)).or_default() += 1,
-                    None => bypasses.push(format!("{rel}:{n}: {}", line.trim())),
-                }
-            }
-        }
+    Gate {
+        name: "RF3: state written around DurableFile (use util::durable::DurableFile or rename_synced)",
+        roots: RF3_ROOTS,
+        needles: rf3_needles(),
+        allows: RF3_ALLOWS,
     }
-    assert!(
-        bypasses.is_empty(),
-        "state written around DurableFile (use util::durable::DurableFile or rename_synced): {bypasses:#?}"
-    );
-    for (f, what, count, why) in NOT_STATE {
-        assert_eq!(
-            sinks.get(&(f.to_string(), what)).copied().unwrap_or(0),
-            count,
-            "{f}: {what} counted as a non-state sink ({why}); a new one needs its own reason"
-        );
-    }
+    .run();
 }
 
-/// The gate finds what it looks for: one planted line per forbidden API (std and tokio), each
-/// counted in a module's code, also after a test module in the middle of a file; the same in a test
-/// module does not count.
+/// The gate finds what it looks for: every needle finds its planted lines (std and tokio) in
+/// code, and neither in a test module nor in a comment, and none of its clean lines.
 #[test]
 fn the_gate_sees_a_raw_write_and_skips_test_modules() {
-    let planted = [
-        "    safe_fs::write_atomic(p, b)?;",
-        "    std::fs::write(p, b)?;",
-        "    tokio::fs::write(p, b).await?;",
-        "    std::fs::rename(a, b)?;",
-        "    tokio::fs::rename(a, b).await?;",
-        "    std::fs::copy(a, b)?;",
-        "    tokio::fs::copy(a, b).await?;",
-        "    let f = std::fs::File::create(p)?;",
-        "    let f = tokio::fs::File::create(p).await?;",
-        "    let f = std::fs::File::create_new(p)?;",
-        "    safe_fs::create_new(p, b)?;",
-        "fn rename_synced(a: &Path, b: &Path) {}",
-        "fn sync_dir(d: &Path) {}",
-        "    OpenOptions::new().write(true).open(p)?;",
-        "    OpenOptions::new().append(true).open(p)?;",
-        "    OpenOptions::new().create(true).open(p)?;",
-        "    OpenOptions::new().create_new(true).open(p)?;",
-    ];
-    let mut src = String::from("fn before() {\n");
-    src.push_str("    let x = \"{\";\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n");
-    for p in &planted {
-        src.push_str(&format!("    {p}\n"));
-    }
-    src.push_str("    }\n}\nfn after() {\n");
-    for p in &planted {
-        src.push_str(&format!("{p}\n"));
-    }
-    src.push_str("}\n");
-    let found: Vec<String> = code_of(&src)
-        .into_iter()
-        .filter(|(_, l)| RAW.iter().any(|p| l.contains(p)) || opens_to_write(l))
-        .map(|(_, l)| l)
-        .collect();
-    assert_eq!(
-        found,
-        planted.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
-        "every forbidden line after the test module, none inside it"
-    );
+    let needles = rf3_needles();
+    assert_eq!(needles.len(), 10, "every API the gate forbids is a needle");
+    gate::self_test(&needles);
+    // a raw write after a test module in the middle of a file is read
+    let src = "fn before() {}\n#[cfg(test)]\nmod tests {\n    fn t() { std::fs::rename(a, b); let _ = \"{\"; }\n}\nfn after() {\n    std::fs::rename(a, b)?;\n}\n";
+    let rename = &needles[2];
+    assert_eq!(rename.find(&gate::code(src)), vec![7]);
 }
 
 /// A request directory's reader (init's disk and SMART request loops) leaves a request that is

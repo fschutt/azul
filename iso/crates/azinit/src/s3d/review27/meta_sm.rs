@@ -93,54 +93,56 @@ async fn r35_a_failed_snapshot_install_keeps_the_old_meta_db() {
 /// through `DurableFile`, whose own test (`k3_11_a_replace_syncs_the_file_then_renames_then_syncs_
 /// the_directory`) proves the directory sync, and meta uses them.
 ///
-/// The scan is the RF3 gate's (`util::durable::tests::code_of`): it skips test-module bodies only,
-/// so the test-only fault statics near a file's top no longer cut it short (it saw 63 of sm.rs's
-/// lines and failed). Its own planted lines prove it sees each pattern.
+/// The scan is the shared gate's (`azlin_proto::pins::gate`, with the RF3 gate's needles and their
+/// own cases): every compiled file of s3d/meta, test items and comments left out by the lexer, so
+/// a test-only item near a file's top cuts nothing short (a text cut saw 63 of sm.rs's lines).
 #[cfg(unix)]
 #[test]
 fn r36_every_meta_rename_is_followed_by_a_directory_sync() {
-    use crate::util::durable::tests::code_of;
+    use azlin_proto::pins::gate::{self, Root};
     const PATTERNS: [&str; 6] = [
         "fs::rename(",
         "fs::write(",
         "fs::copy(",
-        "write_atomic(",
+        "write_atomic",
         "fn rename_synced",
         "fn sync_dir",
     ];
-    let hits = |src: &str| -> Vec<String> {
-        code_of(src)
-            .into_iter()
-            .filter(|(_, l)| PATTERNS.iter().any(|p| l.contains(p)))
-            .map(|(n, l)| format!("{n}: {}", l.trim()))
-            .collect()
-    };
-    // the scan sees every pattern, after a test-only item at the top as well
-    let planted = "#[cfg(test)]\nstatic X: u8 = 0;\nfn f() {\n    std::fs::rename(a, b)?;\n    tokio::fs::write(a, b).await?;\n    std::fs::copy(a, b)?;\n    safe_fs::write_atomic(a, b)?;\n}\nfn rename_synced() {}\nfn sync_dir() {}\n";
-    assert_eq!(hits(planted).len(), 6, "{:?}", hits(planted));
-    let sources = [
-        ("meta/sm.rs", include_str!("../meta/sm.rs")),
-        ("meta/logstore.rs", include_str!("../meta/logstore.rs")),
-        ("meta/db.rs", include_str!("../meta/db.rs")),
-        ("meta/mod.rs", include_str!("../meta/mod.rs")),
-    ];
-    let mut raw = Vec::new();
-    for (name, src) in sources {
+    let needles: Vec<_> = crate::util::durable::tests::rf3_needles()
+        .into_iter()
+        .filter(|n| PATTERNS.contains(&n.name.as_str()))
+        .collect();
+    assert_eq!(
+        needles.len(),
+        PATTERNS.len(),
+        "every pattern is one of the RF3 gate's needles"
+    );
+    gate::self_test(&needles);
+    let meta: Vec<gate::Code> = gate::files(&[Root {
+        dir: "iso/crates/azinit/src",
+        min_files: 100,
+    }])
+    .into_iter()
+    .filter(|f| f.rel.starts_with("iso/crates/azinit/src/s3d/meta/"))
+    .collect();
+    for name in ["sm.rs", "logstore.rs", "db.rs", "mod.rs"] {
         assert!(
-            code_of(src).len() * 2 > src.lines().count() / 2,
-            "{name}: the scan saw too little of the file"
+            meta.iter()
+                .any(|f| f.rel.ends_with(&format!("/meta/{name}"))),
+            "the scan reads meta/{name}"
         );
-        raw.extend(hits(src).into_iter().map(|h| format!("{name}:{h}")));
     }
+    let raw: Vec<String> = gate::hits(&meta, &needles)
+        .into_iter()
+        .map(|h| format!("{}:{}: {} ({})", h.rel, h.line, h.text, h.needle))
+        .collect();
     assert!(
         raw.is_empty(),
         "R36: these put meta files in place around util::durable, with no directory fsync after \
          them, so a power cut can undo them: {raw:#?}"
     );
-    let sm: Vec<String> = code_of(include_str!("../meta/sm.rs"))
-        .into_iter()
-        .map(|(_, l)| l)
-        .collect();
+    let sm = gate::code(include_str!("../meta/sm.rs"));
+    let sm: Vec<&str> = sm.lines().map(str::trim).collect();
     assert!(
         sm.iter()
             .any(|l| l.starts_with("use crate::util::durable::") && l.contains("rename_synced")),
