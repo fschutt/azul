@@ -122,7 +122,11 @@ fn run() {
 
 /// Takes s3d's health requests out of its request directory (init's mount loop leaves them).
 fn take_requests() -> Vec<HealthRequest> {
-    let dir = Path::new(crate::s3d::disks::REQUEST_DIR);
+    take_requests_in(Path::new(crate::s3d::disks::REQUEST_DIR))
+}
+
+/// [`take_requests`] of the request directory `dir`.
+fn take_requests_in(dir: &Path) -> Vec<HealthRequest> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -198,5 +202,23 @@ mod tests {
         let got = data_disks(mounts, |d: &str| d.to_string());
         assert_eq!(got.len(), 1);
         assert_eq!(got.get("azlin-data1").map(String::as_str), Some("sdb"));
+    }
+
+    /// TESTREVIEW27 (DURABLE27): a health request s3d is still writing (its staging file, renamed
+    /// once synced) parses as a request for a label that does not exist, and was refused and
+    /// removed, which failed s3d's rename. Driven through the reader's own loop: it stays, and the
+    /// whole request beside it is taken.
+    #[test]
+    fn the_health_request_loop_leaves_a_staged_request_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("health-azlin-data1.0123456789abcdef.0.new");
+        std::fs::write(&staged, b"").unwrap();
+        let whole = dir.path().join("health-azlin-data2");
+        std::fs::write(&whole, b"").unwrap();
+        let got = take_requests_in(dir.path());
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].label(), "azlin-data2");
+        assert!(staged.exists(), "a request still being written was taken");
+        assert!(!whole.exists());
     }
 }

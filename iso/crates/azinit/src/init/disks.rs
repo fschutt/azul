@@ -342,6 +342,16 @@ pub fn handle_requests(
     formats: &mut super::format::Formats,
 ) -> Vec<String> {
     let dir = std::path::Path::new(crate::s3d::disks::REQUEST_DIR);
+    handle_requests_in(dir, uid, mounts, formats)
+}
+
+/// [`handle_requests`] of the request directory `dir`.
+fn handle_requests_in(
+    dir: &std::path::Path,
+    uid: u32,
+    mounts: &mut Vec<String>,
+    formats: &mut super::format::Formats,
+) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
@@ -665,6 +675,33 @@ mod tests {
                 ("sda".to_string(), "label-sda".to_string()),
                 ("sdc".to_string(), "label-sdc".to_string())
             ]
+        );
+    }
+
+    /// TESTREVIEW27 (DURABLE27): s3d writes its requests through a staging file renamed once
+    /// synced; init's request loop must leave one being written alone (taking it away fails the
+    /// writer's rename, acting on it acts on half a request). Driven through the loop itself: a
+    /// staged request stays, a whole one (an unmount of a disk init did not mount: refused) goes.
+    #[test]
+    fn the_disk_request_loop_leaves_a_staged_request_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("umount-azlin-data3.0123456789abcdef.0.new");
+        std::fs::write(&staged, b"").unwrap();
+        let whole = dir.path().join("umount-azlin-data9");
+        std::fs::write(&whole, b"").unwrap();
+        let health = dir.path().join("health-azlin-data1");
+        std::fs::write(&health, b"").unwrap();
+        let mut mounts = vec![format!("{DATA_ROOT}/azlin-data3")];
+        let mut formats = super::super::format::Formats::default();
+        let added = handle_requests_in(dir.path(), 0, &mut mounts, &mut formats);
+        assert!(added.is_empty());
+        assert!(staged.exists(), "a request still being written was taken");
+        assert!(!whole.exists(), "a whole request was not taken");
+        assert!(health.exists(), "the health reader's request was taken");
+        assert_eq!(
+            mounts,
+            vec![format!("{DATA_ROOT}/azlin-data3")],
+            "acted on a staged unmount"
         );
     }
 }
