@@ -4721,7 +4721,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                 release: st.and_then(|s| s.release.clone()),
                                 ready: st.map(|s| s.ready).unwrap_or(false),
                                 reported_at: st.and_then(|s| s.reported_at),
-                                heartbeat_age_secs: st.and_then(|s| s.reported_at).map(|r| t - r),
+                                heartbeat_age_secs: st.and_then(|s| s.age_at(t)),
                                 node: n,
                             }
                         })

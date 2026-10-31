@@ -111,3 +111,60 @@ fn k8_as_of_takes_seconds_or_rfc_3339_and_refuses_milliseconds() {
     assert!(super::as_of_secs("2026-10-31T10:00:00Z").is_some());
     assert_eq!(super::as_of_secs("soon"), None);
 }
+
+/// K8 PATTERN (`C/ctl/ops.rs:717, 1546`, the node list): a node's heartbeat age was this
+/// computer's clock minus the node's own stamp, so a computer ahead (or a node behind) showed live
+/// nodes down. `Ctl::statuses` reads the control database's clock beside the rows, and the age is
+/// taken on it.
+#[test]
+fn k8_a_node_s_heartbeat_age_is_read_on_the_control_database_s_clock() {
+    use azlin_proto::hrana::{Rows, Value};
+    let db_now = 1_790_000_000;
+    // the node's clock is 3,000 s behind; the database took its heartbeat 30 s ago
+    let rows = Rows {
+        cols: ["node_id", "ready", "reported_at", "received_at", "db_now"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect(),
+        rows: vec![vec![
+            Value::Integer(1),
+            Value::Integer(1),
+            Value::Integer(db_now - 3_030),
+            Value::Integer(db_now - 30),
+            Value::Integer(db_now),
+        ]],
+        ..Default::default()
+    };
+    let st = rows
+        .first()
+        .map(azlin_proto::control::rows::row_status)
+        .expect("a row");
+    assert_eq!(st.heard_age, Some(azlin_proto::units::Secs::new(30)));
+    // whatever this computer's clock says
+    assert_eq!(st.age_at(db_now + 600), Some(30));
+    let node = azlin_proto::control::Node {
+        id: 1,
+        block_id: 1,
+        slot: 0,
+        name: "n1".into(),
+        sign_pubkey: String::new(),
+        box_pubkey: String::new(),
+        cluster_addr: String::new(),
+        public_url: String::new(),
+        desired_release: None,
+        created_at: 0,
+        ipv4: None,
+        ipv6: None,
+        site: None,
+        datacenter: None,
+        profile: None,
+    };
+    let row = super::ops::node_row(&node, Some(&st), db_now + 600, 120);
+    assert_eq!(row.state, "up", "a live node behind in time is up");
+    // a row read without the database's clock: the old reading, against `now`
+    let plain = azlin_proto::control::NodeStatus {
+        heard_age: None,
+        ..st.clone()
+    };
+    assert_eq!(plain.age_at(db_now), Some(3_030));
+}

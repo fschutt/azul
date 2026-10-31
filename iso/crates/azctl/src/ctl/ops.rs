@@ -702,15 +702,16 @@ impl Ops {
         let nodes_down: Vec<NodeDown> = nodes
             .iter()
             .filter_map(|n| {
-                let reported = statuses
+                // the heartbeat's age on the control database's clock (ARCH27 K8 PATTERN)
+                let age = statuses
                     .iter()
                     .find(|s| s.node_id == n.id)
-                    .and_then(|s| s.reported_at);
-                let down = reported.map(|r| t - r > self.down_secs).unwrap_or(true);
+                    .and_then(|s| s.age_at(t));
+                let down = age.map(|a| a > self.down_secs).unwrap_or(true);
                 down.then(|| NodeDown {
                     name: n.name.clone(),
-                    last_heartbeat_age_secs: reported.map(|r| t - r),
-                    over_a_day: reported.map(|r| t - r > DAY).unwrap_or(true),
+                    last_heartbeat_age_secs: age,
+                    over_a_day: age.map(|a| a > DAY).unwrap_or(true),
                 })
             })
             .collect();
@@ -1535,7 +1536,7 @@ pub struct OpenPage {
 /// One node's row: its state by its heartbeat (`down_secs` without one is down), its Raft role and
 /// release, its disks and repair.
 pub fn node_row(n: &Node, st: Option<&NodeStatus>, now: i64, down_secs: i64) -> NodeRow {
-    let age = st.and_then(|s| s.reported_at).map(|r| now - r);
+    let age = st.and_then(|s| s.age_at(now));
     let down = age.map(|a| a > down_secs).unwrap_or(true);
     let state = match (down, st.map(|s| s.ready).unwrap_or(false)) {
         (true, _) => "down",

@@ -699,6 +699,22 @@ pub struct NodeStatus {
     /// against [`DB_NOW_SQL`] alone ([`Heard`]).
     #[serde(default)]
     pub received_at: Option<i64>,
+    /// How long ago the control database took this heartbeat, by its own clock, when the row was
+    /// read with [`DB_NOW_SQL`] as `db_now` ([`Heard::age_or_reported`]); none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_age: Option<Secs>,
+}
+
+impl NodeStatus {
+    /// Seconds since this heartbeat at `now`: on the control database's clock when the row
+    /// carries it ([`NodeStatus::heard_age`], ARCH27 K8 PATTERN: `now` is the reader's clock, an
+    /// operator's computer or a Worker), else `now` minus the node's own stamp.
+    pub fn age_at(&self, now: i64) -> Option<i64> {
+        match self.heard_age {
+            Some(age) => Some(age.to_i64()),
+            None => self.reported_at.map(|t| now.saturating_sub(t)),
+        }
+    }
 }
 
 /// The control database's clock in its own SQL (`unixepoch()` from SQLite 3.38 on; this form in
@@ -1676,6 +1692,10 @@ pub mod rows {
             reported_at: r.opt_i64("reported_at"),
             failed_disks: r.opt_str("failed_disks"),
             received_at: r.opt_i64("received_at"),
+            heard_age: r.opt_i64("db_now").and_then(|db_now| {
+                Heard::new(db_now, r.opt_i64("received_at"), r.opt_i64("reported_at"))
+                    .age_or_reported()
+            }),
         }
     }
 }

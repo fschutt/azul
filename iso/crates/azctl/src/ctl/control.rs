@@ -385,10 +385,16 @@ impl Ctl {
         Ok(rows.iter().map(row_bucket).collect())
     }
 
+    /// Every node's heartbeat, with its age on the control database's clock
+    /// ([`NodeStatus::heard_age`]): this computer's clock is not read against a node's.
     pub async fn statuses(&self) -> anyhow::Result<Vec<NodeStatus>> {
+        let sql = format!(
+            "select *, {} as db_now from node_status",
+            azlin_proto::control::DB_NOW_SQL
+        );
         Ok(self
             .client
-            .query("select * from node_status", vec![])
+            .query(&sql, vec![])
             .await?
             .iter()
             .map(row_status)

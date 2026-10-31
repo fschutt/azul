@@ -2772,22 +2772,35 @@ async fn move_protocol_ready(ctl: &Ctl, blocks: &[i64]) -> Result<(), String> {
     }
     let maps = published_maps(ctl).await?;
     let members = move_members(&maps, &block_nodes);
-    let sql = "select node_id, raft_protocol, reported_at from node_status";
+    // `*` and the database's clock: a heartbeat is fresh by that clock alone (ARCH27 K8 PATTERN
+    // `C/ctl/fleet.rs:2563`), its `received_at` where the node writes one
+    let sql = format!(
+        "select *, {} as db_now from node_status",
+        azlin_proto::control::DB_NOW_SQL
+    );
     let rows = ctl
         .client
-        .query(sql, vec![])
+        .query(&sql, vec![])
         .await
         .map_err(|e| format!("the nodes' heartbeats: {e}"))?;
+    let db_now = rows
+        .iter()
+        .find_map(|r| r.opt_i64("db_now"))
+        .unwrap_or_else(azinit::util::now);
     let said = rows
         .iter()
         .map(|r| {
             let p = r
                 .opt_i64("raft_protocol")
                 .and_then(|p| u32::try_from(p).ok());
-            (r.i64("node_id"), (p, r.opt_i64("reported_at").unwrap_or(0)))
+            let at = r
+                .opt_i64("received_at")
+                .or_else(|| r.opt_i64("reported_at"))
+                .unwrap_or(0);
+            (r.i64("node_id"), (p, at))
         })
         .collect();
-    blocks_speak(&members, &said, azinit::util::now())
+    blocks_speak(&members, &said, db_now)
 }
 
 /// Waits until every node of `blocks` speaks what a move needs ([`move_protocol_ready`]),
