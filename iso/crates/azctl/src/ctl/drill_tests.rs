@@ -120,7 +120,7 @@ fn a_restore_passes_when_done_with_nothing_failed_and_every_object_written() {
 /// ARCH27 K5-12: a restore that stopped before its end fails the drill's restore step; the node
 /// used to report it as done with an `error` the drill did not read.
 #[test]
-fn a_failed_restore_fails_the_drill() {
+fn k5_12_a_failed_restore_fails_the_drill() {
     let (ok, detail) = restore_passes(&RestoreState::Failed {
         error: "no [offsite] url".into(),
     });

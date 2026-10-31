@@ -26,7 +26,7 @@ fn report(done: u64, total: u64, kept: u64, failed: &[&str]) -> RestoreReport {
 /// passes; before, the node wrote `{"state": "done", "error": ...}` and the backup drill and the
 /// R44 check read it as a whole restore.
 #[test]
-fn a_failed_restore_is_failed_and_never_passes() {
+fn k5_12_a_failed_restore_is_failed_and_never_passes() {
     let failed = RestoreState::Failed {
         error: "the copy does not list".into(),
     };

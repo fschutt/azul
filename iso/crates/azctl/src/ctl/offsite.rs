@@ -478,7 +478,7 @@ mod tests {
     /// `offsite status` says how the last restore ended: a failed one says FAILED with its
     /// error, never done (ARCH27 K5-12).
     #[test]
-    fn the_status_says_a_failed_restore_failed() {
+    fn k5_12_the_status_says_a_failed_restore_failed() {
         let t = restore_text(&RestoreState::Failed {
             error: "the copy does not list".into(),
         });

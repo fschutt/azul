@@ -2606,6 +2606,45 @@ async fn k4_6_a_server_that_does_not_copy_reads_where_the_copier_stands_from_the
     // a server that copies now goes on from its own state
     let own = CopyState::default();
     assert_eq!(copier_state(Some(own.clone()), &c, true).await, Some(own));
+
+/// ARCH27 K5-10 and R44: a bucket's sidecars are read several at a time (one GET at a time is a
+/// day's restore for a million objects), and a sidecar that does not read as one is named, so
+/// the restore counts its object as failed: it was logged and passed over, and the report said 0
+/// failed with the object missing.
+#[tokio::test]
+async fn k5_10_r44_an_unreadable_sidecar_is_named_and_the_sidecars_are_read_at_once() {
+    let (url, dav) = dav_server().await;
+    {
+        let mut d = dav.lock().unwrap();
+        for dir in ["/copy/objects/", "/copy/objects/b/", "/copy/objects/b/g1/"] {
+            d.dirs.insert(dir.into());
+        }
+        for i in 0..8u64 {
+            let side = format!(
+                r#"{{"bucket":"b","key":"k{i}","version":{},"size":1,"etag":"e","content_type":null,"user_meta":[],"created_at":0,"deleted_at":null,"cache_control":null,"content_disposition":null,"content_encoding":null}}"#,
+                i + 1
+            );
+            d.files
+                .insert(format!("/copy/objects/b/g1/{i}.json"), side.into_bytes());
+        }
+        d.files.insert(
+            "/copy/objects/b/g1/9.json".into(),
+            b"not a sidecar".to_vec(),
+        );
+        d.delay_ms = 300;
+    }
+    let started = std::time::Instant::now();
+    let (sides, unread) = bucket_sidecars(&client(&url), "b").await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(sides.len(), 8, "every readable sidecar");
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].contains("9.json"), "{unread:?}");
+    // two listings and nine sidecars at 300 ms: 3.3 s one request at a time, about 1.2 s with
+    // the sidecars 8 at once
+    assert!(
+        took < Duration::from_millis(2400),
+        "the sidecars were read one at a time: {took:?}"
+    );
 }
 
 /// Test review 3: a server that copied and then stopped (another leads now) kept its copier's
