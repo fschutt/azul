@@ -297,8 +297,8 @@ pub struct ChallengeZone<'a> {
     pub zone_id: String,
     /// The zone's name (`acme-challenge.example`): the records' suffix.
     pub zone_name: String,
-    /// The API token: DNS edit on this zone only.
-    pub token: String,
+    /// The API token: DNS edit on this zone only. A [`Secret`](crate::secret::Secret).
+    pub token: crate::secret::Secret<String>,
 }
 
 impl ChallengeZone<'_> {
@@ -336,7 +336,7 @@ impl Dns for ChallengeZone<'_> {
                     body: Some(body),
                     content_type: Some("application/json"),
                     accept: None,
-                    bearer: Some(self.token.as_str()),
+                    bearer: Some(self.token.expose().as_str()),
                     headers: Vec::new(),
                     timeout: None,
                 })
@@ -360,7 +360,7 @@ impl Dns for ChallengeZone<'_> {
                     body: None,
                     content_type: None,
                     accept: None,
-                    bearer: Some(self.token.as_str()),
+                    bearer: Some(self.token.expose().as_str()),
                     headers: Vec::new(),
                     timeout: None,
                 })

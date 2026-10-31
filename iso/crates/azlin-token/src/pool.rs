@@ -70,7 +70,7 @@ pub fn claim_fields(token: &str) -> serde_json::Value {
 /// The key a pool slot is sealed with: `blake3::derive_key("azlin drive pool v1", master)` of the
 /// slot's token-master generation. Only the token server (and `ctl`) hold a master.
 pub fn pool_key(master: &MasterKey) -> [u8; 32] {
-    blake3::derive_key("azlin drive pool v1", &master.key)
+    blake3::derive_key("azlin drive pool v1", master.key.expose())
 }
 
 /// A slot's sealed text: the drive id and its first token under `key`, the slot id bound.
@@ -420,7 +420,7 @@ mod tests {
     fn the_pool_key_belongs_to_the_master_of_its_generation_and_to_nothing_else() {
         let m = master(0, 7);
         let key = pool_key(&m);
-        assert_ne!(key, m.key, "not the master itself");
+        assert_ne!(&key, m.key.expose(), "not the master itself");
         assert_ne!(
             key,
             m.signing_key().to_bytes(),

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::creds::{self, Credentials, Principal};
 use crate::keys::ed;
+use crate::secret::Secret;
 use crate::{b64, b64_decode, hex, sha256};
 
 /// How long a superseded generation keeps working: the longest credential (12 h: temporary
@@ -29,28 +30,26 @@ pub const DEFAULT_OVERLAP_SECS: i64 = creds::TEMP_LIFETIME_SECS + 3600;
 /// The prefix of a generation in the entry and anchor formats (`g3:...`).
 const GEN_TAG: char = 'g';
 
-/// A token master and its generation. Never printed: `Debug` shows the generation only.
-#[derive(Clone, PartialEq, Eq)]
+/// A token master and its generation. Never printed: `Debug` shows the generation, the key is a
+/// [`Secret`] (ARCH27 RF10).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasterKey {
     pub gen: u32,
-    pub key: [u8; 32],
-}
-
-impl std::fmt::Debug for MasterKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MasterKey(generation {})", self.gen)
-    }
+    pub key: Secret<[u8; 32]>,
 }
 
 impl MasterKey {
     pub fn new(gen: u32, key: [u8; 32]) -> MasterKey {
-        MasterKey { gen, key }
+        MasterKey {
+            gen,
+            key: key.into(),
+        }
     }
 
     /// A fresh random master of generation `gen`.
     pub fn generate(gen: u32) -> MasterKey {
-        let mut key = [0u8; 32];
-        crate::random_bytes(&mut key);
+        let mut key = Secret::new([0u8; 32]);
+        crate::random_bytes(key.expose_mut());
         MasterKey { gen, key }
     }
 
@@ -67,7 +66,10 @@ impl MasterKey {
             return Err(format!("generation {gen} is past {}", creds::MAX_GEN));
         }
         let key = bytes32(value).ok_or("a master is 32 bytes of base64")?;
-        Ok(MasterKey { gen, key })
+        Ok(MasterKey {
+            gen,
+            key: key.into(),
+        })
     }
 
     /// Entries separated by commas or white space, newest generation first; no two of one generation.
@@ -90,7 +92,7 @@ impl MasterKey {
 
     /// `g<N>:<base64>`.
     pub fn entry(&self) -> String {
-        format!("{GEN_TAG}{}:{}", self.gen, b64(&self.key))
+        format!("{GEN_TAG}{}:{}", self.gen, b64(self.key.expose()))
     }
 
     /// The entries of `keys`, newest first, comma-separated (what the token server's secret holds).
@@ -103,7 +105,7 @@ impl MasterKey {
 
     /// The generation's Ed25519 key: `blake3::derive_key("azlin token master signing v1", master)`.
     pub fn signing_key(&self) -> ed25519_dalek::SigningKey {
-        let seed = blake3::derive_key("azlin token master signing v1", &self.key);
+        let seed = blake3::derive_key("azlin token master signing v1", self.key.expose());
         ed25519_dalek::SigningKey::from_bytes(&seed)
     }
 
@@ -124,13 +126,13 @@ impl MasterKey {
 
     /// The block secret of `(block, epoch)` in this generation: X3's derivation, keyed by the word.
     pub fn block_secret(&self, block_id: u32, epoch: u32) -> [u8; 32] {
-        creds::derive_block_secret(&self.key, block_id, self.word(epoch))
+        creds::derive_block_secret(self.key.expose(), block_id, self.word(epoch))
     }
 
     /// Credentials for `principal` in this generation (its word carries the generation).
     pub fn issue(&self, principal: Principal) -> Credentials {
         let p = principal.with_gen(self.gen);
-        let secret = creds::derive_block_secret(&self.key, p.block_id, p.epoch);
+        let secret = creds::derive_block_secret(self.key.expose(), p.block_id, p.epoch);
         creds::issue(&secret, &p)
     }
 
@@ -765,16 +767,20 @@ mod tests {
         let twice = format!("{},{}", master(1, 1).entry(), master(1, 2).entry());
         assert!(MasterKey::parse_list(&twice).is_err(), "one per generation");
         let shown = format!("{m:?}");
-        assert!(!shown.contains(&b64(&m.key)), "Debug never shows the key");
+        assert!(
+            !shown.contains(&b64(m.key.expose())),
+            "Debug never shows the key"
+        );
+        assert!(!shown.contains("7, 7, 7"), "nor its bytes: {shown}");
     }
 
     #[test]
     fn generation_zero_keeps_the_derivation_from_before_and_a_new_one_derives_its_own() {
         let m0 = master(0, 5);
         assert_eq!(m0.word(9), 9);
-        let before = creds::derive_block_secret(&m0.key, 1, 9);
+        let before = creds::derive_block_secret(m0.key.expose(), 1, 9);
         assert_eq!(m0.block_secret(1, 9), before);
-        let m1 = MasterKey::new(1, m0.key);
+        let m1 = MasterKey::new(1, *m0.key.expose());
         assert_eq!(word_gen(m1.word(9)), 1);
         assert_eq!(word_epoch(m1.word(9)), 9);
         assert_ne!(m1.block_secret(1, 9), before, "the word keys it");

@@ -758,7 +758,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             let mine = masters
                 .iter()
                 .find_map(|m| {
-                    let secret = creds::derive_block_secret(&m.key, blk, word);
+                    let secret = creds::derive_block_secret(m.key.expose(), blk, word);
                     creds::verify(&secret, &own.access_key_id, own.session_token.expose(), now).ok()
                 })
                 .ok_or("A's credentials verify under no token master held here")?;

@@ -116,7 +116,11 @@ fn a_share_link_names_its_key_and_its_manifest_in_either_form() {
     );
     let presigned = format!("https://view.azlin.io/#m={}&k={key}", encoded(&url));
     let l = parse_link(&presigned).expect("reads");
-    assert_eq!(l.key, KEY);
+    assert_eq!(*l.key.expose(), KEY);
+    assert!(
+        !format!("{l:?}").contains(&format!("{:?}", KEY)),
+        "the share key never in a Debug (ARCH27 RF10): {l:?}"
+    );
     assert_eq!(l.manifest_bucket.as_deref(), Some("d-x"));
     assert_eq!(l.manifest_key, manifest);
     let served = format!("https://dl.azlin.io/s/{id}#k={key}");

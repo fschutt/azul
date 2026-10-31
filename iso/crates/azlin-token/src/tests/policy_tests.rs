@@ -102,7 +102,7 @@ fn perms_of(credentials: &J) -> Perms {
     let akid = credentials["access_key_id"].as_str().unwrap_or("");
     let token = credentials["session_token"].as_str().unwrap_or("");
     let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
-    let secret = creds::derive_block_secret(&master.key, block, word);
+    let secret = creds::derive_block_secret(master.key.expose(), block, word);
     creds::verify(&secret, akid, token, T)
         .expect("credentials a node takes")
         .perms

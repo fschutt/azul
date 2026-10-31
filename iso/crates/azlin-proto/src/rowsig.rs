@@ -1522,12 +1522,12 @@ pub fn claim_msg(drive: &str, ticket_hash: &str) -> Vec<u8> {
 
 /// The key a master MACs the token server's rows with (never the master itself).
 fn mac_key(master: &MasterKey) -> [u8; 32] {
-    blake3::derive_key("azlin token row mac v1", &master.key)
+    blake3::derive_key("azlin token row mac v1", master.key.expose())
 }
 
 /// The key a drive token's tag is made with: the master's own, apart from the rows' MAC key.
 fn token_tag_key(master: &MasterKey) -> [u8; 32] {
-    blake3::derive_key("azlin drive token tag v1", &master.key)
+    blake3::derive_key("azlin drive token tag v1", master.key.expose())
 }
 
 /// The tag a drive token carries after its nonce (`dt_<family>.<generation>.<nonce><tag>`): the

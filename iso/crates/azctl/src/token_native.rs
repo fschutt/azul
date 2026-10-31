@@ -363,7 +363,7 @@ fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
             .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
         zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
         zone_name: o.challenge_zone.clone().unwrap_or_default(),
-        zone_token: o.challenge_token.clone().unwrap_or_default(),
+        zone_token: o.challenge_token.clone().unwrap_or_default().into(),
         timing: match o.acme_wait_secs {
             Some(secs) => azlin_proto::acme::order::Timing {
                 dns_wait: secs,
@@ -735,7 +735,7 @@ mod tests {
             (r.zone_name.as_str(), r.zone_id.as_str()),
             ("acme.azlin.test", "local")
         );
-        assert_eq!(r.zone_token, "zone-token");
+        assert_eq!(r.zone_token.expose(), "zone-token");
         assert_eq!(r.key.jwk(), azlin_proto::acme::Es256::jwk(&key));
         assert_eq!(
             r.timing,

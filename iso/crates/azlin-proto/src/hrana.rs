@@ -450,8 +450,9 @@ pub fn normalize_url(url: &str) -> String {
 pub struct Client<H> {
     http: H,
     base: String,
-    /// Shared by clones: a renewed token reaches every holder (§4.9 "Node Turso tokens").
-    token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
+    /// Shared by clones: a renewed token reaches every holder (§4.9 "Node Turso tokens"). A
+    /// [`Secret`](crate::secret::Secret): wiped when replaced (ARCH27 RF10).
+    token: std::sync::Arc<std::sync::RwLock<Option<crate::secret::Secret<String>>>>,
 }
 
 impl<H: HttpPost> Client<H> {
@@ -459,7 +460,9 @@ impl<H: HttpPost> Client<H> {
         Client {
             http,
             base: normalize_url(url),
-            token: std::sync::Arc::new(std::sync::RwLock::new(token.filter(|t| !t.is_empty()))),
+            token: std::sync::Arc::new(std::sync::RwLock::new(
+                token.filter(|t| !t.is_empty()).map(Into::into),
+            )),
         }
     }
 
@@ -476,12 +479,16 @@ impl<H: HttpPost> Client<H> {
     /// without a restart (§4.9 "Node Turso tokens").
     pub fn set_token(&self, token: Option<String>) {
         let mut t = self.token.write().unwrap_or_else(|p| p.into_inner());
-        *t = token.filter(|t| !t.is_empty());
+        *t = token.filter(|t| !t.is_empty()).map(Into::into);
     }
 
     /// The bearer token requests carry now.
     pub fn token(&self) -> Option<String> {
-        self.token.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.token
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|t| t.expose_owned())
     }
 
     async fn pipeline(

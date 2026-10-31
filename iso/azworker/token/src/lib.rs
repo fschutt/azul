@@ -472,7 +472,7 @@ fn renewer(env: &Env) -> Option<Renewer> {
             .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
         zone_id,
         zone_name,
-        zone_token,
+        zone_token: zone_token.into(),
         timing: azlin_proto::acme::order::Timing::CRON,
     })
 }
@@ -503,7 +503,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     // parse_list answers at least one master (else an error), newest first
     let token_master = masters
         .first()
-        .map(|m| m.key)
+        .map(|m| *m.key.expose())
         .ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
     // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"

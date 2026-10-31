@@ -321,7 +321,7 @@ fn mock() -> MockCa {
         }),
     );
     ca.challenge_zone = Some(ZONE.to_string());
-    ca.dns_token = Some("zone-token".to_string());
+    ca.dns_token = Some("zone-token".into());
     ca
 }
 

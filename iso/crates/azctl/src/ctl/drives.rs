@@ -448,7 +448,7 @@ pub async fn delete_objects(
                 return Err(out::err(out::NOT_FOUND, why));
             }
             anyhow::ensure!(status == 200, "the share's manifest: HTTP {status}");
-            let objects = share::open_manifest(&l.key, &body)
+            let objects = share::open_manifest(l.key.expose(), &body)
                 .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
             let mut found: Vec<String> = objects.into_iter().map(|o| o.key).collect();
             found.push(l.manifest_key.clone());

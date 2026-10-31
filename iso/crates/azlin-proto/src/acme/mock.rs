@@ -136,7 +136,7 @@ pub struct MockCa {
     /// The challenge zone it plays the CNAMEs into; none: the TXT records sit at the names.
     pub challenge_zone: Option<String>,
     /// The token the DNS API wants (`Authorization: Bearer`); none: any.
-    pub dns_token: Option<String>,
+    pub dns_token: Option<crate::secret::Secret<String>>,
     verify: VerifyFn,
     issue: IssueFn,
     st: Mutex<State>,
@@ -253,7 +253,7 @@ impl MockCa {
         if let Some(rest) = route.strip_prefix("/client/v4/zones/") {
             if let Some(want) = &self.dns_token {
                 let bearer = header("authorization").and_then(|v| v.strip_prefix("Bearer "));
-                if bearer != Some(want.as_str()) {
+                if bearer != Some(want.expose().as_str()) {
                     return answer(
                         403,
                         &json!({"success": false, "errors": [{"code": 10000, "message": "Authentication error"}]}),

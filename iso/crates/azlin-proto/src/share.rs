@@ -135,10 +135,11 @@ fn key_of(text: &str) -> Result<[u8; 32], ShareError> {
     raw.try_into().map_err(|_| bad(why))
 }
 
-/// What a share link names: its key and its manifest.
+/// What a share link names: its key and its manifest. The key opens every file of the share: a
+/// [`Secret`](crate::secret::Secret), never in a `Debug` (ARCH27 RF10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareLink {
-    pub key: [u8; 32],
+    pub key: crate::secret::Secret<[u8; 32]>,
     /// The bucket of the manifest's presigned URL, when the link carries one.
     pub manifest_bucket: Option<String>,
     /// The manifest's key in the bucket.
@@ -187,7 +188,7 @@ pub fn parse_link(link: &str) -> Result<ShareLink, ShareError> {
         }
     }
     Ok(ShareLink {
-        key,
+        key: key.into(),
         manifest_bucket,
         manifest_key: manifest,
     })

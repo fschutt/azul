@@ -570,7 +570,7 @@ impl Config {
                 .map_err(|e| e.to_string())?
         } else {
             Config {
-                token_master: newest.key,
+                token_master: *newest.key.expose(),
                 token_masters: Vec::new(),
                 dev,
                 long_lived,
@@ -582,7 +582,7 @@ impl Config {
                 cash: None,
             }
         };
-        cfg.token_master = newest.key;
+        cfg.token_master = *newest.key.expose();
         cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
         // the clock's year unless `--issuer-year` sets one again (an older token.json kept 2026)
         cfg.year = default_year();

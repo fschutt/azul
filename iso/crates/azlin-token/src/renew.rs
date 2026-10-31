@@ -55,8 +55,8 @@ pub struct Renewer {
     /// The challenge zone at Cloudflare: its id and its name.
     pub zone_id: String,
     pub zone_name: String,
-    /// A token with DNS edit on the challenge zone only (`CHALLENGE_ZONE_TOKEN`).
-    pub zone_token: String,
+    /// A token with DNS edit on the challenge zone only (`CHALLENGE_ZONE_TOKEN`). A `Secret`.
+    pub zone_token: azlin_proto::Secret<String>,
     /// How long an order waits between its steps ([`Timing::CRON`]; shorter against the local
     /// stack's mock CA).
     pub timing: Timing,
