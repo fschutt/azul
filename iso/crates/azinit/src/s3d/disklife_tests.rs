@@ -630,3 +630,113 @@ fn round2_the_read_timeouts_hour_survives_a_restart() {
     .unwrap();
     assert!(load_history(d.path()).timeouts.is_empty());
 }
+
+/// DURABLE27 round 2 (test review: R01 / e33cbd7a / 178f26fb were tested only through the
+/// helpers): driven through the disk monitor's own counting and the burn-in's own wipe, with a
+/// shard store and a v1 store on the disks. A disk holding the metadata group counts one byte
+/// more than it stores (never offered for pulling, still burned in), a plain one what it stores,
+/// shard volumes without a map count; the wipe closes the disk's shards and takes their directory,
+/// pauses the v1 store there, and leaves meta.db and raft.db byte for byte.
+#[tokio::test]
+async fn round2_the_count_and_the_wipe_of_a_disk_holding_the_metadata_group() {
+    use crate::s3d::store::faults::Faults;
+    use crate::s3d::store::shard::index::IndexConfig;
+    use crate::s3d::store::shard::reader::ReadConfig;
+    use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
+    let root = tempfile::tempdir().unwrap();
+    let data0 = root.path().join("azlin-data0");
+    let data2 = root.path().join("azlin-data2");
+    let meta = data0.join("meta");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("raft.db"), b"the log").unwrap();
+    std::fs::write(meta.join("meta.db"), b"the metadata").unwrap();
+    let specs = [0u32, 2]
+        .iter()
+        .map(|&id| DiskSpec {
+            id,
+            dir: root.path().join(format!("azlin-data{id}")),
+            index: None,
+            tag: format!("t{id}"),
+        })
+        .collect();
+    let cfg = ShardConfig {
+        volume_bytes: 256 * 1024,
+        preallocate: false,
+        queue_bytes: 16 << 20,
+        queue_wait: Duration::from_secs(2),
+        read: ReadConfig {
+            threads: 2,
+            queue: 64,
+            direct: false,
+            ..ReadConfig::default()
+        },
+        index: IndexConfig { cache_kib: 1024 },
+        burnin: BurnInGate::Off,
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let shards = ShardStore::open(specs, key, Arc::new(Faults::default()), cfg).unwrap();
+    let v1 = crate::s3d::store::Store::open(&[data0.clone(), data2.clone()], 1 << 20).unwrap();
+    let life = DiskLife::default();
+    let paths = crate::s3d::placed::MetaPaths {
+        dir: meta.clone(),
+        mirror: None,
+        indexes: None,
+    };
+    let side = DiskSide {
+        shards: Some(&shards),
+        meta_paths: &paths,
+        has_map: true,
+        store: &v1,
+        life: &life,
+    };
+    let d0 = DataDisk {
+        dir: data0.clone(),
+        ..disk("azlin-data0", "S0", "t0")
+    };
+    let d2 = DataDisk {
+        dir: data2.clone(),
+        ..disk("azlin-data2", "S2", "t2")
+    };
+    let in0 = Some((0, DiskState::In));
+    let in2 = Some((2, DiskState::In));
+    let (stored0, live0) = (
+        stored_bytes(&side, &d0, in0).await,
+        live_bytes(&side, &d0, in0).await,
+    );
+    assert_eq!(live0, stored0 + 1, "the metadata group's disk looked empty");
+    assert_eq!(
+        live_bytes(&side, &d2, in2).await,
+        stored_bytes(&side, &d2, in2).await,
+        "a plain disk counts what it stores"
+    );
+    // without a map the shard volumes there count: whether they hold data is not known
+    let no_map = DiskSide {
+        has_map: false,
+        ..side
+    };
+    let volumes = crate::s3d::store::shard::volume::shard_dir(&data2);
+    std::fs::create_dir_all(&volumes).unwrap();
+    std::fs::write(volumes.join("v000000ff.dat"), b"old shards").unwrap();
+    assert!(stored_bytes(&no_map, &d2, None).await >= 1);
+    // the wipe before the burn-in
+    assert!(shards.has_disk(0));
+    wipe(&no_map, &d0, in0).unwrap();
+    assert!(
+        !shards.has_disk(0),
+        "the shard store still has the disk open"
+    );
+    assert!(!crate::s3d::store::shard::volume::shard_dir(&data0).exists());
+    assert_eq!(std::fs::read(meta.join("raft.db")).unwrap(), b"the log");
+    assert_eq!(
+        std::fs::read(meta.join("meta.db")).unwrap(),
+        b"the metadata"
+    );
+    let disk0 = v1.disk("azlin-data0").unwrap();
+    assert!(!disk0.writable(), "the v1 store still writes to the disk");
+    assert!(life.watch.lock().unwrap()["azlin-data0"].v1_paused);
+    // what the disk counts after the wipe: the metadata group, and nothing of the shard store
+    assert_eq!(
+        live_bytes(&no_map, &d0, None).await,
+        stored_bytes(&no_map, &d0, None).await + 1
+    );
+}

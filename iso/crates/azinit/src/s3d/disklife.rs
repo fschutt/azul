@@ -737,18 +737,43 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 /// (a fresh start, a map cache that was refused). A disk that holds the metadata group's files
 /// or their mirror is never empty: it is never offered for pulling while meta.db and raft.db are
 /// open on it (R01).
-async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
-    let meta = holds_meta(node, &d.dir);
-    stored_bytes(node, d, map)
+async fn live_bytes(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
+    let meta = holds_meta_at(side.meta_paths, &d.dir);
+    stored_bytes(side, d, map)
         .await
         .saturating_add(u64::from(meta))
+}
+
+/// What the disks' counting and a burn-in's wipe take from the node: its shard store, its
+/// metadata paths, whether it holds a map, its v1 store and the disks' watch. The node passes its
+/// own ([`DiskSide::of`]); a test its own (DURABLE27 round 2: they were tested only through the
+/// helpers they call).
+pub(crate) struct DiskSide<'a> {
+    pub shards: Option<&'a super::store::shard::ShardStore>,
+    pub meta_paths: &'a super::placed::MetaPaths,
+    /// The node holds a map (a current one): without one, shard volumes count as live.
+    pub has_map: bool,
+    pub store: &'a super::store::Store,
+    pub life: &'a DiskLife,
+}
+
+impl<'a> DiskSide<'a> {
+    pub(crate) fn of(node: &'a Node) -> DiskSide<'a> {
+        DiskSide {
+            shards: node.shards.get().map(|s| &*s.store),
+            meta_paths: &node.meta_paths,
+            has_map: node.control.map().and_then(|m| m.current()).is_some(),
+            store: &node.store,
+            life: &node.disklife,
+        }
+    }
 }
 
 /// [`live_bytes`] without the metadata group's files: what a burn-in's wipe would take. A burn-in
 /// never touches them (the wipe removes the shard store, the pattern files leave the node's own
 /// files their reserve), so the first data disk of a server without a metadata SSD, which holds
 /// the group from the node's first start, is burned in as every other disk before the map.
-async fn stored_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
+async fn stored_bytes(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
     let v1 = blocking(move || {
         super::store::dir_size(&dir.join("volumes"))
@@ -756,31 +781,25 @@ async fn stored_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) 
     })
     .await
     .unwrap_or(1);
-    let v2 = match (node.shards.get(), map) {
+    let v2 = match (side.shards, map) {
         // a failed disk's index is not read; what it holds is rebuilt from the other disks
-        (Some(svc), Some((id, _))) if svc.store.is_failed(id) => 1,
-        (Some(svc), Some((id, _))) if svc.store.has_disk(id) => {
-            svc.store.live_bytes(id).await.unwrap_or_else(|e| {
+        (Some(store), Some((id, _))) if store.is_failed(id) => 1,
+        (Some(store), Some((id, _))) if store.has_disk(id) => {
+            store.live_bytes(id).await.unwrap_or_else(|e| {
                 log::warn!(target: "azlin::disk", "{}: the live shards cannot be counted ({e})", d.label);
                 1
             })
         }
-        (_, None) if node.control.map().and_then(|m| m.current()).is_none() => {
-            uncounted_volumes(d).await
-        }
+        (_, None) if !side.has_map => uncounted_volumes(d).await,
         _ => 0,
     };
     v1.saturating_add(v2)
 }
 
 /// Whether the disk at `dir` holds the metadata group's files (raft.db, meta.db, the snapshots)
-/// or the Raft log's mirror: the node's paths lie on it, or a `meta/` or `meta-mirror/` directory
-/// is there (left by another configuration of the node, it may still be the only copy).
-fn holds_meta(node: &Node, dir: &Path) -> bool {
-    holds_meta_at(&node.meta_paths, dir)
-}
-
-/// [`holds_meta`] for the node's metadata paths `paths`.
+/// or the Raft log's mirror, by the node's metadata paths `paths`: they lie on it, or a `meta/`
+/// or `meta-mirror/` directory is there (left by another configuration of the node, it may still
+/// be the only copy).
 fn holds_meta_at(paths: &super::placed::MetaPaths, dir: &Path) -> bool {
     paths.dir.starts_with(dir)
         || paths.mirror.as_ref().is_some_and(|m| m.starts_with(dir))
@@ -840,7 +859,7 @@ async fn burnin_data_disk(
     let health = HealthFiles::detect().read(&d.dir).ok().flatten();
     let facts = StartFacts {
         map_state: map.map(|m| m.1),
-        live: stored_bytes(node, &d, map).await,
+        live: stored_bytes(&DiskSide::of(node), &d, map).await,
         confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
         admission: admit_on_node(
@@ -862,7 +881,7 @@ async fn burnin_data_disk(
     }
     let n = node.clone();
     let d2 = d.clone();
-    blocking(move || wipe(&n, &d2, map))
+    blocking(move || wipe(&DiskSide::of(&n), &d2, map))
         .await
         .ok_or((500, "the wipe did not run".to_string()))?
         .map_err(|e| (500, e))?;
@@ -880,14 +899,14 @@ async fn burnin_data_disk(
 /// What the stores left on a disk that is about to be burned in: the shard store closes it and
 /// its (empty) shard directory goes (volumes, index, map id); the v1 store writes nothing there
 /// while the run goes on.
-fn wipe(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> Result<(), String> {
-    if let (Some(svc), Some((id, _))) = (node.shards.get(), map) {
-        svc.store.close(id);
+fn wipe(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskState)>) -> Result<(), String> {
+    if let (Some(store), Some((id, _))) = (side.shards, map) {
+        store.close(id);
     }
     remove_shard_dir(&d.dir)?;
-    if let Some(v1) = node.store.disk(&d.label) {
+    if let Some(v1) = side.store.disk(&d.label) {
         v1.evacuating.store(true, Ordering::Relaxed);
-        node.disklife
+        side.life
             .watch
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1214,7 +1233,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             .collect();
         let siblings = azlin_proto::disklife::burnin::median(&others);
         let map = in_map(node, &d.tag);
-        let live = live_bytes(node, d, map).await;
+        let live = live_bytes(&DiskSide::of(node), d, map).await;
         // the live shards themselves, for the row (a drain's progress, the Health page)
         let shards = match (node.shards.get(), map) {
             (Some(svc), Some((id, _))) if svc.store.has_disk(id) && !svc.store.is_failed(id) => {
