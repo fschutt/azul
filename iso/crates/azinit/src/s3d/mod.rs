@@ -431,6 +431,20 @@ impl Node {
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
         }
+        // a session's nonce names its chunk ids, and the GC drops what an ended session's nonce
+        // names: a session under a nonce another write holds is refused (K2-2)
+        if let RaftRequest::SessionOpen { session, nonce, .. } = req.uncharged() {
+            let in_use = self
+                .sm
+                .lock()
+                .nonce_in_use(nonce, session)
+                .map_err(|e| ProposeError::Fatal(e.to_string()))?;
+            if in_use {
+                return Err(ProposeError::Throttled(
+                    "an upload session under a nonce another write holds".into(),
+                ));
+            }
+        }
         // A "missing" mark never leaves a chunk below k locators; one mark per chunk at a time.
         let _mark = match &req {
             RaftRequest::PieceRelocated {

@@ -79,9 +79,11 @@ create table if not exists sessions(id blob primary key, bucket text not null, n
   expires_at integer not null, state integer not null default 0, result blob, writer text);
 create index if not exists sessions_open on sessions(bucket, expires_at) where state = 0;
 create index if not exists sessions_exp on sessions(expires_at);
+create index if not exists sessions_nonce on sessions(nonce);
 create table if not exists orphans(session blob primary key, bucket text not null, nonce blob not null,
   chunk_limit integer not null, at integer not null);
 create index if not exists orphans_at on orphans(at, session);
+create index if not exists orphans_nonce on orphans(nonce);
 create table if not exists deletes(pg integer not null, chunk blob not null, bucket text not null,
   at integer not null, primary key(pg, chunk));
 create table if not exists degraded(pg integer not null, chunk blob not null, missing integer not null,
@@ -1224,6 +1226,62 @@ impl MetaDb {
                 })
             })
             .collect()
+    }
+
+    /// Whether `nonce` is spoken for by anything but `session` (K2-2): another session, open or
+    /// committed, opened with it; another ended session queued for the GC under it; or a chunk a
+    /// commit made from it (its first id). A nonce is random and used once, so on a sound log
+    /// this is never true: the leader refuses a session that would reuse one.
+    pub fn nonce_in_use(&self, nonce: &[u8; 32], session: &[u8; 16]) -> Result<bool> {
+        let other_session: Option<i64> = self
+            .conn
+            .query_row(
+                "select 1 from sessions where nonce=?1 and id<>?2 limit 1",
+                params![&nonce[..], &session[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let other_orphan: Option<i64> = self
+            .conn
+            .query_row(
+                "select 1 from orphans where nonce=?1 and session<>?2 limit 1",
+                params![&nonce[..], &session[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(other_session.is_some()
+            || other_orphan.is_some()
+            || chunk_exists(&self.conn, &chunk_id(nonce, 0, 0))?)
+    }
+
+    /// Whether the chunk ids an ended session could have used may be dropped (K2-2): no session
+    /// row holds its nonce, open or committed. One that does is another write's (a peer opened
+    /// and aborted a session under a nonce it read from the log): its shards are that write's,
+    /// committed or still being written.
+    pub fn orphan_droppable(&self, o: &OrphanRow) -> Result<bool> {
+        let held: Option<i64> = self
+            .conn
+            .query_row(
+                "select 1 from sessions where nonce=?1 limit 1",
+                params![&o.nonce[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(held.is_none())
+    }
+
+    /// `ids` less every chunk meta.db holds a row of (K2-2): a chunk with a row is referenced,
+    /// and its shards stay whatever a queue says.
+    pub fn unreferenced(&self, ids: Vec<[u8; 16]>) -> Result<Vec<[u8; 16]>> {
+        let mut st = self.conn.prepare_cached("select 1 from chunks where id=?1")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let known: Option<i64> = st.query_row(params![&id[..]], |r| r.get(0)).optional()?;
+            if known.is_none() {
+                out.push(id);
+            }
+        }
+        Ok(out)
     }
 
     /// Placed chunks to drop, by (placement group, chunk) after `after`.

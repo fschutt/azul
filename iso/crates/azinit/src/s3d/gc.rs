@@ -98,7 +98,11 @@ pub struct Queues {
     pub oldest: Option<i64>,
 }
 
-/// The queues from `db`.
+/// The queues from `db`. A queue row is a claim that nobody references a chunk, and the GC never
+/// takes a claim over what meta.db holds (K2-2): an ended session whose nonce a session row still
+/// holds names another write's chunks (a peer opened and aborted a session under a nonce it read
+/// from the log), so none of its ids is named; and no id with a `chunks` row is named, whichever
+/// queue says so.
 pub fn queued(db: &MetaDb) -> Result<Queues, MetaError> {
     let mut q = Queues::default();
     let mut older = |at: i64| {
@@ -118,11 +122,23 @@ pub fn queued(db: &MetaDb) -> Result<Queues, MetaError> {
             _ => break,
         }
     }
+    let mut foreign = 0u64;
     for o in db.orphans(ORPHANS_MAX)? {
         older(o.at);
+        if !db.orphan_droppable(&o)? {
+            foreign += 1;
+            continue;
+        }
         chunks.extend((0..o.chunk_limit.min(ORPHAN_IDS_MAX)).map(|i| chunk_id(&o.nonce, 0, i)));
     }
-    q.chunks = chunks;
+    if foreign > 0 {
+        crate::event!(
+            log::Level::Error,
+            "cluster_identity",
+            "{foreign} ended upload session(s) name the nonce of a session that is open or committed: their chunk ids are another write's and are not dropped (a server of the block opened them under a nonce it did not draw)"
+        );
+    }
+    q.chunks = db.unreferenced(chunks)?;
     Ok(q)
 }
 
@@ -271,6 +287,7 @@ mod tests {
     use super::*;
     use crate::s3d::store::faults::Faults;
     use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig};
+    use azlin_proto::raft::{ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftResponse, StoredBytes};
     use azlin_proto::shard::PutShard;
     use bytes::Bytes;
 
@@ -402,5 +419,171 @@ mod tests {
         assert_eq!(q.oldest, Some(60), "the rows before 60 went");
         // the deletes row of 100 and the session of 60 stay
         assert_eq!(q.chunks.len(), 1 + ORPHAN_IDS_MAX as usize);
+    }
+
+    fn apply(db: &mut MetaDb, index: u64, req: RaftRequest) -> RaftResponse {
+        let tx = db.conn.transaction().unwrap();
+        let r = MetaDb::apply(&tx, index, &req).unwrap();
+        tx.commit().unwrap();
+        r
+    }
+
+    const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+    fn open(session: u8, nonce: [u8; 32]) -> RaftRequest {
+        RaftRequest::SessionOpen {
+            bucket: "b".into(),
+            session: [session; 16],
+            nonce,
+            reserved: 100,
+            chunk_limit: 3,
+            ttl_secs: 3600,
+            at: 10,
+            quota: ROOMY,
+            replaces: None,
+        }
+    }
+
+    fn abort(session: u8, at: i64) -> RaftRequest {
+        RaftRequest::SessionAbort {
+            session: [session; 16],
+            at,
+        }
+    }
+
+    /// A commit of `n` chunks from `nonce` in session `session`, the proof checked.
+    fn commit(session: u8, nonce: [u8; 32], n: u32) -> RaftRequest {
+        RaftRequest::Commit {
+            bucket: "b".into(),
+            key: "k".into(),
+            meta: ObjectMeta {
+                size: u64::from(n) * 100,
+                etag: "e".into(),
+                created_at: 11,
+                chunks: (0..n)
+                    .map(|i| ChunkRef::placed(chunk_id(&nonce, 0, i), 100, [1; 32], 7))
+                    .collect(),
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota: ROOMY,
+            proof: Proof {
+                session: [session; 16],
+                object: 0,
+                receipts: Vec::new(),
+                missing: Vec::new(),
+                shards: Vec::new(),
+                checked: true,
+            },
+        }
+    }
+
+    /// K2-2: a server of the block reads a committed write's nonce from the log, opens a session
+    /// of its own under it and aborts that. The ended session's possible chunk ids are the
+    /// committed object's, and before the fix every server's GC dropped its shards: reads failed
+    /// and repair had no source. They are never named now, neither while the write's session row
+    /// holds the nonce nor after it expired (the chunks are referenced); a session that really
+    /// ended still has its ids named.
+    #[test]
+    fn k2_2_an_aborted_session_under_a_committed_write_s_nonce_drops_none_of_its_chunks() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let victim = [7u8; 32];
+        assert_eq!(apply(&mut db, 1, open(1, victim)), RaftResponse::Ok);
+        let r = apply(&mut db, 2, commit(1, victim, 2));
+        assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+        // the peer's session under the committed write's nonce, and its abort
+        assert_eq!(apply(&mut db, 3, open(2, victim)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 4, abort(2, 12)), RaftResponse::Ok);
+        // a session that really ended
+        let ended = [9u8; 32];
+        assert_eq!(apply(&mut db, 5, open(3, ended)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 6, abort(3, 13)), RaftResponse::Ok);
+        let live = [chunk_id(&victim, 0, 0), chunk_id(&victim, 0, 1)];
+        let q = queued(&db).unwrap();
+        for c in &live {
+            assert!(
+                !q.chunks.contains(c),
+                "K2-2: a committed object's chunk is queued for every server's GC: {q:?}"
+            );
+        }
+        for i in 0..3 {
+            assert!(
+                q.chunks.contains(&chunk_id(&ended, 0, i)),
+                "an ended session's chunk {i} is still dropped: {q:?}"
+            );
+        }
+        assert_eq!(q.chunks.len(), 3, "{q:?}");
+        // the committed session's row ends with its time; the chunks stay referenced
+        let tick = RaftRequest::Retention {
+            at: 5000,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: Vec::new(),
+        };
+        apply(&mut db, 7, tick);
+        assert!(db.session(&[1; 16]).unwrap().is_none(), "the session expired");
+        let q = queued(&db).unwrap();
+        for c in &live {
+            assert!(
+                !q.chunks.contains(c),
+                "K2-2: a referenced chunk is queued once its session expired: {q:?}"
+            );
+        }
+        assert!(
+            q.chunks.contains(&chunk_id(&ended, 0, 0)),
+            "the ended session's ids are still named: {q:?}"
+        );
+    }
+
+    /// K2-2: the same against a write still in flight (its session open, its shards being
+    /// written): the peer's ended session under its nonce names nothing, and the write commits
+    /// with its shards in place.
+    #[test]
+    fn k2_2_an_aborted_session_under_an_open_write_s_nonce_drops_nothing() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let victim = [7u8; 32];
+        assert_eq!(apply(&mut db, 1, open(1, victim)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 2, open(2, victim)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 3, abort(2, 12)), RaftResponse::Ok);
+        let q = queued(&db).unwrap();
+        assert!(
+            q.chunks.is_empty(),
+            "K2-2: an open write's chunk ids are queued for the GC: {q:?}"
+        );
+        assert!(q.oldest.is_some(), "the orphan row is there, only not used");
+    }
+
+    /// K2-2 at the leader: a session under a nonce that another session, an ended one or a
+    /// committed chunk holds is in use; the same session asking again (a forward retried, R10)
+    /// and a fresh nonce are not.
+    #[test]
+    fn k2_2_the_leader_tells_a_nonce_another_write_holds() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let victim = [7u8; 32];
+        assert!(!db.nonce_in_use(&victim, &[1; 16]).unwrap());
+        assert_eq!(apply(&mut db, 1, open(1, victim)), RaftResponse::Ok);
+        assert!(db.nonce_in_use(&victim, &[2; 16]).unwrap(), "an open session's");
+        assert!(
+            !db.nonce_in_use(&victim, &[1; 16]).unwrap(),
+            "its own session again (R10)"
+        );
+        assert!(!db.nonce_in_use(&[8; 32], &[2; 16]).unwrap(), "a fresh one");
+        let r = apply(&mut db, 2, commit(1, victim, 1));
+        assert!(matches!(r, RaftResponse::Written { .. }), "{r:?}");
+        let tick = RaftRequest::Retention {
+            at: 5000,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: Vec::new(),
+        };
+        apply(&mut db, 3, tick);
+        assert!(
+            db.nonce_in_use(&victim, &[2; 16]).unwrap(),
+            "a committed chunk's, after its session expired"
+        );
+        assert_eq!(apply(&mut db, 4, open(5, [6; 32])), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 5, abort(5, 5001)), RaftResponse::Ok);
+        assert!(db.nonce_in_use(&[6; 32], &[2; 16]).unwrap(), "an ended one's");
     }
 }
