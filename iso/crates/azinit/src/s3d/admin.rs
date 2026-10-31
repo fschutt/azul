@@ -269,10 +269,19 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
         // device), and the answer is a new file (a link planted there is unlinked, not written
         // through).
         let read = crate::util::safe_fs::read_regular(path, SMALL_FILE);
-        let outcome = match (refuse, read) {
-            (Some(why), _) => Err(why.to_string()),
-            (None, Err(e)) => Err(e.to_string()),
-            (None, Ok(bytes)) => match serde_json::from_slice::<ConfigRequest>(&bytes) {
+        // taken before it is applied (DURABLE27 round 2): once it is gone here, s3d's deadline
+        // cannot take it back and says init may have written node.toml, never a definite failure
+        // of a change init is writing; one s3d took back already is not applied (s3d answered)
+        let taken = match crate::util::durable::claim(path) {
+            Ok(true) => Ok(()),
+            Ok(false) => continue,
+            Err(e) => Err(format!("the request could not be taken: {e}")),
+        };
+        let outcome = match (refuse, taken, read) {
+            (Some(why), _, _) => Err(why.to_string()),
+            (None, Err(why), _) => Err(why),
+            (None, Ok(()), Err(e)) => Err(e.to_string()),
+            (None, Ok(()), Ok(bytes)) => match serde_json::from_slice::<ConfigRequest>(&bytes) {
                 Ok(req) => apply_all(targets, &req),
                 // serde's message without the values it quotes: a request carries the control
                 // token, and the answer reaches s3d's log and the operator (ARCH27 RF10)
@@ -282,9 +291,6 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
                 )),
             },
         };
-        if let Err(e) = std::fs::remove_file(path) {
-            log::warn!(target: "azlin::persist", "{}: {e}", path.display());
-        }
         let (name, body) = match outcome {
             Ok(n) => (format!("{id}.done"), format!("{n} file(s)")),
             Err(why) => (format!("{id}.failed"), why),
@@ -713,6 +719,60 @@ mod tests {
         assert_eq!(read(&target).admin_token_sha256, Some(hash("new")));
         assert!(!left.exists(), "the crash's staging file stayed on the ESP");
         assert!(other.exists(), "another file's staging file went");
+    }
+
+    /// TESTREVIEW27 (DURABLE27, an ARCH27 K4 pattern): init removed a request only after it had
+    /// applied it, so s3d's deadline could take back a request init was writing and report "init
+    /// did not answer", a definite failure, while the ESP took the new hash. init takes the
+    /// request before it writes anything now (its file operations, in order), and s3d's deadline
+    /// then finds it gone and says init may have written node.toml.
+    #[test]
+    fn a_request_init_has_read_is_not_reported_failed() {
+        let esp = tempfile::tempdir().unwrap();
+        let requests = tempfile::tempdir().unwrap();
+        let target = node_toml(esp.path(), "old");
+        let req = ConfigRequest {
+            id: "r1".into(),
+            admin_token_sha256: Some(hash("new")),
+            admin_token_set_at: Some(1_700_000_000),
+            ..Default::default()
+        };
+        let request = requests.path().join("r1.json");
+        std::fs::write(&request, serde_json::to_vec(&req).unwrap()).unwrap();
+        let ops = crate::util::durable::record(|| {
+            assert_eq!(answer_requests(requests.path(), &[target.clone()], None), 1);
+        });
+        let taken = ops
+            .iter()
+            .position(|o| *o == format!("remove {}", request.display()))
+            .unwrap_or_else(|| panic!("the request was not taken: {ops:#?}"));
+        let written = ops
+            .iter()
+            .position(|o| o.starts_with("create ") && o.contains("node.toml"))
+            .unwrap_or_else(|| panic!("node.toml was not written: {ops:#?}"));
+        assert!(taken < written, "written before it was taken: {ops:#?}");
+        assert_eq!(read(&target).admin_token_sha256, Some(hash("new")));
+        assert!(requests.path().join("r1.done").exists());
+    }
+
+    /// s3d's side of it: a request init took and has not answered by the deadline is an open
+    /// outcome (AzCtl keeps both tokens), never "init did not answer".
+    #[tokio::test(start_paused = true)]
+    async fn a_request_init_took_is_answered_as_may_have_written_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = ConfigRequest {
+            id: "r7".into(),
+            ..Default::default()
+        };
+        let file = dir.path().join("r7.json");
+        let init = tokio::spawn(async move {
+            while !crate::util::durable::claim(&file).unwrap() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let e = ask_init(dir.path(), &req).await.unwrap_err();
+        init.await.unwrap();
+        assert!(e.to_string().contains("may have written"), "{e}");
     }
 
     /// K3-7's last case: every new node.toml was written, the first renamed into place, and the

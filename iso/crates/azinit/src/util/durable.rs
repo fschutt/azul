@@ -206,6 +206,16 @@ pub fn remove_crash_leftovers(dir: &Path, only: Option<&str>) -> Vec<PathBuf> {
     gone
 }
 
+/// Takes the file at `path` away (a request taken from its directory before it is acted on, in
+/// `/run`, where nothing outlives a power cut: no directory sync); whether it was there to take.
+pub fn claim(path: &Path) -> io::Result<bool> {
+    match remove(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.<run>.<n>.new`, renamed over
 /// `<name>` once synced). A reader of a request directory leaves it alone: it is not a request
 /// yet, and taking it away would fail the writer's rename.
