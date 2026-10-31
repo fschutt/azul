@@ -142,13 +142,44 @@ pub fn entry_fits(req: &RaftRequest) -> bool {
 /// say the group existed (R01).
 pub const GROUP_MARK: &str = "azlin-meta-group";
 
-/// What says this node was in a metadata group before, when its Raft log is empty: a data disk
-/// with the group's mark, or one with shard volumes (only a running group writes shards). None
-/// for a node that never was.
-pub fn earlier_group(data_dirs: &[std::path::PathBuf]) -> Option<String> {
+/// Whose a group mark is: the node it names ([`mark_group`] writes `{"node": N, "since": T}`;
+/// a mark from before says "node N is in a metadata group since T"). None when it does not say:
+/// such a mark counts as this node's (refusing is the safe side).
+pub fn mark_owner(text: &str) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Mark {
+        node: u64,
+    }
+    if let Ok(m) = serde_json::from_str::<Mark>(text) {
+        return Some(m.node);
+    }
+    text.trim()
+        .strip_prefix("node ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// What says node `me` was in a metadata group before, when its Raft log is empty: a data disk
+/// with its group mark, or one with shard volumes (only a running group writes shards). None for
+/// a node that never was. A disk whose mark names another node was moved here from it: that
+/// node's group and shards say nothing about this one (DURABLE27 round 2: such a disk refused a
+/// new group for good).
+pub fn earlier_group(data_dirs: &[std::path::PathBuf], me: u64) -> Option<String> {
     for d in data_dirs {
-        if d.join(GROUP_MARK).exists() {
-            return Some(format!("{} carries {GROUP_MARK}", d.display()));
+        let mark = d.join(GROUP_MARK);
+        if mark.exists() {
+            let owner = crate::util::safe_fs::read_regular_string(&mark, 4096)
+                .ok()
+                .and_then(|t| mark_owner(&t));
+            match owner {
+                Some(n) if n != me => {
+                    log::warn!(target: "azlin::bootstrap", "{} carries the group mark of node {n}, not of this node {me}: a disk moved here; it says nothing about this node's group", d.display());
+                    continue;
+                }
+                _ => return Some(format!("{} carries {GROUP_MARK}", d.display())),
+            }
         }
         let shards = d.join(crate::s3d::store::shard::volume::SHARD_DIR);
         if crate::s3d::store::shard::volume::volume_numbers(&shards).is_ok_and(|v| !v.is_empty()) {
@@ -166,10 +197,7 @@ pub fn mark_group(data_dirs: &[std::path::PathBuf], node: u64) {
         if p.exists() {
             continue;
         }
-        let body = format!(
-            "node {node} is in a metadata group since {}\n",
-            crate::util::now()
-        );
+        let body = serde_json::json!({ "node": node, "since": crate::util::now() }).to_string();
         if let Err(e) = crate::util::durable::DurableFile::new(&p).replace(body.as_bytes()) {
             log::warn!(target: "azlin::bootstrap", "{}: {e}", p.display());
         }
@@ -877,11 +905,11 @@ mod tests {
         for d in &disks {
             std::fs::create_dir_all(d).unwrap();
         }
-        assert_eq!(earlier_group(&disks), None, "a new node");
+        assert_eq!(earlier_group(&disks, 1), None, "a new node");
         mark_group(&disks, 1);
         // data0 (with the log) is gone: the others still say it
         let rest = disks.get(1..).unwrap().to_vec();
-        assert!(earlier_group(&rest).is_some());
+        assert!(earlier_group(&rest, 1).is_some());
         // a disk with shard volumes from before the marks says it too
         let old = dir.path().join("old");
         let shards = old.join(crate::s3d::store::shard::volume::SHARD_DIR);
@@ -891,7 +919,41 @@ mod tests {
             b"x",
         )
         .unwrap();
-        assert!(earlier_group(&[old]).unwrap().contains("shard volumes"));
+        assert!(earlier_group(&[old], 1).unwrap().contains("shard volumes"));
+    }
+
+    /// DURABLE27 round 2 (a K4 pattern): the group mark named no node, so a data disk moved from
+    /// another server (with its mark) made this node refuse to form or join a new group for good.
+    /// The mark names its node; another node's mark says nothing here, a mark from before is read
+    /// for the node it names, and one that names none still refuses (the safe side).
+    #[test]
+    fn round2_a_disk_moved_from_another_node_does_not_stop_a_new_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = dir.path().join("azlin-data0");
+        std::fs::create_dir_all(&moved).unwrap();
+        mark_group(std::slice::from_ref(&moved), 5);
+        assert!(earlier_group(std::slice::from_ref(&moved), 5).is_some());
+        assert_eq!(
+            earlier_group(std::slice::from_ref(&moved), 7),
+            None,
+            "node 5's disk stops node 7"
+        );
+        std::fs::write(
+            moved.join(GROUP_MARK),
+            "node 5 is in a metadata group since 1700000000\n",
+        )
+        .unwrap();
+        assert_eq!(
+            mark_owner("node 5 is in a metadata group since 1700000000\n"),
+            Some(5)
+        );
+        assert_eq!(earlier_group(std::slice::from_ref(&moved), 7), None);
+        assert!(earlier_group(std::slice::from_ref(&moved), 5).is_some());
+        std::fs::write(moved.join(GROUP_MARK), "?").unwrap();
+        assert!(
+            earlier_group(std::slice::from_ref(&moved), 7).is_some(),
+            "a mark that names no node refuses"
+        );
     }
 
     #[test]

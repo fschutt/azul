@@ -2105,7 +2105,7 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
 /// new one: its log is missing, not new (R01). Once the node is in a group, its disks say so.
 async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
     let mut said: Option<raft::Bootstrap> = None;
-    let earlier = raft::earlier_group(&data_dirs);
+    let earlier = raft::earlier_group(&data_dirs, node.node_id);
     loop {
         match node.raft.is_initialized().await {
             Ok(true) => {
