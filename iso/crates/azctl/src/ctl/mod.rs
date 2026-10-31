@@ -6861,7 +6861,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             d.file,
                             d.tables,
                             d.rows,
-                            d.bytes,
+                            d.size.get(),
                             d.offsite
                                 .as_deref()
                                 .map(|u| format!(", copied to {u}"))

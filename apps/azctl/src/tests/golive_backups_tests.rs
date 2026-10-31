@@ -21,7 +21,7 @@ fn doc(installed: bool, newest: Option<i64>, drill: Option<bool>) -> BackupsDoc 
         schedule: ScheduleState {
             installed,
             at: "03:30".into(),
-            keep_days: 30,
+            keep: azctl::api::Days::new(30),
         },
         // a drill of the newest backup
         last_drill: drill.map(|ok| DrillRecord {

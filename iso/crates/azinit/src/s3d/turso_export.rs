@@ -42,6 +42,7 @@ use std::time::Duration;
 use azlin_proto::backup::{self, Export, OFFSITE_DIR};
 use azlin_proto::hrana::{Client, HttpPost, Value};
 use azlin_proto::node_toml::OffsiteToml;
+use azlin_proto::units::{ByteSize, Days};
 use bytes::Bytes;
 
 use super::offsite::{self, DavClient};
@@ -50,11 +51,11 @@ use crate::util::now;
 
 /// An export is made again once the last one is this old.
 pub const EVERY_SECS: i64 = 86_400;
-/// node_config's key for the days older exports stay in the copy ([`KEEP_DAYS`] when unset); the
+/// node_config's key for the days older exports stay in the copy ([`KEEP`] when unset); the
 /// operator's `envs.<env>.backup_keep_days` is the same for the exports AzCtl makes.
 pub const KEEP_DAYS_KEY: &str = "backup_keep_days";
 /// The days older exports stay in the copy by default (the operator's default too).
-pub const KEEP_DAYS: u32 = 30;
+pub const KEEP: Days = Days::new(30);
 /// node_config's key naming the export nodes (the token server mints their export tokens).
 pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
 /// The event kind of an export: info when it went off site, warn when it failed.
@@ -73,12 +74,12 @@ pub struct Plan {
     pub env: String,
     /// The age recipients it is encrypted to.
     pub recipients: Vec<[u8; 32]>,
-    /// The days older exports stay.
-    pub keep_days: u32,
+    /// How long older exports stay.
+    pub keep: Days,
 }
 
 /// The plan `[offsite]` makes, or why there is none (which pages: the export cannot run).
-pub fn plan_of(cfg: &OffsiteToml, keep_days: u32) -> Result<Plan, String> {
+pub fn plan_of(cfg: &OffsiteToml, keep: Days) -> Result<Plan, String> {
     if cfg.url.is_none() {
         return Err("no [offsite] url in node.toml: the export has nowhere to go".into());
     }
@@ -98,7 +99,7 @@ pub fn plan_of(cfg: &OffsiteToml, keep_days: u32) -> Result<Plan, String> {
     Ok(Plan {
         env,
         recipients,
-        keep_days: keep_days.max(1),
+        keep: keep.max(Days::new(1)),
     })
 }
 
@@ -142,7 +143,7 @@ pub struct Done {
     pub tables: usize,
     pub rows: usize,
     /// The encrypted file's size.
-    pub bytes: usize,
+    pub size: ByteSize,
     /// The older exports deleted from the copy.
     pub pruned: Vec<String>,
 }
@@ -164,7 +165,7 @@ pub async fn export_to<H: HttpPost>(
     let sealed = tokio::task::spawn_blocking(move || seal(&e, &recipients))
         .await
         .map_err(|e| e.to_string())??;
-    let bytes = sealed.len();
+    let size = ByteSize::of_len(sealed.len());
     let shown = offsite::shown_url(dav.target());
     let target = |e: offsite::DavError| format!("the off-site target {shown}: {e}");
     dav.ready().await.map_err(target)?;
@@ -179,7 +180,7 @@ pub async fn export_to<H: HttpPost>(
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
-            for n in backup::expired(&plan.env, &names, now, plan.keep_days) {
+            for n in backup::expired(&plan.env, &names, now, plan.keep) {
                 match dav.delete(&format!("{OFFSITE_DIR}{n}")).await {
                     Ok(()) => pruned.push(n),
                     Err(e) => {
@@ -196,7 +197,7 @@ pub async fn export_to<H: HttpPost>(
         name,
         tables,
         rows,
-        bytes,
+        size,
         pruned,
     })
 }
@@ -262,20 +263,21 @@ async fn export_client(node: &Node) -> Result<crate::util::http::ControlClient, 
     ))
 }
 
-/// The days node_config keeps the exports, else [`KEEP_DAYS`].
-fn keep_days(node: &Node) -> u32 {
+/// How long node_config keeps the exports, else [`KEEP`].
+fn keep(node: &Node) -> Days {
     node.control
         .get()
         .config(KEEP_DAYS_KEY)
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .filter(|d| *d > 0)
-        .unwrap_or(KEEP_DAYS)
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(Days::from_i64)
+        .filter(|d| d.get() > 0)
+        .unwrap_or(KEEP)
 }
 
 /// One export of the control database by this server: read with its export token, into the copy
 /// node.toml names.
 async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
-    let plan = plan_of(&node.cfg.offsite, keep_days(node))?;
+    let plan = plan_of(&node.cfg.offsite, keep(node))?;
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
@@ -338,7 +340,7 @@ pub async fn export_loop(node: Arc<Node>) {
                         done.name,
                         done.tables,
                         done.rows,
-                        done.bytes,
+                        done.size.get(),
                         if done.pruned.is_empty() {
                             String::new()
                         } else {

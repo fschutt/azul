@@ -51,6 +51,6 @@ fn the_days_kept_are_at_least_one() {
         recipients: vec!["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into()],
         ..Default::default()
     };
-    assert_eq!(plan_of(&cfg, 0).unwrap().keep_days, 1);
-    assert_eq!(plan_of(&cfg, 90).unwrap().keep_days, 90);
+    assert_eq!(plan_of(&cfg, Days::new(0)).unwrap().keep, Days::new(1));
+    assert_eq!(plan_of(&cfg, Days::new(90)).unwrap().keep, Days::new(90));
 }

@@ -142,7 +142,7 @@ pub struct EnvConfig {
     /// How many days `backup export --offsite` keeps the older exports in the off-site copy (and
     /// in `--dir`); none: [`DEFAULT_BACKUP_KEEP_DAYS`].
     #[serde(default)]
-    pub backup_keep_days: Option<u32>,
+    pub backup_keep_days: Option<azlin_proto::units::Days>,
     /// When `backup schedule`'s daily export runs, `HH:MM` on this computer's clock; none:
     /// [`DEFAULT_BACKUP_AT`].
     #[serde(default)]
@@ -173,7 +173,7 @@ impl EnvConfig {
 }
 
 /// How long the off-site copy keeps an export by default.
-pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 30;
+pub const DEFAULT_BACKUP_KEEP_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
 /// When the daily export runs by default.
 pub const DEFAULT_BACKUP_AT: (u8, u8) = (3, 30);
 
@@ -260,8 +260,8 @@ impl CtlConfig {
         )
     }
 
-    /// The days the off-site copy keeps `env`'s older exports.
-    pub fn backup_keep_days(&self, env: &str) -> u32 {
+    /// How long the off-site copy keeps `env`'s older exports.
+    pub fn backup_keep_days(&self, env: &str) -> azlin_proto::units::Days {
         self.env_config(env)
             .backup_keep_days
             .unwrap_or(DEFAULT_BACKUP_KEEP_DAYS)
@@ -337,10 +337,15 @@ impl CtlConfig {
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
                     "backup_keep_days" => {
-                        e.backup_keep_days = match value.trim().parse::<u32>() {
-                            Ok(n) if n >= 1 => Some(n),
+                        e.backup_keep_days = match value
+                            .trim()
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(azlin_proto::units::Days::from_i64)
+                        {
+                            Some(n) if n.get() >= 1 => Some(n),
                             _ => anyhow::bail!(
-                                "envs.{env}.backup_keep_days is a number of days, 1 or more, not {value:?}"
+                                "envs.{env}.backup_keep_days is a number of days, 1 to 36525, not {value:?}"
                             ),
                         }
                     }
@@ -713,13 +718,20 @@ mod tests {
         assert_eq!(cfg.backup_at("trial"), DEFAULT_BACKUP_AT);
         cfg.set("envs.trial.backup_keep_days", "90").unwrap();
         cfg.set("envs.trial.backup_at", "04:05").unwrap();
-        assert_eq!(cfg.backup_keep_days("trial"), 90);
+        assert_eq!(
+            cfg.backup_keep_days("trial"),
+            azlin_proto::units::Days::new(90)
+        );
         assert_eq!(cfg.backup_at("trial"), (4, 5));
         assert_eq!(cfg.backup_keep_days("live"), DEFAULT_BACKUP_KEEP_DAYS);
         assert!(
             cfg.set("envs.trial.backup_keep_days", "0").is_err(),
             "an export is kept a day at least"
         );
+        // K8 PATTERN: a day count past 100 years is refused, not multiplied into a wrap
+        assert!(cfg
+            .set("envs.trial.backup_keep_days", "4294967295")
+            .is_err());
         for bad in ["25:00", "4", "04:60", "x"] {
             assert!(cfg.set("envs.trial.backup_at", bad).is_err(), "{bad}");
         }

@@ -168,7 +168,7 @@ fn the_copy_keeps_an_environments_exports_for_their_days_and_the_newest_always()
     ]
     .map(String::from)
     .to_vec();
-    let mut gone = expired("trial", &names, now, 30);
+    let mut gone = expired("trial", &names, now, azlin_proto::units::Days::new(30));
     gone.sort();
     assert_eq!(
         gone,
@@ -180,7 +180,7 @@ fn the_copy_keeps_an_environments_exports_for_their_days_and_the_newest_always()
         "turso-trial-2025-01-01.azlb".to_string(),
     ];
     assert_eq!(
-        expired("trial", &old, now, 30),
+        expired("trial", &old, now, azlin_proto::units::Days::new(30)),
         vec!["turso-trial-2025-01-01.azlb".to_string()],
         "the newest stays however old"
     );
@@ -439,7 +439,7 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
         recipients: vec![identity.to_public().to_string()],
         ..Default::default()
     };
-    let plan = azinit::s3d::turso_export::plan_of(&cfg, 30).unwrap();
+    let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
     let copy = azinit::s3d::offsite::DavClient::new(&cfg, reqwest::Client::new()).unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
     let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, made_at)
@@ -460,7 +460,7 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
         .await
         .unwrap()
         .expect("the export is in the copy");
-    assert_eq!(file.len(), done.bytes);
+    assert_eq!(file.len(), done.size.to_usize());
     assert!(
         super::super::secrets::decrypt_with(&age::x25519::Identity::generate(), &file).is_err(),
         "another identity cannot open it"
@@ -533,9 +533,13 @@ fn the_servers_export_needs_its_target_environment_and_recipients() {
         recipients: vec![id.to_public().to_string()],
         ..Default::default()
     };
-    let plan = azinit::s3d::turso_export::plan_of(&full, 0).unwrap();
+    let plan = azinit::s3d::turso_export::plan_of(&full, azlin_proto::units::Days::new(0)).unwrap();
     assert_eq!(plan.env, "trial");
-    assert_eq!(plan.keep_days, 1, "at least a day");
+    assert_eq!(
+        plan.keep,
+        azlin_proto::units::Days::new(1),
+        "at least a day"
+    );
     for (broken, says) in [
         (
             azlin_proto::node_toml::OffsiteToml {
@@ -573,7 +577,8 @@ fn the_servers_export_needs_its_target_environment_and_recipients() {
             "age1",
         ),
     ] {
-        let e = azinit::s3d::turso_export::plan_of(&broken, 30).unwrap_err();
+        let e = azinit::s3d::turso_export::plan_of(&broken, azlin_proto::units::Days::new(30))
+            .unwrap_err();
         assert!(e.contains(says), "{e}");
     }
 }

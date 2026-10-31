@@ -62,6 +62,8 @@ pub use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerId};
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 /// A value that never prints (ARCH27 RF10): the GUI holds the secrets it shows in it.
 pub use azlin_proto::Secret;
+// the unit types the documents hold (ARCH27 RF8): AzCtl reads and builds them as azctl does
+pub use azlin_proto::units::{ByteSize, Days, Secs};
 
 use crate::ctx::{self, Halt, Io};
 

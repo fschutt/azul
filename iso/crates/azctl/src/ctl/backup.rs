@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use azlin_proto::hrana::{Client, HttpPost, Stmt, Value};
+use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
@@ -499,12 +500,12 @@ pub fn prune_dir(
     dir: &std::path::Path,
     env: &str,
     now: i64,
-    keep_days: u32,
+    keep: Days,
 ) -> anyhow::Result<Vec<String>> {
     let names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
-    let gone = expired(env, &names, now, keep_days);
+    let gone = expired(env, &names, now, keep);
     for n in &gone {
         std::fs::remove_file(dir.join(n))?;
     }
@@ -522,7 +523,8 @@ pub struct ExportDoc {
     pub tables: usize,
     pub rows: usize,
     /// The encrypted file's size.
-    pub bytes: usize,
+    #[serde(rename = "bytes")]
+    pub size: ByteSize,
     /// Where the off-site copy keeps it, when it went there.
     pub offsite: Option<String>,
     /// The older exports deleted here and off site.
@@ -578,7 +580,7 @@ pub async fn export_to(
         file: path.display().to_string(),
         tables: ex.tables.len(),
         rows,
-        bytes: sealed.len(),
+        size: ByteSize::of_len(sealed.len()),
         offsite,
         pruned,
         pruned_offsite,
@@ -593,7 +595,8 @@ pub struct BackupFile {
     /// The day it was made (its first second, UTC).
     pub day: i64,
     /// Its size on this computer, when it is here.
-    pub bytes: Option<u64>,
+    #[serde(rename = "bytes")]
+    pub size: Option<ByteSize>,
     /// It is in the scheduled exports' folder on this computer.
     pub here: bool,
     /// The off-site copy has it.
@@ -608,8 +611,9 @@ pub struct ScheduleState {
     pub installed: bool,
     /// When it runs, `HH:MM` on this computer's clock.
     pub at: String,
-    /// How many days of exports are kept.
-    pub keep_days: u32,
+    /// How long exports are kept.
+    #[serde(rename = "keep_days")]
+    pub keep: Days,
 }
 
 /// The last drill a window ran, kept on this computer.
@@ -654,7 +658,7 @@ pub fn merge_files(env: &str, here: &[(String, u64)], offsite: &[String]) -> Vec
             out.push(BackupFile {
                 name: name.clone(),
                 day,
-                bytes: Some(*bytes),
+                size: Some(ByteSize::new(*bytes)),
                 here: true,
                 offsite: false,
             });
@@ -669,7 +673,7 @@ pub fn merge_files(env: &str, here: &[(String, u64)], offsite: &[String]) -> Vec
             None => out.push(BackupFile {
                 name: name.clone(),
                 day,
-                bytes: None,
+                size: None,
                 here: false,
                 offsite: true,
             }),
@@ -698,7 +702,7 @@ pub fn schedule_state(cfg: &super::config::CtlConfig, env: &str) -> ScheduleStat
     ScheduleState {
         installed: schedule_path(env).is_some_and(|p| p.is_file()),
         at: format!("{h:02}:{m:02}"),
-        keep_days: cfg.backup_keep_days(env),
+        keep: cfg.backup_keep_days(env),
     }
 }
 
@@ -790,9 +794,10 @@ pub fn schedule_set(
     cfg: &mut super::config::CtlConfig,
     env: &str,
     at: &str,
-    keep_days: u32,
+    keep: Days,
     dry_run: bool,
 ) -> anyhow::Result<super::out::Action> {
+    let keep_days = keep.get();
     let mut next = cfg.clone();
     next.set(&format!("envs.{env}.backup_at"), at)?;
     next.set(

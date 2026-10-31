@@ -106,7 +106,7 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
         GAct::PlanBackupSchedule => {
             let (cur_at, cur_keep) = golive::backups_doc(s).map_or_else(
                 || (String::new(), 0),
-                |d| (d.schedule.at.clone(), d.schedule.keep_days),
+                |d| (d.schedule.at.clone(), d.schedule.keep.get()),
             );
             match schedule_input(s.golive.get(GField::BackupAt), s.golive.get(GField::BackupKeep), &cur_at, cur_keep) {
                 Ok((at, keep_days)) => golive::plan(
@@ -169,7 +169,7 @@ fn list_card(s: &AzCtl, app: &RefAny, d: Option<&BackupsDoc>) -> Dom {
                     "gap: 12px; min-width: 0px;",
                     vec![
                         crate::ui::text(crate::format::utc_date(f.day)),
-                        crate::ui::text(f.bytes.map_or_else(|| "-".to_string(), |b| crate::format::bytes(i64::try_from(b).unwrap_or(i64::MAX)))),
+                        crate::ui::text(f.size.map_or_else(|| "-".to_string(), |b| crate::format::bytes(b.to_i64()))),
                         place(f.here),
                         place(f.offsite),
                     ],
@@ -206,7 +206,7 @@ fn export_facts(e: &ExportDoc) -> Dom {
 /// The daily backup: when, how long kept, whether it is set up here.
 fn schedule_card(s: &AzCtl, app: &RefAny, d: Option<&BackupsDoc>) -> Dom {
     let mut body = vcol("gap: 8px; min-width: 0px;", Vec::new());
-    let (at, keep) = d.map_or_else(|| (String::new(), String::new()), |d| (d.schedule.at.clone(), d.schedule.keep_days.to_string()));
+    let (at, keep) = d.map_or_else(|| (String::new(), String::new()), |d| (d.schedule.at.clone(), d.schedule.keep.get().to_string()));
     if let Some(d) = d {
         body.add_child(if d.schedule.installed {
             badge(t_args("azctl-golive-backups-scheduled", &[("at", Arg::from(at.as_str()))]), Tone::Ok)

@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hrana::{Client, HranaError, HttpPost, Rows, Value};
+use crate::units::Days;
 
 /// The export's format; a file of another format is refused.
 pub const FORMAT: &str = "azlin-turso-export-v1";
@@ -445,12 +446,12 @@ pub fn export_day(env: &str, name: &str) -> Option<i64> {
     (crate::time::ymd(day) == date).then_some(day)
 }
 
-/// The exports of `env` among `names` older than `keep_days` at `now`: what a new export deletes
-/// after it was put there. The newest export stays whatever its age, so a copy is never left
-/// without one; another environment's exports and any other file are not touched.
-pub fn expired(env: &str, names: &[String], now: i64, keep_days: u32) -> Vec<String> {
+/// The exports of `env` among `names` older than `keep` at `now`: what a new export deletes after
+/// it was put there. The newest export stays whatever its age, so a copy is never left without
+/// one; another environment's exports and any other file are not touched.
+pub fn expired(env: &str, names: &[String], now: i64, keep: Days) -> Vec<String> {
     let today = crate::time::day_start(now);
-    let oldest_kept = today.saturating_sub(i64::from(keep_days).saturating_mul(86_400));
+    let oldest_kept = today.saturating_sub(keep.secs().to_i64());
     let dated: Vec<(i64, &String)> = names
         .iter()
         .filter_map(|n| export_day(env, n).map(|d| (d, n)))

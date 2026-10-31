@@ -400,7 +400,8 @@ pub fn golive_backup_schedule(
 ) -> Result<Action, Failure> {
     let at = at.to_string();
     call(io, env, move |mut cfg, env| async move {
-        super::backup::schedule_set(&mut cfg, &env, &at, keep_days, dry_run)
+        let keep = azlin_proto::units::Days::new(keep_days);
+        super::backup::schedule_set(&mut cfg, &env, &at, keep, dry_run)
     })
 }
 
