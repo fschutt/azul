@@ -509,13 +509,13 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     }
     let tail_sql = "select seq, hash from tax_journal order by seq desc limit 1";
     let tail = db.query(tail_sql, vec![]).await?;
-    let (mut seq, mut prev) = tail
+    let (seq, prev) = tail
         .first()
         .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
     let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
     let registered = registrations(db).await?;
     let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
-    let booked_day = Day::from_unix(now).0;
+    let mut chain = (seq, prev, Day::from_unix(now).0);
     let insert = insert_sql();
     let mut posted = 0;
     for ev in events.iter() {
@@ -525,57 +525,117 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
         if is_sale && ev.opt_str("fx_currency").is_some() && eur.is_none() {
             continue;
         }
-        let day = Day::from_unix(ev.i64("at"));
-        let year = day.year();
-        if let std::collections::btree_map::Entry::Vacant(e) = totals.entry(year) {
-            e.insert(year_totals(db, year).await?);
-        }
-        let ctx = Context {
-            oss_since,
-            totals: totals[&year],
+        let at = (oss_since, &registered[..]);
+        let Some(draft) = draft_of(db, ev, &mut totals, at, None).await? else {
+            continue;
         };
-        let draft = if is_sale {
-            booking::book_sale_with(&sale_input(db, ev, day).await?, &ctx, &registered)
-        } else {
-            let checkout = ev.str("checkout_id");
-            let reversed = reversed_sale(db, &checkout, ev.opt_str("provider_ref"), ev.i64("id"));
-            let (sale, booked) = match reversed.await? {
-                Some(sale) => (sale, true),
-                None => {
-                    // its sale waits for its euros: the reversal waits with it
-                    if !db
-                        .query(UNBOOKED_SALE_SQL, args![checkout.clone()])
-                        .await?
-                        .is_empty()
-                    {
-                        continue;
-                    }
-                    // a sale from before the journal existed: reversed as it would have been booked
-                    let input = sale_input(db, ev, day).await?;
-                    (booking::book_sale_with(&input, &ctx, &registered), false)
-                }
-            };
-            // never more back than the sale, whatever reversed it before (a refund, then a
-            // chargeback; an event recorded twice)
-            let before = reversed_before(db, &sale, booked).await?;
-            let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
-            let named = ev.opt_str("provider_ref");
-            booking::book_reversal_after(&sale, before, day, amount, eur, event, named)
-        };
-        let entry = journal::seal(draft, seq + 1, &prev);
-        db.execute(&insert, entry_args(&entry, booked_day)).await?;
-        let added = booking::cross_border_net(&entry);
-        if let Some(t) = totals.get_mut(&year) {
-            t.current += added;
-        }
-        if let Some(t) = totals.get_mut(&(year + 1)) {
-            t.previous += added;
-        }
-        seq = entry.seq;
-        prev = entry.hash;
+        let entry = append(db, &insert, draft, &mut chain, &mut totals).await?;
         posted += 1;
+        if is_sale {
+            // reversals recorded before their sale (a refund's webhook ahead of the payment's)
+            // waited for it, below the cursor: booked right after it, taking it back
+            let id = ev.i64("id");
+            let earlier = db
+                .query(EARLIER_REVERSALS_SQL, args![entry.checkout_id.clone(), id])
+                .await?;
+            for r in earlier.iter() {
+                if let Some(draft) = draft_of(db, r, &mut totals, at, Some(&entry)).await? {
+                    append(db, &insert, draft, &mut chain, &mut totals).await?;
+                    posted += 1;
+                }
+            }
+        }
     }
     Ok(posted)
+}
+
+/// Reversals of checkout `?` recorded before its sale, event `?` (a refund's webhook ahead of the
+/// payment's), that the journal has not booked: they waited for that sale.
+const EARLIER_REVERSALS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
+    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
+    fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
+    from payment_events pe left join checkouts c on c.id = pe.checkout_id \
+    left join payment_fx fx on fx.event_id = pe.id \
+    where pe.checkout_id = ? and pe.id < ? and pe.kind in ('sepa_return', 'chargeback', 'refund') \
+    and not exists (select 1 from tax_journal tj where tj.event_id = pe.id) \
+    order by pe.id";
+
+/// Event `ev` as its journal entry, not sealed yet: `None` while it waits (a reversal whose sale
+/// waits for its euros). `at`: the OSS registration's day and the registrations; `sale`: the sale
+/// a reversal recorded before it takes back, booked just now.
+async fn draft_of<H: HttpPost>(
+    db: &Client<H>,
+    ev: Row<'_>,
+    totals: &mut BTreeMap<i64, YearTotals>,
+    at: (Option<Day>, &[(Country, u32)]),
+    sale: Option<&Entry>,
+) -> Result<Option<Entry>, HranaError> {
+    let (oss_since, registered) = at;
+    let eur = ev.opt_i64("fx_eur_cents");
+    let day = Day::from_unix(ev.i64("at"));
+    let year = day.year();
+    if let std::collections::btree_map::Entry::Vacant(e) = totals.entry(year) {
+        e.insert(year_totals(db, year).await?);
+    }
+    let ctx = Context {
+        oss_since,
+        totals: totals[&year],
+    };
+    if ev.str("kind") == "paid" {
+        let input = sale_input(db, ev, day).await?;
+        return Ok(Some(booking::book_sale_with(&input, &ctx, registered)));
+    }
+    let checkout = ev.str("checkout_id");
+    let reversed = reversed_sale(db, &checkout, ev.opt_str("provider_ref"), ev.i64("id"));
+    let (sale, booked) = match (reversed.await?, sale) {
+        (Some(found), _) => (found, true),
+        (None, Some(sale)) => (sale.clone(), true),
+        (None, None) => {
+            // its sale waits for its euros: the reversal waits with it
+            if !db
+                .query(UNBOOKED_SALE_SQL, args![checkout.clone()])
+                .await?
+                .is_empty()
+            {
+                return Ok(None);
+            }
+            // a sale from before the journal existed: reversed as it would have been booked
+            let input = sale_input(db, ev, day).await?;
+            (booking::book_sale_with(&input, &ctx, registered), false)
+        }
+    };
+    // never more back than the sale, whatever reversed it before (a refund, then a
+    // chargeback; an event recorded twice)
+    let before = reversed_before(db, &sale, booked).await?;
+    let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
+    let named = ev.opt_str("provider_ref");
+    Ok(Some(booking::book_reversal_after(
+        &sale, before, day, amount, eur, event, named,
+    )))
+}
+
+/// Seals `draft` after the chain's `(seq, hash)` and appends it (`chain`'s third part: the day it
+/// is booked); its year's cross-border totals count it.
+async fn append<H: HttpPost>(
+    db: &Client<H>,
+    insert: &str,
+    draft: Entry,
+    chain: &mut (i64, String, i64),
+    totals: &mut BTreeMap<i64, YearTotals>,
+) -> Result<Entry, HranaError> {
+    let year = draft.day.year();
+    let entry = journal::seal(draft, chain.0 + 1, &chain.1);
+    db.execute(insert, entry_args(&entry, chain.2)).await?;
+    let added = booking::cross_border_net(&entry);
+    if let Some(t) = totals.get_mut(&year) {
+        t.current += added;
+    }
+    if let Some(t) = totals.get_mut(&(year + 1)) {
+        t.previous += added;
+    }
+    chain.0 = entry.seq;
+    chain.1 = entry.hash.clone();
+    Ok(entry)
 }
 
 /// [`post`] for `tick`: errors are logged.

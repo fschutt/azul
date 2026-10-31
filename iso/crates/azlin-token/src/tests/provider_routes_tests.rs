@@ -3050,3 +3050,50 @@ fn an_event_older_than_seven_days_is_counted_stale_and_applies_nothing() {
         assert_eq!(body_of(&r)["stale"], 0, "{what}: {}", body_of(&r));
     }
 }
+
+/// TESTREVIEW27 (purchase.rs:153, out of order), on Turso's SQL: the refund's webhook arrives
+/// before the payment's. The refund reverses the pending checkout; the payment then books its
+/// sale - once, nothing handed out, the checkout stays reversed - and the journal books the sale
+/// and its refund, which net to nothing. Before, the payment found the checkout reversed and
+/// booked nothing, and the journal booked the refund of a sale it never had.
+#[test]
+fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_reversal() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let r = ready(svc.handle(stripe_event("evt_refund", "refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let status = || db.column("select status from checkouts where id = 'ck_routes'")[0].clone();
+    assert_eq!(status().as_deref(), Some("reversed"));
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the same payment once more, as its PaymentIntent's own event: no second sale
+    let pi = json!({"id": "pi_w1", "object": "payment_intent", "status": "succeeded",
+                    "amount": 5999, "amount_received": 5999, "currency": "eur",
+                    "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(
+        stripe_event("evt_pi", "payment_intent.succeeded", pi),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status().as_deref(), Some("reversed"), "stays reversed");
+    let paid = "from payment_events where checkout_id = 'ck_routes' and kind = 'paid'";
+    assert_eq!(db.count(paid), 1, "one sale");
+    let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
+    assert_eq!(db.count(refunds), 1, "one refund");
+    assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
+    // the books: the sale and its refund, netting to nothing
+    let posted = ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    assert_eq!(posted, 2);
+    let kinds = db.column("select kind from tax_journal order by seq");
+    assert_eq!(
+        kinds,
+        [Some("sale".to_string()), Some("reversal".to_string())]
+    );
+    let gross = db.column("select sum(gross_cents) from tax_journal");
+    assert_eq!(gross[0].as_deref(), Some("0"), "the money went back");
+}

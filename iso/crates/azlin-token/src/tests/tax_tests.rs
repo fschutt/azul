@@ -541,15 +541,25 @@ impl Books {
             return one("n", Value::Integer(n as i64));
         }
         if sql.contains("from payment_events pe left join checkouts") {
-            let after = int(0);
-            t.cursors.push(after);
             let kinds = ["paid", "sepa_return", "chargeback", "refund"];
-            let mut due: Vec<&Paid> = t
-                .events
-                .iter()
-                .filter(|p| p.id > after && kinds.contains(&p.kind))
-                .filter(|p| !Tables::waits(p) && !t.booked(p.id))
-                .collect();
+            let mut due: Vec<&Paid> = if sql.contains("pe.checkout_id = ? and pe.id < ?") {
+                // the reversals of checkout `?` recorded before its sale, event `?`
+                let (checkout, before) = (text(0), int(1));
+                t.events
+                    .iter()
+                    .filter(|p| p.checkout == checkout && p.id < before)
+                    .filter(|p| p.kind != "paid" && kinds.contains(&p.kind))
+                    .filter(|p| !t.booked(p.id))
+                    .collect()
+            } else {
+                let after = int(0);
+                t.cursors.push(after);
+                t.events
+                    .iter()
+                    .filter(|p| p.id > after && kinds.contains(&p.kind))
+                    .filter(|p| !Tables::waits(p) && !t.booked(p.id))
+                    .collect()
+            };
             due.sort_by_key(|p| p.id);
             let rows = due
                 .iter()
@@ -826,6 +836,39 @@ fn a_sale_whose_euros_arrive_after_a_later_event_was_booked_is_booked() {
     // and nothing is booked twice
     assert_eq!(post_on(&books, "2026-10-24"), 0);
     assert_eq!(books.booked_events(), vec![2, 1, 3]);
+}
+
+/// TESTREVIEW27 (purchase.rs:153, out of order): a refund recorded before its sale (its webhook
+/// ahead of the payment's, `payments::late_sale`) waits for the sale and is booked right after
+/// it, taking all of it back. Before, the run skipped the refund for its unbooked sale, booked the
+/// sale, and its cursor passed the refund for good: the books kept a sale whose money went back.
+#[test]
+fn a_refund_recorded_before_its_sale_is_booked_right_after_it() {
+    let books = Books::default();
+    {
+        let mut t = books.0.lock().unwrap();
+        t.events = vec![
+            Paid {
+                provider_ref: Some("re_1"),
+                ..paid(1, "2026-10-20", "refund", "ck_de", 4_990)
+            },
+            paid(2, "2026-10-20", "paid", "ck_de", 4_990),
+        ];
+        t.evidence = vec![("ck_de", "declared", "DE"), ("ck_de", "ip", "DE")];
+    }
+    assert_eq!(post_on(&books, "2026-10-21"), 2);
+    assert_eq!(
+        books.booked_events(),
+        vec![2, 1],
+        "the sale, then its refund"
+    );
+    let e = books.entries();
+    assert_eq!((e[0].kind, e[1].kind), (Kind::Sale, Kind::Reversal));
+    assert_eq!(e[0].gross, 4_990);
+    assert_eq!(e[1].gross, -4_990, "the whole sale back");
+    assert_eq!(e[1].vat, -e[0].vat);
+    assert_eq!(e[1].seq, e[0].seq + 1, "chained after it");
+    assert_eq!(post_on(&books, "2026-10-22"), 0, "nothing twice");
 }
 
 /// A monthly plan in France under the OSS: one checkout, a sale every month.

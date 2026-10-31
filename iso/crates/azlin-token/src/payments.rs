@@ -948,6 +948,14 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         .first()
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
     let status = row.str("status");
+    if status == "reversed" && book {
+        let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
+        let currency = row
+            .opt_str("currency")
+            .unwrap_or_else(|| crate::tax::BOOKS_CURRENCY.to_string());
+        let sale = (amount, currency.as_str(), row.opt_str("vat_country"));
+        return late_sale(svc, id, sale, now, note).await;
+    }
     if status != "pending" && status != cash::AWAITING {
         return Ok(());
     }
@@ -1115,6 +1123,45 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             }
             Err(db_err(e))
         }
+    }
+}
+
+/// A payment its provider confirms for a checkout whose reversal arrived first (a refund's or a
+/// chargeback's webhook ahead of the payment's): the money came and went back, so the sale is
+/// booked - its reversal takes it back in the books, which before kept the reversal of a sale they
+/// never had - and nothing is handed out (the checkout stays reversed). `sale`: the amount, its
+/// currency and the VAT country. Once: a checkout with a sale books no second one, so a second
+/// delivery or a payment approved before its reversal books nothing.
+async fn late_sale<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    sale: (i64, &str, Option<String>),
+    now: i64,
+    note: Option<Stmt>,
+) -> Result<(), Response> {
+    let (amount, currency, vat_country) = sale;
+    let day = azlin_proto::time::day_start(now);
+    let mut tx = Tx::new();
+    tx.extend(note)
+        .push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
+        .push(Stmt::new(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) \
+             select ?, ?, 'paid', ?, ? where exists (select 1 from checkouts where id = ? and status = 'reversed') \
+             and not exists (select 1 from payment_events where checkout_id = ? and kind = 'paid')",
+            args![day, id, amount, vat_country, id, id],
+        ))
+        .check(Check::Changed(1), "the checkout's sale is booked already")
+        // a sale in another currency: its euros come with the money (providers::routes)
+        .extend(fx_row(currency, amount, None, day));
+    match svc.db.commit(&tx).await {
+        Ok(_) => {
+            log_err(&format!(
+                "approve: checkout {id} was reversed before its payment arrived; the sale is booked, nothing handed out"
+            ));
+            Ok(())
+        }
+        Err(TxError::Refused(_)) => Ok(()),
+        Err(e) => Err(tx_err(e)),
     }
 }
 
