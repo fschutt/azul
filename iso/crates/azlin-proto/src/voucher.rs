@@ -42,10 +42,14 @@ pub fn normalize(input: &str) -> Option<String> {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    let s = s.strip_prefix("az").unwrap_or(&s);
-    if s.len() != 28 {
-        return None;
-    }
+    // the printed `AZ-` is two letters more than a code's 28; a code typed without it may
+    // itself begin with "az" (about 1 in 1024), so the prefix is taken off only when it is there
+    // (TESTREVIEW27 voucher.rs:72: stripped from a 28-letter code, that code was refused)
+    let s = match s.len() {
+        28 => s.as_str(),
+        30 => s.strip_prefix("az")?,
+        _ => return None,
+    };
     let (body, check) = s.split_at(26);
     if !body.bytes().all(|b| ALPHABET.contains(&b)) || checksum(body) != check {
         return None;
@@ -80,5 +84,52 @@ mod tests {
         bad.push(if last == 'A' { 'B' } else { 'A' });
         assert!(normalize(&bad).is_none());
         assert_eq!(hash(&n).len(), 64);
+    }
+
+    /// TESTREVIEW27 (voucher.rs:72): what is not the code is refused - a changed body letter, a
+    /// letter too few or too many, letters outside the alphabet - and a code typed without its
+    /// `AZ-` reads as the code, also one whose body itself begins with "az", which the prefix's
+    /// removal refused before.
+    #[test]
+    fn a_code_is_read_whole_or_not_at_all() {
+        // a fixed code: whether a changed letter happens to keep the checksum (1 in 1024) is
+        // then the same at every run, never a flaky test
+        let code = encode(&[0x3C; 16]);
+        let n = normalize(&code).expect("a code");
+        let bare: String = code
+            .trim_start_matches("AZ-")
+            .chars()
+            .filter(|c| *c != '-')
+            .collect();
+        assert_eq!(bare.len(), 28);
+        assert_eq!(normalize(&bare), Some(n.clone()), "without its AZ-");
+        // a body letter changed (the check letters stay)
+        let mut changed: Vec<char> = bare.chars().collect();
+        changed[3] = if changed[3] == 'A' { 'B' } else { 'A' };
+        let changed: String = changed.into_iter().collect();
+        assert_eq!(normalize(&changed), None, "a body letter changed");
+        assert_eq!(normalize(&bare[..27]), None, "27 letters");
+        assert_eq!(normalize(&format!("{bare}A")), None, "29 letters");
+        for outside in ['0', '1', '8', '9'] {
+            let mut odd: Vec<char> = bare.chars().collect();
+            odd[0] = outside;
+            let odd: String = odd.into_iter().collect();
+            assert_eq!(normalize(&odd), None, "{outside} is not in the alphabet");
+        }
+        // a code whose body begins with "az" (raw bits 00000 11001 ...)
+        let mut raw = [0x5Au8; 16];
+        raw[0] = 0x06;
+        raw[1] = 0x40;
+        let az = encode(&raw);
+        assert!(az.starts_with("AZ-AZ"), "{az}");
+        let az_n = normalize(&az).expect("the printed code");
+        let az_bare: String = az
+            .trim_start_matches("AZ-")
+            .chars()
+            .filter(|c| *c != '-')
+            .collect();
+        assert!(az_bare.starts_with("AZ"), "{az_bare}");
+        assert_eq!(normalize(&az_bare), Some(az_n.clone()), "typed without its AZ-");
+        assert_eq!(normalize(&az_bare.to_lowercase()), Some(az_n));
     }
 }

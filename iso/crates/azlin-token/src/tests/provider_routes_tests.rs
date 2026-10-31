@@ -3367,17 +3367,33 @@ fn plan_on_md1(db: &crate::sqlite_db::Sqlite, id: &str, reference: &str, pi: &st
     ));
 }
 
-/// TESTREVIEW27 (provider_routes_tests.rs:2660, instalment_tests.rs:254), K2-22 across
-/// checkouts on Turso's SQL: one payer's two plans debited from one mandate, each charged back
-/// once. The second chargeback counts the first through the mandate (the join across the two
-/// checkouts runs) and stops the mandate; the next month the provider says was paid on that
-/// mandate is declined and adds no month. Before, the count was scripted, and a count by
-/// checkout alone never stopped a payer who charged back each plan once.
+/// TESTREVIEW27 (provider_routes_tests.rs:2660, instalment_tests.rs:254, payments.rs:1910),
+/// K2-22 across checkouts on Turso's SQL: one payer's plans debited from one mandate, two of them
+/// charged back once each. The second chargeback counts the first through the mandate (the join
+/// across the checkouts runs) and stops the mandate; the next month the provider says was paid
+/// on that mandate is declined and adds no month, and the payer's third plan on it mints no
+/// period token (409 mandate_stopped, nothing counted). Before, the count and the stop were
+/// scripted, and a count by checkout alone never stopped a payer who charged back each plan once.
 #[test]
 fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_follows() {
     let (svc, db) = sqlite_server();
     plan_on_md1(&db, "ck_a", "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "pi_a");
     plan_on_md1(&db, "ck_b", "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", "pi_b");
+    // a third plan of the payer on the mandate, never reversed: its period tokens
+    plan_on_md1(&db, "ck_c", "pr_cccccccccccccccccccccccccc", "pi_c");
+    let (issue_key, issue_hash) = crate::payments::new_issue_key();
+    db.exec(&format!(
+        "update checkouts set issue_key_hash = '{issue_hash}' where id = 'ck_c'"
+    ));
+    let issue = || {
+        let body = json!({"checkout_id": "ck_c", "issue_key": issue_key, "key_id": "1TB/2026",
+                          "blinded": [azlin_proto::b64(b"a blinded message")]});
+        let r = ready(svc.handle(post("/v1/tokens/issue", &body.to_string()), T0 + 180));
+        let refusal = serde_json::from_slice::<azlin_contract::IssueRefusal>(&r.body).ok();
+        (r.status, refusal)
+    };
+    let stopped = Some(azlin_contract::IssueRefusal::MandateStopped);
+    assert_ne!(issue().1, stopped, "a running mandate is not stopped");
     let dispute = |id: &str, pi: &str| {
         json!({"id": id, "object": "dispute", "amount": 599, "payment_intent": pi,
                "currency": "eur", "reason": "fraudulent", "status": "needs_response"})
@@ -3416,6 +3432,10 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
         "select reason from payment_events where checkout_id = 'ck_b' and kind = 'declined'",
     );
     assert_eq!(declined, vec![Some("mandate stopped".to_string())]);
+    // and the payer's other plan on the stopped mandate mints no period token, counting none
+    assert_eq!(issue(), (409, stopped), "no token on a stopped mandate");
+    let issued = db.column("select tokens_issued from checkouts where id = 'ck_c'");
+    assert_eq!(issued[0].as_deref(), Some("0"), "nothing counted");
 }
 
 /// TESTREVIEW27 (time.rs:160): a provider's event stamped in its local time is as old as it is.
