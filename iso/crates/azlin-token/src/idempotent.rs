@@ -17,6 +17,7 @@ use azlin_contract::{
     IDEMPOTENCY_REQUIRED,
 };
 use azlin_proto::hrana::{Check, HranaError, HttpPost, Rows, Stmt, Tx, TxError, Value};
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::{args, rowsig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
@@ -345,7 +346,7 @@ impl Once {
             // answer is written in the same transaction, so finding this request's own says they
             // did: answered as a repeat. Not found, it is unknown (they may still land): the
             // caller compensates nothing ([`outcome_unknown`]).
-            Err(TxError::Failed(e)) if e.maybe_applied() => match self.lookup(svc, now).await {
+            Err(TxError::Failed(e)) if e.may_have_applied() => match self.lookup(svc, now).await {
                 Ok(Some(found)) if found == *kept => Ok(Committed::Repeat(found)),
                 _ => Err(unknown(db_err(e))),
             },

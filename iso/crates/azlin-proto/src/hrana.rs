@@ -252,13 +252,15 @@ pub enum HranaError {
     Protocol(String),
 }
 
-impl HranaError {
-    /// Whether the database may have run the request although this came back (RF5, K6): the
-    /// request went out and no answer said what became of it - a transport failure, a 5xx, an
-    /// answer that does not read. A compensation (a drive given back, an id forgotten, a row
-    /// undone) runs only when this is `false`: a statement that failed (its transaction rolled
-    /// back) or a 4xx (refused before anything ran) wrote nothing.
-    pub fn maybe_applied(&self) -> bool {
+/// K6 (ARCH27 RF2, RF5): which failures of a request leave it surely undone. A statement that
+/// failed, alone or in a transaction (rolled back), and a 4xx answer (refused before anything ran)
+/// wrote nothing. A transport failure (the request may have reached sqld), a 5xx (a proxy may have
+/// forwarded it) and an answer that does not read (it ran, its reply is lost) may have applied. A
+/// compensation (a drive given back, an id forgotten, a row undone) runs only when this is
+/// `false`; [`crate::outcome::Outcome::of`] sorts a result by it. In [`Client::execute_many`]
+/// the statements before a failed one ran: its caller knows that, this does not.
+impl crate::outcome::MayHaveApplied for HranaError {
+    fn may_have_applied(&self) -> bool {
         match self {
             HranaError::Transport(_) | HranaError::Protocol(_) => true,
             HranaError::Http(status, _) => *status >= 500,
@@ -387,18 +389,18 @@ pub enum TxError {
     /// A check did not hold: nothing was written. What the check said.
     #[error("changed meanwhile: {0}")]
     Refused(String),
-    /// The database did not take it; [`HranaError::maybe_applied`] tells whether it may have.
+    /// The database did not take it; [`crate::outcome::MayHaveApplied`] tells whether it may have.
     #[error(transparent)]
     Failed(#[from] HranaError),
 }
 
-impl TxError {
-    /// Whether it may have been written although this came back ([`HranaError::maybe_applied`]);
-    /// a refusal wrote nothing.
-    pub fn maybe_applied(&self) -> bool {
+/// A transaction is the one outcome type's too ([`crate::outcome::Outcome::of`]): a check that
+/// did not hold wrote nothing; a failure may have written when its request may have.
+impl crate::outcome::MayHaveApplied for TxError {
+    fn may_have_applied(&self) -> bool {
         match self {
             TxError::Refused(_) => false,
-            TxError::Failed(e) => e.maybe_applied(),
+            TxError::Failed(e) => crate::outcome::MayHaveApplied::may_have_applied(e),
         }
     }
 }

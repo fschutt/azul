@@ -8,6 +8,7 @@ use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Check, HranaError, JwtClaims, Row, Stmt, Tx, TxError, Value};
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
@@ -450,7 +451,7 @@ impl Ctl {
             .await;
         if let Err(e) = inserted {
             // no row names it: the pending key goes (the error said nothing went in)
-            if !e.maybe_applied() {
+            if !e.may_have_applied() {
                 let _ = keychain::delete(&pending);
             }
             return Err(e.into());

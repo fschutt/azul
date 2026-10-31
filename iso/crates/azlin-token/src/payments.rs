@@ -8,6 +8,7 @@
 
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, Tx, TxError};
 use azlin_proto::units::Days;
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
@@ -1111,7 +1112,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         // out: this try's handoff (its sealed bytes are its own) says whether it did; never back
         // to the pool on a guess - a pool drive nobody holds costs little, one handed out twice
         // is two customers on one drive
-        Err(TxError::Failed(e)) if e.maybe_applied() => {
+        Err(TxError::Failed(e)) if e.may_have_applied() => {
             let ours = "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
             match svc.db.query(ours, args![id, sealed]).await {
                 Ok(rows) if !rows.is_empty() => Ok(()),

@@ -6,6 +6,7 @@
 use azlin_proto::args;
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
+use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 
@@ -166,7 +167,7 @@ fn rf5_a_check_rolls_back_the_writes_before_it_and_a_failing_query_is_no_refusal
         // a check whose query does not run is a failure the caller sees as such
         let broken = Check::Exists("select 1 from no_such_table".into(), vec![]);
         match ctl.client.commit(&tx(broken)).await {
-            Err(e @ TxError::Failed(_)) => assert!(!e.maybe_applied(), "{e}"),
+            Err(e @ TxError::Failed(_)) => assert!(!e.may_have_applied(), "{e}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(count(&ctl, "log").await, 1);

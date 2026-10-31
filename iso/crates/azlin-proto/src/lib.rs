@@ -50,6 +50,7 @@ pub mod master;
 pub mod needle;
 pub mod netops;
 pub mod node_toml;
+pub mod outcome;
 pub mod paging;
 pub mod pghealth;
 // the tests' pins (ARCH27 RF12): files of the checkout, never in a build that ships
@@ -100,6 +101,9 @@ mod ladder_tests;
 #[cfg(test)]
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;
+#[cfg(test)]
+#[path = "tests/outcome_tests.rs"]
+mod outcome_tests;
 #[cfg(test)]
 #[path = "tests/prices_tests.rs"]
 mod prices_tests;
