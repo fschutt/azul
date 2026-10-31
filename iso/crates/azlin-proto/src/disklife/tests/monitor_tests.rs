@@ -116,10 +116,40 @@ fn growth_older_than_a_week_no_longer_counts() {
 }
 
 #[test]
-fn a_counter_the_disk_stopped_reporting_is_not_a_finding() {
+fn one_sample_without_a_counter_is_not_a_finding() {
     let mut h = week(100);
     h.last_mut().unwrap().pending = None;
-    assert_eq!(run(&h).level, Level::Ok);
+    assert_eq!(run(&h).level, Level::Ok, "one failed read is no sign");
+}
+
+/// K5 (TESTREVIEW27): a SMART counter the disk reported for days and then stops reporting for
+/// a day is a finding (its SMART reads may be failing), never "nothing grew". Before the fix such a
+/// disk stayed Ok and was never suspect.
+#[test]
+fn a_counter_that_stops_reporting_after_reporting_is_a_finding() {
+    let mut h = week(1008);
+    let newest = h.last().unwrap().at;
+    for s in h.iter_mut() {
+        s.pending = if s.at <= newest - 25 * HOUR {
+            Some(2)
+        } else {
+            None
+        };
+    }
+    let a = run(&h);
+    assert_eq!(
+        a.level,
+        Level::Suspect,
+        "K5: a silent counter reads as Ok: {:?}",
+        a.reasons
+    );
+    assert!(
+        a.reasons
+            .iter()
+            .any(|r| r.contains("197") && r.contains("stopped reporting")),
+        "{:?}",
+        a.reasons
+    );
 }
 
 #[test]
