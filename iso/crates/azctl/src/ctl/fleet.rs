@@ -426,7 +426,7 @@ pub async fn token_give(
     a.steps = vec![
         if local {
             format!(
-                "a {}-day token from the environment's JWT seed",
+                "a {}-day token of the nodes' tables from the environment's JWT seed",
                 upkeep::NODE_TOKEN_DAYS.get()
             )
         } else {
@@ -449,7 +449,8 @@ pub async fn token_give(
         let seed = super::control::jwt_seed(env)
             .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}")))?;
         let ends = azinit::util::now().saturating_add(upkeep::NODE_TOKEN_DAYS.secs().to_i64());
-        super::control::mint_jwt(&seed, "rw", ends, Some(n.name.as_str()))?
+        // the node's tables alone, as the Platform API mints it (C04)
+        super::control::mint_node_jwt(&seed, ends, n.name.as_str())?
     } else {
         let platform = super::secrets::turso_platform(cfg, env).ok_or_else(|| {
             out::err(

@@ -1246,8 +1246,12 @@ impl Ctl {
         self.client.execute(&seal.sql, seal.args).await?;
         let control_token = match node_token {
             Some(t) => t,
+            // the node's tables alone, as Turso's Platform API mints it (C04)
             None => jwt_seed(&self.env)
-                .map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, Some(name)))
+                .map(|s| {
+                    let days = i64::from(azlin_token::upkeep::NODE_TOKEN_DAYS);
+                    mint_node_jwt(&s, now() + days * 86_400, name)
+                })
                 .transpose()?
                 .unwrap_or_default(),
         };
@@ -1782,17 +1786,46 @@ pub fn jwt_seed(env: &str) -> Option<Seed> {
 
 /// Mints an sqld / Turso-style JWT (`a`: `ro` | `rw`, EdDSA; sqld knows no other value).
 pub fn mint_jwt(seed: &Seed, access: &str, exp: i64, sub: Option<&str>) -> anyhow::Result<String> {
+    sign_jwt(
+        seed,
+        &JwtClaims {
+            a: access.into(),
+            exp,
+            iat: Some(now()),
+            sub: sub.map(String::from),
+            fine_grained_permissions: None,
+        },
+    )
+}
+
+/// A node's token from the environment's JWT seed (a local environment): the node's tables
+/// alone, the permissions Turso's Platform API mints a node's token with on Turso Cloud
+/// ([`azlin_token::upkeep::node_permissions`], M10). The local stand-in holds it to them, so a
+/// statement of the node on a table without a grant fails on the local stack as on Turso (C04).
+pub fn mint_node_jwt(seed: &Seed, exp: i64, node: &str) -> anyhow::Result<String> {
+    let grants = azlin_token::upkeep::node_permissions()
+        .get("fine_grained_permissions")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("the node's permissions name no tables"))?;
+    sign_jwt(
+        seed,
+        &JwtClaims {
+            a: "rw".into(),
+            exp,
+            iat: Some(now()),
+            sub: Some(node.to_string()),
+            fine_grained_permissions: Some(grants),
+        },
+    )
+}
+
+/// `claims` signed with the seed's key (EdDSA), as sqld and the local stand-in check them.
+fn sign_jwt(seed: &Seed, claims: &JwtClaims) -> anyhow::Result<String> {
     let key = seed.identity();
-    let claims = JwtClaims {
-        a: access.into(),
-        exp,
-        iat: Some(now()),
-        sub: sub.map(String::from),
-    };
     let enc = jsonwebtoken::EncodingKey::from_ed_der(&keys::ed::pkcs8_der(&key));
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
-        &claims,
+        claims,
         &enc,
     )
     .map_err(|e| anyhow::anyhow!("the sqld token: {e}"))
@@ -1871,3 +1904,7 @@ mod rf5_tests;
 #[cfg(test)]
 #[path = "rf5_gate_tests.rs"]
 mod rf5_gate_tests;
+
+#[cfg(test)]
+#[path = "node_grants_tests.rs"]
+mod node_grants_tests;

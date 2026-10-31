@@ -235,6 +235,35 @@ where
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    with_served_db(state, env, vars, None, f)
+}
+
+/// [`with_db_vars`] with a stand-in that checks tokens as the local stack's does
+/// (`--auth-jwt-key-file`): signed by `seed`'s key, held to the tables a token names (C04). The
+/// `Ctl` has a token of the seed without limits, as `azctl` mints its own.
+pub(crate) fn with_checked_db_vars<F, Fut>(
+    state: &Path,
+    env: &str,
+    vars: &[(&str, String)],
+    seed: &azlin_proto::keys::Seed,
+    f: F,
+) where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    with_served_db(state, env, vars, Some(seed), f)
+}
+
+fn with_served_db<F, Fut>(
+    state: &Path,
+    env: &str,
+    vars: &[(&str, String)],
+    seed: Option<&azlin_proto::keys::Seed>,
+    f: F,
+) where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     // the run's own configuration (no local settings name another state folder) and keychain
     let mut io = Io::new(Sink::default(), Sink::default())
         .with_var("AZLIN_CONFIG_DIR", state.join("config"))
@@ -253,11 +282,16 @@ where
     rt.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        let key = seed.map(|s| s.identity().verifying_key());
+        let token = seed.map(|s| {
+            super::super::control::mint_jwt(s, "rw", azinit::util::now() + 3600, Some("ctl"))
+                .unwrap()
+        });
+        let db = Arc::new(crate::localdb::Standin::open(None, key).unwrap());
         tokio::spawn(crate::localdb::serve(listener, db));
         f(Ctl::with_token(
             &format!("libsql://{addr}?tls=0"),
-            None,
+            token,
             env,
         ))
         .await;

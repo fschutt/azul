@@ -7,6 +7,9 @@
 //! `close`. That is what this server speaks, with `sequence` and `get_autocommit` beside it, and
 //! `GET /health` and `GET /v2` for the checks. A token is checked as sqld checks it with
 //! `--auth-jwt-key-file`: signed by the key (EdDSA), not expired, and `"a": "ro"` only reads.
+//! A token with `fine_grained_permissions` (a node's, from the environment's seed) reaches only
+//! the tables it names, with the actions it names, as Turso holds a node's token to them (M10,
+//! C04): SQLite's authorizer refuses the rest when the statement is prepared.
 //!
 //! Where it differs from Turso:
 //! - SQLite underneath, not libSQL: libSQL's own SQL (vector search, `ALTER COLUMN`) is not there;
@@ -20,11 +23,14 @@
 //! the stack for the apps' database): `--http-listen-addr`, `--db-path` (a folder, its data in
 //! [`DATA_FILE`]) or `--memory`, and `--auth-jwt-key-file`, sqld's own flags.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::{json, Value as Json};
 
@@ -72,6 +78,100 @@ impl Reply {
 enum Access {
     ReadWrite,
     ReadOnly,
+}
+
+/// The tables a token with `fine_grained_permissions` reaches, each with the actions it may do
+/// there (Turso's names: `data_read`, `data_add`, `data_update`, `data_delete`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Grants {
+    tables: BTreeMap<String, Vec<String>>,
+}
+
+impl Grants {
+    /// The claim's rules, `[{"t": [tables], "a": [actions]}, ...]`; a claim of another shape is
+    /// no token this stand-in takes.
+    pub(crate) fn from_claim(claim: &Json) -> Result<Grants, String> {
+        let bad = || {
+            "Authentication failed: the token's fine_grained_permissions do not read".to_string()
+        };
+        let mut g = Grants::default();
+        for rule in claim.as_array().ok_or_else(bad)? {
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                rule.get(k)
+                    .and_then(Json::as_array)
+                    .ok_or_else(bad)?
+                    .iter()
+                    .map(|v| v.as_str().map(String::from).ok_or_else(bad))
+                    .collect()
+            };
+            let actions = names("a")?;
+            for t in names("t")? {
+                let held = g.tables.entry(t).or_default();
+                for a in &actions {
+                    if !held.contains(a) {
+                        held.push(a.clone());
+                    }
+                }
+            }
+        }
+        Ok(g)
+    }
+
+    fn allows(&self, table: &str, action: &str) -> bool {
+        self.tables
+            .get(table)
+            .is_some_and(|a| a.iter().any(|x| x == action))
+    }
+
+    /// Whether a statement may do `what` (an authorizer's question while SQLite prepares it):
+    /// its reads and writes only on the tables the token names, with their actions; never a
+    /// change of the schema. What a trigger or a view of the schema does on its own counts as the
+    /// schema's, and SQLite's own tables are everyone's.
+    pub(crate) fn decide(
+        &self,
+        what: AuthAction<'_>,
+        accessor: Option<&str>,
+    ) -> Result<(), String> {
+        if accessor.is_some() {
+            return Ok(());
+        }
+        let need = |table: &str, action: &str| -> Result<(), String> {
+            if table.starts_with("sqlite_") || self.allows(table, action) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Authorization forbidden: the token may not {action} on the table {table}"
+                ))
+            }
+        };
+        match what {
+            AuthAction::Read { table_name, .. } => need(table_name, "data_read"),
+            // a table read without a column (`count(*)`): SQLite names no column
+            AuthAction::Unknown {
+                code: rusqlite::ffi::SQLITE_READ,
+                arg1: Some(table_name),
+                ..
+            } => need(table_name, "data_read"),
+            AuthAction::Insert { table_name, .. } => need(table_name, "data_add"),
+            AuthAction::Update { table_name, .. } => need(table_name, "data_update"),
+            AuthAction::Delete { table_name, .. } => need(table_name, "data_delete"),
+            AuthAction::Select
+            | AuthAction::Function { .. }
+            | AuthAction::Transaction { .. }
+            | AuthAction::Savepoint { .. }
+            | AuthAction::Recursive
+            | AuthAction::Pragma { .. } => Ok(()),
+            other => Err(format!(
+                "Authorization forbidden: the token changes no schema ({other:?})"
+            )),
+        }
+    }
+}
+
+thread_local! {
+    /// Why the authorizer refused the statement being prepared on this thread: the message of
+    /// its error ([`sql_error`]), which SQLite itself only calls "not authorized".
+    static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// The database and the key its tokens are signed with.
@@ -130,7 +230,7 @@ impl Standin {
     }
 
     fn pipeline_request(&self, authorization: Option<&str>, body: &[u8]) -> Reply {
-        let access = match self.access(authorization) {
+        let (access, grants) = match self.access(authorization) {
             Ok(a) => a,
             Err(why) => return Reply::json(401, &json!({ "error": why })),
         };
@@ -152,17 +252,18 @@ impl Standin {
         let Some(requests) = req.get("requests").and_then(Json::as_array) else {
             return Reply::json(400, &json!({ "error": "a pipeline needs its requests" }));
         };
-        let results = self.pipeline(access, requests);
+        let results = self.pipeline(access, grants, requests);
         Reply::json(
             200,
             &json!({ "baton": null, "base_url": null, "results": results }),
         )
     }
 
-    /// What the request's token allows.
-    fn access(&self, authorization: Option<&str>) -> Result<Access, String> {
+    /// What the request's token allows: reads or writes, and the tables it reaches when it
+    /// names them.
+    fn access(&self, authorization: Option<&str>) -> Result<(Access, Option<Grants>), String> {
         let Some(key) = &self.key else {
-            return Ok(Access::ReadWrite);
+            return Ok((Access::ReadWrite, None));
         };
         let token = authorization
             .and_then(|h| h.trim().strip_prefix("Bearer "))
@@ -177,15 +278,40 @@ impl Standin {
                 return Err("Authentication failed: the token has expired".to_string());
             }
         }
-        Ok(match claims.get("a").and_then(Json::as_str) {
+        let grants = claims
+            .get("fine_grained_permissions")
+            .map(Grants::from_claim)
+            .transpose()?;
+        let access = match claims.get("a").and_then(Json::as_str) {
             Some("ro") => Access::ReadOnly,
             _ => Access::ReadWrite,
-        })
+        };
+        Ok((access, grants))
     }
 
-    /// Runs `requests` in order on the connection: one result each.
-    fn pipeline(&self, access: Access, requests: &[Json]) -> Vec<Json> {
+    /// Runs `requests` in order on the connection: one result each. With `grants`, SQLite's
+    /// authorizer holds every statement of the pipeline to them.
+    fn pipeline(&self, access: Access, grants: Option<Grants>, requests: &[Json]) -> Vec<Json> {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = grants.is_some();
+        if let Some(g) = grants {
+            let installed = conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                match g.decide(ctx.action, ctx.accessor) {
+                    Ok(()) => Authorization::Allow,
+                    Err(why) => {
+                        REFUSED.with(|r| *r.borrow_mut() = Some(why));
+                        Authorization::Deny
+                    }
+                }
+            }));
+            if let Err(e) = installed {
+                let error = sql_error(&e);
+                return requests
+                    .iter()
+                    .map(|_| json!({ "type": "error", "error": error }))
+                    .collect();
+            }
+        }
         let out = requests
             .iter()
             .map(|r| match request(&conn, access, r) {
@@ -193,6 +319,11 @@ impl Standin {
                 Err(error) => json!({ "type": "error", "error": error }),
             })
             .collect();
+        if held {
+            // the next pipeline's token is its own
+            let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            REFUSED.with(|r| r.borrow_mut().take());
+        }
         // the stream ends with its pipeline: what it left open goes, as when sqld closes a stream
         if !conn.is_autocommit() {
             let _ = conn.execute_batch("rollback");
@@ -264,6 +395,14 @@ fn sql_error(e: &rusqlite::Error) -> Json {
         Some(rusqlite::ErrorCode::ConstraintViolation) => "SQLITE_CONSTRAINT",
         Some(rusqlite::ErrorCode::DatabaseBusy) => "SQLITE_BUSY",
         Some(rusqlite::ErrorCode::ReadOnly) => "SQLITE_READONLY",
+        Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) => {
+            // the authorizer's reason: the table and the action the token lacks
+            let why = REFUSED.with(|r| r.borrow_mut().take());
+            return json!({
+                "message": why.unwrap_or_else(|| e.to_string()),
+                "code": "SQLITE_AUTH",
+            });
+        }
         _ => "SQLITE_ERROR",
     };
     json!({ "message": e.to_string(), "code": code })

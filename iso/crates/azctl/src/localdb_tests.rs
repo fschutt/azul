@@ -728,3 +728,127 @@ async fn a_second_request_replaces_the_first() {
         ]
     );
 }
+
+/// C04 (M10): a node's token names the tables it reaches, as Turso's Platform API mints it. The
+/// stand-in holds it to them as Turso does: it reads what it may read and writes what it may
+/// write, every other statement is refused when it is prepared (the table named), nothing a
+/// refused statement asked for happened, and the operator's token, in the pipelines after, is
+/// held to none of it.
+#[tokio::test]
+async fn c04_a_node_token_reaches_only_the_tables_it_names() {
+    let db = standin();
+    let admin = client(&db, Some(rw()));
+    for sql in [
+        "create table nodes (id integer primary key, name text)",
+        "create table node_status (node_id integer primary key, at integer)",
+        "create table checkouts (id text primary key, euros integer)",
+        "insert into nodes(id, name) values(1, 'n1')",
+        "insert into checkouts(id, euros) values('c1', 500)",
+    ] {
+        admin.execute(sql, vec![]).await.unwrap();
+    }
+    let node = token(
+        &key(),
+        &json!({
+            "a": "rw",
+            "exp": azinit::util::now() + 3600,
+            "sub": "n1",
+            "fine_grained_permissions": [
+                {"t": ["nodes"], "a": ["data_read"]},
+                {"t": ["node_status"], "a": ["data_read", "data_add", "data_update", "data_delete"]},
+            ],
+        }),
+    );
+    let n = client(&db, Some(node));
+    // what it may: its reads and its writes
+    let rows = n
+        .query("select name from nodes where id = 1", vec![])
+        .await
+        .unwrap();
+    assert_eq!(rows.first().map(|r| r.str("name")).as_deref(), Some("n1"));
+    n.execute("insert into node_status(node_id, at) values(1, 7)", vec![])
+        .await
+        .unwrap();
+    n.execute("update node_status set at = 8 where node_id = 1", vec![])
+        .await
+        .unwrap();
+    let at = admin
+        .query("select at from node_status where node_id = 1", vec![])
+        .await
+        .unwrap();
+    assert_eq!(at.first().map(|r| r.i64("at")), Some(8), "the node's write");
+    // what it may not: a table it was not given, a write where it only reads
+    for (sql, action, table) in [
+        ("select euros from checkouts", "data_read", "checkouts"),
+        (
+            "select count(*) as n from checkouts",
+            "data_read",
+            "checkouts",
+        ),
+        (
+            "update nodes set name = 'x' where id = 1",
+            "data_update",
+            "nodes",
+        ),
+        (
+            "insert into nodes(id, name) values(2, 'n2')",
+            "data_add",
+            "nodes",
+        ),
+        ("delete from nodes where id = 1", "data_delete", "nodes"),
+    ] {
+        let err = n.execute(sql, vec![]).await.unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("may not {action} on the table {table}")),
+            "{sql}: {err}"
+        );
+    }
+    let err = n
+        .execute("create table own (x integer)", vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("changes no schema"), "{err}");
+    // nothing it was refused happened
+    let nodes = admin
+        .query("select id, name from nodes order by id", vec![])
+        .await
+        .unwrap();
+    assert_eq!(nodes.rows.len(), 1, "no node added or deleted");
+    assert_eq!(nodes.first().map(|r| r.str("name")).as_deref(), Some("n1"));
+    let own = admin
+        .query("select name from sqlite_master where name = 'own'", vec![])
+        .await
+        .unwrap();
+    assert!(own.rows.is_empty(), "no table made");
+    // the operator's token, after the node's pipelines, reads and changes everything
+    let paid = admin
+        .query("select euros from checkouts", vec![])
+        .await
+        .unwrap();
+    assert_eq!(paid.first().map(|r| r.i64("euros")), Some(500));
+    admin
+        .execute("create table later (x integer)", vec![])
+        .await
+        .unwrap();
+}
+
+/// A token whose permissions do not read is no token: refused at the door, never taken as one
+/// without limits.
+#[test]
+fn c04_a_token_with_permissions_that_do_not_read_is_refused() {
+    let db = standin();
+    let bad = token(
+        &key(),
+        &json!({"a": "rw", "exp": azinit::util::now() + 60, "fine_grained_permissions": {"t": "nodes"}}),
+    );
+    let (status, v) = pipeline(&db, Some(&bad), json!([exec("select 1")]));
+    assert_eq!(status, 401, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fine_grained_permissions"),
+        "{v}"
+    );
+}

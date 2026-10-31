@@ -924,6 +924,12 @@ pub struct JwtClaims {
     pub iat: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+    /// The tables the token reaches and what it may do on each, in the shape Turso's Platform API
+    /// takes them (`[{"t": [tables], "a": ["data_read", ...]}]`): a node's token from a local
+    /// environment's seed carries its tables (M10), and the local stand-in holds it to them (C04).
+    /// sqld ignores the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fine_grained_permissions: Option<serde_json::Value>,
 }
 
 /// The `exp` claim of a JWT (a Turso or sqld token), unverified: when the token stops working.
