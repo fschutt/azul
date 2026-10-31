@@ -349,6 +349,16 @@ fn a_fence_rekeys_every_block_the_node_held() {
             }
         };
         assert!(holders(b2.id).await.contains(&n1.id), "n1 holds b2's key");
+        // a renewed Turso token waiting for n1, and one for n2
+        for n in [n1.id, n2.id] {
+            ctl.client
+                .execute(
+                    "insert into node_tokens(node_id, not_after, sealed, created_at) values(?, 9999999999, 'sealed', 1)",
+                    azlin_proto::args![n],
+                )
+                .await
+                .unwrap();
+        }
         // the fence `node replace` and `server add --replace` both run (TESTREVIEW27
         // cluster_keys_tests.rs:306): read while n1's rows are there, then run
         let fence = super::super::fleet::Fence::read(&ctl, &n1, &b1).await.unwrap();
@@ -366,6 +376,19 @@ fn a_fence_rekeys_every_block_the_node_held() {
         );
         let nodes = ctl.nodes(None).await.unwrap();
         assert!(nodes.iter().all(|n| n.id != n1.id), "n1's row is gone");
+        // TESTREVIEW27 (map_tests.rs:394): no row of the fenced node is left - no block key
+        // sealed to it, no renewed token waiting for it - and the other nodes keep theirs
+        let rows_of = |table: &'static str, node: i64| {
+            let c = ctl.client.clone();
+            async move {
+                let sql = format!("select count(*) as n from {table} where node_id = ?");
+                c.query(&sql, azlin_proto::args![node]).await.unwrap().first().map(|r| r.i64("n")).unwrap_or(-1)
+            }
+        };
+        assert_eq!(rows_of("block_keys", n1.id).await, 0, "a block key still sealed to n1");
+        assert_eq!(rows_of("node_tokens", n1.id).await, 0, "a token still waiting for n1");
+        assert_eq!(rows_of("node_tokens", n2.id).await, 1, "n2's token stays");
+        assert!(rows_of("block_keys", n2.id).await > 0, "n2's keys stay");
         let said = p.completed().join("\n");
         assert!(
             said.contains("block b2 of the cluster: a new box key") && said.contains("2 holder(s)"),
