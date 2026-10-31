@@ -537,7 +537,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
             args![nonce_hash.clone(), tier.clone(), id],
         ),
-        crate::archive::add_period(id, tomorrow, 2_592_000),
+        crate::archive::add_period(id, tomorrow, azlin_proto::units::Days::new(30).secs()),
         Stmt::new("select period_until from drives where id = ?", args![id]),
     ];
     let until = match svc.db.transaction(&stmts).await {

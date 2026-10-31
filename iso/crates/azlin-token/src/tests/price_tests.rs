@@ -675,9 +675,15 @@ fn a_voucher_of_an_absurd_value_never_overflows_its_days() {
     use crate::payments::{voucher_days, VOUCHER_DAYS_MAX};
     assert_eq!(voucher_days(0, i64::MAX, 1), VOUCHER_DAYS_MAX);
     assert_eq!(voucher_days(i64::MAX, i64::MAX, 1), VOUCHER_DAYS_MAX);
-    assert!(VOUCHER_DAYS_MAX.checked_mul(86_400).is_some());
-    assert_eq!(voucher_days(2, 0, 0), 60);
-    assert_eq!(voucher_days(0, 1000, 599), 50, "EUR 10 on 1TB at 5.99");
+    assert!(VOUCHER_DAYS_MAX.secs().to_i64() < i64::MAX / 2);
+    assert_eq!(voucher_days(2, 0, 0).get(), 60);
+    assert_eq!(
+        voucher_days(0, 1000, 599).get(),
+        50,
+        "EUR 10 on 1TB at 5.99"
+    );
+    // a negative month count adds nothing, never a negative period
+    assert_eq!(voucher_days(-5, 0, 599).get(), 0);
 }
 
 /// TESTREVIEW27 (tiers.rs:222): the pool's ready slots are drives made ahead and sold to nobody:

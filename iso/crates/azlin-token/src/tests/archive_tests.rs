@@ -760,7 +760,7 @@ fn a_payment_on_a_locked_drive_before_the_proof_is_refused_and_spends_nothing() 
 
 #[test]
 fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked() {
-    let stmt = add_period("d_x", T + DAY, 2_592_000);
+    let stmt = add_period("d_x", T + DAY, azlin_proto::units::Days::new(30).secs());
     assert!(
         stmt.sql
             .contains("case when status in ('archived', 'restore_pending') then coalesce(period_until, 0) else max(coalesce(period_until, 0), ?) end + ?"),

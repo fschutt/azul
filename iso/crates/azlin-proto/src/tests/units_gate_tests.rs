@@ -118,10 +118,7 @@ const NOT_CONVERTED: &[&str] = &[
     "azlin-proto/src/time.rs",
     "azlin-proto/src/watcher.rs",
     "azlin-tax/src/day.rs",
-    "azlin-token/src/archive.rs",
     "azlin-token/src/drives.rs",
-    "azlin-token/src/payments.rs",
-    "azlin-token/src/upkeep.rs",
 ];
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count

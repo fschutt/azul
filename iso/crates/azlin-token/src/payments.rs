@@ -7,6 +7,7 @@
 //! debit" switch tests the read-only path.
 
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, Tx, TxError};
+use azlin_proto::units::Days;
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
@@ -1730,21 +1731,18 @@ pub const VOUCHER_CURRENCY: &str = "EUR";
 /// its value pro rata (AZLINSEC17 F29). 0: worth less than a day there - refused, and not
 /// consumed. At most [`VOUCHER_DAYS_MAX`]: an absurd voucher (a typo in its value) never
 /// overflows into a negative period.
-pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> i64 {
+pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> Days {
     let worth = if value_cents > 0 && cents_month > 0 {
         value_cents.saturating_mul(30) / cents_month
     } else {
         0
     };
-    months
-        .max(0)
-        .saturating_mul(30)
-        .saturating_add(worth)
-        .min(VOUCHER_DAYS_MAX)
+    let days = months.max(0).saturating_mul(30).saturating_add(worth);
+    Days::from_i64(days).unwrap_or(VOUCHER_DAYS_MAX)
 }
 
 /// The most days one voucher adds: a hundred years, so its seconds always fit a period.
-pub const VOUCHER_DAYS_MAX: i64 = 36_525;
+pub const VOUCHER_DAYS_MAX: Days = Days::MAX;
 
 fn voucher_invalid() -> Response {
     Response::error(400, "voucher_invalid", "this voucher is not valid")
@@ -1833,7 +1831,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 0
             };
             let days = voucher_days(months, value_cents, cents);
-            if days == 0 {
+            if days.get() == 0 {
                 return Err(voucher_too_small());
             }
             // Spent, its days added and its answer kept in one transaction: a failure leaves the
@@ -1858,13 +1856,13 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let until_at = spend.len() + 1;
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
             let add = vec![
-                crate::archive::add_period(&id, tomorrow, days * 86_400),
+                crate::archive::add_period(&id, tomorrow, days.secs()),
                 Stmt::new(
                     "select period_until from drives where id = ?",
                     args![id.clone()],
                 ),
             ];
-            let added = json!({"months_added": days / 30, "days_added": days});
+            let added = json!({"months_added": days.get() / 30, "days_added": days.get()});
             let kept = Kept::Answer {
                 status: 200,
                 body: added.clone(),
@@ -1874,7 +1872,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     .get(until_at)
                     .and_then(|r| r.first())
                     .and_then(|r| r.opt_i64("period_until"))
-                    .unwrap_or(tomorrow + days * 86_400),
+                    .unwrap_or(tomorrow.saturating_add(days.secs().to_i64())),
                 Committed::Repeat(kept) => return voucher_again(svc, &d, kept).await,
                 Committed::GuardFailed => return Err(voucher_invalid()),
             };
@@ -1941,7 +1939,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 0
             };
             let days = voucher_days(months, value_cents, cents);
-            if days == 0 {
+            if days.get() == 0 {
                 return Err(voucher_too_small());
             }
             // a voucher's new drive reserves its full quota like a sale (the voucher stays unused)
@@ -1957,7 +1955,10 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             // the voucher spent, the drive's period and the answer kept in one transaction: a
             // failure spends nothing, a voucher spent meanwhile adds nothing; the answer keeps
             // only the drive and its family, rotated on a repeat
-            let until = drive.period_until.unwrap_or(0) + days * 86_400;
+            let until = drive
+                .period_until
+                .unwrap_or(0)
+                .saturating_add(days.secs().to_i64());
             let spend: Vec<Stmt> = hash
                 .iter()
                 .map(|h| {
@@ -2081,7 +2082,7 @@ mod tests {
         for l in azlin_proto::prices::seeds() {
             for t in &l.tiers {
                 let cents = tiers::cents_per_month(t, "EUR").expect("a price");
-                let days = voucher_days(0, 1000, cents);
+                let days = i64::from(voucher_days(0, 1000, cents).get());
                 assert!(days > 0, "{} {}: EUR 10 adds nothing", l.name, t.id);
                 let worth = days * cents;
                 assert!(
@@ -2092,10 +2093,18 @@ mod tests {
                 );
             }
         }
-        assert_eq!(voucher_days(0, 1000, 1999), 15, "EUR 10 on 19.99 a month");
-        assert_eq!(voucher_days(0, 1000, 3499), 8, "EUR 10 on 34.99 a month");
-        assert_eq!(voucher_days(1, 0, 1999), 30, "a month voucher");
-        assert_eq!(voucher_days(0, 1, 3499), 0, "worth less than a day");
+        assert_eq!(
+            voucher_days(0, 1000, 1999).get(),
+            15,
+            "EUR 10 on 19.99 a month"
+        );
+        assert_eq!(
+            voucher_days(0, 1000, 3499).get(),
+            8,
+            "EUR 10 on 34.99 a month"
+        );
+        assert_eq!(voucher_days(1, 0, 1999).get(), 30, "a month voucher");
+        assert_eq!(voucher_days(0, 1, 3499).get(), 0, "worth less than a day");
     }
 
     #[test]

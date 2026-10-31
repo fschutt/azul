@@ -223,14 +223,14 @@ pub(crate) fn logged_if_changed(drive: &str, now: i64, action: &str, detail: &st
 
 // ---- paying for a locked drive ---------------------------------------------------------------
 
-/// The statement that adds `secs` to a drive's period. A locked drive's days count from its old
-/// period end, so the time it was kept unpaid is paid first, and it stays locked; any other
+/// The statement that adds `period` to a drive's period. A locked drive's days count from its
+/// old period end, so the time it was kept unpaid is paid first, and it stays locked; any other
 /// drive's count from `tomorrow` when its period ran out, and it is open again. One statement,
 /// so a lock and a payment at the same moment never meet halfway.
-pub fn add_period(drive: &str, tomorrow: i64, secs: i64) -> Stmt {
+pub fn add_period(drive: &str, tomorrow: i64, period: azlin_proto::units::Secs) -> Stmt {
     Stmt::new(
         "update drives set period_until = case when status in ('archived', 'restore_pending') then coalesce(period_until, 0) else max(coalesce(period_until, 0), ?) end + ?, status = case when status in ('archived', 'restore_pending') then status else 'active' end where id = ?",
-        args![tomorrow, secs, drive],
+        args![tomorrow, period.to_i64(), drive],
     )
 }
 

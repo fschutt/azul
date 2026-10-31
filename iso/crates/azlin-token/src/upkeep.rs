@@ -20,12 +20,13 @@ use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Check, Client, HttpPost, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::RowSig;
+use azlin_proto::units::Days;
 use serde::{Deserialize, Serialize};
 
 /// A node's token is renewed this long before it ends.
 pub const RENEW_BEFORE_SECS: i64 = 10 * 86_400;
 /// How long a node token minted here lives.
-pub const NODE_TOKEN_DAYS: u32 = 30;
+pub const NODE_TOKEN_DAYS: Days = Days::new(30);
 /// Turso's Platform API.
 pub const PLATFORM_API: &str = "https://api.turso.tech";
 
@@ -117,7 +118,8 @@ pub fn node_permissions() -> serde_json::Value {
 
 /// `POST .../databases/{db}/auth/tokens?expiration=<days>d`, the permissions in the body
 /// ([`node_permissions`]).
-pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
+pub fn mint_url(p: &TursoPlatform, life: Days) -> String {
+    let days = life.get();
     let base = p
         .base
         .as_deref()
@@ -129,9 +131,9 @@ pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
     )
 }
 
-/// A fresh database token for a node, `days` long, scoped to the node's tables.
-pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result<String, String> {
-    let url = mint_url(p, days);
+/// A fresh database token for a node, `life` long, scoped to the node's tables.
+pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, life: Days) -> Result<String, String> {
+    let url = mint_url(p, life);
     let body = node_permissions().to_string().into_bytes();
     let (status, body) = http
         .post_json(&url, Some(p.api_token.expose().as_str()), body)
@@ -172,18 +174,18 @@ pub fn export_nodes(value: &str) -> Vec<i64> {
 
 /// `POST .../databases/{db}/auth/tokens?expiration=<days>d&authorization=read-only`: a token that
 /// reads every table and writes none, for the daily export.
-pub fn export_mint_url(p: &TursoPlatform, days: u32) -> String {
-    format!("{}&authorization=read-only", mint_url(p, days))
+pub fn export_mint_url(p: &TursoPlatform, life: Days) -> String {
+    format!("{}&authorization=read-only", mint_url(p, life))
 }
 
-/// A fresh read-only token of the whole database, `days` long: the export node reads every table
+/// A fresh read-only token of the whole database, `life` long: the export node reads every table
 /// with it (its own node token reaches only the nodes' tables, M10).
 pub async fn mint_export<P: HttpPost>(
     http: &P,
     p: &TursoPlatform,
-    days: u32,
+    life: Days,
 ) -> Result<String, String> {
-    let url = export_mint_url(p, days);
+    let url = export_mint_url(p, life);
     let (status, body) = http
         .post_json(&url, Some(p.api_token.expose().as_str()), b"{}".to_vec())
         .await
@@ -209,8 +211,8 @@ pub(crate) fn export_token_row(
     jwt: &str,
     now: i64,
 ) -> Result<Stmt, String> {
-    let not_after =
-        azlin_proto::hrana::jwt_exp(jwt).unwrap_or(now + NODE_TOKEN_DAYS as i64 * 86_400);
+    let not_after = azlin_proto::hrana::jwt_exp(jwt)
+        .unwrap_or(now.saturating_add(NODE_TOKEN_DAYS.secs().to_i64()));
     let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
         .map_err(|e| format!("node {node_id}: {e}"))?;
     Ok(Stmt::new(
@@ -227,8 +229,8 @@ pub(crate) fn node_token_row(
     jwt: &str,
     now: i64,
 ) -> Result<Stmt, String> {
-    let not_after =
-        azlin_proto::hrana::jwt_exp(jwt).unwrap_or(now + NODE_TOKEN_DAYS as i64 * 86_400);
+    let not_after = azlin_proto::hrana::jwt_exp(jwt)
+        .unwrap_or(now.saturating_add(NODE_TOKEN_DAYS.secs().to_i64()));
     let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
         .map_err(|e| format!("node {node_id}: {e}"))?;
     Ok(Stmt::new(
@@ -663,11 +665,11 @@ mod tests {
     #[test]
     fn turso_is_asked_for_a_thirty_day_token_of_the_nodes_tables_with_the_platform_token() {
         assert_eq!(
-            mint_url(&platform(), 30),
+            mint_url(&platform(), Days::new(30)),
             "https://api.turso.tech/v1/organizations/azlin/databases/azlin-trial/auth/tokens?expiration=30d"
         );
         let api = Platform::new(MINTED, 200);
-        let jwt = ready(mint(&api, &platform(), 30)).unwrap();
+        let jwt = ready(mint(&api, &platform(), Days::new(30))).unwrap();
         assert!(jwt.starts_with("eyJ"), "{jwt}");
         let asked = api.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
@@ -1054,7 +1056,7 @@ mod tests {
     #[test]
     fn a_refused_mint_says_what_turso_said() {
         let api = Platform::new(REFUSED, 401);
-        let err = ready(mint(&api, &platform(), 30)).unwrap_err();
+        let err = ready(mint(&api, &platform(), Days::new(30))).unwrap_err();
         assert!(
             err.contains("401") && err.contains("db:mint-token"),
             "{err}"

@@ -360,7 +360,7 @@ pub async fn token_renew(
     for id in &due {
         a.steps.push(format!(
             "node {id}: a {}-day token from {} for {}, sealed into node_tokens",
-            upkeep::NODE_TOKEN_DAYS,
+            upkeep::NODE_TOKEN_DAYS.get(),
             upkeep::mint_url(&platform, upkeep::NODE_TOKEN_DAYS)
                 .split('?')
                 .next()
@@ -419,11 +419,14 @@ pub async fn token_give(
     );
     a.steps = vec![
         if local {
-            format!("a {}-day token from the environment's JWT seed", upkeep::NODE_TOKEN_DAYS)
+            format!(
+                "a {}-day token from the environment's JWT seed",
+                upkeep::NODE_TOKEN_DAYS.get()
+            )
         } else {
             format!(
                 "a {}-day token of the nodes' tables from Turso's Platform API",
-                upkeep::NODE_TOKEN_DAYS
+                upkeep::NODE_TOKEN_DAYS.get()
             )
         },
         format!("sealed to {} into node_tokens", n.name),
@@ -439,7 +442,7 @@ pub async fn token_give(
     let token = if local {
         let seed = super::control::jwt_seed(env)
             .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("no JWT seed for env {env}")))?;
-        let ends = azinit::util::now() + i64::from(upkeep::NODE_TOKEN_DAYS) * 86_400;
+        let ends = azinit::util::now().saturating_add(upkeep::NODE_TOKEN_DAYS.secs().to_i64());
         super::control::mint_jwt(&seed, "rw", ends, Some(n.name.as_str()))?
     } else {
         let platform = super::secrets::turso_platform(cfg, env).ok_or_else(|| {

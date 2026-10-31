@@ -360,7 +360,8 @@ fn the_period_is_added_by_the_database_as_each_drive_stands() {
     ] {
         let (svc, db) = sqlite_service();
         seed_drive(&db, status, was, T);
-        let add = crate::archive::add_period("d_x", tomorrow, month);
+        let add =
+            crate::archive::add_period("d_x", tomorrow, azlin_proto::units::Days::new(30).secs());
         ready(svc.db.execute(&add.sql, add.args)).unwrap();
         assert_eq!(period(&db), want, "{status}");
         let now = db.column("select status from drives where id = 'd_x'");
