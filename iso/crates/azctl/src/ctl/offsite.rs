@@ -231,21 +231,77 @@ pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value>
     if !wait {
         return Ok(json!({ "started": true }));
     }
-    loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
+    let n = &n;
+    let poll = move || async move {
         let text = ops
-            .admin_get(&n, "/admin/offsite")
+            .admin_get(n, "/admin/offsite")
             .await
-            .map_err(|e| anyhow::anyhow!("{node}: {e}"))?;
-        let v: Value = serde_json::from_str(&text)?;
-        let r = v.get("restore").cloned().unwrap_or(Value::Null);
-        if r.get("state").and_then(|s| s.as_str()) == Some("done") {
-            return Ok(r);
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok::<Value, anyhow::Error>(serde_json::from_str::<Value>(&text)?)
+    };
+    wait_restore(poll, RESTORE_POLL, RESTORE_STALL)
+        .await
+        .map_err(|e| anyhow::anyhow!("{node}: {e}"))
+}
+
+/// How often `offsite restore --wait` asks the node.
+const RESTORE_POLL: Duration = Duration::from_secs(5);
+/// How long `offsite restore --wait` waits without any change of the restore's state or
+/// progress, or without an answer of the node, before it gives up (the restore may still go on).
+const RESTORE_STALL: Duration = Duration::from_secs(30 * 60);
+
+/// Asks `poll` (the node's `/admin/offsite`) every `every` until its restore is done: its report,
+/// or the restore's error. DURABLE27 round 2: the wait took only `done` without an error and asked
+/// forever otherwise; a restore that failed counted as done, one the node no longer knew of (a
+/// restart before it kept it) and a node that stopped answering were waited for without end. A
+/// restore gone from the node and one without a change for `stall` end the wait with an error;
+/// a node that does not answer counts toward `stall`.
+pub async fn wait_restore<F, Fut>(
+    mut poll: F,
+    every: Duration,
+    stall: Duration,
+) -> anyhow::Result<Value>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    let mut seen = Value::Null;
+    let mut since = std::time::Instant::now();
+    let mut problem = None;
+    loop {
+        tokio::time::sleep(every).await;
+        match poll().await {
+            Ok(v) => {
+                problem = None;
+                let r = v.get("restore").cloned().unwrap_or(Value::Null);
+                if r.is_null() {
+                    anyhow::bail!("the node no longer knows of the restore (it restarted before it kept it): start it again");
+                }
+                if r.get("state").and_then(Value::as_str) == Some("done") {
+                    if let Some(e) = r.get("error").filter(|e| !e.is_null()) {
+                        let e = e.as_str().map_or_else(|| e.to_string(), str::to_string);
+                        anyhow::bail!("the restore failed: {e}");
+                    }
+                    return Ok(r);
+                }
+                if r != seen {
+                    if let Some(done) = r.get("done") {
+                        log::info!(
+                            "restore: {done} of {} objects",
+                            r.get("total").cloned().unwrap_or(Value::Null)
+                        );
+                    }
+                    seen = r;
+                    since = std::time::Instant::now();
+                }
+            }
+            Err(e) => problem = Some(e.to_string()),
         }
-        if let Some(done) = r.get("done") {
-            log::info!(
-                "restore: {done} of {} objects",
-                r.get("total").cloned().unwrap_or(Value::Null)
+        if since.elapsed() >= stall {
+            let last = problem.map_or_else(String::new, |p| format!("; the last answer: {p}"));
+            anyhow::bail!(
+                "the restore did not move for {} s (it may still go on: `azctl offsite status`){last}",
+                stall.as_secs()
             );
         }
     }
@@ -541,5 +597,86 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    /// The answers of a node, one per poll; the last one again once they run out.
+    fn answers(
+        list: Vec<anyhow::Result<Value>>,
+    ) -> impl FnMut() -> std::future::Ready<anyhow::Result<Value>> {
+        let mut list = std::collections::VecDeque::from(list);
+        move || {
+            let next = if list.len() > 1 {
+                list.pop_front().unwrap()
+            } else {
+                match list.front().unwrap() {
+                    Ok(v) => Ok(v.clone()),
+                    Err(e) => Err(anyhow::anyhow!("{e}")),
+                }
+            };
+            std::future::ready(next)
+        }
+    }
+
+    const FAST: Duration = Duration::from_millis(1);
+    const STALL: Duration = Duration::from_millis(200);
+
+    /// DURABLE27 round 2: `offsite restore --wait` asked until it saw `done`. A node that
+    /// restarted before it kept the restore answers none: the wait asked forever. It ends now
+    /// with an error that says so.
+    #[tokio::test]
+    async fn a_restore_the_node_forgot_ends_the_wait_with_an_error() {
+        let poll = answers(vec![
+            Ok(json!({ "restore": { "state": "writing", "done": 3, "total": 9 } })),
+            Ok(json!({ "restore": null })),
+        ]);
+        let e = wait_restore(poll, FAST, Duration::from_secs(3600))
+            .await
+            .expect_err("the wait went on");
+        assert!(
+            e.to_string().contains("no longer knows of the restore"),
+            "{e}"
+        );
+    }
+
+    /// DURABLE27 round 2: a restore that failed (or a restart cut off) is `done` with an error;
+    /// the wait answered it as a finished restore, and its buckets were announced.
+    #[tokio::test]
+    async fn a_failed_restore_ends_the_wait_with_its_error() {
+        let poll = answers(vec![Ok(json!({ "restore": {
+            "state": "done",
+            "error": "the restore was cut off by a restart of this server",
+        } }))]);
+        let e = wait_restore(poll, FAST, Duration::from_secs(3600))
+            .await
+            .expect_err("a failed restore counted as done");
+        assert!(e.to_string().contains("cut off by a restart"), "{e}");
+    }
+
+    /// DURABLE27 round 2: a restore that stops moving, or a node that stops answering, ends the
+    /// wait after the stall time; one that moves, through a node that misses an answer now and
+    /// then, is waited for to its report.
+    #[tokio::test]
+    async fn a_restore_that_does_not_move_ends_the_wait_and_one_that_moves_is_waited_for() {
+        let stuck = answers(vec![Ok(
+            json!({ "restore": { "state": "writing", "done": 3, "total": 9 } }),
+        )]);
+        let e = wait_restore(stuck, FAST, STALL)
+            .await
+            .expect_err("waited without end");
+        assert!(e.to_string().contains("did not move"), "{e}");
+        let silent = answers(vec![Err(anyhow::anyhow!("connection refused"))]);
+        let e = wait_restore(silent, FAST, STALL)
+            .await
+            .expect_err("waited without end");
+        assert!(e.to_string().contains("connection refused"), "{e}");
+        let moving = answers(vec![
+            Ok(json!({ "restore": { "state": "listing" } })),
+            Err(anyhow::anyhow!("timed out")),
+            Ok(json!({ "restore": { "state": "writing", "done": 3, "total": 9 } })),
+            Ok(json!({ "restore": { "state": "writing", "done": 9, "total": 9 } })),
+            Ok(json!({ "restore": { "state": "done", "done": 9, "buckets": [] } })),
+        ]);
+        let r = wait_restore(moving, FAST, STALL).await.unwrap();
+        assert_eq!(r["done"], 9);
     }
 }
