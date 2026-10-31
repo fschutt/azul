@@ -30,19 +30,27 @@ const SOLD_TO: [&str; 5] = ["US", "GB", "CH", "BR", "DE"];
 /// is read whole in pieces, never skipped.
 const PIECE: usize = 1 << 20;
 
-/// The non-cash methods of an options answer: `(provider, method JSON)`.
-fn methods_of(options: &Value) -> Vec<(String, Value)> {
+/// The non-cash methods of an options answer: `(provider, method JSON)`; an answer without its
+/// `offers`, or an offer without its `methods`, is an error (it was a list of none, and every
+/// check over it passed).
+fn methods_of(options: &Value) -> Result<Vec<(String, Value)>, String> {
     let mut out = Vec::new();
-    for offer in options["offers"].as_array().cloned().unwrap_or_default() {
+    let offers = options["offers"]
+        .as_array()
+        .ok_or_else(|| format!("no offers in {options}"))?;
+    for offer in offers {
         let provider = offer["provider"].as_str().unwrap_or("").to_string();
         if provider == "cash" {
             continue;
         }
-        for m in offer["methods"].as_array().cloned().unwrap_or_default() {
-            out.push((provider.clone(), m));
+        let methods = offer["methods"]
+            .as_array()
+            .ok_or_else(|| format!("{provider}: no methods in {offer}"))?;
+        for m in methods {
+            out.push((provider.clone(), m.clone()));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The strings of a JSON list (`identity_in_app`).
@@ -229,9 +237,9 @@ pub async fn run(view: &DevView) -> Suite {
             let prefer = reg
                 .country("PL")
                 .map(|c| c.prefer.clone())
-                .unwrap_or_default();
+                .ok_or("the registry has no Poland")?;
             let mut found: Vec<(i64, String)> = Vec::new();
-            for (provider, m) in methods_of(&pl) {
+            for (provider, m) in methods_of(&pl)? {
                 let rank = m["rank"]
                     .as_i64()
                     .ok_or_else(|| format!("{provider} {}: no rank", m["method"]))?;
@@ -264,7 +272,7 @@ pub async fn run(view: &DevView) -> Suite {
         "every method is in zloty at the options' price, no direct debit in zloty",
         || async {
             let price = pl["price"]["amount_cents"].as_i64().ok_or("no price")?;
-            for (provider, m) in methods_of(&pl) {
+            for (provider, m) in methods_of(&pl)? {
                 expect(
                     m["currency"] == "PLN",
                     format!("{provider} {} in {}", m["method"], m["currency"]),
@@ -290,7 +298,7 @@ pub async fn run(view: &DevView) -> Suite {
         for country in ["PL", "BR", "DE"] {
             let (status, o) = st.get(&options(country, "")).await?;
             expect(status == 200, format!("options {country} {status}: {o}"))?;
-            for (provider, m) in methods_of(&o) {
+            for (provider, m) in methods_of(&o)? {
                 let learns = names(&m["needs_identity"]);
                 let in_app = names(&m["identity_in_app"]);
                 let what = format!("{country} {provider} {}", m["method"]);
@@ -316,7 +324,7 @@ pub async fn run(view: &DevView) -> Suite {
             let mut checked = 0;
             for country in ["PL", "BR", "DE", "NL", "CH"] {
                 let (_, o) = st.get(&options(country, "")).await?;
-                for (provider, m) in methods_of(&o) {
+                for (provider, m) in methods_of(&o)? {
                     let method = m["method"].as_str().unwrap_or("");
                     let real = provider.trim_start_matches("fake-");
                     expect(
@@ -332,6 +340,71 @@ pub async fn run(view: &DevView) -> Suite {
                 }
             }
             Ok(format!("{checked} offers checked"))
+        },
+    )
+    .await;
+
+    // TESTREVIEW27 contract.rs:256 (stripe_methods_switched_off_are_not_offered): the check
+    // above passes whenever a provider's switches are empty, which Stripe's always are in the
+    // stack. Here one of Stripe's methods is switched off (the token server restarted with the
+    // others named), and it is not offered while the others still are; the stack's own token
+    // server comes back after, whatever the check found.
+    s.run(
+        "stripe_methods_switched_off_are_not_offered: a Stripe method switched off is offered nowhere",
+        || async {
+            let (status, o) = st.get(&options("DE", "")).await?;
+            expect(status == 200, format!("options DE {status}: {o}"))?;
+            let stripe: Vec<String> = methods_of(&o)?
+                .into_iter()
+                .filter(|(p, _)| p.trim_start_matches("fake-") == "stripe")
+                .filter_map(|(_, m)| m["method"].as_str().map(str::to_string))
+                .collect();
+            let provider = methods_of(&o)?
+                .into_iter()
+                .map(|(p, _)| p)
+                .find(|p| p.trim_start_matches("fake-") == "stripe")
+                .ok_or("Stripe offers nothing in DE")?;
+            expect(
+                stripe.len() >= 2,
+                format!("Stripe offers {stripe:?} in DE: one to switch off, one to keep"),
+            )?;
+            let off = stripe[0].clone();
+            let keep: Vec<String> = stripe[1..].to_vec();
+            let offered_after = |methods: Vec<(String, String)>| async move {
+                // one that is not running (a start before failed) is fine to start
+                match super::dev_helpers::stop_token() {
+                    Ok(_) => {}
+                    Err(e) if e.contains("nothing to stop") => {}
+                    Err(e) => return Err(e),
+                }
+                super::dev_helpers::start_token_with(view, &methods).map_err(|e| e.to_string())?;
+                for _ in 0..60 {
+                    if let Ok((200, o)) = st.get(&options("DE", "")).await {
+                        return Ok::<Value, String>(o);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                Err("the token server does not answer after its restart".to_string())
+            };
+            let found = offered_after(vec![(provider.clone(), keep.join(","))]).await;
+            // the stack's own token server, whatever was found
+            let back = offered_after(Vec::new()).await;
+            let o = found?;
+            back.map_err(|e| format!("the stack's token server: {e}"))?;
+            let now: Vec<String> = methods_of(&o)?
+                .into_iter()
+                .filter(|(p, _)| *p == provider)
+                .filter_map(|(_, m)| m["method"].as_str().map(str::to_string))
+                .collect();
+            expect(
+                !now.contains(&off),
+                format!("{off} is switched off and still offered: {now:?}"),
+            )?;
+            expect(
+                keep.iter().all(|m| now.contains(m)),
+                format!("the methods switched on are {keep:?}, offered {now:?}"),
+            )?;
+            Ok(format!("{off} off: {now:?} offered"))
         },
     )
     .await;
@@ -356,8 +429,11 @@ pub async fn run(view: &DevView) -> Suite {
             let rows = signed["active"]["tiers"]
                 .as_array()
                 .cloned()
-                .unwrap_or_default();
-            let list = tiers["tiers"].as_array().cloned().unwrap_or_default();
+                .ok_or_else(|| format!("no tiers in the signed ladder: {signed}"))?;
+            let list = tiers["tiers"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("no tiers in {tiers}"))?;
             expect(!list.is_empty(), "no tiers".into())?;
             for t in &list {
                 let id = t["id"].as_str().unwrap_or("");
@@ -429,7 +505,7 @@ pub async fn run(view: &DevView) -> Suite {
     s.run("a method that asks the app for the payer's details names each one it lacks", || async {
         let (status, o) = st.get(&options("BR", "BRL")).await?;
         expect(status == 200, format!("options BR {status}: {o}"))?;
-        let (provider, m) = methods_of(&o)
+        let (provider, m) = methods_of(&o)?
             .into_iter()
             .find(|(_, m)| !names(&m["identity_in_app"]).is_empty())
             .ok_or_else(|| format!("no method asks the app for details in Brazil: {o}"))?;
@@ -451,7 +527,7 @@ pub async fn run(view: &DevView) -> Suite {
         for f in asked.iter().take(asked.len().saturating_sub(1)) {
             partial.insert(f.clone(), json!(payer_value(f).ok_or_else(|| format!("asks for {f}"))?));
         }
-        let last = asked.last().cloned().unwrap_or_default();
+        let last = asked.last().cloned().ok_or("the method asks for nothing")?;
         let (status, v) = st.post("/v1/checkout", order(Value::Object(partial.clone()))).await?;
         expect(status == 400 && v["error"] == "payer_required" && v["message"].as_str().is_some_and(|m| m.contains(&last)), format!("without {last}: {status} {v}"))?;
         expect(holds_payer(&v.to_string()).is_none(), format!("a refusal echoed a value: {v}"))?;
@@ -476,7 +552,7 @@ pub async fn run(view: &DevView) -> Suite {
 
     s.run("an anonymous method takes no payer details", || async {
         let (_, o) = st.get(&options("DE", "")).await?;
-        let card = methods_of(&o).into_iter().find(|(_, m)| m["method"] == "card" && names(&m["identity_in_app"]).is_empty());
+        let card = methods_of(&o)?.into_iter().find(|(_, m)| m["method"] == "card" && names(&m["identity_in_app"]).is_empty());
         let (provider, m) = card.ok_or_else(|| format!("no card without details in Germany: {o}"))?;
         let surface = m["surfaces"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("page").to_string();
         let (_, public) = azlin_proto::claim::generate();

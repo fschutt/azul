@@ -110,15 +110,27 @@ fn running(v: &Value) -> Result<String, String> {
     Ok(format!("running, {} nodes", v["nodes_total"]))
 }
 
+/// A client of a test drive's long-lived key, from `dev keys`' entry: every field named (an
+/// empty key was a client that was refused for its own emptiness).
+fn key_client(drive: &Value) -> Result<azlin_proto::s3req::S3Client, String> {
+    let field = |k: &str| {
+        drive[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("no {k} in {drive}"))
+    };
+    Ok(azlin_proto::s3req::S3Client::with_static_keys(
+        field("endpoint")?,
+        field("bucket")?,
+        field("access_key_id")?,
+        field("secret_access_key")?,
+    ))
+}
+
 /// A put and a get of a small object through the load balancer with a test drive's long-lived
 /// key (the nodes take a new key at their next poll: a few tries).
 async fn key_works(drive: &Value) -> Result<String, String> {
-    let s3 = azlin_proto::s3req::S3Client::with_static_keys(
-        drive["endpoint"].as_str().unwrap_or_default(),
-        drive["bucket"].as_str().unwrap_or_default(),
-        drive["access_key_id"].as_str().unwrap_or_default(),
-        drive["secret_access_key"].as_str().unwrap_or_default(),
-    );
+    let s3 = key_client(drive)?;
     let http = super::http_client();
     let body = b"a test drive's first object".to_vec();
     let mut last = String::new();
@@ -147,12 +159,7 @@ async fn key_works(drive: &Value) -> Result<String, String> {
 /// Whether `drive`'s S3 key stops working within the nodes' poll (TESTREVIEW27 cli_dev.rs:276):
 /// a deleted test drive's key must be refused (403), not merely gone from `dev keys`.
 async fn key_refused(drive: &Value) -> Result<String, String> {
-    let s3 = azlin_proto::s3req::S3Client::with_static_keys(
-        drive["endpoint"].as_str().unwrap_or_default(),
-        drive["bucket"].as_str().unwrap_or_default(),
-        drive["access_key_id"].as_str().unwrap_or_default(),
-        drive["secret_access_key"].as_str().unwrap_or_default(),
-    );
+    let s3 = key_client(drive)?;
     let http = super::http_client();
     let mut last = String::new();
     // the nodes poll the control plane every few seconds in the dev environment
@@ -338,7 +345,8 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
         Ok(format!("after {after}"))
     })
     .await;
-    let unchanged = std::fs::read_to_string(&config).unwrap_or_default();
+    let unchanged = std::fs::read_to_string(&config)
+        .unwrap_or_else(|e| format!("{} cannot be read: {e}", config.display()));
     s.run("a plan leaves the config alone", || async {
         if unchanged.contains("production") && !unchanged.contains("local") {
             Ok("unchanged".to_string())
@@ -359,7 +367,8 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     })
     .await;
     let backup = dir.join("config.json.before-local");
-    let saved = std::fs::read_to_string(&backup).unwrap_or_default();
+    let saved = std::fs::read_to_string(&backup)
+        .unwrap_or_else(|e| format!("{} cannot be read: {e}", backup.display()));
     s.run("use-local keeps a copy of the file before", || async {
         if saved.contains("production") {
             Ok(format!("{} holds the production profile", backup.display()))

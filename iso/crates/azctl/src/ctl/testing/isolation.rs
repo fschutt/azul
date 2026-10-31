@@ -119,8 +119,12 @@ const OPS: [Op; 22] = [
 enum Want {
     /// This status.
     Status(u16),
-    /// 403 AccessDenied (a HEAD's has no body).
+    /// 403 AccessDenied with no `x-azlin-error` (a HEAD's has no body): a refusal that names a
+    /// reason (`clock_skew`, `credentials_stale`, `drive_banned`) is another answer.
     Denied,
+    /// [`Want::Denied`] for another drive's bucket: a body names the bucket that is not the
+    /// key's.
+    DeniedBucket,
     /// 403 naming this code in `x-azlin-error`.
     Named(&'static str),
     /// 200, the one key refused inside (DeleteObjects answers per key).
@@ -135,7 +139,8 @@ fn want(op: Op, col: Col) -> Option<Want> {
     use Op::*;
     Some(match col {
         Col::Other if op == ListBuckets => return None,
-        Col::Other | Col::NoCreds => Want::Denied,
+        Col::Other => Want::DeniedBucket,
+        Col::NoCreds => Want::Denied,
         Col::Expired => Want::Named("session_expired"),
         Col::Revoked => Want::Named("credentials_revoked"),
         // "invalid session token": a token no block secret signed names nothing
@@ -178,7 +183,20 @@ fn answers(r: &Reply, w: Want) -> bool {
     let body = String::from_utf8_lossy(&r.2);
     match w {
         Want::Status(s) => r.0 == s,
-        Want::Denied => r.0 == 403 && (r.2.is_empty() || body.contains("AccessDenied")),
+        // TESTREVIEW27 isolation.rs:150: any 403 with an empty body passed, one that named
+        // another reason too
+        Want::Denied => {
+            r.0 == 403
+                && header(&r.1, "x-azlin-error").is_none()
+                && (r.2.is_empty() || body.contains("<Code>AccessDenied</Code>"))
+        }
+        Want::DeniedBucket => {
+            r.0 == 403
+                && header(&r.1, "x-azlin-error").is_none()
+                && (r.2.is_empty()
+                    || (body.contains("<Code>AccessDenied</Code>")
+                        && body.contains("does not grant access to that bucket")))
+        }
         Want::Named(code) => r.0 == 403 && header(&r.1, "x-azlin-error") == Some(code),
         Want::PerKeyDenied => {
             r.0 == 200 && body.contains("<Error>") && body.contains("AccessDenied")
@@ -642,8 +660,8 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             seed(t, &mut d).await?;
             drives.push(d);
         }
-        let b = drives.pop().unwrap_or_default();
-        let a = drives.pop().unwrap_or_default();
+        let b = drives.pop().ok_or("no second drive")?;
+        let a = drives.pop().ok_or("no first drive")?;
         let block = ctl
             .buckets(None)
             .await
@@ -1078,9 +1096,23 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             if !ok {
                 still.push(format!("the operator's credentials ({})", r.0));
             }
-            let (ok, r) = until(t, 90, || kc.head_object((t.now)(), &key), |r| r.0 == 403).await?;
+            // TESTREVIEW27 isolation.rs:912: a GET, whose body names the refusal (a HEAD's any
+            // 403 passed): the key is unknown now, or named revoked
+            let key_refused = |r: &Reply| {
+                r.0 == 403
+                    && (String::from_utf8_lossy(&r.2).contains("<Code>InvalidAccessKeyId</Code>")
+                        || header(&r.1, "x-azlin-error") == Some("credentials_revoked"))
+            };
+            let (ok, r) = until(
+                t,
+                90,
+                || kc.get_object((t.now)(), &key, None, Vec::new()),
+                key_refused,
+            )
+            .await?;
             if !ok {
-                still.push(format!("the long-lived key ({})", r.0));
+                let shown: String = String::from_utf8_lossy(&r.2).chars().take(200).collect();
+                still.push(format!("the long-lived key ({} {shown})", r.0));
             }
             if !still.is_empty() {
                 return Err(format!(

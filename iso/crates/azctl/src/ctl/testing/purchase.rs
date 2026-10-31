@@ -577,7 +577,7 @@ async fn tokens_of(
                 .filter_map(|x| x.as_str().map(String::from))
                 .collect()
         })
-        .unwrap_or_default();
+        .ok_or_else(|| format!("no blind_signatures: {issued}"))?;
     expect(sigs.len() == n, format!("{} of {n} signatures", sigs.len()))?;
     let Some((drive, token)) = drive else {
         return Ok(json!({}));
@@ -752,7 +752,8 @@ async fn deliveries(s: &Stack, reference: &str, kind: &str) -> Result<Vec<String
 }
 
 /// The payment events of `checkout` of `kind` in `payments list --all`.
-fn events(list: &Value, checkout: &str, kind: &str) -> Vec<Value> {
+/// A list without its `events` is an error: it was no event, and a check for "none" passed.
+fn events(list: &Value, checkout: &str, kind: &str) -> Result<Vec<Value>, String> {
     list["events"]
         .as_array()
         .map(|a| {
@@ -761,7 +762,7 @@ fn events(list: &Value, checkout: &str, kind: &str) -> Vec<Value> {
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default()
+        .ok_or_else(|| format!("no events in `payments list --all`: {list}"))
 }
 
 impl Stack {
@@ -822,7 +823,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let ids: Vec<&str> = o["offers"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x["provider"].as_str()).collect())
-                .unwrap_or_default();
+                .ok_or_else(|| format!("no offers: {o}"))?;
             expect(
                 ids.contains(&"fake-stripe") && ids.contains(&"fake-gocardless"),
                 format!("offers {ids:?}"),
@@ -1380,10 +1381,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             )?;
             tick(st).await?;
             let list = azctl(&["payments", "list", "--all"])?;
-            let paid = events(&list, &p.id, "paid");
+            let paid = events(&list, &p.id, "paid")?;
             expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
             let journal = azctl(&["finance", "journal"])?;
-            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let entries = journal["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("no entries in the journal: {journal}"))?;
             let sales = entries
                 .iter()
                 .filter(|e| e["checkout_id"] == p.id.as_str() && e["kind"] == "sale")
@@ -1475,7 +1479,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             expect(status == 200, format!("refund {status}: {refund}"))?;
             st.poll(&p.id, |v| v["status"] == "reversed").await?;
             let deadline = Instant::now() + Duration::from_secs(20) + WEBHOOK_WAIT;
-            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid").is_empty() {
+            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "paid")?.is_empty() {
                 expect(
                     Instant::now() < deadline,
                     format!("{}: the payment's webhook booked no sale", p.id),
@@ -1501,15 +1505,18 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             )?;
             let list = azctl(&["payments", "list", "--all"])?;
             let (sold, back) = (
-                events(&list, &p.id, "paid").len(),
-                events(&list, &p.id, "refund").len(),
+                events(&list, &p.id, "paid")?.len(),
+                events(&list, &p.id, "refund")?.len(),
             );
             expect(
                 (sold, back) == (1, 1),
                 format!("{}: {sold} paid, {back} refund events", p.id),
             )?;
             let journal = azctl(&["finance", "journal"])?;
-            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let entries = journal["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("no entries in the journal: {journal}"))?;
             let mine: Vec<&Value> = entries
                 .iter()
                 .filter(|e| e["checkout_id"] == p.id.as_str())
@@ -1553,7 +1560,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             expect(status == 200, format!("refund {status}: {refund}"))?;
             // a refund of a part (EUR 10 of 59.99) is booked and leaves the checkout paid
             let deadline = Instant::now() + WEBHOOK_WAIT;
-            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "refund").is_empty() {
+            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "refund")?.is_empty() {
                 expect(
                     Instant::now() < deadline,
                     format!(
@@ -1581,6 +1588,9 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
         || async {
             let registry = Registry::builtin().map_err(|e| e.to_string())?;
             let (mut paid, mut elsewhere) = (Vec::new(), Vec::new());
+            // a route without a registry method or a success input was passed over unlisted
+            // (TESTREVIEW27 every_offered_local_method_is_paid): each is named now
+            let mut untested = Vec::new();
             for route in registry
                 .routes
                 .iter()
@@ -1591,6 +1601,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                     continue;
                 }
                 let Some(method) = registry.method(&route.method) else {
+                    untested.push(format!("{}: no registry method", route.method));
                     continue;
                 };
                 let success = route
@@ -1598,7 +1609,10 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                     .iter()
                     .filter(|t| t.outcome == Outcome::Succeeded)
                     .min_by_key(|t| t.after_minutes);
-                let Some(success) = success else { continue };
+                let Some(success) = success else {
+                    untested.push(format!("{}: no input that pays", route.method));
+                    continue;
+                };
                 let mut done = false;
                 for country in method.countries.iter().filter(|c| *c != "*") {
                     let (status, o) = st
@@ -1647,6 +1661,10 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 !paid.is_empty(),
                 format!("no local method was offered; not offered or not sold here: {elsewhere:?}"),
             )?;
+            expect(
+                untested.is_empty(),
+                format!("faked routes the sandbox cannot pay: {untested:?}"),
+            )?;
             Ok(format!(
                 "paid: {}; not offered to a German business or not sold here: {}",
                 paid.join(", "),
@@ -1669,7 +1687,11 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             let pix = pix.ok_or_else(|| format!("{provider} offers no Pix in BR: {o}"))?;
             expect(pix["currency"] == "BRL", format!("{provider}: Pix in {}", pix["currency"]))?;
             let mut payer = serde_json::Map::new();
-            for f in pix["identity_in_app"].as_array().cloned().unwrap_or_default() {
+            let asked = pix["identity_in_app"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("{provider}: no identity_in_app: {pix}"))?;
+            for f in asked {
                 let v = match f.as_str().unwrap_or("") {
                     "name" => PAYER_NAME,
                     "email" => PAYER_EMAIL,
@@ -1732,19 +1754,19 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 .clone();
             let list = azctl(&["payments", "list", "--all"])?;
             expect(
-                events(&list, &p.id, "paid").len() == 1,
+                events(&list, &p.id, "paid")?.len() == 1,
                 format!("the sale of {}", p.id),
             )?;
             expect(
-                events(&list, &p.id, "refund").len() == 1,
+                events(&list, &p.id, "refund")?.len() == 1,
                 format!("the refund of {}", p.id),
             )?;
-            let ret = events(&list, &sepa, "sepa_return");
+            let ret = events(&list, &sepa, "sepa_return")?;
             expect(
                 ret.len() == 1 && ret[0]["open"] == true,
                 format!("the open SEPA return of {sepa}: {ret:?}"),
             )?;
-            let cb = events(&list, &back, "chargeback");
+            let cb = events(&list, &back, "chargeback")?;
             expect(
                 cb.len() == 1 && cb[0]["open"] == true,
                 format!("the open chargeback of {back}: {cb:?}"),
@@ -1754,7 +1776,10 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
                 journal["verified"] == true,
                 format!("the journal's chain: {}", journal["chain_error"]),
             )?;
-            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let entries = journal["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("no entries in the journal: {journal}"))?;
             let of = |id: &str, kind: &str| {
                 entries
                     .iter()
@@ -1772,7 +1797,7 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
             // TESTREVIEW27 (purchase.rs:1102): each reversal is booked at its own amount - the
             // provider's refund of EUR 10 at EUR 10 with its VAT, the SEPA return and the
             // chargeback at all of their sale
-            let refund = events(&list, &p.id, "refund");
+            let refund = events(&list, &p.id, "refund")?;
             expect(
                 refund[0]["amount_cents"] == 1000,
                 format!("the refund of {}: {}", p.id, refund[0]),

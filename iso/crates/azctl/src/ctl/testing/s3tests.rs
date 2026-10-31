@@ -13,15 +13,41 @@ use super::Suite;
 
 pub const S3TESTS_REPO: &str = "https://github.com/ceph/s3-tests.git";
 
+/// The commit of s3-tests the subset is run at (TESTREVIEW27 s3tests.rs:16: it was upstream's
+/// HEAD of the day): 2026-10-12, "README: document the move into ceph/ceph", older than the
+/// 14 days the supply chain waits. Its suite lives in `s3tests/` (upstream renamed
+/// `s3tests_boto3` in 2025-10, which the old path never noticed).
+pub const S3TESTS_PIN: &str = "5b3987116eca0b4b8fa57d6b10f3db57bab196b6";
+
+/// The suite's file the subset selects from.
+pub const S3TESTS_FILE: &str = "s3tests/functional/test_s3.py";
+
 fn checkout() -> anyhow::Result<PathBuf> {
-    let dir = cache_dir().join("s3-tests");
-    if !dir.join("s3tests_boto3").exists() {
-        let st = crate::ctx::command("git")
-            .args(["clone", "-q", "--depth", "1", S3TESTS_REPO])
-            .arg(&dir)
-            .status()?;
-        anyhow::ensure!(st.success(), "git clone {S3TESTS_REPO} failed (network?)");
+    let dir = cache_dir().join(format!("s3-tests-{}", &S3TESTS_PIN[..12]));
+    let git = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        Ok(crate::ctx::command("git").arg("-C").arg(&dir).args(args).output()?)
+    };
+    if !dir.join(S3TESTS_FILE).exists() {
+        std::fs::create_dir_all(&dir)?;
+        anyhow::ensure!(git(&["init", "-q"])?.status.success(), "git init failed");
+        let fetched = git(&["fetch", "-q", "--depth", "1", S3TESTS_REPO, S3TESTS_PIN])?;
+        anyhow::ensure!(
+            fetched.status.success(),
+            "git fetch {S3TESTS_REPO} {S3TESTS_PIN} failed (network?): {}",
+            String::from_utf8_lossy(&fetched.stderr).trim()
+        );
+        anyhow::ensure!(
+            git(&["checkout", "-q", "FETCH_HEAD"])?.status.success(),
+            "git checkout {S3TESTS_PIN} failed"
+        );
     }
+    let head = git(&["rev-parse", "HEAD"])?;
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    anyhow::ensure!(
+        head == S3TESTS_PIN,
+        "{} is at {head}, not the pinned {S3TESTS_PIN}",
+        dir.display()
+    );
     let venv = dir.join(".venv");
     if !venv.join("bin").join("pytest").exists() {
         let st = crate::ctx::command("python3")
@@ -116,18 +142,70 @@ pub async fn run(ctl: &Ctl) -> Suite {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await; // the nodes poll the new keys
     let conf = dir.join("azlin.conf");
     let _ = std::fs::write(&conf, config(&d, &keys[0], &keys[1]));
-    let subset = std::fs::read_to_string(
-        iso_dir()
-            .map(|i| i.join("tests").join("s3tests-subset.txt"))
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    let selectors: Vec<String> = subset
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
+    // the subset as the repository has it: a missing or empty list selected everything or nothing
+    let subset = iso_dir()
+        .map(|i| i.join("tests").join("s3tests-subset.txt"))
+        .map_err(|e| e.to_string())
+        .and_then(|p| std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())));
+    let selectors: Vec<String> = match subset {
+        Ok(text) => text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect(),
+        Err(e) => {
+            suite.add("the s3-tests subset", std::time::Instant::now(), Err(e));
+            return suite;
+        }
+    };
+    if selectors.is_empty() {
+        suite.add(
+            "the s3-tests subset",
+            std::time::Instant::now(),
+            Err("it names no test".into()),
+        );
+        return suite;
+    }
+    // each selector selects a test of the checkout: a test renamed upstream shrank the subset
+    // without a word (TESTREVIEW27 every_subset_selector_selects_a_test)
+    let pytest = dir.join(".venv").join("bin").join("pytest");
+    let mut empty = Vec::new();
+    for sel in &selectors {
+        let collected = crate::ctx::command(&pytest)
+            .current_dir(&dir)
+            .env("S3TEST_CONF", &conf)
+            .args([
+                "--collect-only",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-k",
+                sel,
+                S3TESTS_FILE,
+            ])
+            .output();
+        let n = collected
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| l.contains("::"))
+                    .count()
+            })
+            .unwrap_or(0);
+        if n == 0 {
+            empty.push(sel.clone());
+        }
+    }
+    suite.add(
+        "every selector of the subset selects a test of the checkout",
+        std::time::Instant::now(),
+        if empty.is_empty() {
+            Ok(format!("{} selectors", selectors.len()))
+        } else {
+            Err(format!("selecting nothing: {empty:?}"))
+        },
+    );
     let expr = selectors
         .iter()
         .map(|s| format!("({s})"))
@@ -144,7 +222,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
             "120",
             "-k",
             &expr,
-            "s3tests_boto3/functional/test_s3.py",
+            S3TESTS_FILE,
         ])
         .output();
     match out {
@@ -172,14 +250,27 @@ pub async fn run(ctl: &Ctl) -> Suite {
                         .to_string()
                 })
                 .collect();
+            // at least one test passed per selector
+            let words: Vec<&str> = summary
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|w| !w.is_empty())
+                .collect();
+            let passed: usize = words
+                .windows(2)
+                .find(|w| w[1] == "passed")
+                .and_then(|w| w[0].parse().ok())
+                .unwrap_or(0);
+            let want = selectors.len();
             suite
                 .run(
                     &format!("{} selected tests", selectors.len()),
                     || async move {
-                        if o.status.success() {
-                            Ok(summary)
-                        } else {
+                        if !o.status.success() {
                             Err(format!("{summary}; failed: {}", failed.join(", ")))
+                        } else if passed < want {
+                            Err(format!("{summary}: {passed} passed for {want} selectors"))
+                        } else {
+                            Ok(summary)
                         }
                     },
                 )
@@ -188,4 +279,23 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Err(e) => suite.run("pytest", || async { Err(e.to_string()) }).await,
     }
     suite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TESTREVIEW27 s3tests.rs:16: the suite is fetched at one commit, named in full, and the
+    /// file it runs is the one that commit has (`s3tests/`, not the `s3tests_boto3/` upstream
+    /// renamed away); a checkout at another commit is refused by `checkout`.
+    #[test]
+    fn s3tests_run_at_their_pin() {
+        assert_eq!(S3TESTS_PIN.len(), 40);
+        assert!(S3TESTS_PIN.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(S3TESTS_FILE.starts_with("s3tests/") && !S3TESTS_FILE.contains("boto3"));
+        let src = include_str!("s3tests.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
+        assert!(!code.contains("\"--depth\", \"1\", S3TESTS_REPO]"), "a clone of upstream's HEAD");
+        assert_eq!(code.matches("S3TESTS_FILE,").count(), 2, "both pytest runs name the pinned file");
+    }
 }

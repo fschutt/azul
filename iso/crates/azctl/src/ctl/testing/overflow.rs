@@ -19,9 +19,7 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         .or_else(|| None)
     else {
         for n in notes {
-            setup
-                .run(&format!("stand-in: {n}"), || async { Ok("skipped".into()) })
-                .await;
+            setup.skip(&format!("stand-in: {n}"), &format!("skipped: {n}"));
         }
         setup
             .run("s3s-fs as the object storage's stand-in", || async {
@@ -206,7 +204,8 @@ pub async fn run(t: &Target) -> Vec<Suite> {
                 return Err(format!("delete {}", r.0));
             }
             // the orphan appears only after the tombstone is purged; the stand-in bucket holds every chunk
-            // object otherwise, so the reconciliation must find nothing to delete now
+            // object otherwise, so the reconciliation must find nothing to delete now, having
+            // looked at them (TESTREVIEW27 reconcile_deletes_nothing_live: any answer passed)
             let mut out = Err("no node accepted the reconcile".to_string());
             for n in &nodes {
                 if let Ok(o) = super::dev_helpers::admin_post(
@@ -221,7 +220,18 @@ pub async fn run(t: &Target) -> Vec<Suite> {
                 }
             }
             let out = out?;
-            Ok(format!("reconcile: {}", out.trim()))
+            let done: azlin_proto::admin_doc::RemoteReconcile = serde_json::from_str(&out)
+                .map_err(|e| format!("the reconcile's answer {out:?}: {e}"))?;
+            if done.seen == 0 {
+                return Err("the reconcile looked at no chunk object".into());
+            }
+            if done.deleted > 0 {
+                return Err(format!(
+                    "the reconcile deleted {} of {} chunk objects while every one is live",
+                    done.deleted, done.seen
+                ));
+            }
+            Ok(format!("{} chunk objects looked at, none deleted", done.seen))
         },
     )
     .await;

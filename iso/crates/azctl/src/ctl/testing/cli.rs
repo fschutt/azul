@@ -322,7 +322,8 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
+            is_array(v, "nodes")?;
+            let nodes = v["nodes"].as_array().cloned().ok_or("no nodes")?;
             if nodes.is_empty()
                 || nodes
                     .iter()
@@ -465,7 +466,9 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         ],
         1,
         |v| {
-            let msg = v["error"]["message"].as_str().unwrap_or_default();
+            let msg = v["error"]["message"]
+                .as_str()
+                .ok_or_else(|| format!("no error message: {v}"))?;
             if !msg.contains("slot 9 does not exist") {
                 return Err(format!("{v}"));
             }
@@ -767,21 +770,23 @@ async fn reversed_checkout(
 }
 
 /// The events `payments list --all` shows for `checkout` of `kind`.
-fn events_of(list: &Value, checkout: &str, kind: &str) -> usize {
-    let events = list["events"].as_array().cloned().unwrap_or_default();
+fn events_of(list: &Value, checkout: &str, kind: &str) -> Result<usize, String> {
+    is_array(list, "events")?;
+    let events = list["events"].as_array().cloned().ok_or("no events")?;
     let ours = events
         .iter()
         .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind);
-    ours.count()
+    Ok(ours.count())
 }
 
 /// The `name` of every bucket in a `bucket list` document.
-fn bucket_names(doc: &Value) -> Vec<String> {
-    let buckets = doc["buckets"].as_array().cloned().unwrap_or_default();
-    buckets
+fn bucket_names(doc: &Value) -> Result<Vec<String>, String> {
+    is_array(doc, "buckets")?;
+    let buckets = doc["buckets"].as_array().cloned().ok_or("no buckets")?;
+    Ok(buckets
         .iter()
         .filter_map(|b| b["name"].as_str().map(String::from))
-        .collect()
+        .collect())
 }
 
 /// A paid checkout with a claim key, polled until approved and opened: `(checkout id, signup)`.
@@ -818,7 +823,14 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     // the token server's tick refills the drive pool (every 5 s natively, every 5 min as a Worker)
     tokio::time::sleep(Duration::from_secs(6)).await;
     let (_, before, _) = azctl_json(&["bucket", "list"]);
-    let listed = bucket_names(&before);
+    let listed = match bucket_names(&before) {
+        Ok(l) => l,
+        Err(why) => {
+            s.run("`bucket list` before the checkout", || async { Err(why) })
+                .await;
+            return;
+        }
+    };
     let (id, signup) = match claimed_checkout(&http, &base).await {
         Ok(x) => x,
         Err(why) => {
@@ -855,7 +867,7 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
             let added: Vec<i64> = v["members"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|m| m["added_at"].as_i64()).collect())
-                .unwrap_or_default();
+                .ok_or_else(|| format!("no members: {v}"))?;
             if created % 86_400 != 0 || added.iter().any(|t| t % 86_400 != 0) {
                 return Err(format!("created_at {created}, added_at {added:?}"));
             }
@@ -870,7 +882,8 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            let events = v["events"].as_array().cloned().unwrap_or_default();
+            is_array(v, "events")?;
+            let events = v["events"].as_array().cloned().ok_or("no events")?;
             let ours: Vec<i64> = events
                 .iter()
                 .filter(|e| e["checkout_id"] == id.as_str())
@@ -1072,7 +1085,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            match events_of(v, &id, "chargeback") {
+            match events_of(v, &id, "chargeback")? {
                 0 => Ok("no chargeback recorded".into()),
                 n => Err(format!("{n} forged chargebacks recorded for {id}")),
             }
@@ -1100,7 +1113,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            match events_of(v, &id, "sepa_return") {
+            match events_of(v, &id, "sepa_return")? {
                 1 => Ok("one sepa_return".into()),
                 n => Err(format!("{n} sepa_return events for {id}")),
             }
@@ -1252,52 +1265,71 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
         },
     )
     .await;
-    if let Some(second_id) = second.as_ref().ok().and_then(|c| event_of(&all, c)) {
-        let second_id = second_id.to_string();
-        check_json(
-            s,
-            "--json payments show: the mandate is stopped and offers no stop again",
-            &["payments", "show", &second_id],
-            0,
-            |v| {
+    // a step whose setup failed is a failed check, not one that silently disappears
+    // (TESTREVIEW27 refund_listed_and_stop_refused)
+    let show = "--json payments show: the mandate is stopped and offers no stop again";
+    match second.as_ref().ok().and_then(|c| event_of(&all, c)) {
+        Some(second_id) => {
+            let second_id = second_id.to_string();
+            check_json(s, show, &["payments", "show", &second_id], 0, |v| {
                 no_error(v)?;
                 if v["mandate"]["stopped"] != true || v["actions"].to_string().contains("stop") {
                     return Err(format!("{v}"));
                 }
                 Ok(format!("{} reversals", v["mandate"]["reversals"]))
-            },
-        )
-        .await;
+            })
+            .await;
+        }
+        None => s.add(
+            show,
+            std::time::Instant::now(),
+            Err(format!("the second checkout ({second:?}) has no event in the list")),
+        ),
     }
     // a reversal without a mandate: nothing to stop
-    if let Ok(third) = reversed_checkout(&http, &base, "refund", None).await {
-        let list = check_json(
-            s,
-            "--json payments list --kind refund",
-            &["payments", "list", "--kind", "refund"],
-            0,
-            |v| {
-                no_error(v)?;
-                Ok(format!("{} refunds", is_array(v, "events")?))
-            },
-        )
-        .await;
-        if let Some(third_id) = event_of(&list, &third) {
-            let third_id = third_id.to_string();
-            check_json(
+    let stop = "--json payments stop-mandate without a mandate is refused";
+    match reversed_checkout(&http, &base, "refund", None).await {
+        Ok(third) => {
+            let list = check_json(
                 s,
-                "--json payments stop-mandate without a mandate is refused",
-                &["payments", "stop-mandate", &third_id, "--yes"],
-                1,
+                "--json payments list --kind refund",
+                &["payments", "list", "--kind", "refund"],
+                0,
                 |v| {
-                    if v["error"]["kind"] != "refused" {
-                        return Err(format!("{v}"));
-                    }
-                    Ok("refused".into())
+                    no_error(v)?;
+                    Ok(format!("{} refunds", is_array(v, "events")?))
                 },
             )
             .await;
+            match event_of(&list, &third) {
+                Some(third_id) => {
+                    let third_id = third_id.to_string();
+                    check_json(
+                        s,
+                        stop,
+                        &["payments", "stop-mandate", &third_id, "--yes"],
+                        1,
+                        |v| {
+                            if v["error"]["kind"] != "refused" {
+                                return Err(format!("{v}"));
+                            }
+                            Ok("refused".into())
+                        },
+                    )
+                    .await;
+                }
+                None => s.add(
+                    stop,
+                    std::time::Instant::now(),
+                    Err(format!("the refund of {third} is not in `payments list --kind refund`")),
+                ),
+            }
         }
+        Err(e) => s.add(
+            stop,
+            std::time::Instant::now(),
+            Err(format!("a refunded checkout to stop: {e}")),
+        ),
     }
 
     // an authority request from receipt to response
@@ -1354,7 +1386,8 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
         0,
         |v| {
             no_error(v)?;
-            let holdings = v["holdings"].as_array().cloned().unwrap_or_default();
+            is_array(v, "holdings")?;
+            let holdings = v["holdings"].as_array().cloned().ok_or("no holdings")?;
             let drive = holdings.iter().find(|h| h["id"] == "d_nope");
             let bucket = holdings.iter().find(|h| h["id"] == "d-devtest");
             if drive.map(|h| h["exists"] == false) != Some(true)
@@ -1441,7 +1474,8 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
             if gens == 0 || !v["token_master"]["generation"].is_i64() {
                 return Err(format!("{v}"));
             }
-            let trust = v["node_trust"].as_array().cloned().unwrap_or_default();
+            is_array(v, "node_trust")?;
+            let trust = v["node_trust"].as_array().cloned().ok_or("no node_trust")?;
             if trust.is_empty() || trust.iter().any(|t| t["mode"] != "anchored") {
                 return Err(format!("node_trust {}", v["node_trust"]));
             }
@@ -1548,7 +1582,10 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
         || async {
             planted_ok?;
             let rows = after.map_err(|e| e.to_string())?;
-            let sig = rows.first().map(|r| r.str("sig")).unwrap_or_default();
+            let sig = rows
+                .first()
+                .map(|r| r.str("sig"))
+                .ok_or_else(|| format!("no row of {planted}"))?;
             match sig.as_str() {
                 "forged" => Ok(format!("{planted}: still the made-up signature")),
                 other => Err(format!("{planted} was signed by the rotation: {other}")),

@@ -50,15 +50,15 @@ async fn card(st: &Stack, p: &Purchase, card: &str) -> Result<(u16, String), Str
 /// The payment events of `kind` on `checkout`, as `payments list --all` has them.
 fn events_of(checkout: &str, kind: &str) -> Result<Vec<Value>, String> {
     let list = azctl(&["payments", "list", "--all", "--days", "3650"])?;
-    Ok(list["events"]
+    // a list without its events said "none" (RF11: no answer is no observation)
+    let events = list["events"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default())
+        .ok_or_else(|| format!("`payments list` has no events: {list}"))?;
+    Ok(events
+        .iter()
+        .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind)
+        .cloned()
+        .collect())
 }
 
 /// Waits until `events_of(checkout, kind)` has `n` events (the provider's webhook books them).
@@ -646,7 +646,10 @@ pub async fn run(view: &DevView) -> Suite {
                 journal["verified"] == true,
                 format!("the chain: {}", journal["chain_error"]),
             )?;
-            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let entries = journal["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("the journal has no entries: {journal}"))?;
             let (p, _) = first.clone().ok_or("no paid checkout")?;
             let of = |id: &str, kind: &str| {
                 entries
@@ -690,7 +693,10 @@ pub async fn run(view: &DevView) -> Suite {
         "the UStVA and the VAT per country are the journal's own sums",
         || async {
             let journal = azctl(&["finance", "journal"])?;
-            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let entries = journal["entries"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("the journal has no entries: {journal}"))?;
             let month = entries
                 .last()
                 .and_then(|e| e["month"].as_str())
@@ -707,13 +713,11 @@ pub async fn run(view: &DevView) -> Suite {
             // and nothing else stops it: the dev environment's company has no tax number either
             let errors: Vec<&str> = ustva["checks"]
                 .as_array()
-                .map(|c| {
-                    c.iter()
-                        .filter(|c| c["level"] == "error")
-                        .filter_map(|c| c["text"].as_str())
-                        .collect()
-                })
-                .unwrap_or_default();
+                .ok_or_else(|| format!("the UStVA dry run has no checks: {ustva}"))?
+                .iter()
+                .filter(|c| c["level"] == "error")
+                .filter_map(|c| c["text"].as_str())
+                .collect();
             let expected =
                 |t: &&str| t.contains("file it afterwards") || t.contains("no tax number");
             expect(
@@ -722,11 +726,16 @@ pub async fn run(view: &DevView) -> Suite {
             )?;
             // a German sale charged in another currency is declared at the BMF's monthly average
             // of its month (the rate the return names), not at the euros its provider settled
-            let rates = ustva["rates"].as_array().cloned().unwrap_or_default();
+            let rates = ustva["rates"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("the UStVA names no rates: {ustva}"))?;
             let settled: Vec<i64> = ustva["by_settlement"]
                 .as_array()
-                .map(|s| s.iter().filter_map(Value::as_i64).collect())
-                .unwrap_or_default();
+                .ok_or_else(|| format!("the UStVA has no by_settlement: {ustva}"))?
+                .iter()
+                .filter_map(Value::as_i64)
+                .collect();
             let declared = |e: &Value| -> Result<(i64, i64), String> {
                 let charged = &e["charged"];
                 if charged.is_null() || settled.contains(&cents(e, "seq")) {
@@ -785,7 +794,26 @@ pub async fn run(view: &DevView) -> Suite {
                 .iter()
                 .filter(|e| e["month"].as_str().is_some_and(|m| m.starts_with(&year)))
                 .collect();
-            for c in summary["countries"].as_array().cloned().unwrap_or_default() {
+            // the summary's (country, scheme) pairs are the journal's: an empty or missing list
+            // passed, and a pair the summary left out was never looked for (TESTREVIEW27
+            // the_oss_summary_covers_every_journal_country)
+            let countries = summary["countries"]
+                .as_array()
+                .ok_or_else(|| format!("the summary has no countries: {summary}"))?;
+            let pair = |e: &Value| (e["country"].to_string(), e["scheme"].to_string());
+            let theirs: std::collections::BTreeSet<(String, String)> =
+                countries.iter().map(pair).collect();
+            let journal: std::collections::BTreeSet<(String, String)> =
+                in_year.iter().map(|e| pair(e)).collect();
+            expect(
+                !journal.is_empty() && journal.iter().any(|(c, _)| c == "\"DE\""),
+                format!("the journal of {year} has no German entry: {journal:?}"),
+            )?;
+            expect(
+                theirs == journal,
+                format!("the summary's countries {theirs:?}, the journal's {journal:?}"),
+            )?;
+            for c in countries {
                 let vat: i64 = in_year
                     .iter()
                     .filter(|e| e["country"] == c["country"] && e["scheme"] == c["scheme"])

@@ -76,13 +76,45 @@ pub async fn suite(ctl: &Ctl) -> Suite {
                 .next()
                 .map(|r| r.i64("id"))
                 .ok_or("the image row is not there")?;
+            // each refusal is its own trigger's (any error passed: a dropped connection, a
+            // syntax error), and the row keeps its state (TESTREVIEW27
+            // each_image_guard_refuses_with_its_trigger_message)
+            let state = || async {
+                c.query(
+                    "select state from images where id = ?",
+                    azlin_proto::args![id],
+                )
+                .await
+                .map_err(err)?
+                .iter()
+                .next()
+                .map(|r| r.str("state"))
+                .ok_or_else(|| "the image row is gone".to_string())
+            };
+            let refused_by = |what: &str, trigger: &str, r: Result<u64, azlin_proto::hrana::HranaError>| match r {
+                Ok(_) => Err(format!("sqld let an image go {what}")),
+                Err(e) if e.to_string().contains(trigger) => Ok(()),
+                Err(e) => Err(format!("{what}: refused, but not by its trigger ({trigger:?}): {e}")),
+            };
             let mut refused = Vec::new();
-            for (what, sql) in [
-                ("active while uploaded", "update images set state = 'active', activated_at = 1 where id = ?"),
-                ("verified without a signature", "update images set state = 'verified', verified_at = 1 where id = ?"),
+            for (what, sql, trigger, kept) in [
+                (
+                    "active while uploaded",
+                    "update images set state = 'active', activated_at = 1 where id = ?",
+                    "image states move forward only",
+                    "uploaded",
+                ),
+                (
+                    "verified without a signature",
+                    "update images set state = 'verified', verified_at = 1 where id = ?",
+                    "an image is verified only with a signature",
+                    "uploaded",
+                ),
             ] {
-                if c.execute(sql, azlin_proto::args![id]).await.is_ok() {
-                    return Err(format!("sqld let an image go {what}"));
+                refused_by(what, trigger, c.execute(sql, azlin_proto::args![id]).await)?;
+                let now = state().await?;
+                if now != kept {
+                    return Err(format!("{what}: refused, yet the image is {now}"));
                 }
                 refused.push(what);
             }
@@ -104,8 +136,14 @@ pub async fn suite(ctl: &Ctl) -> Suite {
                     azlin_proto::args![id],
                 )
                 .await;
-            if live.is_ok() {
-                return Err("sqld put a release image live without a phone approval".into());
+            refused_by(
+                "active without an approval",
+                "a release image becomes active only with a phone approval",
+                live,
+            )?;
+            let now = state().await?;
+            if now != "verified" {
+                return Err(format!("active without an approval: refused, yet the image is {now}"));
             }
             refused.push("active without an approval");
             c.execute(

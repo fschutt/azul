@@ -781,10 +781,12 @@ pub async fn multipart_profile(t: &Target) -> Suite {
             expect(r.0 == 200, format!("complete {} {xml}", r.0))?;
             let etag = s3req::xml_text(&xml, "ETag")
                 .map(|e| s3req::xml_unescape(e).trim_matches('"').to_string())
-                .unwrap_or_default();
+                .ok_or_else(|| format!("no ETag in {xml}"))?;
             let mut cat = Vec::new();
             for e in &etags {
-                cat.extend(azlin_proto::hex_decode(e).unwrap_or_default());
+                cat.extend(
+                    azlin_proto::hex_decode(e).ok_or_else(|| format!("a part's ETag {e} is no MD5"))?,
+                );
             }
             let want = format!("{}-3", md5_hex(&cat));
             expect(etag == want, format!("etag {etag} != {want}"))?;
@@ -1596,7 +1598,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 None,
             )
             .await?;
-            let names = |v: &Value| -> Vec<String> {
+            let names = |v: &Value| -> Result<Vec<String>, String> {
                 v["nodes"]
                     .as_array()
                     .map(|a| {
@@ -1604,9 +1606,9 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                             .filter_map(|n| n["name"].as_str().map(String::from))
                             .collect()
                     })
-                    .unwrap_or_default()
+                    .ok_or_else(|| format!("no nodes in {v}"))
             };
-            let (nn, cn) = (names(&normal), names(&canary));
+            let (nn, cn) = (names(&normal)?, names(&canary)?);
             expect(
                 nn.len() == dev.nodes.len() && cn.len() == dev.nodes.len(),
                 format!("node lists: {nn:?} {cn:?}"),
@@ -1614,7 +1616,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let Some(newest) = dev
                 .canary_release
                 .as_ref()
-                .map(|_| dev.nodes.last().map(|n| n.name.clone()).unwrap_or_default())
+                .and_then(|_| dev.nodes.last().map(|n| n.name.clone()))
             else {
                 expect(
                     nn == cn,
@@ -1708,12 +1710,15 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     // the same with every node's clock 2 s behind this machine's, as a VM's may stand (it starts
     // from the whole-second RTC): "as of" taken on this machine's clock made v2 current there
     let shifted = shift_node_clocks(-2).await;
+    let what =
+        "restore as of a time brings a deleted object back with the nodes' clocks 2 s behind (D38)";
+    if shifted.is_empty() {
+        s.skip(what, "skipped: no node of this stack takes test faults");
+        return s;
+    }
     s.run(
-        "restore as of a time brings a deleted object back with the nodes' clocks 2 s behind (D38)",
+        what,
         || async {
-            if shifted.is_empty() {
-                return Ok("skipped: no node of this stack takes test faults".into());
-            }
             let (done, behind) = restore_as_of().await?;
             expect(
                 behind >= 2,
@@ -1723,9 +1728,14 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         },
     )
     .await;
-    for n in &shifted {
-        let _ = super::dev_helpers::set_fault(n, json!({"clock_offset": 0})).await;
-    }
+    // a clock left shifted skews every later check of this stack: its reset is a check too
+    s.run("the nodes' clocks are this machine's again", || async {
+        for n in &shifted {
+            super::dev_helpers::set_fault(n, json!({"clock_offset": 0})).await?;
+        }
+        Ok(format!("{} nodes", shifted.len()))
+    })
+    .await;
     s
 }
 
@@ -1882,7 +1892,16 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
             )
             .await
             .map_err(|e| e.to_string())?;
-            expect(big.0 != 200, format!("past the cap: {}", big.0))?;
+            // refused for the cap, not any refusal (a 500 or a 503 passed; TESTREVIEW27 e2e.rs:1619)
+            {
+                use azlin_proto::errors::AzlinError;
+                let (status, _) = AzlinError::QuotaExceeded.s3();
+                let code = header(&big.1, "x-azlin-error");
+                expect(
+                    big.0 == status && code == Some(AzlinError::QuotaExceeded.as_str()),
+                    format!("past the cap: {} {code:?}", big.0),
+                )?;
+            }
             let head = send(
                 &t.http,
                 c.build(
@@ -1976,11 +1995,13 @@ pub async fn share_flow(t: &Target, token_url: &str) -> Suite {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                if r.0 == 403 {
+                // refused as revoked, not any 403 (TESTREVIEW27 e2e.rs:1713)
+                let code = header(&r.1, "x-azlin-error");
+                if r.0 == 403 && code == Some("credentials_revoked") {
                     break;
                 }
                 if Instant::now() > deadline {
-                    return Err(format!("the revoked share still reads: {}", r.0));
+                    return Err(format!("the revoked share still reads: {} {code:?}", r.0));
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
@@ -2066,10 +2087,7 @@ async fn shift_node_clocks(secs: i64) -> Vec<super::super::dev::DevNode> {
 pub async fn aws_cli(t: &Target) -> Suite {
     let mut s = Suite::new("aws-s3api");
     if !which("aws") {
-        s.run("aws cli present", || async {
-            Ok("skipped: `aws` not installed".into())
-        })
-        .await;
+        s.skip("aws cli present", "skipped: `aws` not installed");
         return s;
     }
     let tmp = tempfile::tempdir().expect("tmp");
@@ -2219,10 +2237,7 @@ pub async fn aws_cli(t: &Target) -> Suite {
 pub async fn rclone(t: &Target) -> Suite {
     let mut s = Suite::new("rclone");
     if !which("rclone") {
-        s.run("rclone present", || async {
-            Ok("skipped: `rclone` not installed".into())
-        })
-        .await;
+        s.skip("rclone present", "skipped: `rclone` not installed");
         return s;
     }
     let tmp = tempfile::tempdir().expect("tmp");
