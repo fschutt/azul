@@ -116,8 +116,17 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
         .sum();
     let secondary_problems = (if repairing { smart_on_peers } else { 0 })
         + failed_disks.saturating_sub(failures.min(failed_disks));
-    let can_serve = failures <= block.m.max(1);
-    let page = block_class(failures, secondary_problems, block.m).map(|c| Page::of(c, block));
+    // more nodes down than the layout spreads its parity over: nothing serves. A 1+0 block's
+    // only node down is that (its disks' own code covers a failed disk, never the node), which
+    // `m.max(1)` below would count as tolerated (TESTREVIEW27 paging.rs:201)
+    let nodes_lost = down.len() as u32 > block.m;
+    let can_serve = !nodes_lost && failures <= block.m.max(1);
+    let class = if nodes_lost {
+        Some(Class::BlockDown)
+    } else {
+        block_class(failures, secondary_problems, block.m)
+    };
+    let page = class.map(|c| Page::of(c, block));
     BlockVerdict {
         block: block.name.clone(),
         failures,
@@ -223,6 +232,50 @@ mod tests {
             Some("block-second-fault:b1")
         );
         assert_eq!(pages(&[b]).len(), 1, "exactly one page");
+    }
+
+    /// TESTREVIEW27 (paging.rs:201): a 1+0 block (stage 0: one server) whose only node is
+    /// down cannot serve and pages; a failed disk of its running node is covered by the disks'
+    /// own code.
+    #[test]
+    fn the_only_server_of_a_one_plus_zero_block_down_cannot_serve() {
+        let up = assess(&block(1, 0, &[false]));
+        assert!(up.can_serve && up.page.is_none());
+        let down = assess(&block(1, 0, &[true]));
+        assert!(!down.can_serve, "nothing serves");
+        assert_eq!(
+            down.page.as_ref().map(|p| p.key.as_str()),
+            Some("block-down:b1")
+        );
+        let mut disk = block(1, 0, &[false]);
+        disk.nodes[0].failed_disks = 1;
+        let disk = assess(&disk);
+        assert!(disk.can_serve, "a failed disk of the running node");
+        assert!(disk.page.is_none());
+    }
+
+    /// TESTREVIEW27 (paging.rs:176): the heartbeat line. 120 s old is up, 121 s is down, no
+    /// heartbeat at all is down, a stamp a little ahead of the watcher's clock is up.
+    #[test]
+    fn heartbeat_age_120_is_up_121_is_down() {
+        let at = |age: Option<i64>| NodeHealth {
+            node_id: 1,
+            heartbeat_age: age,
+            ready: true,
+            ..Default::default()
+        };
+        assert!(!at(Some(HEARTBEAT_DOWN_SECS)).is_down());
+        assert!(at(Some(HEARTBEAT_DOWN_SECS + 1)).is_down());
+        assert!(at(None).is_down());
+        assert!(!at(Some(-30)).is_down(), "a node clock a little ahead");
+        let not_ready = NodeHealth {
+            ready: false,
+            ..at(Some(5))
+        };
+        assert!(
+            not_ready.is_down(),
+            "a fresh heartbeat of a node that is not ready"
+        );
     }
 
     #[test]
