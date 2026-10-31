@@ -568,6 +568,88 @@ fn a_refund_whose_month_waits_for_its_euros_waits_though_a_later_month_is_booked
     assert_eq!(j.sold(), 610, "October stays sold");
 }
 
+/// A zloty plan's September is booked; October's payment waits for its euros when its bank
+/// returns it (`sepa_return` naming October's payment). TESTREVIEW27 report 5 (tax.rs:794):
+/// `Ledger::pick_sure` found no booked sale of that name and fell back to the newest booked sale
+/// before it - September - so the return took September back at September's euros in its
+/// quarter, and once October was booked it stayed sold: the books held October's 6.10 as sold
+/// and September's 6.15 as taken back. The return waits for its own month.
+#[test]
+fn a_reversal_whose_month_waits_for_its_euros_waits_though_an_earlier_month_is_booked() {
+    let j = Journal::new();
+    j.checkout("ck_m", 1, "PL", "PL");
+    j.setting(OSS_SINCE, "2021-07-01");
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            currency: Some("PLN"),
+            eur: Some(615),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 2_600)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            currency: Some("PLN"),
+            ..paid(2, "2026-10-05", "paid", "ck_m", 2_600)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            currency: Some("PLN"),
+            ..paid(3, "2026-10-12", "sepa_return", "ck_m", 2_600)
+        },
+    ]);
+    assert_eq!(
+        j.post_on("2026-10-13"),
+        1,
+        "September alone: October's return waits for October"
+    );
+    assert_eq!(j.booked_events(), vec![1]);
+    j.settle(2, 610, "2026-10-14");
+    assert_eq!(j.post_on("2026-10-15"), 2);
+    assert_eq!(j.booked_events(), vec![1, 2, 3]);
+    let back = &j.entries()[2];
+    assert_eq!(back.kind, Kind::Reversal);
+    assert_eq!(back.provider_ref.as_deref(), Some("PM_OCT"));
+    assert_eq!(back.gross, -610, "October's euros, not September's");
+    assert_eq!(back.quarter, Quarter::new(2026, 4));
+    assert_eq!(back.corrects_period, None, "October is of the return's own quarter");
+    assert_eq!(j.sold(), 615, "September stays sold");
+}
+
+/// The same with a refund naming no payment, recorded after October's payment that waits for its
+/// euros: by the rule it is booked by (the newest sale before it with something left) it takes
+/// October back, so it waits for October rather than taking the booked September back.
+#[test]
+fn a_refund_naming_no_month_waits_for_the_newer_month_that_waits_for_its_euros() {
+    let j = Journal::new();
+    j.checkout("ck_m", 1, "PL", "PL");
+    j.setting(OSS_SINCE, "2021-07-01");
+    j.record_all(vec![
+        Paid {
+            provider_ref: Some("PM_SEP"),
+            currency: Some("PLN"),
+            eur: Some(615),
+            ..paid(1, "2026-09-05", "paid", "ck_m", 2_600)
+        },
+        Paid {
+            provider_ref: Some("PM_OCT"),
+            currency: Some("PLN"),
+            ..paid(2, "2026-10-05", "paid", "ck_m", 2_600)
+        },
+        Paid {
+            currency: Some("PLN"),
+            ..paid(3, "2026-10-12", "refund", "ck_m", 2_600)
+        },
+    ]);
+    assert_eq!(j.post_on("2026-10-13"), 1, "September alone");
+    j.settle(2, 610, "2026-10-14");
+    assert_eq!(j.post_on("2026-10-15"), 2);
+    assert_eq!(j.booked_events(), vec![1, 2, 3]);
+    let back = &j.entries()[2];
+    assert_eq!(back.provider_ref.as_deref(), Some("PM_OCT"), "October's");
+    assert_eq!(back.gross, -610);
+    assert_eq!(j.sold(), 615, "September stays sold");
+}
+
 #[test]
 fn a_refund_then_a_chargeback_reverse_at_most_the_sale_in_total() {
     let j = french_plan();

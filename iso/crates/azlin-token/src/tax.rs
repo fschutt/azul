@@ -593,6 +593,17 @@ async fn draft_of<H: HttpPost>(
     let named = ev.opt_str("provider_ref");
     let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
     let ledger = Ledger::read(db, &checkout).await?;
+    // the checkout's sales recorded before it that wait for their euros: the reversal's own month
+    // may be one of them, and then it waits for it (TESTREVIEW27 report 5, tax.rs:794)
+    let waiting: Vec<(i64, Option<String>)> = db
+        .query(WAITING_SALES_SQL, args![checkout.clone(), ev.i64("id")])
+        .await?
+        .iter()
+        .map(|r| (r.i64("id"), r.opt_str("provider_ref")))
+        .collect();
+    if ledger.waits_for(named.as_deref(), event, &waiting) {
+        return Ok(None);
+    }
     let picked = match ledger.pick_sure(named.as_deref(), event) {
         Some(i) => Some(i),
         None => {
@@ -705,6 +716,12 @@ async fn sale_input<H: HttpPost>(
     })
 }
 
+/// Checkout `?`'s sales from an event before `?` that the journal has not booked: each waits for
+/// the euros its provider settled it for.
+const WAITING_SALES_SQL: &str = "select p.id, p.provider_ref from payment_events p \
+    where p.checkout_id = ? and p.id < ? and p.kind = 'paid' \
+    and not exists (select 1 from tax_journal tj where tj.event_id = p.id) order by p.id";
+
 /// A checkout's journal in order, each entry with the provider reference its event named
 /// (`payment_events.provider_ref`; a reversal's entry keeps the sale's when it named none): what
 /// [`Ledger::read`] replays.
@@ -777,6 +794,33 @@ impl Ledger {
         };
         back.euros += euros;
         back.charged += charged;
+    }
+
+    /// Whether a reversal of event `event`, naming `named`, waits for one of the checkout's sales
+    /// still `waiting` for their euros (`(event, provider reference)`, each before it): the sale
+    /// it names, when no booked sale has that name; else, by the rule it is booked by (the newest
+    /// sale before it with something left), a waiting sale newer than the booked one that rule
+    /// picks - the reversal's own month may be that one. Before, the booked earlier month was
+    /// taken back at its euros in its quarter, and the waiting month stayed sold.
+    fn waits_for(&self, named: Option<&str>, event: Option<i64>, waiting: &[(i64, Option<String>)]) -> bool {
+        if let Some(n) = named {
+            if self.sales.iter().any(|t| t.sale.provider_ref.as_deref() == Some(n)) {
+                return false;
+            }
+            if waiting.iter().any(|(_, r)| r.as_deref() == Some(n)) {
+                return true;
+            }
+        }
+        let Some(newest_waiting) = waiting.iter().map(|(id, _)| *id).max() else {
+            return false;
+        };
+        match self.pick_sure(named, event) {
+            Some(i) => self.sales[i]
+                .sale
+                .event_id
+                .is_none_or(|booked| booked < newest_waiting),
+            None => true,
+        }
     }
 
     /// The sale a reversal of event `event`, naming `named`, takes back: [`Ledger::pick_sure`],
