@@ -1222,3 +1222,62 @@ async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
     );
     assert!(s.pass(NOW + 60).await.tasks.is_empty());
 }
+
+/// TESTREVIEW27 (pg/mod.rs:1241, R09): `scrub_waits` had no test of its own, and the r09 chaos
+/// restarts the node first (no progress since start), so neither half was ever run: Lost groups
+/// never hold the scrub, and a repair that got nowhere for 15 minutes stops holding it.
+#[test]
+fn scrub_waits_table() {
+    use std::collections::BTreeMap;
+    let t = NOW;
+    let of = |p: &[(Priority, u64)]| -> BTreeMap<Priority, u64> { p.iter().copied().collect() };
+    let lost = of(&[(Priority::Lost, 3)]);
+    let degraded = of(&[(Priority::Degraded, 2)]);
+    let critical = of(&[(Priority::Critical, 1), (Priority::Lost, 1)]);
+    let empty_degraded = of(&[(Priority::Degraded, 0), (Priority::Backfill, 9)]);
+    let none = of(&[]);
+    let rows: [(&str, &BTreeMap<Priority, u64>, Option<i64>, bool); 9] = [
+        ("lost only, fresh progress", &lost, Some(t - 60), false),
+        (
+            "degraded, progress 1 min ago",
+            &degraded,
+            Some(t - 60),
+            true,
+        ),
+        (
+            "degraded, progress 16 min ago",
+            &degraded,
+            Some(t - 16 * 60),
+            false,
+        ),
+        (
+            "degraded, progress just inside 15 min",
+            &degraded,
+            Some(t - 15 * 60 + 1),
+            true,
+        ),
+        (
+            "degraded, progress exactly 15 min ago",
+            &degraded,
+            Some(t - 15 * 60),
+            false,
+        ),
+        ("degraded, no progress since start", &degraded, None, false),
+        (
+            "critical beside lost, fresh progress",
+            &critical,
+            Some(t),
+            true,
+        ),
+        (
+            "a zero count and backfill only",
+            &empty_degraded,
+            Some(t),
+            false,
+        ),
+        ("nothing to repair", &none, Some(t), false),
+    ];
+    for (what, backlog, progress, want) in rows {
+        assert_eq!(scrub_waits(backlog, progress, t), want, "{what}");
+    }
+}
