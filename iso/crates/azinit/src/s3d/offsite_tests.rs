@@ -2196,3 +2196,51 @@ fn the_sample_picks_about_one_in_n_and_the_same_ones_within_a_pass() {
     assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 100) == audit::sampled(7, &row(v), 100)));
     assert!((0..100u64).all(|v| audit::sampled(7, &row(v), 1)));
 }
+
+/// K4-14: a server that led before kept its own cursor locally (saved only while it leads). When
+/// it led again it went on from that older cursor instead of the copy's, rewound the copy to its
+/// previous term and uploaded every version since once more; new writes waited behind them and
+/// `offsite_lag` paged. It now goes on from whichever stands further.
+#[tokio::test]
+async fn k4_14_a_server_that_leads_again_goes_on_from_the_copy_s_newer_cursor() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = group_src(Some("1f2e3d4c5b6a7980"), 0);
+    src.put("a", b"one", 100);
+    src.put("b", b"two", 101);
+    // server A leads and copies; its state is what it saved locally
+    let mut a = open_group(&src, &c, None).await.unwrap().unwrap();
+    round(&src, &a.dav, &mut a.state, 200).await.unwrap();
+    let a_local = a.state.clone();
+    // server B leads meanwhile and copies further
+    src.put("c", b"three", 300);
+    src.put("d", b"four", 301);
+    let mut b = open_group(&src, &c, None).await.unwrap().unwrap();
+    assert_eq!(
+        b.state.cursor, a_local.cursor,
+        "B goes on from the copy's cursor"
+    );
+    round(&src, &b.dav, &mut b.state, 400).await.unwrap();
+    assert!(further(&b.state, &a_local));
+    // A leads again with its older local state
+    let mut again = open_group(&src, &c, Some(a_local.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        again.state.cursor, b.state.cursor,
+        "A rewound the copy to its own older cursor"
+    );
+    let done = round(&src, &again.dav, &mut again.state, 500)
+        .await
+        .unwrap();
+    assert_eq!(done.objects, 0, "versions B copied were uploaded again");
+    // a local state further than the copy's (its cursor did not reach the copy) still wins
+    let mut ahead = b.state.clone();
+    ahead.cursor.version += 1;
+    let mine = open_group(&src, &c, Some(ahead.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mine.state.cursor, ahead.cursor);
+}

@@ -1038,10 +1038,28 @@ pub struct GroupCopy {
     pub state: CopyState,
 }
 
-/// Opens `src`'s group in the copy: finds (or names) its directory and its cursor there, or takes
-/// `local` (this server's saved state) when it is the group's own. None while a group formed by
+/// Whether the copier state `a` stands further along than `b`: its cursor past `b`'s, then a later
+/// purge applied, then a later round.
+pub fn further(a: &CopyState, b: &CopyState) -> bool {
+    let at = |s: &CopyState| {
+        (
+            s.cursor.version,
+            s.cursor.bucket.clone(),
+            s.cursor.key.clone(),
+            s.purge_seq,
+            s.updated_at,
+        )
+    };
+    at(a) > at(b)
+}
+
+/// Opens `src`'s group in the copy: finds (or names) its directory and its cursor there, and goes
+/// on from whichever stands further, the copy's or `local` (this server's saved state, when it is
+/// the group's own). K4-14: the local state won before, so a server that led again rewound the copy
+/// to its previous term and uploaded every version since once more; it is saved only while
+/// leading, so it is behind whenever another server copied meanwhile. None while a group formed by
 /// this release waits for its id: it holds no version yet, and it never writes into the root.
-/// A cursor of another group is an error.
+/// A cursor of another group in the copy is an error.
 pub async fn open_group<S: Source + ?Sized>(
     src: &S,
     root: &DavClient,
@@ -1055,17 +1073,17 @@ pub async fn open_group<S: Source + ?Sized>(
     let dir = dir_for(&groups, id.as_deref());
     // the directory is made by the group client's own probe, at the copier's first round
     let dav = root.at(&dir.dir);
-    let state = match local.filter(|s| s.group == id) {
-        Some(s) => s,
-        None => match load_remote_state(&dav).await? {
-            Some(s) => {
-                check_group(&s, id.as_deref())?;
-                s
-            }
-            None => CopyState {
-                group: id.clone(),
-                ..CopyState::default()
-            },
+    let remote = load_remote_state(&dav).await?;
+    if let Some(r) = &remote {
+        check_group(r, id.as_deref())?;
+    }
+    let state = match (local.filter(|s| s.group == id), remote) {
+        (Some(l), Some(r)) if further(&r, &l) => r,
+        (Some(l), _) => l,
+        (None, Some(r)) => r,
+        (None, None) => CopyState {
+            group: id.clone(),
+            ..CopyState::default()
         },
     };
     Ok(Some(GroupCopy { dir, dav, state }))
