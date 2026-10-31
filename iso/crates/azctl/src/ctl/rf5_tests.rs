@@ -1016,5 +1016,53 @@ fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
         );
         assert_eq!(ctl.block_key("b1").unwrap().public_b64(), row.box_pubkey);
         assert!(block_signed(&ctl, block.id).await, "signed: the nodes take it");
+/// TESTREVIEW27 (rf5_tests.rs:802): the rotation's hand-over fails at its last step, the push to
+/// the token server, after the new master went into a real (temporary) secrets store: the error
+/// says the push failed, no generation 1 is active in Turso, and the keychain keeps generation 0.
+/// (The other test fails at the first step, the store; an activation moved between the store and
+/// the push would pass it, not this one.)
+#[test]
+fn a_failed_push_to_the_token_server_activates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    // no program is ever run: the store is made and written without git
+    let empty = dir.path().join("no-programs");
+    std::fs::create_dir_all(&empty).unwrap();
+    // the run's own store, never one the machine running the test has
+    let store = dir.path().join("secrets-store");
+    std::fs::create_dir_all(&store).unwrap();
+    super::super::secrets::init_repo(&store).unwrap();
+    let [master_var] = vars();
+    let run_vars = [
+        master_var,
+        ("PATH", empty.display().to_string()),
+        (super::super::secrets::REPO_ENV, store.display().to_string()),
+    ];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &run_vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let mut cfg = super::super::config::CtlConfig::default();
+        super::super::secrets::init(&mut cfg, true).expect("a local secrets store");
+        assert!(
+            super::super::secrets::provider(&cfg, "trial", "cloudflare", "account_id").is_none(),
+            "this test needs no Cloudflare account id (the push must fail before any request)"
+        );
+        let before = super::super::secrets::get(&cfg, "trial/token-server.token_master").unwrap();
+        // Cloudflare's account id is not in the store: the push to the token server fails
+        let failed = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false).await;
+        let why = failed.err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(
+            why.contains("the push to the token server failed"),
+            "the run failed elsewhere, not at the push: {why}"
+        );
+        // the steps before the push ran: the store holds both masters, the new one first
+        let held = super::super::secrets::get(&cfg, "trial/token-server.token_master").unwrap();
+        assert_ne!(held, before, "the hand-over never reached the store");
+        assert!(held.starts_with("g1:") && held.contains(",g0:"), "{held}");
+        // and nothing was activated
+        assert_eq!(
+            count(&ctl, "master_generations where gen = 1").await,
+            0,
+            "generation 1 active although the token server never got it"
+        );
+        assert_eq!(ctl.token_master().unwrap().gen, 0, "the keychain keeps generation 0");
     });
 }
