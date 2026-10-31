@@ -1095,6 +1095,55 @@ mod tests {
         assert!(trusted_keys_from(None, dev, false).is_empty());
     }
 
+    /// K10 (BuildKind): the keys this azctl verifies with, as the binary takes them: the state
+    /// folder's dev key and run key count exactly in a dev build; a release build trusts the
+    /// compiled-in keys only, whatever sits in that folder.
+    #[test]
+    fn k10_trusted_pubkeys_take_the_state_folder_s_keys_exactly_in_a_dev_build() {
+        use super::super::relkey::{DEV_PUB, RUN_KEY};
+        let dir = tempfile::tempdir().unwrap();
+        let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
+        let public = |b: u8| azlin_proto::b64(key(b).verifying_key().as_bytes());
+        std::fs::write(dir.path().join(DEV_PUB), public(1)).unwrap();
+        std::fs::write(
+            dir.path().join(RUN_KEY),
+            azlin_proto::b64(&key(2).to_bytes()),
+        )
+        .unwrap();
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_DEV_STATE", dir.path().display().to_string());
+        let (_run, _entered) = crate::ctx::begin(io);
+        let keys = super::trusted_pubkeys();
+        let dev = cfg!(feature = "dev");
+        assert_eq!(keys.contains(&public(1)), dev, "the dev key: {keys:?}");
+        assert_eq!(keys.contains(&public(2)), dev, "the run key: {keys:?}");
+    }
+
+    /// K10 (BuildKind): `release key new --dev` (the Setup page's) makes the dev key exactly in a
+    /// dev build of azctl; a release build refuses before it writes a file.
+    #[test]
+    fn k10_only_a_dev_build_makes_a_dev_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_DEV_STATE", dir.path().display().to_string());
+        let (_run, _entered) = crate::ctx::begin(io);
+        let share_b = dir.path().join("b.sealed");
+        let share_c = dir.path().join("c.txt");
+        let made = super::super::setup::release_key_new(
+            &share_b.display().to_string(),
+            &share_c.display().to_string(),
+            Some(r#"{"key": "the dev key's own words", "share": "share b has other words"}"#),
+            false,
+        );
+        let dev = cfg!(feature = "dev");
+        assert_eq!(made.is_ok(), dev, "{:?}", made.as_ref().err());
+        assert_eq!(
+            dir.path().join(super::super::relkey::DEV_SEALED).exists(),
+            dev
+        );
+        assert_eq!(share_b.exists(), dev);
+    }
+
     /// The release decisions are a file of the tag, which the build copies into the manifest.
     #[test]
     fn the_release_file_of_a_tag_parses_as_the_build_reads_it() {

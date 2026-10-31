@@ -3550,9 +3550,13 @@ mod tests {
         assert_eq!(dev_knobs(knobs.clone(), false), (Dev::default(), true));
         assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
         assert_eq!(dev_knobs(Dev::default(), false), (Dev::default(), false));
-        // AZLIN_TEST_HOOKS (the wildcard key, CreateBucket, faults) only in a dev build
-        assert!(!s3::auth::hooks_allowed(false, true));
-        assert!(s3::auth::hooks_allowed(true, true));
-        assert!(!s3::auth::hooks_allowed(true, false));
+    }
+
+    /// K10 (BuildKind): the test hooks (the wildcard key, CreateBucket, faults) as the node takes
+    /// them: on exactly in a dev build, whatever the process environment holds.
+    #[test]
+    fn k10_test_hooks_follow_the_build_alone() {
+        assert_eq!(s3::auth::test_hooks(), cfg!(feature = "dev"));
+        assert_eq!(s3::auth::test_hooks(), dev_build());
     }
 }

@@ -238,12 +238,12 @@ pub fn cred_refusal(e: &creds::CredError) -> Option<AzlinError> {
     }
 }
 
-/// The `dev` feature, or `AZLIN_TEST_HOOKS` in a dev build ([`crate::s3d::dev_build`]): the
-/// wildcard key, CreateBucket, `/admin/fault` and raw compaction exist only here (s3-tests, chaos).
-/// A release image ignores the variable.
+/// A dev build ([`crate::s3d::BUILD`], the `dev` feature): the wildcard key, CreateBucket,
+/// `/admin/fault` and raw compaction exist only there (s3-tests, chaos). Decided by the build
+/// alone: a release image has none whatever its environment says (`AZLIN_TEST_HOOKS` is no
+/// longer read; ARCH27 RF7).
 pub fn test_hooks() -> bool {
-    let env_set = std::env::var("AZLIN_TEST_HOOKS").is_ok();
-    cfg!(feature = "dev") || hooks_allowed(crate::s3d::dev_build(), env_set)
+    crate::s3d::dev_build()
 }
 
 /// Whether a bucket is in a lockdown's delete pause at `now`: its `lockdown_until` is still
@@ -572,11 +572,6 @@ pub fn is_presigned(query: Option<&str>) -> bool {
     pairs.iter().any(|(k, _)| {
         k.eq_ignore_ascii_case("X-Amz-Signature") || k.eq_ignore_ascii_case("Signature")
     })
-}
-
-/// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
-pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
-    dev_build && env_set
 }
 
 /// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
