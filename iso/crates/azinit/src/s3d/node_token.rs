@@ -329,6 +329,47 @@ mod tests {
         assert!(given_ok(&legacy, 7, &token, 1, &sig, 100, 3_600).is_err());
     }
 
+    /// TESTREVIEW27 (node_token.rs:290): a pinned generation retired by its successor's
+    /// activation and the overlap signs no given token any more; inside the overlap it does.
+    #[test]
+    fn a_given_token_of_a_retired_generation_is_refused() {
+        use azlin_proto::master::{control_token_message, MasterKey, Pin, Trust, TrustMode};
+        let (old, new) = (MasterKey::new(0, [4; 32]), MasterKey::new(1, [5; 32]));
+        let trust = Trust {
+            mode: TrustMode::Anchored,
+            trusted: vec![
+                Pin {
+                    gen: 0,
+                    pubkey: old.public_b64(),
+                    activated_at: 0,
+                },
+                Pin {
+                    gen: 1,
+                    pubkey: new.public_b64(),
+                    activated_at: 1_000,
+                },
+            ],
+            refused: Vec::new(),
+        };
+        let token = jwt(Some(9_000));
+        let by_old = old.sign_row(&control_token_message(7, &token));
+        let overlap = 3_600;
+        assert_eq!(
+            given_ok(&trust, 7, &token, 0, &by_old, 1_000 + 60, overlap),
+            Ok(()),
+            "inside the overlap"
+        );
+        assert!(
+            given_ok(&trust, 7, &token, 0, &by_old, 1_000 + overlap + 1, overlap).is_err(),
+            "retired"
+        );
+        let by_new = new.sign_row(&control_token_message(7, &token));
+        assert_eq!(
+            given_ok(&trust, 7, &token, 1, &by_new, 1_000 + overlap + 1, overlap),
+            Ok(())
+        );
+    }
+
     #[test]
     fn a_token_is_taken_only_when_it_lasts_longer() {
         let current = jwt(Some(1_000));
