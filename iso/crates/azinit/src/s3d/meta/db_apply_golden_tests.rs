@@ -69,7 +69,7 @@ fn part(number: u32, chunks: Vec<ChunkRef>) -> PartMeta {
 }
 
 /// The starting state every example applies to: live and deleted versions, a block chunk, an
-/// open upload session, an upload with a part.
+/// open upload session, an upload with a part, a bucket move's copy and an ended session.
 fn setup() -> MetaDb {
     let mut db = MetaDb::open_memory().unwrap();
     apply_at(&mut db, 1, &put("k", 10));
@@ -118,6 +118,22 @@ fn setup() -> MetaDb {
             upload_id: "u1".into(),
             part: part(1, Vec::new()),
             quota: ROOMY,
+        },
+    );
+    // a bucket move's copy (OD21), which DeleteMoved and PutIfMoved act on
+    let mut moved = put("mv", 13);
+    if let RaftRequest::Put { meta, .. } = &mut moved {
+        meta.user_meta = vec![(azlin_proto::raft::MOVED_META.into(), "1".into())];
+    }
+    apply_at(&mut db, 8, &moved);
+    // an ended session, which GcDone forgets
+    apply_at(&mut db, 9, &open(4));
+    apply_at(
+        &mut db,
+        10,
+        &RaftRequest::SessionAbort {
+            session: [4; 16],
+            at: 27,
         },
     );
     db
@@ -347,14 +363,14 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
             "delete_moved",
             RaftRequest::DeleteMoved {
                 bucket: B.into(),
-                key: "k".into(),
+                key: "mv".into(),
                 at: 40,
             },
         ),
         (
             "put_if_moved",
             RaftRequest::PutIfMoved {
-                inner: Box::new(put("k", 40)),
+                inner: Box::new(put("mv", 40)),
             },
         ),
         (
@@ -508,6 +524,40 @@ fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
         return;
     }
     assert_eq!(golden.len(), examples.len(), "one line per variant");
+}
+
+/// Every example does real work on [`setup`]'s state: none but Noop leaves the state and the
+/// answer as Noop does (TESTREVIEW27 report 5: DeleteMoved, PutIfMoved and GcDone were pinned
+/// on a refusal or on nothing to do, so their apply was not pinned at all).
+#[test]
+fn c06_every_example_but_noop_does_real_work() {
+    let noop = {
+        let mut db = setup();
+        let r = apply_at(&mut db, 100, &RaftRequest::Noop);
+        digest(&db, &r)
+    };
+    for (name, req) in examples() {
+        if matches!(req, RaftRequest::Noop) {
+            continue;
+        }
+        let mut db = setup();
+        let r = apply_at(&mut db, 100, &req);
+        assert_ne!(digest(&db, &r), noop, "{name} ({r:?}) does nothing");
+        assert!(
+            !matches!(
+                r,
+                RaftResponse::Error(_)
+                    | RaftResponse::PreconditionFailed
+                    | RaftResponse::QuotaExceeded
+                    | RaftResponse::NotFound
+                    | RaftResponse::NoSuchUpload
+                    | RaftResponse::InvalidPart
+                    | RaftResponse::EntityTooSmall
+                    | RaftResponse::NoSuchSession
+            ),
+            "{name}: a refusal ({r:?}) pinned as its example"
+        );
+    }
 }
 
 /// The digest is a function of the state: the same apply gives the same digest twice, and a
