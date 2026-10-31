@@ -476,3 +476,97 @@ fn k8_5_a_pg_report_is_judged_on_the_control_database_s_clock() {
     // a node of a release before received_at: its report as it is
     assert_eq!(on_db_clock(&raw, None).at, raw.at);
 }
+
+/// TESTREVIEW27 (rebalance_tests.rs:189, :289, ARCH27 K1-4): `of_heartbeats` itself, on the
+/// stand-in database - each map server's newest heartbeat (`node_status`, node id = server id)
+/// read, a node the map does not list left out. Settled only when every server of the map has a
+/// fresh report settled under the published epoch: none reported, one missing, one stale, or one
+/// settled under the epoch before is not settled.
+#[test]
+fn of_heartbeats_settles_only_with_every_servers_fresh_report() {
+    use azlin_proto::pghealth::PgHealth;
+    use azlin_proto::placement::map::{DiskState, Server};
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (key, _) = super::super::map::key_init(&ctl, "trial").await.unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut first = super::super::map::Draft::on(None, "eu1", now).map;
+        let dc = super::super::map::ensure_dc(&mut first, "ams1", "ams");
+        for id in [7u32, 8] {
+            super::super::map::put_server(
+                &mut first,
+                Server {
+                    id,
+                    dc,
+                    name: format!("s{id}"),
+                    sign_pubkey: format!("key{id}"),
+                    cluster_addr: format!("10.0.0.{id}:9001"),
+                    public_url: String::new(),
+                },
+            )
+            .unwrap();
+            for t in 0..3 {
+                let disk = super::super::map::add_disk(&mut first, id, &format!("t{id}{t}"), 16_000, 1000)
+                    .unwrap();
+                super::super::map::set_disk_state(&mut first, disk, DiskState::BurnIn).unwrap();
+                super::super::map::set_disk_state(&mut first, disk, DiskState::In).unwrap();
+            }
+        }
+        super::super::map::publish(&ctl, &key.sign(&first).unwrap()).await.unwrap();
+        let beat = |node: i64, at: i64, settled: Option<u64>| {
+            let ctl = &ctl;
+            async move {
+                let h = PgHealth {
+                    at,
+                    epoch: settled,
+                    settled: settled.is_some(),
+                    settled_epoch: settled,
+                    ..Default::default()
+                };
+                ctl.client
+                    .execute(
+                        "insert or replace into node_status(node_id, reported_at, disk_used, disk_total, pg_health) values(?, ?, 1, 2, ?)",
+                        azlin_proto::args![node, at, serde_json::to_string(&h).unwrap()],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        let settled = || {
+            let ctl = &ctl;
+            async move {
+                let doc = of_heartbeats(ctl, "trial", "eu1").await.unwrap();
+                (doc.map_epoch, doc.settled, doc.nodes.len())
+            }
+        };
+        // nobody reported
+        assert_eq!(settled().await, (Some(1), Some(false), 0));
+        // a node the map does not list, settled: neither counted nor listed
+        beat(9, now, Some(1)).await;
+        assert_eq!(settled().await, (Some(1), Some(false), 0));
+        // one of the two servers settled, the other silent
+        beat(7, now, Some(1)).await;
+        assert_eq!(settled().await, (Some(1), Some(false), 1));
+        // both: settled
+        beat(8, now, Some(1)).await;
+        assert_eq!(settled().await, (Some(1), Some(true), 2));
+        // server 8's report gone stale
+        beat(8, now - 3_600, Some(1)).await;
+        assert_eq!(settled().await.1, Some(false), "a stale report settled it");
+        // a new epoch both servers settled only under the one before
+        beat(8, now, Some(1)).await;
+        let mut second = first.successor(now);
+        second.disks[0].weight_milli = 900;
+        super::super::map::publish(&ctl, &key.sign(&second).unwrap()).await.unwrap();
+        assert_eq!(settled().await, (Some(2), Some(false), 2), "settled under the epoch before");
+        beat(7, now, Some(2)).await;
+        beat(8, now, Some(2)).await;
+        assert_eq!(settled().await, (Some(2), Some(true), 2));
+    });
+}
