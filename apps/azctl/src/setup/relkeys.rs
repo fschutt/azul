@@ -155,7 +155,14 @@ pub fn keys_status(d: &ReleaseKeysDoc) -> StepStatus {
             StepStatus::done(t_args("azctl-setup-relkey-done", &[("n", Arg::from(l.approvers.len()))]))
         }
         Some(_) => StepStatus::to_do(t("azctl-setup-relkey-approvers-invalid")),
-        None => StepStatus::to_do(t("azctl-setup-relkey-no-approvers")),
+        // K5: lists that could not be read are no "no list yet": unknown, with why
+        None => match &d.problem {
+            Some(why) => StepStatus::unknown(t_args(
+                "azctl-setup-relkey-approvers-unread",
+                &[("why", Arg::from(why.as_str()))],
+            )),
+            None => StepStatus::to_do(t("azctl-setup-relkey-no-approvers")),
+        },
     }
 }
 

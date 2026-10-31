@@ -3737,6 +3737,7 @@ azctl-setup-relkey-none = Noch kein Release-Schlüssel: Erstellen Sie den Entwic
 azctl-setup-relkey-done = Der Produktionsschlüssel signiert, und die Server nehmen die Freigebenden an ({ $n }).
 azctl-setup-relkey-approvers-invalid = Die Server nehmen die Freigabeliste nicht an.
 azctl-setup-relkey-no-approvers = Noch keine Freigabeliste: Koppeln Sie zuerst ein Telefon.
+azctl-setup-relkey-approvers-unread = Die Freigabelisten konnten nicht gelesen werden: { $why }
 azctl-setup-relkey-new = Entwicklungsschlüssel erstellen
 azctl-setup-relkey-new-tip = Der Entwicklungsschlüssel signiert Test-Images, bis es den Produktionsschlüssel gibt. Er wird in drei Teile geteilt, von denen je zwei ihn wiederherstellen: A geht beim Koppeln an Ihr Telefon, B wird mit eigener Passphrase versiegelt auf einen Wechseldatenträger gelegt, C ist ein Text zum Drucken.
 azctl-setup-relkey-new-text = Wählen Sie einen Ordner auf einem Wechseldatenträger für Teil B und einen anderen Ort für den Text von Teil C; drucken Sie C, bewahren Sie es getrennt von B auf und löschen Sie seine Datei.

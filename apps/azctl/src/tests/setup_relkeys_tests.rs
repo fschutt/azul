@@ -133,3 +133,24 @@ fn a_phone_confirms_a_change_only_when_a_paired_approver_stays_in_the_list() {
     assert_eq!(not_listed(&d), vec![("new".to_string(), "new".to_string())]);
     assert!(!phone_can_confirm(&ApproversDoc::default(), None), "before the first list nobody confirms");
 }
+
+/// K5 (TESTREVIEW27 setup_relkeys_tests.rs:15): approver lists that could not be read leave the
+/// line unknown, with why; before the fix they read as "no approver list yet: pair a phone".
+#[test]
+fn unreadable_approver_lists_are_unknown() {
+    crate::l10n::in_english();
+    let unread = doc(|d| {
+        d.keychain = true;
+        d.current = Some("k2".to_string());
+        d.problem = Some("approver_lists: no such table".to_string());
+    });
+    let st = keys_status(&unread);
+    assert_eq!(st.state, StepState::Unknown, "K5: unread lists read as {:?}", st.state);
+    assert!(st.detail.contains("no such table"), "{}", st.detail);
+    // no list and nothing failed: to do, as before
+    let none = doc(|d| {
+        d.keychain = true;
+        d.current = Some("k2".to_string());
+    });
+    assert_eq!(keys_status(&none).state, StepState::ToDo);
+}

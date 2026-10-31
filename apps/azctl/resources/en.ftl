@@ -3739,6 +3739,7 @@ azctl-setup-relkey-none = No release key yet: make the development key to sign t
 azctl-setup-relkey-done = The production key signs, and the servers accept the approvers ({ $n }).
 azctl-setup-relkey-approvers-invalid = The servers do not accept the approver list.
 azctl-setup-relkey-no-approvers = No approver list yet: pair a phone first.
+azctl-setup-relkey-approvers-unread = The approver lists could not be read: { $why }
 azctl-setup-relkey-new = Make the development key
 azctl-setup-relkey-new-tip = The development key signs test images until the production key exists. It is split into three shares, any two of which rebuild it: A goes to your phone when you pair it, B is sealed with its own passphrase onto removable media, C is a text to print.
 azctl-setup-relkey-new-text = Choose a folder on removable media for share B and another place for share C's text; print C, keep it away from B, and delete its file.
