@@ -996,6 +996,60 @@ mod tests {
         assert_eq!(legacy.check_access_key(&row, None, T0, OV), Ok(()));
     }
 
+    /// TESTREVIEW27 (master.rs:968): only the bucket was changed under a signature. A key signed
+    /// read-only and presented read-write, one whose expiry was stretched, one renamed, one whose
+    /// creation moved and one whose sealed secret was swapped are each refused.
+    #[test]
+    fn every_field_of_a_long_lived_key_is_signed() {
+        let (_m0, m1, rows) = chain();
+        let t = evaluate(&[pin_of(&_m0, 0)], &[], &rows);
+        let late = T0 + 2 * HOUR;
+        let ro = AccessKeyFields {
+            id: "AZKABC",
+            bucket: "d-x",
+            perms: "ro",
+            created_at: T0,
+            expires_at: T0 + 86_400,
+            secret_sealed: "c2VhbGVk",
+        };
+        let sig = m1.sign_access_key(&ro);
+        assert_eq!(
+            t.check_access_key(&ro, Some(&sig), late, OV),
+            Ok(()),
+            "as signed"
+        );
+        for (what, changed) in [
+            ("read-write", AccessKeyFields { perms: "rw", ..ro }),
+            (
+                "a stretched expiry",
+                AccessKeyFields {
+                    expires_at: T0 + 365 * 86_400,
+                    ..ro
+                },
+            ),
+            ("another id", AccessKeyFields { id: "AZKABD", ..ro }),
+            (
+                "another creation",
+                AccessKeyFields {
+                    created_at: T0 - 1,
+                    ..ro
+                },
+            ),
+            (
+                "another secret",
+                AccessKeyFields {
+                    secret_sealed: "b3RoZXI=",
+                    ..ro
+                },
+            ),
+        ] {
+            assert!(
+                t.check_access_key(&changed, Some(&sig), late, OV).is_err(),
+                "{what} under the read-only key's signature"
+            );
+        }
+    }
+
     #[test]
     fn a_generation_once_trusted_stays_trusted_when_its_row_is_deleted() {
         let (m0, _m1, rows) = chain();

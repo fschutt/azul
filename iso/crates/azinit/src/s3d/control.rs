@@ -1846,6 +1846,34 @@ mod tests {
         assert!(legacy.get().access_key("AZKBARE", f.now).is_some());
     }
 
+    /// TESTREVIEW27 (control.rs:1780): a revoked long-lived key counts for nothing, and its expiry
+    /// is the end: at `expires_at` it is refused, a second before it is taken.
+    #[test]
+    fn a_revoked_or_expired_long_lived_key_counts_for_nothing() {
+        let f = fx();
+        let m0 = master(0, 1);
+        let c = control(&f, vec![anchor(&m0)], None, 20);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let mut snap = snapshot(&f, vec![], gens);
+        let mut revoked = key_row(&f, "AZKREV", Some(&m0));
+        revoked.revoked_at = Some(f.now - 1);
+        snap.access_keys = vec![key_row(&f, "AZKLIVE", Some(&m0)), revoked];
+        c.install(snap);
+        let st = c.get();
+        assert!(
+            st.access_key("AZKLIVE", f.now).is_some(),
+            "a live key counts"
+        );
+        assert!(st.access_key("AZKREV", f.now).is_none(), "revoked");
+        let expires = f.now + 86_400;
+        assert!(
+            st.access_key("AZKLIVE", expires - 1).is_some(),
+            "a second before its expiry"
+        );
+        assert!(st.access_key("AZKLIVE", expires).is_none(), "at its expiry");
+        assert!(st.access_key("AZKLIVE", expires + 1).is_none(), "after it");
+    }
+
     #[test]
     fn a_key_id_of_a_newer_generation_than_any_trusted_one_asks_for_a_poll() {
         let f = fx();
