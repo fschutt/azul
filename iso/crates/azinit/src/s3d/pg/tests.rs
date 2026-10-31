@@ -1440,3 +1440,28 @@ async fn k4_9_a_disk_failed_before_a_restart_is_scrubbed_and_repaired_when_it_op
     let quiet = again.serving_disks(&s.store);
     assert!(quiet.back.is_empty());
 }
+
+/// Test review 3 (P1): the PG engine is handed the state home's directory and names its files
+/// itself. Its writers (the pause and the focus, the maps a pass keeps, the settled epoch) leave
+/// only registry files there, so a move of the home carries all of them.
+#[tokio::test]
+async fn k1_2_the_pg_engine_writes_only_registry_files_in_the_state_home() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Stage0::new();
+    s.engine = engine_in(home.path());
+    s.engine.pause(NOW + 60);
+    s.engine.resume();
+    s.engine.repair_now(Some(Focus::Pg(3)));
+    let c = chunk(99);
+    write(&s, &c, &[4]).await;
+    s.pass(NOW).await;
+    s.pass(NOW + 30).await;
+    let left = crate::s3d::state::unregistered_files(home.path());
+    assert!(
+        left.is_empty(),
+        "files the registry does not carry: {left:?}"
+    );
+    for name in [STATE_FILE, MAPS_FILE] {
+        assert!(home.path().join(name).exists(), "{name} was not written");
+    }
+}

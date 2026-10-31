@@ -1457,6 +1457,48 @@ mod tests {
         assert_eq!(loaded, kept);
     }
 
+    /// Test review 3 (P1): the control plane derives the sticky file from the cache's path and the
+    /// remembered generations from the pins' path. With both in the state home, its writers (as
+    /// `poll`'s install, `trust_of` and the sticky save call them) leave only registry files there.
+    #[test]
+    fn k1_2_the_control_plane_writes_only_registry_files_in_the_state_home() {
+        use crate::s3d::state::{StateFile, StateHome};
+        let d = tempfile::tempdir().unwrap();
+        let home = StateHome::at(d.path());
+        let f = fx();
+        let c = Control::new(
+            1,
+            None,
+            Some(home.file(StateFile::ControlCache)),
+            BoxKey(f.seed.box_secret()),
+            Duration::from_secs(10),
+            86_400,
+        )
+        .with_trust(Vec::new(), Some(home.file(StateFile::MasterPins)), 3600);
+        c.save_cache(&ControlSnapshot::default());
+        let sticky = c
+            .sticky_path
+            .clone()
+            .expect("a sticky file beside the cache");
+        save_sticky(&sticky, &Sticky::default());
+        let pins = home.file(StateFile::MasterPins);
+        save_pins(&pins, &[]);
+        save_remembered(&pins.with_file_name(REMEMBERED_FILE), &[]);
+        let left = crate::s3d::state::unregistered_files(d.path());
+        assert!(
+            left.is_empty(),
+            "files the registry does not carry: {left:?}"
+        );
+        for f in [
+            StateFile::ControlCache,
+            StateFile::ControlSticky,
+            StateFile::MasterPins,
+            StateFile::MasterGenerations,
+        ] {
+            assert!(home.file(f).exists(), "{f:?} was not written");
+        }
+    }
+
     /// `m`'s sealed secret for the current epoch, signed by `signer`.
     fn row(f: &Fx, m: &MasterKey, signer: Option<&MasterKey>) -> BlockSecret {
         let word = m.word(f.epoch);

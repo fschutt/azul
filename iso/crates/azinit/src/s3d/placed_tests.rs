@@ -621,3 +621,20 @@ fn k4_7_the_block_path_is_decided_only_without_shard_disks_of_this_server() {
     assert!(damaged.current().is_none() && damaged.memory().is_some());
     assert!(!block_path_is_mine(Some(&damaged), 2));
 }
+
+/// Test review 3 (P1): the map state is handed the state home's directory and names its files
+/// itself; taking a map leaves only registry files there.
+#[test]
+fn k1_2_the_map_state_writes_only_registry_files_in_the_state_home() {
+    let home = tempfile::tempdir().unwrap();
+    let _state = judged_state(&map(3), home.path());
+    let left = crate::s3d::state::unregistered_files(home.path());
+    assert!(
+        left.is_empty(),
+        "files the registry does not carry: {left:?}"
+    );
+    assert!(
+        home.path().join(crate::s3d::map::MAP_FILE).exists(),
+        "the map was not written: the check saw nothing"
+    );
+}

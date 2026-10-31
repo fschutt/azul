@@ -1890,7 +1890,7 @@ impl Offsite {
 
     /// Writes [`Offsite::tried`] to its file; a failure is logged (a restart asks those chunks
     /// again, as before RF3).
-    fn save_tried(&self) {
+    pub(crate) fn save_tried(&self) {
         let Some(f) = &self.tried_file else {
             return;
         };

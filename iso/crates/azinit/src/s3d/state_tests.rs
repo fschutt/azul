@@ -385,3 +385,53 @@ fn a_damaged_marker_moves_nothing_and_is_a_problem() {
     );
     assert!(s.removed.is_empty() && s.carried.is_empty());
 }
+
+/// Test review 3 (P1): the registry's name scan is a hand-kept list. These run the writers of the
+/// home's files that do not take a registry path from the start (the release floor, the audit
+/// mark, the TLS key, the off-site repair's list) against a home and compare
+/// what is there with the registry. The map's, the PG engine's and the control plane's writers,
+/// which pick names in the home themselves, run in their own modules' tests
+/// (`k1_2_the_*_writes_only_registry_files_in_the_state_home`).
+#[test]
+fn k1_2_every_file_written_in_the_state_home_is_a_registry_file() {
+    let d = tempfile::tempdir().unwrap();
+    let home = StateHome::at(d.path());
+    let mut floor = crate::s3d::release_floor::Floor::load(&home.file(StateFile::ReleaseFloor));
+    floor.ran("2026.10.31");
+    floor.save(&home.file(StateFile::ReleaseFloor)).unwrap();
+    crate::s3d::repair::newcomer_at_start(&home.file(StateFile::Audit), true).unwrap();
+    crate::s3d::repair::write_last_pass(&home.file(StateFile::Audit), 5).unwrap();
+    crate::s3d::tls_node::load_or_make_key(&home.file(StateFile::TlsKey)).unwrap();
+    let o = crate::s3d::offsite::Offsite::kept_in(Some(home.file(StateFile::OffsiteTried)));
+    o.tried.lock().unwrap().insert(
+        [1; 16],
+        crate::s3d::offsite::Asked {
+            at: 1,
+            outcome: crate::s3d::offsite::Outcome::Gone,
+        },
+    );
+    o.save_tried();
+    settle(&home, &[], 1_000);
+    let left = crate::s3d::state::unregistered_files(d.path());
+    assert!(
+        left.is_empty(),
+        "files in the home the registry does not carry: {left:?}"
+    );
+    for f in [
+        StateFile::ReleaseFloor,
+        StateFile::Audit,
+        StateFile::TlsKey,
+        StateFile::OffsiteTried,
+    ] {
+        assert!(
+            home.file(f).exists(),
+            "{f:?} was not written: the check saw nothing"
+        );
+    }
+    // the check itself sees a stray file
+    std::fs::write(d.path().join("stray.json"), b"{}").unwrap();
+    assert_eq!(
+        crate::s3d::state::unregistered_files(d.path()),
+        vec!["stray.json".to_string()]
+    );
+}

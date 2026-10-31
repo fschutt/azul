@@ -332,6 +332,36 @@ pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
     s
 }
 
+/// Tests: the files under `dir` (paths relative to it) that are neither a registry file nor the
+/// marker. A writer that runs against a state home must leave this empty.
+#[cfg(test)]
+pub(crate) fn unregistered_files(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(dir)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let known = rel == MARKER || StateFile::ALL.iter().any(|f| f.name() == rel);
+            if !known {
+                out.push(rel);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;
