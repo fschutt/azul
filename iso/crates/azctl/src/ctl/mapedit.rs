@@ -1531,8 +1531,10 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
     } else {
         gate::check(published.as_ref(), &d.map, &ev, &d.serials)
     };
+    // apply's own reading: a drain no server reported on counts as unsettled
+    let drained = map::drained_out(published.as_ref(), &d.map);
     let unsettled = match &published {
-        Some(base) => map::unsettled(ctl, base).await?,
+        Some(base) => map::settling(ctl, base).await?.for_change(&drained),
         None => Vec::new(),
     };
     let mut p = preview(

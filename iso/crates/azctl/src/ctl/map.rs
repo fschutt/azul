@@ -1209,9 +1209,37 @@ pub fn heard_recently(r: &BTreeMap<String, String>, fresh: Secs) -> bool {
     Heard::new(db_now, num("received_at"), num("reported_at")).within(fresh)
 }
 
+/// What the servers' heartbeats say about the published epochs ([`settling`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settling {
+    /// The published epochs above the lowest one the servers heard from settled under.
+    pub epochs: Vec<u64>,
+    /// No server of the map reported within `SETTLED_FRESH_SECS`: the newest published epoch,
+    /// whose settling nobody vouches for.
+    pub unheard: Option<u64>,
+}
+
+impl Settling {
+    /// The unsettled epochs [`settle_wait`] weighs for a change that takes `drained_out` disks
+    /// out. A move does not wait for servers that are all gone, but a drain nobody reported on
+    /// may not have copied anything away: then the newest epoch counts as unsettled, and the
+    /// draining disk stays in (TESTREVIEW27 map_tests.rs:229).
+    pub fn for_change(&self, drained_out: &[DiskId]) -> Vec<u64> {
+        match self.unheard {
+            Some(newest) if !drained_out.is_empty() => vec![newest],
+            _ => self.epochs.clone(),
+        }
+    }
+}
+
 /// The cluster's published epochs above the lowest one its live servers settled under, from the
 /// placement-group engines' reports in their heartbeats (`node_status.pg_health`).
 pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<u64>> {
+    Ok(settling(ctl, published).await?.epochs)
+}
+
+/// [`unsettled`], and whether any server of `published` was heard at all.
+pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settling> {
     let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let settled: Vec<Option<u64>> = rows
@@ -1237,7 +1265,13 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
         .iter()
         .filter_map(|r| r.get("epoch").and_then(|v| v.parse::<u64>().ok()))
         .collect();
-    Ok(unsettled_epochs(&epochs, &settled))
+    let unheard = settled
+        .is_empty()
+        .then(|| epochs.iter().copied().max().unwrap_or(published.epoch).max(published.epoch));
+    Ok(Settling {
+        epochs: unsettled_epochs(&epochs, &settled),
+        unheard,
+    })
 }
 
 /// Where `map apply` keeps a copy of every epoch it published from this computer: a control
@@ -1466,10 +1500,12 @@ pub async fn apply(
     let moves = plan.plan.as_ref().is_some_and(|p| p.moved > 0);
     let drained = drained_out(published.as_ref(), &d.map);
     if let (true, Some(base)) = (moves || !drained.is_empty(), published.as_ref()) {
-        let waiting = unsettled(ctl, base).await?;
-        if let Some(waiting) = settle_wait(moves, &drained, &waiting) {
+        let heard = settling(ctl, base).await?;
+        if let Some(waiting) = settle_wait(moves, &drained, &heard.for_change(&drained)) {
             let why = if drained.is_empty() {
                 String::new()
+            } else if heard.unheard.is_some() {
+                format!(" (no server of the map reported in the last {} minutes, so nothing shows the drain of disks {drained:?} copied their shards away: out now, they would stop serving them)", SETTLED_FRESH_SECS / 60)
             } else {
                 format!(" (disks {drained:?} still drain: out now, they would stop serving shards not copied away yet)")
             };

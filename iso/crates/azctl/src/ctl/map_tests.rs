@@ -312,6 +312,90 @@ fn a_draft_that_drops_a_disk_or_burns_in_one_with_data_is_never_signed() {
     assert_eq!(drained.error, None, "{:?}", drained.warnings);
 }
 
+/// TESTREVIEW27 (map_tests.rs:229, :190), through `map apply` on the stand-in database: a
+/// draining disk goes out only once the servers' heartbeats show its drain's epoch settled.
+/// With no server heard (no heartbeat, or only stale ones) nothing shows the drain copied
+/// anything away, so apply refuses; a fresh heartbeat settled below the drain's epoch is refused;
+/// settled at it, the plan goes through. Before, no fresh heartbeat counted as "nothing unsettled"
+/// and the draining disk went out unchecked.
+#[test]
+fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (key, _) = map::key_init(&ctl, "trial").await.unwrap();
+        let seed = Seed([7; 32]);
+        let mut d = draft_with_server(&seed);
+        let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+        map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+        for k in d.map.disks.iter_mut() {
+            k.state = DiskState::In;
+        }
+        let first = d.map.clone();
+        map::publish(&ctl, &key.sign(&first).unwrap()).await.unwrap();
+        let disk = first.disks[2].id;
+        let mut draining = first.successor(T0);
+        map::set_disk_state(&mut draining, disk, DiskState::Draining).unwrap();
+        map::publish(&ctl, &key.sign(&draining).unwrap()).await.unwrap();
+        let mut out = Draft::on(Some(&draining), "eu1", T0);
+        map::set_disk_state(&mut out.map, disk, DiskState::Out).unwrap();
+        map::save_draft("trial", &out).unwrap();
+        let apply = || {
+            let ctl = &ctl;
+            async move {
+                map::apply(ctl, "trial", "eu1", map::DEFAULT_LINK_BYTES_PER_SEC, true, true, false, None)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            }
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let drain_epoch = draining.epoch;
+        let beat = |reported_at: i64, settled: u64| {
+            let ctl = &ctl;
+            async move {
+                let health = azlin_proto::pghealth::PgHealth {
+                    epoch: Some(drain_epoch),
+                    settled_epoch: Some(settled),
+                    ..Default::default()
+                };
+                ctl.client
+                    .execute(
+                        "insert or replace into node_status(node_id, reported_at, map_epoch, pg_health) values(7, ?, ?, ?)",
+                        azlin_proto::args![reported_at, drain_epoch, serde_json::to_string(&health).unwrap()],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        // no server heard at all
+        let why = apply().await.expect_err("a drain nobody reported on went out");
+        assert!(why.contains("no server of the map reported"), "{why}");
+        assert!(why.contains(&format!("[{disk}]")), "{why}");
+        // heard, but settled only under the epoch before the drain
+        beat(now, first.epoch).await;
+        let why = apply().await.expect_err("an unsettled drain went out");
+        assert!(why.contains(&format!("epochs [{drain_epoch}] are unsettled")), "{why}");
+        // settled under the drain's epoch: the plan goes through
+        beat(now, drain_epoch).await;
+        apply().await.expect("a settled drain goes out");
+        // the same report, but stale: nobody vouches for it any more
+        beat(now - 3_600, drain_epoch).await;
+        let why = apply().await.expect_err("a stale report let the disk out");
+        assert!(why.contains("no server of the map reported"), "{why}");
+        let n = ctl
+            .client
+            .query("select count(*) as n from cluster_maps", vec![])
+            .await
+            .unwrap();
+        assert_eq!(n.first().map(|r| r.i64("n")), Some(2), "a dry run publishes nothing");
+    });
+}
+
 #[test]
 fn a_replaced_disk_drains_and_its_successor_starts_burn_in() {
     let seed = Seed([4; 32]);
