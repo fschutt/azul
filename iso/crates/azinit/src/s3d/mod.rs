@@ -2048,8 +2048,6 @@ fn is_mount_point(p: &std::path::Path) -> bool {
     }
 }
 
-/// The node's state home: the disk that holds its metadata (`meta/`'s parent: the SSD, or the data
-/// disk whose `meta/` is the group's), placed by what the disks hold (`placed::meta_paths`).
 /// The control and map state files that exist but did not read or decode (K5-6).
 pub(crate) fn state_unreadable(control: &Control) -> Vec<String> {
     let mut out = control.unreadable_state();
@@ -2059,6 +2057,8 @@ pub(crate) fn state_unreadable(control: &Control) -> Vec<String> {
     out
 }
 
+/// The node's state home: the disk that holds its metadata (`meta/`'s parent: the SSD, or the data
+/// disk whose `meta/` is the group's), placed by what the disks hold (`placed::meta_paths`).
 fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<PathBuf> {
     meta.dir
         .parent()

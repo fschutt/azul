@@ -3054,10 +3054,6 @@ mod tests {
         assert!(s.settle(Duration::from_millis(60)).await);
     }
 
-    /// The leader records what each read-only bucket stored when it turned read-only, once, and
-    /// drops the record when the bucket takes writes again: an owner's index commits on the drive
-    /// may go INDEX_ALLOWANCE past that (s3 auth `index_commit`). A bucket of another cluster, a
-    /// deleted one or one whose usage it cannot read is left alone.
     /// K5-2: the heartbeat's missing pieces come from meta.db. When the count does not read, the
     /// report is MISSING_UNKNOWN (-1) with the reason, never 0: before the fix
     /// `missing_count(..).unwrap_or(0)` reported 0, the pieces-missing and repair-stuck pages
@@ -3088,6 +3084,10 @@ mod tests {
         );
     }
 
+    /// The leader records what each read-only bucket stored when it turned read-only, once, and
+    /// drops the record when the bucket takes writes again: an owner's index commits on the drive
+    /// may go INDEX_ALLOWANCE past that (s3 auth `index_commit`). A bucket of another cluster, a
+    /// deleted one or one whose usage it cannot read is left alone.
     #[test]
     fn the_leader_records_a_read_only_bucket_s_bytes_once_and_drops_them_when_it_writes_again() {
         use azlin_proto::control::{Bucket, ReadOnlyWhy};

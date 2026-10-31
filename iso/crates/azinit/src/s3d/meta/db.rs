@@ -1849,9 +1849,9 @@ impl MetaDb {
         Ok(Some(false))
     }
 
-    ///
-    /// Failed when meta.db does not read, never 0 (K5-2: a 0 silenced the pieces-missing and
-    /// repair-stuck pages and opened the rollout gate).
+    /// The missing pieces of `slot` (of every slot for none). Failed when meta.db does not read,
+    /// never 0 (K5-2: a 0 silenced the pieces-missing and repair-stuck pages and opened the
+    /// rollout gate).
     pub fn missing_count(&self, slot: Option<u32>) -> Read<i64> {
         Read::total(match slot {
             Some(s) => self.conn.query_row(
