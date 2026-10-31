@@ -444,11 +444,14 @@ fn digest(db: &MetaDb, resp: &RaftResponse) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// C06: every variant's apply to the starting state gives its pinned digest. A missing line is
-/// printed for pinning (the first run after RAFT27); a changed one names the variant whose apply
-/// changed meaning.
+/// C06: every variant's apply to the starting state gives its pinned digest. A changed one names
+/// the variant whose apply changed meaning, and is never rewritten. A missing line (a new
+/// variant) is computed here: the test prints it, and `UPDATE_PINS=1` appends it (ARCH27 RF12:
+/// the lines were to be pasted by hand from the first run's output).
 #[test]
-fn c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
+fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
+    // UPDATE_PINS where CI runs fails here, whether or not the pin holds
+    let updating = azlin_proto::pins::updating();
     let examples = examples();
     let mut seen: Vec<usize> = examples.iter().map(|(_, r)| variant_index(r)).collect();
     seen.sort_unstable();
@@ -484,11 +487,26 @@ fn c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
          higher protocol):\n{}",
         changed.join("\n")
     );
-    assert!(
-        missing.is_empty(),
-        "C06: pin these lines in meta/raft_apply_golden.txt:\n{}",
-        missing.join("\n")
-    );
+    if !missing.is_empty() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/s3d/meta/raft_apply_golden.txt");
+        assert!(
+            updating,
+            "C06: these variants have no line in meta/raft_apply_golden.txt; the lines, computed here (regenerate: {}):\n{}",
+            azlin_proto::pins::REGENERATE,
+            missing.join("\n")
+        );
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        for l in &missing {
+            text.push_str(l);
+            text.push('\n');
+        }
+        azlin_proto::pins::file(&path, &text);
+        return;
+    }
     assert_eq!(golden.len(), examples.len(), "one line per variant");
 }
 

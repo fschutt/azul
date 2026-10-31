@@ -2,6 +2,7 @@
 # and of every table of meta.db after it applied to the same starting state
 # (db_apply_golden_tests.rs). A variant's apply never changes meaning: replicas of two releases
 # would apply it differently. A changed apply is a new variant with a higher protocol.
-# The lines below are printed by the test when they are missing (RAFT27 left them for the first
-# full test run to print; paste them here once, then they hold).
+# Never written by hand: the test prints a missing line, and `UPDATE_PINS=1 cargo test --workspace
+# --features azctl/dev,azinit/dev -- rf12_pin_` appends it (ARCH27 RF12); a pinned line is never
+# rewritten.
 # name blake3
