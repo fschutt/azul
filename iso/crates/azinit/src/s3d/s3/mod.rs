@@ -130,6 +130,8 @@ pub fn s3_config() -> s3s::config::S3Config {
     c.presigned_url_max_skew_time_secs = 900;
     c.presigned_url_max_expires_secs = 7 * 86_400;
     c.unsigned_amz_header_allowlist = Vec::new();
+    // a node serves S3 only: s3s also takes a signature scoped to `sts` by default
+    c.sig_v4_allowed_services = vec!["s3".to_string()];
     c
 }
 
@@ -1611,9 +1613,8 @@ impl S3 for AzlinS3 {
                 // (a statement that under-counts them would let the drive move to a tier its
                 // trash and versions do not fit)
                 let retained = self.node.sm.lock().retained(&bucket).ok();
-                let proof = retained.map(|r| {
-                    usage_proof(node_id, &bucket, held, r, &self.node.cfg.seed, now)
-                });
+                let proof = retained
+                    .map(|r| usage_proof(node_id, &bucket, held, r, &self.node.cfg.seed, now));
                 let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
                 (held, quota, proof)
             }

@@ -40,6 +40,69 @@ async fn a_presigned_link_with_an_encoded_signature_name_is_still_a_presigned_li
     );
 }
 
+/// TESTREVIEW27 (front_tests.rs:23): a presigned link past its X-Amz-Expires, one valid longer
+/// than 7 days and one whose credential scope names another service than S3 are refused before
+/// the store; the same link within its time and for S3 is taken (the control).
+#[tokio::test]
+async fn a_presigned_link_past_its_time_longer_than_a_week_or_for_another_service_is_refused() {
+    let (svc, seen) = front(super::s3_config());
+    let path = format!("/{BUCKET}/photo.jpg");
+    let date = now_amz();
+    let ok = send(
+        &svc,
+        plain("GET", &presigned("GET", &path, &date, 600, "s3")),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "the control: {ok:?}");
+    let reached = seen.all().len();
+    // signed twenty minutes ago for ten
+    let old = azlin_proto::time::amz_date(crate::util::now() - 1_200);
+    let a = send(
+        &svc,
+        plain("GET", &presigned("GET", &path, &old, 600, "s3")),
+    )
+    .await;
+    assert_eq!(a.status, 403, "{a:?}");
+    assert!(
+        a.body.contains("AccessDenied") && a.body.contains("Request has expired"),
+        "{a:?}"
+    );
+    // a week and a second
+    let a = send(
+        &svc,
+        plain("GET", &presigned("GET", &path, &date, 604_801, "s3")),
+    )
+    .await;
+    assert!(a.status >= 400, "{a:?}");
+    assert!(
+        a.body.contains("AuthorizationQueryParametersError"),
+        "{a:?}"
+    );
+    // exactly a week is a link like any other
+    let week = send(
+        &svc,
+        plain("GET", &presigned("GET", &path, &date, 604_800, "s3")),
+    )
+    .await;
+    assert_eq!(week.status, 200, "{week:?}");
+    // a credential scope for STS: this node serves S3 only
+    let a = send(
+        &svc,
+        plain("GET", &presigned("GET", &path, &date, 600, "sts")),
+    )
+    .await;
+    assert!(a.status >= 400, "{a:?}");
+    assert!(a.body.contains("NotImplemented"), "{a:?}");
+    let access = |all: &[String]| all.iter().filter(|s| s.starts_with("access")).count();
+    assert_eq!(
+        access(&seen.all()),
+        2,
+        "only the control and the week reached access ({reached} before): {:?}",
+        seen.all()
+    );
+    assert_eq!(super::s3_config().sig_v4_allowed_services, ["s3"]);
+}
+
 #[tokio::test]
 async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
     use std::time::Duration;
