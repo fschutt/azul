@@ -1541,3 +1541,37 @@ fn a_damaged_pg_engine_file_starts_over_and_an_old_one_keeps_its_pause() {
         "the next change did not write a good file"
     );
 }
+
+/// K4-8, driven through the pg loop's own decision (test review 4): before the disk monitor's first
+/// good look nothing is proposed, not even an empty advice (it would replace this server's advice
+/// in the group); after it the first advice goes, then only a change or the daily repeat.
+#[test]
+fn k4_8_no_drain_advice_goes_before_the_disks_first_look() {
+    let start = crate::s3d::startup::Startup::default();
+    start.placed_decided();
+    start.overlay_seen();
+    let none = BTreeSet::new();
+    let some: BTreeSet<DiskId> = [4].into_iter().collect();
+    assert!(
+        !drain_advice_due(&start, &none, None, NOW),
+        "an empty advice before the look"
+    );
+    assert!(!drain_advice_due(&start, &some, None, NOW));
+    start.disks_seen();
+    assert!(
+        drain_advice_due(&start, &none, None, NOW),
+        "the first advice after the look"
+    );
+    let sent = (some.clone(), NOW);
+    assert!(!drain_advice_due(&start, &some, Some(&sent), NOW + 60));
+    assert!(
+        drain_advice_due(&start, &none, Some(&sent), NOW + 60),
+        "a change"
+    );
+    assert!(drain_advice_due(
+        &start,
+        &some,
+        Some(&sent),
+        NOW + DRAIN_ADVICE_AGAIN_SECS
+    ));
+}

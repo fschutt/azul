@@ -602,6 +602,23 @@ where
     false
 }
 
+/// Where a body goes: the placed storage when it is open (`Some`), the block path (`None`) only
+/// once the start decided this server has none, and before that nowhere: 503 (K4-7: a write in the
+/// first minute landed in the v1 layout outside the placement). [`write_body`]'s first step, and
+/// the seam its tests drive.
+pub fn write_route<'a>(
+    startup: &super::startup::Startup,
+    placed: Option<&'a Arc<PlacedCtx>>,
+) -> Result<Option<&'a Arc<PlacedCtx>>, NodeError> {
+    match placed {
+        Some(ctx) => Ok(Some(ctx)),
+        None if startup.block_path_decided() => Ok(None),
+        None => Err(NodeError::Unavailable(
+            "the node is starting: its shard disks are not open yet".into(),
+        )),
+    }
+}
+
 /// Writes a request body: placed when this server runs placed storage, else through the block
 /// path. A placed write opens its session first (holding `declared` bytes against `quota`, or
 /// against `share`'s cap for a share's write, less the object `replaces` names when it commits),
@@ -620,14 +637,7 @@ pub async fn write_body<S>(
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
 {
-    let Some(ctx) = node.placed.get() else {
-        // K4-7: the block path only once the start decided this server has no placed storage;
-        // before, a write in the first minute landed in the v1 layout outside the placement
-        if !node.startup.block_path_decided() {
-            return Err(NodeError::Unavailable(
-                "the node is starting: its shard disks are not open yet".into(),
-            ));
-        }
+    let Some(ctx) = write_route(&node.startup, node.placed.get())? else {
         let (chunks, md5, sha256, size) = super::datapath::write_body(node, body, max_size).await?;
         return Ok(BodyWritten {
             chunks,

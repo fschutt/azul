@@ -722,3 +722,21 @@ async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
     assert!(!end_session([5; 16], lost, || std::future::ready(true), 6).await);
     assert_eq!(tries.get(), 6);
 }
+
+/// K4-7 through write_body's own first step (test review 4): before the start decided the placed
+/// storage, a write is refused with 503 (`Unavailable`) and goes nowhere; once decided without
+/// placed storage it takes the block path.
+#[test]
+fn k4_7_a_write_before_the_placed_decision_is_refused_and_writes_nothing() {
+    let start = crate::s3d::startup::Startup::default();
+    let refused = write_route(&start, None);
+    assert!(
+        matches!(refused, Err(NodeError::Unavailable(_))),
+        "a write before the decision went somewhere"
+    );
+    start.placed_decided();
+    assert!(
+        matches!(write_route(&start, None), Ok(None)),
+        "the block path once decided"
+    );
+}

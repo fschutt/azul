@@ -194,32 +194,28 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle:?} is not there"))
     }
 
-    /// Test review 3: the stages were tested as flags only; deleting the call sites that consult
-    /// them left every test green. No unit test builds a whole Node (TLS, control plane, stores), so
-    /// these check the call sites themselves, each against the step it must come before:
-    /// - write_body takes the block path only after `block_path_decided()` (K4-7: a PUT at
-    ///   `Loaded` answers 503, nothing lands in the v1 layout);
-    /// - the readiness `/health` and `ping.ready` follow carries `not_serving()`;
-    /// - pg::run waits for `observed()` before its first DrainAdvice and its first pass, and
-    ///   proposes the advice only after `disks_looked()` (K4-8);
-    /// - the disk monitor says it looked only after a look that listed the disks.
+    /// The call sites, as an extra to the tests that drive them (`write_route`'s
+    /// `k4_7_a_write_before_the_placed_decision_is_refused_and_writes_nothing`, `readiness_of`'s
+    /// `a_node_before_its_start_stage_is_not_ready`, `drain_advice_due`'s
+    /// `k4_8_no_drain_advice_goes_before_the_disks_first_look`, `note_look`'s
+    /// `a_failed_first_disk_look_does_not_release_the_drain_advice`): each seam is what its loop or
+    /// handler calls, before the step it holds, so deleting the call fails here.
     #[test]
     fn the_start_stages_are_consulted_before_the_steps_they_hold() {
         let placed = include_str!("placed.rs");
         let body = fn_text(placed, "write_body");
         assert!(
-            at(body, "node.startup.block_path_decided()")
+            at(body, "write_route(&node.startup, node.placed.get())")
                 < at(body, "super::datapath::write_body("),
             "write_body takes the block path before the placed decision"
         );
-        assert!(
-            body.contains("NodeError::Unavailable"),
-            "the refusal is a 503"
-        );
         let node = include_str!("mod.rs");
-        let ready = fn_text(node, "readiness");
         assert!(
-            ready.contains("starting: self.startup.not_serving()"),
+            fn_text(node, "readiness").contains("readiness_of("),
+            "the node's readiness is built elsewhere"
+        );
+        assert!(
+            fn_text(node, "readiness_of").contains("starting: startup.not_serving()"),
             "the readiness ignores the start"
         );
         let pg = include_str!("pg/mod.rs");
@@ -231,16 +227,19 @@ mod tests {
         );
         assert!(waits < at(run, ".pass("), "a pass before the start");
         assert!(
-            at(run, "node.startup.disks_looked()") < at(run, "RaftRequest::DrainAdvice"),
+            at(run, "drain_advice_due(&node.startup") < at(run, "RaftRequest::DrainAdvice"),
             "advice before the disks' first look"
         );
         let life = include_str!("disklife.rs");
         let looks = fn_text(life, "run");
-        assert_eq!(
-            looks.matches("node.startup.disks_seen()").count(),
-            1,
-            "a look that failed counts as a look"
+        assert!(
+            at(looks, "look(&node, disks).await")
+                < at(looks, "note_look(&node.startup, listed.is_some())"),
+            "the look is told before it ran"
         );
-        assert!(at(looks, "look(&node, &disks).await") < at(looks, "node.startup.disks_seen()"));
+        assert!(
+            !looks.contains("disks_seen()"),
+            "a look told around note_look"
+        );
     }
 }

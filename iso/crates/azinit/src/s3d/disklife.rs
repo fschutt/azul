@@ -941,12 +941,13 @@ pub async fn run(node: Arc<Node>) {
     };
     loop {
         let n = node.clone();
-        if let Some(disks) = blocking(move || data_disks(&n)).await {
-            look(&node, &disks).await;
-            // the drain advice waits for this (K4-8); a look that could not list the disks is no
-            // look: the advice the group holds for this server stays
-            node.startup.disks_seen();
-            upload_records(&node, &disks).await;
+        let listed = blocking(move || data_disks(&n)).await;
+        if let Some(disks) = &listed {
+            look(&node, disks).await;
+        }
+        note_look(&node.startup, listed.is_some());
+        if let Some(disks) = &listed {
+            upload_records(&node, disks).await;
         }
         // a burn-in that ended sends its record now; a test that changed a disk's readings asks
         // for the next look now (`/admin/fault` smart_report_now); otherwise the beat holds
@@ -957,6 +958,15 @@ pub async fn run(node: Arc<Node>) {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => waited += 1,
             }
         }
+    }
+}
+
+/// Tells the start how a look went: the drain advice waits for the first one that listed the disks
+/// (K4-8). A look that could not list them is no look: the advice the group holds for this server
+/// stays.
+fn note_look(startup: &super::startup::Startup, listed: bool) {
+    if listed {
+        startup.disks_seen();
     }
 }
 

@@ -576,3 +576,17 @@ fn a_disk_holding_the_metadata_group_is_burned_in_but_never_offered_for_pulling(
     // a disk without a shard directory wipes to nothing
     remove_shard_dir(&data2).unwrap();
 }
+
+/// Test review 3/4: a disk look that could not list the disks still counted as the first look, and
+/// the first drain advice then went out empty (K4-8). Driven through the monitor's own step.
+#[test]
+fn a_failed_first_disk_look_does_not_release_the_drain_advice() {
+    let start = crate::s3d::startup::Startup::default();
+    note_look(&start, false);
+    assert!(
+        !start.disks_looked(),
+        "a failed look released the drain advice"
+    );
+    note_look(&start, true);
+    assert!(start.disks_looked());
+}

@@ -872,23 +872,53 @@ impl Node {
     }
 
     fn readiness(&self) -> Readiness {
-        let m = self.raft.metrics();
-        Readiness {
-            removed: self.control.removed(),
-            loaded: self.control.is_loaded(),
-            draining: self.draining.load(Ordering::Relaxed),
-            // a core a storage failure stopped keeps its last leader in the metrics: not ready
-            // until it runs again (R04)
-            leader: raft_leader_ok(&m),
-            caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
-                (Some(l), Some(a)) => a.index + 64 >= l,
-                (None, _) => true,
-                _ => false,
+        readiness_of(
+            &self.raft.metrics(),
+            ControlState {
+                removed: self.control.removed(),
+                loaded: self.control.is_loaded(),
+                fresh: self.control.is_fresh(),
             },
-            fresh: self.control.is_fresh(),
-            auditing: self.repair.audit.gating(),
-            starting: self.startup.not_serving(),
-        }
+            self.draining.load(Ordering::Relaxed),
+            &self.repair.audit,
+            &self.startup,
+        )
+    }
+}
+
+/// What the control plane says for the readiness.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ControlState {
+    pub removed: bool,
+    pub loaded: bool,
+    pub fresh: bool,
+}
+
+/// The node's readiness from its parts ([`Node::readiness`], `/health`, `ping.ready`): the Raft
+/// metrics, the control plane, draining, the newcomer's audit and the start (a seam the tests
+/// drive with a start at each stage).
+pub fn readiness_of(
+    m: &raft::Metrics,
+    control: ControlState,
+    draining: bool,
+    audit: &repair::AuditState,
+    startup: &startup::Startup,
+) -> Readiness {
+    Readiness {
+        removed: control.removed,
+        loaded: control.loaded,
+        draining,
+        // a core a storage failure stopped keeps its last leader in the metrics: not ready
+        // until it runs again (R04)
+        leader: raft_leader_ok(m),
+        caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
+            (Some(l), Some(a)) => a.index + 64 >= l,
+            (None, _) => true,
+            _ => false,
+        },
+        fresh: control.fresh,
+        auditing: audit.gating(),
+        starting: startup.not_serving(),
     }
 }
 
@@ -3057,6 +3087,45 @@ mod tests {
         let plain = d.path().join("meta");
         std::fs::create_dir(&plain).unwrap();
         assert!(!is_mount_point(&plain));
+    }
+
+    /// Test review 4: `/health` is driven through the readiness the node builds (readiness_of, what
+    /// Node::readiness returns): with everything else up, a start before its stage does not serve,
+    /// with the stage's reason, and its background work goes on; once observed it serves.
+    #[test]
+    fn a_node_before_its_start_stage_is_not_ready() {
+        let mut m = raft::Metrics::new_initial(1);
+        m.current_leader = Some(1);
+        let control = ControlState {
+            removed: false,
+            loaded: true,
+            fresh: true,
+        };
+        let audit = repair::AuditState::default();
+        let start = startup::Startup::default();
+        let at_loaded = readiness_of(&m, control, false, &audit, &start);
+        assert_eq!(
+            at_loaded.serves(),
+            (
+                false,
+                "starting: the shard disks are not open yet".to_string()
+            )
+        );
+        assert!(
+            at_loaded.works().0,
+            "the background work waits for nothing of the start"
+        );
+        start.placed_decided();
+        let placed = readiness_of(&m, control, false, &audit, &start);
+        assert_eq!(
+            placed.serves(),
+            (
+                false,
+                "starting: the cluster's liveness is not in yet".to_string()
+            )
+        );
+        start.overlay_seen();
+        assert!(readiness_of(&m, control, false, &audit, &start).serves().0);
     }
 
     /// R04: a core a storage failure stopped keeps its last leader in the metrics; `/health`

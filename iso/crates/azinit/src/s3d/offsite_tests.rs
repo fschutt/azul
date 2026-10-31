@@ -2403,12 +2403,11 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
         },
         ..CopyState::default()
     });
-    o.stopped_copying();
-    let own = o.copy.lock().unwrap().clone();
-    assert_eq!(own, None, "the stale state stayed");
-    let seen = copier_state(own, &c, true)
-        .await
-        .expect("the copy's cursor");
+    // what the copier loop does on a turn where this server does not lead, and what the repair
+    // reads (test review 4: the call sites themselves, not the helper by hand)
+    assert!(!o.copier_turn(false));
+    assert_eq!(*o.copy.lock().unwrap(), None, "the stale state stayed");
+    let seen = o.repair_view(&c, true).await.expect("the copy's cursor");
     assert_eq!(seen.cursor.version, 90);
     let set_aside: Vec<u64> = seen.unreadable.iter().map(|a| a.version).collect();
     assert_eq!(
@@ -2416,6 +2415,10 @@ async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy()
         Some(Outcome::Gone),
         "a chunk only the set-aside version holds read as not yet"
     );
+    // a server that copies keeps its own state through its turn, and the repair reads it
+    *o.copy.lock().unwrap() = Some(newer.clone());
+    assert!(o.copier_turn(true));
+    assert_eq!(o.repair_view(&c, true).await, Some(newer));
 }
 
 /// R15 (TESTREVIEW27): two POST /admin/offsite/restore at once both started a restore. The

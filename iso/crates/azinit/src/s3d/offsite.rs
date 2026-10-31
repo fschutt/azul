@@ -1911,6 +1911,23 @@ impl Offsite {
         }
     }
 
+    /// The copier loop's turn: whether this server copies now (`may_run`, [`copier_may_run`]). One
+    /// that does not drops its copier's state ([`Offsite::stopped_copying`]): what it last saw is no
+    /// longer where the copy stands (test review 3).
+    pub fn copier_turn(&self, may_run: bool) -> bool {
+        if !may_run {
+            self.stopped_copying();
+        }
+        may_run
+    }
+
+    /// Where the group's copier stands for the repair of lost chunks ([`repair_lost`]): this
+    /// server's copier's state while it copies, else the copier's cursor in the copy (`dav`).
+    pub async fn repair_view(&self, dav: &DavClient, needed: bool) -> Option<CopyState> {
+        let own = self.copy.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        copier_state(own, dav, needed).await
+    }
+
     /// This server no longer copies (it does not lead, drains or was fenced): its copier's state,
     /// stale from now on, is dropped, so [`copier_state`] reads where the copier stands from the
     /// copy instead of going on from an older cursor (set-aside chunks would read "not yet" again,
@@ -2064,16 +2081,14 @@ pub async fn copier_loop(node: Arc<Node>) {
         tokio::time::sleep(pause).await;
         pause = IDLE;
         let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
-        if !copier_may_run(
+        let may_run = copier_may_run(
             draining,
             node.raft.is_leader().await,
             node.control.removed(),
-        ) {
-            // another server copies; its cursor is in the copy when this one leads again. What this
-            // server's copier last saw is no longer where the copy stands: the repair reads the
-            // copier's cursor from the copy instead (test review 3)
+        );
+        if !node.offsite.copier_turn(may_run) {
+            // another server copies; its cursor is in the copy when this one leads again
             st = None;
-            node.offsite.stopped_copying();
             continue;
         }
         let t = now();
@@ -2456,13 +2471,7 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
     // this server's copier's state when it copies, else the copier's in the copy (K4-6: every
     // other server, and the leader before its first round, classed the set-aside versions' chunks
     // "not yet" instead of gone, and they took the lost slots of every pass)
-    let own = node
-        .offsite
-        .copy
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    let copier = copier_state(own, &dav, !lost.is_empty()).await;
+    let copier = node.offsite.repair_view(&dav, !lost.is_empty()).await;
     let (copied_through, set_aside): (u64, Vec<u64>) = copier
         .as_ref()
         .map(|c| {

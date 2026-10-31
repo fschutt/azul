@@ -1209,12 +1209,7 @@ pub async fn run(node: Arc<Node>) {
         // acts for move off an advised disk too; a group not reading the entry yet (protocol 3:
         // a release before it) keeps the advice local until every member runs one.
         let advised = node.disklife.drain_advised();
-        // only after the disk monitor's first good look: a report replaces this server's advice
-        // in the group, and an empty one before the look withdrew it cluster-wide (K4-8)
-        let due = node.startup.disks_looked()
-            && advice_sent.as_ref().is_none_or(|(sent, at)| {
-                *sent != advised || t.saturating_sub(*at) >= DRAIN_ADVICE_AGAIN_SECS
-            });
+        let due = drain_advice_due(&node.startup, &advised, advice_sent.as_ref(), t);
         if due {
             let req = azlin_proto::raft::RaftRequest::DrainAdvice {
                 reporter: me,
@@ -1246,6 +1241,22 @@ pub async fn run(node: Arc<Node>) {
             }
         }
     }
+}
+
+/// Whether this server's drain advice (`advised`) goes to the group at `now`, the last one sent
+/// being `sent` (with when): only after the disk monitor's first good look, since a report replaces
+/// this server's advice in the group and an empty one before the look withdrew it cluster-wide
+/// (K4-8); then when it changed, and every [`DRAIN_ADVICE_AGAIN_SECS`] anyway.
+pub(crate) fn drain_advice_due(
+    startup: &crate::s3d::startup::Startup,
+    advised: &BTreeSet<DiskId>,
+    sent: Option<&(BTreeSet<DiskId>, i64)>,
+    now: i64,
+) -> bool {
+    startup.disks_looked()
+        && sent.is_none_or(|(was, at)| {
+            was != advised || now.saturating_sub(*at) >= DRAIN_ADVICE_AGAIN_SECS
+        })
 }
 
 /// How often every shard disk is probed.
