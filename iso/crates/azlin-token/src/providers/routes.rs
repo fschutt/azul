@@ -1488,9 +1488,6 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
     method.is_some_and(|m| m.family == azul_pay_methods::Family::BankDebit)
 }
 
-/// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its
-/// free month and books each month when it is paid. A payment side refusal (a stopped mandate)
-/// is the outcome, not an error the provider should retry.
 /// The states of a checkout that closed without its money: a payment arriving for one is booked
 /// as late ([`book_late_payment`]).
 const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
@@ -1546,6 +1543,9 @@ async fn book_late_payment<H: HttpPost>(
     Ok("paid late")
 }
 
+/// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its
+/// free month and books each month when it is paid. A payment side refusal (a stopped mandate)
+/// is the outcome, not an error the provider should retry.
 async fn authorize<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
