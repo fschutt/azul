@@ -35,16 +35,33 @@ fn now() -> i64 {
 }
 
 /// What `POST /v1/drives` answers: everything AzDrive stores (`drives.json`, the keyring, the node list).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Its `Debug` shows the drive, never the credentials or the drive token (ARCH27 RF10).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DriveBundle {
     pub drive: serde_json::Value,
+    /// The S3 credentials as the token server answered them (the secret key, the session token).
     pub credentials: serde_json::Value,
     #[serde(default)]
     pub failover: serde_json::Value,
     #[serde(default)]
     pub nodes: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub drive_token: String,
+    /// The drive's refresh token: a [`Secret`](azlin_proto::Secret).
+    #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
+    pub drive_token: azlin_proto::Secret<String>,
+}
+
+/// The credentials are JSON as the token server sent them (no `Secret` holds a `Value`): this
+/// `Debug` names the drive and leaves them out.
+impl std::fmt::Debug for DriveBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriveBundle")
+            .field("drive", &self.drive)
+            .field("credentials", &"<redacted>")
+            .field("failover", &self.failover)
+            .field("nodes", &self.nodes.len())
+            .field("drive_token", &self.drive_token)
+            .finish()
+    }
 }
 
 impl DriveBundle {
@@ -600,7 +617,7 @@ mod tests {
         let refreshed = TokenServer::new(&base).refresh("d_x", "dt_old").await;
         let line = server.await.unwrap();
         let b = refreshed.unwrap_or_else(|e| panic!("refresh via {line:?}: {e}"));
-        assert_eq!(b.drive_token, "dt_new");
+        assert_eq!(b.drive_token.expose(), "dt_new");
     }
 
     #[test]
@@ -613,6 +630,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(b.drive_id(), "d_1");
+        // ARCH27 RF10 (PATTERN azlin-client lib.rs:38-47): the derived Debug printed the secret
+        // key, the session token and the drive token
+        let shown = format!("{b:?}");
+        assert!(
+            !shown.contains("\"s\"") && !shown.contains("\"t\""),
+            "{shown}"
+        );
+        assert!(!shown.contains("\"x\""), "the drive token: {shown}");
+        assert!(shown.contains("d_1"), "{shown}");
         assert_eq!(b.bucket(), "d-1");
         assert_eq!(b.endpoint(), "http://127.0.0.1:9000");
         assert_eq!(b.node_urls(), vec!["http://127.0.0.1:9001".to_string()]);

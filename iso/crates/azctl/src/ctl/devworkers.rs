@@ -180,32 +180,33 @@ pub fn wrangler_version(path: &Path) -> Option<String> {
     version_in(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// What the stack hands the Workers: its addresses and its keys.
+/// What the stack hands the Workers: its addresses and its keys. The keys and tokens are
+/// [`Secret`](azlin_proto::Secret)s: `Debug` shows none of them (ARCH27 RF10).
 #[derive(Debug, Clone, Default)]
 pub struct Inputs {
     /// The control plane's database, over HTTP.
     pub control_url: String,
     /// The Workers' read-write token for it.
-    pub control_token: String,
+    pub control_token: azlin_proto::Secret<String>,
     /// The token server's own address (its pages and webhooks name it).
     pub token_url: String,
-    pub token_master: String,
+    pub token_master: azlin_proto::Secret<String>,
     /// The blind-RSA issuer keys per tier and year (JSON).
-    pub issuer_keys: String,
+    pub issuer_keys: azlin_proto::Secret<String>,
     pub issuer_year: i64,
     /// The dev provider's webhook secret (x-provider-signature).
-    pub webhook_secret: String,
+    pub webhook_secret: azlin_proto::Secret<String>,
     /// Cash by post: the codes' key and the placeholder address (JSON).
-    pub cash: Option<(String, String)>,
+    pub cash: Option<(azlin_proto::Secret<String>, String)>,
     /// The nodes' certificates: the ACME account key and the challenge zone's token.
-    pub acme: Option<(String, String)>,
+    pub acme: Option<(azlin_proto::Secret<String>, azlin_proto::Secret<String>)>,
     /// The payment sandbox's own keys (its `/_dev/keys`); none: no sandbox.
     pub sandbox_keys: Option<Value>,
     /// The test webhook the watcher pages.
     pub hook_url: String,
     /// The apps' database and AzMeet's token for it.
     pub apps_db_url: String,
-    pub apps_db_token: String,
+    pub apps_db_token: azlin_proto::Secret<String>,
 }
 
 /// A `.dev.vars` line with a literal value: single quotes, so JSON and keys pass as they are.
@@ -244,12 +245,12 @@ pub fn dev_vars(w: Worker, i: &Inputs) -> Result<String, String> {
     match w {
         Worker::Token => {
             dotenv(&mut out, "CONTROL_URL", &i.control_url)?;
-            dotenv(&mut out, "CONTROL_TOKEN", &i.control_token)?;
-            dotenv(&mut out, "TOKEN_MASTER", i.token_master.trim())?;
-            dotenv(&mut out, "ISSUER_KEYS", i.issuer_keys.trim())?;
-            dotenv(&mut out, "WEBHOOK_SECRET", i.webhook_secret.trim())?;
+            dotenv(&mut out, "CONTROL_TOKEN", i.control_token.expose())?;
+            dotenv(&mut out, "TOKEN_MASTER", i.token_master.expose().trim())?;
+            dotenv(&mut out, "ISSUER_KEYS", i.issuer_keys.expose().trim())?;
+            dotenv(&mut out, "WEBHOOK_SECRET", i.webhook_secret.expose().trim())?;
             if let Some((key, mail_to)) = &i.cash {
-                dotenv(&mut out, "CASH_KEY", key.trim())?;
+                dotenv(&mut out, "CASH_KEY", key.expose().trim())?;
                 dotenv(&mut out, "CASH_MAIL_TO", mail_to.trim())?;
             }
             for (id, k) in providers(i.sandbox_keys.as_ref()) {
@@ -267,14 +268,14 @@ pub fn dev_vars(w: Worker, i: &Inputs) -> Result<String, String> {
                 }
             }
             if let Some((account, zone)) = &i.acme {
-                dotenv(&mut out, "ACME_ACCOUNT_KEY", account.trim())?;
-                dotenv(&mut out, "CHALLENGE_ZONE_TOKEN", zone.trim())?;
+                dotenv(&mut out, "ACME_ACCOUNT_KEY", account.expose().trim())?;
+                dotenv(&mut out, "CHALLENGE_ZONE_TOKEN", zone.expose().trim())?;
             }
         }
         Worker::Watcher => {
             let hook = i.hook_url.trim_end_matches('/');
             dotenv(&mut out, "CONTROL_URL", &i.control_url)?;
-            dotenv(&mut out, "CONTROL_TOKEN", &i.control_token)?;
+            dotenv(&mut out, "CONTROL_TOKEN", i.control_token.expose())?;
             dotenv(
                 &mut out,
                 "DISCORD_WEBHOOK",
@@ -287,7 +288,7 @@ pub fn dev_vars(w: Worker, i: &Inputs) -> Result<String, String> {
         }
         Worker::Meet => {
             dotenv(&mut out, "LIBSQL_URL", &i.apps_db_url)?;
-            dotenv(&mut out, "LIBSQL_AUTH_TOKEN", &i.apps_db_token)?;
+            dotenv(&mut out, "LIBSQL_AUTH_TOKEN", i.apps_db_token.expose())?;
         }
     }
     Ok(out)

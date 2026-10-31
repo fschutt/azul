@@ -1402,7 +1402,7 @@ pub enum OverflowCmd {
         /// Default: the object-storage provider's `secret_key` from the secrets repo (keeps the
         /// secret off the command line); `-` reads it from stdin.
         #[arg(long)]
-        secret_key: Option<String>,
+        secret_key: Option<azlin_proto::Secret<String>>,
         /// The provider of type s3-compatible the flags fall back to (default: the environment's
         /// only object-storage provider).
         #[arg(long)]
@@ -2720,7 +2720,7 @@ pub enum ServerCmd {
         ipmi_user: Option<String>,
         /// `-` reads it from stdin; else AZLIN_IPMI_PASSWORD (what AzCtl sets).
         #[arg(long)]
-        ipmi_password: Option<String>,
+        ipmi_password: Option<azlin_proto::Secret<String>>,
         #[arg(long, default_value_t = 10)]
         link_gbit: u32,
         #[arg(long, default_value = "")]
@@ -2873,7 +2873,7 @@ pub enum BlockCmd {
         access_key: String,
         /// The secret key, or `-` to read it from stdin (keeps it off the command line).
         #[arg(long)]
-        secret_key: String,
+        secret_key: azlin_proto::Secret<String>,
     },
     /// Order servers at a provider that sells them through its API (§7.9): lists matching
     /// products, asks, orders.
@@ -3106,7 +3106,7 @@ pub enum NodeCmd {
         /// A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld
         /// tokens are minted by ctl.
         #[arg(long)]
-        token: Option<String>,
+        token: Option<azlin_proto::Secret<String>>,
         #[arg(long)]
         site: Option<String>,
         #[arg(long, value_parser = profiles::slug_parser())]
@@ -4236,7 +4236,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     secret_key,
                 } => {
                     live_guard(&cfg, &e, yes).await?;
-                    let secret_key = config::secret_arg(&secret_key, "--secret-key")?;
+                    let secret_key = config::secret_arg(secret_key.expose(), "--secret-key")?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
                     // only to a box key the keychain knows or a master signed (RCONTROL17 RC1)
@@ -4350,7 +4350,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     profile,
                 } => {
                     let token = token
-                        .map(|t| config::secret_arg(&t, "--token"))
+                        .map(|t| config::secret_arg(t.expose(), "--token"))
                         .transpose()?;
                     let b = ctl.block_by_name(&block).await?;
                     let key = ctl.block_key(&block)?;
@@ -7639,10 +7639,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ipmi_password = match ipmi_password {
-                        Some(v) => Some(config::secret_arg(&v, "the IPMI password")?),
+                        Some(v) => {
+                            Some(config::secret_arg(v.expose(), "the IPMI password")?.into())
+                        }
                         None => crate::ctx::var("AZLIN_IPMI_PASSWORD")
                             .ok()
-                            .filter(|v| !v.is_empty()),
+                            .filter(|v| !v.is_empty())
+                            .map(Into::into),
                     };
                     let spec = servers::AddSpec {
                         out_dir: out_dir.unwrap_or_else(|| golive::server_dir(&e, &name)),

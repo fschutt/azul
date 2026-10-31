@@ -248,10 +248,13 @@ pub struct DevNode {
     pub cluster: u16,
     pub admin: u16,
     pub dir: String,
-    pub admin_token: String,
+    /// The node's admin token: a [`Secret`](azlin_proto::Secret), written only to the dev state
+    /// file (ARCH27 RF10).
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub admin_token: azlin_proto::Secret<String>,
     /// A second admin token while `secrets rotate node-admin` runs (or an interrupted run left it).
-    #[serde(default)]
-    pub admin_token_next: Option<String>,
+    #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
+    pub admin_token_next: Option<azlin_proto::Secret<String>>,
     /// The proxy listener in front of this node's cluster port (`--fault-proxy`).
     #[serde(default)]
     pub proxy_port: Option<u16>,
@@ -1296,7 +1299,7 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
     let r = super::ops::dev_admin(nd)?
         .get(path)
         .timeout(Duration::from_secs(10))
-        .bearer_auth(&nd.admin_token)
+        .bearer_auth(nd.admin_token.expose())
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -1582,7 +1585,7 @@ pub async fn register_node(
         cluster: ports.cluster,
         admin: ports.admin,
         dir: ndir.to_string_lossy().to_string(),
-        admin_token: ctl.node_admin_token(&spec.name).unwrap_or_default(),
+        admin_token: ctl.node_admin_token(&spec.name).unwrap_or_default().into(),
         admin_token_next: None,
         proxy_port: spec.proxy_port,
     })
@@ -2677,7 +2680,7 @@ pub async fn status() -> anyhow::Result<DevStatusDoc> {
         let status = ep
             .get("/admin/status")
             .timeout(Duration::from_secs(3))
-            .bearer_auth(&nd.admin_token)
+            .bearer_auth(nd.admin_token.expose())
             .send()
             .await;
         let (admin, error) = match status {

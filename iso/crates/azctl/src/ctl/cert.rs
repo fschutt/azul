@@ -183,7 +183,7 @@ fn store_issued_failed<T>(
         domain,
         issued.not_after,
         &issued.chain_pem,
-        &issued.key_pem,
+        issued.key_pem.expose(),
     ) {
         Ok((cert, key)) => {
             p.did(format!(
@@ -931,7 +931,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         &signer,
         &blocks,
         &issued.chain_pem,
-        &issued.key_pem,
+        issued.key_pem.expose(),
         issued.not_after,
     )?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
@@ -1071,7 +1071,7 @@ async fn issue_failover(
         &blocks,
         &fdomain,
         &issued.chain_pem,
-        &issued.key_pem,
+        issued.key_pem.expose(),
         issued.not_after,
     )?;
     store_issued(ctl, &stmts, &names, &fdomain, &issued).await?;

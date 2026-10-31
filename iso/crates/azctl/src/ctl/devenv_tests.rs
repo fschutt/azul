@@ -262,7 +262,7 @@ fn a_drive_from_the_development_sign_up_has_its_id_bucket_endpoint_region_and_dr
     assert_eq!(d.endpoint, "http://127.0.0.1:9000");
     assert_eq!(d.region, "us-east-1");
     assert!(d.path_style);
-    assert_eq!(d.drive_token, "dt_secret");
+    assert_eq!(d.drive_token.expose(), "dt_secret");
     assert_eq!(d.quota_bytes, 100_000_000_000);
     assert_eq!(d.created_at, 1_760_000_000);
     assert!(
@@ -282,11 +282,15 @@ fn a_drives_secrets_are_masked_unless_they_are_asked_for() {
     d.secret_access_key = "s3-secret".into();
     let masked = d.shown(false);
     assert_eq!(masked.access_key_id, "AZKTEST", "a key id is no secret");
-    assert_eq!(masked.secret_access_key, MASK);
-    assert_eq!(masked.drive_token, MASK);
+    assert_eq!(masked.secret_access_key.expose(), MASK);
+    assert_eq!(masked.drive_token.expose(), MASK);
     let shown = d.shown(true);
-    assert_eq!(shown.secret_access_key, "s3-secret");
-    assert_eq!(shown.drive_token, "dt_secret");
+    assert_eq!(shown.secret_access_key.expose(), "s3-secret");
+    assert_eq!(shown.drive_token.expose(), "dt_secret");
+    assert!(
+        !format!("{d:?}").contains("s3-secret") && !format!("{d:?}").contains("dt_secret"),
+        "a drive's Debug shows neither secret (ARCH27 RF10): {d:?}"
+    );
     assert_eq!(mask(""), "", "nothing stays nothing");
 }
 
@@ -333,7 +337,7 @@ fn the_keys_document_names_every_endpoint_and_masks_the_drives_secrets() {
     assert!(!v.to_string().contains("s3-secret"), "{v}");
     assert!(!v.to_string().contains("dt_secret"), "{v}");
     let shown = keys_doc(&d, "running", true, &drives, true, apps.clone());
-    assert_eq!(shown.drives[0].secret_access_key, "s3-secret");
+    assert_eq!(shown.drives[0].secret_access_key.expose(), "s3-secret");
     let no_token = keys_doc(&d, "running", false, &[], false, apps);
     assert!(no_token.token_url.is_none(), "dev up --no-token");
     for key in ["env", "command", "contract", "at", "error"] {

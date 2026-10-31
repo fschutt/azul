@@ -36,7 +36,7 @@ pub struct GitHub {
     base: String,
     /// `owner/name`.
     repo: String,
-    token: String,
+    token: azlin_proto::Secret<String>,
     http: reqwest::Client,
 }
 
@@ -140,7 +140,7 @@ impl GitHub {
         GitHub {
             base: base.trim_end_matches('/').to_string(),
             repo: repo.to_string(),
-            token: token.to_string(),
+            token: token.into(),
             http,
         }
     }
@@ -184,7 +184,7 @@ impl GitHub {
     fn get(&self, path: &str, accept: &str) -> reqwest::RequestBuilder {
         self.http
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.expose())
             .header("accept", accept)
             .header("x-github-api-version", API_VERSION)
     }
@@ -316,7 +316,7 @@ impl GitHub {
                 "{}/repos/{}/actions/workflows/{workflow}/dispatches",
                 self.base, self.repo
             ))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.expose())
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", API_VERSION)
             .json(

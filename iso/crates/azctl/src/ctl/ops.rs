@@ -287,7 +287,7 @@ impl Ops {
                     .nodes
                     .iter()
                     .find(|x| x.name == n.name)
-                    .map(|x| x.admin_token.clone());
+                    .map(|x| x.admin_token.expose_owned());
             }
         }
         self.ctl.node_admin_token(&n.name)

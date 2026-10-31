@@ -297,12 +297,12 @@ impl IssueOpts {
     }
 }
 
-/// An issued certificate: the chain (PEM, end entity first), its fresh key (PEM, PKCS#8), the end
-/// entity's validity.
+/// An issued certificate: the chain (PEM, end entity first), its fresh key (PEM, PKCS#8, a
+/// [`Secret`](azlin_proto::Secret): `Debug` never shows it), the end entity's validity.
 #[derive(Debug, Clone)]
 pub struct Issued {
     pub chain_pem: String,
-    pub key_pem: String,
+    pub key_pem: azlin_proto::Secret<String>,
     pub not_before: i64,
     pub not_after: i64,
 }
@@ -378,7 +378,7 @@ pub async fn issue(
         .ok_or_else(|| anyhow::anyhow!("the certificate has no validity"))?;
     Ok(Issued {
         chain_pem,
-        key_pem: key.serialize_pem(),
+        key_pem: key.serialize_pem().into(),
         not_before,
         not_after,
     })
@@ -660,7 +660,7 @@ mod tests {
         let now = azinit::util::now();
         let check = azinit::s3d::tls::check(
             &issued.chain_pem,
-            issued.key_pem.as_bytes(),
+            issued.key_pem.expose().as_bytes(),
             &["n1.s3-trial.azlin.io".to_string()],
             &roots,
             now,

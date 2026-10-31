@@ -96,3 +96,75 @@ fn k11_2_the_rescue_password_is_the_documents_never_a_progress_line() {
     let doc: serde_json::Value = serde_json::from_str(stdout.text().trim()).unwrap();
     assert!(doc["password"].is_null(), "{doc}");
 }
+
+const NEVER: &str = "k11-never-in-a-debug";
+
+/// ARCH27 RF10 (PATTERN alerts.rs:24-29, servers.rs:90-107, the Workers' inputs, the dev state):
+/// the alert hooks, an IPMI password, the Workers' keys and a node's admin token were plain
+/// fields under a derived `Debug`. None shows now; the dev state file still keeps the token.
+#[test]
+fn k11_structs_that_hold_secrets_show_none_in_their_debug() {
+    let channels = super::alerts::Channels {
+        discord: Some(format!("https://discord.com/api/webhooks/1/{NEVER}").into()),
+        webhook: Some(format!("https://ntfy.example/{NEVER}").into()),
+        second: None,
+        ping: Some(format!("https://hc-ping.com/{NEVER}").into()),
+    };
+    let spec = super::servers::AddSpec {
+        name: "n9".into(),
+        ipmi_password: Some(NEVER.into()),
+        ..Default::default()
+    };
+    let inputs = super::devworkers::Inputs {
+        control_token: NEVER.into(),
+        token_master: NEVER.into(),
+        issuer_keys: NEVER.into(),
+        webhook_secret: NEVER.into(),
+        cash: Some((NEVER.into(), "{}".into())),
+        acme: Some((NEVER.into(), NEVER.into())),
+        apps_db_token: NEVER.into(),
+        ..Default::default()
+    };
+    let node = super::dev::DevNode {
+        name: "n1".into(),
+        admin_token: NEVER.into(),
+        admin_token_next: Some(NEVER.into()),
+        ..Default::default()
+    };
+    let shown = format!("{channels:?} {spec:?} {inputs:?} {node:?}");
+    assert!(!shown.contains(NEVER), "{shown}");
+    assert!(shown.contains("n1") && shown.contains("n9"), "{shown}");
+    let saved = serde_json::to_string(&node).unwrap();
+    assert!(
+        saved.contains(NEVER),
+        "the dev state keeps the token: {saved}"
+    );
+    let back: super::dev::DevNode = serde_json::from_str(&saved).unwrap();
+    assert_eq!(back.admin_token.expose(), NEVER);
+}
+
+/// A secret given on the command line (`--secret-key`, `--token`, `--ipmi-password`) sat in the
+/// parsed command, whose `Debug` showed it. It is a `Secret` there now.
+#[test]
+fn k11_a_secret_on_the_command_line_never_shows_in_the_parsed_commands_debug() {
+    use clap::Parser;
+    let cli = super::Cli::try_parse_from([
+        "azctl",
+        "block",
+        "remote-set",
+        "--block",
+        "b2",
+        "--endpoint",
+        "https://s3.example.net",
+        "--bucket",
+        "overflow",
+        "--access-key",
+        "AKIDEXAMPLE",
+        "--secret-key",
+        NEVER,
+    ])
+    .unwrap();
+    let shown = format!("{cli:?}");
+    assert!(!shown.contains(NEVER), "{shown}");
+    assert!(shown.contains("AKIDEXAMPLE"), "{shown}");
+}

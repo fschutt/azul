@@ -32,8 +32,9 @@ pub const BOOTS_KEPT_SECS: i64 = 90 * 86_400;
 pub struct ShipConfig {
     /// The node's id. Every row logship writes and every query it makes is keyed by it.
     pub node_id: u64,
-    /// node.toml's `control_token`, the Turso token the HTTP client sends. Never empty.
-    pub token: String,
+    /// node.toml's `control_token`, the Turso token the HTTP client sends. Never empty. A
+    /// [`Secret`](azlin_proto::Secret): `Debug` never shows it (ARCH27 RF10).
+    pub token: azlin_proto::Secret<String>,
     /// node.toml's `control_url`. [`control_url`] uses it only in a dev build; a release image has
     /// its URL compiled in.
     pub control_url: Option<String>,
@@ -99,7 +100,7 @@ pub fn ship_config(text: &str) -> Option<ShipConfig> {
     }
     Some(ShipConfig {
         node_id,
-        token,
+        token: token.into(),
         control_url,
         control_roots,
     })
@@ -436,7 +437,7 @@ struct Shipper {
     /// The HTTP client for Turso. None in a build without a control URL.
     client: Option<ControlClient>,
     /// The URL and token the client was built with. A renewed token gets a new client.
-    client_for: Option<(String, String)>,
+    client_for: Option<(String, azlin_proto::Secret<String>)>,
     /// When node.toml was read last.
     config_read: Option<Instant>,
     /// Shipping state per boot key.
@@ -520,7 +521,7 @@ impl Shipper {
                 if self.client_for.as_ref() != Some(&key) {
                     self.client = Some(crate::util::http::control_client_trusting(
                         &url,
-                        Some(cfg.token.clone()),
+                        Some(cfg.token.expose_owned()),
                         None,
                         &cfg.control_roots,
                     ));

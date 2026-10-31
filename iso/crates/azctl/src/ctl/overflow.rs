@@ -32,7 +32,7 @@ pub struct UpOpts {
     pub endpoint: Option<String>,
     pub bucket: Option<String>,
     pub access_key: Option<String>,
-    pub secret_key: Option<String>,
+    pub secret_key: Option<azlin_proto::Secret<String>>,
     /// The object-storage provider the flags fall back to (none: the environment's only one).
     pub storage: Option<String>,
     /// The provider that creates the block's servers (none: the environment's only one).
@@ -49,7 +49,7 @@ struct Remote {
     endpoint: String,
     bucket: String,
     access_key: String,
-    secret_key: String,
+    secret_key: azlin_proto::Secret<String>,
     /// Where the secret key came from (never the key).
     secret_source: String,
 }
@@ -57,9 +57,11 @@ struct Remote {
 /// The remote from the flags, else the environment's object-storage provider (its fields, its
 /// `secret_key` from the secrets repo or `AZLIN_SECRET_<ENV>_PROVIDER_<NAME>_SECRET_KEY`).
 fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
-    let all_given = [&o.endpoint, &o.bucket, &o.access_key, &o.secret_key]
-        .iter()
-        .all(|f| f.as_deref().is_some_and(|v| !v.is_empty()));
+    let set = |f: &Option<String>| f.as_deref().is_some_and(|v| !v.is_empty());
+    let all_given = set(&o.endpoint)
+        && set(&o.bucket)
+        && set(&o.access_key)
+        && o.secret_key.as_ref().is_some_and(|v| !v.is_empty());
     // the provider only when a flag is missing: a run with every flag needs none
     let storage = if all_given {
         None
@@ -96,15 +98,15 @@ fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
     let (access_key, _) = pick(&o.access_key, "access_key")?;
     let given = o
         .secret_key
-        .as_deref()
-        .map(|v| super::config::secret_arg(v, "--secret-key"))
+        .as_ref()
+        .map(|v| super::config::secret_arg(v.expose(), "--secret-key"))
         .transpose()?;
     let (secret_key, secret_source) = pick(&given, "secret_key")?;
     Ok(Remote {
         endpoint,
         bucket,
         access_key,
-        secret_key,
+        secret_key: secret_key.into(),
         secret_source,
     })
 }
@@ -216,7 +218,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 r.endpoint.clone(),
                 r.bucket.clone(),
                 r.access_key.clone(),
-                r.secret_key.clone(),
+                r.secret_key.expose_owned(),
             )),
         )
         .await?;
@@ -255,8 +257,9 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     let (block, _) = ctl
         .block_create(&o.name, &block_endpoint, k, m, "remote-s3")
         .await?;
-    let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, r.secret_key.as_bytes())
-        .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
+    let sealed =
+        azlin_proto::keys::seal_to_b64(&block.box_pubkey, r.secret_key.expose().as_bytes())
+            .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
     let p = format!("remote_s3:{}:", block.id);
     let rows: Vec<(String, String)> = [
         ("endpoint", r.endpoint.clone()),

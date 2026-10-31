@@ -123,15 +123,18 @@ pub struct ApproverPlan {
     pub after: Vec<ApproverEntry>,
 }
 
-/// Which signatures a change gathers.
-#[derive(Clone)]
+/// Which signatures a change gathers. The dev key's passphrase is a [`Secret`]: the derived
+/// `Debug` never shows it (ARCH27 RF10).
+///
+/// [`Secret`]: azlin_proto::Secret
+#[derive(Debug, Clone)]
 pub struct Cosign {
     /// Sign with this computer's release key (Touch ID; with `dev`, the dev key's passphrase).
     pub release: bool,
     pub dev: bool,
     pub pass: Passphrase,
     /// The dev key's passphrase as a window handed it over; none: read from `pass`.
-    pub passphrase: Option<zeroize::Zeroizing<String>>,
+    pub passphrase: Option<azlin_proto::Secret<String>>,
     /// Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the
     /// ones an earlier run kept.
     pub lines: Vec<String>,
@@ -153,19 +156,6 @@ impl Default for Cosign {
             ask_phone: false,
             doc: None,
         }
-    }
-}
-
-/// Never shows the passphrase.
-impl std::fmt::Debug for Cosign {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cosign")
-            .field("release", &self.release)
-            .field("dev", &self.dev)
-            .field("lines", &self.lines.len())
-            .field("ask_phone", &self.ask_phone)
-            .field("doc", &self.doc.is_some())
-            .finish_non_exhaustive()
     }
 }
 
@@ -655,7 +645,7 @@ pub async fn change(
             &super::dev::state_dir(),
             cosign.dev,
             cosign.pass,
-            cosign.passphrase.as_deref().map(String::as_str),
+            cosign.passphrase.as_ref().map(|p| p.expose().as_str()),
         )?;
         let line = approval::sign_approvers_release(&key, &plan.doc);
         if !sigs.contains(&line) {
@@ -829,7 +819,7 @@ pub async fn change_action(
         release: true,
         dev,
         pass: Passphrase::Stdin,
-        passphrase: given.map(|g| zeroize::Zeroizing::new(g.to_string())),
+        passphrase: given.map(azlin_proto::Secret::from),
         ask_phone: ask_phone && cur.is_some(),
         ..Cosign::default()
     };
@@ -872,7 +862,7 @@ pub fn pair_err(e: PairError) -> anyhow::Error {
 async fn bind_approvals(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
     let roots = azinit::util::trust::TrustPolicy::relays(&[]).map_err(|e| anyhow::anyhow!(e))?;
     IrohEndpoint::bind(Setup {
-        secret: *key.as_bytes(),
+        secret: (*key.as_bytes()).into(),
         alpns: vec![azlin_pair::ALPN_APPROVE.to_vec()],
         relays: Relays::N0,
         discovery: true,
@@ -885,7 +875,7 @@ async fn bind_approvals(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
 /// The pairing endpoint: the same identity, direct addresses only (the phone is in the room).
 async fn bind_pairing(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
     IrohEndpoint::bind(Setup {
-        secret: *key.as_bytes(),
+        secret: (*key.as_bytes()).into(),
         alpns: vec![azlin_pair::ALPN_PAIR.to_vec()],
         relays: Relays::None,
         discovery: false,

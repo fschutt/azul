@@ -631,28 +631,30 @@ async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<In
     };
     Ok(Inputs {
         control_url: s.url(Component::ControlDb),
-        control_token: need(&p.control_rw())?,
+        control_token: need(&p.control_rw())?.into(),
         token_url: s.url(Component::TokenServer),
-        token_master: need(&dir.join("token-master"))?,
-        issuer_keys,
+        token_master: need(&dir.join("token-master"))?.into(),
+        issuer_keys: issuer_keys.into(),
         issuer_year: this_year(),
-        webhook_secret: need(&dir.join(dev::WEBHOOK_SECRET_FILE))?,
+        webhook_secret: need(&dir.join(dev::WEBHOOK_SECRET_FILE))?.into(),
         cash: both(
             &dir.join(dev::CASH_KEY_FILE),
             &dir.join(dev::CASH_MAIL_TO_FILE),
-        ),
+        )
+        .map(|(key, mail_to)| (key.into(), mail_to)),
         acme: if s.on(Component::LocalCa) {
             both(
                 &dir.join(dev::ACME_ACCOUNT_FILE),
                 &dir.join(dev::ACME_ZONE_TOKEN_FILE),
             )
+            .map(|(account, zone)| (account.into(), zone.into()))
         } else {
             None
         },
         sandbox_keys,
         hook_url: s.hook_url(),
         apps_db_url: s.url(Component::AppsDb),
-        apps_db_token: text_of(&p.apps_db_token()).unwrap_or_default(),
+        apps_db_token: text_of(&p.apps_db_token()).unwrap_or_default().into(),
     })
 }
 

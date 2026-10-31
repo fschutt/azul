@@ -481,11 +481,16 @@ pub struct DevDrive {
     pub path_style: bool,
     /// A long-lived key (`AZK...`): S3 tools and AzDrive's "S3-compatible storage" take it.
     pub access_key_id: String,
-    pub secret_access_key: String,
+    /// The secret key and the drive token are [`Secret`](azlin_proto::Secret)s: `Debug` shows
+    /// neither; the dev state file and the keys document write them (the document [`MASK`]s
+    /// them unless asked, ARCH27 RF10).
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub secret_access_key: azlin_proto::Secret<String>,
     pub key_expires_at: i64,
     /// The drive's refresh token as the sign-up answered it (what AzDrive keeps for an Azlin
     /// drive). It rotates on every credentials refresh: whoever refreshes first holds the drive.
-    pub drive_token: String,
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub drive_token: azlin_proto::Secret<String>,
     pub quota_bytes: i64,
     pub created_at: i64,
 }
@@ -496,8 +501,8 @@ impl DevDrive {
     pub fn shown(&self, show: bool) -> DevDrive {
         let mut d = self.clone();
         if !show {
-            d.secret_access_key = mask(&d.secret_access_key);
-            d.drive_token = mask(&d.drive_token);
+            d.secret_access_key = mask(d.secret_access_key.expose()).into();
+            d.drive_token = mask(d.drive_token.expose()).into();
         }
         d
     }
@@ -531,9 +536,9 @@ pub fn drive_from_signup(body: &Value, tier: &str, now: i64) -> Result<DevDrive,
         region: location["region"].as_str().unwrap_or(REGION).to_string(),
         path_style: location["path_style"].as_bool().unwrap_or(true),
         access_key_id: String::new(),
-        secret_access_key: String::new(),
+        secret_access_key: Default::default(),
         key_expires_at: 0,
-        drive_token: text(&body["drive_token"], "drive token")?,
+        drive_token: text(&body["drive_token"], "drive token")?.into(),
         quota_bytes: body["quota_bytes"].as_i64().unwrap_or(0),
         created_at: now,
     })
@@ -633,7 +638,7 @@ pub async fn drive_create(
         .await?;
     say!("S3 key {akid} for {}", drive.bucket);
     drive.access_key_id = akid;
-    drive.secret_access_key = secret;
+    drive.secret_access_key = secret.into();
     drive.key_expires_at = now + KEY_SECS;
     let mut drives = load_drives();
     drives.push(drive.clone());
@@ -843,8 +848,11 @@ pub fn keys_text(k: &KeysDoc) -> String {
             x.id, x.name, x.tier, x.bucket
         ));
         out.push_str(&format!("    access key  {}\n", x.access_key_id));
-        out.push_str(&format!("    secret      {}\n", x.secret_access_key));
-        out.push_str(&format!("    drive token {}\n", x.drive_token));
+        out.push_str(&format!(
+            "    secret      {}\n",
+            x.secret_access_key.expose()
+        ));
+        out.push_str(&format!("    drive token {}\n", x.drive_token.expose()));
     }
     out.push_str("for a shell:\n");
     for v in &k.variables {

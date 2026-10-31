@@ -487,7 +487,7 @@ pub struct NewOpts {
     pub pass: Passphrase,
     /// The dev key's and share B's passphrases a window handed over (typed twice there); none:
     /// they are read from `pass`.
-    pub passphrases: Option<(Zeroizing<String>, Zeroizing<String>)>,
+    pub passphrases: Option<(azlin_proto::Secret<String>, azlin_proto::Secret<String>)>,
     pub dry_run: bool,
 }
 
@@ -561,7 +561,10 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         "under --json share C goes to a file: --share-c <file>"
     );
     let (key_pass, share_pass) = match o.passphrases {
-        Some(given) => given,
+        Some((key, share)) => (
+            Zeroizing::new(key.expose_owned()),
+            Zeroizing::new(share.expose_owned()),
+        ),
         None => (
             read_passphrase(
                 o.pass,

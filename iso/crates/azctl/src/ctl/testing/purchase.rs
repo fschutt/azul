@@ -55,7 +55,7 @@ pub(super) struct Stack {
 #[derive(Clone)]
 pub(super) struct Purchase {
     pub(super) id: String,
-    pub(super) secret: [u8; 32],
+    pub(super) secret: azlin_proto::Secret<[u8; 32]>,
     pub(super) answer: Value,
 }
 
@@ -178,7 +178,11 @@ impl Stack {
         expect(status == 201, format!("checkout {status}: {answer}"))?;
         let id = answer["checkout_id"].as_str().unwrap_or("").to_string();
         expect(id.starts_with("ck_"), format!("no checkout id: {answer}"))?;
-        Ok(Purchase { id, secret, answer })
+        Ok(Purchase {
+            id,
+            secret: secret.into(),
+            answer,
+        })
     }
 
     /// The checkout's poll answer once `done` holds, within [`WEBHOOK_WAIT`].
@@ -427,7 +431,8 @@ pub(super) fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
     let sealed = poll["sealed_signup"]
         .as_str()
         .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
-    let plain = azlin_proto::claim::open(&p.secret, &p.id, sealed).map_err(|e| e.to_string())?;
+    let plain =
+        azlin_proto::claim::open(p.secret.expose(), &p.id, sealed).map_err(|e| e.to_string())?;
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
 }
 

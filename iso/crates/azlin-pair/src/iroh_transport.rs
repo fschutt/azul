@@ -33,8 +33,9 @@ pub enum Relays {
 
 /// What an endpoint is bound with.
 pub struct Setup {
-    /// The endpoint's secret key: kept by the device, so its id stays the one its peers know.
-    pub secret: [u8; 32],
+    /// The endpoint's secret key: kept by the device, so its id stays the one its peers know. A
+    /// [`Secret`](azlin_proto::Secret) (ARCH27 RF10).
+    pub secret: azlin_proto::Secret<[u8; 32]>,
     /// The protocols it serves ([`crate::ALPN_PAIR`], [`crate::ALPN_APPROVE`]); empty for an
     /// endpoint that only dials.
     pub alpns: Vec<Vec<u8>>,
@@ -94,7 +95,7 @@ impl IrohEndpoint {
             b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(setup.relay_roots));
         }
         let ep = b
-            .secret_key(iroh::SecretKey::from_bytes(&setup.secret))
+            .secret_key(iroh::SecretKey::from_bytes(setup.secret.expose()))
             .alpns(setup.alpns)
             .bind()
             .await

@@ -201,12 +201,15 @@ fn read_through(mock: Option<String>, dev: bool) -> Option<Pick> {
     }
 }
 
-/// The credentials a call sends, read.
+/// The credentials a call sends, read. The password and the tokens are [`Secret`]s: `Debug`
+/// shows none of them (ARCH27 RF10).
+///
+/// [`Secret`]: azlin_proto::Secret
 #[derive(Debug, Default)]
 struct Creds {
-    basic: Option<(String, String)>,
-    bearer: Option<String>,
-    header: Option<(String, String)>,
+    basic: Option<(String, azlin_proto::Secret<String>)>,
+    bearer: Option<azlin_proto::Secret<String>>,
+    header: Option<(String, azlin_proto::Secret<String>)>,
 }
 
 impl Api {
@@ -281,11 +284,11 @@ impl Api {
         match &ep.auth {
             Auth::None => {}
             Auth::Basic { user, password } => {
-                c.basic = Some((self.credential(user)?, self.credential(password)?));
+                c.basic = Some((self.credential(user)?, self.credential(password)?.into()));
             }
-            Auth::Bearer(t) => c.bearer = Some(self.credential(t)?),
+            Auth::Bearer(t) => c.bearer = Some(self.credential(t)?.into()),
             Auth::Header { name, token } => {
-                c.header = Some((name.clone(), self.credential(token)?));
+                c.header = Some((name.clone(), self.credential(token)?.into()));
             }
         }
         Ok(c)
@@ -391,13 +394,13 @@ impl Api {
             attempt += 1;
             let mut req = http.request(verb.clone(), &url);
             if let Some((u, pw)) = &creds.basic {
-                req = req.basic_auth(u, Some(pw));
+                req = req.basic_auth(u, Some(pw.expose()));
             }
             if let Some(t) = &creds.bearer {
-                req = req.bearer_auth(t);
+                req = req.bearer_auth(t.expose());
             }
             if let Some((name, t)) = &creds.header {
-                req = req.header(name.as_str(), t.as_str());
+                req = req.header(name.as_str(), t.expose().as_str());
             }
             if let Some(b) = &body {
                 req = if ep.form {
@@ -546,14 +549,14 @@ impl Api {
                 let mut req = http
                     .get(call_url(ep, mock, path))
                     .timeout(std::time::Duration::from_secs(15));
-                if let Some((u, pw)) = creds.basic {
-                    req = req.basic_auth(u, Some(pw));
+                if let Some((u, pw)) = &creds.basic {
+                    req = req.basic_auth(u, Some(pw.expose()));
                 }
-                if let Some(t) = creds.bearer {
-                    req = req.bearer_auth(t);
+                if let Some(t) = &creds.bearer {
+                    req = req.bearer_auth(t.expose());
                 }
-                if let Some((name, t)) = creds.header {
-                    req = req.header(name.as_str(), t.as_str());
+                if let Some((name, t)) = &creds.header {
+                    req = req.header(name.as_str(), t.expose().as_str());
                 }
                 match req.send().await {
                     Ok(r) => {

@@ -96,7 +96,10 @@ pub fn pending_token(env: &str, node: &str) -> Option<String> {
     if dev::is_dev(env) {
         let d = dev::load_dev().ok()?;
         let nd = d.nodes.into_iter().find(|n| n.name == node)?;
-        return nd.admin_token_next.filter(|t| !t.is_empty());
+        return nd
+            .admin_token_next
+            .filter(|t| !t.is_empty())
+            .map(|t| t.expose_owned());
     }
     keychain::get(&next_name(env, node))
 }
@@ -104,7 +107,7 @@ pub fn pending_token(env: &str, node: &str) -> Option<String> {
 /// Keeps `token` as `node`'s pending token (none: drops it).
 pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result<()> {
     if dev::is_dev(env) {
-        let token = token.map(String::from);
+        let token = token.map(azlin_proto::Secret::from);
         return edit_dev_node(node, |n| n.admin_token_next = token);
     }
     match token {
@@ -119,7 +122,7 @@ pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result
 /// step.
 pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
     if dev::is_dev(env) {
-        let token = token.to_string();
+        let token = azlin_proto::Secret::from(token);
         return edit_dev_node(node, |n| {
             n.admin_token = token;
             n.admin_token_next = None;

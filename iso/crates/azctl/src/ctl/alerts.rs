@@ -20,17 +20,18 @@ use super::{keychain, secrets};
 /// The secrets repo file of the watcher Worker's secrets (`<env>/watcher.yaml`).
 pub const WATCHER_FILE: &str = "watcher";
 
-/// Where notices go from this machine. A URL here is a secret: it is never printed or logged.
+/// Where notices go from this machine. A URL here is a secret (its path is the hook's token):
+/// each is a [`Secret`](azlin_proto::Secret), never printed or logged (ARCH27 RF10).
 #[derive(Debug, Clone, Default)]
 pub struct Channels {
     /// The Discord webhook.
-    pub discord: Option<String>,
+    pub discord: Option<azlin_proto::Secret<String>>,
     /// The plain JSON webhook, the second channel (ntfy, a Matrix hook, a mail relay).
-    pub webhook: Option<String>,
+    pub webhook: Option<azlin_proto::Secret<String>>,
     /// When the second channel gets a notice.
     pub second: Option<SecondMode>,
     /// healthchecks.io's ping URL: the dead-man switch `azctl watch --interval` keeps alive.
-    pub ping: Option<String>,
+    pub ping: Option<azlin_proto::Secret<String>>,
 }
 
 /// One place a channel's URL can come from, in the order they are asked.
@@ -94,10 +95,10 @@ impl Channels {
             get,
         );
         Channels {
-            discord: first_of(&DISCORD_SOURCES, get),
-            webhook: first_of(&WEBHOOK_SOURCES, get),
+            discord: first_of(&DISCORD_SOURCES, get).map(Into::into),
+            webhook: first_of(&WEBHOOK_SOURCES, get).map(Into::into),
             second: Some(SecondMode::parse(second.as_deref())),
-            ping: first_of(&PING_SOURCES, get),
+            ping: first_of(&PING_SOURCES, get).map(Into::into),
         }
     }
 
@@ -132,14 +133,20 @@ async fn post(http: &reqwest::Client, what: &str, url: &str, body: &serde_json::
 /// any channel took it.
 pub async fn send(http: &reqwest::Client, ch: &Channels, n: &Notice) -> bool {
     let discord = match &ch.discord {
-        Some(url) => Some(post(http, "discord", url, &alerts::discord_body(n)).await),
+        Some(url) => Some(post(http, "discord", url.expose(), &alerts::discord_body(n)).await),
         None => None,
     };
     let mut took = discord == Some(true);
     let second = ch.second.unwrap_or(SecondMode::Fallback);
     if second.wants(discord) {
         if let Some(url) = &ch.webhook {
-            took |= post(http, "alert webhook", url, &alerts::webhook_body(n)).await;
+            took |= post(
+                http,
+                "alert webhook",
+                url.expose(),
+                &alerts::webhook_body(n),
+            )
+            .await;
         }
     }
     took
@@ -149,6 +156,7 @@ pub async fn send(http: &reqwest::Client, ch: &Channels, n: &Notice) -> bool {
 /// then notifies through its own channels). Nothing but the ping goes there.
 pub async fn ping(http: &reqwest::Client, ch: &Channels, ok: bool) {
     let Some(url) = &ch.ping else { return };
+    let url = url.expose();
     let url = if ok {
         url.clone()
     } else {

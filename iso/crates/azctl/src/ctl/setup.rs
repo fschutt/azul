@@ -1348,7 +1348,10 @@ pub fn release_key_new(
 ) -> anyhow::Result<Action> {
     let passphrases = match (dry_run, values) {
         (true, _) => None,
-        (false, Some(v)) => Some(dev_passes(v)?),
+        (false, Some(v)) => {
+            let (key, share) = dev_passes(v)?;
+            Some((key.as_str().into(), share.as_str().into()))
+        }
         (false, None) => return Err(out::err(out::USAGE, "the passphrases are missing")),
     };
     let mut a = super::relkey::key_new(

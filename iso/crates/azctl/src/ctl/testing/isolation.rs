@@ -217,7 +217,8 @@ fn seeded_body(fx: &Fixture, name: &str) -> Vec<u8> {
 #[derive(Debug, Clone, Default)]
 struct Drive {
     id: String,
-    token: String,
+    /// The drive's bearer token: a [`Secret`](azlin_proto::Secret), never in the table's `Debug`.
+    token: azlin_proto::Secret<String>,
     endpoint: String,
     bucket: String,
     creds: Option<Credentials>,
@@ -712,20 +713,20 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 "cap_bytes": 1_000_000,
             });
             let path = format!("/v1/drives/{}/shares", a.id);
-            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(&a.token)).await?;
+            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(a.token.expose())).await?;
             if code != 201 {
                 return Err(format!("share: {code} {v}"));
             }
             let sid = v["share"]["id"].as_str().unwrap_or("").to_string();
             let path = format!("/v1/drives/{}/shares/{sid}/accept", b.id);
             let (code, v) =
-                call(&t.http, token_url, "POST", &path, json!({}), Some(&b.token)).await?;
+                call(&t.http, token_url, "POST", &path, json!({}), Some(b.token.expose())).await?;
             if code != 200 {
                 return Err(format!("accept: {code} {v}"));
             }
             let path = format!("/v1/drives/{}/shares/{sid}/credentials", b.id);
             let (code, v) =
-                call(&t.http, token_url, "POST", &path, json!({}), Some(&b.token)).await?;
+                call(&t.http, token_url, "POST", &path, json!({}), Some(b.token.expose())).await?;
             if code != 200 {
                 return Err(format!("share credentials: {code} {v}"));
             }
@@ -775,7 +776,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             // B's long-lived key, working on B's bucket before it is asked on A's
             let path = format!("/v1/drives/{}/keys", b.id);
             let body = json!({"perms": "rw", "expires_days": 1});
-            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(&b.token)).await?;
+            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(b.token.expose())).await?;
             if code != 201 {
                 return Err(format!("B's long-lived key: {code} {v}"));
             }
@@ -863,7 +864,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 "DELETE",
                 &path,
                 json!({}),
-                Some(&a.token),
+                Some(a.token.expose()),
             )
             .await?;
             if code != 200 {
@@ -1033,7 +1034,15 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             // a key for a third-party tool, made by one of the drive's devices
             let path = format!("/v1/drives/{}/keys", a.id);
             let body = json!({"perms": "rw", "expires_days": 1});
-            let (code, v) = call(&t.http, token_url, "POST", &path, body, Some(&a.token)).await?;
+            let (code, v) = call(
+                &t.http,
+                token_url,
+                "POST",
+                &path,
+                body,
+                Some(a.token.expose()),
+            )
+            .await?;
             if code != 201 {
                 return Err(format!("a long-lived key: {code} {v}"));
             }
@@ -1156,7 +1165,7 @@ mod tests {
         };
         let drive = |tag: &str, bucket: &str| Drive {
             id: format!("d_{tag}"),
-            token: String::new(),
+            token: Default::default(),
             endpoint: "http://127.0.0.1:9000".into(),
             bucket: bucket.into(),
             creds: Some(c(bucket)),

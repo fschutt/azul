@@ -86,7 +86,7 @@ pub async fn admin_json(n: &DevNode, path: &str) -> Value {
     match ep
         .get(path)
         .timeout(Duration::from_secs(5))
-        .bearer_auth(&n.admin_token)
+        .bearer_auth(n.admin_token.expose())
         .send()
         .await
     {
@@ -109,7 +109,7 @@ pub async fn admin_post_with(
     let r = crate::ctl::ops::dev_admin(n)?
         .post(path)
         .timeout(timeout)
-        .bearer_auth(&n.admin_token)
+        .bearer_auth(n.admin_token.expose())
         .json(&body)
         .send()
         .await

@@ -104,7 +104,7 @@ pub struct AddSpec {
     #[serde(skip)]
     pub ipmi_user: Option<String>,
     #[serde(skip)]
-    pub ipmi_password: Option<String>,
+    pub ipmi_password: Option<azlin_proto::Secret<String>>,
     /// What goes sealed into assets.
     pub asset: Asset,
     /// The block the node joins until the metadata group replaces blocks; none: the block of
@@ -489,7 +489,7 @@ pub async fn add(
         progress.check(super::secrets::set(
             cfg,
             &format!("{env}/ipmi.{}_password", spec.name),
-            p,
+            p.expose(),
         ))?;
         progress.did("stored the IPMI login in the secrets repo");
     }

@@ -349,7 +349,7 @@ admin = 9100
                 if !n.control_token.expose().trim().is_empty() {
                     let l = lenient.expect("the lenient reading of a file the strict one took");
                     assert_eq!(
-                        (l.node_id, l.token.as_str()),
+                        (l.node_id, l.token.expose().as_str()),
                         (n.node_id, n.control_token.expose().trim())
                     );
                 }
