@@ -121,8 +121,9 @@ pub struct Secrets {
     /// takes only the methods switched on in its dashboard, so a live account lists them.
     pub methods: Vec<String>,
     /// The account's login a provider signs with besides its secret (dLocal's `X-Login`,
-    /// `PROVIDER_<ID>_LOGIN`); none for the others.
-    pub login: Option<String>,
+    /// `PROVIDER_<ID>_LOGIN`); none for the others. A credential: a [`Secret`] (TESTREVIEW27
+    /// report 4).
+    pub login: Option<Secret<String>>,
     /// A second API key some providers send with every request (dLocal's `X-Trans-Key`,
     /// `PROVIDER_<ID>_TRANS_KEY`); secret.
     pub trans_key: Option<Secret<String>>,
@@ -264,7 +265,7 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
                     .collect()
             })
             .unwrap_or_default();
-        let login = set(&name("LOGIN"));
+        let login = set(&name("LOGIN")).map(Secret::from);
         let trans_key = set(&name("TRANS_KEY")).map(Secret::from);
         let timeout_secs = match set(&name("TIMEOUT_SECS")) {
             Some(v) => Some(

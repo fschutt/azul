@@ -36,6 +36,7 @@ const SECRET_WORDS: &[&str] = &[
     "account_key",
     "key_pem",
     "issuer_keys",
+    "link_key",
 ];
 
 /// Endings of names that hold no secret, though they name one: where it is (`_url`, `_file`,
@@ -120,6 +121,289 @@ const NOT_SECRETS: &[(&str, &str, &str)] = &[
 
 /// Secret fields knowingly left in a plain type: none (ARCH27 "bypass count 0").
 const BYPASSES: &[(&str, &str)] = &[];
+
+/// `(file, struct or `Enum::Variant`, field)`: the fields that hold a secret and must stay a
+/// `Secret`, whatever their name says - an alert hook's URL, a provider call's bearer, an off-site
+/// key, a login (TESTREVIEW27 report 4: the name gate alone misses them). Every field RF10 made a
+/// `Secret` is here, so none goes back to a plain type unnoticed.
+const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
+    (
+        "iso/crates/azlin-proto/src/node_toml.rs",
+        "NodeToml",
+        "control_token",
+    ),
+    (
+        "iso/crates/azlin-proto/src/node_toml.rs",
+        "OffsiteToml",
+        "password",
+    ),
+    (
+        "iso/crates/azlin-proto/src/node_toml.rs",
+        "OffsiteToml",
+        "key",
+    ),
+    (
+        "iso/crates/azlin-proto/src/creds.rs",
+        "Credentials",
+        "secret_access_key",
+    ),
+    (
+        "iso/crates/azlin-proto/src/creds.rs",
+        "Credentials",
+        "session_token",
+    ),
+    (
+        "iso/crates/azlin-proto/src/creds.rs",
+        "EpochSecret",
+        "secret",
+    ),
+    (
+        "iso/crates/azlin-proto/src/s3req.rs",
+        "S3Client",
+        "secret_access_key",
+    ),
+    (
+        "iso/crates/azlin-proto/src/s3req.rs",
+        "S3Client",
+        "session_token",
+    ),
+    ("iso/crates/azlin-proto/src/master.rs", "MasterKey", "key"),
+    ("iso/crates/azlin-proto/src/share.rs", "ShareLink", "key"),
+    ("iso/crates/azlin-proto/src/hrana.rs", "Client", "token"),
+    (
+        "iso/crates/azlin-proto/src/acme/mod.rs",
+        "ChallengeZone",
+        "token",
+    ),
+    (
+        "iso/crates/azlin-proto/src/acme/mock.rs",
+        "MockCa",
+        "dns_token",
+    ),
+    (
+        "iso/crates/azinit/src/s3d/admin.rs",
+        "ConfigRequest",
+        "control_token",
+    ),
+    ("iso/crates/azinit/src/s3d/offsite.rs", "DavClient", "auth"),
+    (
+        "iso/crates/azinit/src/init/logship.rs",
+        "ShipConfig",
+        "token",
+    ),
+    (
+        "iso/crates/azlin-token/src/lib.rs",
+        "Config",
+        "token_master",
+    ),
+    (
+        "iso/crates/azlin-token/src/lib.rs",
+        "Config",
+        "token_masters",
+    ),
+    ("iso/crates/azlin-token/src/lib.rs", "Config", "issuer_keys"),
+    (
+        "iso/crates/azlin-token/src/lib.rs",
+        "Config",
+        "webhook_secret",
+    ),
+    ("iso/crates/azlin-token/src/cash.rs", "CashConfig", "key"),
+    (
+        "iso/crates/azlin-token/src/upkeep.rs",
+        "TursoPlatform",
+        "api_token",
+    ),
+    (
+        "iso/crates/azlin-token/src/drives.rs",
+        "PlannedFamily",
+        "token",
+    ),
+    (
+        "iso/crates/azlin-token/src/renew.rs",
+        "Renewer",
+        "zone_token",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Secrets",
+        "secret_key",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Secrets",
+        "webhook_secrets",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Secrets",
+        "login",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Secrets",
+        "trans_key",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Secrets",
+        "jws_key",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/mod.rs",
+        "Surface::Fields",
+        "client_secret",
+    ),
+    (
+        "iso/crates/azlin-token/src/providers/stripe.rs",
+        "Object",
+        "client_secret",
+    ),
+    (
+        "iso/crates/azlin-client/src/lib.rs",
+        "DriveBundle",
+        "drive_token",
+    ),
+    (
+        "iso/crates/azlin-pair/src/iroh_transport.rs",
+        "Setup",
+        "secret",
+    ),
+    (
+        "iso/crates/azctl/src/token_native.rs",
+        "Opts",
+        "control_token",
+    ),
+    (
+        "iso/crates/azctl/src/token_native.rs",
+        "Opts",
+        "webhook_secret",
+    ),
+    ("iso/crates/azctl/src/token_native.rs", "Opts", "cash_key"),
+    (
+        "iso/crates/azctl/src/token_native.rs",
+        "Opts",
+        "acme_account_key",
+    ),
+    (
+        "iso/crates/azctl/src/token_native.rs",
+        "Opts",
+        "challenge_token",
+    ),
+    ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "discord"),
+    ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "webhook"),
+    ("iso/crates/azctl/src/ctl/alerts.rs", "Channels", "ping"),
+    ("iso/crates/azctl/src/ctl/providers.rs", "Creds", "basic"),
+    ("iso/crates/azctl/src/ctl/providers.rs", "Creds", "bearer"),
+    ("iso/crates/azctl/src/ctl/providers.rs", "Creds", "header"),
+    (
+        "iso/crates/azctl/src/ctl/providers/adapter.rs",
+        "Rescue",
+        "password",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/servers.rs",
+        "AddSpec",
+        "ipmi_password",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/mod.rs",
+        "OverflowCmd::Up",
+        "secret_key",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/mod.rs",
+        "ServerCmd::Add",
+        "ipmi_password",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/mod.rs",
+        "BlockCmd::RemoteSet",
+        "secret_key",
+    ),
+    ("iso/crates/azctl/src/ctl/mod.rs", "NodeCmd::Add", "token"),
+    (
+        "iso/crates/azctl/src/ctl/overflow.rs",
+        "UpOpts",
+        "secret_key",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/overflow.rs",
+        "Remote",
+        "secret_key",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devworkers.rs",
+        "Inputs",
+        "control_token",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devworkers.rs",
+        "Inputs",
+        "token_master",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devworkers.rs",
+        "Inputs",
+        "issuer_keys",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devworkers.rs",
+        "Inputs",
+        "webhook_secret",
+    ),
+    ("iso/crates/azctl/src/ctl/devworkers.rs", "Inputs", "cash"),
+    ("iso/crates/azctl/src/ctl/devworkers.rs", "Inputs", "acme"),
+    (
+        "iso/crates/azctl/src/ctl/devworkers.rs",
+        "Inputs",
+        "apps_db_token",
+    ),
+    ("iso/crates/azctl/src/ctl/dev.rs", "DevNode", "admin_token"),
+    (
+        "iso/crates/azctl/src/ctl/dev.rs",
+        "DevNode",
+        "admin_token_next",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devenv.rs",
+        "DevDrive",
+        "secret_access_key",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/devenv.rs",
+        "DevDrive",
+        "drive_token",
+    ),
+    ("iso/crates/azctl/src/ctl/github.rs", "GitHub", "token"),
+    (
+        "iso/crates/azctl/src/ctl/approvers.rs",
+        "Cosign",
+        "passphrase",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/relkey.rs",
+        "NewOpts",
+        "passphrases",
+    ),
+    ("iso/crates/azctl/src/ctl/acme.rs", "Issued", "key_pem"),
+    (
+        "iso/crates/azctl/src/ctl/ops.rs",
+        "ReportDetail",
+        "link_key",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/testing/isolation.rs",
+        "Drive",
+        "token",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/testing/purchase.rs",
+        "Purchase",
+        "secret",
+    ),
+    ("apps/azctl/src/model.rs", "TestDrive", "secret_access_key"),
+    ("apps/azctl/src/model.rs", "TestDrive", "drive_token"),
+];
 
 /// `src` with its comments, string literals and char literals blanked (newlines kept), so braces
 /// and colons in them count for nothing and byte offsets stay the source's.
@@ -353,18 +637,37 @@ enum Kind {
     Other,
 }
 
-/// One field: its line, name and type.
+/// One field: its line, its struct (`Enum::Variant` for a variant's), its name and type.
 struct Field {
     line: usize,
+    owner: String,
     name: String,
     ty: String,
+}
+
+/// The identifier after `kw` in `h` (`pub struct Config<T>` -> `Config`).
+fn declared(h: &str, kw: &str) -> String {
+    let mut from = 0;
+    while let Some(p) = h[from..].find(kw) {
+        let at = from + p;
+        let after = &h[at + kw.len()..];
+        if (at == 0 || !h[..at].ends_with(is_ident)) && after.starts_with(char::is_whitespace) {
+            let t = after.trim_start();
+            let end = t.find(|c: char| !is_ident(c)).unwrap_or(t.len());
+            if end > 0 {
+                return t[..end].to_string();
+            }
+        }
+        from = at + kw.len();
+    }
+    String::new()
 }
 
 /// Every struct and struct-like variant field of `text` (cleaned) outside test modules; the
 /// files of its `#[cfg(test)] mod x;` go into `skip`. `orig` is the source (for `#[path]`).
 fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Vec<Field> {
     let mut out = Vec::new();
-    let mut stack: Vec<(Kind, usize)> = Vec::new();
+    let mut stack: Vec<(Kind, usize, String)> = Vec::new();
     let mut last = 0;
     for (i, c) in text.char_indices() {
         match c {
@@ -372,28 +675,30 @@ fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Ve
                 let header = &text[last..i];
                 let h = strip_attrs(header);
                 let h = h.trim();
-                let parent = stack.last().map(|(k, _)| *k);
+                let parent = stack.last().map(|(k, _, _)| *k);
+                let parent_owner = stack.last().map(|(_, _, o)| o.clone()).unwrap_or_default();
                 let test_attr = header.replace(' ', "").contains("cfg(test)");
                 let last_segment = h.rsplit(',').next().unwrap_or("").trim();
-                let kind = if parent == Some(Kind::Test) || (test_attr && mod_name(h).is_some()) {
-                    Kind::Test
-                } else if declares(h, "struct") {
-                    Kind::Struct
-                } else if declares(h, "enum") {
-                    Kind::Enum
-                } else if parent == Some(Kind::Enum)
-                    && last_segment.starts_with(|c: char| c.is_ascii_uppercase())
-                    && last_segment.chars().all(is_ident)
-                {
-                    Kind::Variant
-                } else {
-                    Kind::Other
-                };
-                stack.push((kind, i + 1));
+                let (kind, owner) =
+                    if parent == Some(Kind::Test) || (test_attr && mod_name(h).is_some()) {
+                        (Kind::Test, String::new())
+                    } else if declares(h, "struct") {
+                        (Kind::Struct, declared(h, "struct"))
+                    } else if declares(h, "enum") {
+                        (Kind::Enum, declared(h, "enum"))
+                    } else if parent == Some(Kind::Enum)
+                        && last_segment.starts_with(|c: char| c.is_ascii_uppercase())
+                        && last_segment.chars().all(is_ident)
+                    {
+                        (Kind::Variant, format!("{parent_owner}::{last_segment}"))
+                    } else {
+                        (Kind::Other, String::new())
+                    };
+                stack.push((kind, i + 1, owner));
                 last = i + 1;
             }
             '}' => {
-                if let Some((kind, start)) = stack.pop() {
+                if let Some((kind, start, owner)) = stack.pop() {
                     if matches!(kind, Kind::Struct | Kind::Variant) {
                         let body = strip_attrs(&text[start..i]);
                         for (off, part) in split_top(&body) {
@@ -401,7 +706,12 @@ fn fields_of(path: &Path, text: &str, orig: &str, skip: &mut Vec<PathBuf>) -> Ve
                                 let lead = part.len() - part.trim_start().len();
                                 let at = start + off + lead;
                                 let line = text[..at].matches('\n').count() + 1;
-                                out.push(Field { line, name, ty });
+                                out.push(Field {
+                                    line,
+                                    owner: owner.clone(),
+                                    name,
+                                    ty,
+                                });
                             }
                         }
                     }
@@ -515,7 +825,7 @@ fn scan(
     repo: &Path,
 ) -> (
     Vec<(String, usize, String, String)>,
-    Vec<(String, String, String)>,
+    Vec<(String, String, String, String)>,
 ) {
     let roots = [
         repo.join("iso/crates"),
@@ -550,7 +860,7 @@ fn scan(
             if flagged(&f) {
                 found.push((rel.clone(), f.line, f.name.clone(), f.ty.clone()));
             }
-            seen.push((rel.clone(), f.name, f.ty));
+            seen.push((rel.clone(), f.owner, f.name, f.ty));
         }
     }
     (found, seen)
@@ -570,7 +880,8 @@ fn rf10_no_field_holds_a_secret_outside_a_secret() {
     assert!(seen.len() > 2_000, "only {} fields read", seen.len());
     assert!(
         seen.iter()
-            .any(|(f, n, t)| f.ends_with("azlin-proto/src/node_toml.rs")
+            .any(|(f, o, n, t)| f.ends_with("azlin-proto/src/node_toml.rs")
+                && o == "NodeToml"
                 && n == "control_token"
                 && t.contains("Secret<")),
         "node.toml's control token not read as a Secret"
@@ -610,60 +921,112 @@ fn rf10_no_field_holds_a_secret_outside_a_secret() {
     assert_eq!(BYPASSES.len(), 0, "the bypass count: {BYPASSES:?}");
 }
 
-/// The gate's parser on a made-up file: it finds a token, a raw key and a variant's client secret,
-/// and nothing in a URL's name, a `Secret`, a test module, a tuple variant or a string literal.
+/// TESTREVIEW27 report 4: the secrets whose names do not say so (an alert hook's URL, a provider
+/// call's bearer, a login, an off-site key) stay `Secret`s: each listed field is found in its file
+/// and struct, and its type is a `Secret`.
 #[test]
-fn rf10_the_gate_finds_a_plain_secret_and_nothing_else() {
-    let src = r##"
-pub struct Config<T: Clone> {
-    pub api_token: String,
-    /// a "{" in a doc comment and a '{' char: `fn x() { }`
-    pub label: &'static str,
-    #[serde(default = "nothing")]
-    pub token_url: String,
-    pub(crate) master_key: [u8; 32],
-    pub fine: azlin_proto::Secret<String>,
-    pub cb: fn(&str) -> Option<String>,
-    issuer_keys: std::collections::BTreeMap<String, Issuer>,
+fn rf10_every_listed_secret_field_is_a_secret() {
+    let (_, seen) = scan(&repo_root());
+    let missing: Vec<String> = MUST_BE_SECRET
+        .iter()
+        .filter(|(file, owner, name)| {
+            !seen
+                .iter()
+                .any(|(f, o, n, t)| f == file && o == owner && n == name && t.contains("Secret<"))
+        })
+        .map(|(file, owner, name)| format!("{file}: {owner}.{name}"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "not a Secret any more, or moved (follow it in MUST_BE_SECRET):\n{}",
+        missing.join("\n")
+    );
+    // the list itself holds: no entry twice, each one a field the parser reads
+    let mut sorted: Vec<_> = MUST_BE_SECRET.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), MUST_BE_SECRET.len(), "an entry twice");
 }
-pub enum Surface {
-    Unit,
-    Tuple(String),
-    Fields { client_secret: Option<String>, page: String },
-}
-#[cfg(test)]
-mod tests {
-    struct Fake { password: String }
-}
-fn f() { let s = "struct X { token: String }"; let c = '}'; }
-"##;
+
+/// The gate's rules on made-up fields: ONE planted field per secret word and per plain type is
+/// found, and nothing in a `Secret`, a name that only looks like a secret's, a public key, a test
+/// module, a tuple variant, a doc comment, a string or a char literal.
+#[test]
+fn rf10_the_gate_finds_each_word_and_each_plain_type_and_nothing_else() {
+    let mut src = String::from("pub struct Planted<T: Clone> {\n");
+    // one field per word, each a String
+    for w in SECRET_WORDS {
+        src.push_str(&format!("    pub {w}: String,\n"));
+    }
+    // one field per plain type, each named for a token
+    let types = [
+        "Option<String>",
+        "Vec<u8>",
+        "[u8; 32]",
+        "Box<str>",
+        "zeroize::Zeroizing<String>",
+    ];
+    for (i, ty) in types.iter().enumerate() {
+        src.push_str(&format!("    pub(crate) api_token_{i}: {ty},\n"));
+    }
+    assert_eq!(types.len(), PLAIN.len(), "one planted type per plain type");
+    // a raw key by its bytes
+    src.push_str("    master_key: [u8; 32],\n");
+    // nothing of these
+    src.push_str(concat!(
+        "    /// a \"{\" in a doc and a '{' char: `fn x() { }`\n",
+        "    pub fine: azlin_proto::Secret<String>,\n",
+        "    pub also_fine: Option<azlin_proto::Secret<Vec<u8>>>,\n",
+        "    #[serde(default = \"nothing\")]\n",
+        "    pub token_url: String,\n",
+        "    pub admin_token_sha256: String,\n",
+        "    pub secret_sealed: Option<String>,\n",
+        "    pub public_key: Vec<u8>,\n",
+        "    pub label: &'static str,\n",
+        "    pub cb: fn(&str) -> Option<String>,\n",
+        "    issuer_keys_parsed: std::collections::BTreeMap<String, Issuer>,\n",
+        "}\n",
+        "pub enum Surface {\n",
+        "    Unit,\n",
+        "    Tuple(String),\n",
+        "    Fields { client_secret: Option<String>, page: String },\n",
+        "}\n",
+        "#[cfg(test)]\n",
+        "mod tests {\n",
+        "    struct Fake { password: String }\n",
+        "}\n",
+        "fn f() { let s = \"struct X { token: String }\"; let c = '}'; let r = r#\"{ seed: String }\"#; }\n",
+    ));
     let mut skip = Vec::new();
     let text = clean(src.as_bytes());
-    let fields = fields_of(Path::new("x/src/lib.rs"), &text, src, &mut skip);
-    let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "api_token",
-            "label",
-            "token_url",
-            "master_key",
-            "fine",
-            "cb",
-            "issuer_keys",
-            "client_secret",
-            "page"
-        ],
-        "every field of the struct and the variant, none of the test module or the literal"
-    );
-    let flagged: Vec<(&str, usize)> = fields
+    let fields = fields_of(Path::new("x/src/lib.rs"), &text, &src, &mut skip);
+    let flagged: Vec<(String, String)> = fields
         .iter()
         .filter(|f| flagged(f))
-        .map(|f| (f.name.as_str(), f.line))
+        .map(|f| (f.owner.clone(), f.name.clone()))
         .collect();
+    let mut want: Vec<(String, String)> = SECRET_WORDS
+        .iter()
+        .map(|w| ("Planted".to_string(), w.to_string()))
+        .collect();
+    want.extend((0..types.len()).map(|i| ("Planted".to_string(), format!("api_token_{i}"))));
+    want.push(("Planted".into(), "master_key".into()));
+    want.push(("Surface::Fields".into(), "client_secret".into()));
+    assert_eq!(flagged, want);
+    // the fields read, by struct: none of the test module's, the tuple variant's or a literal's
+    assert!(fields
+        .iter()
+        .all(|f| f.owner == "Planted" || f.owner == "Surface::Fields"));
+    assert!(fields
+        .iter()
+        .any(|f| f.name == "fine" && f.ty.contains("Secret<")));
+    // every field of the struct and the variant: the planted ones, the nine that are no
+    // secret's, the variant's two; none of the test module's or a literal's
     assert_eq!(
-        flagged,
-        [("api_token", 3), ("master_key", 8), ("client_secret", 16)]
+        fields.len(),
+        SECRET_WORDS.len() + types.len() + 1 + 9 + 2,
+        "{:?}",
+        fields.iter().map(|f| &f.name).collect::<Vec<_>>()
     );
     // `#[cfg(test)] mod name;` and its `#[path]` are test files
     let src = "#[cfg(test)]\nmod scrub_tests;\n#[cfg(test)]\n#[path = \"t/x.rs\"]\nmod x;\npub mod real;\n";

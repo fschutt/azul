@@ -2220,7 +2220,7 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             methods: contracted_methods(id)
                 .map(|m| m.split(',').map(String::from).collect())
                 .unwrap_or_default(),
-            login: Some(k.login).filter(|l| !l.is_empty()),
+            login: Some(k.login).filter(|l| !l.is_empty()).map(Into::into),
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()).map(Into::into),
             timeout_secs: None,
             page_hosts: Vec::new(),

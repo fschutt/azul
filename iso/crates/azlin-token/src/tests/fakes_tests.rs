@@ -957,7 +957,7 @@ fn dlocal_keys() -> Secrets {
         api_base: Some(format!("{BASE}/dlocal")),
         fields_page: None,
         test_clocks: false,
-        login: Some(k.login),
+        login: Some(k.login.into()),
         trans_key: Some(k.trans_key.into()),
         timeout_secs: None,
         page_hosts: Vec::new(),

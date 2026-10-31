@@ -39,25 +39,58 @@ fn k11_the_cash_key_and_the_platform_token_never_print() {
     assert!(!e.contains("secret-address"), "{e}");
 }
 
-/// A provider's keys as the Worker reads them and the client secret of a fields surface: no
-/// `Debug` shows them (the provider's `Secrets` and `Surface` were hand-redacted; the client
-/// secret now is a `Secret` in the parsed provider object too).
+/// Every provider's credentials as the Worker reads them - the secret key, the webhook secrets,
+/// the login (dLocal's X-Login), the trans key and the JWS key - and the client secret of a fields
+/// surface: no `Debug` shows any of them (the derived one replaced the hand-written redaction, and
+/// TESTREVIEW27 report 4 found the login in it).
 #[test]
-fn k11_a_providers_keys_and_a_client_secret_never_print() {
-    let vars = std::collections::BTreeMap::from([
-        ("PROVIDERS", "dlocal:test".to_string()),
-        ("PROVIDER_DLOCAL_SECRET_KEY", format!("sk-{NEVER}")),
-        ("PROVIDER_DLOCAL_WEBHOOK_SECRET", format!("wh-{NEVER}")),
-        ("PROVIDER_DLOCAL_LOGIN", "login-1".to_string()),
-        ("PROVIDER_DLOCAL_TRANS_KEY", format!("tk-{NEVER}")),
-        ("PROVIDER_DLOCAL_JWS_KEY", format!("jws-{NEVER}")),
-    ]);
+fn k11_every_providers_credentials_and_a_client_secret_never_print() {
+    let ids = [
+        "stripe",
+        "gocardless",
+        "dlocal",
+        "ebanx",
+        "komoju",
+        "fake-stripe",
+    ];
+    let credentials = [
+        "SECRET_KEY",
+        "WEBHOOK_SECRET",
+        "LOGIN",
+        "TRANS_KEY",
+        "JWS_KEY",
+    ];
+    let mut vars = std::collections::BTreeMap::new();
+    let list: Vec<String> = ids.iter().map(|id| format!("{id}:test")).collect();
+    vars.insert("PROVIDERS".to_string(), list.join(","));
+    for id in ids {
+        let name = crate::providers::env_name(id);
+        for what in credentials {
+            vars.insert(
+                format!("PROVIDER_{name}_{what}"),
+                format!("{}-{id}-{NEVER}", what.to_ascii_lowercase()),
+            );
+        }
+    }
     let keys = keys_from_env(&|k: &str| vars.get(k).cloned()).expect("parsed");
-    assert_eq!(keys.len(), 1);
-    assert_eq!(keys[0].secret_key.expose(), &format!("sk-{NEVER}"));
-    let shown = format!("{keys:?}");
+    assert_eq!(keys.len(), ids.len());
+    for k in &keys {
+        // every credential was read, so its absence below is the Debug's doing
+        assert!(k.secret_key.expose().contains(NEVER), "{}", k.id);
+        assert!(k.webhook_secrets.iter().all(|w| w.expose().contains(NEVER)));
+        for c in [&k.login, &k.trans_key, &k.jws_key] {
+            assert!(
+                c.as_ref().is_some_and(|v| v.expose().contains(NEVER)),
+                "{}",
+                k.id
+            );
+        }
+    }
+    let shown = format!("{keys:?} {keys:#?}");
     assert!(!shown.contains(NEVER), "{shown}");
-    assert!(shown.contains("dlocal"), "{shown}");
+    for id in ids {
+        assert!(shown.contains(id), "{shown}");
+    }
     let s = Surface::Fields {
         page: "https://pay.azlin.io/fields/stripe/v1".into(),
         publishable_key: "pk_test_1".into(),

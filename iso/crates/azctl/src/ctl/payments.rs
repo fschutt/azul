@@ -833,7 +833,7 @@ pub(crate) fn secrets_of(
         fields_page: None,
         test_clocks: false,
         methods: Vec::new(),
-        login: get("login"),
+        login: get("login").map(Into::into),
         trans_key: get("trans_key").map(Into::into),
         timeout_secs: None,
         page_hosts: Vec::new(),

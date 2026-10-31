@@ -159,7 +159,8 @@ impl DLocal {
         now: i64,
     ) -> Result<Value, AdapterError> {
         let trans_key = s.trans_key.as_ref().map(|t| t.expose().as_str());
-        let (Some(login), Some(trans_key)) = (s.login.as_deref(), trans_key) else {
+        let login = s.login.as_ref().map(|l| l.expose().as_str());
+        let (Some(login), Some(trans_key)) = (login, trans_key) else {
             return Err(AdapterError::Unsupported(
                 "dLocal needs its X-Login and X-Trans-Key",
             ));
@@ -364,7 +365,11 @@ impl ProviderAdapter for DLocal {
         s: &Secrets,
         _now: i64,
     ) -> Result<Verified, WebhookError> {
-        let login = s.login.as_deref().ok_or(WebhookError::NotConfigured)?;
+        let login = s
+            .login
+            .as_ref()
+            .map(|l| l.expose().as_str())
+            .ok_or(WebhookError::NotConfigured)?;
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
         }

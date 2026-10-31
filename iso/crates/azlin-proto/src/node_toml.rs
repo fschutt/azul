@@ -745,15 +745,26 @@ mod tests {
         let token = "eyJrMTEtY29udHJvbC10b2tlbg.never-in-a-log";
         let password = "dav-password-never-in-a-log";
         let key = "b2Zmc2l0ZS1rZXktbmV2ZXItaW4tYS1sb2cxMjM0NTY=";
+        // the seed: bytes 1..=32, so neither its base64 nor its bytes can be a coincidence
+        let seed = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
         let text = format!(
-            "node_id = 9\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"{token}\"\n\n[offsite]\nurl = \"https://dav.example.net/azlin/\"\nuser = \"u1\"\npassword = \"{password}\"\nkey = \"{key}\"\n"
+            "node_id = 9\nseed = \"base64:{seed}\"\ncontrol_token = \"{token}\"\n\n[offsite]\nurl = \"https://dav.example.net/azlin/\"\nuser = \"u1\"\npassword = \"{password}\"\nkey = \"{key}\"\n"
         );
         let n = NodeToml::parse(&text).unwrap();
-        let shown = format!("{n:?} {n:#?} {:?}", n.offsite);
-        for s in [token, password, key] {
+        assert_eq!(n.seed.0[..3], [1, 2, 3], "the seed was read");
+        let shown = format!("{n:?} {n:#?} {:?} {:?}", n.offsite, n.seed);
+        for s in [seed, token, password, key, "1, 2, 3, 4"] {
             assert!(!shown.contains(s), "{s} in {shown}");
         }
         assert!(shown.contains("dav.example.net"), "the rest shows: {shown}");
+        // a node.toml that reaches a log goes through the scrubber: none of them is left (TESTREVIEW27
+        // report 4, the seed)
+        let tag = |b: &[u8]| format!("{:06x}", b.len());
+        let logged = crate::scrub::scrub(&n.to_toml(), &|_| false, &tag);
+        for s in [seed, token, password, key] {
+            assert!(!logged.contains(s), "{s} in the log line: {logged}");
+        }
+        assert!(logged.contains("node_id = 9"), "{logged}");
         let back = NodeToml::parse(&n.to_toml()).unwrap();
         assert_eq!(back.control_token.expose(), token);
         assert_eq!(

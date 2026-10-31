@@ -1135,7 +1135,7 @@ impl Ops {
         let moderation = keychain::get(&secret_name(&self.env, "moderation-key"))
             .and_then(|s| azlin_proto::keys::BoxKey::from_b64(&s).ok());
         let link_key = match (key_material, &moderation) {
-            (Some(k), Some(m)) => open_link_key(m, k),
+            (Some(k), Some(m)) => open_link_key(m, k).map(Into::into),
             _ => None,
         };
         Ok(ReportShowDoc {
@@ -2483,9 +2483,13 @@ pub struct ReportDetail {
     pub row: ReportRow,
     pub has_key_material: bool,
     /// The reported link's key (its fragment), opened with this keychain's moderation key; none
-    /// without it (RCONTROL17 RC14).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub link_key: Option<String>,
+    /// without it (RCONTROL17 RC14). It opens the shared files: a `Secret`, in the document only
+    /// (TESTREVIEW27 report 4).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "azlin_proto::secret::exposed"
+    )]
+    pub link_key: Option<azlin_proto::Secret<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2613,7 +2617,8 @@ pub fn report_show_text(doc: &ReportShowDoc) -> String {
     }
     match (&doc.report.link_key, doc.report.has_key_material) {
         (Some(k), _) => out.push_str(&format!(
-            "  the link's key (sealed in Turso to this machine's moderation key): {k}\n"
+            "  the link's key (sealed in Turso to this machine's moderation key): {}\n",
+            k.expose()
         )),
         (None, true) => out.push_str(
             "  the reporter sent the link key (sealed in Turso; this keychain has no moderation key to open it)\n",
