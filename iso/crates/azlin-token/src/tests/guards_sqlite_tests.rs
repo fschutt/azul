@@ -194,3 +194,135 @@ fn a_provider_event_is_recorded_once_by_the_database() {
     db.exec(plain);
     assert_eq!(db.count("from payment_events where kind = 'declined'"), 2);
 }
+
+// ---- the provider webhook (`/v1/webhook/provider`) on a real SQLite -------------------------
+
+const SECRET: &str = "whsec_guards";
+
+/// The provider's event `event` (`refund`, `chargeback`, ...) `id` about checkout `ck_1`, of
+/// `amount` cents under `provider_ref`, made at `at`, signed with `secret`.
+fn provider_event(
+    id: &str,
+    event: &str,
+    amount: i64,
+    provider_ref: &str,
+    at: i64,
+    secret: &str,
+) -> crate::Request {
+    let body = json!({
+        "event": event, "event_id": id, "created_at": at, "checkout_id": "ck_1",
+        "amount_cents": amount, "provider_ref": provider_ref,
+    })
+    .to_string();
+    let sig = crate::payments::webhook_signature(secret, body.as_bytes());
+    crate::Request {
+        headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+        ..crate::tests::post("/v1/webhook/provider", &body)
+    }
+}
+
+/// A server whose provider webhook takes [`SECRET`], with checkout `ck_1` approved: 59.99 EUR.
+fn approved_checkout() -> (crate::Service<Sqlite>, Sqlite) {
+    let (svc, db) = sqlite_service();
+    svc.cfg.lock().unwrap().webhook_secret = Some(SECRET.into());
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency) values('ck_1', '1TB', 'card', 12, 5999, 'DE', 190, 'approved', {}, 'EUR')",
+        T - DAY
+    ));
+    (svc, db)
+}
+
+fn status(db: &Sqlite) -> Option<String> {
+    db.column("select status from checkouts where id = 'ck_1'")[0].clone()
+}
+
+/// TESTREVIEW27 (cash_tests.rs:240): the provider webhook refuses a body signed with another
+/// secret (nothing recorded) and an event older than its window, and counts an event id once -
+/// a reversal delivered twice is one reversal.
+#[test]
+fn the_provider_webhook_refuses_a_bad_signature_and_counts_an_event_id_once() {
+    let (svc, db) = approved_checkout();
+    let forged = provider_event("ev_1", "refund", 5999, "re_1", T - 5, "not the secret");
+    let r = ready(svc.handle(forged, T));
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(db.count("from payment_events"), 0);
+    assert_eq!(db.count("from webhook_events"), 0);
+    let stale = provider_event("ev_old", "refund", 5999, "re_1", T - 7 * DAY - 1, SECRET);
+    let r = ready(svc.handle(stale, T));
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    assert_eq!(
+        db.count("from payment_events"),
+        0,
+        "a stale event records nothing"
+    );
+    for at in [T, T + 60] {
+        let r = ready(svc.handle(
+            provider_event("ev_1", "refund", 5999, "re_1", T - 5, SECRET),
+            at,
+        ));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    }
+    assert_eq!(
+        db.count("from payment_events where kind = 'refund'"),
+        1,
+        "one reversal"
+    );
+    assert_eq!(status(&db).as_deref(), Some("reversed"));
+    assert_eq!(db.count("from webhook_events where event_id = 'ev_1'"), 1);
+}
+
+/// TESTREVIEW27 (money.rs:246): part refunds leave a checkout paid until together they reach its
+/// amount; then it is reversed, and its payer mints no more months. Before, each refund was
+/// compared alone, and two parts that made the whole left it approved.
+#[test]
+fn two_part_refunds_that_reach_the_whole_reverse_the_checkout() {
+    let (svc, db) = approved_checkout();
+    let r = ready(svc.handle(
+        provider_event("ev_a", "refund", 1000, "re_1", T - 5, SECRET),
+        T,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status(&db).as_deref(),
+        Some("approved"),
+        "a part leaves it paid"
+    );
+    let r = ready(svc.handle(
+        provider_event("ev_b", "refund", 4999, "re_2", T - 5, SECRET),
+        T,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status(&db).as_deref(),
+        Some("reversed"),
+        "the parts together are the whole"
+    );
+}
+
+/// ARCH27 K2-22: two reversals of one payer at once - the second is recorded while the first
+/// decided it was the first - are never both the first: the count each decided by is checked
+/// when it commits, so the second stops the mandate. Before, both counted as the first and the
+/// mandate was never stopped.
+#[test]
+fn k2_22_two_reversals_at_once_stop_the_mandate() {
+    let (svc, db) = approved_checkout();
+    db.exec("update checkouts set mandate_ref = 'MD1' where id = 'ck_1'");
+    // another reversal on the mandate commits between this one's count and its write
+    db.interleave(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
+        &format!(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values({T}, 'ck_1', 'chargeback', 5999, 'du_1')"
+        ),
+    );
+    let r = ready(svc.handle(
+        provider_event("ev_ret", "sepa_return", 5999, "rt_1", T - 5, SECRET),
+        T,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let stopped = db.column("select action from payment_events where kind = 'sepa_return'");
+    assert_eq!(
+        stopped[0].as_deref(),
+        Some(crate::payments::STOP_MANDATE),
+        "the second reversal stops the mandate"
+    );
+}

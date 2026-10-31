@@ -858,7 +858,16 @@ impl ProviderAdapter for Stripe {
                 ("dispute", _) => "charge.dispute.created".to_string(),
                 (obj, st) => format!("{obj}.{st}"),
             };
-            let event_id = format!("fetch:{id}:{}", clean_id(Some(&status)).unwrap_or_default());
+            // the payment's state is part of the read's id (TESTREVIEW27): a session read once as
+            // complete but unpaid (a voucher, a transfer) and then as paid is two events, so the
+            // paid read is applied, not taken for the first one's repeat
+            let paid = o
+                .payment_status
+                .as_deref()
+                .and_then(|p| clean_id(Some(p)))
+                .unwrap_or_default();
+            let state = clean_id(Some(&status)).unwrap_or_default();
+            let event_id = format!("fetch:{id}:{state}:{paid}");
             let created = o.created.unwrap_or(0);
             Ok(event_of(
                 &event_id,

@@ -2939,3 +2939,45 @@ fn an_underpaid_session_leaves_its_checkout_pending() {
         "the shortfall on record: {why:?}"
     );
 }
+
+/// TESTREVIEW27 (provider_routes_tests.rs:1372): the hourly reconcile reads a voucher session
+/// as complete but unpaid at one tick and as paid at a later one. The two reads are two events
+/// (the payment's state is in the read's id), so the paid read is applied - not taken for a
+/// repeat of the unpaid one for 8 days, by which time the checkout has expired with the money
+/// taken.
+#[test]
+fn the_reconcile_takes_a_session_paid_after_an_earlier_tick_read_it_unpaid() {
+    let session = |paid: &str| {
+        json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
+               "payment_status": paid, "client_reference_id": REF, "amount_total": 5999})
+    };
+    let read = |paid: &str| {
+        let http = Api {
+            answers: vec![("checkout/sessions/cs_a", 200, session(paid))],
+            seen: Arc::default(),
+        };
+        let list = Providers::build(keys(), false, BASE).expect("the providers");
+        let p = list.get("stripe").expect("stripe");
+        ready(p.adapter.fetch(&http, &p.keys, "cs_a", T0)).expect("the session read back")
+    };
+    let (unpaid, paid) = (read("unpaid"), read("paid"));
+    assert!(unpaid.unpaid && !paid.unpaid);
+    assert_ne!(unpaid.id, paid.id, "two states, two events");
+    assert_eq!(read("paid").id, paid.id, "the same state is the same event");
+    // as the reconcile notes them: the unpaid read noted, the paid one is no repeat of it
+    let (svc, db) = sqlite_server();
+    let first = format!("stripe:{}", unpaid.id);
+    db.exec(&format!(
+        "insert into webhook_events(event_id, day) values('{first}', {})",
+        T0.div_euclid(86_400)
+    ));
+    let seen_again = ready(crate::payments::webhook_seen(
+        &svc.db,
+        &format!("stripe:{}", paid.id),
+    ));
+    assert_eq!(
+        seen_again.ok(),
+        Some(false),
+        "the paid read is not a repeat"
+    );
+}
