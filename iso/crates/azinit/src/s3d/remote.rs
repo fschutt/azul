@@ -206,26 +206,29 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
     Ok((seen, deleted))
 }
 
-/// Runs [`reconcile`] once a day while this node is the leader of an overflow block, starting 20
-/// minutes after start (1 minute in dev builds).
+/// Runs [`reconcile`] once a day while this node is the leader of an overflow block: by when it
+/// last ran here ([`super::leader_jobs`]), not by the process's start.
 pub async fn reconcile_loop(node: std::sync::Arc<Node>) {
-    tokio::time::sleep(std::time::Duration::from_secs(if cfg!(feature = "dev") {
-        60
-    } else {
-        1200
-    }))
-    .await;
+    const JOB: &str = "remote_reconcile";
+    const DAY: i64 = 86_400;
     loop {
-        if client(&node).is_some() && node.raft.is_leader().await {
-            match reconcile(&node).await {
-                Ok((seen, deleted)) if deleted > 0 => {
+        tokio::time::sleep(super::leader_jobs::look_every()).await;
+        let t = crate::util::now();
+        if client(&node).is_none() || !node.jobs.due(JOB, DAY, t) || !node.raft.is_leader().await {
+            continue;
+        }
+        match reconcile(&node).await {
+            Ok((seen, deleted)) => {
+                if deleted > 0 {
                     log::info!(target: "azlin::remote", "remote reconcile: {seen} objects, {deleted} orphans deleted")
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!(target: "azlin::remote", "remote reconcile: {e}"),
+                node.jobs.ran(JOB, t);
+            }
+            Err(e) => {
+                log::warn!(target: "azlin::remote", "remote reconcile: {e}");
+                node.jobs.failed(JOB, DAY, t);
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
     }
 }
 

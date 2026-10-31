@@ -19,7 +19,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
@@ -476,33 +475,41 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
     Ok(out)
 }
 
-/// Once a day (`node_config.compaction_interval_secs`), the leader compacts its block's rows.
+/// Once a day (`node_config.compaction_interval_secs`), the leader compacts its block's rows: by
+/// when it last ran here ([`super::leader_jobs`]), not by the process's start.
 pub async fn compaction_loop(node: std::sync::Arc<Node>) {
-    tokio::time::sleep(Duration::from_secs(if cfg!(feature = "dev") {
-        30
-    } else {
-        600
-    }))
-    .await;
+    const JOB: &str = "rows_compaction";
     loop {
+        tokio::time::sleep(super::leader_jobs::look_every()).await;
         let interval = node
             .control
             .get()
             .config("compaction_interval_secs")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(86_400u64);
-        if node.raft.is_leader().await && !node.draining.load(Ordering::Relaxed) {
-            match compact(&node, None).await {
-                Ok(o) if o.deleted_rows > 0 => log::info!(
-                    target: "azlin::compaction",
-                    "compaction: {} events folded, {} archived, {} hourly, {} daily, {} disk rows, {} deleted",
-                    o.events_folded, o.events_archived, o.stats_hourly, o.stats_daily, o.disks_daily, o.deleted_rows
-                ),
-                Ok(_) => {}
-                Err(e) => log::warn!(target: "azlin::compaction", "compaction: {e}"),
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(86_400);
+        let t = crate::util::now();
+        if !node.jobs.due(JOB, interval, t)
+            || !node.raft.is_leader().await
+            || node.draining.load(Ordering::Relaxed)
+        {
+            continue;
+        }
+        match compact(&node, None).await {
+            Ok(o) => {
+                if o.deleted_rows > 0 {
+                    log::info!(
+                        target: "azlin::compaction",
+                        "compaction: {} events folded, {} archived, {} hourly, {} daily, {} disk rows, {} deleted",
+                        o.events_folded, o.events_archived, o.stats_hourly, o.stats_daily, o.disks_daily, o.deleted_rows
+                    );
+                }
+                node.jobs.ran(JOB, t);
+            }
+            Err(e) => {
+                log::warn!(target: "azlin::compaction", "compaction: {e}");
+                node.jobs.failed(JOB, interval, t);
             }
         }
-        tokio::time::sleep(Duration::from_secs(interval)).await;
     }
 }
 

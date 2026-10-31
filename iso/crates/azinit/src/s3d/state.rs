@@ -103,6 +103,8 @@ registry! {
     GcDone => super::gc::DONE_FILE, Move;
     /// The running or last off-site restore's state.
     OffsiteRestore => super::offsite::RESTORE_FILE, Move;
+    /// When this server last ran each of the leader's daily jobs.
+    LeaderJobs => super::leader_jobs::FILE, Move;
 }
 
 /// The node's state home ([`super::state_home`]).

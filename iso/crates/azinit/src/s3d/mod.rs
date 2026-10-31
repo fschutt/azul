@@ -15,6 +15,7 @@ pub mod gc;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
+pub mod leader_jobs;
 pub mod map;
 pub mod memory;
 pub mod meta;
@@ -214,6 +215,8 @@ pub struct Node {
     /// How far the start got: what serves or acts on the cluster waits for it
     /// ([`startup::Startup`]).
     pub startup: startup::Startup,
+    /// When this server last ran each of the leader's daily jobs ([`leader_jobs::LeaderJobs`]).
+    pub jobs: leader_jobs::LeaderJobs,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
     /// them into rate-limited `cluster_identity` events.
     pub refusals: cluster::caller::Refusals,
@@ -1688,6 +1691,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     );
     let offsite_tried = home.file(state::StateFile::OffsiteTried);
     let offsite_restore = home.file(state::StateFile::OffsiteRestore);
+    let leader_jobs_file = home.file(state::StateFile::LeaderJobs);
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1723,6 +1727,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         floor_path,
         home,
         startup: startup::Startup::default(),
+        jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
         refusals: Default::default(),
         shards: OnceLock::new(),
         pg: pg_engine,

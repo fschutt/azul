@@ -679,19 +679,24 @@ async fn flush<S: ColdSource>(
 
 /// Daily, from the leader, after the compaction.
 pub async fn export_loop(node: std::sync::Arc<Node>) {
-    tokio::time::sleep(std::time::Duration::from_secs(if cfg!(feature = "dev") {
-        45
-    } else {
-        900
-    }))
-    .await;
+    const JOB: &str = "cold_export";
+    const DAY: i64 = 86_400;
     loop {
-        if node.raft.is_leader().await && !node.draining.load(Ordering::Relaxed) {
-            if let Err(e) = export(&node, false).await {
+        tokio::time::sleep(super::leader_jobs::look_every()).await;
+        let t = crate::util::now();
+        if !node.jobs.due(JOB, DAY, t)
+            || !node.raft.is_leader().await
+            || node.draining.load(Ordering::Relaxed)
+        {
+            continue;
+        }
+        match export(&node, false).await {
+            Ok(_) => node.jobs.ran(JOB, t),
+            Err(e) => {
                 log::warn!(target: "azlin::cold_export", "cold export: {e}");
+                node.jobs.failed(JOB, DAY, t);
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
     }
 }
 #[cfg(test)]
