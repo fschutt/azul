@@ -266,6 +266,9 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         "status = 'read_only'",
         "set status = 'archived'",
         ".lock_archived()",
+        // a read-only hold on the bucket row (K1-1: each writer its own reason)
+        "holds.hold(",
+        "holds.set(",
     ];
     // (file, what the line says): each one checked by a test of its own
     const KNOWN: &[(&str, &str)] = &[
@@ -296,7 +299,14 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
             "archive.rs",
             "update drives set status = 'archived' where id = ? and status in ('active', 'read_only') and period_until = ?",
         ),
-        ("archive.rs", "b.lock_archived()"),
+        ("archive.rs", "holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)"),
+        // the unpaid period's own hold on the bucket, with the drive's step or while the drive is
+        // still unpaid as the transaction finds it (unpaid_tests, policy_tests, pending_tests)
+        ("drives.rs", "holds.hold(ReadOnlyWhy::Unpaid)"),
+        // a pending recovery lockdown's freeze, lifted when it ends (pending_tests)
+        ("drives.rs", "holds.hold(ReadOnlyWhy::LockdownPending)"),
+        // the dev switch that simulates an unpaid period, on dev servers only
+        ("drives.rs", "holds.set(ReadOnlyWhy::Unpaid, on)"),
         // the drive's own tier change on a redeem: a bigger tier at once, a smaller one only at
         // the period end and when the stored bytes fit, the bucket taking the tier's quota
         // (tier_change_tests)

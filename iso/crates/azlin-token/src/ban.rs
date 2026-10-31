@@ -6,7 +6,8 @@
 //! cancelled drives' rule purges it 30 days later (PLAN.md §18.1). A ban whose MAC does not
 //! verify is no ban: a database writer can neither ban a drive nor change a ban.
 
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
+use azlin_proto::control::{Bucket, Holds};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, rowsig};
 use serde_json::{json, Value as J};
@@ -119,10 +120,18 @@ async fn add_ban_columns<H: HttpPost>(db: &Client<H>) -> Result<(), HranaError> 
     Ok(())
 }
 
+/// The refusal of a ban or unban transaction whose keys or link blocks changed after its read:
+/// it is planned again.
+const CUT_CHANGED: &str = "the drive's keys or link blocks changed meanwhile";
+/// The refusal of an unban whose drive row changed after its read (another ban or unban).
+const BAN_CHANGED: &str = "the drive's ban changed meanwhile";
+
 /// Writes the ban of drive `drive` (bucket `bucket`), MAC'd by `master`, and cuts its links:
 /// every credential issued before `now` (a signed `revocations` row: presigned links die with
-/// them), its long-lived keys, its public links. `azctl drives ban` adds the link blocks of its
-/// share manifests (it lists the bucket).
+/// them), its long-lived keys, its public links; `also` (`azctl drives ban`'s link blocks of the
+/// bucket's share manifests) with them. One transaction (ARCH27 K3-2): a failure anywhere leaves
+/// no part of a ban - never a drive that says banned while its bucket, keys or links still work -
+/// and a long-lived key made meanwhile is revoked too (the transaction is planned again).
 #[allow(clippy::too_many_arguments)]
 pub async fn ban_drive<H: HttpPost>(
     db: &Client<H>,
@@ -133,33 +142,50 @@ pub async fn ban_drive<H: HttpPost>(
     until: i64,
     by: &str,
     now: i64,
+    also: &[Stmt],
 ) -> Result<(), HranaError> {
     add_ban_columns(db).await?;
     let mac = rowsig::row_mac(master, &rowsig::ban_msg(drive, reason, until));
-    db.execute(
-        "update drives set ban_reason = ?, ban_until = ?, ban_mac = ? where id = ?",
-        args![reason, until, mac, drive],
-    )
-    .await?;
-    // the row the nodes act on, signed: no writes and no presigned links from now on
-    rowsig::update_bucket(db, master, bucket, |b| b.ban_until = Some(until)).await?;
     // the drive's log names the end, never another drive or a customer's data
     let detail = format!("until {}", azlin_proto::time::rfc3339(until));
-    db.execute_many(&[
-        drives::revocation(master, drive, None, now),
-        Stmt::new(
-            "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
-            args![now, bucket],
-        ),
-        azlin_proto::stmts::lockdown_log(drive, now, "ban", by, Some(&*detail)),
-    ])
-    .await?;
-    rowsig::revoke_keys(db, master, "bucket = ?", args![bucket], now).await?;
-    Ok(())
+    for _ in 0..rowsig::CAS_TRIES {
+        let mut with = Tx::new();
+        with.push(Stmt::new(
+            "update drives set ban_reason = ?, ban_until = ?, ban_mac = ? where id = ?",
+            args![reason, until, mac.clone(), drive],
+        ))
+        .check(Check::Changed(1), format!("no drive {drive}"))
+        .extend([
+            drives::revocation(master, drive, None, now),
+            Stmt::new(
+                "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
+                args![now, bucket],
+            ),
+            azlin_proto::stmts::lockdown_log(drive, now, "ban", by, Some(&*detail)),
+        ])
+        .extend(also.iter().cloned());
+        let keys = "bucket = ?";
+        rowsig::revoke_keys_in(db, master, keys, args![bucket], now, &mut with, CUT_CHANGED)
+            .await?;
+        // the row the nodes act on, signed: no writes and no presigned links from now on
+        let ban = |b: &mut Bucket, _: &mut Holds| b.ban_until = Some(until);
+        match rowsig::update_bucket_with(db, master, bucket, &with, ban).await? {
+            rowsig::BucketWrite::Written { .. } => return Ok(()),
+            rowsig::BucketWrite::Refused(why) if why == CUT_CHANGED => continue,
+            rowsig::BucketWrite::Refused(why) => return Err(HranaError::Protocol(why)),
+            rowsig::BucketWrite::NoBucket => {
+                return Err(HranaError::Protocol(format!("no bucket {bucket}")))
+            }
+        }
+    }
+    Err(rowsig::conflict(&format!("the ban of drive {drive}")))
 }
 
 /// Lifts the ban of drive `drive`: its fields cleared, the link blocks it made lifted (signed),
-/// its bucket back from deleted when the end of the grace marked it so (before the 30 days).
+/// its bucket back from deleted when the end of the grace marked it so (before the 30 days). One
+/// transaction (ARCH27 K3-1): a failure leaves the ban whole, so a run again lifts it, never a
+/// drive whose ban is cleared while its bucket stays marked deleted and is purged 30 days later.
+/// The ban lifted is the one read: a ban written meanwhile stays (the unban is planned again).
 pub async fn unban_drive<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
@@ -168,34 +194,53 @@ pub async fn unban_drive<H: HttpPost>(
     by: &str,
     now: i64,
 ) -> Result<(), HranaError> {
-    let found = db
-        .query("select ban_until from drives where id = ?", args![drive])
-        .await?;
-    let until = found.first().and_then(|r| r.opt_i64("ban_until"));
-    db.execute_many(&[
-        Stmt::new(
-            "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = ?",
-            args![drive],
-        ),
-        azlin_proto::stmts::lockdown_log(drive, now, "unban", by, None),
-    ])
-    .await?;
-    let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
-    rowsig::lift_link_blocks(db, master, &made, args![bucket], now).await?;
-    // the bucket row the nodes act on: the ban lifted, and the deletion the end of the grace
-    // marked taken back (before the leader purges it)
-    rowsig::update_bucket(db, master, bucket, |b| {
-        b.ban_until = None;
-        if until.is_some() && b.deleted_at == until {
-            b.deleted_at = None;
+    for _ in 0..rowsig::CAS_TRIES {
+        let found = db
+            .query(
+                "select ban_until, ban_mac from drives where id = ?",
+                args![drive],
+            )
+            .await?;
+        let until = found.first().and_then(|r| r.opt_i64("ban_until"));
+        let mac = found.first().and_then(|r| r.opt_str("ban_mac"));
+        let mut with = Tx::new();
+        with.push(Stmt::new(
+            "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = ? and ban_until is ? and ban_mac is ?",
+            args![drive, until, mac],
+        ))
+        .check(Check::Changed(1), BAN_CHANGED)
+        .push(azlin_proto::stmts::lockdown_log(
+            drive, now, "unban", by, None,
+        ));
+        let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
+        rowsig::lift_link_blocks_in(db, master, &made, args![bucket], now, &mut with, CUT_CHANGED)
+            .await?;
+        // the bucket row the nodes act on: the ban lifted, and the deletion the end of the grace
+        // marked taken back (before the leader purges it)
+        let lift = |b: &mut Bucket, _: &mut Holds| {
+            b.ban_until = None;
+            if until.is_some() && b.deleted_at == until {
+                b.deleted_at = None;
+            }
+        };
+        match rowsig::update_bucket_with(db, master, bucket, &with, lift).await? {
+            rowsig::BucketWrite::Written { .. } => return Ok(()),
+            rowsig::BucketWrite::Refused(why) if why == CUT_CHANGED || why == BAN_CHANGED => {
+                continue
+            }
+            rowsig::BucketWrite::Refused(why) => return Err(HranaError::Protocol(why)),
+            rowsig::BucketWrite::NoBucket => {
+                return Err(HranaError::Protocol(format!("no bucket {bucket}")))
+            }
         }
-    })
-    .await?;
-    Ok(())
+    }
+    Err(rowsig::conflict(&format!("the unban of drive {drive}")))
 }
 
 /// The tick: every ban whose grace is over and whose bucket is not marked deleted yet - the
-/// bucket marked deleted at the grace's end (signed), every credential cut, the drive's log.
+/// bucket marked deleted at the grace's end (signed), every credential cut, the drive's log, in
+/// one transaction that holds only while the ban the query read is still there (ARCH27 K2-19):
+/// a ban lifted after the query is not acted on, so its bucket is never purged.
 pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null";
     let due = match svc.db.query(sql, args![now]).await {
@@ -214,19 +259,28 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
         };
         let bucket = r.str("bucket");
         let master = svc.current_master().await?;
-        // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
-        drives::change_bucket(svc, &bucket, |b| b.deleted_at = Some(ban.until)).await?;
         let detail = format!(
             "grace over; purged 30 days after {}",
             azlin_proto::time::rfc3339(ban.until)
         );
-        svc.db
-            .execute_many(&[
-                drives::revocation(&master, &id, None, now),
-                azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
-            ])
-            .await
-            .map_err(db_err)?;
+        let mut with = Tx::new();
+        with.check(
+            Check::Exists(
+                "select 1 from drives where id = ? and ban_until = ? and ban_mac is ?".into(),
+                args![id.clone(), ban.until, r.opt_str("ban_mac")],
+            ),
+            "the ban was lifted meanwhile",
+        )
+        .extend([
+            drives::revocation(&master, &id, None, now),
+            azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
+        ]);
+        // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
+        let mark = |b: &mut Bucket, _: &mut Holds| {
+            b.deleted_at = Some(ban.until)
+        };
+        // a ban lifted meanwhile: nothing written, nothing to do
+        drives::change_bucket_with(svc, &bucket, &with, mark).await?;
     }
     Ok(())
 }
@@ -262,6 +316,7 @@ pub async fn dev_ban<H: HttpPost>(
         until,
         "dev",
         now,
+        &[],
     )
     .await
     .map_err(db_err)?;

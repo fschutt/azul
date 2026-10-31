@@ -7,7 +7,7 @@ use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
+use azlin_proto::hrana::{Check, HranaError, JwtClaims, Row, Stmt, Tx, TxError, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
@@ -58,6 +58,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
+    // ARCH27 K1-1: who holds a bucket read-only, each writer its own reason (rowsig::Holds)
+    ("buckets", "read_only_holds", "text"),
     // the building a node stands in (as its provider names it): the failure domain of `block placement`
     ("nodes", "datacenter", "text"),
     // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
@@ -86,8 +88,13 @@ pub fn sign_again_secs(dev: bool) -> u64 {
 /// MACs were adopted (AZLINSEC17 F25, F33, [`Ctl::sign_rows`]).
 const ROWS_ADOPTED: &str = "rows-adopted";
 
-/// A `master_generations` row, written or replaced (§4.9).
-const INSERT_GENERATION: &str = "insert or replace into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
+/// Why a rekey's transaction is planned again: a long-lived key of the block appeared after its
+/// read (ARCH27 K2-10).
+const REKEY_KEYS_CHANGED: &str = "a long-lived key of the block was made meanwhile";
+
+/// A `master_generations` row, written once (§4.9, ARCH27 K2-9): a generation another run wrote
+/// first is a conflict, never replaced; control.sql's triggers refuse an update or a delete.
+const INSERT_GENERATION: &str = "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
 
 fn generation_args(g: &GenerationRow) -> Vec<Value> {
     args![
@@ -129,6 +136,66 @@ pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
     pub url: String,
+}
+
+/// A lease this run holds ([`Ctl::take_lease`]), renewed in the background until it is released
+/// or dropped.
+pub struct HeldLease {
+    pub lease: azlin_proto::lease::Lease,
+    db: ControlClient,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    renewal: tokio::task::JoinHandle<()>,
+}
+
+impl HeldLease {
+    fn keep(lease: azlin_proto::lease::Lease, db: ControlClient, ttl: i64) -> HeldLease {
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (l, d, gone) = (lease.clone(), db.clone(), lost.clone());
+        let every = std::time::Duration::from_secs(u64::try_from(ttl / 3).unwrap_or(1).max(1));
+        let renewal = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(every).await;
+                match l.renew(&d, ttl, now()).await {
+                    Ok(true) => {}
+                    // another run took it after it ended: this run's writes stop
+                    Ok(false) => {
+                        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return;
+                    }
+                    // the database did not answer: try again at the next turn
+                    Err(_) => {}
+                }
+            }
+        });
+        HeldLease {
+            lease,
+            db,
+            lost,
+            renewal,
+        }
+    }
+
+    /// Whether the lease was lost (another run holds it now): the operation stops.
+    pub fn lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The check that it is still held, for a write of the operation's transaction.
+    pub fn held(&self) -> Check {
+        self.lease.held(now())
+    }
+
+    /// Gives it up.
+    pub async fn release(&self) {
+        self.renewal.abort();
+        let _ = self.lease.release(&self.db).await;
+    }
+}
+
+impl Drop for HeldLease {
+    fn drop(&mut self) {
+        self.renewal.abort();
+    }
 }
 
 impl Ctl {
@@ -360,6 +427,8 @@ impl Ctl {
     /// one of the keychain's masters signed (a database before generations: any). A Turso writer
     /// who swapped `blocks.box_pubkey` gets an error that names the block, never a secret.
     pub async fn check_sealing_key(&self, block: &Block) -> anyhow::Result<()> {
+        // a rekey that stopped after its transaction: its key first
+        self.finish_rekey(block)?;
         let refused = |why: String| super::out::err(super::out::REFUSED, why);
         if let Ok(key) = self.block_key(&block.name) {
             if key.public_b64() != block.box_pubkey.trim() {
@@ -574,9 +643,12 @@ impl Ctl {
             }
             for n in lacking {
                 let sealed = keys::seal_to_b64(&n.box_pubkey, &key.0.to_bytes())?;
-                stmts.push(Stmt::new(
-                    "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
-                    args![block.id, n.id, sealed],
+                // only to a node still there with the key it was sealed to (K2-11)
+                stmts.push(azlin_proto::stmts::block_key_sealed(
+                    block.id,
+                    n.id,
+                    &n.box_pubkey,
+                    &sealed,
                 ));
                 done.sealed.push((block.name.clone(), n.id));
             }
@@ -615,7 +687,13 @@ impl Ctl {
     /// again to the new one (the block secrets of the sealed epochs, the active long-lived keys of
     /// its buckets, its TLS keys, a remote-S3 secret), each signed row at its next version; one
     /// transaction. The nodes take it on their next poll. The keychain holds the new secret as
-    /// `box-secret-next` until the transaction is in, then as `box-secret`.
+    /// `box-secret-next` until the transaction is in, then as `box-secret` (a run that stopped in
+    /// between is finished by the next seal, [`Ctl::finish_rekey`]).
+    ///
+    /// The transaction holds only while the block's row still names the old key (another rekey
+    /// that came first refuses it) and no long-lived key it did not re-seal is there (ARCH27
+    /// K2-10: one the token server made after the read, sealed to the old key, would open with the
+    /// key a fenced node holds); then it is planned again.
     pub async fn block_rekey(&self, block: &Block) -> anyhow::Result<Rekeyed> {
         self.check_sealing_key(block).await?;
         let old = self.block_key(&block.name)?;
@@ -624,6 +702,57 @@ impl Ctl {
         let secret = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
         keychain::set(&secret("box-secret-next"), &new.to_b64())
             .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        for _ in 0..rowsig::CAS_TRIES {
+            let (tx, done) = self.rekey_plan(block, &old, &new, &master).await?;
+            match self.client.commit(&tx).await {
+                Ok(_) => {
+                    keychain::set(&secret("box-secret"), &new.to_b64()).map_err(|e| {
+                        anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}")
+                    })?;
+                    let _ = keychain::delete(&secret("box-secret-next"));
+                    return Ok(done);
+                }
+                Err(TxError::Refused(why)) if why == REKEY_KEYS_CHANGED => continue,
+                Err(TxError::Refused(why)) => {
+                    return Err(super::out::err(
+                        super::out::REFUSED,
+                        format!("block {}: {why}; nothing changed", block.name),
+                    ))
+                }
+                Err(TxError::Failed(e)) => return Err(e.into()),
+            }
+        }
+        Err(rowsig::conflict(&format!("the rekey of block {}", block.name)).into())
+    }
+
+    /// A `block rekey` whose transaction went in but whose keychain write did not: the new secret
+    /// is still `box-secret-next`, and the block's row names its public half. Finished here - it
+    /// becomes the block's `box-secret` - before anything is sealed to the block, so the run's
+    /// key is never lost and no seal is refused for good. A next secret the row does not name is
+    /// left (a rekey that has not committed, or never will; the next one replaces it).
+    pub fn finish_rekey(&self, block: &Block) -> anyhow::Result<()> {
+        let name = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
+        let Some(next) = keychain::get(&name("box-secret-next")) else {
+            return Ok(());
+        };
+        let key = BoxKey::from_b64(&next)
+            .map_err(|e| anyhow::anyhow!("box-secret-next of block {}: {e}", block.name))?;
+        if key.public_b64() == block.box_pubkey.trim() {
+            keychain::set(&name("box-secret"), &next).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+            let _ = keychain::delete(&name("box-secret-next"));
+        }
+        Ok(())
+    }
+
+    /// The transaction of one try of [`Ctl::block_rekey`], from the rows as they are now, and
+    /// what it re-seals.
+    async fn rekey_plan(
+        &self,
+        block: &Block,
+        old: &BoxKey,
+        new: &BoxKey,
+        master: &MasterKey,
+    ) -> anyhow::Result<(Tx, Rekeyed)> {
         let mut row = block.clone();
         row.box_pubkey = new.public_b64();
         let pubkey = row.box_pubkey.clone();
@@ -634,14 +763,21 @@ impl Ctl {
             Ok(keys::seal_to_b64(&pubkey, &plain)?)
         };
         let mut done = Rekeyed::default();
-        let mut stmts = vec![Stmt::new(
-            "update blocks set box_pubkey = ?, sig = ? where id = ?",
-            args![
-                pubkey.clone(),
-                master.sign_row(&rowsig::block_msg(&row)),
-                block.id
-            ],
-        )];
+        let mut tx = Tx::new();
+        // the row still names the old key: another rekey that came first refuses this one
+        tx.cas(
+            Stmt::new(
+                "update blocks set box_pubkey = ?, sig = ? where id = ? and box_pubkey = ?",
+                args![
+                    pubkey.clone(),
+                    master.sign_row(&rowsig::block_msg(&row)),
+                    block.id,
+                    block.box_pubkey.clone()
+                ],
+            ),
+            "another rekey changed the block's key meanwhile",
+        );
+        let mut stmts = Vec::new();
         // its nodes, and the servers of the cluster's other blocks that held the old key
         // (REVIEW27 R03); a fenced node's rows are gone already
         let mut holders = self.nodes(Some(block.id)).await?;
@@ -655,14 +791,17 @@ impl Ctl {
         holders.extend(others.iter().map(row_node));
         for n in holders {
             let sealed = keys::seal_to_b64(&n.box_pubkey, &new.0.to_bytes())?;
-            stmts.push(Stmt::new(
-                "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
-                args![block.id, n.id, sealed],
+            // only to a node still there with the key it was sealed to (K2-11)
+            stmts.push(azlin_proto::stmts::block_key_sealed(
+                block.id,
+                n.id,
+                &n.box_pubkey,
+                &sealed,
             ));
             done.nodes += 1;
         }
         let epochs = Self::sealed_epochs();
-        stmts.extend(self.seal_statements(&row, &master, &epochs, true)?);
+        stmts.extend(self.seal_statements(&row, master, &epochs, true)?);
         done.epochs = epochs.len();
         let active = self
             .client
@@ -672,8 +811,10 @@ impl Ctl {
                 args![block.id],
             )
             .await?;
+        let mut resealed = Vec::new();
         for r in active.iter() {
             let (id, bucket, perms) = (r.str("id"), r.str("bucket"), r.str("perms"));
+            resealed.push(id.clone());
             let sealed = reseal(&r.str("secret_sealed"), &format!("long-lived key {id}"))?;
             let sig = master.sign_access_key(&AccessKeyFields {
                 id: &id,
@@ -748,12 +889,19 @@ impl Ctl {
             ));
             done.config += 1;
         }
-        self.client.transaction(&stmts).await?;
-        keychain::set(&secret("box-secret"), &new.to_b64()).map_err(|e| {
-            anyhow::anyhow!("keychain (the new key is kept as box-secret-next): {e}")
-        })?;
-        let _ = keychain::delete(&secret("box-secret-next"));
-        Ok(done)
+        tx.extend(stmts);
+        // no long-lived key of the block left that this try did not re-seal (K2-10)
+        let marks = vec!["?"; resealed.len()].join(", ");
+        let mut q = String::from(
+            "select 1 from access_keys k join buckets b on b.name = k.bucket where b.block_id = ? and k.revoked_at is null",
+        );
+        if !resealed.is_empty() {
+            q.push_str(&format!(" and k.id not in ({marks})"));
+        }
+        let mut a = args![block.id];
+        a.extend(resealed.into_iter().map(azlin_proto::hrana::Value::from));
+        tx.check(Check::Absent(q, a), REKEY_KEYS_CHANGED);
+        Ok((tx, done))
     }
 
     /// `update access_keys set sig = ?` by `master` for every active long-lived key one of `held`
@@ -987,12 +1135,8 @@ impl Ctl {
         rowsig::update_node(&self.client, &master, node.id, now(), |_| {}).await?;
         node = self.node_by_name(name).await?;
         let sealed = keys::seal_to_b64(&box_pub, &box_secret.0.to_bytes())?;
-        self.client
-            .execute(
-                "insert or replace into block_keys(block_id, node_id, sealed_key) values(?,?,?)",
-                args![block.id, node.id, sealed],
-            )
-            .await?;
+        let seal = azlin_proto::stmts::block_key_sealed(block.id, node.id, &box_pub, &sealed);
+        self.client.execute(&seal.sql, seal.args).await?;
         let control_token = match node_token {
             Some(t) => t,
             None => jwt_seed(&self.env)
@@ -1090,10 +1234,11 @@ impl Ctl {
         quota_bytes: Option<i64>,
         retention_days: Option<i64>,
     ) -> anyhow::Result<()> {
-        self.bucket_change(name, |b| {
+        self.bucket_change(name, |b, holds| {
             if let Some(v) = read_only {
-                // the operator's own freeze; lifting it leaves no reason behind
-                b.set_read_only(v.then_some(azlin_proto::control::ReadOnlyWhy::Operator));
+                // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
+                // period, a lockdown or a lock as they are, and a payment never lifts it
+                holds.set(azlin_proto::control::ReadOnlyWhy::Operator, v);
             }
             if let Some(v) = canary {
                 b.canary = v;
@@ -1110,20 +1255,53 @@ impl Ctl {
 
     pub async fn bucket_delete(&self, name: &str) -> anyhow::Result<()> {
         let t = now();
-        self.bucket_change(name, |b| b.deleted_at = Some(t)).await
+        self.bucket_change(name, |b, _| b.deleted_at = Some(t))
+            .await
     }
 
     /// Changes a bucket row, signed by the keychain's generation (AZLINSEC17 fix 5): nodes refuse a
-    /// bucket row no generation signed, and an older signed version of it.
+    /// bucket row no generation signed, and an older signed version of it. A change sets or lifts
+    /// only its own read-only hold (K1-1).
     pub async fn bucket_change(
         &self,
         name: &str,
-        change: impl Fn(&mut Bucket),
+        change: impl Fn(&mut Bucket, &mut azlin_proto::control::Holds),
     ) -> anyhow::Result<()> {
         let master = self.token_master()?;
         let found = rowsig::update_bucket(&self.client, &master, name, change).await?;
         anyhow::ensure!(found, "no bucket named {name}");
         Ok(())
+    }
+
+    /// [`Ctl::bucket_change`] in one transaction with `with` (its statements and checks first,
+    /// RF5): written only while every check of `with` holds.
+    pub async fn bucket_change_with(
+        &self,
+        name: &str,
+        with: &Tx,
+        change: impl Fn(&mut Bucket, &mut azlin_proto::control::Holds),
+    ) -> anyhow::Result<rowsig::BucketWrite> {
+        let master = self.token_master()?;
+        Ok(rowsig::update_bucket_with(&self.client, &master, name, with, change).await?)
+    }
+
+    /// Takes the lease `name` for this run (RF5, `azlin_proto::lease`) until `ttl` seconds from
+    /// now, renewed in the background every third of that while the run holds it. Refused when
+    /// another run holds it: two operators, or a run beside the remains of a crashed one, never
+    /// interleave. Release it with [`HeldLease::release`] at the end, whatever the outcome.
+    pub async fn take_lease(&self, name: &str, ttl: i64) -> anyhow::Result<HeldLease> {
+        use azlin_proto::lease;
+        let holder = lease::holder(&super::drives::operator());
+        match lease::take(&self.client, name, &holder, ttl, now()).await? {
+            lease::Taken::Ours(l) => Ok(HeldLease::keep(l, self.client.clone(), ttl)),
+            lease::Taken::Held { holder, until } => Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "{name} is held by another run ({holder}) until {}: let it finish, or run this again after that time (a crashed run's lease ends there)",
+                    azlin_proto::time::rfc3339(until)
+                ),
+            )),
+        }
     }
 
     /// Changes a `nodes` row, signed by the keychain's generation (AZLINSEC17 fix 5).
@@ -1556,3 +1734,11 @@ mod rekey_tests;
 #[cfg(test)]
 #[path = "cluster_keys_tests.rs"]
 mod cluster_keys_tests;
+
+#[cfg(test)]
+#[path = "rf5_tests.rs"]
+mod rf5_tests;
+
+#[cfg(test)]
+#[path = "rf5_gate_tests.rs"]
+mod rf5_gate_tests;

@@ -17,7 +17,7 @@
 //! the drives' tokens or the schema.
 
 use azlin_proto::control::{Block, Node};
-use azlin_proto::hrana::{Client, HttpPost, Stmt};
+use azlin_proto::hrana::{Check, Client, HttpPost, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::RowSig;
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,7 @@ pub async fn mint_export<P: HttpPost>(
 }
 
 /// The `export_tokens` row of `jwt` for a node: sealed to its box key, ending when the token ends.
-pub fn export_token_row(
+pub(crate) fn export_token_row(
     node_id: i64,
     box_pubkey: &str,
     jwt: &str,
@@ -216,8 +216,13 @@ pub fn export_token_row(
 }
 
 /// The `node_tokens` row of `jwt` for a node: sealed to its box key, ending when the token ends
-/// (its `exp`; without one `now` + [`NODE_TOKEN_DAYS`]).
-pub fn node_token_row(node_id: i64, box_pubkey: &str, jwt: &str, now: i64) -> Result<Stmt, String> {
+/// (its `exp`; without one `now` + [`NODE_TOKEN_DAYS`]). Written through [`node_token_tx`] only.
+pub(crate) fn node_token_row(
+    node_id: i64,
+    box_pubkey: &str,
+    jwt: &str,
+    now: i64,
+) -> Result<Stmt, String> {
     let not_after =
         azlin_proto::hrana::jwt_exp(jwt).unwrap_or(now + NODE_TOKEN_DAYS as i64 * 86_400);
     let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
@@ -226,6 +231,41 @@ pub fn node_token_row(node_id: i64, box_pubkey: &str, jwt: &str, now: i64) -> Re
         INSERT_TOKEN,
         azlin_proto::args![node_id, not_after, sealed, now],
     ))
+}
+
+/// Why a token's row is not written: the node it is sealed to was removed (a fence) or got
+/// another box key after it was read.
+pub const NODE_GONE: &str = "the node was removed or got another key meanwhile";
+
+/// `row`, a secret sealed to node `node_id`'s box key `box_pubkey`, as a transaction that holds
+/// only while the node is still there with that key (ARCH27 K2-11): a node fenced while its token
+/// was minted gets no row, and the token reaches nothing.
+pub fn sealed_to_node(row: Stmt, node_id: i64, box_pubkey: &str) -> Tx {
+    let mut tx = Tx::new();
+    tx.push(row).check(
+        Check::Exists(
+            "select 1 from nodes where id = ? and box_pubkey = ?".into(),
+            azlin_proto::args![node_id, box_pubkey],
+        ),
+        NODE_GONE,
+    );
+    tx
+}
+
+/// The `node_tokens` row of `jwt` for a node ([`node_token_row`]), written only while the node is
+/// still there with its key ([`sealed_to_node`]).
+pub fn node_token_tx(node_id: i64, box_pubkey: &str, jwt: &str, now: i64) -> Result<Tx, String> {
+    let row = node_token_row(node_id, box_pubkey, jwt, now)?;
+    Ok(sealed_to_node(row, node_id, box_pubkey))
+}
+
+/// Writes `tx` ([`sealed_to_node`]): `Ok(false)` when the node was gone.
+async fn write_sealed<H: HttpPost>(db: &Client<H>, tx: &Tx) -> Result<bool, String> {
+    match db.commit(tx).await {
+        Ok(_) => Ok(true),
+        Err(TxError::Refused(_)) => Ok(false),
+        Err(TxError::Failed(e)) => Err(e.to_string()),
+    }
 }
 
 /// The nodes (`(id, box_pubkey)`) whose newest token (`newest`: node -> its `not_after`) ends
@@ -403,20 +443,18 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
-        // each node on its own: one failure leaves the others renewed (RC19)
+        // each node on its own: one failure leaves the others renewed (RC19); a node fenced
+        // while its token was minted gets no row (K2-11)
         let done = match mint(http, p, NODE_TOKEN_DAYS).await {
-            Ok(jwt) => match node_token_row(id, key, &jwt, now) {
-                Ok(row) => db
-                    .execute_many(&[row])
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
+            Ok(jwt) => match node_token_tx(id, key, &jwt, now) {
+                Ok(tx) => write_sealed(db, &tx).await,
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
         };
         match done {
-            Ok(()) => out.renewed.push(id),
+            Ok(true) => out.renewed.push(id),
+            Ok(false) => out.refused.push(id),
             Err(e) => out.failed.push((id, e)),
         }
     }
@@ -509,19 +547,17 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
+        // a node fenced while its token was minted gets no row (K2-11): this token reads all
         let done = match mint_export(http, p, NODE_TOKEN_DAYS).await {
             Ok(jwt) => match export_token_row(id, key, &jwt, now) {
-                Ok(row) => db
-                    .execute_many(&[row])
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                Ok(row) => write_sealed(db, &sealed_to_node(row, id, key)).await,
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
         };
         match done {
-            Ok(()) => out.renewed.push(id),
+            Ok(true) => out.renewed.push(id),
+            Ok(false) => out.refused.push(id),
             Err(e) => out.failed.push((id, e)),
         }
     }
@@ -921,6 +957,40 @@ mod tests {
             .map(|s| s["args"][0]["value"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(sealed_for, vec!["1".to_string()]);
+    }
+
+    /// ARCH27 K2-11: a node fenced (its row gone) while its token was minted gets no token row:
+    /// the row is written only while the node is there with the key it is sealed to. Before, the
+    /// renewal wrote it anyway, and the fenced node read 30 more days of database access.
+    #[test]
+    fn k2_11_a_node_fenced_while_its_token_was_minted_gets_no_token_row() {
+        let m = MasterKey::new(0, [7; 32]);
+        let block = signed_block(1, &BoxKey::generate().public_b64(), Some(&m));
+        let node = signed_node(1, 1, &BoxKey::generate().public_b64(), Some(&m));
+        let db = crate::tests::Scripted::new(vec![
+            // the fence came between the read and the write: the check finds no node
+            ("from nodes where id = ? and box_pubkey = ?", vec![]),
+            ("from blocks", vec![block_json(&block)]),
+            ("from nodes", vec![node_json(&node)]),
+        ]);
+        let probe = db.probe();
+        let db = Client::new(db, "http://127.0.0.1:1", None);
+        let api = Platform::new(MINTED, 200);
+        let now = 1_791_590_400;
+        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        assert_eq!(api.asked.lock().unwrap().len(), 1, "the token was minted");
+        assert!(done.renewed.is_empty(), "{done:?}");
+        assert_eq!(done.refused, vec![1], "{done:?}");
+        let checked = probe
+            .seen()
+            .iter()
+            .any(|s| s.contains("from nodes where id = ? and box_pubkey = ?"));
+        assert!(checked, "the row is checked against the node as it is now");
+        assert!(
+            !probe.applied().iter().any(|s| s.contains("into node_tokens")),
+            "no token row for the fenced node: {:#?}",
+            probe.applied()
+        );
     }
 
     #[test]

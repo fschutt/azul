@@ -1,0 +1,144 @@
+//! ARCH27 RF5's gate: no control-database write is decided on a read from before it. Each rule
+//! names writes that go through one helper only - the helper holds the compare-and-set, the
+//! transaction or the guard - and a hit anywhere else in the control plane's code (the token
+//! server, azctl, azlin-proto) is a bypass. The bypass count is 0: a new hit fails here until it
+//! goes through the helper.
+//!
+//! Test code is not scanned (`*_tests.rs`, `tests/` folders, a file's `#[cfg(test)]` module), nor
+//! azctl's chaos harness (`ctl/testing/`), whose writes forge rows on purpose.
+
+use std::path::{Path, PathBuf};
+
+/// One rule: the needles that mark such a write, and the files (paths from `iso/crates/`) that
+/// are its helpers.
+struct Rule {
+    what: &'static str,
+    needles: &'static [&'static str],
+    helpers: &'static [&'static str],
+}
+
+const RULES: &[Rule] = &[Rule {
+    what: "a signed bucket row changes only by rowsig's compare-and-set (BucketRow::change), its \
+           read-only state only through the holds of its writers (K1-1)",
+    needles: &[
+        "update buckets set",
+        ".set_read_only(",
+        ".lock_archived(",
+        ".unlock_archived(",
+    ],
+    helpers: &["azlin-proto/src/rowsig.rs", "azlin-proto/src/control.rs"],
+}];
+
+/// The crates of the control plane whose sources the gate reads.
+const SCANNED: &[&str] = &["azlin-token/src", "azctl/src", "azlin-proto/src"];
+
+fn crates_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("iso/crates")
+        .to_path_buf()
+}
+
+/// Every `.rs` file under `dir` that is not test code.
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if p.is_dir() {
+            if name != "tests" && name != "testing" {
+                sources(&p, out);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+            out.push(p);
+        }
+    }
+}
+
+/// The text of a source file without its test module: an inline `#[cfg(test)] mod x { ... }`
+/// ends the file by convention; a `#[cfg(test)]` path module is one line.
+fn without_tests(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim() == "#[cfg(test)]" {
+            // the attributes after it, then the item
+            while lines
+                .peek()
+                .is_some_and(|l| l.trim_start().starts_with("#["))
+            {
+                lines.next();
+            }
+            match lines.next() {
+                Some(item) if item.trim_end().ends_with('{') && item.contains("mod ") => break,
+                _ => continue,
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn rf5_gate_no_control_database_write_bypasses_its_helper() {
+    let root = crates_dir();
+    let mut files = Vec::new();
+    for dir in SCANNED {
+        sources(&root.join(dir), &mut files);
+    }
+    assert!(
+        files.len() > 50,
+        "the gate reads the control plane's sources: {} files under {}",
+        files.len(),
+        root.display()
+    );
+    let mut bypasses = Vec::new();
+    let mut seen = vec![0usize; RULES.len()];
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = without_tests(&std::fs::read_to_string(f).unwrap());
+        for (i, rule) in RULES.iter().enumerate() {
+            for (n, line) in text.lines().enumerate() {
+                if !rule.needles.iter().any(|needle| line.contains(needle)) {
+                    continue;
+                }
+                seen[i] += 1;
+                if !rule.helpers.contains(&rel.as_str()) {
+                    bypasses.push(format!("{rel}:{}: {} ({})", n + 1, line.trim(), rule.what));
+                }
+            }
+        }
+    }
+    assert!(
+        bypasses.is_empty(),
+        "{} write(s) bypass their helper:\n{}",
+        bypasses.len(),
+        bypasses.join("\n")
+    );
+    for (i, rule) in RULES.iter().enumerate() {
+        assert!(
+            seen[i] > 0,
+            "the rule finds its helper's own writes: {}",
+            rule.what
+        );
+    }
+}
+
+/// The gate's reading of a file: a test module is left out, the code before and after a test
+/// helper is read.
+#[test]
+fn rf5_gate_reads_code_and_leaves_out_test_modules() {
+    let text = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() { update buckets set }\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x_tests;\nfn c() {}\n#[cfg(test)]\nmod tests {\n    fn t() { update buckets set }\n}\n";
+    let kept = without_tests(text);
+    assert!(kept.contains("fn a()") && kept.contains("fn b()") && kept.contains("fn c()"));
+    assert!(!kept.contains("fn helper()"), "{kept}");
+    assert!(!kept.contains("fn t()"), "{kept}");
+    assert_eq!(kept.matches("update buckets set").count(), 1);
+}

@@ -1346,6 +1346,10 @@ mod provider_tests;
 mod policy_tests;
 
 #[cfg(test)]
+#[path = "tests/sqlite_db.rs"]
+pub(crate) mod sqlite_db;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
@@ -1703,6 +1707,35 @@ mod tests {
             json!({"cols": cols, "rows": rows, "affected_row_count": 0})
         }
 
+        /// Whether a transaction's check (`hrana::Check`) holds against the script: a
+        /// compare-and-set's against the rows the write before it changed (`changed`: 1 for a
+        /// statement the script does not answer, 0 for one it answers); an existence check
+        /// against the rows its query is answered with - a query the script does not answer finds
+        /// what it looks for.
+        fn check_holds(&self, stmt: &Value, changed: u64) -> bool {
+            let sql = stmt["sql"].as_str().unwrap_or("");
+            if sql.contains("changes() = ?") {
+                let want = stmt["args"][0]["value"]
+                    .as_str()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(1);
+                return changed == want;
+            }
+            if sql.contains("changes() > 0") {
+                return changed > 0;
+            }
+            let found = self.answers.iter().find(|(needle, _)| sql.contains(needle));
+            let Some((_, rows)) = found else {
+                return true;
+            };
+            // `exists (...) then '0'`: the query must find a row; `then 'tx check failed'`: none
+            if sql.contains("then '0'") {
+                !rows.is_empty()
+            } else {
+                rows.is_empty()
+            }
+        }
+
         /// One batch (a transaction: BEGIN, the statements, COMMIT, ROLLBACK): its result, what
         /// it wrote, and a transport fault one of its statements met.
         fn batch(&self, steps: &[Value]) -> (Value, Vec<String>, Option<Fail>) {
@@ -1712,9 +1745,22 @@ mod tests {
             let mut wrote = Vec::new();
             let mut transport = None;
             let mut refused = false;
+            // the rows the last write changed: what a compare-and-set's check reads
+            let mut changed = 0;
             for (i, step) in steps.iter().enumerate() {
                 let sql = step["stmt"]["sql"].as_str().unwrap_or("");
                 if refused && sql != "ROLLBACK" {
+                    continue;
+                }
+                // a transaction's check (hrana::Check): it fails as Turso fails it, rolling the
+                // transaction back
+                if sql.contains(" as tx_check") {
+                    out[i] = self.result(&step["stmt"]);
+                    if !self.check_holds(&step["stmt"], changed) {
+                        out[i] = Value::Null;
+                        errors[i] = json!({"message": "malformed JSON"});
+                        refused = true;
+                    }
                     continue;
                 }
                 match self.fault_of(sql) {
@@ -1730,6 +1776,7 @@ mod tests {
                 out[i] = self.result(&step["stmt"]);
                 if !control_step(sql) {
                     wrote.push(sql.to_string());
+                    changed = out[i]["affected_row_count"].as_u64().unwrap_or(0);
                 }
             }
             if refused {

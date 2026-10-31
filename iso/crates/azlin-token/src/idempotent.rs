@@ -16,7 +16,7 @@ use azlin_contract::{
     IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER, IDEMPOTENCY_KEY_REUSED,
     IDEMPOTENCY_REQUIRED,
 };
-use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt, Value};
+use azlin_proto::hrana::{Check, HranaError, HttpPost, Rows, Stmt, Tx, TxError, Value};
 use azlin_proto::{args, rowsig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
@@ -83,13 +83,15 @@ impl Kept {
 }
 
 /// When the kept answer of a write may be written: the transaction is refused otherwise, and
-/// with it the request's writes ([`Committed::GuardFailed`]).
+/// with it the request's writes ([`Committed::GuardFailed`]). A check of the transaction
+/// (`hrana::Check`, RF5).
 pub(crate) enum Guard {
     /// Always.
     Always,
     /// Only when the statement just before it changed a row (a compare-and-swap that held).
     Changed,
-    /// Only while the query (`select 1 from ...`, its arguments) finds a row.
+    /// Only while the query (`select 1 from ...`, its arguments) finds a row when the
+    /// transaction runs it, after the request's own statements.
     Exists(&'static str, Vec<Value>),
 }
 
@@ -258,6 +260,9 @@ impl Once {
 
     /// Writes `before`, the kept answer `kept` (only as `guard` allows) and `after` in one
     /// transaction. The same request written meanwhile answers [`Committed::Repeat`].
+    ///
+    /// The guard is a check of the transaction (`hrana::Check`, RF5): one that does not hold
+    /// writes nothing ([`Committed::GuardFailed`]).
     pub(crate) async fn commit<H: HttpPost>(
         &self,
         svc: &Service<H>,
@@ -274,32 +279,33 @@ impl Once {
         let msg = answer_msg(scope, &self.key_hash, &self.caller_hash, &answer);
         let mac = rowsig::row_mac(&master, &msg);
         let day = now.div_euclid(86_400);
-        // the day only where the guard holds: NULL breaks the column's NOT NULL and rolls the
-        // whole transaction back
-        let (day_sql, guard_args) = match guard {
-            Guard::Always => ("?".to_string(), vec![]),
-            Guard::Changed => ("(select ? where changes() > 0)".to_string(), vec![]),
-            Guard::Exists(query, a) => (format!("(select ? where exists({query}))"), a),
-        };
-        let mut record_args = args![
-            scope,
-            self.key_hash.as_str(),
-            self.caller_hash.as_str(),
-            answer,
-            mac,
-            day
-        ];
-        record_args.extend(guard_args);
         let record = Stmt::new(
-            format!("insert into idempotent_answers(scope, key_hash, caller_hash, answer, mac, day) values(?, ?, ?, ?, ?, {day_sql})"),
-            record_args,
+            "insert into idempotent_answers(scope, key_hash, caller_hash, answer, mac, day) values(?, ?, ?, ?, ?, ?)",
+            args![
+                scope,
+                self.key_hash.as_str(),
+                self.caller_hash.as_str(),
+                answer,
+                mac,
+                day
+            ],
         );
         let n = before.len();
-        let mut stmts = vec![Stmt::new(crate::schema_table("idempotent_answers"), vec![])];
-        stmts.extend(before);
-        stmts.push(record);
-        stmts.extend(after);
-        match svc.db.transaction(&stmts).await {
+        let mut tx = Tx::new();
+        tx.push(Stmt::new(crate::schema_table("idempotent_answers"), vec![]));
+        tx.extend(before);
+        match guard {
+            Guard::Always => {}
+            Guard::Changed => {
+                tx.check(Check::ChangedAny, "the guard of the request");
+            }
+            Guard::Exists(query, a) => {
+                tx.check(Check::Exists(query.into(), a), "the guard of the request");
+            }
+        }
+        tx.push(record);
+        tx.extend(after);
+        match svc.db.commit(&tx).await {
             Ok(rows) => {
                 // the request's own statements: without the table's and the answer's
                 let own = rows
@@ -310,19 +316,16 @@ impl Once {
                     .collect();
                 Ok(Committed::Written(own))
             }
-            Err(HranaError::Stmt(msg, _)) if msg.contains("idempotent_answers") => {
-                if msg.contains("NOT NULL") {
-                    return Ok(Committed::GuardFailed);
-                }
-                if !msg.contains("UNIQUE") {
-                    return Err(db_err(HranaError::Stmt(msg, String::new())));
-                }
+            Err(TxError::Refused(_)) => Ok(Committed::GuardFailed),
+            Err(TxError::Failed(HranaError::Stmt(msg, _)))
+                if msg.contains("idempotent_answers") && msg.contains("UNIQUE") =>
+            {
                 match self.kept(svc, now).await? {
                     Some(kept) => Ok(Committed::Repeat(kept)),
                     None => Err(Response::error(503, "try_again", "try the request again")),
                 }
             }
-            Err(e) => Err(db_err(e)),
+            Err(TxError::Failed(e)) => Err(db_err(e)),
         }
     }
 }

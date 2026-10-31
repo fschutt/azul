@@ -951,5 +951,69 @@ fn an_archived_drive_whose_families_were_forgotten_comes_back_with_its_recovery_
             .iter()
             .any(|w| w.contains("lockdown_pending_until = null")),
         "the lockdown is over"
+/// The locked drive `d_x` (bucket `d-x`) a reopen opens, paid through its `pay_through`.
+fn reopening(live: bool) -> Reopen<'static> {
+    Reopen {
+        drive: "d_x",
+        bucket: "d-x",
+        period_until: T + 100 * 86_400,
+        pay_through: T + 90 * 86_400,
+        locked_at: T - 10 * 86_400,
+        live,
+    }
+}
+
+/// ARCH27 K3-3: a reopen is one transaction. Its bucket row failing leaves the drive locked, so
+/// the step runs again. Before, the drive turned active first; the bucket stayed locked for good,
+/// and a run again found an open drive and returned early.
+#[test]
+fn k3_3_a_reopen_whose_bucket_row_fails_leaves_the_drive_locked() {
+    let (svc, _, sent, committed) =
+        crate::tests::scripted_failing(rows("owner", false), vec!["update buckets set"]);
+    let done = ready(reopen(&svc.db, &master(), &reopening(false), "operator", T));
+    assert!(done.is_err(), "the bucket row failed: {done:?}");
+    let tried = sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.starts_with("update buckets set"))
+    });
+    assert!(tried, "the fault fired at the bucket row");
+    let applied = committed.lock().unwrap().clone();
+    for part in [
+        "update drives set status = 'active'",
+        "update drive_archives set state = 'restored'",
+        "insert into lockdown_log",
+    ] {
+        assert!(
+            !applied.iter().any(|s| s.contains(part)),
+            "{part} took effect alone: {applied:#?}"
+        );
+    }
+}
+
+/// ARCH27 K2-21: a locked drive whose files never left opens at once only while no
+/// `archive release-live` dropped its live copy meanwhile: the archive row's `released_at`,
+/// which release-live claims before it drops anything, is checked in the reopen's own
+/// transaction. Before, the restore opened a paid drive whose live copy was being dropped.
+#[test]
+fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
+    let mut a = rows("owner", false);
+    // the transaction finds the drop claimed: release-live came first
+    a.insert(0, ("from drive_archives where drive = ? and locked_at = ? and released_at is null", vec![]));
+    let (svc, _, sent, committed) = crate::tests::scripted_failing(a, vec![]);
+    let opened = ready(reopen(&svc.db, &master(), &reopening(true), "policy", T));
+    assert_eq!(opened.ok(), Some(false), "not opened");
+    let checked = sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.contains("released_at is null"))
+    });
+    assert!(checked, "the live copy is checked as it is now");
+    let applied = committed.lock().unwrap().clone();
+    assert!(
+        !applied
+            .iter()
+            .any(|s| s.contains("update drives set status = 'active'") || s.starts_with("update buckets set")),
+        "nothing written: {applied:#?}"
     );
 }

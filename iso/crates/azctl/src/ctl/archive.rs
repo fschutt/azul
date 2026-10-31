@@ -1340,7 +1340,9 @@ pub async fn release_live(
         );
         return Err(out::err(out::REFUSED, why));
     }
-    if a.released_at.is_some() {
+    // a drop claimed by a run that stopped before it was done may be finished; a done one not
+    let claimed = a.released_at.is_some();
+    if claimed && release_logged(ctl, drive, a.locked_at).await? {
         return Err(out::err(
             out::REFUSED,
             format!("the live copy of drive {drive} was dropped already"),
@@ -1392,6 +1394,9 @@ pub async fn release_live(
         moved.disk_label
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    if !claimed {
+        claim_release(ctl, drive, a.locked_at, now()).await?;
+    }
     let key = azlin_proto::control::bucket_archive_key(&f.bucket);
     let value =
         azlin_proto::control::bucket_archive_value(moved.verified_at, &moved.manifest_blake3);
@@ -1420,7 +1425,10 @@ pub async fn release_live(
         .execute("delete from node_config where key = ?", args![key.clone()])
         .await?;
     let Some(text) = purged else {
-        let why = format!("no node of the block dropped the live copy of drive {drive} ({last}); the knob is removed, nothing changed");
+        // the claim stays (K2-21): whether a node dropped part of the copy before its answer was
+        // lost is unknown, so its owner's restore goes through `archive import` either way, never
+        // a live copy that may be gone
+        let why = format!("no node of the block said it dropped the live copy of drive {drive} ({last}); the knob is removed. The archive row says the files are offline now, so its owner's restore waits for `azctl archive import`; run release-live again to drop the copy");
         return Err(out::err(out::FAILED, why));
     };
     let t = now();
@@ -1432,19 +1440,58 @@ pub async fn release_live(
         day(moved.verified_at),
         text.trim()
     );
+    // the archive row says so since the claim; the log line marks the drop done
     ctl.client
-        .execute_many(&[
-            azlin_proto::hrana::Stmt::new(
-                "update drive_archives set released_at = ? where drive = ? and locked_at = ?",
-                args![azlin_proto::time::day_start(t), drive, a.locked_at],
-            ),
-            azlin_proto::stmts::lockdown_log(drive, t, "archive_released", &by, Some(&detail)),
-        ])
+        .execute_many(&[azlin_proto::stmts::lockdown_log(
+            drive,
+            t,
+            "archive_released",
+            &by,
+            Some(&detail),
+        )])
         .await?;
     ctl.log_done("ctl", "archive-release-live", Some(drive))
         .await;
     action.finish(json!({"released": true, "node": text.trim()}));
     Ok(action)
+}
+
+/// The claim of a live copy's drop (ARCH27 K2-21), before anything is dropped: the archive row's
+/// `released_at`, written only while the drive is still locked (`archived`) and no drop was
+/// claimed. A restore of its owner that came first (the drive is open again, its files live)
+/// refuses it; one that comes after sees the files are offline and waits for `archive import`,
+/// never opening a drive whose live copy is going.
+async fn claim_release(ctl: &Ctl, drive: &str, locked_at: i64, t: i64) -> anyhow::Result<()> {
+    use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
+    let mut tx = Tx::new();
+    tx.push(Stmt::new(
+        "update drive_archives set released_at = ? where drive = ? and locked_at = ? and released_at is null",
+        args![azlin_proto::time::day_start(t), drive, locked_at],
+    ))
+    .check(Check::Changed(1), "its drop was claimed by another run")
+    .check(
+        Check::Exists(
+            "select 1 from drives where id = ? and status = 'archived'".into(),
+            args![drive],
+        ),
+        "its owner got it back meanwhile",
+    );
+    match ctl.client.commit(&tx).await {
+        Ok(_) => Ok(()),
+        Err(TxError::Refused(why)) => Err(out::err(
+            out::REFUSED,
+            format!("drive {drive}: {why}; its files stay live"),
+        )),
+        Err(TxError::Failed(e)) => Err(e.into()),
+    }
+}
+
+/// Whether the drop of drive `drive`'s live copy since its lock at `locked_at` was done (its log
+/// line), not only claimed.
+async fn release_logged(ctl: &Ctl, drive: &str, locked_at: i64) -> anyhow::Result<bool> {
+    let sql = "select 1 from lockdown_log where drive = ? and action = 'archive_released' and at >= ?";
+    let found = ctl.client.query(sql, args![drive, locked_at]).await?;
+    Ok(!found.is_empty())
 }
 
 /// `archive import <drive> --from <dir>`: brings a locked drive's files back once its owner
@@ -1541,6 +1588,8 @@ pub async fn import(
         period_until: f.period_until.unwrap_or(0),
         pay_through: azlin_proto::control::pay_through(a.locked_at),
         locked_at: a.locked_at,
+        // brought back and read back by this import
+        live: false,
     };
     let opened = azlin_token::archive::reopen(&ctl.client, &master, &it, &by, t).await?;
     if !opened {

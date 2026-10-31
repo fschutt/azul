@@ -1602,7 +1602,7 @@ pub async fn rotate(
         .first()
         .and_then(|r| r.get("n").and_then(|n| n.parse().ok()))
         .unwrap_or(0);
-    let mut a = rotation_plan(&RotationFacts {
+    let a = rotation_plan(&RotationFacts {
         env,
         dev,
         from_gen: current.gen,
@@ -1622,8 +1622,31 @@ pub async fn rotate(
         current.gen + 1
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    // one rotation at a time (ARCH27 K2-9): two at once would leave the token server on one
+    // run's master and Turso on the other's, and every new credential refused fleet-wide
+    let lease = ctl.take_lease("token-master", ROTATION_LEASE_SECS).await?;
+    let done = rotate_held(cfg, env, &ctl, &current, &blocks, &epochs, dev, a).await;
+    lease.release().await;
+    done
+}
+
+/// How long a token-master rotation's lease lasts without a renewal.
+const ROTATION_LEASE_SECS: i64 = 30 * 60;
+
+/// [`rotate`] under its lease, from its step 0.
+#[allow(clippy::too_many_arguments)]
+async fn rotate_held(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &super::control::Ctl,
+    current: &MasterKey,
+    blocks: &[azlin_proto::control::Block],
+    epochs: &[u32],
+    dev: bool,
+    mut a: Action,
+) -> anyhow::Result<Action> {
     // 0. the root (the first run with generations), and Turso's chain ends in the keychain's
-    if let Some(note) = ctl.ensure_generations(&current).await? {
+    if let Some(note) = ctl.ensure_generations(current).await? {
         say!("{note}");
     }
     // 1. the new master
@@ -1656,7 +1679,7 @@ pub async fn rotate(
     // 3. the activation: one transaction
     let activated_at = azinit::util::now();
     let resigned = ctl
-        .activate_generation(&current, &next, &blocks, &epochs, activated_at)
+        .activate_generation(current, &next, blocks, epochs, activated_at)
         .await?;
     say!(
         "generation {} active at {}; {resigned} long-lived key(s) re-signed",

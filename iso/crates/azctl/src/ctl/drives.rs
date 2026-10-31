@@ -331,6 +331,25 @@ pub async fn ban(
     let master = ctl.token_master()?;
     let by = operator();
     let t = now();
+    // the share manifests' link blocks go in the ban's own transaction (ARCH27 K3-2): no ban
+    // without them, and none of them without the ban
+    let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);
+    let blocks: Vec<azlin_proto::hrana::Stmt> = manifests
+        .iter()
+        .map(|m| {
+            let l = azlin_proto::control::LinkBlock {
+                id: 0,
+                bucket: f.bucket.clone(),
+                link_id: None,
+                object_key: Some(m.clone()),
+                reason: blocked.clone(),
+                report_id: None,
+                created_at: t,
+                lifted_at: None,
+            };
+            azlin_proto::rowsig::link_block_insert(&master, &l)
+        })
+        .collect();
     tban::ban_drive(
         &ctl.client,
         &master,
@@ -340,13 +359,9 @@ pub async fn ban(
         until,
         &by,
         t,
+        &blocks,
     )
     .await?;
-    let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);
-    for m in &manifests {
-        ctl.link_block_add(&f.bucket, None, Some(m.clone()), &blocked, None)
-            .await?;
-    }
     ctl.log_done("ctl", "drives-ban", Some(drive)).await;
     a.finish(json!({"ban_until": when(until), "share_manifests_blocked": manifests.len()}));
     Ok(a)

@@ -181,3 +181,175 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
         );
     });
 }
+
+/// A block `b1` with one node `n1` and the bucket `bk1`, in a trial database whose token master is
+/// `master` (the keychain holds it).
+async fn one_block(ctl: &Ctl) -> (Block, BoxKey, Node, Bucket) {
+    ctl.apply_schema().await.unwrap();
+    let (block, key) = ctl
+        .block_create("b1", "http://b1.test", 2, 1, "local")
+        .await
+        .unwrap();
+    let (node, _) = ctl
+        .node_add(
+            &block,
+            &key,
+            0,
+            "n1",
+            "10.0.0.1:7000",
+            "http://n1.test",
+            None,
+            None,
+            Some("a token".into()),
+            Ports::default(),
+            Vec::new(),
+            None,
+            Dev::default(),
+        )
+        .await
+        .unwrap();
+    let bucket = ctl
+        .bucket_create("bk1", &block, 1 << 30, false, 14)
+        .await
+        .unwrap();
+    (block, key, node, bucket)
+}
+
+/// ARCH27 K2-10: a long-lived key the token server made after a rekey read the block's keys,
+/// sealed to the old box key, refuses the rekey's transaction, and the rekey plans again and
+/// re-seals it too. Before, the rekey never saw it, and the key stayed sealed to the key a
+/// fenced node holds.
+#[test]
+fn k2_10_a_key_made_after_the_rekeys_read_refuses_its_transaction_and_is_resealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        let (block, old, _, bucket) = one_block(&ctl).await;
+        let (first, _) = ctl
+            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .await
+            .unwrap();
+        let new = BoxKey::generate();
+        let (tx, planned) = ctl
+            .rekey_plan(&block, &old, &new, &master)
+            .await
+            .unwrap();
+        assert_eq!(planned.access_keys, 1);
+        // the token server's key, made between the read and the commit, sealed to the old key
+        let (late, late_secret) = ctl
+            .key_create(&bucket, &block, Perms::Rw, 86_400)
+            .await
+            .unwrap();
+        let refused = ctl.client.commit(&tx).await;
+        assert!(
+            matches!(refused, Err(TxError::Refused(ref why)) if why == REKEY_KEYS_CHANGED),
+            "{refused:?}"
+        );
+        let row = ctl.block_by_name("b1").await.unwrap();
+        assert_eq!(row.box_pubkey, old.public_b64(), "nothing of the try written");
+        // the rekey itself: both keys re-sealed to its new key
+        let r = ctl.block_rekey(&block).await.unwrap();
+        assert_eq!(r.access_keys, 2, "{r:?}");
+        let rekeyed = ctl.block_key("b1").unwrap();
+        for id in [first.as_str(), late.as_str()] {
+            let k = ctl
+                .client
+                .query("select secret_sealed from access_keys where id = ?", args![id])
+                .await
+                .unwrap();
+            let sealed = k.first().unwrap().str("secret_sealed");
+            assert!(opens(&rekeyed, &sealed).is_some(), "{id}: the new key opens it");
+            assert!(opens(&old, &sealed).is_none(), "{id}: the old key does not");
+        }
+        let k = ctl
+            .client
+            .query("select secret_sealed from access_keys where id = ?", args![late])
+            .await
+            .unwrap();
+        let opened = opens(&rekeyed, &k.first().unwrap().str("secret_sealed")).unwrap();
+        assert_eq!(opened, late_secret.as_bytes());
+    });
+}
+
+/// TESTREVIEW27 (rekey_tests): a rekey whose transaction went in but whose keychain write did not
+/// leaves the new secret as `box-secret-next`; the next seal to the block finishes it - the next
+/// key becomes the block's - instead of refusing every seal from then on.
+#[test]
+fn a_rekey_interrupted_after_its_transaction_is_finished_from_box_secret_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        let (block, old, _, _) = one_block(&ctl).await;
+        let new = BoxKey::generate();
+        let next = secret_name("trial", "block/b1/box-secret-next");
+        keychain::set(&next, &new.to_b64()).unwrap();
+        let (tx, _) = ctl
+            .rekey_plan(&block, &old, &new, &master)
+            .await
+            .unwrap();
+        ctl.client.commit(&tx).await.unwrap();
+        // the run stopped here: the keychain still holds the old key as box-secret
+        assert_eq!(ctl.block_key("b1").unwrap().public_b64(), old.public_b64());
+        let row = ctl.block_by_name("b1").await.unwrap();
+        assert_eq!(row.box_pubkey, new.public_b64());
+        ctl.check_sealing_key(&row).await.unwrap();
+        assert_eq!(
+            ctl.block_key("b1").unwrap().public_b64(),
+            new.public_b64(),
+            "the next key is the block's now"
+        );
+        assert!(keychain::get(&next).is_none());
+    });
+}
+
+/// ARCH27 K2-11: a block key sealed to a node is written only while that node is there with the
+/// key it was sealed to: a node fenced (its row deleted) or given another key after the read gets
+/// nothing. Before, the seal was written for whatever node the read named.
+#[test]
+fn k2_11_a_block_key_is_sealed_only_to_a_node_still_there_with_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        let (block, key, node, _) = one_block(&ctl).await;
+        let count = || {
+            let c = ctl.client.clone();
+            async move {
+                let r = c
+                    .query(
+                        "select count(*) as n from block_keys where node_id = ?",
+                        args![node.id],
+                    )
+                    .await
+                    .unwrap();
+                r.first().unwrap().i64("n")
+            }
+        };
+        assert_eq!(count().await, 1, "node_add sealed it");
+        let sealed = seal_to_b64(&node.box_pubkey, &key.0.to_bytes()).unwrap();
+        // another key than the node's: nothing
+        let other = BoxKey::generate().public_b64();
+        let wrong = azlin_proto::stmts::block_key_sealed(block.id, node.id, &other, &sealed);
+        ctl.client
+            .execute("delete from block_keys where node_id = ?", args![node.id])
+            .await
+            .unwrap();
+        let n = ctl.client.execute(&wrong.sql, wrong.args).await.unwrap();
+        assert_eq!(n, 0, "sealed to a key the node does not have");
+        assert_eq!(count().await, 0);
+        // the node's own key: written
+        let right = azlin_proto::stmts::block_key_sealed(block.id, node.id, &node.box_pubkey, &sealed);
+        let n = ctl.client.execute(&right.sql, right.args.clone()).await.unwrap();
+        assert_eq!(n, 1);
+        // the node fenced after the read: nothing
+        ctl.client
+            .transaction(&super::super::fleet::remove_node_stmts(node.id))
+            .await
+            .unwrap();
+        let n = ctl.client.execute(&right.sql, right.args).await.unwrap();
+        assert_eq!(n, 0, "a fenced node gets no key");
+        assert_eq!(count().await, 0);
+    });
+}

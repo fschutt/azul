@@ -1,0 +1,284 @@
+//! A real SQLite under the token server's tests (TESTREVIEW27): Hrana's pipeline - `execute`, the
+//! transaction `batch` with its step conditions, `close` - answered by rusqlite in memory, with
+//! control.sql and tax.sql applied. Unlike [`crate::tests::Scripted`], which answers by a script,
+//! the SQL runs: `insert or ignore`, `where status = ...`, `changes()`, UNIQUE and NOT NULL, the
+//! transactions' checks (`hrana::Check`) and their rollbacks.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::hrana::{Client, HttpPost};
+use rusqlite::types::{Value as SqlValue, ValueRef};
+use serde_json::{json, Value as J};
+
+use crate::Service;
+
+/// The tax tables (`tax_journal`, `books_journal`, ...) the payment side writes beside
+/// control.sql's.
+const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
+
+/// One in-memory database; clones share it. Every statement it ran, in order, in `sent`.
+#[derive(Clone)]
+pub(crate) struct Sqlite {
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    pub sent: Arc<Mutex<Vec<String>>>,
+    /// The statements containing one of these fail as a database failure would (the
+    /// transaction they are in rolls back), each once.
+    faults: Arc<Mutex<Vec<String>>>,
+}
+
+impl Sqlite {
+    /// A database with control.sql and tax.sql applied.
+    pub(crate) fn new() -> Sqlite {
+        let conn = rusqlite::Connection::open_in_memory().expect("an in-memory database");
+        conn.execute_batch(crate::SCHEMA_SQL).expect("control.sql");
+        conn.execute_batch(TAX_SQL).expect("tax.sql");
+        Sqlite {
+            conn: Arc::new(Mutex::new(conn)),
+            sent: Arc::default(),
+            faults: Arc::default(),
+        }
+    }
+
+    /// The next statement containing `needle` fails (once).
+    pub(crate) fn fail_once(&self, needle: &str) {
+        self.faults.lock().unwrap().push(needle.to_string());
+    }
+
+    /// Runs `sql` directly (a test's own rows), panicking on an error.
+    pub(crate) fn exec(&self, sql: &str) {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    /// The first column of every row `sql` answers, as text (NULL as `None`).
+    pub(crate) fn column(&self, sql: &str) -> Vec<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let rows = st
+            .query_map([], |r| {
+                Ok(match r.get_ref(0)? {
+                    ValueRef::Null => None,
+                    ValueRef::Integer(i) => Some(i.to_string()),
+                    ValueRef::Real(f) => Some(f.to_string()),
+                    ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+                    ValueRef::Blob(b) => Some(azlin_proto::b64(b)),
+                })
+            })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    /// `select count(*)` of `sql`'s rows (`from ... where ...`).
+    pub(crate) fn count(&self, from_where: &str) -> i64 {
+        let sql = format!("select count(*) {from_where}");
+        self.column(&sql)
+            .first()
+            .cloned()
+            .flatten()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{sql}: no count"))
+    }
+
+    /// The fault `sql` meets, taken once.
+    fn fault(&self, sql: &str) -> bool {
+        let mut faults = self.faults.lock().unwrap();
+        match faults.iter().position(|f| sql.contains(f.as_str())) {
+            Some(i) => {
+                faults.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn execute(&self, conn: &rusqlite::Connection, stmt: &J) -> Result<J, J> {
+        let sql = stmt["sql"].as_str().unwrap_or_default();
+        self.sent.lock().unwrap().push(sql.to_string());
+        if self.fault(sql) {
+            return Err(json!({"message": "injected: the database failed this statement"}));
+        }
+        let error = |e: rusqlite::Error| json!({ "message": e.to_string() });
+        let mut st = conn.prepare(sql).map_err(error)?;
+        let args = stmt["args"].as_array().cloned().unwrap_or_default();
+        for (i, a) in args.iter().enumerate() {
+            st.raw_bind_parameter(i + 1, to_sql(a)).map_err(error)?;
+        }
+        let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+        let before = conn.total_changes();
+        let mut out = Vec::new();
+        {
+            let mut rows = st.raw_query();
+            while let Some(row) = rows.next().map_err(error)? {
+                let mut values = Vec::with_capacity(cols.len());
+                for i in 0..cols.len() {
+                    values.push(to_json(row.get_ref(i).map_err(error)?));
+                }
+                out.push(J::Array(values));
+            }
+        }
+        let changed = if conn.total_changes() > before {
+            conn.changes()
+        } else {
+            0
+        };
+        let rowid = conn.last_insert_rowid();
+        Ok(json!({
+            "cols": cols.iter().map(|c| json!({ "name": c })).collect::<Vec<_>>(),
+            "rows": out,
+            "affected_row_count": changed,
+            "last_insert_rowid": if rowid == 0 { J::Null } else { J::String(rowid.to_string()) },
+        }))
+    }
+
+    /// A batch: each step only when its condition holds, as sqld runs it.
+    fn batch(&self, conn: &rusqlite::Connection, steps: &[J]) -> J {
+        let mut results: Vec<J> = Vec::with_capacity(steps.len());
+        let mut errors: Vec<J> = Vec::with_capacity(steps.len());
+        for step in steps {
+            let runs = match step.get("condition") {
+                None | Some(J::Null) => true,
+                Some(c) => holds(c, &results, &errors),
+            };
+            let (result, error) = if runs {
+                match self.execute(conn, &step["stmt"]) {
+                    Ok(r) => (r, J::Null),
+                    Err(e) => (J::Null, e),
+                }
+            } else {
+                (J::Null, J::Null)
+            };
+            results.push(result);
+            errors.push(error);
+        }
+        json!({ "step_results": results, "step_errors": errors })
+    }
+
+    fn pipeline(&self, body: &[u8]) -> J {
+        let v: J = serde_json::from_slice(body).unwrap_or_default();
+        let conn = self.conn.lock().unwrap();
+        let mut results = Vec::new();
+        for r in v["requests"].as_array().cloned().unwrap_or_default() {
+            let answer = match r["type"].as_str() {
+                Some("execute") => self
+                    .execute(&conn, &r["stmt"])
+                    .map(|result| json!({"type": "execute", "result": result})),
+                Some("batch") => {
+                    let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
+                    Ok(json!({"type": "batch", "result": self.batch(&conn, &steps)}))
+                }
+                _ => Ok(json!({"type": "close"})),
+            };
+            results.push(match answer {
+                Ok(response) => json!({"type": "ok", "response": response}),
+                Err(error) => json!({"type": "error", "error": error}),
+            });
+        }
+        // a transaction a batch left open ends with its stream, as on sqld
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        json!({ "results": results })
+    }
+}
+
+/// Whether the batch condition `c` holds after the steps answered so far.
+fn holds(c: &J, results: &[J], errors: &[J]) -> bool {
+    let step = || c["step"].as_u64().map(|i| i as usize);
+    match c["type"].as_str() {
+        Some("ok") => step().is_some_and(|i| results.get(i).is_some_and(|r| !r.is_null())),
+        Some("error") => step().is_some_and(|i| errors.get(i).is_some_and(|e| !e.is_null())),
+        Some("not") => !holds(&c["cond"], results, errors),
+        Some("and") => c["conds"]
+            .as_array()
+            .is_some_and(|a| a.iter().all(|x| holds(x, results, errors))),
+        Some("or") => c["conds"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| holds(x, results, errors))),
+        _ => false,
+    }
+}
+
+fn to_sql(v: &J) -> SqlValue {
+    match v["type"].as_str() {
+        Some("integer") => v["value"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| v["value"].as_i64())
+            .map_or(SqlValue::Null, SqlValue::Integer),
+        Some("float") => v["value"].as_f64().map_or(SqlValue::Null, SqlValue::Real),
+        Some("text") => SqlValue::Text(v["value"].as_str().unwrap_or_default().to_string()),
+        Some("blob") => v["base64"]
+            .as_str()
+            .and_then(azlin_proto::b64_decode)
+            .map_or(SqlValue::Null, SqlValue::Blob),
+        _ => SqlValue::Null,
+    }
+}
+
+fn to_json(v: ValueRef<'_>) -> J {
+    match v {
+        ValueRef::Null => json!({ "type": "null" }),
+        ValueRef::Integer(i) => json!({ "type": "integer", "value": i.to_string() }),
+        ValueRef::Real(f) => json!({ "type": "float", "value": f }),
+        ValueRef::Text(t) => json!({ "type": "text", "value": String::from_utf8_lossy(t) }),
+        ValueRef::Blob(b) => json!({ "type": "blob", "base64": azlin_proto::b64(b) }),
+    }
+}
+
+impl HttpPost for Sqlite {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        let answer = serde_json::to_vec(&self.pipeline(&body)).unwrap_or_default();
+        Box::pin(async move { Ok((200, answer)) })
+    }
+}
+
+/// A token server on a fresh [`Sqlite`], and the database.
+pub(crate) fn sqlite_service() -> (Service<Sqlite>, Sqlite) {
+    let db = Sqlite::new();
+    let cfg = crate::tests::service(false).config();
+    let svc = Service::new(Client::new(db.clone(), "http://127.0.0.1:1", None), cfg);
+    (svc, db)
+}
+
+/// The stand-in runs Hrana as Turso does: a transaction's check that does not hold rolls back
+/// what came before it, a compare-and-set that changed nothing is refused, and a UNIQUE conflict
+/// is the database's error.
+#[test]
+fn the_sqlite_stand_in_runs_transactions_and_their_checks() {
+    use azlin_proto::hrana::{Check, Stmt, Tx, TxError};
+    let (svc, db) = sqlite_service();
+    db.exec("create table t (id integer primary key, v integer not null); insert into t values (1, 1);");
+    let ready = crate::tests::ready;
+    let mut tx = Tx::new();
+    tx.push(Stmt::new("update t set v = 2 where id = 1", vec![]));
+    tx.cas(Stmt::new("update t set v = 3 where id = 1 and v = 9", vec![]), "stale");
+    let refused = ready(svc.db.commit(&tx));
+    assert!(matches!(refused, Err(TxError::Refused(ref w)) if w == "stale"), "{refused:?}");
+    assert_eq!(db.column("select v from t"), vec![Some("1".into())], "rolled back");
+    let mut tx = Tx::new();
+    tx.check(
+        Check::Exists("select 1 from t where v = ?".into(), azlin_proto::args![1]),
+        "there",
+    )
+    .push(Stmt::new("update t set v = 5 where id = 1", vec![]));
+    ready(svc.db.commit(&tx)).unwrap();
+    assert_eq!(db.column("select v from t"), vec![Some("5".into())]);
+    let dup = ready(svc.db.execute("insert into t values (1, 7)", vec![]));
+    let msg = format!("{:?}", dup.unwrap_err());
+    assert!(msg.contains("UNIQUE"), "{msg}");
+    db.fail_once("update t");
+    let failed = ready(svc.db.execute("update t set v = 6", vec![]));
+    assert!(failed.is_err(), "the injected fault fires once");
+    ready(svc.db.execute("update t set v = 6", vec![])).unwrap();
+    assert_eq!(db.count("from t where v = 6"), 1);
+}

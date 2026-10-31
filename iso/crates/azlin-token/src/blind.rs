@@ -595,11 +595,13 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         };
         return Ok(Response::answer(200, &answer));
     }
-    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
-    // this again, so a failure here heals with it.
-    let frozen = drive.lockdown_pending_until.is_some();
-    let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);
-    drives::change_bucket(svc, &drive.bucket, |b| b.set_read_only(why)).await?;
+    // paid: the unpaid hold lifted, and only it - a recovery-key lockdown pending (D42) or an
+    // operator's freeze holds on (K1-1, K2-23). A retry runs this again, so a failure here heals
+    // with it.
+    drives::change_bucket(svc, &drive.bucket, |_, holds| {
+        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
+    })
+    .await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),
@@ -809,11 +811,11 @@ async fn redeem_other_tier<H: HttpPost>(
     };
     let (until, now_tier, quota) = after.unwrap_or((None, None, None));
     let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
-    // paid: writable again (unless a recovery-key lockdown pending freezes it, D42), at the
-    // tier's quota; a retry runs this again, so a failure here heals with it
-    let frozen = drive.lockdown_pending_until.is_some();
-    drives::change_bucket(svc, &drive.bucket, |b| {
-        b.set_read_only(frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending));
+    // paid: the unpaid hold lifted, and only it (a recovery-key lockdown pending, D42, or an
+    // operator's freeze holds on: K1-1, K2-23), at the tier's quota; a retry runs this again, so
+    // a failure here heals with it
+    drives::change_bucket(svc, &drive.bucket, |b, holds| {
+        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
         if let Some(q) = quota {
             b.quota_bytes = q;
         }

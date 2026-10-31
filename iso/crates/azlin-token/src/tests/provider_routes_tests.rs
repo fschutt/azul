@@ -481,6 +481,54 @@ fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
     );
 }
 
+/// TESTREVIEW27 (money): a session the provider says was paid with less than the checkout asks,
+/// or in another currency, approves nothing - no approval, no sale booked, the shortfall on
+/// record. Before, the provider's amount was never compared, and an underpaid session approved
+/// the whole sale. The full amount still approves (the control).
+#[test]
+fn a_session_paid_with_less_or_in_another_currency_approves_nothing() {
+    let pending = row("pending", "stripe", "card", false);
+    let run = |session: Value| {
+        let (svc, sent, _) = server(
+            vec![
+                ("where provider = ? and provider_ref", vec![pending.clone()]),
+                ("select * from checkouts where id", vec![pending.clone()]),
+            ],
+            vec![],
+        );
+        let r = ready(svc.handle(stripe_hook("checkout.session.completed", session), T0));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        sent
+    };
+    let approved = |sent: &Arc<Mutex<Vec<Value>>>| {
+        sqls(sent)
+            .iter()
+            .any(|s| s.starts_with("update checkouts set status = 'approved'"))
+    };
+    let mut short = completed();
+    short["amount_total"] = json!(599);
+    let mut other = completed();
+    other["currency"] = json!("usd");
+    for (what, session) in [("a tenth of the price", short), ("dollars", other)] {
+        let sent = run(session);
+        assert!(!approved(&sent), "{what}: approved: {:#?}", sqls(&sent));
+        assert!(
+            !sqls(&sent).iter().any(|s| s.contains("'paid'")),
+            "{what}: a sale was booked"
+        );
+        let kept = args_of(
+            &sent,
+            "insert into payment_events(at, checkout_id, kind, amount_cents, reason)",
+        );
+        assert!(
+            kept.iter().any(|a| a == "declined") && kept.iter().any(|a| a.contains("charged")),
+            "{what}: the shortfall is on record: {kept:?}"
+        );
+    }
+    let sent = run(completed());
+    assert!(approved(&sent), "the full amount approves");
+}
+
 /// A session that completed before the money is there (Stripe's `payment_status: unpaid`).
 fn completed_unpaid() -> Value {
     let mut c = completed();

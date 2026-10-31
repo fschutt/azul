@@ -995,7 +995,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
     )
     .await;
     // the operator signs the row again (azctl): it counts again
-    let resigned = ctl.bucket_change(&bucket, |_| {}).await;
+    let resigned = ctl.bucket_change(&bucket, |_, _| {}).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let again = put_status(&http, &signup, "forged/again").await;
     s.run("the same row signed by azctl counts again", || async {

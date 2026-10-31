@@ -147,7 +147,7 @@ async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), R
         .map_err(db_err)?;
     let caps = rows.first().map_or(0, |r| r.i64("caps"));
     let left = quota_left(grantee.quota_bytes, caps);
-    drives::change_bucket(svc, &grantee.bucket, |b| b.quota_bytes = left).await
+    drives::change_bucket(svc, &grantee.bucket, |b, _| b.quota_bytes = left).await
 }
 
 /// `POST /v1/drives/{owner}/shares`: the owner shares a folder of its bucket with another drive.

@@ -8,7 +8,7 @@ use azlin_proto::keys::BoxKey;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, logged_actions, rows, rows_of, writes, T};
-use crate::tests::{ready, scripted_sent, Row};
+use crate::tests::{ready, scripted_failing, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
 /// The tick's query for the unpaid drives past their grace.
@@ -138,19 +138,107 @@ fn a_read_only_drive_whose_bucket_missed_the_step_gets_it_on_the_next_tick() {
     assert_eq!(bucket["args"][8]["value"], json!("unpaid"), "{bucket}");
 }
 
+/// [`answers`] with the bucket row read-only for `reason` (its signed state).
+fn answers_frozen(found: Vec<Row>, reason: &str) -> Vec<(&'static str, Vec<Row>)> {
+    let mut a = answers(found);
+    for (needle, rows) in a.iter_mut() {
+        if *needle == "from buckets where name" {
+            for (col, v) in rows[0].iter_mut() {
+                match *col {
+                    "read_only" => *v = json!(1),
+                    "read_only_reason" => *v = json!(reason),
+                    _ => {}
+                }
+            }
+        }
+    }
+    a
+}
+
+/// K1-1: a bucket the operator froze keeps the operator's reason while the drive turns read-only
+/// beneath it - the unpaid period's hold is written beside the operator's (lifting the freeze
+/// later leaves the unpaid drive read-only), and the row still names the operator.
 #[test]
 fn a_bucket_the_operator_froze_keeps_its_reason_while_the_drive_turns_read_only() {
-    let (svc, _, sent) = scripted_sent(answers(vec![due("active", true)]));
+    let (svc, _, sent) = scripted_sent(answers_frozen(vec![due("active", true)], "operator"));
     assert!(ready(read_only_lapsed(&svc, T)).is_ok());
     let sent = sent.lock().unwrap().clone();
     assert!(sent
         .iter()
         .any(|s| sql_of(s).starts_with("update drives set status = 'read_only'")));
+    let bucket = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update buckets set"))
+        .expect("the unpaid hold is written beneath the freeze");
+    assert_eq!(bucket["args"][2]["value"], json!("1"), "{bucket}");
+    assert_eq!(
+        bucket["args"][8]["value"],
+        json!("operator"),
+        "the operator's reason still names the row: {bucket}"
+    );
+}
+
+/// K2-18: the drive was paid after the tick's query found it read-only (status `read_only`, its
+/// bucket writable): the unpaid hold is written only while the drive is still unpaid as the
+/// transaction finds it, so the paid drive's bucket stays writable. Before, the hold was written
+/// from the tick's read.
+#[test]
+fn k2_18_a_drive_paid_after_the_ticks_query_gets_no_unpaid_hold() {
+    let mut a = answers(vec![due("read_only", false)]);
+    // the transaction's check finds the drive active again: the payment came first
+    a.insert(
+        0,
+        ("from drives where id = ? and status = 'read_only'", vec![]),
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    assert!(ready(read_only_lapsed(&svc, T)).is_ok());
+    let sent = sent.lock().unwrap().clone();
+    let checked = sent
+        .iter()
+        .any(|s| sql_of(s).contains("from drives where id = ? and status = 'read_only'"));
+    assert!(
+        checked,
+        "the hold is checked against the drive as it is now"
+    );
     assert!(
         !sent
             .iter()
             .any(|s| sql_of(s).starts_with("update buckets set")),
-        "a read-only bucket keeps its own reason; the next tick repairs it once it opens"
+        "the paid drive's bucket stays writable"
+    );
+}
+
+/// K2-18: a refresh read the drive unpaid past its grace, and a payment came before its write.
+/// The drive's step is guarded by the period it read, and the bucket's unpaid hold goes in its
+/// transaction, only with it: the paid drive stays writable. Before, the refresh wrote the bucket
+/// read-only from its read, and a drive paid a moment ago lost its writes.
+#[test]
+fn k2_18_a_drive_paid_between_the_refreshs_read_and_its_write_stays_writable() {
+    let mut a = key_answers("active", PERIOD);
+    // the guarded step finds no row: the payment moved the period
+    a.insert(0, ("update drives set status = 'read_only'", vec![]));
+    let (svc, _, sent) = scripted_sent(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let step = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update drives set status = 'read_only'"))
+        .expect("the refresh tries the step");
+    assert!(
+        sql_of(step).contains("period_until = ?"),
+        "guarded by the period it read: {step}"
+    );
+    assert_eq!(
+        step["args"][1]["value"],
+        json!(PERIOD.to_string()),
+        "{step}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|s| sql_of(s).starts_with("update buckets set")),
+        "no unpaid hold for a paid drive"
     );
 }
 
@@ -219,4 +307,55 @@ fn a_drive_holds_a_bounded_number_of_long_lived_keys() {
     let (r, written) = create_key(a, "ro");
     assert_eq!(r.status, 201, "{}", body_of(&r));
     assert_eq!(written.len(), 1);
+}
+
+/// A key asked for by drive `d_x`'s device on a database answering `a`: the answer, whether the
+/// insert was checked by `check` (a needle of its query), and what took effect.
+fn key_with(a: Vec<(&'static str, Vec<Row>)>, check: &str) -> (Response, bool, Vec<String>) {
+    let (svc, _, sent, committed) = scripted_failing(a, vec![]);
+    let body = json!({ "perms": "rw" }).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/keys", &body), T));
+    let checked = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| sql_of(s).contains(check));
+    let applied = committed.lock().unwrap().clone();
+    (r, checked, applied)
+}
+
+/// ARCH27 K2-14: a long-lived key asked for by a device that a lockdown, a removal or a ban
+/// revoked after the request's checks is not made: the insert holds only while the asking family
+/// is still live. Before, the key was inserted unguarded and survived the lockdown for up to 366
+/// days.
+#[test]
+fn k2_14_a_key_asked_by_a_device_revoked_meanwhile_is_not_made() {
+    let guard = "from drive_tokens t join drives d on d.id = t.drive";
+    let mut a = key_answers("active", T + 30 * DAY);
+    a.insert(0, (guard, vec![]));
+    let (r, checked, applied) = key_with(a, guard);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "credentials_revoked");
+    assert!(checked, "the insert is checked as it commits");
+    assert!(
+        !applied.iter().any(|s| s.contains("into access_keys")),
+        "no key made: {applied:#?}"
+    );
+}
+
+/// ARCH27 K2-10, the token server's half: a long-lived key sealed to a block's box key that a
+/// `block rekey` replaced after the read is not made (the fenced node holds the old key). Before,
+/// it was inserted sealed to the old key, which the rekey never saw.
+#[test]
+fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
+    let guard = "from blocks where id = ? and box_pubkey = ?";
+    let mut a = key_answers("active", T + 30 * DAY);
+    a.insert(0, (guard, vec![]));
+    let (r, checked, applied) = key_with(a, guard);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert!(checked, "the insert is checked against the block's key as it is now");
+    assert!(
+        !applied.iter().any(|s| s.contains("into access_keys")),
+        "no key made: {applied:#?}"
+    );
 }

@@ -27,7 +27,7 @@ use azlin_contract::{
     ArchiveWire, DeviceKeyAnswer, DeviceKeyRegistration, RedeemRefusal, RefreshRefusal, Rfc3339,
     ARCHIVE_CHALLENGE_SECS, INSTALMENT_SECS, LOCK_AFTER_SECS,
 };
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
+use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::json;
@@ -173,7 +173,11 @@ pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), 
                 continue;
             }
         }
-        drives::change_bucket(svc, &bucket, |b| b.lock_archived()).await?;
+        // the lock's own hold (K1-1): an operator's freeze or a lockdown under it holds on
+        drives::change_bucket(svc, &bucket, |_, holds| {
+            holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -286,6 +290,7 @@ pub async fn restore_due<H: HttpPost>(
                 period_until,
                 pay_through: pay_through(a.locked_at),
                 locked_at: a.locked_at,
+                live: true,
             },
             "policy",
             now,
@@ -323,7 +328,8 @@ pub async fn restore_due<H: HttpPost>(
 
 /// The locked drive [`reopen`] opens: its id and bucket, its period as it stands (counted from
 /// its old period end), the day that period had to reach ([`pay_through`]) and the day it was
-/// locked (its archive row's key).
+/// locked (its archive row's key); `live`: its files never left the servers, so it opens only
+/// while no `archive release-live` dropped them meanwhile (ARCH27 K2-21).
 #[derive(Debug, Clone, Copy)]
 pub struct Reopen<'a> {
     pub drive: &'a str,
@@ -331,14 +337,16 @@ pub struct Reopen<'a> {
     pub period_until: i64,
     pub pay_through: i64,
     pub locked_at: i64,
+    pub live: bool,
 }
 
 /// Opens a locked drive again, its files on the servers (they never left, or the operator
 /// brought them back and checked them, `azctl archive import`): the days paid beyond its
 /// `pay_through` start tomorrow ([`period_after_restore`]), the drive is active, its archive row
-/// restored with who did it (`by`), its log says so, and its bucket is unlocked last (signed) -
-/// a failure before that leaves the drive locked, and the step runs again. Whether it opened
-/// (not when its period moved meanwhile: asked again, it does).
+/// restored with who did it (`by`), its log says so, and its bucket unlocked (signed) - all in
+/// one transaction (ARCH27 K3-3): never an active, paid drive whose bucket stays locked for good
+/// (a run again finds the drive open and stops). Whether it opened: not when its period moved
+/// meanwhile (asked again, it does), nor when its live copy was dropped meanwhile (`live`).
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
@@ -348,30 +356,47 @@ pub async fn reopen<H: HttpPost>(
 ) -> Result<bool, HranaError> {
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
     let until = period_after_restore(it.period_until, it.pay_through, tomorrow);
-    let changed = db
-        .execute(
-            "update drives set status = 'active', period_until = ? where id = ? and status in ('archived', 'restore_pending') and period_until = ?",
-            args![until, it.drive, it.period_until],
-        )
-        .await?;
-    if changed != 1 {
-        return Ok(false);
-    }
     let day = azlin_proto::time::day_start(now);
     let detail = format!(
         "back: its files on the servers, paid until {}",
         azlin_proto::time::rfc3339(until)
     );
-    db.execute_many(&[
+    let mut with = Tx::new();
+    with.push(Stmt::new(
+        "update drives set status = 'active', period_until = ? where id = ? and status in ('archived', 'restore_pending') and period_until = ?",
+        args![until, it.drive, it.period_until],
+    ))
+    .check(Check::Changed(1), "the drive changed meanwhile");
+    if it.live {
+        with.check(
+            Check::Exists(
+                "select 1 from drive_archives where drive = ? and locked_at = ? and released_at is null".into(),
+                args![it.drive, it.locked_at],
+            ),
+            "its live copy was dropped meanwhile",
+        );
+    }
+    with.extend([
         Stmt::new(
             "update drive_archives set state = 'restored', restored_at = ?, restored_by = ? where drive = ? and locked_at = ?",
             args![day, by, it.drive, it.locked_at],
         ),
         azlin_proto::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
-    ])
-    .await?;
-    rowsig::update_bucket(db, master, it.bucket, |b| b.unlock_archived()).await?;
-    Ok(true)
+    ]);
+    // the lock's hold and the unpaid one lifted (it is paid): an operator's freeze or a lockdown
+    // holds on (K1-1)
+    let unlock = |_: &mut azlin_proto::control::Bucket, holds: &mut azlin_proto::control::Holds| {
+        holds.lift(azlin_proto::control::ReadOnlyWhy::Archived);
+        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
+    };
+    match rowsig::update_bucket_with(db, master, it.bucket, &with, unlock).await? {
+        rowsig::BucketWrite::Written { .. } => Ok(true),
+        rowsig::BucketWrite::Refused(_) => Ok(false),
+        rowsig::BucketWrite::NoBucket => Err(HranaError::Protocol(format!(
+            "no bucket {}",
+            it.bucket
+        ))),
+    }
 }
 
 // ---- the owner's proof ----------------------------------------------------------------------

@@ -455,13 +455,17 @@ pub async fn token_give(
         mint_node_token(&platform).await?
     };
     let mut p = Progress::new();
-    let row = upkeep::node_token_row(n.id, &n.box_pubkey, &token, azinit::util::now())
+    // only while the node is still there with its key (K2-11): a node fenced meanwhile gets none
+    let tx = upkeep::node_token_tx(n.id, &n.box_pubkey, &token, azinit::util::now())
         .map_err(|e| anyhow::anyhow!(e))?;
-    match ctl.client.execute_many(&[row]).await {
+    match ctl.client.commit(&tx).await {
         Ok(_) => p.did(format!(
             "sealed a fresh token to {} into node_tokens",
             n.name
         )),
+        Err(azlin_proto::hrana::TxError::Refused(why)) => {
+            return Err(out::err(out::REFUSED, format!("{}: {why}", n.name)))
+        }
         Err(e) => a.warnings.push(format!(
             "node_tokens did not take it ({e}); the node gets it directly"
         )),
@@ -1445,9 +1449,9 @@ async fn provision_steps(
     if let Some(jwt) = &node_token {
         // its end on record, so the upkeep renews it in time
         let now = azinit::util::now();
-        let row = azlin_token::upkeep::node_token_row(node.id, &node.box_pubkey, jwt, now)
+        let tx = azlin_token::upkeep::node_token_tx(node.id, &node.box_pubkey, jwt, now)
             .map_err(|e| anyhow::anyhow!(e))?;
-        ctl.client.execute_many(&[row]).await?;
+        ctl.client.commit(&tx).await?;
     }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
@@ -2843,12 +2847,37 @@ pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> 
 /// next refresh; the old block serves reads for 7 days and answers writes with
 /// `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch ends the
 /// freeze and deletes the partial copy.
+///
+/// One run per bucket at a time (ARCH27 K2-8): the run holds the lease `bucket-move:<bucket>`
+/// from its first read to its end, and the switch is written only while it does. A second run is
+/// refused, so it can neither copy over the destination after the first switched nor delete a
+/// copy that is live.
 pub async fn bucket_move(
     ctl: &Ctl,
     bucket: &str,
     to: &str,
     finish: bool,
     yes: bool,
+) -> anyhow::Result<()> {
+    let lease = ctl
+        .take_lease(&format!("bucket-move:{bucket}"), MOVE_LEASE_SECS)
+        .await?;
+    let done = bucket_move_held(ctl, bucket, to, finish, yes, &lease).await;
+    lease.release().await;
+    done
+}
+
+/// How long a bucket move's lease lasts without a renewal: a crashed run's ends then.
+const MOVE_LEASE_SECS: i64 = 15 * 60;
+
+/// [`bucket_move`] under its lease.
+async fn bucket_move_held(
+    ctl: &Ctl,
+    bucket: &str,
+    to: &str,
+    finish: bool,
+    yes: bool,
+    lease: &super::control::HeldLease,
 ) -> anyhow::Result<()> {
     let b = ctl
         .buckets(None)
@@ -2957,6 +2986,7 @@ pub async fn bucket_move(
         let mut total = PassStats::default();
         let mut since: Option<i64> = None;
         for pass in 1..=MOVE_MAX_PASSES {
+            anyhow::ensure!(!lease.lost(), "the move's lease was lost to another run");
             let began = server_time(&http, &sc).await;
             let p = copy_pass(&http, &sc, &dc, since, None, &mark).await?;
             say!(
@@ -2981,6 +3011,7 @@ pub async fn bucket_move(
         // The freeze's time is the source's, read before it begins (a late write counts from it).
         // A node replaced by an older release meanwhile holds it (nothing switched yet).
         wait_move_protocol(ctl, &both, &names).await?;
+        anyhow::ensure!(!lease.lost(), "the move's lease was lost to another run");
         let freeze_at = server_time(&http, &sc).await;
         let value = azlin_proto::control::bucket_freeze_value(src.id, freeze_at);
         frozen = true;
@@ -3047,10 +3078,24 @@ pub async fn bucket_move(
     };
     // 4. the switch: the row names the destination, its read-only state as it is; the drive follows
     // (AZLINSEC17 F30); the knob's time becomes the switch (the 7 days count from here)
+    // the row and the drive in one transaction, only while this run holds the move (K2-8)
     let dst_id = dst.id;
-    ctl.bucket_change(bucket, |x| switch_row(x, dst_id)).await?;
-    let drive = "update drives set block_id = ? where bucket = ?";
-    ctl.client.execute(drive, args![dst.id, bucket]).await?;
+    let mut with = azlin_proto::hrana::Tx::new();
+    with.check(lease.held(), "the move's lease was lost to another run")
+        .push(azlin_proto::hrana::Stmt::new(
+            "update drives set block_id = ? where bucket = ?",
+            args![dst.id, bucket],
+        ));
+    match ctl
+        .bucket_change_with(bucket, &with, |x, _| switch_row(x, dst_id))
+        .await?
+    {
+        azlin_proto::rowsig::BucketWrite::Written { .. } => {}
+        azlin_proto::rowsig::BucketWrite::NoBucket => anyhow::bail!("no bucket {bucket}"),
+        azlin_proto::rowsig::BucketWrite::Refused(why) => {
+            anyhow::bail!("bucket move {bucket}: not switched: {why}")
+        }
+    }
     let switched = now();
     ctl.node_config_set(
         &knob,

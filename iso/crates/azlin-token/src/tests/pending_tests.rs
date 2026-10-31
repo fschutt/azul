@@ -276,6 +276,55 @@ fn a_voucher_redeemed_while_a_recovery_lockdown_is_pending_leaves_the_drive_froz
     assert_eq!(bucket_read_only(&sent), Some(true), "still frozen");
 }
 
+/// ARCH27 K1-1: a voucher redeemed on a drive the operator froze (`bucket set --read-only true`)
+/// leaves the freeze as it is: the paid path lifts the unpaid hold, its own, and nothing else.
+/// Before, it wrote the row writable and the frozen bucket took writes again.
+#[test]
+fn k1_1_a_voucher_redeemed_on_a_drive_the_operator_froze_leaves_it_frozen() {
+    let mut answers = rows("owner", false);
+    for (needle, found) in answers.iter_mut() {
+        if *needle == "from buckets where name" {
+            for (col, v) in found[0].iter_mut() {
+                match *col {
+                    "read_only" => *v = json!(1),
+                    "read_only_reason" => *v = json!("operator"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let voucher: Row = vec![
+        ("tier", json!(null)),
+        ("months", json!(1)),
+        ("value_cents", json!(0)),
+        ("redeemed", json!(0)),
+        ("voided", json!(0)),
+    ];
+    answers.push(("from vouchers where code_hash", vec![voucher]));
+    let (svc, _, sent) = scripted_sent(answers);
+    let code = azlin_proto::voucher::generate();
+    let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        bucket_read_only(&sent),
+        Some(true),
+        "the operator's freeze stays"
+    );
+    let sent = sent.lock().unwrap();
+    let update = sent
+        .iter()
+        .rev()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("update buckets set")
+        })
+        .expect("the paid path writes the bucket");
+    assert_eq!(update["args"][8]["value"], "operator", "{update}");
+}
+
 #[test]
 fn a_recovery_lockdown_handed_over_on_an_unpaid_drive_leaves_it_read_only() {
     let due: Row = vec![

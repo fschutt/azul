@@ -4,10 +4,10 @@
 
 use azlin_contract::IdempotentScope;
 use azlin_proto::control::{
-    rows, semver_key, Bucket, ControlSnapshot, Node, NodeStatus, ReadOnlyWhy, Revocation,
+    rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy, Revocation,
 };
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{HttpPost, Stmt, Value};
+use azlin_proto::hrana::{Check, HttpPost, Stmt, Tx, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
 use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
 use azlin_proto::{args, keys, rowsig};
@@ -113,17 +113,68 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
 }
 
 /// Changes a bucket row, signed by the current generation (AZLINSEC17 fix 5): nodes refuse a
-/// bucket row no generation signed.
+/// bucket row no generation signed. A change sets or lifts only its own read-only hold (K1-1).
 pub(crate) async fn change_bucket<H: HttpPost>(
     svc: &Service<H>,
     name: &str,
-    change: impl Fn(&mut Bucket),
+    change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
     rowsig::update_bucket(&svc.db, &master, name, change)
         .await
         .map_err(db_err)?;
     Ok(())
+}
+
+/// [`change_bucket`] in one transaction with `with`, its statements and checks first (RF5,
+/// [`rowsig::update_bucket_with`]): the bucket changes only together with them, and only while
+/// every check holds - [`rowsig::BucketWrite::Refused`] otherwise, nothing written.
+pub(crate) async fn change_bucket_with<H: HttpPost>(
+    svc: &Service<H>,
+    name: &str,
+    with: &Tx,
+    change: impl Fn(&mut Bucket, &mut Holds),
+) -> Result<rowsig::BucketWrite, Response> {
+    let master = svc.current_master().await?;
+    rowsig::update_bucket_with(&svc.db, &master, name, with, change)
+        .await
+        .map_err(db_err)
+}
+
+/// The check that drive `id` is read-only for being unpaid as the transaction finds it: an unpaid
+/// hold is written only with it (K2-18), so a payment that came after the read keeps the drive
+/// writable.
+pub(crate) fn still_unpaid(id: &str) -> Check {
+    Check::Exists(
+        "select 1 from drives where id = ? and status = 'read_only'".into(),
+        args![id],
+    )
+}
+
+/// Why a long-lived key's insert is refused when its block got a new box key after the key was
+/// sealed (a `block rekey`).
+const KEY_RESEALED: &str = "the block's box key changed meanwhile";
+
+/// The insert of the long-lived key `fields` (signed `sig`), sealed to `box_pubkey` of block
+/// `block_id`, as a transaction (RF5): it holds only while the block's box key is still that one
+/// (ARCH27 K2-10). A `block rekey` that came after the read re-seals every key it finds; one
+/// inserted after its read but sealed to the old key would open with the key a fenced node holds.
+fn sealed_key_insert(
+    fields: &AccessKeyFields<'_>,
+    sig: &str,
+    block_id: i64,
+    box_pubkey: &str,
+) -> Tx {
+    let mut tx = Tx::new();
+    tx.push(azlin_proto::stmts::access_key(fields, Some(sig)))
+        .check(
+            Check::Exists(
+                "select 1 from blocks where id = ? and box_pubkey = ?".into(),
+                args![block_id, box_pubkey],
+            ),
+            KEY_RESEALED,
+        );
+    tx
 }
 
 /// A `revocations` row for `drive` (and `member`), signed (AZLINSEC17 fix 5).
@@ -1126,10 +1177,14 @@ pub async fn signup_response<H: HttpPost>(
             secret_sealed: &sealed,
         };
         let sig = master.sign_access_key(&fields);
-        svc.db
-            .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
-            .await
-            .map_err(db_err)?;
+        let tx = sealed_key_insert(&fields, &sig, block.id, &block.box_pubkey);
+        match svc.db.commit(&tx).await {
+            Ok(_) => {}
+            Err(azlin_proto::hrana::TxError::Refused(_)) => {
+                return Err(Response::error(503, "try_again", KEY_RESEALED))
+            }
+            Err(azlin_proto::hrana::TxError::Failed(e)) => return Err(db_err(e)),
+        }
         (
             json!({"type": "keyring"}),
             json!({"access_key_id": akid, "secret_access_key": secret}),
@@ -1362,27 +1417,27 @@ async fn refresh_checks<H: HttpPost>(
         d.status = "active".into();
     }
     // Unpaid past the grace period: read-only credentials (§4.9), never a deletion (V7). The
-    // step is in the drive's log once, whichever device's refresh made it.
+    // step is in the drive's log once, whichever device's refresh made it. The drive's step, its
+    // log line and the bucket's unpaid hold are one transaction, guarded by the period as read
+    // (K2-18): a payment between the read and now moved it, and the drive stays writable.
     if crate::policy::read_only_due(&d.status, d.period_until, now) {
-        let changed = svc
-            .db
-            .execute(
-                "update drives set status = 'read_only' where id = ? and status = 'active'",
-                args![id],
-            )
-            .await
-            .map_err(db_err)?;
-        if changed > 0 {
-            let detail = crate::policy::read_only_detail(d.period_until.unwrap_or(0));
-            let log =
-                azlin_proto::stmts::lockdown_log(id, now, "read_only", "policy", Some(&*detail));
-            svc.db.execute_many(&[log]).await.map_err(db_err)?;
+        let period_until = d.period_until.unwrap_or(0);
+        let detail = crate::policy::read_only_detail(period_until);
+        let mut with = Tx::new();
+        with.push(Stmt::new(
+            "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
+            args![id, period_until],
+        ))
+        .check(Check::Changed(1), "the drive was paid or marked meanwhile")
+        .push(crate::archive::logged_if_changed(
+            id, now, "read_only", &detail,
+        ));
+        let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
+        match change_bucket_with(svc, &d.bucket, &with, hold).await? {
+            // paid meanwhile, or the tick marked it: the drive as it is now
+            rowsig::BucketWrite::Refused(_) => d = load_drive(svc, id).await?,
+            _ => d.status = "read_only".into(),
         }
-        change_bucket(svc, &d.bucket, |b| {
-            b.set_read_only(Some(ReadOnlyWhy::Unpaid))
-        })
-        .await?;
-        d.status = "read_only".into();
     }
     let body = req.json();
     let name = body
@@ -1512,9 +1567,28 @@ pub async fn add_member<H: HttpPost>(
         status: 201,
         body: body.clone(),
     };
+    // only while the asking device is still the drive's and the drive not banned (ARCH27
+    // K2-15): a lockdown, a removal or a ban that came after the checks above revoked it, and the
+    // device it adds does not outlive that; the device limit counted with the new family
+    let live = Guard::Exists(
+        "select 1 from drive_tokens t join drives d on d.id = t.drive where t.family = ? and t.revoked_at is null and d.id = ? and d.ban_until is null and (select count(*) from drive_tokens where drive = d.id and revoked_at is null) <= ?",
+        args![family.clone(), id, DEVICES_MAX],
+    );
     let written = once
-        .commit(svc, planned.stmts, Guard::Always, vec![], &kept, now)
+        .commit(svc, planned.stmts, live, vec![], &kept, now)
         .await?;
+    if matches!(written, Committed::GuardFailed) {
+        // what changed meanwhile, as it is now: nothing was written
+        crate::ban::not_banned(&load_drive(svc, id).await?)?;
+        let sql = "select 1 as live from drive_tokens where family = ? and revoked_at is null";
+        let live = svc.db.query(sql, args![family]).await.map_err(db_err)?;
+        if live.is_empty() {
+            let why = "this device was removed from the drive";
+            return Err(Response::error(401, "credentials_revoked", why));
+        }
+        let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
+        return Err(Response::error(409, "too_many_devices", why));
+    }
     granted(svc, id, &once, written, planned.token, 201, body, now).await
 }
 
@@ -1890,42 +1964,49 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
 
 /// The most long-lived keys a drive holds at once, unrevoked and unexpired (M22).
 pub const KEYS_MAX: i64 = 20;
+/// Why a long-lived key's insert is refused when the asking device was revoked meanwhile.
+const KEY_ASKER_GONE: &str = "the asking device was revoked meanwhile";
+/// Why a long-lived key's insert is refused when the drive holds [`KEYS_MAX`] with it.
+const KEYS_FULL: &str = "the drive's long-lived keys are full";
 
 /// The unpaid drives whose grace is over (M22): read-only on the server, whether or not one of
 /// their devices refreshes, so a long-lived key or credentials issued before stop writing too.
-/// The drive row first, guarded by its period so a drive paid meanwhile stays writable, in one
-/// transaction with its log line; then its bucket row, signed, which the nodes hold every key of
-/// the bucket to. A bucket that is read-only already keeps its reason (an operator's freeze); one
-/// that missed the step (a failure in between, a freeze lifted since) takes it on a later tick. A
-/// drive whose recovery lockdown is pending is left to the lockdown's end. Nothing is deleted or
-/// revoked. Run by the tick, a hundred at a time.
+/// The drive row, guarded by its period so a drive paid meanwhile stays writable, its log line
+/// and its bucket row's unpaid hold (signed, which the nodes hold every key of the bucket to) in
+/// one transaction (K2-18). The hold is the unpaid period's own (K1-1): a bucket an operator froze
+/// takes it beneath the operator's, which keeps naming the row. One read-only drive whose bucket
+/// is writable (an older build lifted it) takes the hold on a later tick. A drive whose recovery
+/// lockdown is pending is left to the lockdown's end. Nothing is deleted or revoked. Run by the
+/// tick, a hundred at a time.
 pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - READ_ONLY_GRACE_SECS;
     let sql = "select d.id, d.bucket, d.status, d.period_until, b.read_only as bucket_read_only from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
         let (id, bucket, status) = (r.str("id"), r.str("bucket"), r.str("status"));
+        let mut with = Tx::new();
         if status == "active" {
             let period_until = r.i64("period_until");
             if !crate::policy::read_only_due(&status, Some(period_until), now) {
                 continue;
             }
             let detail = crate::policy::read_only_detail(period_until);
-            let stmts = [
-                Stmt::new(
-                    "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
-                    args![id.clone(), period_until],
-                ),
-                crate::archive::logged_if_changed(&id, now, "read_only", &detail),
-            ];
-            let rows = svc.db.transaction(&stmts).await.map_err(db_err)?;
-            if rows.first().map_or(0, |r| r.affected_rows) != 1 || r.bool("bucket_read_only") {
-                continue;
-            }
+            with.push(Stmt::new(
+                "update drives set status = 'read_only' where id = ? and status = 'active' and period_until = ?",
+                args![id.clone(), period_until],
+            ))
+            .check(Check::Changed(1), "the drive was paid meanwhile")
+            .push(crate::archive::logged_if_changed(
+                &id, now, "read_only", &detail,
+            ));
         } else if status != "read_only" {
             continue;
         }
-        change_bucket(svc, &bucket, |b| b.set_read_only(Some(ReadOnlyWhy::Unpaid))).await?;
+        // the unpaid hold, its own (K1-1): beside an operator's freeze too, which then names the
+        // row; written only with the drive's step and while the drive is still unpaid (K2-18)
+        with.check(still_unpaid(&id), "the drive was paid meanwhile");
+        let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
+        change_bucket_with(svc, &bucket, &with, hold).await?;
     }
     Ok(())
 }
@@ -1937,7 +2018,7 @@ pub async fn create_key<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
+    let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     crate::archive::not_locked(&drive)?;
@@ -1995,10 +2076,40 @@ pub async fn create_key<H: HttpPost>(
         secret_sealed: &sealed,
     };
     let sig = master.sign_access_key(&fields);
-    svc.db
-        .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
-        .await
-        .map_err(db_err)?;
+    let mut tx = sealed_key_insert(&fields, &sig, drive.block_id, &pk);
+    // the asking device still the drive's, the drive not banned (ARCH27 K2-14): a lockdown, a
+    // removal or a ban that came after the checks above revoked it, and no key of it is made to
+    // outlive that (up to 366 days)
+    tx.check(
+        Check::Exists(
+            "select 1 from drive_tokens t join drives d on d.id = t.drive where t.family = ? and t.revoked_at is null and d.id = ? and d.ban_until is null".into(),
+            args![family, id],
+        ),
+        KEY_ASKER_GONE,
+    )
+    // the limit counted with the insert: two at once are never both the last one
+    .check(
+        Check::Exists(
+            "select 1 where (select count(*) from access_keys where bucket = ? and revoked_at is null and expires_at > ?) <= ?".into(),
+            args![drive.bucket.clone(), now, KEYS_MAX],
+        ),
+        KEYS_FULL,
+    );
+    match svc.db.commit(&tx).await {
+        Ok(_) => {}
+        Err(azlin_proto::hrana::TxError::Refused(why)) if why == KEY_ASKER_GONE => {
+            let why = "this device was removed from the drive";
+            return Err(Response::error(401, "credentials_revoked", why));
+        }
+        Err(azlin_proto::hrana::TxError::Refused(why)) if why == KEYS_FULL => {
+            let why = format!("a drive holds at most {KEYS_MAX} long-lived keys: revoke one first");
+            return Err(Response::error(409, "too_many_keys", why));
+        }
+        Err(azlin_proto::hrana::TxError::Refused(why)) => {
+            return Err(Response::error(503, "try_again", why))
+        }
+        Err(azlin_proto::hrana::TxError::Failed(e)) => return Err(db_err(e)),
+    }
     Ok(Response::json(
         201,
         json!({"access_key_id": akid, "secret_access_key": secret, "perms": perms, "expires_at": azlin_proto::time::rfc3339(now + days * 86_400)}),
@@ -2152,7 +2263,7 @@ async fn lockdown_follow_ups<H: HttpPost>(
         .map_err(db_err)?;
     // the delete pause, never shorter than a pending recovery lockdown's
     let until = at + LOCKDOWN_DELETE_PAUSE_SECS;
-    change_bucket(svc, &drive.bucket, |b| {
+    change_bucket(svc, &drive.bucket, |b, _| {
         b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
     })
     .await
@@ -2321,8 +2432,8 @@ async fn recovery_lockdown<H: HttpPost>(
 /// The bucket of a pending recovery lockdown, frozen for writes until `until` (a row nodes act
 /// on, signed, AZLINSEC17 fix 5).
 async fn freeze<H: HttpPost>(svc: &Service<H>, bucket: &str, until: i64) -> Result<(), Response> {
-    change_bucket(svc, bucket, |b| {
-        b.set_read_only(Some(ReadOnlyWhy::LockdownPending));
+    change_bucket(svc, bucket, |b, holds| {
+        holds.hold(ReadOnlyWhy::LockdownPending);
         b.lockdown_until = Some(until);
     })
     .await
@@ -2438,13 +2549,9 @@ pub async fn lockdown_cancel<H: HttpPost>(
     rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
         .await
         .map_err(db_err)?;
-    // the freeze ends; an unpaid drive stays read-only (§4.9)
-    let unpaid = drive.status == "read_only";
-    change_bucket(svc, &drive.bucket, |b| {
-        b.set_read_only(unpaid.then_some(ReadOnlyWhy::Unpaid));
-        b.lockdown_until = None;
-    })
-    .await?;
+    // the lockdown's freeze ends, and only it: an unpaid period or an operator's freeze holds on
+    // (K1-1, §4.9)
+    unfreeze(svc, &drive.id, &drive.bucket, &drive.status, None).await?;
     Ok(Response::json(200, json!({"cancelled": true})))
 }
 
@@ -2463,9 +2570,9 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
 
 /// A recovery-key lockdown past its 48 h: the drive handed over (every other family revoked, the
 /// pending one the owner's), its links and long-lived keys revoked, the delete pause started, the
-/// freeze ended (an unpaid drive, `status` `read_only`, stays read-only). The tick does it, and the
-/// refresh for its own drive when it comes first; done twice it changes nothing more (the
-/// revocations and the hand-over apply to what is left).
+/// lockdown's freeze lifted (its own hold only: an unpaid drive stays read-only, K1-1). The tick
+/// does it, and the refresh for its own drive when it comes first; done twice it changes nothing
+/// more (the revocations and the hand-over apply to what is left).
 async fn finish_lockdown<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -2510,13 +2617,46 @@ async fn finish_lockdown<H: HttpPost>(
         .await
         .map_err(db_err)?;
     let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+    // the freeze of the notice ends, and only it: an unpaid period or an operator's freeze holds
+    // on (K1-1)
+    unfreeze(svc, id, bucket, status, Some(until)).await
+}
+
+/// The end of a recovery lockdown's freeze (called off, or handed over): its own hold lifted
+/// (K1-1), the delete pause set to `pause` (none: ended). A drive that is unpaid (`status`
+/// `read_only`) keeps its unpaid hold - also a bucket written before the holds, whose row named
+/// the lockdown alone - but only while the drive is still unpaid as the transaction finds it
+/// (K2-18).
+async fn unfreeze<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    bucket: &str,
+    status: &str,
+    pause: Option<i64>,
+) -> Result<(), Response> {
     let unpaid = status == "read_only";
-    change_bucket(svc, bucket, |b| {
-        b.set_read_only(unpaid.then_some(ReadOnlyWhy::Unpaid));
-        b.lockdown_until = Some(until);
-    })
-    .await?;
-    Ok(())
+    let mut with = Tx::new();
+    if unpaid {
+        with.check(still_unpaid(id), "the drive was paid meanwhile");
+    }
+    let change = |b: &mut Bucket, holds: &mut Holds| {
+        holds.lift(ReadOnlyWhy::LockdownPending);
+        if unpaid {
+            holds.hold(ReadOnlyWhy::Unpaid);
+        }
+        b.lockdown_until = pause;
+    };
+    match change_bucket_with(svc, bucket, &with, change).await? {
+        // paid meanwhile: the freeze ends all the same, without the unpaid hold
+        rowsig::BucketWrite::Refused(_) => {
+            let lift = |b: &mut Bucket, holds: &mut Holds| {
+                holds.lift(ReadOnlyWhy::LockdownPending);
+                b.lockdown_until = pause;
+            };
+            change_bucket(svc, bucket, lift).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The longest restore prefix (an S3 key is at most 1024 bytes).
@@ -2669,8 +2809,8 @@ pub async fn set_read_only<H: HttpPost>(
         .await
         .map_err(db_err)?;
     // the dev switch simulates an unpaid period
-    change_bucket(svc, &drive.bucket, |b| {
-        b.set_read_only(on.then_some(ReadOnlyWhy::Unpaid))
+    change_bucket(svc, &drive.bucket, |_, holds| {
+        holds.set(ReadOnlyWhy::Unpaid, on)
     })
     .await?;
     Ok(Response::json(200, json!({"read_only": on})))

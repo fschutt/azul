@@ -1153,6 +1153,15 @@ pub(crate) async fn apply<H: HttpPost>(
     }
     let day = azlin_proto::time::day_start(now);
     let amount = o.amount_cents.unwrap_or(c.amount_cents);
+    // what the provider took, against what the checkout asks (TESTREVIEW27, money): a payment of
+    // less, or in another currency, approves and credits nothing - the checkout stays as it is,
+    // the shortfall is on record and in the log for the operator
+    if let Some(why) = short_payment(&c, &o, pays_by_debit(svc, &c)) {
+        log_err(&format!("{provider}: checkout {}: {why}; nothing approved", c.id));
+        let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", &why);
+        svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+        return Ok("short payment");
+    }
     match &o.kind {
         OutcomeKind::Authorized => authorize(svc, &c, now).await,
         // a submitted debit is approved in good faith (D37); a voucher, a transfer or a code
@@ -1243,6 +1252,39 @@ pub(crate) async fn apply<H: HttpPost>(
             Ok("recurring ended")
         }
         OutcomeKind::Linked => Ok("linked"),
+    }
+}
+
+/// Why the money `o` says the provider took does not pay `c`, if it does not: another currency
+/// than the checkout's, or fewer minor units than it asks. A payment that approves or credits
+/// something is compared - a prepaid checkout's approval (its whole amount) and every paid month
+/// of a recurring one (its month's price); a recurring plan's sign-up starts with its free month
+/// and takes nothing, and a pending payment approves only a direct debit (`debit`). An event that
+/// names no amount or currency is not compared on that count.
+pub(crate) fn short_payment(c: &Stored, o: &Outcome, debit: bool) -> Option<String> {
+    let approves = match &o.kind {
+        OutcomeKind::Paid { .. } => true,
+        OutcomeKind::Authorized => !c.recurring,
+        OutcomeKind::Pending => !c.recurring && debit,
+        _ => false,
+    };
+    if !approves {
+        return None;
+    }
+    if let Some(currency) = o.currency.as_deref() {
+        if !currency.eq_ignore_ascii_case(&c.currency) {
+            return Some(format!(
+                "the provider charged {currency}, the checkout is in {}",
+                c.currency
+            ));
+        }
+    }
+    match o.amount_cents {
+        Some(paid) if paid < c.amount_cents => Some(format!(
+            "the provider charged {paid}, the checkout asks {} (minor units of {})",
+            c.amount_cents, c.currency
+        )),
+        _ => None,
     }
 }
 

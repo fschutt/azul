@@ -43,3 +43,6 @@ sha1 = "=0.11.0"
 azul-pay-sandbox = { workspace = true }
 # the app's bridge parser, which the pay site's card pages are checked against
 azul-pay = { workspace = true }
+# a real SQLite under the tests (tests/sqlite_db.rs): the guards in the SQL run, as on Turso
+# (TESTREVIEW27); already in the lock through azinit and azctl
+rusqlite = { workspace = true }

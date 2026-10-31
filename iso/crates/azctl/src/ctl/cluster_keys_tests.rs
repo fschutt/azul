@@ -224,7 +224,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
 
         // a lockdown of the first block's bucket holds its deletes at n3 as at n1
         let until = t + 86_400;
-        let set = rowsig::update_bucket(&ctl.client, &master, "bk1", |b| {
+        let set = rowsig::update_bucket(&ctl.client, &master, "bk1", |b, _| {
             b.lockdown_until = Some(until)
         })
         .await

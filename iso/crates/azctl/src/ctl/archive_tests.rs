@@ -455,3 +455,92 @@ fn nothing_in_the_archive_deletes_data_and_a_live_copy_goes_only_after_a_verifie
     let checked = body.find("VerifiedExport::of").expect("a verified export");
     assert!(checked < purges[0] - release, "checked before the purge");
 }
+
+/// ARCH27 K2-21, on Turso's SQL: release-live claims the drop of a live copy in the archive row
+/// before anything is dropped, and only while the drive is still locked. A restore of its owner
+/// that came first (the drive open again) refuses the claim, so its files stay live; one that
+/// comes after the claim does not open the drive at once (its files may be going).
+#[test]
+fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (block, _) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        for (id, bucket) in [("d_x", "d-x"), ("d_y", "d-y")] {
+            ctl.bucket_create(bucket, &block, 1 << 30, false, 14)
+                .await
+                .unwrap();
+            let lock = |_: &mut azlin_proto::control::Bucket,
+                        h: &mut azlin_proto::control::Holds| {
+                h.hold(azlin_proto::control::ReadOnlyWhy::Archived)
+            };
+            azlin_proto::rowsig::update_bucket(&ctl.client, &master(), bucket, lock)
+                .await
+                .unwrap();
+            for sql in [
+                format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('{id}', '{bucket}', {}, 'personal', 1, 'archived', 100, 1)", block.id),
+                format!("insert into drive_archives(drive, bucket, locked_at, period_until, state) values('{id}', '{bucket}', 500, 100, 'locked')"),
+            ] {
+                ctl.client.execute(&sql, vec![]).await.unwrap();
+            }
+        }
+        let reopening = |drive: &'static str, bucket: &'static str| azlin_token::archive::Reopen {
+            drive,
+            bucket,
+            period_until: 100,
+            pay_through: 50,
+            locked_at: 500,
+            live: true,
+        };
+        let released = |drive: &'static str| {
+            let c = ctl.client.clone();
+            async move {
+                let sql = "select released_at from drive_archives where drive = ?";
+                let r = c.query(sql, args![drive]).await.unwrap();
+                r.first().and_then(|r| r.opt_i64("released_at"))
+            }
+        };
+        // d_x: its owner's restore first, then release-live
+        let opened = azlin_token::archive::reopen(
+            &ctl.client,
+            &master(),
+            &reopening("d_x", "d-x"),
+            "policy",
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert!(opened, "the files never left: it opens at once");
+        let refused = claim_release(&ctl, "d_x", 500, 1_100).await;
+        assert!(refused.is_err(), "the owner got it back: no drop");
+        assert_eq!(released("d_x").await, None, "its files stay live");
+        // d_y: release-live's claim first, then the restore
+        claim_release(&ctl, "d_y", 500, 1_100).await.unwrap();
+        assert!(released("d_y").await.is_some());
+        let opened = azlin_token::archive::reopen(
+            &ctl.client,
+            &master(),
+            &reopening("d_y", "d-y"),
+            "policy",
+            1_200,
+        )
+        .await
+        .unwrap();
+        assert!(!opened, "its live copy is going: no open at once");
+        let status = ctl
+            .client
+            .query("select status from drives where id = 'd_y'", vec![])
+            .await
+            .unwrap();
+        assert_eq!(status.first().unwrap().str("status"), "archived");
+        let row = azlin_proto::rowsig::read_bucket(&ctl.client, "d-y")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.bucket.is_archived(), "still locked: {row:?}");
+    });
+}

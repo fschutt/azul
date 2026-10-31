@@ -5,7 +5,7 @@
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, rows, T};
-use crate::grant_tests::{keyed, plain, run, statement, Answers, KEY};
+use crate::grant_tests::{keyed, plain, run, statement, wrote, Answers, KEY};
 use crate::tests::Row;
 
 /// The one query every member view reads.
@@ -139,4 +139,29 @@ fn the_device_limit_counts_live_families_only() {
         "64 revoked families leave room: {}",
         body_of(&r)
     );
+}
+
+/// ARCH27 K2-15: a device added by a device that a lockdown or a removal revoked after the add's
+/// checks is not added - the new family is written only while the asking family is still live,
+/// a check of the add's own transaction. Before, the add's write had no guard, and a device added
+/// during a lockdown or a removal survived it.
+#[test]
+fn k2_15_a_device_added_by_a_device_revoked_meanwhile_is_not_added() {
+    let mut a = with_members(owner_and_laptop());
+    // the add's transaction finds the asking family revoked: the lockdown came first
+    a.insert(0, ("from drive_tokens t join drives d on d.id = t.drive", vec![]));
+    a.insert(0, ("select 1 as live from drive_tokens", vec![]));
+    let body = json!({"member": "m_late"}).to_string();
+    let req = keyed(call("POST", "/v1/drives/d_x/members", &body), KEY);
+    let (r, probe) = run(a, None, req, T);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "credentials_revoked");
+    let checked = probe.sent().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.contains("from drive_tokens t join drives d"))
+    });
+    assert!(checked, "the add is checked as it commits");
+    assert!(!wrote(&probe, "insert into drive_tokens"), "no family made");
+    assert!(!wrote(&probe, "insert into drive_members"));
 }

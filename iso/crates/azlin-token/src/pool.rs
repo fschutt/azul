@@ -380,7 +380,7 @@ async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
                 .await
                 .map_err(db_err)?;
             if let Some(bucket) = rows.first().map(|r| r.str("bucket")) {
-                drives::change_bucket(svc, &bucket, |b| b.deleted_at = Some(at)).await?;
+                drives::change_bucket(svc, &bucket, |b, _| b.deleted_at = Some(at)).await?;
             }
         }
     }

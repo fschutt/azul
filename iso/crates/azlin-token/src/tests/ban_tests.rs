@@ -8,7 +8,7 @@ use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
-use crate::tests::{post, ready, scripted, scripted_sent, Row};
+use crate::tests::{post, ready, scripted, scripted_failing, scripted_sent, Row};
 
 const REASON: &str = "repeated uploads of films reported as infringing";
 const GRACE: i64 = 48 * 3600;
@@ -268,6 +268,94 @@ fn a_ban_is_signed_into_the_bucket_row_the_nodes_read_and_an_unban_lifts_it() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let lifted = bucket_ban_until(&sent).expect("the bucket row again");
     assert_eq!(lifted["type"], "null", "lifted: {lifted}");
+}
+
+/// What took effect that `needle` names.
+fn took_effect(committed: &std::sync::Mutex<Vec<String>>, needle: &str) -> bool {
+    committed.lock().unwrap().iter().any(|s| s.contains(needle))
+}
+
+/// ARCH27 K3-2: a ban is one transaction. Its bucket row failing leaves no part of it: no drive
+/// that says banned while its bucket, keys and links still work for up to 720 h. Before, the
+/// drive row was written on its own first.
+#[test]
+fn k3_2_a_ban_that_fails_at_its_bucket_row_writes_no_part_of_it() {
+    let (svc, _, sent, committed) = scripted_failing(rows("owner", false), vec!["update buckets set"]);
+    let done = ready(ban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        REASON,
+        T + GRACE,
+        "operator",
+        T,
+        &[],
+    ));
+    assert!(done.is_err(), "the bucket row failed: {done:?}");
+    let tried = sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.starts_with("update buckets set"))
+    });
+    assert!(tried, "the fault fired at the bucket row");
+    for part in [
+        "update drives set ban_reason",
+        "into revocations",
+        "update public_links",
+        "insert into lockdown_log",
+    ] {
+        assert!(!took_effect(&committed, part), "{part} took effect alone");
+    }
+}
+
+/// ARCH27 K3-1: an unban is one transaction. Its bucket row failing leaves the ban whole, so the
+/// unban runs again (`azctl drives unban` refuses a drive that is not banned) and brings the
+/// bucket back. Before, the drive's ban was cleared first, the bucket stayed marked deleted, and
+/// the leader purged an unbanned customer's bucket 30 days later.
+#[test]
+fn k3_1_an_unban_that_fails_at_its_bucket_row_leaves_the_ban_whole() {
+    let (svc, _, sent, committed) = scripted_failing(rows("owner", false), vec!["update buckets set"]);
+    let done = ready(unban_drive(&svc.db, &master(), "d_x", "d-x", "operator", T));
+    assert!(done.is_err(), "the bucket row failed: {done:?}");
+    let tried = sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.starts_with("update buckets set"))
+    });
+    assert!(tried, "the fault fired at the bucket row");
+    assert!(
+        !took_effect(&committed, "set ban_reason = null"),
+        "the drive's ban stays"
+    );
+    assert!(!took_effect(&committed, "insert into lockdown_log"));
+}
+
+/// ARCH27 K2-19: a ban lifted after the tick's query found its grace over is not acted on: the
+/// bucket is marked deleted only while the ban the query read is still there. Before, the tick
+/// marked it from its read, and the leader purged the unbanned bucket 30 days later.
+#[test]
+fn k2_19_a_ban_lifted_after_the_ticks_query_marks_nothing() {
+    let until = T - 60;
+    let mut a = rows("owner", false);
+    a.insert(0, ("from drives d join buckets", vec![due(until, true)]));
+    // the transaction finds the ban gone: the unban came first
+    a.insert(0, ("from drives where id = ? and ban_until = ?", vec![]));
+    let (svc, seen, sent) = scripted_sent(a);
+    let done = ready(lock_bans(&svc, T));
+    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    let checked = sent.lock().unwrap().iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .is_some_and(|q| q.contains("from drives where id = ? and ban_until = ?"))
+    });
+    assert!(checked, "the ban is checked as it is now");
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|s| s.starts_with("update buckets set")),
+        "the unbanned bucket is not marked deleted: {seen:#?}"
+    );
+    assert!(!seen.iter().any(|s| s.contains("insert into revocations")));
 }
 
 #[test]
