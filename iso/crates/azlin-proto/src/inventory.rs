@@ -440,6 +440,18 @@ pub fn admit(d: &InvDisk, virtual_disks: bool) -> Verdict {
     if s.passed == Some(false) {
         return refuse(format!("{}: SMART overall health failed", d.dev));
     }
+    // K5: a summary that says nothing about the disk's health (a SAS disk that answers only its
+    // temperature page) is no evidence of a clean disk: neither an overall status nor a single
+    // defect counter, so it is not admitted on a guess
+    let no_counter = [s.reallocated, s.pending, s.uncorrectable, s.offline_uncorrectable]
+        .iter()
+        .all(Option::is_none);
+    if s.passed.is_none() && no_counter {
+        return refuse(format!(
+            "{}: SMART reports neither its overall health nor a defect counter: nothing says the disk is sound",
+            d.dev
+        ));
+    }
     let over = |v: Option<u64>, limit: u64| v.is_some_and(|v| v > limit);
     if over(s.reallocated, 10) {
         return refuse(format!(

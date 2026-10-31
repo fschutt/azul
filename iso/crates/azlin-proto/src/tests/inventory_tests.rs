@@ -180,6 +180,41 @@ fn a_reported_inventory_counts_only_with_the_nodes_signature() {
     assert!(row.verify(&other).is_err(), "another node's key");
 }
 
+/// K5 (TESTREVIEW27 inventory_tests.rs:184): a SMART summary that reads but says nothing about
+/// the disk's health (no overall status, no defect counter: a SAS disk that answers only its
+/// temperature page) is refused. Before the fix it was admitted as clean, at the weight of a new
+/// disk.
+#[test]
+fn a_readable_smart_that_reports_no_counters_is_not_admitted_as_clean() {
+    let seed = Seed([3; 32]);
+    let good = hdd(&seed, 0, "WDC WUH721816ALE6L4");
+    assert!(
+        matches!(admit(&good, false), Verdict::Admit { .. }),
+        "setup: the clean disk is admitted"
+    );
+    let mut silent = good.clone();
+    silent.smart = Some(SmartSummary {
+        readable: true,
+        temp_c: Some(34),
+        ..SmartSummary::default()
+    });
+    match admit(&silent, false) {
+        Verdict::Refuse { why } => assert!(why.contains("nothing says"), "{why}"),
+        other => panic!("K5: a SMART summary without a health word was admitted: {other:?}"),
+    }
+    // one counter or the overall status is evidence: judged by it as before
+    let mut status_only = silent.clone();
+    if let Some(s) = status_only.smart.as_mut() {
+        s.passed = Some(true);
+    }
+    assert!(matches!(admit(&status_only, false), Verdict::Admit { .. }));
+    let mut counter_only = silent.clone();
+    if let Some(s) = counter_only.smart.as_mut() {
+        s.reallocated = Some(0);
+    }
+    assert!(matches!(admit(&counter_only, false), Verdict::Admit { .. }));
+}
+
 #[test]
 fn smr_desktop_and_failing_disks_are_refused_with_the_reason() {
     let seed = Seed([3; 32]);
