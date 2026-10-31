@@ -94,6 +94,13 @@ impl DurableFile {
     }
 }
 
+/// Whether `name` is a [`DurableFile`]'s file on its way in (`<name>.new`, renamed over `<name>`
+/// once synced). A reader of a request directory leaves it alone: it is not a request yet, and
+/// taking it away would fail the writer's rename.
+pub fn is_staging(name: &str) -> bool {
+    name.ends_with(".new")
+}
+
 /// The directory a file is in (`.` for a bare name).
 fn parent_of(path: &Path) -> &Path {
     path.parent()

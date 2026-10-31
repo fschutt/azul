@@ -132,6 +132,10 @@ fn take_requests() -> Vec<HealthRequest> {
             break;
         }
         let name = e.file_name().to_string_lossy().to_string();
+        // a request still being written (its `.new`, renamed once synced) is not one yet
+        if crate::util::durable::is_staging(&name) {
+            continue;
+        }
         let Some(r) = HealthRequest::parse(&name) else {
             continue;
         };

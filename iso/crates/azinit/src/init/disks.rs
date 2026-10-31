@@ -301,8 +301,9 @@ pub fn handle_requests(
     // s3d writes only a few requests at a time. The bound keeps one call short anyway.
     for e in rd.flatten().take(64) {
         let name = e.file_name().to_string_lossy().to_string();
-        // SMART and self-test requests are the disk health reader's (`smartd`)
-        if crate::s3d::health::is_health_request(&name) {
+        // SMART and self-test requests are the disk health reader's (`smartd`); a request still
+        // being written (its `.new`, renamed once synced) is not one yet
+        if crate::s3d::health::is_health_request(&name) || crate::util::durable::is_staging(&name) {
             continue;
         }
         // a format request holds the label the disk is to get, a rescan the token its answer

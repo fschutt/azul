@@ -304,3 +304,16 @@ fn the_gate_sees_a_raw_write_and_skips_test_modules() {
         .collect();
     assert_eq!(hits, vec![2]);
 }
+
+/// A request directory's reader (init's disk and SMART request loops) leaves a request that is
+/// still being written alone: the name DurableFile stages under is the one `is_staging` knows, and
+/// a request name is not one.
+#[test]
+fn a_staged_request_is_known_as_staging_and_a_request_is_not() {
+    let staged = safe_fs::temp_beside(Path::new("/run/azlin/disks/rescan")).unwrap();
+    let name = staged.file_name().unwrap().to_string_lossy().to_string();
+    assert!(is_staging(&name), "{name}");
+    for request in ["rescan", "format-sdb", "health-azlin-data3", "selftest-long-azlin-data0"] {
+        assert!(!is_staging(request), "{request}");
+    }
+}
