@@ -256,10 +256,24 @@ pub async fn renewal(cx: &Ctx, suite: &mut Suite) {
                 make_due(&ctl, first.id).await?;
                 let r = renewed(&ctl, first.id, 120).await?;
                 let after = cert_rows(&ctl).await.get(&first.id).cloned();
-                if before.map(|b| b.0) == after.map(|a| a.0) {
+                if before.map(|b| b.0) == after.as_ref().map(|a| a.0.clone()) {
                     return Err("the same certificate".into());
                 }
-                Ok(r)
+                // the node serves it, not only Turso holding it (TESTREVIEW27 chaos_tls.rs:251)
+                let new_fp = after
+                    .map(|a| a.0)
+                    .ok_or("no certificate row after the renewal")?;
+                let served = within(60, || {
+                    let (n, want) = (first.clone(), new_fp.clone());
+                    async move {
+                        match served_own(&n).await {
+                            Some(fp) if fp == want => Ok(format!("serves {fp}")),
+                            other => Err(format!("serves {other:?}, the renewed one is {want}")),
+                        }
+                    }
+                })
+                .await?;
+                Ok(format!("{r}; {served}"))
             },
         )
         .await;
