@@ -170,3 +170,32 @@ fn a_long_lived_key_row_is_the_one_ctl_and_the_token_server_wrote() {
     );
     assert_eq!(row(&stmts::access_key(&f, None)), row(&unsigned));
 }
+
+/// ARCH27 K8 PATTERN (row LIMITs against sqld's 10 MB answer): a `node_events` message was
+/// stored whole, so a page of rows read by count (the compaction's, `azctl logs`) could pass
+/// the answer limit and fail every time. A message is cut to EVENT_MESSAGE_MAX at a character
+/// boundary; a page of 1,000 such rows, every byte escaped twice, stays under half the limit.
+#[test]
+fn k8_an_event_message_is_cut_to_its_bound_and_a_page_of_them_fits_the_answer() {
+    let long = "ä".repeat(10_000);
+    let st = stmts::node_event(3, 100, "error", "restore_failed", &long, 1);
+    let (_, _, vals) = row(&st);
+    let Value::Text(held) = &vals[4] else {
+        panic!("{vals:?}")
+    };
+    assert!(
+        held.len() <= stmts::EVENT_MESSAGE_MAX.to_usize(),
+        "{}",
+        held.len()
+    );
+    assert!(held.len() > 1000, "most of it kept");
+    assert!(held.ends_with("(cut)"), "{held}");
+    assert!(held.starts_with("ää"));
+    let short = stmts::node_event(3, 100, "info", "k", "as it is", 1);
+    assert_eq!(row(&short).2[4], Value::Text("as it is".into()));
+    let page = 1000 * (2 * stmts::EVENT_MESSAGE_MAX.get() + 256);
+    assert!(
+        page < crate::release::SQLD_MAX_RESPONSE_BYTES as u64 / 2,
+        "{page}"
+    );
+}

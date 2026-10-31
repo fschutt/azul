@@ -5,6 +5,28 @@
 
 use crate::args;
 use crate::hrana::Stmt;
+use crate::units::ByteSize;
+
+/// The longest message a `node_events` row holds (ARCH27 K8 PATTERN: row LIMITs where the real
+/// cap is sqld's 10 MB answer). Its readers page these rows by count - the compaction 1,000 at
+/// a time, `azctl logs` 1,000 - so a page of them stays under the answer limit only while each
+/// row's size has a bound; one message of an error body or a long key list made a page fail
+/// for good. Cut at a character boundary, the cut said.
+pub const EVENT_MESSAGE_MAX: ByteSize = ByteSize::kib(2);
+
+/// `message` as a `node_events` row holds it: at most [`EVENT_MESSAGE_MAX`].
+pub fn event_message(message: &str) -> String {
+    let max = EVENT_MESSAGE_MAX.to_usize();
+    if message.len() <= max {
+        return message.to_string();
+    }
+    const CUT: &str = " ... (cut)";
+    let mut end = max.saturating_sub(CUT.len());
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT}", message.get(..end).unwrap_or_default())
+}
 
 /// A `node_events` row (§7.8). `node_id` 0 is the control plane itself (the token server).
 pub fn node_event(
@@ -17,7 +39,7 @@ pub fn node_event(
 ) -> Stmt {
     Stmt::new(
         "insert into node_events(node_id, at, level, kind, message, count) values(?,?,?,?,?,?)",
-        args![node_id, at, level, kind, message, count],
+        args![node_id, at, level, kind, event_message(message), count],
     )
 }
 

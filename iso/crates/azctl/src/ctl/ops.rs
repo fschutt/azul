@@ -28,8 +28,9 @@ use azinit::util::{human_bytes, human_secs, now};
 
 const DAY: i64 = 86_400;
 
-/// The most events one `logs` query returns.
-const EVENTS_LIMIT: usize = 2000;
+/// The most events one `logs` query returns: with each message at most
+/// [`azlin_proto::stmts::EVENT_MESSAGE_MAX`], a page stays under sqld's 10 MB answer.
+const EVENTS_LIMIT: usize = 1000;
 
 pub struct Ops {
     pub ctl: Ctl,
@@ -570,7 +571,7 @@ impl Ops {
         level: Option<&str>,
         node_id: Option<i64>,
     ) -> anyhow::Result<(Vec<LogEvent>, i64, bool)> {
-        let rows = self.ctl.rows("select id, node_id, at, level, kind, message, count from node_events where at >= ? and id > ? order by at, id limit 2000", args![since, last_id]).await?;
+        let rows = self.ctl.rows(&format!("select id, node_id, at, level, kind, message, count from node_events where at >= ? and id > ? order by at, id limit {EVENTS_LIMIT}"), args![since, last_id]).await?;
         let truncated = rows.len() >= EVENTS_LIMIT;
         let mut max_id = last_id;
         let mut events = Vec::new();
@@ -1857,7 +1858,9 @@ pub fn logs_text(doc: &LogsDoc) -> String {
         }
     }
     if doc.truncated {
-        out.push_str("(the first 2000 events; `--since` a shorter time for the rest)\n");
+        out.push_str(&format!(
+            "(the first {EVENTS_LIMIT} events; `--since` a shorter time for the rest)\n"
+        ));
     }
     out
 }

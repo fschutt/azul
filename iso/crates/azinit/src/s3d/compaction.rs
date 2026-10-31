@@ -38,8 +38,9 @@ pub const HOURLY_DAYS: i64 = 90;
 /// Event rollups and archives are kept this many days.
 pub const ROLLUP_DAYS: i64 = 365;
 const DAY: i64 = 86_400;
-/// Raw events read at once.
-const BATCH: i64 = 4000;
+/// Raw events read at once: with each message at most [`azlin_proto::stmts::EVENT_MESSAGE_MAX`],
+/// a page stays under sqld's 10 MB answer (it was 4,000 rows of any size).
+const BATCH: i64 = 1000;
 
 /// What one compaction pass did. The daily loop logs it, and `POST /admin/compact` returns it.
 #[derive(Debug, Default, Serialize)]
