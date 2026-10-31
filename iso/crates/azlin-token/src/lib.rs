@@ -1029,7 +1029,9 @@ impl<H: HttpPost> Service<H> {
     fn counted(&self, scope: &str, max: u32, client: &str, now: i64) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // windows that are over are forgotten, and at most RATE_MAP_MAX addresses are kept, the
-        // oldest window dropped first (RCONTROL17 RC10)
+        // least counted window dropped first, the oldest of those (RCONTROL17 RC10). Never the
+        // oldest alone: that is the client being limited, and a flood of other addresses would
+        // free it (TESTREVIEW27 limits_tests.rs:73).
         let window = limits::WINDOW_SECS;
         st.rate.retain(|_, (start, _)| now - *start <= window);
         let key = format!("{scope}:{client}");
@@ -1037,7 +1039,7 @@ impl<H: HttpPost> Service<H> {
             let oldest = st
                 .rate
                 .iter()
-                .min_by_key(|(_, (start, _))| *start)
+                .min_by_key(|(_, (start, count))| (*count, *start))
                 .map(|(k, _)| k.clone());
             if let Some(k) = oldest {
                 st.rate.remove(&k);

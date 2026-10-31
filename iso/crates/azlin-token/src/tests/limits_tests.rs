@@ -202,3 +202,23 @@ fn a_development_server_does_not_limit_the_local_stack_but_a_public_one_does() {
         "a server that is no dev server limits every address"
     );
 }
+
+/// TESTREVIEW27 (limits_tests.rs:73): the rate map keeps at most RATE_MAP_MAX windows and drops
+/// one for a new address. The oldest was dropped, and the oldest is the client being limited: a
+/// flood of other addresses freed it. The least counted is dropped now.
+#[test]
+fn a_limited_address_stays_limited_while_other_addresses_fill_the_map() {
+    let (svc, _) = scripted(vec![]);
+    let max = 3;
+    for _ in 0..=max {
+        svc.counted("checkout", max, "abuser", T);
+    }
+    assert!(svc.counted("checkout", max, "abuser", T), "limited");
+    for i in 0..crate::RATE_MAP_MAX {
+        assert!(!svc.counted("checkout", max, &format!("client-{i}"), T + 1));
+    }
+    assert!(
+        svc.counted("checkout", max, "abuser", T + 2),
+        "still limited once the map is full of other addresses"
+    );
+}
