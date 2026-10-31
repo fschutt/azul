@@ -291,26 +291,39 @@ pub fn mount_meta(uid: u32) -> Option<String> {
         .filter(|(_, label)| label == META_LABEL)
         .map(|(dev, _)| dev)
         .collect();
+    mount_meta_at(&target, &found, uid, |dev, at| {
+        super::watchdog::alive();
+        let (src, at) = (format!("/dev/{dev}"), at.to_string());
+        let opts = data_mount_options(false);
+        sys::run_bounded("mount", MOUNT_LIMIT, move || {
+            sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
+        })
+    })
+}
+
+/// [`mount_meta`] at `target` among the devices `found` carrying the label, mounting with
+/// `mount(device, target)` (none: it did not finish in time).
+fn mount_meta_at<E: std::fmt::Display>(
+    target: &str,
+    found: &[String],
+    uid: u32,
+    mount: impl FnOnce(&str, &str) -> Option<Result<(), E>>,
+) -> Option<String> {
     // no directory is made before a device is chosen: an SSD that is not there leaves none on the
     // RAM root for s3d to take for its metadata
-    let dev = match plan_meta_mount(&found) {
+    let dev = match plan_meta_mount(found) {
         Ok(dev) => dev?,
         Err(why) => {
             initwarn!("{why}; the metadata stays on the data disks");
             return None;
         }
     };
-    if let Err(e) = std::fs::create_dir_all(&target) {
+    if let Err(e) = std::fs::create_dir_all(target) {
         initwarn!("{target}: {e}");
         return None;
     }
-    super::watchdog::alive();
-    let (src, at) = (format!("/dev/{dev}"), target.clone());
-    let opts = data_mount_options(false);
-    let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
-        sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
-    });
-    match mounted {
+    let target = target.to_string();
+    match mount(&dev, &target) {
         Some(Ok(())) => {
             if let Err(e) = sys::chown(&target, uid, uid) {
                 initwarn!("{target}: chown to s3d: {e}");
@@ -553,23 +566,32 @@ mod tests {
         );
     }
 
-    /// A server without a metadata SSD gets no mount and no directory for one: the plan names no
-    /// device, and mount_meta makes its directory only after a device is chosen.
+    /// A server without a metadata SSD gets no mount and no directory for one, and neither does
+    /// one with two devices under the label (TESTREVIEW27: this was a check of the text's order).
+    /// Through mount_meta's own decision: the directory is made and the mount tried only for one
+    /// device, and a mount that fails or does not finish is no metadata SSD.
     #[test]
     fn no_meta_ssd_creates_no_directory() {
-        assert_eq!(plan_meta_mount(&[]), Ok(None));
-        let src = include_str!("disks.rs");
-        let body = src
-            .split("pub fn mount_meta(")
-            .nth(1)
-            .and_then(|b| b.split("\n}\n").next())
-            .unwrap();
-        let planned = body.find("plan_meta_mount(").unwrap();
-        let made = body.find("create_dir_all(").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("azlin-meta");
+        let at = target.to_str().unwrap();
+        let never =
+            |_: &str, _: &str| -> Option<Result<(), String>> { panic!("a mount was tried") };
+        assert_eq!(mount_meta_at(at, &[], 0, never), None);
+        assert!(!target.exists(), "a directory without an SSD");
+        let two = ["nvme0n1".to_string(), "nvme1n1".to_string()];
+        assert_eq!(mount_meta_at(at, &two, 0, never), None);
         assert!(
-            planned < made,
-            "the directory is made before a device is chosen"
+            !target.exists(),
+            "a directory for two devices under one label"
         );
+        let failed = mount_meta_at(at, &two[..1], 0, |dev, to| {
+            assert_eq!((dev, to), ("nvme0n1", at));
+            Some(Err("EIO".to_string()))
+        });
+        assert_eq!(failed, None);
+        let hung = mount_meta_at(at, &two[..1], 0, |_, _| None::<Result<(), String>>);
+        assert_eq!(hung, None);
     }
 
     fn slow(dev: &str) -> Option<String> {
