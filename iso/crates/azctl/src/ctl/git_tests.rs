@@ -6,9 +6,10 @@ use std::path::Path;
 
 use super::*;
 
-/// The store's own files, as ctl/secrets.rs picks them.
+/// The store's own files: ctl/secrets.rs's predicate itself, not a copy of it (TESTREVIEW27
+/// git_tests.rs:10).
 fn store_file(path: &str) -> bool {
-    path == ".age-recipients" || path == "README.md" || path.ends_with(".age")
+    super::super::secrets::is_store_file(path)
 }
 
 fn write(dir: &Path, rel: &str, text: &str) {
@@ -68,6 +69,45 @@ fn a_commit_takes_the_store_files_and_nothing_a_desktop_leaves_beside_them() {
             "live/cloudflare.yaml.age",
             "trial/provider-dc1.yaml.age"
         ])
+    );
+}
+
+/// TESTREVIEW27 (git_tests.rs:10): the secrets store's own commit (`secrets::commit`, what every
+/// `secrets set` pushes to the remote) takes the encrypted files, the recipients and the README,
+/// and never a plaintext secret left beside them: a decrypted `provider.yaml`, a `.env`, an
+/// editor's `.age.tmp` or `.yaml` copy.
+#[test]
+fn the_secrets_store_never_commits_a_plaintext_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path()).unwrap();
+    write(dir.path(), ".age-recipients", "age1example\n");
+    write(dir.path(), "README.md", "# azlin secrets\n");
+    write(dir.path(), "trial/provider.yaml.age", "age-encryption.org/v1 ...");
+    write(dir.path(), "live/token-server.yaml.age", "age-encryption.org/v1 ...");
+    for (plain, text) in [
+        ("trial/provider.yaml", "api_token: plaintext-secret\n"),
+        (".env", "AZLIN_SECRET_TRIAL_TOKEN_MASTER=g0:plaintext\n"),
+        ("trial/x.yaml.age.tmp", "token_master: plaintext\n"),
+        ("live/token-server.yaml", "token_master: plaintext\n"),
+        ("live/token-server.yaml.age.orig", "token_master: plaintext\n"),
+    ] {
+        write(dir.path(), plain, text);
+    }
+    assert!(super::super::secrets::commit(dir.path(), "secrets: set").unwrap());
+    assert_eq!(
+        committed(dir.path()),
+        set(&[
+            ".age-recipients",
+            "README.md",
+            "live/token-server.yaml.age",
+            "trial/provider.yaml.age"
+        ])
+    );
+    // a plaintext secret changed later is still not taken
+    write(dir.path(), "trial/provider.yaml", "api_token: another\n");
+    assert!(
+        !super::super::secrets::commit(dir.path(), "again").unwrap(),
+        "a commit of nothing but a plaintext change"
     );
 }
 
