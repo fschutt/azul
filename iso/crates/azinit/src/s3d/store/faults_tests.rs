@@ -686,24 +686,47 @@ async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() 
         dir.path().join("azlin-data1"),
     ];
     let store = Store::open(&disks, 1 << 20).unwrap();
+    let torn = DiskFault {
+        torn_write: Some(TornWrite {
+            after_writes: 0,
+            keep_bytes: Some(10),
+            crash: false,
+        }),
+        ..Default::default()
+    };
+    // TESTREVIEW27 (faults_tests.rs:682): with both disks torn only the error path ran. Only the
+    // first disk tears: the piece lands on the second and reads back whole.
+    store.faults.set("azlin-data0", torn.clone());
+    let data: Bytes = (0..3000u32)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<u8>>()
+        .into();
+    let loc = store
+        .put_piece([1; 16], data.clone(), false)
+        .await
+        .expect("the torn write fails over to the other disk");
+    assert_eq!(
+        store.failed_disks(),
+        vec!["azlin-data0".to_string()],
+        "the torn write fired on data0 and marked it failed"
+    );
+    assert_eq!(loc.disk, "azlin-data1", "written on the other disk");
+    let back = store.get_piece(&loc).await.expect("it reads back");
+    assert_eq!(back, data, "byte for byte");
+    // both disks torn: nothing is left to take it
+    let dir2 = tempfile::tempdir().unwrap();
+    let disks2 = [
+        dir2.path().join("azlin-data0"),
+        dir2.path().join("azlin-data1"),
+    ];
+    let both = Store::open(&disks2, 1 << 20).unwrap();
     for label in ["azlin-data0", "azlin-data1"] {
-        store.faults.set(
-            label,
-            DiskFault {
-                torn_write: Some(TornWrite {
-                    after_writes: 0,
-                    keep_bytes: Some(10),
-                    crash: false,
-                }),
-                ..Default::default()
-            },
-        );
+        both.faults.set(label, torn.clone());
     }
-    let data = Bytes::from(vec![2u8; 3000]);
-    let r = store.put_piece([1; 16], data.clone(), false).await;
+    let r = both.put_piece([1; 16], data.clone(), false).await;
     assert!(r.is_err(), "both disks tore their first write: {r:?}");
     assert_eq!(
-        store.failed_disks().len(),
+        both.failed_disks().len(),
         2,
         "a torn write marks its disk failed"
     );

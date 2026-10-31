@@ -225,12 +225,20 @@ fn a_compaction_never_commits_while_a_live_shard_still_points_into_its_old_volum
         volume: 3,
         offset: 0,
     }];
-    let _ = ix.relocate(&wrong_hash, &[], &[], 2, 2);
+    // TESTREVIEW27 (pg_tests.rs:228): over volume 2 the commit was refused (c's live row is
+    // there), so the row stayed whether or not the hash guard held. Over an empty range the commit
+    // goes through: only the `blake3 = ?` guard keeps the row whose bytes were not copied.
+    ix.relocate(&wrong_hash, &[], &[], 9, 9)
+        .expect("nothing lives in volume 9: the commit goes through");
     assert_eq!(
         ix.live(&key_of(&fa)).unwrap().unwrap().volume,
         1,
         "only the row with the copied bytes moves"
     );
+    // the same move with the copied bytes' hash does move it
+    ix.relocate(&only_a, &[], &[], 9, 9).unwrap();
+    let moved = ix.live(&key_of(&fa)).unwrap().unwrap();
+    assert_eq!((moved.volume, moved.offset), (3, 0), "the right hash moves");
 }
 
 #[test]

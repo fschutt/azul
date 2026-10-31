@@ -641,9 +641,17 @@ mod tests {
         let d1 = dir.path().join("azlin-data1");
         let store = Store::open(&[d0.clone(), d1.clone()], 64 * 1024).unwrap();
         let data = Bytes::from(vec![5u8; 20_000]);
+        // TESTREVIEW27 (store/mod.rs:630): with 10 identical pieces a locator that pointed at
+        // another piece's needle read back "equal". Each piece has bytes of its own here.
+        let piece = |i: u8| -> Bytes {
+            (0..20_000u32)
+                .map(|j| (j as u8).wrapping_mul(31).wrapping_add(i))
+                .collect::<Vec<u8>>()
+                .into()
+        };
         let mut locs = Vec::new();
         for i in 0..10u8 {
-            locs.push(store.put_piece([i; 16], data.clone(), false).await.unwrap());
+            locs.push(store.put_piece([i; 16], piece(i), false).await.unwrap());
         }
         assert!(
             locs.iter().any(|l| l.disk == "azlin-data0")
@@ -654,9 +662,26 @@ mod tests {
             locs.iter().any(|l| l.volume > 1),
             "volumes rotate at the cap"
         );
-        for l in &locs {
-            assert_eq!(store.get_piece(l).await.unwrap(), data);
+        for (i, l) in locs.iter().enumerate() {
+            assert_eq!(
+                store.get_piece(l).await.unwrap(),
+                piece(i as u8),
+                "piece {i} reads back as written"
+            );
         }
+        // a locator naming another piece's place does not read back as this piece
+        let (a, b) = (&locs[0], &locs[2]);
+        let swapped = Locator {
+            offset: b.offset,
+            volume: b.volume,
+            disk: b.disk.clone(),
+            ..a.clone()
+        };
+        assert_ne!(
+            store.get_piece(&swapped).await.ok(),
+            Some(piece(0)),
+            "piece 0's hash at piece 2's place"
+        );
         store.faults.set(
             "azlin-data0",
             DiskFault {
@@ -664,14 +689,15 @@ mod tests {
                 ..Default::default()
             },
         );
-        let l0 = locs.iter().find(|l| l.disk == "azlin-data0").unwrap();
+        let i0 = locs.iter().position(|l| l.disk == "azlin-data0").unwrap();
+        let l0 = &locs[i0];
         assert!(matches!(
             store.get_piece(l0).await,
             Err(StoreError::Corrupt { .. })
         ));
         assert_eq!(
             store.get_piece(l0).await.unwrap(),
-            data,
+            piece(i0 as u8),
             "the next read is fine again"
         );
         store.faults.set(
