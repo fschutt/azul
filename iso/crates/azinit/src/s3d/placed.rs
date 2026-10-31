@@ -1400,6 +1400,10 @@ pub async fn liveness_loop(node: Arc<Node>) {
             node.maintenance_until.load(Ordering::Relaxed),
             t,
         ));
+        // the overlay first, from the group's table as it stands: a proposal below can wait
+        // for a leader for minutes, and the node does not serve before its first overlay
+        install_overlay(&node, &own);
+        node.startup.overlay_seen();
         let mut report = own.clone();
         if node.raft.is_leader().await {
             let table = node.sm.lock().liveness().unwrap_or_default();
@@ -1441,15 +1445,21 @@ pub async fn liveness_loop(node: Arc<Node>) {
                 Err(e) => log::debug!(target: "azlin::liveness", "liveness report: {e}"),
             }
         }
-        let committed = node.sm.lock().liveness().unwrap_or_default();
-        let mut overlay: Vec<(Subject, Liveness)> = committed
-            .into_iter()
-            .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))
-            .collect();
-        overlay.extend(own);
-        node.maps.set_overlay(overlay);
-        node.startup.overlay_seen();
+        // again, with what this report committed
+        install_overlay(&node, &own);
     }
+}
+
+/// The overlay the placement uses: the group's committed table, with this server's own disks
+/// (`own`) as it sees them this moment.
+fn install_overlay(node: &Node, own: &[(Subject, Liveness)]) {
+    let committed = node.sm.lock().liveness().unwrap_or_default();
+    let mut overlay: Vec<(Subject, Liveness)> = committed
+        .into_iter()
+        .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))
+        .collect();
+    overlay.extend_from_slice(own);
+    node.maps.set_overlay(overlay);
 }
 
 /// Every hour: a Raft snapshot (verified, so the off-site copy has a fresh one), SQLite's quick
