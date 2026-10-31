@@ -5561,10 +5561,16 @@ async fn quota_overwrite_and_multipart(
                 }
                 let etag = super::header(&part.1, "etag").unwrap_or("").to_string();
                 // the bucket holds `held` and the part: the quota drops to one byte under that
-                let lowered = (held + part_size - 1) as i64;
+                let lowered = held + part_size - 1;
                 r.dev()
                     .ctl()
-                    .bucket_set(&c.bucket, None, None, Some(lowered), None)
+                    .bucket_set(
+                        &c.bucket,
+                        None,
+                        None,
+                        Some(azlin_proto::units::ByteSize::of_len(lowered)),
+                        None,
+                    )
                     .await
                     .map_err(|e| format!("lowering the quota: {e:#}"))?;
                 // the nodes learn of it on their next poll
