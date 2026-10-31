@@ -3463,6 +3463,83 @@ mod tests {
 
     use super::*;
 
+    /// A window's state without a window: no kit (a placeholder), nothing fetched, no job.
+    fn windowless() -> AzCtl {
+        let local_cfg = localtest::load(None);
+        AzCtl {
+            kit: RefAny::new(()),
+            page: Page::default(),
+            env: Some("dev".into()),
+            env_source: EnvSource::Fallback,
+            backend: runner::Backend::of_this_process(),
+            slots: BTreeMap::new(),
+            jobs: Vec::new(),
+            next_job: 1,
+            filters: Filters::default(),
+            forms: Forms::default(),
+            confirm: None,
+            tables: BTreeMap::new(),
+            follow: Follow::default(),
+            runbook: None,
+            outcome: None,
+            notice: String::new(),
+            report_pick: None,
+            payment_pick: None,
+            authority_pick: None,
+            layouts: 0,
+            window: (1240.0, 820.0),
+            local_seen: String::new(),
+            env_before_local: None,
+            prices_pick: None,
+            price_charts: prices::ChartImages::default(),
+            moves: azctl::api::Tracker::default(),
+            moves_view: None,
+            host_mb: azctl::api::host_memory_mb(),
+            recovery: None,
+            local_cfg,
+            lt_problems: Vec::new(),
+            golive: golive::State::default(),
+            setup: setup::SetupState::default(),
+            stack: stackcard::StackCard::default(),
+            map: mapedit::EditorState::default(),
+            details: std::collections::BTreeSet::new(),
+            start_after_wipe: false,
+        }
+    }
+
+    /// TESTREVIEW27 azctl_gui_e2e.py:764 (declining_a_plan_starts_no_job): Cancel, Escape and
+    /// the close button on a plan's confirm run nothing: the plan is gone (a Confirm after it
+    /// has nothing to run), no job started, a wipe's "start after" is off, and the notice says
+    /// it was not done. Before, only the GUI E2E looked, and it ran in no job.
+    #[test]
+    fn declining_a_plan_starts_no_job() {
+        let mut s = windowless();
+        s.confirm = Some(Confirm {
+            request: ActionRequest {
+                kind: ActionKind::BlockOrder,
+                args: vec!["block".into(), "order".into(), "b2".into()],
+            },
+            plan: ActionDoc {
+                action: "block order".into(),
+                dry_run: true,
+                ..ActionDoc::default()
+            },
+            page: Page::Capacity,
+        });
+        s.start_after_wipe = true;
+        decline(&mut s);
+        assert!(s.confirm.is_none(), "the plan is dropped: a Confirm after it runs nothing");
+        assert!(s.jobs.is_empty(), "no job started");
+        assert_eq!(s.next_job, 1, "no job id taken");
+        assert!(!s.start_after_wipe);
+        assert!(!s.notice.is_empty(), "the notice says it was not done");
+        // a second Cancel changes nothing
+        let notice = s.notice.clone();
+        decline(&mut s);
+        assert!(s.jobs.is_empty());
+        assert_eq!(s.notice, notice);
+    }
+
     #[test]
     fn every_page_is_a_screen_in_the_sidebars_order() {
         let names: Vec<&str> = Page::ALL.iter().map(|p| p.name()).collect();

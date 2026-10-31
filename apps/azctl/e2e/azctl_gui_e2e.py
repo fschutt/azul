@@ -159,6 +159,28 @@ def called(log_path, *needles):
     return [c for c in calls(log_path) if all(n in c for n in needles)]
 
 
+# Each Cancel of the run, with how often its command may run with `--yes` by the end: never, or
+# once for a plan Confirmed later. A look right after Cancel passed a job that started a moment
+# later (TESTREVIEW27 cancel_never_runs_yes); the end of the run looks again.
+CANCELLED = []
+
+
+def cancelled(log_path, what, *words, confirmed_later=False):
+    """Cancel ran nothing now, and is checked again at the end ([`cancel_never_runs_yes`])."""
+    if called(log_path, *words, "--yes"):
+        raise Failure("Cancel still ran `%s --yes`" % what)
+    CANCELLED.append((what, words, 1 if confirmed_later else 0))
+
+
+def cancel_never_runs_yes(log_path):
+    """At the end of the run: each cancelled command ran with `--yes` exactly as often as a later
+    Confirm asked for, never more."""
+    for what, words, want in CANCELLED:
+        got = len(called(log_path, *words, "--yes"))
+        if got != want:
+            raise Failure("`%s --yes` ran %d time(s) after its Cancel, %d asked for" % (what, got, want))
+
+
 def commands(log_path, *words):
     """The calls whose command (the words without the switches and `--env`'s value) starts
     with `words`: `check` is not `dns check`."""
@@ -559,8 +581,7 @@ def coverage(app, fake_log, out):
                               lambda: app.click(selector=P + "cert-schedule"))
     app.click_exact("Cancel", window=window)
     app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "cert schedule")
-    if called(fake_log, "cert", "schedule", "--yes"):
-        raise Failure("Cancel still ran `cert schedule --yes`")
+    cancelled(fake_log, "cert schedule", "cert", "schedule")
     sub(app, "keys", "tokens", "Node tokens")
     must_show(app, "The nodes' Turso tokens", "1 ending within 7 days")
     # Network: the failover domain's state; the switch is planned, and runs after Confirm
@@ -652,9 +673,8 @@ def servers(app, fake_log, out):
     window = next_plan_window(app, "disk burnin", lambda: app.click(selector=burn))
     app.click_exact("Cancel", window=window)
     app.frame(3)
-    if called(fake_log, "disk", "burnin", "ams1-s2", "azlin-data2", "--confirm", "ZL2ABC14",
-              "--yes"):
-        raise Failure("Cancel started a burn-in")
+    cancelled(fake_log, "disk burnin", "disk", "burnin", "ams1-s2", "azlin-data2", "--confirm",
+              "ZL2ABC14", confirmed_later=True)
     window = next_plan_window(app, "disk burnin", lambda: app.click(selector=burn))
     done_after(app, "disk burnin", lambda: app.click_exact("Confirm", window=window))
     if not called(fake_log, "disk", "burnin", "ams1-s2", "azlin-data2", "--confirm", "ZL2ABC14",
@@ -747,8 +767,7 @@ def health(app, fake_log, out):
                               lambda: app.click(selector=P + "health-compact-5"))
     app.click_exact("Cancel", window=window)
     app.frame(3)
-    if called(fake_log, "disk", "compact", "5", "--yes"):
-        raise Failure("Cancel started a compaction")
+    cancelled(fake_log, "disk compact 5", "disk", "compact", "5")
     app.click(selector=P + "health-abort-3")
     app.until("abort", lambda: called(fake_log, "disk", "compact", "3", "--abort"))
     app.click(selector=P + "health-scrub-7")
@@ -863,8 +882,7 @@ def fake_body(args, logs, out):
         app.screenshot(os.path.join(out, "08c-plan-secrets-init.png"))
         app.click_exact("Cancel", window=window)
         app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "secrets init")
-        if called(fake_log, "secrets", "init", "--yes"):
-            raise Failure("Cancel still ran `secrets init --yes`")
+        cancelled(fake_log, "secrets init", "secrets", "init")
         app.log("secrets repo: set from the form, a local repo planned and cancelled")
 
         # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
@@ -879,8 +897,7 @@ def fake_body(args, logs, out):
         app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "block order")
         if not called(fake_log, "block", "order", "--dry-run"):
             raise Failure("the plan did not run `block order --dry-run`")
-        if called(fake_log, "block", "order", "--yes"):
-            raise Failure("Cancel still ran `block order --yes`")
+        cancelled(fake_log, "block order", "block", "order", confirmed_later=True)
         app.log("block order: planned, cancelled, nothing ordered")
         app.click(selector=P + "suggestion-0")
         window = plan_window(app, "block order")
@@ -1029,6 +1046,7 @@ def fake_body(args, logs, out):
         banned = called(fake_log, "drives", "ban", "d_7f3a")
         if not banned or any("--yes" in c for c in banned):
             raise Failure("drives ban: expected only a plan, got %s" % banned)
+        cancelled(fake_log, "drives ban d_7f3a", "drives", "ban", "d_7f3a")
         if not any("--grace" in c and "48" in c for c in banned):
             raise Failure("drives ban: the grace is not in %s" % banned)
         app.log("a drive's ban: planned with its reason and 48 h, Cancel ran nothing")
@@ -1210,7 +1228,9 @@ def fake_body(args, logs, out):
         app.must("set_mode", mode="dark")
         app.must("wait_settled")
         app.screenshot(os.path.join(out, "18-dark.png"))
-        app.log("PASS (%d azctl calls)" % len(calls(fake_log)))
+        # every Cancel of the run, looked at again at its end: a `--yes` that started later counts
+        cancel_never_runs_yes(fake_log)
+        app.log("PASS (%d azctl calls, %d cancels held)" % (len(calls(fake_log)), len(CANCELLED)))
         return True
     except Failure:
         print("---- stdout ----\n%s---- stderr ----\n%s"
