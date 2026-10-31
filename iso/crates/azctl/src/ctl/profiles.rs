@@ -816,4 +816,23 @@ flags\t\t: fpu cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c f
             "qemu-x86-v1-virtio"
         );
     }
+
+    /// ENTERPRISE27 M42: a kernel panic left nothing for the next boot (no pstore). Every arch's
+    /// kernel keeps its crash in the firmware's variable store, which init reads at the next
+    /// boot (init/pstore.rs).
+    #[test]
+    fn m42_every_kernel_keeps_its_crash_for_the_next_boot() {
+        for arch in Arch::ALL {
+            let slugs: Vec<String> = of_arch(arch).unwrap().into_iter().map(|p| p.slug).collect();
+            let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+            let merged = merged_fragment(arch, &refs).unwrap();
+            for want in [
+                "CONFIG_PSTORE=y",
+                "CONFIG_EFI_VARS_PSTORE=y",
+                "CONFIG_EFI=y",
+            ] {
+                assert!(merged.contains(want), "{}: {want}", arch.as_str());
+            }
+        }
+    }
 }

@@ -40,6 +40,7 @@ pub mod nl;
 pub mod panic;
 pub mod parse;
 pub mod power;
+pub mod pstore;
 pub mod ring;
 pub use crate::util::scrub;
 pub mod smartd;
@@ -437,6 +438,8 @@ pub fn main(args: &[String]) {
     }
     // An earlier run of this boot may have left its panic in the tmpfs ring.
     ring::report_panics(std::path::Path::new(ring::TMP_ROOT));
+    // The kernel's own crash before this boot, from the firmware's store (M42).
+    pstore::harvest();
     // The watchdog starts before anything that can hang: config, DHCP, the metadata service,
     // SNTP, the disks. The liveness probe sets `hold_wd` when a killed s3d does not go away, and
     // then the machine resets.
