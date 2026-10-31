@@ -531,8 +531,8 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
         } else {
             let checkout = ev.str("checkout_id");
             let reversed = reversed_sale(db, &checkout, ev.opt_str("provider_ref"), ev.i64("id"));
-            let sale = match reversed.await? {
-                Some(sale) => sale,
+            let (sale, booked) = match reversed.await? {
+                Some(sale) => (sale, true),
                 None => {
                     // its sale waits for its euros: the reversal waits with it
                     if !db
@@ -544,11 +544,15 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
                     }
                     // a sale from before the journal existed: reversed as it would have been booked
                     let input = sale_input(db, ev, day).await?;
-                    booking::book_sale_with(&input, &ctx, &registered)
+                    (booking::book_sale_with(&input, &ctx, &registered), false)
                 }
             };
+            // never more back than the sale, whatever reversed it before (a refund, then a
+            // chargeback; an event recorded twice)
+            let before = reversed_before(db, &sale, booked).await?;
             let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
-            booking::book_reversal_in(&sale, day, amount, eur, event, ev.opt_str("provider_ref"))
+            let named = ev.opt_str("provider_ref");
+            booking::book_reversal_after(&sale, before, day, amount, eur, event, named)
         };
         let entry = journal::seal(draft, seq + 1, &prev);
         db.execute(&insert, entry_args(&entry, booked_day)).await?;
@@ -643,6 +647,39 @@ async fn reversed_sale<H: HttpPost>(
                and (event_id is null or event_id < ?) order by event_id desc, seq desc limit 1";
     let rows = db.query(sql, args![checkout_id, event_id]).await?;
     Ok(rows.first().and_then(entry_of))
+}
+
+/// A checkout's sales and reversals in the journal: euros, and cents of its charged currency.
+const REVERSED_SQL: &str = "select \
+    coalesce(sum(case when kind != 'reversal' then gross_cents else 0 end), 0) as sold, \
+    coalesce(sum(case when kind = 'reversal' then -gross_cents else 0 end), 0) as reversed, \
+    coalesce(sum(case when kind != 'reversal' then coalesce(charged_cents, 0) else 0 end), 0) \
+    as sold_charged, \
+    coalesce(sum(case when kind = 'reversal' then -coalesce(charged_cents, 0) else 0 end), 0) \
+    as reversed_charged \
+    from tax_journal where checkout_id = ?";
+
+/// What the checkout's reversals in the journal took back of `sale` already: what they reversed
+/// beyond the checkout's other sales (of a checkout with one sale, all of it). `booked`: `sale` is
+/// in the journal; else it is a sale from before the journal, and every sale there is another.
+async fn reversed_before<H: HttpPost>(
+    db: &Client<H>,
+    sale: &Entry,
+    booked: bool,
+) -> Result<booking::Reversed, HranaError> {
+    let rows = db
+        .query(REVERSED_SQL, args![sale.checkout_id.clone()])
+        .await?;
+    let row = rows.first();
+    let sum = |column: &str| row.map_or(0, |r| r.i64(column));
+    let others = |sold: i64, own: i64| if booked { (sold - own).max(0) } else { sold };
+    let sold = others(sum("sold"), sale.gross.abs());
+    let own_charged = sale.charged.as_ref().map_or(0, |c| c.gross.abs());
+    let sold_charged = others(sum("sold_charged"), own_charged);
+    Ok(booking::Reversed {
+        euros: (sum("reversed") - sold).max(0),
+        charged: (sum("reversed_charged") - sold_charged).max(0),
+    })
 }
 
 /// The newest sale entry of a checkout.

@@ -233,3 +233,46 @@ fn a_buyer_in_a_registered_jurisdiction_pays_its_vat_inside_the_price() {
     let plain = book_sale(&s, &oss());
     assert_eq!((plain.scheme, plain.vat), (Scheme::NonEu, 0));
 }
+
+#[test]
+fn a_refund_then_a_chargeback_reverse_at_most_the_sale_in_total() {
+    let s = book("FR,FR,FR", 4990, "2026-10-01", &oss());
+    let refund = book_reversal(&s, d("2026-10-08"), 3000, Some(2), None);
+    let before = Reversed {
+        euros: -refund.gross,
+        charged: 0,
+    };
+    let chargeback = book_reversal_after(&s, before, d("2026-10-20"), 4990, None, Some(3), None);
+    assert_eq!(amounts(&chargeback), (-1990, -1658, -332));
+    assert!(refund.gross + chargeback.gross >= -s.gross);
+    let all = Reversed {
+        euros: 4990,
+        charged: 0,
+    };
+    let again = book_reversal_after(&s, all, d("2026-10-21"), 4990, None, Some(4), None);
+    assert_eq!(
+        amounts(&again),
+        (0, 0, 0),
+        "a sale all reversed takes back nothing more"
+    );
+    assert_eq!(again.event_id, Some(4), "but its event is booked");
+}
+
+#[test]
+fn a_sale_in_another_currency_is_reversed_at_most_once_in_either_currency() {
+    let mut input = sale("FR,FR,FR", 5994, "2026-10-01");
+    input.charged = Some(Charged {
+        currency: "CHF".into(),
+        gross: 5590,
+    });
+    let s = book_sale(&input, &oss());
+    let first = book_reversal_in(&s, d("2026-10-08"), 2000, None, Some(2), None);
+    let before = Reversed {
+        euros: -first.gross,
+        charged: 2000,
+    };
+    // the provider says more euros came back than are left: what is left
+    let rest = book_reversal_after(&s, before, d("2026-10-20"), 5590, Some(9999), Some(3), None);
+    assert_eq!(rest.gross, -(5994 + first.gross));
+    assert_eq!(rest.charged.map(|c| c.gross), Some(-3590));
+}

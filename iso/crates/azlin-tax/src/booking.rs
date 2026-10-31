@@ -141,23 +141,48 @@ pub fn book_reversal_in(
     event_id: Option<i64>,
     provider_ref: Option<String>,
 ) -> Entry {
+    let none = Reversed::default();
+    book_reversal_after(sale, none, day, amount, eur, event_id, provider_ref)
+}
+
+/// What reversals took back of a sale already: euros, and cents of its charged currency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reversed {
+    pub euros: Cents,
+    pub charged: Cents,
+}
+
+/// [`book_reversal_in`] of a sale of which `before` was reversed already (a refund, then a
+/// chargeback of the same payment; an event recorded twice): all of a sale's reversals together
+/// take back at most the sale, in euros and in its charged currency. A reversal of a sale that is
+/// all reversed is booked at zero, so the journal still books its event once.
+#[must_use]
+pub fn book_reversal_after(
+    sale: &Entry,
+    before: Reversed,
+    day: Day,
+    amount: Cents,
+    eur: Option<Cents>,
+    event_id: Option<i64>,
+    provider_ref: Option<String>,
+) -> Entry {
+    let left_euros = (sale.gross.abs() - before.euros.abs()).max(0);
     let (euros, charged) = match &sale.charged {
         Some(c) => {
-            let reversed = amount.abs().min(c.gross.abs());
+            let left = (c.gross.abs() - before.charged.abs()).max(0);
+            let reversed = amount.abs().min(left);
             let in_proportion = || {
                 let num = i128::from(sale.gross.abs()) * i128::from(reversed);
                 money::div_round(num, i128::from(c.gross.abs()).max(1)) as Cents
             };
-            let euros = eur
-                .map_or_else(in_proportion, Cents::abs)
-                .min(sale.gross.abs());
+            let euros = eur.map_or_else(in_proportion, Cents::abs).min(left_euros);
             let charged = Charged {
                 currency: c.currency.clone(),
                 gross: -reversed,
             };
             (euros, Some(charged))
         }
-        None => (amount.abs().min(sale.gross.abs()), None),
+        None => (amount.abs().min(left_euros), None),
     };
     let split = money::split_gross(-euros, sale.rate_permille);
     let earlier = sale.scheme == Scheme::Oss && sale.quarter != day.quarter();

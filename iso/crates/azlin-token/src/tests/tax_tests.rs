@@ -675,6 +675,32 @@ impl Books {
                 None => (JOURNAL_COLUMNS.to_vec(), vec![]),
             };
         }
+        if sql.contains("as reversed_charged")
+            && sql.contains("from tax_journal where checkout_id = ?")
+        {
+            // a checkout's sales and reversals
+            let checkout = text(0);
+            let mut sums = [0i64; 4];
+            for r in &t.journal {
+                if Tables::cell(r, "checkout_id").as_str() != Some(checkout.as_str()) {
+                    continue;
+                }
+                let gross = Tables::cell(r, "gross_cents").as_i64().unwrap_or(0);
+                let charged = Tables::cell(r, "charged_cents").as_i64().unwrap_or(0);
+                if Tables::cell(r, "kind").as_str() == Some("reversal") {
+                    sums[1] -= gross;
+                    sums[3] -= charged;
+                } else {
+                    sums[0] += gross;
+                    sums[2] += charged;
+                }
+            }
+            let cols = vec!["sold", "reversed", "sold_charged", "reversed_charged"];
+            return (
+                cols,
+                vec![sums.iter().map(|n| Value::Integer(*n)).collect()],
+            );
+        }
         if sql.contains("select 1 as w from payment_events p where p.checkout_id = ?") {
             let checkout = text(0);
             let waits = t
@@ -862,4 +888,58 @@ fn a_reversal_naming_no_payment_mirrors_the_newest_sale_before_it() {
         "the September sale it reverses is of its own quarter"
     );
     assert_eq!(e[1].provider_ref.as_deref(), Some("PM_SEP"), "the sale's");
+}
+
+#[test]
+fn a_refund_then_a_chargeback_reverse_at_most_the_sale_in_total() {
+    let books = french_plan(vec![
+        paid(1, "2026-10-05", "paid", "ck_m", 4_990),
+        paid(2, "2026-10-08", "refund", "ck_m", 3_000),
+        // the payer's bank takes the whole payment back after the refund
+        paid(3, "2026-10-20", "chargeback", "ck_m", 4_990),
+        // and the same chargeback recorded twice (payment_events has no unique index)
+        paid(4, "2026-10-20", "chargeback", "ck_m", 4_990),
+    ]);
+    assert_eq!(post_on(&books, "2026-10-21"), 4);
+    let e = books.entries();
+    let back: Vec<i64> = e.iter().skip(1).map(|e| e.gross).collect();
+    assert_eq!(
+        back,
+        vec![-3_000, -1_990, 0],
+        "the books never take back more than was sold"
+    );
+    assert_eq!(e[0].gross + back.iter().sum::<i64>(), 0);
+    assert_eq!(
+        books.booked_events(),
+        vec![1, 2, 3, 4],
+        "each event booked once"
+    );
+}
+
+#[test]
+fn a_reversal_in_another_currency_takes_back_at_most_what_is_left_in_both() {
+    let books = french_plan(vec![
+        Paid {
+            currency: Some("CHF"),
+            eur: Some(5_994),
+            ..paid(1, "2026-10-05", "paid", "ck_m", 5_590)
+        },
+        Paid {
+            currency: Some("CHF"),
+            ..paid(2, "2026-10-08", "refund", "ck_m", 2_000)
+        },
+        Paid {
+            currency: Some("CHF"),
+            ..paid(3, "2026-10-20", "chargeback", "ck_m", 5_590)
+        },
+    ]);
+    assert_eq!(post_on(&books, "2026-10-21"), 3);
+    let e = books.entries();
+    let charged = |e: &Entry| e.charged.as_ref().map_or(0, |c| c.gross);
+    assert_eq!((e[1].gross, charged(&e[1])), (-2_145, -2_000));
+    assert_eq!(
+        (e[2].gross, charged(&e[2])),
+        (-3_849, -3_590),
+        "what is left of the sale, in euros and in francs"
+    );
 }
