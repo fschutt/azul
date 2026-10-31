@@ -857,12 +857,13 @@ impl MetaDb {
                 after,
                 limit,
             } => {
-                // K7-2: at most `limit` keys, in key order, after the last page's last
+                // K7-2: at most `limit` keys that start with the prefix ([`prefix_end`; none: no
+                // end), in key order, after the last page's last
                 let limit = i64::from(*limit).max(1);
                 let keys: Vec<String> = {
-                    let mut st = tx.prepare("select distinct key from objects where bucket=?1 and key >= ?2 and key < ?3 and (?4 is null or key > ?4) order by key limit ?5")?;
+                    let mut st = tx.prepare("select distinct key from objects where bucket=?1 and key >= ?2 and (?3 is null or key < ?3) and (?4 is null or key > ?4) order by key limit ?5")?;
                     let rows = st.query_map(
-                        params![bucket, prefix, after_prefix(prefix), after, limit],
+                        params![bucket, prefix, prefix_end(prefix), after, limit],
                         |r| r.get::<_, String>(0),
                     )?;
                     rows.collect::<std::result::Result<Vec<_>, _>>()?
