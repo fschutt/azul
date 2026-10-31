@@ -1,0 +1,289 @@
+use super::*;
+
+fn put(dir: &Path, f: StateFile, body: &str) {
+    let p = dir.join(f.name());
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+fn get(dir: &Path, f: StateFile) -> Option<String> {
+    std::fs::read_to_string(dir.join(f.name())).ok()
+}
+
+fn mark(dir: &Path, since: i64) {
+    std::fs::write(
+        dir.join(MARKER),
+        serde_json::to_vec(&Marker { since }).unwrap(),
+    )
+    .unwrap();
+}
+
+/// K1-2: the signed revocations, revoked keys, link blocks and highest row versions
+/// (`control-sticky.json`) were not in the carried list. The first start with a new state home
+/// (R01's SSD, `node replace --meta-disk`) forgot them and accepted replays. Now they move with
+/// every other file of the node's state.
+#[test]
+fn k1_2_the_sticky_revocations_move_with_the_state_home() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d0 = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    // the layout before R01: the first data disk held the node's state
+    put(d0.path(), StateFile::ControlSticky, r#"{"revoked":["k1"]}"#);
+    put(d0.path(), StateFile::ControlCache, "{}");
+    put(d0.path(), StateFile::TlsKey, "-----BEGIN PRIVATE KEY-----");
+    let home = StateHome::at(ssd.path());
+    let dirs = vec![d0.path().to_path_buf(), d1.path().to_path_buf()];
+    let s = settle(&home, &dirs, 1_000);
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some(r#"{"revoked":["k1"]}"#),
+        "the revocations stayed behind on the data disk"
+    );
+    assert!(s.carried.contains(&StateFile::ControlSticky));
+    assert_eq!(
+        get(ssd.path(), StateFile::TlsKey).as_deref(),
+        Some("-----BEGIN PRIVATE KEY-----")
+    );
+    // moved, not copied
+    assert_eq!(get(d0.path(), StateFile::ControlSticky), None);
+    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 1_000 }));
+}
+
+/// K4-12: events-unsent.json left on a data disk was copied (never moved) into the home at every
+/// start that lacked it, so the same events were sent again after each restart.
+#[test]
+fn k4_12_events_left_on_a_data_disk_are_moved_and_not_sent_again() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d0 = tempfile::tempdir().unwrap();
+    put(
+        d0.path(),
+        StateFile::EventsUnsent,
+        r#"[{"kind":"upgrade"}]"#,
+    );
+    let home = StateHome::at(ssd.path());
+    let dirs = vec![d0.path().to_path_buf()];
+    let first = settle(&home, &dirs, 1_000);
+    assert!(first.carried.contains(&StateFile::EventsUnsent));
+    assert!(get(ssd.path(), StateFile::EventsUnsent).is_some());
+    assert_eq!(get(d0.path(), StateFile::EventsUnsent), None);
+    // the node sent them and removed its file; the restart carries nothing back
+    std::fs::remove_file(home.file(StateFile::EventsUnsent)).unwrap();
+    let again = settle(&home, &dirs, 2_000);
+    assert_eq!(again.carried, Vec::<StateFile>::new());
+    assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
+}
+
+/// K4-12: when the home flipped (the SSD did not mount at one boot, then did), the older home
+/// kept its set because each file it held won. Now the newest home's set wins, whole.
+#[test]
+fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    // the SSD's set from before; the data disk's from the boot without the SSD, newer
+    mark(ssd.path(), 100);
+    put(ssd.path(), StateFile::ControlSticky, "old");
+    put(
+        ssd.path(),
+        StateFile::EventsUnsent,
+        "sent already on the SSD's last run",
+    );
+    mark(d1.path(), 200);
+    put(d1.path(), StateFile::ControlSticky, "new");
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(s.took_from.as_deref(), Some(d1.path()));
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("new")
+    );
+    // the newer set had no unsent events: the older set's do not come back
+    assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
+    assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
+    assert_eq!(read_marker(d1.path()), None);
+    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 300 }));
+}
+
+/// The home that is the newest keeps its set, and a stale set on a data disk is removed, so it
+/// cannot win later when the home flips to that disk.
+#[test]
+fn an_older_set_on_a_data_disk_never_wins_and_is_removed() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 300);
+    put(ssd.path(), StateFile::ControlSticky, "mine");
+    mark(d1.path(), 200);
+    put(d1.path(), StateFile::ControlSticky, "stale");
+    put(d1.path(), StateFile::EventsUnsent, "stale events");
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], 400);
+    assert_eq!(s.took_from, None);
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("mine")
+    );
+    assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
+    assert_eq!(get(d1.path(), StateFile::EventsUnsent), None);
+    // a home already marked keeps its time
+    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 300 }));
+}
+
+/// The release floor is max-merged over every copy: it is copied when the home lacks one, and
+/// the data disks keep theirs.
+#[test]
+fn the_release_floor_is_copied_and_stays_on_the_data_disks() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d0 = tempfile::tempdir().unwrap();
+    put(
+        d0.path(),
+        StateFile::ReleaseFloor,
+        r#"{"highest":"2026.10.30"}"#,
+    );
+    let home = StateHome::at(ssd.path());
+    settle(&home, &[d0.path().to_path_buf()], 1_000);
+    assert!(get(ssd.path(), StateFile::ReleaseFloor).is_some());
+    assert!(get(d0.path(), StateFile::ReleaseFloor).is_some());
+}
+
+/// A carry that fails removes nothing anywhere and marks nothing: the next start tries again.
+#[test]
+fn a_failed_carry_removes_nothing_and_marks_nothing() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d0 = tempfile::tempdir().unwrap();
+    put(d0.path(), StateFile::ControlSticky, "revocations");
+    put(d0.path(), StateFile::ControlCache, "{}");
+    // the cache's place in the home is taken by a non-empty directory: its copy fails
+    let blocker = ssd
+        .path()
+        .join(format!("{}.new", StateFile::ControlCache.name()));
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), b"x").unwrap();
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d0.path().to_path_buf()], 1_000);
+    assert!(!s.problems.is_empty());
+    assert_eq!(read_marker(ssd.path()), None);
+    assert_eq!(
+        get(d0.path(), StateFile::ControlSticky).as_deref(),
+        Some("revocations"),
+        "a source was removed although the carry failed"
+    );
+}
+
+/// Where the state files that are not in the home live (each one's own place), by name.
+const NOT_IN_HOME: [(&str, &str); 13] = [
+    ("current.json", "meta/snapshots: moves with the metadata"),
+    ("previous.json", "meta/snapshots: moves with the metadata"),
+    ("offsite.json", "meta/: moves with the metadata"),
+    ("cursor.json", "in the off-site copy"),
+    ("state-home.json", "the home's own marker"),
+    ("state.json", "each data disk's burn-in directory"),
+    ("disklife.json", "each data disk"),
+    ("compact.json", "each shard directory"),
+    ("scrub.json", "each shard directory"),
+    ("manifest.json", "/run/azlin/next, the hand-over to init"),
+    ("approvers.json", "/run/azlin/next, the hand-over to init"),
+    (
+        "fake-health.json",
+        "/run/azlin/health, init's readings (dev)",
+    ),
+    (
+        "blank-disks.json",
+        "/run/azlin/health, init's list of blank disks",
+    ),
+];
+
+/// Whether `line` declares a file name: `const NAME: &str = "name.json";` (or `.pem`), not an
+/// absolute path. The name, if so.
+fn file_const(line: &str) -> Option<String> {
+    let t = line.trim();
+    if !(t.starts_with("const ")
+        || t.starts_with("pub const ")
+        || t.starts_with("pub(crate) const "))
+        || !t.contains(": &str = \"")
+    {
+        return None;
+    }
+    let v = t.split_once(": &str = \"")?.1.split_once('"')?.0;
+    let named = (v.ends_with(".json") || v.ends_with(".pem")) && !v.starts_with('/');
+    named.then(|| v.to_string())
+}
+
+/// K1-2's class: a file of node state the registry does not list is left behind when the home
+/// moves. Every file name s3d and util declare is a registry file or has its place elsewhere
+/// ([`NOT_IN_HOME`]); a new one needs one or the other.
+#[test]
+fn k1_2_every_state_file_name_is_in_the_registry_or_lives_elsewhere() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for sub in ["s3d", "util"] {
+        let mut stack = vec![root.join(sub)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && !p.to_string_lossy().contains("review27")
+                    && !p.to_string_lossy().ends_with("tests.rs")
+                {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    let registered: Vec<&str> = StateFile::ALL.iter().map(|f| f.name()).collect();
+    let mut found = 0;
+    let mut unplaced = Vec::new();
+    for p in files {
+        let src = std::fs::read_to_string(&p).unwrap();
+        let code = src
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or(&src);
+        for line in code.lines() {
+            let Some(name) = file_const(line) else {
+                continue;
+            };
+            found += 1;
+            if !registered.contains(&name.as_str()) && !NOT_IN_HOME.iter().any(|(n, _)| *n == name)
+            {
+                unplaced.push(format!("{}: {name}", p.display()));
+            }
+        }
+    }
+    assert!(found >= 20, "the scan found the file names ({found})");
+    assert!(
+        unplaced.is_empty(),
+        "state files neither in the registry (s3d::state::StateFile) nor placed elsewhere: {unplaced:#?}"
+    );
+}
+
+/// Every variant of [`StateFile`] is in [`StateFile::ALL`], which `settle` walks: a variant left
+/// out is a file that is never carried.
+#[test]
+fn the_registry_walks_every_state_file() {
+    let src = include_str!("state.rs");
+    let body = src
+        .split("pub enum StateFile {")
+        .nth(1)
+        .and_then(|b| b.split("\n}").next())
+        .unwrap();
+    let variants: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//") && l.ends_with(','))
+        .map(|l| l.trim_end_matches(','))
+        .collect();
+    assert_eq!(variants.len(), StateFile::ALL.len(), "{variants:?}");
+    for v in variants {
+        assert!(
+            StateFile::ALL.iter().any(|f| format!("{f:?}") == v),
+            "{v} is not in StateFile::ALL"
+        );
+    }
+    let mut names: Vec<&str> = StateFile::ALL.iter().map(|f| f.name()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), StateFile::ALL.len(), "two files share a name");
+}

@@ -1435,7 +1435,10 @@ mod tests {
             .insert("AZK_REVOKED".into(), (1_700_000_000, i64::MAX));
         kept.versions.insert("nodes:1".into(), 7);
         save_sticky(&disk.join(STICKY_FILE), &kept);
-        super::super::move_state_home(&ssd, std::slice::from_ref(&disk));
+        super::super::settle_state_home(
+            &super::super::state::StateHome::at(&ssd),
+            std::slice::from_ref(&disk),
+        );
         let f = fx();
         let c = Control::new(
             1,

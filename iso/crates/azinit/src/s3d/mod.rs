@@ -31,6 +31,7 @@ pub mod s3;
 #[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 pub mod smart;
+pub mod state;
 pub mod status;
 pub mod store;
 pub mod tls;
@@ -185,8 +186,11 @@ pub struct Node {
     pub tls: Arc<tls::BlockCert>,
     /// The highest release this node ran, and a downgrade the operator allowed.
     pub floor: Mutex<release_floor::Floor>,
-    /// Where [`Node::floor`] is kept (the first data disk).
+    /// Where [`Node::floor`] is kept (in the state home).
     pub floor_path: PathBuf,
+    /// The node's state home: every file of its own state is there, by the registry
+    /// ([`state::StateFile`]).
+    pub home: state::StateHome,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
     /// them into rate-limited `cluster_identity` events.
     pub refusals: cluster::caller::Refusals,
@@ -642,7 +646,10 @@ impl Node {
                 continue;
             };
             if leader == self.node_id {
-                match self.propose_local(req.clone(), self.node_id, Some(id)).await {
+                match self
+                    .propose_local(req.clone(), self.node_id, Some(id))
+                    .await
+                {
                     Ok(r) => return Ok(r),
                     Err(ProposeError::NotLeader(_)) => continue,
                     Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
@@ -1421,8 +1428,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first
     let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
-    let home = state_home(&meta_paths, &dirs)?;
-    move_state_home(&home, &dirs);
+    let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
+    settle_state_home(&home, &dirs);
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1446,7 +1453,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let dns = crate::util::dns::NodeResolver::for_node(
         &cfg.dns,
         &cfg.dns_fallback,
-        Some(home.join(crate::util::dns::CACHE_FILE)),
+        Some(home.file(state::StateFile::DnsCache)),
         cfg.dev.dns_min_ttl_secs,
     );
     let client = control_url.as_deref().map(|u| {
@@ -1464,12 +1471,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
     // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
-    let pins = Some(home.join(control::PINS_FILE));
+    let pins = Some(home.file(state::StateFile::MasterPins));
     let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
     let control = Control::new(
         node_id as i64,
         client,
-        Some(home.join(CONTROL_CACHE_FILE)),
+        Some(home.file(state::StateFile::ControlCache)),
         azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
         poll,
         max_age,
@@ -1480,7 +1487,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         &cfg.map.cluster,
         map::anchors(&cfg.map.keys),
         dev_build(),
-        Some(home.clone()),
+        Some(home.dir().to_path_buf()),
     )));
     let control = Arc::new(control);
     control.start().await;
@@ -1525,7 +1532,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     };
 
     // the release floor: what runs now raises it
-    let floor_path = home.join(release_floor::FILE);
+    let floor_path = home.file(state::StateFile::ReleaseFloor);
     let mut floor = release_floor::Floor::load(&floor_path);
     // a floor another disk kept higher (written there while it mounted first) still counts
     raise_floor_from(&mut floor, &floor_path, &dirs);
@@ -1621,7 +1628,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         now(),
         persist_target(&a.node_toml),
     );
-    let pg_engine = Arc::new(pg::PgEngine::new(floor_path.parent()));
+    let pg_engine = Arc::new(pg::PgEngine::new(Some(home.dir())));
     health::set_virtual_disks(cfg.dev.virtual_disks);
     let health_files = health::HealthFiles::detect();
     let burnin_cfg = burnin::config_for(health_files.process_mode());
@@ -1665,6 +1672,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
         floor_path,
+        home,
         refusals: Default::default(),
         shards: OnceLock::new(),
         pg: pg_engine,
@@ -1843,27 +1851,6 @@ fn generation_overlap(configured: Option<i64>) -> i64 {
 /// The control tables' cache, in the node's state home ([`state_home`]).
 pub const CONTROL_CACHE_FILE: &str = "control-cache.json";
 
-/// The node's own state, relative to its home ([`state_home`]): what [`move_state_home`] carries
-/// over from the data disk that held it when the first mounted disk was its home. Each file the
-/// node keeps beside its control cache is here: one left out starts empty at the new home (the
-/// sticky file did: K1-2, the signed revocations and the newest row versions forgotten).
-const STATE_FILES: [&str; 14] = [
-    CONTROL_CACHE_FILE,
-    control::PINS_FILE,
-    control::REMEMBERED_FILE,
-    control::STICKY_FILE,
-    map::MAP_FILE,
-    map::MAP_PINS_FILE,
-    map::MAP_KEYS_FILE,
-    release_floor::FILE,
-    pg::STATE_FILE,
-    pg::MAPS_FILE,
-    repair::AUDIT_FILE,
-    status::UNSENT_FILE,
-    crate::util::dns::CACHE_FILE,
-    tls_node::KEY_FILE,
-];
-
 /// node.toml's `[meta]` as this start can use it: `dir` (the metadata SSD) only when something is
 /// mounted there. Under init an SSD that did not mount leaves an empty directory on the root file
 /// system (RAM): then the metadata goes on from its mirror on the data disks, with an event.
@@ -1904,43 +1891,28 @@ fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<Path
         .ok_or_else(|| anyhow::anyhow!("no usable data directory"))
 }
 
-/// Carries each of [`STATE_FILES`] that `home` lacks over from the data disk with its newest copy:
-/// the disk that mounted first kept them before (R01), so a node's trust pins, release floor and
-/// TLS key survive the move to its home.
-fn move_state_home(home: &std::path::Path, dirs: &[PathBuf]) {
-    /// The largest state file carried over (the control cache is the big one).
-    const MAX: u64 = 256 << 20;
-    for name in STATE_FILES {
-        let to = home.join(name);
-        if to.exists() {
-            continue;
-        }
-        let newest = dirs
-            .iter()
-            .filter(|d| d.as_path() != home)
-            .map(|d| d.join(name))
-            .filter_map(|p| {
-                let at = std::fs::symlink_metadata(&p).ok()?;
-                (at.is_file()).then(|| (at.modified().ok(), p))
-            })
-            .max_by_key(|(at, _)| *at);
-        let Some((_, from)) = newest else {
-            continue;
-        };
-        let copied = crate::util::safe_fs::read_regular(&from, MAX).and_then(|b| {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            crate::util::durable::DurableFile::secret(&to).replace(&b)
-        });
-        match copied {
-            Ok(()) => {
-                log::warn!(target: "azlin::meta", "{} carried over to {} (the node's state lives beside its metadata now)", from.display(), to.display())
-            }
-            Err(e) => {
-                log::warn!(target: "azlin::meta", "{} not carried over to {}: {e}", from.display(), to.display())
-            }
-        }
+/// Settles the node's own state into its home at start ([`state::settle`]): the newest home's set
+/// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
+/// problem is an event, and the next start tries again.
+fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) {
+    let s = state::settle(home, dirs, now());
+    if let Some(from) = &s.took_from {
+        log::warn!(target: "azlin::meta", "the node's state moved from {} to {} (a newer home than this one's)", from.display(), home.dir().display());
+    }
+    if !s.carried.is_empty() {
+        log::warn!(target: "azlin::meta", "{} file(s) of the node's state carried over to {}: {:?}", s.carried.len(), home.dir().display(), s.carried);
+    }
+    if !s.removed.is_empty() {
+        log::info!(target: "azlin::meta", "{} old cop(ies) of the node's state removed from the data disks", s.removed.len());
+    }
+    if !s.problems.is_empty() {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the node's state was not settled into {} ({}); the next start tries again",
+            home.dir().display(),
+            s.problems.join("; ")
+        );
     }
 }
 
@@ -2800,12 +2772,12 @@ mod tests {
         for name in &beside {
             std::fs::write(d1.join(name), format!("{name} of d1")).unwrap();
         }
-        move_state_home(&ssd, &[d1.clone(), d2.clone()]);
+        settle_state_home(&state::StateHome::at(&ssd), &[d1.clone(), d2.clone()]);
         for name in &beside {
             assert_eq!(
                 std::fs::read_to_string(ssd.join(name)).ok(),
                 Some(format!("{name} of d1")),
-                "{name} is not carried to the state home (STATE_FILES)"
+                "{name} is not carried to the state home (the state::StateFile registry)"
             );
         }
     }
@@ -3060,7 +3032,10 @@ mod tests {
             "K12-1: a share's write into another bucket"
         );
         let outside = share_write_fits(&g, &put("owner", "private/a"));
-        assert!(outside.is_err(), "K12-1: a share's write outside its prefix");
+        assert!(
+            outside.is_err(),
+            "K12-1: a share's write outside its prefix"
+        );
         // a session names the key it replaces, if any; a part names only its upload
         let open = |replaces: Option<&str>| RaftRequest::SessionOpen {
             bucket: "owner".into(),

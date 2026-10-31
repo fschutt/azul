@@ -186,11 +186,7 @@ fn say_once(last: &mut String, what: String) {
 /// enabled`: a node gets its certificate before the switch is turned on, and `/admin/status`
 /// shows it either way.
 pub async fn run(node: Arc<Node>) {
-    let Some(dir) = node.floor_path.parent().map(Path::to_path_buf) else {
-        log::error!(target: "azlin::tls", "no data disk for the node's TLS key: no own certificate");
-        return;
-    };
-    let path = key_path(&dir);
+    let path = node.home.file(super::state::StateFile::TlsKey);
     let roots = super::tls::roots(&node.cfg.tls.extra_roots);
     let mut key: Option<String> = None;
     let mut csr: Option<(Vec<String>, String, String)> = None;

@@ -2054,7 +2054,7 @@ fn pending() -> std::sync::MutexGuard<'static, EventQueue> {
 
 /// Where `node` leaves its unsent events: beside the release floor on its first data disk.
 pub fn unsent_path(node: &Node) -> std::path::PathBuf {
-    node.floor_path.with_file_name(UNSENT_FILE)
+    node.home.file(super::state::StateFile::EventsUnsent)
 }
 
 /// Moves every event not sent yet (queued for the heartbeat, and still in the log's and the status

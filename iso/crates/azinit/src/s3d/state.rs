@@ -1,0 +1,289 @@
+//! The node's own state files and the directory that holds them (ARCH27 RF3; K1-2, K4-12).
+//!
+//! The state home is the disk that holds the node's metadata ([`super::state_home`]): the SSD, or
+//! the data disk whose `meta/` is the group's (R01). Every file of node state kept there is a
+//! [`StateFile`] of the registry, and the only way to a path in the home is
+//! [`StateHome::file`]: a file kept there is carried when the home moves (R01's SSD, `node replace
+//! --meta-disk`, an SSD that did not mount and came back), never left behind.
+//!
+//! Each home carries a marker ([`MARKER`]) with the time it became the node's home. At start
+//! [`settle`] takes the set of the newest home the disks show, as a whole, and moves it: the copies
+//! left behind are removed, so the events a previous home did not send are not sent again at
+//! every start, and an older set never wins over a newer one (K4-12). Only the release floor stays
+//! everywhere: every copy counts and the highest wins ([`super::raise_floor_from`]).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::durable::DurableFile;
+
+/// The marker of a state home: when it became the node's home.
+pub const MARKER: &str = "state-home.json";
+
+/// The largest state file carried over (the control cache is the big one).
+const CARRY_MAX: u64 = 256 << 20;
+
+/// One file of the node's state in its home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StateFile {
+    /// The control tables' cache.
+    ControlCache,
+    /// The signed rows' revocations and highest versions (K1-2: it was not carried before RF3).
+    ControlSticky,
+    /// The token-master generations pinned on first use.
+    MasterPins,
+    /// The generation rows this node trusted.
+    MasterGenerations,
+    /// The newest verified cluster map.
+    ClusterMap,
+    /// The map keys pinned on first use.
+    MapPins,
+    /// The map-key rows trusted before.
+    MapKeys,
+    /// The highest release this node ran.
+    ReleaseFloor,
+    /// The PG engine's own state (the repair pause, what must survive a restart).
+    PgEngine,
+    /// The map epochs whose holders the repair still lists.
+    PgMaps,
+    /// The slot audit's last pass, and a newcomer's audit still owed.
+    Audit,
+    /// The events the previous run did not send.
+    EventsUnsent,
+    /// The resolver's last good answers.
+    DnsCache,
+    /// The node's TLS key.
+    TlsKey,
+}
+
+/// How a start carries a file when the home moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// With the newest home's set, and away from where it was: a copy left behind would be acted
+    /// on again (the unsent events), or win when the home flips back.
+    Move,
+    /// Every copy counts and the highest wins: copied when the home lacks one, the copies stay.
+    Highest,
+}
+
+impl StateFile {
+    /// The registry: every file of the node's state in its home.
+    pub const ALL: [StateFile; 14] = [
+        StateFile::ControlCache,
+        StateFile::ControlSticky,
+        StateFile::MasterPins,
+        StateFile::MasterGenerations,
+        StateFile::ClusterMap,
+        StateFile::MapPins,
+        StateFile::MapKeys,
+        StateFile::ReleaseFloor,
+        StateFile::PgEngine,
+        StateFile::PgMaps,
+        StateFile::Audit,
+        StateFile::EventsUnsent,
+        StateFile::DnsCache,
+        StateFile::TlsKey,
+    ];
+
+    /// Its name in the home (the owning module's constant).
+    pub fn name(self) -> &'static str {
+        match self {
+            StateFile::ControlCache => super::CONTROL_CACHE_FILE,
+            StateFile::ControlSticky => super::control::STICKY_FILE,
+            StateFile::MasterPins => super::control::PINS_FILE,
+            StateFile::MasterGenerations => super::control::REMEMBERED_FILE,
+            StateFile::ClusterMap => super::map::MAP_FILE,
+            StateFile::MapPins => super::map::MAP_PINS_FILE,
+            StateFile::MapKeys => super::map::MAP_KEYS_FILE,
+            StateFile::ReleaseFloor => super::release_floor::FILE,
+            StateFile::PgEngine => super::pg::STATE_FILE,
+            StateFile::PgMaps => super::pg::MAPS_FILE,
+            StateFile::Audit => super::repair::AUDIT_FILE,
+            StateFile::EventsUnsent => super::status::UNSENT_FILE,
+            StateFile::DnsCache => crate::util::dns::CACHE_FILE,
+            StateFile::TlsKey => super::tls_node::KEY_FILE,
+        }
+    }
+
+    pub fn carry(self) -> Carry {
+        match self {
+            StateFile::ReleaseFloor => Carry::Highest,
+            _ => Carry::Move,
+        }
+    }
+}
+
+/// The node's state home ([`super::state_home`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateHome {
+    dir: PathBuf,
+}
+
+impl StateHome {
+    /// The home at `dir`. Only `s3d::start` (and tests) make one.
+    pub fn at(dir: impl Into<PathBuf>) -> StateHome {
+        StateHome { dir: dir.into() }
+    }
+
+    /// The path of `f` in the home: the only way to a file there.
+    pub fn file(&self, f: StateFile) -> PathBuf {
+        self.dir.join(f.name())
+    }
+
+    /// The home's directory, for the modules that keep several registry files and name them by
+    /// the registry's constants (the map's, the PG engine's).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Marker {
+    /// When this directory became the node's state home (unix seconds).
+    since: i64,
+}
+
+fn read_marker(dir: &Path) -> Option<Marker> {
+    let b = crate::util::safe_fs::read_regular(&dir.join(MARKER), 4096).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// What [`settle`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// The newer home whose set this one took.
+    pub took_from: Option<PathBuf>,
+    /// The files carried into the home.
+    pub carried: Vec<StateFile>,
+    /// Copies left behind elsewhere that were removed.
+    pub removed: Vec<PathBuf>,
+    /// What failed; with a problem nothing is removed anywhere, and the next start tries again.
+    pub problems: Vec<String>,
+}
+
+/// Copies `from` into the home's `f` (a durable replace, mode 0600).
+fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> {
+    let to = DurableFile::secret(home.file(f));
+    crate::util::safe_fs::read_regular(from, CARRY_MAX)
+        .and_then(|b| to.replace_creating_dirs(&b))
+        .map_err(|e| format!("{} -> {}: {e}", from.display(), to.path().display()))
+}
+
+/// Settles the node's state into `home` at start, from the data disks `dirs` (the home may be one
+/// of them): the set of the newest home the disks show is moved in, whole; a home that never had
+/// a marker (before RF3) takes the newest copy of each file it lacks. Then the home is marked, and
+/// the copies left on the other disks are removed, except the release floor's.
+pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
+    let mut s = Settled::default();
+    let others: Vec<&Path> = dirs
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|d| *d != home.dir())
+        .collect();
+    let mine = read_marker(home.dir());
+    let newest: Option<(&Path, Marker)> = others
+        .iter()
+        .filter_map(|d| read_marker(d).map(|m| (*d, m)))
+        .max_by_key(|(_, m)| m.since);
+    let take = match (mine, newest) {
+        (Some(m), Some((d, o))) if o.since > m.since => Some(d),
+        (None, Some((d, _))) => Some(d),
+        _ => None,
+    };
+    match take {
+        Some(src) => {
+            // the newer home's set, whole: a file it does not hold is one it no longer kept
+            s.took_from = Some(src.to_path_buf());
+            for f in StateFile::ALL {
+                let from = src.join(f.name());
+                let held = std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file());
+                match (held, f.carry()) {
+                    (true, _) => match carry_one(home, f, &from) {
+                        Ok(()) => s.carried.push(f),
+                        Err(e) => s.problems.push(e),
+                    },
+                    (false, Carry::Move) => {
+                        if let Err(e) = DurableFile::new(home.file(f)).remove() {
+                            s.problems.push(format!("{}: {e}", home.file(f).display()));
+                        }
+                    }
+                    (false, Carry::Highest) => {}
+                }
+            }
+        }
+        None if mine.is_none() => {
+            // before the markers: each file the home lacks, from the disk with its newest copy
+            for f in StateFile::ALL {
+                if home.file(f).exists() {
+                    continue;
+                }
+                let newest = others
+                    .iter()
+                    .map(|d| d.join(f.name()))
+                    .filter_map(|p| {
+                        let at = std::fs::symlink_metadata(&p).ok()?;
+                        at.is_file().then(|| (at.modified().ok(), p))
+                    })
+                    .max_by_key(|(at, _)| *at);
+                if let Some((_, from)) = newest {
+                    match carry_one(home, f, &from) {
+                        Ok(()) => s.carried.push(f),
+                        Err(e) => s.problems.push(e),
+                    }
+                }
+            }
+        }
+        None => {
+            // the home is the newest: a floor it lacks still comes over (the highest wins)
+            for f in StateFile::ALL
+                .into_iter()
+                .filter(|f| f.carry() == Carry::Highest && !home.file(*f).exists())
+            {
+                let from = others
+                    .iter()
+                    .map(|d| d.join(f.name()))
+                    .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+                if let Some(from) = from {
+                    match carry_one(home, f, &from) {
+                        Ok(()) => s.carried.push(f),
+                        Err(e) => s.problems.push(e),
+                    }
+                }
+            }
+        }
+    }
+    if !s.problems.is_empty() {
+        return s;
+    }
+    if mine.is_none() || take.is_some() {
+        let body = serde_json::to_vec(&Marker { since: now }).unwrap_or_default();
+        if let Err(e) = DurableFile::new(home.dir().join(MARKER)).replace(&body) {
+            s.problems
+                .push(format!("{}: {e}", home.dir().join(MARKER).display()));
+            return s;
+        }
+    }
+    // moved, not copied: what stays elsewhere would be acted on again, or win when the home flips
+    for d in &others {
+        let files = StateFile::ALL
+            .into_iter()
+            .filter(|f| f.carry() == Carry::Move)
+            .map(|f| d.join(f.name()))
+            .chain(std::iter::once(d.join(MARKER)));
+        for p in files {
+            if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            match DurableFile::new(&p).remove() {
+                Ok(()) => s.removed.push(p),
+                Err(e) => s.problems.push(format!("{}: {e}", p.display())),
+            }
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

@@ -195,7 +195,7 @@ fn audit_interval(node: &Node) -> u64 {
 }
 
 fn audit_file(node: &Node) -> std::path::PathBuf {
-    node.floor_path.with_file_name(AUDIT_FILE)
+    node.home.file(super::state::StateFile::Audit)
 }
 
 fn load_last_pass(node: &Node) -> Option<u64> {
