@@ -108,6 +108,23 @@ pub fn usage_proof(
     .header(seed)
 }
 
+/// HeadBucket's statement for the drive's owner: `held` and the retained bytes of `bucket` in
+/// `db` as the write gate counts them ([`super::meta::db::MetaDb::retained`], what
+/// `Node::retained_over` weighs), signed; none when they do not read - a statement that
+/// under-counts them would let the drive move to a tier its trash and versions do not fit
+/// (TESTREVIEW27 mod.rs:3096).
+pub fn owner_usage_proof(
+    db: &super::meta::db::MetaDb,
+    node_id: i64,
+    bucket: &str,
+    held: u64,
+    seed: &azlin_proto::keys::Seed,
+    now: i64,
+) -> Option<String> {
+    let retained = db.retained(bucket).ok()?;
+    Some(usage_proof(node_id, bucket, held, retained, seed, now))
+}
+
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
 /// listeners, the front tests and the fuzz target run the same front.
 pub fn s3_config() -> s3s::config::S3Config {
@@ -1612,9 +1629,14 @@ impl S3 for AzlinS3 {
                 // the retained bytes as the write gate counts them; a read error signs nothing
                 // (a statement that under-counts them would let the drive move to a tier its
                 // trash and versions do not fit)
-                let retained = self.node.sm.lock().retained(&bucket).ok();
-                let proof = retained
-                    .map(|r| usage_proof(node_id, &bucket, held, r, &self.node.cfg.seed, now));
+                let proof = owner_usage_proof(
+                    &self.node.sm.lock(),
+                    node_id,
+                    &bucket,
+                    held,
+                    &self.node.cfg.seed,
+                    now,
+                );
                 let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
                 (held, quota, proof)
             }

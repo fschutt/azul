@@ -3605,6 +3605,39 @@ mod tests {
     /// HeadBucket's figure is what the quota holds (the node's `held`: the objects and the parts
     /// of unfinished uploads), and the node signs it, so the token server can take it when the
     /// drive moves to a smaller tier.
+    /// TESTREVIEW27 (mod.rs:3096): HeadBucket's statement on a meta.db with trash - the retained
+    /// bytes it signs are the deleted and overwritten versions' (what the write gate counts),
+    /// not the live ones; and a meta.db whose retained bytes do not read signs nothing.
+    #[test]
+    fn head_bucket_signs_the_retained_bytes_the_write_gate_counts() {
+        let seed = azlin_proto::keys::Seed::generate();
+        let (pubkey, _) = seed.public_keys();
+        let t = 1_791_255_600;
+        let db = meta::db::MetaDb::open_memory().unwrap();
+        for (key, version, size, deleted) in [
+            ("a", 1, 100, Some(t - 10)),
+            ("a", 2, 50, None),
+            ("b", 3, 200, Some(t - 5)),
+            ("c", 4, 7, None),
+        ] {
+            db.conn
+                .execute(
+                    "insert into objects(bucket, key, version, size, etag, created_at, chunks, deleted_at) values('drive-a', ?1, ?2, ?3, 'e', 1, x'', ?4)",
+                    rusqlite::params![key, version, size, deleted],
+                )
+                .unwrap();
+        }
+        let gate = db.retained("drive-a").unwrap();
+        assert_eq!(gate, 300, "the trash, not the live 57 bytes");
+        let header = s3::owner_usage_proof(&db, 7, "drive-a", 57, &seed, t).expect("signed");
+        let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
+        let told = azlin_proto::usage::UsageProof::verify(&header, "drive-a", t, key_of).unwrap();
+        assert_eq!((told.held, told.retained), (57, Some(gate)));
+        // the retained bytes do not read: no statement at all
+        db.conn.execute_batch("drop table objects").unwrap();
+        assert_eq!(s3::owner_usage_proof(&db, 7, "drive-a", 57, &seed, t), None);
+    }
+
     #[test]
     fn head_bucket_signs_what_it_tells_the_bucket_holds() {
         let seed = azlin_proto::keys::Seed::generate();
