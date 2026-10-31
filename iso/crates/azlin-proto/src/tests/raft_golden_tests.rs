@@ -515,6 +515,85 @@ fn every_raft_entry_variant_has_a_fixture() {
     );
 }
 
+/// TESTREVIEW27 raft_golden_tests.rs:344: the enums inside the entries are pinned as the entry
+/// enum is. Every variant of `QuotaCheck`, `ExemptReason`, `LiveSubject` and `LiveState` (the
+/// matches below have no wildcard, so a new one does not compile until it is listed) encodes
+/// as its index, the indexes run 0..=last, no index after the last decodes (a variant appended
+/// without a fixture and a protocol bump fails here), and every one is in an example of
+/// raft_golden.txt.
+#[test]
+fn every_nested_raft_enum_variant_has_a_fixture() {
+    fn indexes<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug>(
+        name: &str,
+        all: &[T],
+    ) {
+        let seen: Vec<u8> = all
+            .iter()
+            .map(|v| postcard::to_allocvec(v).unwrap()[0])
+            .collect();
+        let want: Vec<u8> = (0..all.len() as u8).collect();
+        assert_eq!(seen, want, "{name}: the variants in their order");
+        let next = all.len() as u8;
+        match postcard::from_bytes::<T>(&[next]) {
+            Err(postcard::Error::SerdeDeCustom) => {}
+            other => panic!("{name}: variant {next} exists and is not listed here: {other:?}"),
+        }
+    }
+    let quota = |q: QuotaCheck| match q {
+        QuotaCheck::Enforce(_) | QuotaCheck::Exempt(_) => q,
+    };
+    let exempt = |e: ExemptReason| match e {
+        ExemptReason::OffsiteRestore => e,
+    };
+    let subject = |s: LiveSubject| match s {
+        LiveSubject::Disk(_) | LiveSubject::Server(_) | LiveSubject::Dc(_) => s,
+    };
+    let state = |s: LiveState| match s {
+        LiveState::Up | LiveState::Down { .. } | LiveState::Maintenance { .. } => s,
+    };
+    indexes(
+        "QuotaCheck",
+        &[
+            quota(QuotaCheck::Enforce(StoredBytes(1))),
+            quota(QuotaCheck::Exempt(ExemptReason::OffsiteRestore)),
+        ],
+    );
+    indexes("ExemptReason", &[exempt(ExemptReason::OffsiteRestore)]);
+    indexes(
+        "LiveSubject",
+        &[
+            subject(LiveSubject::Disk(1)),
+            subject(LiveSubject::Server(1)),
+            subject(LiveSubject::Dc(1)),
+        ],
+    );
+    indexes(
+        "LiveState",
+        &[
+            state(LiveState::Up),
+            state(LiveState::Down {
+                since: 1,
+                io_errors: false,
+            }),
+            state(LiveState::Maintenance { until: 1 }),
+        ],
+    );
+    // every one of them is in an example the golden file pins
+    let shown = format!("{:?}", examples());
+    for v in [
+        "Enforce(",
+        "Exempt(OffsiteRestore)",
+        "Disk(",
+        "Server(",
+        "Dc(",
+        "state: Up",
+        "Down {",
+        "Maintenance {",
+    ] {
+        assert!(shown.contains(v), "no example of raft_golden.txt has {v}");
+    }
+}
+
 /// The authority table's row of `req` as this test names it.
 fn authority(req: &RaftRequest) -> String {
     match req.origin() {

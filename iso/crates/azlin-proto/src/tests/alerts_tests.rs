@@ -145,6 +145,41 @@ fn every_class_has_one_entry_in_the_text_table_in_the_enums_order() {
     assert_eq!(Class::from_id("no-such-class"), None);
 }
 
+/// TESTREVIEW27 alerts_tests.rs:133: `Class::ALL` is every variant, in the enum's order. The
+/// test above loops over the hand-kept list, so a variant missing from it would use the text
+/// table's fallback unnoticed. Here a match without a wildcard names every variant: a new one
+/// does not compile until it is listed, and then the lists differ until `ALL` has it.
+#[test]
+fn class_all_is_exhaustive() {
+    macro_rules! every {
+        ($($v:ident),* $(,)?) => {{
+            #[allow(dead_code)]
+            fn exhaustive(c: Class) {
+                match c {
+                    $(Class::$v => {})*
+                }
+            }
+            [$(Class::$v),*]
+        }};
+    }
+    let every = every![
+        BlockDown, BlockSecondFault, NodeDown, UpgradeStuck, UpgradeRolledBack, CrashLoopRollback,
+        BootStuck, TimeSync, Firewall, DnsFallback, DnsStale, CertExpiring, CertExpired,
+        NodeCertExpiring, CertRenewalFailing, DcLoss, RepairStuck, ChunksLost, PgAtRisk,
+        MapRefused, DiskFailed, DiskAttention, DisksServerWide, MetaCorrupt, OffsiteLag,
+        OffsiteMissing, OffsiteGap, ControlStale, TokenServerErrors, TokenServerStalled,
+        NodeTokenEnding, TokenServerTokenEnding, WatcherTokenEnding, SecretsEnding, LogsDropped,
+        CapacityGrowth, TierFill, TierClosed, PaymentReversal, Test, More, DailyReport,
+        CanaryFailed, CanaryStalled, CertUnknown, BackupStale, TlsPin, MetaDiskFull,
+        OperatorCredential, MoveSweepPending, MoveFrozen,
+    ];
+    assert_eq!(every.len(), Class::ALL.len(), "a variant is missing from Class::ALL");
+    assert_eq!(&every[..], &Class::ALL[..], "in the enum's order");
+    for (i, c) in every.iter().enumerate() {
+        assert_eq!(*c as usize, i, "{c:?}");
+    }
+}
+
 #[test]
 fn the_texts_are_plain_ascii_with_no_other_placeholder_than_the_ids() {
     for r in RULES.iter() {
