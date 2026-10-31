@@ -3284,6 +3284,152 @@ mod tests {
         assert_eq!(after[1], pieces[1], "the other slots stay");
     }
 
+    /// TESTREVIEW27 (new, meta/db.rs:515): a Delete with If-Match takes only the version it
+    /// names. Without the check a client holding an old ETag deletes the newer version someone
+    /// else wrote.
+    #[test]
+    fn a_conditional_delete_takes_only_the_version_it_names() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let put = |key: &str, etag: &str, seed| RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta(etag, seed),
+            if_match: None,
+            if_none_match_any: false,
+            quota: ROOMY,
+        };
+        let delete = |key: &str, if_match: &str| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at: 50,
+            if_match: Some(if_match.into()),
+        };
+        apply(&mut db, 1, put("k", "e1", 1));
+        apply(&mut db, 2, put("k", "e2", 2));
+        assert_eq!(db.usage("b").unwrap(), (100, 1));
+        // the ETag of the version before: refused, nothing changes
+        assert_eq!(
+            apply(&mut db, 3, delete("k", "e1")),
+            RaftResponse::PreconditionFailed
+        );
+        assert_eq!(
+            apply(&mut db, 4, delete("k", "\"nope\"")),
+            RaftResponse::PreconditionFailed
+        );
+        let cur = db.object("b", "k", false).unwrap().expect("still current");
+        assert_eq!(cur.etag, "e2");
+        assert_eq!(db.usage("b").unwrap(), (100, 1), "usage unchanged");
+        assert_eq!(
+            db.versions("b", "k").unwrap().len(),
+            2,
+            "no tombstone added"
+        );
+        assert_eq!(
+            db.retained("b").unwrap(),
+            100,
+            "only the overwritten version"
+        );
+        // the current ETag, quoted as a client sends it: deleted
+        assert_eq!(
+            apply(&mut db, 5, delete("k", "\"e2\"")),
+            RaftResponse::Deleted { existed: true }
+        );
+        assert!(db.object("b", "k", false).unwrap().is_none());
+        assert_eq!(db.usage("b").unwrap(), (0, 0));
+        // `*` names whatever version is current
+        apply(&mut db, 6, put("j", "e3", 3));
+        assert_eq!(
+            apply(&mut db, 7, delete("j", "*")),
+            RaftResponse::Deleted { existed: true }
+        );
+        assert!(db.object("b", "j", false).unwrap().is_none());
+        // a deleted key: an old ETag deletes nothing more
+        assert_eq!(
+            apply(&mut db, 8, delete("k", "e2")),
+            RaftResponse::Deleted { existed: false }
+        );
+        assert_eq!(db.retained("b").unwrap(), 300);
+    }
+
+    /// TESTREVIEW27 (new, meta/db.rs:719-727): `PieceRelocated { locator: None }` marks a piece
+    /// lost. Its `missing` row is what the repair rebuilds from, and the bytes it held on its
+    /// disk become garbage for the compaction; marking it again changes nothing, and the rebuilt
+    /// piece ends the missing row.
+    #[test]
+    fn a_piece_marked_lost_is_queued_for_repair_and_its_old_bytes_become_garbage() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(
+            &mut db,
+            1,
+            RaftRequest::Put {
+                bucket: "b".into(),
+                key: "k".into(),
+                meta: meta("e", 7),
+                if_match: None,
+                if_none_match_any: false,
+                quota: ROOMY,
+            },
+        );
+        let id = [7u8; 16];
+        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
+        assert_eq!(db.garbage_for_slot(0).unwrap(), 0);
+        let lost = RaftRequest::PieceRelocated {
+            chunk_id: id,
+            slot: 0,
+            locator: None,
+        };
+        assert_eq!(apply(&mut db, 2, lost.clone()), RaftResponse::Ok);
+        assert_eq!(
+            db.missing_count(Some(0)).unwrap(),
+            1,
+            "queued for the repair"
+        );
+        assert_eq!(db.missing_for_slot(0, None, 10).unwrap().0, vec![id]);
+        let needle = super::super::super::store::volume::needle_size(64) as i64;
+        assert!(needle >= 64);
+        assert_eq!(
+            db.garbage_for_slot(0).unwrap(),
+            needle,
+            "the lost piece's place on d0 is garbage"
+        );
+        let pieces = db.chunk(&id).unwrap().expect("the chunk row").pieces;
+        assert_eq!(pieces[0], None);
+        assert_eq!(pieces[1].as_ref().map(|l| l.disk.as_str()), Some("d1"));
+        // marked again: one missing row, no garbage counted twice
+        assert_eq!(apply(&mut db, 3, lost), RaftResponse::Ok);
+        assert_eq!(db.missing_count(Some(0)).unwrap(), 1);
+        assert_eq!(db.garbage_for_slot(0).unwrap(), needle);
+        // the repair's rebuilt piece ends the missing row and adds no garbage
+        let rebuilt = Locator {
+            disk: "d5".into(),
+            volume: 3,
+            offset: 0,
+            len: 64,
+            blake3: [7; 32],
+        };
+        let back = RaftRequest::PieceRelocated {
+            chunk_id: id,
+            slot: 0,
+            locator: Some(rebuilt.clone()),
+        };
+        assert_eq!(apply(&mut db, 4, back), RaftResponse::Ok);
+        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
+        assert!(db.missing_for_slot(0, None, 10).unwrap().0.is_empty());
+        assert_eq!(db.garbage_for_slot(0).unwrap(), needle);
+        assert_eq!(
+            db.chunk(&id).unwrap().expect("the chunk row").pieces[0],
+            Some(rebuilt)
+        );
+        // a chunk that is not there: nothing marked
+        let unknown = RaftRequest::PieceRelocated {
+            chunk_id: [9; 16],
+            slot: 0,
+            locator: None,
+        };
+        assert_eq!(apply(&mut db, 5, unknown), RaftResponse::NotFound);
+        assert_eq!(db.missing_count(Some(0)).unwrap(), 0);
+    }
+
     #[test]
     fn the_cold_export_reads_the_tombstones_of_every_long_bucket_in_delete_order() {
         let mut db = MetaDb::open_memory().unwrap();
@@ -4336,6 +4482,50 @@ mod tests {
         ));
         let nested = charged("s1", 500, charged("s2", 500, put_req("y", 1, ROOMY)));
         assert!(matches!(apply(&mut db, 4, nested), RaftResponse::Error(_)));
+    }
+
+    /// TESTREVIEW27 (existing MINOR, meta/db.rs:3618): a share's open sessions are summed
+    /// against its cap (session 2 alone fits, not beside session 1), other shares and the owner
+    /// are held apart, and the bound is exact.
+    #[test]
+    fn a_share_s_open_sessions_are_summed_against_its_cap() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let open = |session: u8, reserved: u64| RaftRequest::SessionOpen {
+            bucket: "b".into(),
+            session: [session; 16],
+            nonce: [session; 32],
+            reserved,
+            chunk_limit: 4,
+            ttl_secs: 600,
+            at: 10,
+            quota: quota(50),
+            replaces: None,
+        };
+        assert_eq!(
+            apply(&mut db, 1, charged("s1", 500, open(1, 400))),
+            RaftResponse::Ok
+        );
+        assert_eq!(
+            apply(&mut db, 2, charged("s1", 500, open(2, 101))),
+            RaftResponse::QuotaExceeded,
+            "400 held + 101 > 500"
+        );
+        assert_eq!(
+            apply(&mut db, 3, charged("s1", 500, open(2, 100))),
+            RaftResponse::Ok,
+            "400 + 100 = 500 fits exactly"
+        );
+        assert_eq!(
+            apply(&mut db, 4, charged("s1", 500, open(3, 1))),
+            RaftResponse::QuotaExceeded
+        );
+        // another share's cap and the owner's quota hold nothing of s1's
+        assert_eq!(
+            apply(&mut db, 5, charged("s2", 500, open(4, 500))),
+            RaftResponse::Ok
+        );
+        assert_eq!(apply(&mut db, 6, open(5, 50)), RaftResponse::Ok);
+        assert_eq!(apply(&mut db, 7, open(6, 1)), RaftResponse::QuotaExceeded);
     }
 
     /// A bucket's purge forgets what its shares stored.
