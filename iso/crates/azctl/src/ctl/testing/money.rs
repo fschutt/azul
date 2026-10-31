@@ -154,6 +154,121 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
     let first = paid.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
+    // 1b. ARCH27 K2-17 end to end (TESTREVIEW27 money.rs:87): a webhook whose apply fails is
+    // booked at the provider's retry, and the retry is applied - not answered as a duplicate of
+    // the delivery that failed (the event id noted before its effect: the retries of a failed
+    // payment were all "duplicates" for 8 days)
+    s.run(
+        "a webhook whose apply fails is booked once on the provider's retry",
+        || async {
+            tick(st).await?;
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({"tier": TIER}))
+                .await?;
+            let event = "payment_intent.succeeded";
+            let fault = move |body: Value| st.post("/v1/dev/fail-next-webhook-apply", body);
+            let (status, armed) = fault(json!({ "event": event })).await?;
+            expect(
+                status == 200 && armed["armed"] == event,
+                format!("the fault armed: {status} {armed}"),
+            )?;
+            let (status, back) = card(st, &p, PAYS).await?;
+            expect(
+                status == 303,
+                format!("the card page answered {status}: {back}"),
+            )?;
+            // the sandbox sends a delivery the token server refused again 2 s later
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let state = loop {
+                let (_, state) = fault(json!({})).await?;
+                if state["retry"].is_string() {
+                    break state;
+                }
+                expect(
+                    Instant::now() < deadline,
+                    format!("no retry of the failed {event}: {state}"),
+                )?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
+            expect(
+                state["failed"].is_string(),
+                format!("the fault fired: {state}"),
+            )?;
+            expect(
+                state["retry"] == "applied",
+                format!("the provider's retry was taken as a {}: {state}", state["retry"]),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            signup(&p, &poll)?;
+            let paid = until_events(st, &p.id, "paid", 1).await?;
+            expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
+            Ok(format!(
+                "{}: {} failed once, applied at its retry; one paid event",
+                p.id, state["failed"]
+            ))
+        },
+    )
+    .await;
+
+    // 1c. the same with a real outage: the control database stopped while the payment's
+    // webhooks arrive. Each delivery is refused (503), nothing is noted, and the provider's
+    // retries after the database is back book the payment once.
+    s.run(
+        "a payment whose webhooks meet a stopped database is booked once at the provider's retry",
+        || async {
+            tick(st).await?;
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({"tier": TIER}))
+                .await?;
+            let before = st.sandbox_state().await?["webhooks"]["log"]
+                .as_array()
+                .map_or(0, Vec::len);
+            super::dev_helpers::stop_sqld();
+            let paid = card(st, &p, PAYS).await;
+            // the first deliveries (at once and 2 s later) meet the outage; the third (6 s) not
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let started = super::dev_helpers::start_sqld();
+            let (status, back) = paid?;
+            started.map_err(|e| format!("sqld did not start again: {e:#}"))?;
+            expect(
+                status == 303,
+                format!("the card page answered {status}: {back}"),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            signup(&p, &poll)?;
+            let paid = until_events(st, &p.id, "paid", 1).await?;
+            expect(paid.len() == 1, format!("{}: {paid:?}", p.id))?;
+            // the outage was met: a delivery since this payment refused, a retry taken
+            let state = st.sandbox_state().await?;
+            let log = state["webhooks"]["log"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let since: Vec<&Value> = log.iter().skip(before.min(log.len())).collect();
+            let refused = since.iter().any(|d| d["outcome"] != "200");
+            let retried = since
+                .iter()
+                .any(|d| d["outcome"] == "200" && d["attempt"].as_u64().unwrap_or(0) >= 1);
+            expect(
+                refused && retried,
+                format!("no delivery met the outage, or none was retried: {since:?}"),
+            )?;
+            Ok(format!(
+                "{}: refused while the database was down, booked once at the retry",
+                p.id
+            ))
+        },
+    )
+    .await;
+
     // 2. a renewal at the price its checkout locked
     let renewal = std::sync::Mutex::new(None::<(Purchase, Value)>);
     s.run("a renewal pays the price its checkout locked", || async {

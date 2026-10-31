@@ -997,15 +997,52 @@ async fn take<H: HttpPost>(
     }
     let key = format!("{}:{}", p.keys.id, ev.id);
     if payments::webhook_seen(&svc.db, &key).await? {
+        dev_retried(svc, &key, "duplicate");
         return Ok(Taken::Duplicate);
     }
     let Some(o) = p.adapter.map(ev) else {
         return Ok(Taken::Ignored);
     };
+    if dev_fails(svc, &key, &ev.kind) {
+        let why = "the development server's webhook fault failed this event before its effect";
+        return Err(Response::error(503, "unavailable", why));
+    }
     apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await?;
     // an event whose effect wrote nothing (or was written before) is noted here
     payments::webhook_applied(&svc.db, &key, now).await;
+    dev_retried(svc, &key, "applied");
     Ok(Taken::Applied)
+}
+
+/// A development server armed to fail the next delivery of event type `kind`
+/// (`/v1/dev/fail-next-webhook-apply`): whether this one (`key`) fails, before its effect. Never
+/// on a production server.
+fn dev_fails<H: HttpPost>(svc: &Service<H>, key: &str, kind: &str) -> bool {
+    if !svc.config().dev {
+        return false;
+    }
+    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    let f = &mut st.webhook_fault;
+    if f.armed.as_deref() != Some(kind) {
+        return false;
+    }
+    f.armed = None;
+    f.failed = Some(key.to_string());
+    f.retry = None;
+    true
+}
+
+/// What the next delivery of the event the development fault failed became (`applied` or
+/// `duplicate`), once.
+fn dev_retried<H: HttpPost>(svc: &Service<H>, key: &str, what: &str) {
+    if !svc.config().dev {
+        return;
+    }
+    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    let f = &mut st.webhook_fault;
+    if f.failed.as_deref() == Some(key) && f.retry.is_none() {
+        f.retry = Some(what.to_string());
+    }
 }
 
 /// The checkout an outcome names: by our reference, else by a linked provider object.

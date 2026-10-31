@@ -3221,3 +3221,40 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     assert_eq!(db.count("from drive_pool"), 0, "no drive back on a guess");
     assert_eq!(db.count("from webhook_events"), 0, "no note");
 }
+
+/// The development server's webhook fault the end-to-end K2-17 check arms (TESTREVIEW27
+/// money.rs:87): the next delivery of the armed event type fails before its effect - nothing
+/// booked, no note - and the provider's retry of that event is applied, which the fault reports
+/// (`retry: applied`; the bug K2-17 fixed made it `duplicate`). A production server has no such
+/// switch.
+#[test]
+fn the_dev_webhook_fault_fails_one_delivery_and_reports_its_retry_applied() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", true);
+    let fault = |body: Value| {
+        let r = ready(svc.handle(post("/v1/dev/fail-next-webhook-apply", &body.to_string()), T0));
+        (r.status, body_of(&r))
+    };
+    assert_eq!(fault(json!({"event": "invoice.paid"})).0, 404, "not on a production server");
+    svc.cfg.lock().unwrap().dev = true;
+    let (status, armed) = fault(json!({"event": "invoice.paid"}));
+    assert_eq!((status, armed["armed"].as_str()), (200, Some("invoice.paid")), "{armed}");
+    let deliver = |at: i64| ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), at));
+    let r = deliver(T0);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(db.count("from payment_events"), 0, "nothing booked");
+    assert_eq!(db.count("from webhook_events"), 0, "no note");
+    let (_, state) = fault(json!({}));
+    assert_eq!(state["failed"], "stripe:evt_a", "{state}");
+    assert_eq!(state["armed"], Value::Null, "{state}");
+    assert_eq!(state["retry"], Value::Null, "{state}");
+    let r = deliver(T0 + 2);
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    assert_eq!(months_of(&db).as_deref(), Some("2"));
+    let (_, state) = fault(json!({}));
+    assert_eq!(state["retry"], "applied", "{state}");
+    // a later delivery of it is a duplicate; the report keeps what the retry was
+    let r = deliver(T0 + 4);
+    assert_eq!(body_of(&r)["duplicates"], 1, "{}", body_of(&r));
+    assert_eq!(fault(json!({})).1["retry"], "applied");
+}

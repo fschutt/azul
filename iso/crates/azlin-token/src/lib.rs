@@ -623,6 +623,29 @@ pub struct State {
     /// When pending provider checkouts were last read back from their providers
     /// ([`providers::routes::reconcile`]).
     pub last_reconcile: i64,
+    /// A development server's webhook fault (`POST /v1/dev/fail-next-webhook-apply`).
+    pub webhook_fault: WebhookFault,
+}
+
+/// A development server's webhook fault, for the end-to-end check of ARCH27 K2-17: the next
+/// delivery of one provider event type fails before its effect (as a database refusing the
+/// effect's transaction would), and what the provider's retry of that event became.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WebhookFault {
+    /// The provider event type whose next delivery fails (`payment_intent.succeeded`).
+    pub armed: Option<String>,
+    /// The event it failed (`<provider>:<event id>`).
+    pub failed: Option<String>,
+    /// That event's next delivery: `applied`, or `duplicate` (taken for one applied before:
+    /// the provider's retry of a failed event lost, the bug K2-17 fixed).
+    pub retry: Option<String>,
+}
+
+impl WebhookFault {
+    /// The fault as `/v1/dev/fail-next-webhook-apply` answers it.
+    fn json(&self) -> Value {
+        json!({"armed": self.armed, "failed": self.failed, "retry": self.retry})
+    }
 }
 
 pub struct Service<H: HttpPost> {
@@ -1244,6 +1267,24 @@ impl<H: HttpPost> Service<H> {
                     .unwrap_or_else(|p| p.into_inner())
                     .fail_next_debit = on;
                 Ok(Response::json(200, json!({"fail_next_debit": on})))
+            }
+            // `{"event": "<provider event type>"}` arms the fault (the event's next delivery fails
+            // before its effect); `{}` reads it: what failed, and what its retry became
+            ("POST", ["v1", "dev", "fail-next-webhook-apply"]) if self.config().dev => {
+                let event = req
+                    .json()
+                    .get("event")
+                    .and_then(|v| v.as_str())
+                    .filter(|e| !e.is_empty() && e.len() <= 80)
+                    .map(String::from);
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if event.is_some() {
+                    st.webhook_fault = WebhookFault {
+                        armed: event,
+                        ..WebhookFault::default()
+                    };
+                }
+                Ok(Response::json(200, st.webhook_fault.json()))
             }
             // A development server's scheduler on demand (the local stack, the tests).
             ("POST", ["v1", "dev", "tick"]) if self.config().dev => {
