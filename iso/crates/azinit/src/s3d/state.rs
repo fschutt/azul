@@ -148,9 +148,18 @@ struct Marker {
     since: i64,
 }
 
-fn read_marker(dir: &Path) -> Option<Marker> {
-    let b = crate::util::safe_fs::read_regular(&dir.join(MARKER), 4096).ok()?;
-    serde_json::from_slice(&b).ok()
+/// What the marker in `dir` says: none when there is none; an error when one is there and does not
+/// read. A damaged marker is never taken for none: which set is newest would be guessed, and the
+/// guess decides which files are removed (test review 3).
+fn read_marker(dir: &Path) -> Result<Option<Marker>, String> {
+    let path = dir.join(MARKER);
+    match crate::util::safe_fs::read_regular(&path, 4096) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// What [`settle`] did.
@@ -164,6 +173,9 @@ pub struct Settled {
     pub removed: Vec<PathBuf>,
     /// What failed; with a problem nothing is removed anywhere, and the next start tries again.
     pub problems: Vec<String>,
+    /// Markers that are there and do not read: nothing was moved, removed or marked, and the
+    /// start must not go on (which set is the node's newest is not known).
+    pub damaged: Vec<String>,
 }
 
 /// Removes the staging files a crash left in the home (`<file>.<pid>.<n>.new` of a registry file):
@@ -199,17 +211,29 @@ fn carry_one(home: &StateHome, f: StateFile, from: &Path) -> Result<(), String> 
 /// the copies left on the other disks are removed, except the release floor's.
 pub fn settle(home: &StateHome, dirs: &[PathBuf], now: i64) -> Settled {
     let mut s = Settled::default();
-    remove_staging_left(home, &mut s);
     let others: Vec<&Path> = dirs
         .iter()
         .map(PathBuf::as_path)
         .filter(|d| *d != home.dir())
         .collect();
-    let mine = read_marker(home.dir());
-    let newest: Option<(&Path, Marker)> = others
-        .iter()
-        .filter_map(|d| read_marker(d).map(|m| (*d, m)))
-        .max_by_key(|(_, m)| m.since);
+    // every marker first: one that does not read stops the settling before anything is touched
+    let mine = read_marker(home.dir()).unwrap_or_else(|why| {
+        s.damaged.push(why);
+        None
+    });
+    let mut marked: Vec<(&Path, Marker)> = Vec::new();
+    for d in &others {
+        match read_marker(d) {
+            Ok(Some(m)) => marked.push((*d, m)),
+            Ok(None) => {}
+            Err(why) => s.damaged.push(why),
+        }
+    }
+    if !s.damaged.is_empty() {
+        return s;
+    }
+    remove_staging_left(home, &mut s);
+    let newest: Option<(&Path, Marker)> = marked.into_iter().max_by_key(|(_, m)| m.since);
     let take = match (mine, newest) {
         (Some(m), Some((d, o))) if o.since > m.since => Some(d),
         (None, Some((d, _))) => Some(d),

@@ -211,12 +211,16 @@ pub struct AuditFile {
     pub newcomer: bool,
 }
 
-/// What [`AUDIT_FILE`] at `path` says; a file that is not there or does not read says nothing.
-pub fn read_audit(path: &std::path::Path) -> AuditFile {
-    crate::util::safe_fs::read_regular(path, 4096)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// What [`AUDIT_FILE`] at `path` says; a file that is not there says nothing. One that is there
+/// and does not read is an error, never "no newcomer" (test review 3: a replacement restarted
+/// mid-audit would report ready and never mark the old slot's pieces missing, K4-1 itself).
+pub fn read_audit(path: &std::path::Path) -> Result<AuditFile, String> {
+    match crate::util::safe_fs::read_regular(path, 4096) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| format!("{}: does not decode: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AuditFile::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn write_audit(path: &std::path::Path, f: &AuditFile) -> std::io::Result<()> {
@@ -239,7 +243,9 @@ pub fn newcomer_at_start(path: &std::path::Path, fresh_log: bool) -> std::io::Re
         )?;
         return Ok(true);
     }
-    Ok(read_audit(path).newcomer)
+    read_audit(path)
+        .map(|a| a.newcomer)
+        .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))
 }
 
 /// Records a full pass that ended at `at`: a newcomer's audit is no longer owed.
@@ -254,7 +260,8 @@ pub fn write_last_pass(path: &std::path::Path, at: u64) -> std::io::Result<()> {
 }
 
 fn load_last_pass(node: &Node) -> Option<u64> {
-    read_audit(&audit_file(node)).last_pass_at
+    // the start refused a file that does not read (newcomer_at_start)
+    read_audit(&audit_file(node)).ok()?.last_pass_at
 }
 
 fn save_last_pass(node: &Node, at: u64) {
@@ -767,11 +774,7 @@ pub async fn restore_requests(node: &Node) {
         // one restore request applies once, whichever leader proposes it and however often
         // (its status write failing, a new leader reading it queued): its request id is the
         // request's own (K2-4). Until every node reads protocol 6 a restore waits, queued.
-        if !node
-            .raft
-            .speaks(azlin_proto::raft::PROPOSED_PROTOCOL)
-            .await
-        {
+        if !node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await {
             log::info!(target: "azlin::restore", "restore {id}: waits until every node of the group runs a release that reads protocol {}", azlin_proto::raft::PROPOSED_PROTOCOL);
             continue;
         }
@@ -963,16 +966,34 @@ mod tests {
         // the first full pass ends
         write_last_pass(&p, 1_700_000_000).unwrap();
         assert!(!newcomer_at_start(&p, false).unwrap());
-        assert_eq!(read_audit(&p).last_pass_at, Some(1_700_000_000));
+        assert_eq!(read_audit(&p).unwrap().last_pass_at, Some(1_700_000_000));
         // an old file (before the mark) reads as before
         std::fs::write(&p, br#"{"last_pass_at":5}"#).unwrap();
         assert_eq!(
             read_audit(&p),
-            AuditFile {
+            Ok(AuditFile {
                 last_pass_at: Some(5),
                 newcomer: false
-            }
+            })
         );
+    }
+
+    /// Test review 3: a damaged audit.json read as `newcomer: false`, with no event. A replacement
+    /// restarted mid-audit then reported ready and never marked the old slot's pieces missing. It is
+    /// an error now, and the start refuses to go on with it.
+    #[test]
+    fn a_damaged_audit_mark_keeps_the_newcomer_gated_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(AUDIT_FILE);
+        assert!(newcomer_at_start(&p, true).unwrap());
+        std::fs::write(&p, b"{torn").unwrap();
+        let e = newcomer_at_start(&p, false).expect_err("a damaged mark read as no newcomer");
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+        assert!(e.to_string().contains(AUDIT_FILE), "{e}");
+        assert!(read_audit(&p).is_err());
+        // a fresh log writes the mark anew whatever was there
+        assert!(newcomer_at_start(&p, true).unwrap());
+        assert!(newcomer_at_start(&p, false).unwrap());
     }
 
     #[test]

@@ -47,7 +47,10 @@ fn k1_2_the_sticky_revocations_move_with_the_state_home() {
     );
     // moved, not copied
     assert_eq!(get(d0.path(), StateFile::ControlSticky), None);
-    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 1_000 }));
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker { since: 1_000 })
+    );
 }
 
 /// K4-12: events-unsent.json left on a data disk was copied (never moved) into the home at every
@@ -101,8 +104,11 @@ fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
     // the newer set had no unsent events: the older set's do not come back
     assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
     assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
-    assert_eq!(read_marker(d1.path()), None);
-    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 300 }));
+    assert_eq!(read_marker(d1.path()).unwrap(), None);
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker { since: 300 })
+    );
 }
 
 /// The home that is the newest keeps its set, and a stale set on a data disk is removed, so it
@@ -126,7 +132,10 @@ fn an_older_set_on_a_data_disk_never_wins_and_is_removed() {
     assert_eq!(get(d1.path(), StateFile::ControlSticky), None);
     assert_eq!(get(d1.path(), StateFile::EventsUnsent), None);
     // a home already marked keeps its time
-    assert_eq!(read_marker(ssd.path()), Some(Marker { since: 300 }));
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker { since: 300 })
+    );
 }
 
 /// The release floor is max-merged over every copy: it is copied when the home lacks one, and
@@ -162,7 +171,7 @@ fn a_failed_carry_removes_nothing_and_marks_nothing() {
         "the fault never fired"
     );
     assert!(!s.problems.is_empty());
-    assert_eq!(read_marker(ssd.path()), None);
+    assert_eq!(read_marker(ssd.path()).unwrap(), None);
     assert_eq!(
         get(d0.path(), StateFile::ControlSticky).as_deref(),
         Some("revocations"),
@@ -311,4 +320,68 @@ fn the_start_removes_the_staging_files_a_crash_left_in_the_home() {
         get(ssd.path(), StateFile::ControlSticky).as_deref(),
         Some("kept")
     );
+}
+
+/// Test review 3: a damaged marker read as "no marker", with no event. On a data disk, settle then
+/// removed that disk's set, possibly the newest, without reading it; on the home, an older marked
+/// set won whole and removed the home's files it lacked, the sticky revocations among them. A
+/// damaged marker now moves, removes and marks nothing, and the start refuses to go on.
+#[test]
+fn a_damaged_marker_moves_nothing_and_is_a_problem() {
+    // the newer set on d1, its marker damaged
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    put(
+        ssd.path(),
+        StateFile::ControlSticky,
+        "the home's revocations",
+    );
+    put(d1.path(), StateFile::ControlSticky, "the newer revocations");
+    put(d1.path(), StateFile::EventsUnsent, "unsent");
+    std::fs::write(d1.path().join(MARKER), b"{torn").unwrap();
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    assert_eq!(s.damaged.len(), 1, "{s:?}");
+    assert!(s.damaged[0].contains(MARKER), "{:?}", s.damaged);
+    assert_eq!(
+        get(d1.path(), StateFile::ControlSticky).as_deref(),
+        Some("the newer revocations"),
+        "the set behind a damaged marker was removed"
+    );
+    assert!(get(d1.path(), StateFile::EventsUnsent).is_some());
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("the home's revocations")
+    );
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker { since: 100 }),
+        "re-marked"
+    );
+    // the home's marker damaged, an older marked set on d1
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    std::fs::write(ssd.path().join(MARKER), b"not json").unwrap();
+    put(
+        ssd.path(),
+        StateFile::ControlSticky,
+        "the home's revocations",
+    );
+    mark(d1.path(), 50);
+    put(d1.path(), StateFile::ControlSticky, "old");
+    let home = StateHome::at(ssd.path());
+    let s = settle(&home, &[d1.path().to_path_buf()], 300);
+    assert!(!s.damaged.is_empty());
+    assert_eq!(s.took_from, None);
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("the home's revocations"),
+        "an older set won over a home whose marker does not read"
+    );
+    assert_eq!(
+        get(d1.path(), StateFile::ControlSticky).as_deref(),
+        Some("old")
+    );
+    assert!(s.removed.is_empty() && s.carried.is_empty());
 }

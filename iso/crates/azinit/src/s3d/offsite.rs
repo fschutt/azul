@@ -1880,6 +1880,14 @@ impl Offsite {
         }
     }
 
+    /// This server no longer copies (it does not lead, drains or was fenced): its copier's state,
+    /// stale from now on, is dropped, so [`copier_state`] reads where the copier stands from the
+    /// copy instead of going on from an older cursor (set-aside chunks would read "not yet" again,
+    /// the K4-6 starvation).
+    pub fn stopped_copying(&self) {
+        *self.copy.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
     /// Writes [`Offsite::tried`] to its file; a failure is logged (a restart asks those chunks
     /// again, as before RF3).
     fn save_tried(&self) {
@@ -2030,8 +2038,11 @@ pub async fn copier_loop(node: Arc<Node>) {
             node.raft.is_leader().await,
             node.control.removed(),
         ) {
-            // another server copies; its cursor is in the copy when this one leads again
+            // another server copies; its cursor is in the copy when this one leads again. What this
+            // server's copier last saw is no longer where the copy stands: the repair reads the
+            // copier's cursor from the copy instead (test review 3)
             st = None;
+            node.offsite.stopped_copying();
             continue;
         }
         let t = now();

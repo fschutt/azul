@@ -1438,7 +1438,8 @@ mod tests {
         super::super::settle_state_home(
             &super::super::state::StateHome::at(&ssd),
             std::slice::from_ref(&disk),
-        );
+        )
+        .unwrap();
         let f = fx();
         let c = Control::new(
             1,

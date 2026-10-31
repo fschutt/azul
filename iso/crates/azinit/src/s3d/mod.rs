@@ -1446,7 +1446,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's TLS key, ...), never on whichever data disk happened to mount first
     let meta_paths = placed::meta_paths(&mounted_meta(&cfg.meta), &dirs);
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
-    settle_state_home(&home, &dirs);
+    settle_state_home(&home, &dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -1606,8 +1606,14 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // K4-1: kept in the state home before the log exists, so a restart in the middle of the
     // newcomer's first slot audit is still a newcomer's
     let audit_path = home.file(state::StateFile::Audit);
-    let newcomer = repair::newcomer_at_start(&audit_path, fresh_log)
-        .map_err(|e| anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display()))?;
+    let newcomer = repair::newcomer_at_start(&audit_path, fresh_log).map_err(|e| {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
+        );
+        anyhow::anyhow!("{}: the newcomer's audit mark: {e}", audit_path.display())
+    })?;
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
     // the snapshots go to the mirror device too, so a lost SSD comes back from there
     let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
@@ -1935,8 +1941,21 @@ fn state_home(meta: &placed::MetaPaths, dirs: &[PathBuf]) -> anyhow::Result<Path
 /// Settles the node's own state into its home at start ([`state::settle`]): the newest home's set
 /// moved in whole, the copies left on the data disks removed (K1-2, K4-12). Said in the log; a
 /// problem is an event, and the next start tries again.
-fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) {
+fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) -> anyhow::Result<()> {
     let s = state::settle(home, dirs, now());
+    if !s.damaged.is_empty() {
+        // never a guess: which set is the node's newest decides what is removed (test review 3)
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the node does not start: a state-home marker does not read ({}); which disk holds the node's newest state is not known. Check them, then repair or remove the damaged marker",
+            s.damaged.join("; ")
+        );
+        anyhow::bail!(
+            "a state-home marker does not read: {}",
+            s.damaged.join("; ")
+        );
+    }
     if let Some(from) = &s.took_from {
         log::warn!(target: "azlin::meta", "the node's state moved from {} to {} (a newer home than this one's)", from.display(), home.dir().display());
     }
@@ -1955,6 +1974,7 @@ fn settle_state_home(home: &state::StateHome, dirs: &[PathBuf]) {
             s.problems.join("; ")
         );
     }
+    Ok(())
 }
 
 /// Raises `floor` (kept at `path`) to a higher one another data disk kept: a disk that mounted
@@ -2813,7 +2833,7 @@ mod tests {
         for name in &beside {
             std::fs::write(d1.join(name), format!("{name} of d1")).unwrap();
         }
-        settle_state_home(&state::StateHome::at(&ssd), &[d1.clone(), d2.clone()]);
+        settle_state_home(&state::StateHome::at(&ssd), &[d1.clone(), d2.clone()]).unwrap();
         for name in &beside {
             assert_eq!(
                 std::fs::read_to_string(ssd.join(name)).ok(),

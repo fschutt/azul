@@ -2336,7 +2336,61 @@ async fn k4_6_a_server_that_does_not_copy_reads_where_the_copier_stands_from_the
     );
     // nothing to ask: nothing read
     assert_eq!(copier_state(None, &c, false).await, None);
-    // the server's own copier state wins when it has one
+    // a server that copies now goes on from its own state
     let own = CopyState::default();
     assert_eq!(copier_state(Some(own.clone()), &c, true).await, Some(own));
+}
+
+/// Test review 3: a server that copied and then stopped (another leads now) kept its copier's
+/// last state, which won over the copy's newer cursor: the chunks of versions set aside since read
+/// "not yet" again. Stopping drops it, and the repair reads where the copier stands from the copy.
+#[tokio::test]
+async fn a_server_that_stopped_copying_reads_the_copier_s_cursor_from_the_copy() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let newer = CopyState {
+        cursor: VersionCursor {
+            version: 90,
+            bucket: "b".into(),
+            key: "k".into(),
+        },
+        unreadable: vec![SetAside {
+            bucket: "b".into(),
+            key: "old".into(),
+            version: 60,
+            size: 10,
+            created_at: 1000,
+            error: "a lost chunk".into(),
+            since: 1000,
+            tries: 1,
+            next_at: 0,
+            refused: false,
+        }],
+        ..CopyState::default()
+    };
+    c.put_bytes(CURSOR, Bytes::from(serde_json::to_vec(&newer).unwrap()))
+        .await
+        .unwrap();
+    // this server copied up to v10, then another took over
+    let o = Offsite::default();
+    *o.copy.lock().unwrap() = Some(CopyState {
+        cursor: VersionCursor {
+            version: 10,
+            ..VersionCursor::default()
+        },
+        ..CopyState::default()
+    });
+    o.stopped_copying();
+    let own = o.copy.lock().unwrap().clone();
+    assert_eq!(own, None, "the stale state stayed");
+    let seen = copier_state(own, &c, true)
+        .await
+        .expect("the copy's cursor");
+    assert_eq!(seen.cursor.version, 90);
+    let set_aside: Vec<u64> = seen.unreadable.iter().map(|a| a.version).collect();
+    assert_eq!(
+        outcome_of(false, &[60], &set_aside, seen.cursor.version),
+        Some(Outcome::Gone),
+        "a chunk only the set-aside version holds read as not yet"
+    );
 }
