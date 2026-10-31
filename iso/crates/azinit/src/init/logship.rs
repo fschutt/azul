@@ -329,6 +329,22 @@ pub fn log_stmts(node_id: u64, boot: &str, chunks: &[Chunk]) -> Vec<Stmt> {
 }
 
 /// The `node_boot` upsert of `st`.
+/// The hourly retention at unix second `now`: this node's log chunks older than
+/// [`LOGS_KEPT_SECS`] and its boot rows not updated for [`BOOTS_KEPT_SECS`]. Other nodes' rows
+/// are theirs to delete.
+pub fn retention_stmts(node_id: u64, now: i64) -> [Stmt; 2] {
+    [
+        Stmt::new(
+            "delete from node_logs where node_id = ? and at < ?",
+            azlin_proto::args![node_id, now - LOGS_KEPT_SECS],
+        ),
+        Stmt::new(
+            "delete from node_boot where node_id = ? and updated_at < ?",
+            azlin_proto::args![node_id, now - BOOTS_KEPT_SECS],
+        ),
+    ]
+}
+
 pub fn boot_stmt(node_id: u64, st: &BootStatus) -> Stmt {
     Stmt::new(
         "insert into node_boot(node_id, boot_id, started_at, updated_at, phase, release, slot, upgrade, last_error, clock_ok, lines, dropped) \
@@ -687,17 +703,7 @@ impl Shipper {
         let hour = Duration::from_secs(3600);
         if self.pruned.is_none_or(|t| t.elapsed() >= hour) {
             self.pruned = Some(Instant::now());
-            let t = crate::util::now();
-            let stmts = [
-                Stmt::new(
-                    "delete from node_logs where node_id = ? and at < ?",
-                    azlin_proto::args![cfg.node_id, t - LOGS_KEPT_SECS],
-                ),
-                Stmt::new(
-                    "delete from node_boot where node_id = ? and updated_at < ?",
-                    azlin_proto::args![cfg.node_id, t - BOOTS_KEPT_SECS],
-                ),
-            ];
+            let stmts = retention_stmts(cfg.node_id, crate::util::now());
             if let Err(e) = client.execute_many(&stmts).await {
                 say("WARN", &format!("retention: {}", turso_error(e)));
             }
@@ -971,17 +977,71 @@ mod tests {
             (phase.as_str(), updated, err, count),
             ("serving", 200, None, 1)
         );
-        // the retention deletes only this node's old rows
+        // the retention deletes the old chunks: the first one (its lines at 1_790_000_001..256)
         let t = 1_790_000_000 + LOGS_KEPT_SECS + 2;
-        let gone = run(
-            &db,
-            &Stmt::new(
-                "delete from node_logs where node_id = ? and at < ?",
-                azlin_proto::args![7u64, t - LOGS_KEPT_SECS],
-            ),
-        )
-        .unwrap();
+        let gone = run(&db, &retention_stmts(7, t)[0]).unwrap();
         assert_eq!(gone, 1, "the first chunk (its lines at 1_790_000_001..256)");
+    }
+
+    /// TESTREVIEW27 logship.rs:971: the retention the node runs (not a copy of its SQL) deletes
+    /// this node's old log chunks and boot rows, and nothing of another node's or of its own
+    /// fresh ones - a statement that lost `node_id = ?` would delete node 8's rows too.
+    #[test]
+    fn retention_deletes_only_this_nodes_old_rows() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        let month = 30 * 86_400;
+        let now = 1_790_000_000 + month + 10;
+        let old: Vec<Record> = (1..=300).map(|i| rec(i, Level::Info, 20)).collect();
+        let old = chunks(&old);
+        assert!(old.len() >= 2, "{}", old.len());
+        let fresh: Vec<Record> = (1..=3)
+            .map(|i| {
+                let mut r = rec(i, Level::Info, 20);
+                r.at_ms += month * 1000;
+                r
+            })
+            .collect();
+        let fresh = chunks(&fresh);
+        for node in [7u64, 8] {
+            for s in log_stmts(node, "boot-old", &old) {
+                assert_eq!(run(&db, &s).unwrap(), 1);
+            }
+        }
+        for s in log_stmts(7, "boot-new", &fresh) {
+            assert_eq!(run(&db, &s).unwrap(), 1);
+        }
+        let mut st = parse_status(r#"{"boot_id":"boot-old","started_at":100,"updated_at":160,"phase":"serving","release":"v1","slot":"a","upgrade":null,"last_error":null,"clock_ok":true,"lines":10,"dropped":0}"#).unwrap();
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        run(&db, &boot_stmt(8, &st)).unwrap();
+        st.boot_id = "boot-new".into();
+        st.started_at = now - 120;
+        st.updated_at = now - 60;
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        let mut deleted = 0;
+        for s in retention_stmts(7, now) {
+            deleted += run(&db, &s).unwrap();
+        }
+        let count = |table: &str, node: u64, boot: &str| -> i64 {
+            db.query_row(
+                &format!("select count(*) from {table} where node_id = ?1 and boot_id = ?2"),
+                rusqlite::params![node as i64, boot],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("node_logs", 7, "boot-old"), 0, "node 7's old chunks go");
+        assert_eq!(
+            count("node_logs", 8, "boot-old"),
+            old.len() as i64,
+            "node 8's chunks are node 8's to delete"
+        );
+        assert_eq!(count("node_logs", 7, "boot-new"), fresh.len() as i64);
+        assert_eq!(count("node_boot", 7, "boot-old"), 0, "node 7's old boot goes");
+        assert_eq!(count("node_boot", 8, "boot-old"), 1);
+        assert_eq!(count("node_boot", 7, "boot-new"), 1);
+        assert_eq!(deleted, old.len() + 1);
     }
 
     #[test]
