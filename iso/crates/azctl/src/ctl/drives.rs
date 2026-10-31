@@ -305,7 +305,7 @@ pub async fn ban(
         "the app shows: \"due to {reason}, your account has been banned, but you have {hours} hours to migrate your stuff\""
     ));
     a.steps.push(format!(
-        "at {}: no credentials at all; the bucket is marked deleted and purged 30 days later (the cancelled drives' rule, PLAN.md §18.1); `drives unban` brings it back before then",
+        "at {}: no credentials at all; the bucket is marked deleted and purged 30 days later (the cancelled drives' rule, D48); `drives unban` brings it back before then",
         when(until)
     ));
     if let Err(e) = &listed {

@@ -1,6 +1,6 @@
-//! The client side of Azlin Storage as AzDrive uses it (PLAN §11, §13): a drive from the token server,
+//! The client side of Azlin Storage as AzDrive uses it: a drive from the token server,
 //! credentials that refresh themselves, S3 requests signed with SigV4 and sent to the block with
-//! failover to the direct node URLs (§7.11 layers 1-4), parallel multipart uploads and ranged downloads
+//! failover to the direct node URLs (D35's layers 1-4), parallel multipart uploads and ranged downloads
 //! (D16), conditional writes for the metadata repo (CAS), and the same requests over iroh when the
 //! `iroh` feature is on (docs/AZDRIVE-INTEGRATION.md).
 //!

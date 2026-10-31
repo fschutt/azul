@@ -1568,7 +1568,7 @@ pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
 
 // ---- rotation ------------------------------------------------------------------------------------------
 
-/// `azctl secrets rotate token-master [--dry-run]` (PLAN.md §4.9 "Generations"): generation `g+1`
+/// `azctl secrets rotate token-master [--dry-run]` (iso/STATUS.md §4.4 "Generations"): generation `g+1`
 /// of the token master, given to the token server first, then activated in one Turso transaction
 /// vouched for by `g`; effective within a node poll, `g` keeps working for the overlap. Provider keys
 /// are rotated at the provider and stored with `secrets set`; `secrets rotate node-admin` rotates a

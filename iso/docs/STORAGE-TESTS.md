@@ -11,7 +11,7 @@ person, an alert must open.
 |---|---|---|---|
 | unit | the fault layer, the shard store under faults, the canary, the alert rules, the VM drill disks | `cargo test` | any machine |
 | sim | placement, receipts, repair and map changes under seeded faults, invariants after every event | `azctl test sim --store` | any machine, seconds per seed |
-| chaos | 93 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
+| chaos | 105 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
 | VM | real kernels, real block devices: sector errors, slow and pulled disks, links between datacenters, growth, a datacenter lost | `local/drills/*.sh` | the 8 GB Mac (stage 0, 1'), the 16 GB Linux PC (to 3 x 3), 18 cloud servers |
 | soak | hours of random faults under a checker that verifies every acknowledged object | `azctl test soak` | any stack, for hours |
 | canary | production: a bucket written and read back around the clock | `azctl canary --loop` | an always-on host with the operator's credentials |
@@ -108,9 +108,8 @@ alone; `both` adds the regular jobs), optionally `-f chaos_only="power-cut disk-
 integration of 2026-10-15; the fixes of 2026-10-17 made repair-priority, maintenance-compaction, the five
 drain scenarios, the off-site lag, target-down, target-full and restore drills, turso-restore-drill and the
 block catalogue's four TLS scenarios pass as well. The whole catalogue has not been rerun on the final
-binaries; the scenarios that still fail or wait for a feature, with their causes, are in
-[../NEXT.md](../NEXT.md). The `stage` column says which stage a scenario needs: the `1'` ones wait for
-three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
+binaries ([../STATUS.md](../STATUS.md) §2.1 has the last partial run). The `stage` column says which stage a
+scenario needs: a `1'` one brings up three servers; the ones that need `mode_a` (P7) stay pending.
 
 | scenario | injects | must hold | events in Turso | alert | needs (phase) | stage | quick |
 |---|---|---|---|---|---|---|---|
@@ -376,7 +375,8 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   or in maintenance. A disk's index in short (its rows and the BLAKE3 of its canonical dump) comes on
   demand from `POST /admin/pg/index {"disk": D}`. The off-site copier's part (`offsite`:
   `lag_secs`, `last_error`, `copied_objects`, `target`) and Turso's export are built. Still
-  contracts: `pgs_at_4_over_1h` beyond the engine's report, and `features` for `gc`, `mode_a`.
+  contracts: `pgs_at_4_over_1h` beyond the engine's report, and `features` for `mode_a`; `gc` is reported
+  since the delete queues landed (`store_v1.gc`, `POST /admin/gc-now`).
 - The PG engine's admin endpoints, as they are: `POST /admin/pg/repair {"action": "now" | "pause" |
   "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, and `azctl check --deep --sample
   16384` (each node's `NodeCheck` under `nodes`; the node's own `POST /admin/pg/check` when azctl
@@ -384,7 +384,7 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   missing / corrupt / mismatch / unreachable, `parity_ok`, `chunk_hash_ok`; the scenarios read them
   as wrong_parity, bad_hash, missing_shard, header_mismatch, and expect a shard placed under an
   epoch its group has moved on from to show as a stale state, `stale_epoch`, which the check does
-  not have yet). Still a contract: `/admin/gc-now`. `mark_disk_failed` marks the disk of both
+  not have yet). `mark_disk_failed` marks the disk of both
   stores failed, as a failed write does, until the operator acts.
 - The node's own endpoints the scenarios call, as they are: `POST /admin/offsite/repair {"bucket",
   "key"}` (a lost chunk back from the copy; answers `chunks_repaired`), `POST /admin/offsite/restore`
@@ -440,9 +440,9 @@ each and stage 3 with seeds 1-6, every seed ok.
   the iroh lane down and HTTPS by IP, DNS outages seen from the client) belongs to the client chaos
   wave, not here.
 - Repair, scrub, the check, the disk lifecycle, the ingest and the off-site copy are called through
-  their phases' real endpoints (section 8), and so is Turso's export (`azctl backup`); garbage
-  collection, mode (a) and the growth stages are still written against expected interfaces and stay
-  pending until they land.
+  their phases' real endpoints (section 8), and so is Turso's export (`azctl backup`); mode (a)
+  is still written against an expected interface and stays pending until it lands; the GC's delete queues
+  and the growth stages run (the GC's Bloom sweep is not built).
 - `azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12` runs stage 0 (every
   directory disk burned in, a one-server map published); `azctl test chaos --store` and `azctl test
   soak` start it that way and, on a stack that has no placed storage yet, bring it there the

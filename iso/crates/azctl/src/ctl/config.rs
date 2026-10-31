@@ -177,7 +177,7 @@ pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 30;
 pub const DEFAULT_BACKUP_AT: (u8, u8) = (3, 30);
 
 /// What a provisioned node asks unless `dns` says otherwise: Quad9, Cloudflare and Google - three
-/// operators, so one operator's outage leaves two (PLAN §4.8 "DNS"; s3d adds DoT/DoH fallbacks and
+/// operators, so one operator's outage leaves two (D36; s3d adds DoT/DoH fallbacks and
 /// a serve-stale cache on top). A provider's own resolver goes in `envs.<env>.dns`.
 pub const DEFAULT_NODE_DNS: [&str; 3] = ["9.9.9.9", "1.1.1.1", "8.8.8.8"];
 
@@ -808,7 +808,7 @@ mod tests {
                 "8.8.8.8".to_string()
             ],
             "Quad9, Cloudflare and Google unless the environment names others: one operator's \
-             outage leaves two (PLAN §4.8 DNS)"
+             outage leaves two (D36)"
         );
         cfg.set("envs.trial.ntp", "").unwrap();
         assert!(

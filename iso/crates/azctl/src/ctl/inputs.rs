@@ -674,7 +674,6 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
         "crates/azctl/src/ctl/build.rs",
         "image/build.sh",
         "README.md",
-        "PLAN.md",
         ".github/workflows/iso.yml",
     ] {
         let p = iso.join(rel);

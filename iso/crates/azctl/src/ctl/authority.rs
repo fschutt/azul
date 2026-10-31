@@ -1,4 +1,4 @@
-//! `azctl authority` (PLAN.md §18.10, D50): requests from police, prosecutors and courts, kept in
+//! `azctl authority` (D50): requests from police, prosecutors and courts, kept in
 //! `authority_requests`: who asked, on what legal basis, for what (`scope`: drive, bucket, link ids),
 //! by when, under a gag order or not, and what was decided and handed over. What exists to hand over
 //! is little by design (§18.2): no names, no email, no IP logs, no payer-drive link, and contents are

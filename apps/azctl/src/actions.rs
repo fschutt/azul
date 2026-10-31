@@ -677,7 +677,7 @@ pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<Acti
     Ok(ActionRequest::new(ActionKind::ReportsDecide, args))
 }
 
-/// `payments accept <id> [--note N]`: the loss of one period is accepted (PLAN.md §18.2).
+/// `payments accept <id> [--note N]`: the loss of one period is accepted (D50).
 ///
 /// # Errors
 /// An id that is not a whole number above zero.

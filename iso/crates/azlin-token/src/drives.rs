@@ -2879,7 +2879,7 @@ pub async fn diagnostics<H: HttpPost>(
         field("os"),
         field("block"),
     );
-    // anonymous by design (PLAN.md 13.9), so bounded: codes and versions only, and at most
+    // anonymous by design, so bounded: codes and versions only, and at most
     // DIAGNOSTICS_ROWS_A_DAY rows a day (RCONTROL17 RC9)
     let word = |s: &str, max: usize, extra: &str| {
         s.len() <= max

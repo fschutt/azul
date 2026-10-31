@@ -4088,7 +4088,7 @@ async fn polled_after(
     ))
 }
 
-/// PLAN §4.8 "DNS" (AZINITREVIEW gap 1) in process mode: one node reaches Turso by a name only the
+/// D36, the DNS fallbacks (AZINITREVIEW gap 1) in process mode: one node reaches Turso by a name only the
 /// fake DNS server knows. Its primary resolver is a black hole: the fallback answers. Then every
 /// resolver goes silent and sqld restarts (the pooled connection dies, the next one needs the
 /// name): the last good answer serves. Then the node restarts while every resolver is silent: the

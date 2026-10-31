@@ -1370,7 +1370,7 @@ criteria = "safe-to-deploy"
 [[exemptions.lepton_jpeg]]
 version = "0.5.8"
 criteria = "safe-to-deploy"
-notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (iso/docs/COMPRESSION-FORMAT.md); not read beyond its API and header writer."
+notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (azul's examples/azlin-compress/FORMAT.md); not read beyond its API and header writer."
 
 [[exemptions.libc]]
 version = "0.2.190"

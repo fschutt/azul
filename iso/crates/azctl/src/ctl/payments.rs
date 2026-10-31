@@ -1,4 +1,4 @@
-//! `azctl payments` (PLAN.md §18.2, §18.10, D50): chargebacks, SEPA returns and refunds, as the
+//! `azctl payments` (D37, D50): chargebacks, SEPA returns and refunds, as the
 //! provider's webhook recorded them in `payment_events`, with their checkout. Payer and drive are
 //! unlinkable (D37): nothing here names a drive, and nothing can lock one. The actions are the plan's:
 //! accept the loss of one period, or stop issuing period tokens to the mandate after a repeat.

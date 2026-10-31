@@ -1,6 +1,6 @@
 # Getting started
 
-Everything here runs from `iso/` of `fschutt/azul-apps`. The three programs are described in
+Everything here runs from `iso/` of `fschutt/azul-apps`. The programs are described in
 [../README.md](../README.md); the storage design is [monetization5.md](../../planning/monetization5.md), what
 is built and proven [../STATUS.md](../STATUS.md). Commands are listed in full in [COMMANDS.md](COMMANDS.md).
 
@@ -16,15 +16,19 @@ cargo test --workspace --features azctl/dev,azinit/dev           # unit tests (p
 ```
 
 `azctl` is the control plane you run on your laptop; `azinit` is the node binary (`init` as PID 1 of the
-image, `s3d` as the S3 server). `azctl dev up` starts `azinit s3d` processes next to itself, so both must be
-built. `azctl build --host` does this for you and copies the binaries into `out/`.
+image, `s3d` as the S3 server). `azctl` links the node's code, so `azctl dev up --processes` runs each node as
+`azctl s3d`; `AZLIN_AZINIT` names an `azinit` build to run instead. `azctl build --host` builds both and
+copies them into `out/`.
 
 ## 2. The local environment
 
-`sqld` (Turso's server) stands in for Turso. Get it with `azctl build fetch --only sqld`, or point
-`AZLIN_SQLD` at a binary.
+azctl's built-in database stands in for Turso (`azctl local-db`: Turso's HTTP protocol, SQLite underneath).
+`AZLIN_DEV_DB=sqld` takes `sqld`, Turso's own server, instead: `azctl build fetch --only sqld` (x86-64 Linux),
+or point `AZLIN_SQLD` at a binary. `azctl dev stack up` starts every other service beside the storage
+([../../local/README.md](../../local/README.md)).
 
-**Stage 0**, the production layout of storage v1: one node, 4+2 over 12 disks (directories in process mode).
+**Stage 0**, the production layout of storage v1: one node, 4+2 over 12 disks (directories in process mode;
+`--preset stage0` is the same with 1 GiB directory disks).
 `dev up` burns every disk in, signs a one-server cluster map with a dev map key, applies it, and starts the
 WebDAV stand-in (on a thread of `azctl mock-host`) on `:8797` as the off-site target (`AZLIN_DEV_DAV` names another one):
 
@@ -39,7 +43,7 @@ WebDAV stand-in (on a thread of `azctl mock-host`) on `:8797` as the off-site ta
 ```
 
 **The block store** (the older layout, still `dev up`'s default): `./target/debug/azctl dev up --processes`
-starts 3 x `azinit s3d` as one 2+1 block; `--layout 4+2 --nodes 6` makes a 4+2 block.
+starts three nodes as one 2+1 block; `--layout 4+2 --nodes 6` makes a 4+2 block.
 
 Flags worth knowing: `--vms` (one QEMU per node from `iso/out/`, `azctl build --kernels --images` first;
 `--target` picks the kernel), `--fault-proxy` (partitions and latency through `azctl proxy`),
@@ -59,7 +63,7 @@ lists every value that used to point elsewhere and what replaces it.
 
 | Service | Address | Started by |
 |---|---|---|
-| sqld (Turso's stand-in, JWT auth) | `http://127.0.0.1:8080` (`libsql://127.0.0.1:8080?tls=0`) | `azctl dev up` |
+| the control database (Turso's stand-in: the built-in one, or sqld; JWT auth) | `http://127.0.0.1:8080` (`libsql://127.0.0.1:8080?tls=0`) | `azctl dev up` |
 | token server (native `azctl token`) | `http://127.0.0.1:8081` (its `pay_url` / `account_url` say so: `--base-url`) | `azctl dev up` |
 | S3 load balancer over the nodes | `http://127.0.0.1:9000` (admin `:9090`; node n at `:900n`, its admin at `:910n`) | `azctl dev up --processes`, or `--vms --target <t>` for QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
 | the off-site target of stage 0 (WebDAV stand-in) | `http://127.0.0.1:8797/` (fault admin `:8798`) | `azctl dev up` at stage 0 (the mock host) |
@@ -122,7 +126,7 @@ Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-ser
 from the JWT seed, which serves a local sqld only.
 
 Secrets `azctl` keeps in the OS keychain: `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`
-(`g<N>:<key>`: its generation, PLAN.md §4.9), `<env>/map-key`, `<env>/inventory-key`, `<env>/block/<name>/box-secret`,
+(`g<N>:<key>`: its generation, [../STATUS.md](../STATUS.md) §4.4), `<env>/map-key`, `<env>/inventory-key`, `<env>/block/<name>/box-secret`,
 `<env>/node/<name>/admin-token`, `<env>/discord-webhook`, `<env>/alert-webhook`, `<env>/healthchecks-ping`, `secrets/age-identity`; while a rotation runs
 (or after one was interrupted) also `<env>/token-master-next` and `<env>/node/<name>/admin-token-next`
 (the next run of the same `secrets rotate` finishes it). On a machine without a keychain (CI, a

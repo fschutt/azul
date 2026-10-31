@@ -292,7 +292,7 @@ pub fn state_dir() -> PathBuf {
     super::localrun::path(crate::localcfg::Tool::StateDir).unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// The repository root (the directory holding `iso/PLAN.md`), found from the current dir or the binary.
+/// The repository root (the directory holding `iso/Cargo.toml`), found from the current dir or the binary.
 pub fn workspace_root() -> Option<PathBuf> {
     let mut candidates = vec![std::env::current_dir().ok()?];
     if let Ok(exe) = std::env::current_exe() {
@@ -301,7 +301,7 @@ pub fn workspace_root() -> Option<PathBuf> {
     for start in candidates {
         let mut p = Some(start.as_path());
         while let Some(d) = p {
-            if d.join("iso").join("PLAN.md").exists() {
+            if d.join("iso").join("Cargo.toml").is_file() {
                 return Some(d.to_path_buf());
             }
             p = d.parent();

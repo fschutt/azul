@@ -1,6 +1,7 @@
 /target/
 /out/
-/dev/state/
+/dev/
+/chaos-logs/
 /.cargo/offline.toml
 *.pid
 *.log

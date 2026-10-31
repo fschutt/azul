@@ -1,5 +1,5 @@
-//! `azctl secrets rotate node-admin <node>|--all` and `azctl secrets anchor <node>|--all` (PLAN.md
-//! §7.2, §4.9, §18.9, X26): changes a node accepts only through its admin endpoint and its CURRENT
+//! `azctl secrets rotate node-admin <node>|--all` and `azctl secrets anchor <node>|--all` (iso/STATUS.md
+//! §4.4, X26): changes a node accepts only through its admin endpoint and its CURRENT
 //! admin token, never through Turso.
 //!
 //! The rotation never loses both tokens: the new one waits in the keychain beside the current one

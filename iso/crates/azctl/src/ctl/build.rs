@@ -158,7 +158,7 @@ pub fn iso_dir() -> anyhow::Result<PathBuf> {
         .map(|r| r.join("iso"))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "run inside the repository (iso/PLAN.md not found above the current directory)"
+                "run inside the repository (iso/Cargo.toml not found above the current directory)"
             )
         })
 }

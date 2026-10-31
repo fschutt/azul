@@ -4,7 +4,7 @@ Every test is reachable as `azctl test ...`. The suites print one line per check
 exit code is 0 only when every check passed. Results of e2e, chaos, differential and cli runs are also
 recorded in `rollout_log` (`azctl trial report` counts them).
 
-The v1 store's own layers (the simulation `sim --store`, the 84 chaos scenarios of `chaos --store`, the VM
+The v1 store's own layers (the simulation `sim --store`, the 105 chaos scenarios of `chaos --store`, the VM
 drills, the soak, the production canary) are in [STORAGE-TESTS.md](STORAGE-TESTS.md); their last results
 are in [../STATUS.md](../STATUS.md). This file lists every suite, and the block store's chaos catalogue.
 Most suites run against either store: `--no-up` against a stage-0 environment
@@ -57,10 +57,13 @@ The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vm
 | `cargo test --workspace --features azctl/dev,azinit/dev` | unit tests: needles, EC (with the independent Reed-Solomon witness), meta.db, SigV4, credentials, paging rules, vouchers | nothing |
 | `python3 scripts/gen_commands_md.py --check target/debug/azctl` | [COMMANDS.md](COMMANDS.md) is current: every command the help lists has its section, each section's help block matches `--help` (exit 1 names the commands that changed; without `--check` it rewrites the file) | a built azctl |
 | `python3 -m unittest scripts/test_gen_commands_md.py` | the generator and its check against a stand-in azctl: the tree, the kept notes, a stale doc fails, a failing help stops it | Python |
+| `azctl test purchase [--quick]` | the whole purchase through the payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a returned debit, a chargeback, a refund, the books | a running environment |
+| `azctl test money` | declined cards and their reasons, a renewal at the locked price, refunds, a provider that hangs, a sanctioned country, the books recomputed from the journal | a running environment |
+| `azctl test contract` | the token server's contract with AzDrive's Buy storage: options and tiers per country and currency, sanctions, the method order | a running environment |
 | `azctl test e2e --processes` | AzDrive profile (14), metadata-repo profile incl. the 1,000-attempt CAS race (4), multipart (4), the token server (10: signup, refresh + reuse detection, checkout, blind tokens, vouchers, lockdown, restore, canary routing), `aws s3api` (2), `rclone` (1). `--only aws --only rclone` picks suites; `--no-up` uses a running environment; `--keep` leaves it up | `aws` and `rclone` in PATH for their suites |
-| `azctl test cli` | the block store's operator commands against the dev environment (`map`, `server`, `prices` and `finance` are not covered yet): exit code and a line of output each; then the machine mode (`--json`, docs/AZCTL-JSON.md): every read document parses with contract 1, the plans change nothing, a content report from notice to decision, a chargeback and a SEPA return from the webhook to the operator's action, an authority request from receipt to response, an admin token rotated through its node, a token-master rotation, the error kinds; the local environment for testing apps (`dev status --quick`, `dev up` / `dev down` plans and their confirmation, `dev keys`, a test drive created, used through its S3 key, revealed and deleted, `dev use-local` / `use-default` on a throwaway `AZLIN_CONFIG`) | nothing more |
+| `azctl test cli` | the operator commands against the dev environment, exit code and a line of output each (on stage 0, `cli-stage0`: `map`, `server`, `offsite`, `backup`, `prices`, `finance`); then the machine mode (`--json`, docs/AZCTL-JSON.md): every read document parses with contract 1, the plans change nothing, a content report from notice to decision, a chargeback and a SEPA return from the webhook to the operator's action, an authority request from receipt to response, an admin token rotated through its node, a token-master rotation, the error kinds; the local environment for testing apps (`dev status --quick`, `dev up` / `dev down` plans and their confirmation, `dev keys`, a test drive created, used through its S3 key, revealed and deleted, `dev use-local` / `use-default` on a throwaway `AZLIN_CONFIG`) | nothing more |
 | `azctl test chaos --store --processes --scenario <name>` | one scenario of the v1 store's catalogue (stage 0), with its expected outcome and events ([STORAGE-TESTS.md](STORAGE-TESTS.md) §3) | run each in a fresh environment |
-| `azctl test chaos --processes --quick` | the block store's quick scenarios (PLAN.md §16.4) under load, each ending with invariants I1-I9 (no lost write, no wrong bytes, linearizable CAS, node agreement, heals, availability, error codes, paging, bounded resources) | nothing more |
+| `azctl test chaos --processes --quick` | the block store's quick scenarios under load, each ending with invariants I1-I9 (no lost write, no wrong bytes, linearizable CAS, node agreement, heals, availability, error codes, paging, bounded resources) | nothing more |
 | `azctl test chaos --processes --scenario <name>` | one scenario; `--list` prints the catalogue with its one-line intent; `--fault-proxy` scenarios need the proxy (`partition-leader`, `latency`, `packet-loss`, `bandwidth`) | nothing more |
 | `azctl test chaos --processes --random --minutes 60 --seed S` | the nemesis: random faults for an hour; `--replay S` reruns a schedule | nothing more |
 | `azctl test chaos --vms` / `test e2e --vms` | the same suites with one QEMU VM per node (`dev up --vms`); `--no-dns` blocks the block's name to exercise failover layers 3-4 | `azctl build --kernels --images`, QEMU, ideally KVM |
@@ -76,7 +79,6 @@ The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vm
 | `azctl test warp --duration 5m` | MinIO's warp benchmark | `azctl build fetch --only warp` |
 | `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `examples/azcloud-api`) |
 | `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
-| `azctl test release v2` | signature and bytes of a published release against the local build, then the suites | a published release |
 
 ## Watching the storage grow on this computer
 
@@ -150,7 +152,7 @@ bad-config (a follower restarted on a node.toml cut in half and on one with anot
 (process mode: one node reaches Turso by a name only a fake DNS server on the loopback knows; its
 primary resolver is a black hole, so the fallback answers; then every resolver goes silent and sqld
 restarts, so the next connection takes the last good answer; then the node restarts and finds Turso
-through `dns-cache.json`; PLAN §4.8 "DNS").
+through `dns-cache.json`; D36).
 `master-rotation` needs an environment `dev up` by this azctl (the nodes' 30 s `[dev]
 generation_overlap_secs`); it waits out the overlap and checks that the old generation is refused.
 
@@ -159,6 +161,23 @@ to 12 MiB/s and 256 MiB total), applies the fault, undoes it, then `finish` chec
 block of a scenario says how many nodes were down, whether every operation had to succeed after retries,
 whether a page was expected and which error codes are acceptable. A failing invariant prints the ledger
 summary and the error histogram.
+
+## Stage 0 by hand
+
+After `azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12` (or `--preset stage0`):
+
+- `curl -sk -H "authorization: Bearer $(jq -r .nodes[0].admin_token dev/state/dev.json)"
+  https://127.0.0.1:9101/admin/status | jq .store_v1`: `map_epoch` 1, `placed` true, 12 `disks`, `meta.copies`
+  (no SSD in process mode: the log stays on the first data directory), `offsite.target` set.
+- `azctl --env dev map show`: epoch 1, one server, 12 disks In; `azctl --env dev check`: amber only for the NIC
+  speed and the node firewall, which process mode cannot have.
+- After the E2E suites: every object has placed chunks (`sqlite3
+  dev/state/nodes/n1/azlin-data0/meta/meta.db "select count(*), sum(epoch>0) from chunks"`: the two numbers
+  equal). On one node the suites' failover checks and the canary routing have nothing to fail over to.
+
+The faults (disks killed under load, a third disk and the off-site repair, a server rebuilt from the copy, the
+metadata SSD lost, a corrupt Raft log or snapshot, the Turso restore drill, the off-site lag and audit) are store
+chaos scenarios ([STORAGE-TESTS.md](STORAGE-TESTS.md) §3).
 
 ## Reading a failure
 

@@ -32,7 +32,7 @@ pub struct NodeToml {
     #[serde(default)]
     pub net: Vec<Net>,
     /// The resolvers: `init` writes them (with Quad9 and Cloudflare, three operators) into
-    /// `/etc/resolv.conf`, and they are s3d's primary tier (PLAN §4.8 "DNS"). An address, or
+    /// `/etc/resolv.conf`, and they are s3d's primary tier (D36). An address, or
     /// `ip:port` (s3d only). Empty: the DHCP lease's, else the public resolvers of `init`.
     #[serde(default)]
     pub dns: Vec<String>,
@@ -407,7 +407,7 @@ pub struct Dev {
     /// Seconds added to the node's clock (chaos: clock skew).
     #[serde(default)]
     pub clock_offset_secs: i64,
-    /// Poll interval for Turso in seconds (default 30, PLAN §4.6; `dev up` sets 2).
+    /// Poll interval for Turso in seconds (default 30; `dev up` sets 2).
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
     /// How old the control cache may be before writes are refused (default 24 h).

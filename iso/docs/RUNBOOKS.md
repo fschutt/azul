@@ -136,7 +136,7 @@ azctl secrets push token-server --env live                       # ISSUER_KEYS
 Without them the Worker keeps issuing with the newest earlier year's keys and logs "ISSUER_KEYS has
 no keys for <year>"; `azctl secrets status` shows whether the year is complete.
 
-## Rotating keys (§4.9, §7.2, §18.9)
+## Rotating keys (STATUS.md §4.4)
 
 ```sh
 azctl secrets status                                   # generations, what each node trusts, admin tokens, epochs
@@ -158,7 +158,7 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
   ones. A node that does not confirm keeps its old token, and so does the keychain (the run says which);
   run it again when the node answers. Without the current token only the hard reset below helps.
 - **Turso may have leaked:** after a master rotation, `secrets anchor --all`, so no node follows a
-  generation someone else vouched for with the old master (§18.9).
+  generation someone else vouched for with the old master.
 - **The admin tokens expire** after 90 days (ENTERPRISE27 B01). Every command that reaches a node
   rotates its token once a third of its life has passed; one that expired anyway (a node nobody
   looked at for two months) is renewed through the token master the next time azctl or AzCtl reaches
@@ -593,7 +593,7 @@ to this keychain's moderation key (`<env>/moderation-key`, made on first use), n
 clear; `azctl reports show <id>` opens it here. A second operator machine
 needs the same keychain entry `<env>/moderation-key`, copied from the first.
 
-## A hacked user (§18.6, §18.7)
+## A hacked user (D45)
 
 ```sh
 azctl incident drive <id>      # lockdowns, restores, member changes, revocations, token reuse, node events naming the bucket
@@ -603,7 +603,7 @@ azctl revoke <drive> [--member <m>]   # immediate cut-off; nodes poll revocation
 The user's own lockdown (`POST /v1/drives/{id}/lockdown`) revokes every other device's token family,
 freezes deletes for 24 h and lets the owner restore. `azctl incident drive` is the audit trail.
 
-## Chargebacks and SEPA returns (§18.2, §18.10)
+## Chargebacks and SEPA returns (D37, D50)
 
 ```sh
 azctl payments list                    # the reversals of the last 90 days, open ones first (--all: every kind)
@@ -615,7 +615,7 @@ azctl payments stop-mandate 9 --yes    # a repeat: no more period tokens for tha
 Payment events never name a drive (D37): there is no drive to lock. An unpaid drive turns read-only by
 itself when no period token arrives after the grace period. Refunds happen at the payment provider.
 
-## Authority requests (police, prosecutors, courts; §18.10)
+## Authority requests (police, prosecutors, courts; D50)
 
 ```sh
 azctl authority add --authority "LKA Berlin" --legal-basis "§ 100j StPO" --scope "d_x" --deadline 2026-10-20 [--gag-order]
@@ -624,7 +624,7 @@ azctl authority show 1                 # the request and what we hold for each i
 azctl authority respond 1 --decision "partially complied" --provided "tier, creation date, status of d_x" --dry-run
 ```
 
-Hand over only what exists: no names, email addresses, IP logs or payer-drive links are kept (§18.2), and
+Hand over only what exists: no names, email addresses, IP logs or payer-drive links are kept (D37), and
 contents are end-to-end encrypted. A gag order means the customer is not told. Early deletion happens only
 by court order, recorded here; azctl has no command that purges early. Not legal advice (D41).
 

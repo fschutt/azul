@@ -1142,7 +1142,7 @@ fn event_of(list: &Value, checkout: &str) -> Option<i64> {
         .max()
 }
 
-/// Chargebacks, SEPA returns and authority requests (PLAN.md §18.10): the commands from a reversal
+/// Chargebacks, SEPA returns and authority requests (D50): the commands from a reversal
 /// the dev provider's webhook records to the operator's actions, and a request from receipt to
 /// response.
 async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
@@ -1422,7 +1422,7 @@ async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
-/// The token master's generations and the nodes' admin tokens (PLAN.md §4.9, §7.2): what the nodes
+/// The token master's generations and the nodes' admin tokens (iso/STATUS.md §4.4): what the nodes
 /// trust, an admin token rotated through its node, a token-master rotation that takes effect at once.
 async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     let b1 = dev.block.clone();

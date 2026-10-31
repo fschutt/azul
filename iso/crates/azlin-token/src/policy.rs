@@ -33,7 +33,7 @@ pub const GRACE_SECS: i64 = crate::drives::READ_ONLY_GRACE_SECS;
 /// How long before the period ends the first notice shows.
 pub const ENDS_SOON_SECS: i64 = 7 * 86_400;
 /// How long after a ban's grace the nodes purge its bucket (the cancelled drives' rule,
-/// PLAN.md section 18.1): the time an operator has to lift a mistaken ban.
+/// D48): the time an operator has to lift a mistaken ban.
 pub const BAN_PURGE_SECS: i64 = 30 * 86_400;
 
 /// One notice of the policy, numbered in the order a drive meets them.

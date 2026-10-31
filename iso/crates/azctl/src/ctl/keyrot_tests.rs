@@ -1,4 +1,4 @@
-//! The pure parts of KEYROT16 (PLAN.md §4.9 "Generations", §7.2, §18.9, §18.10): token-master
+//! The pure parts of KEYROT16 (iso/STATUS.md §4.4 "Generations", D50): token-master
 //! generation states, the rotation plan, the admin-token rotation's decisions (never lose both
 //! tokens), payment events and authority requests. No Turso, no network.
 

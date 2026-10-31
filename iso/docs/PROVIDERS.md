@@ -50,7 +50,7 @@ The off-site copy is any WebDAV server: its target is the secrets repo's `<env>/
 `.password` (and `.roots` for a target under another CA than DigiCert), not a provider.
 
 Cloudflare (the Workers, the load balancer, the main zone) and Turso (the control database) are the
-platform the system runs on, named in the architecture (PLAN.md), not providers an operator adds.
+platform the system runs on, named in the architecture ([STATUS.md](../STATUS.md)), not providers an operator adds.
 
 **Only a type's module, its recorded answers, a drill that drives its own command line
 (`local/drills/providers/<type id>*`) and its section below name a provider.** Everything else speaks of "a

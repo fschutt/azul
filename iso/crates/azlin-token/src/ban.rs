@@ -3,7 +3,7 @@
 //! server then answers every refresh with read-only credentials that end with the grace at the
 //! latest, names the ban in the drive's status, refuses new members, keys and restores, and once
 //! the grace is over gives no credentials at all; its tick marks the bucket deleted then, so the
-//! cancelled drives' rule purges it 30 days later (PLAN.md §18.1). A ban whose MAC does not
+//! cancelled drives' rule purges it 30 days later (D48). A ban whose MAC does not
 //! verify is no ban: a database writer can neither ban a drive nor change a ban.
 
 use azlin_proto::control::{Bucket, Holds};
@@ -293,7 +293,7 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
                 .await
                 .map_err(db_err)?,
         );
-        // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
+        // the cancelled drives' rule (D48): the leader purges it 30 days after this
         let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
         // a ban lifted meanwhile: nothing written, nothing to do
         drives::change_bucket_with(svc, &bucket, &with, mark).await?;

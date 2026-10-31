@@ -739,7 +739,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 - `token_master.generation`: the generation of the keychain's master (null when there is none);
   `pending`: an unfinished rotation left the next master in the keychain (`<env>/token-master-next`;
   the next `secrets rotate token-master` finishes it).
-- `generations`: `master_generations` (PLAN.md §4.9), oldest first. `key_id`: the first 8 hex
+- `generations`: `master_generations` ([STATUS.md](../STATUS.md) §4.4), oldest first. `key_id`: the first 8 hex
   characters of SHA-256 of the generation's public key. `vouch_ok`: null for the root, else whether
   the vouch verifies under the previous generation's key. `retires_at`: the next generation's
   activation + 13 h (the nodes' default overlap), null for the newest. `state`: `active` (the
@@ -914,7 +914,7 @@ drops the live copy after a verified export: a move to the offline disk).
 
 ### `payments list [--all] [--kind <kind>] [--days 90]`
 
-Payment events (PLAN.md §18.10): by default the reversals (`sepa_return`, `chargeback`, `refund`) of
+Payment events (D50): by default the reversals (`sepa_return`, `chargeback`, `refund`) of
 the last `days` days, open ones first, then newest first; `--all` every kind (`paid`, `declined`
 too); `--kind` one kind. Never a drive: payer and drive are unlinkable (D37).
 
@@ -974,7 +974,7 @@ environment's cash key: the dev state's `token-cash-key`, else the secrets repo'
 
 ### `authority list [--all]`
 
-Authority requests (PLAN.md §18.10): the open ones (deadline first, then oldest first); `--all` the
+Authority requests (D50): the open ones (deadline first, then oldest first); `--all` the
 answered ones too (newest first after the open ones).
 
 ```json
