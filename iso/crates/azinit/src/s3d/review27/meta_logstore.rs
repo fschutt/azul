@@ -51,8 +51,9 @@ async fn r28_a_copy_that_failed_one_write_catches_up_without_a_restart() {
     raw(&m).execute_batch("drop trigger r28_hiccup").unwrap();
     let st = log.status();
     assert_eq!(
-        st["copies"][1]["failed"], true,
-        "the mirror is left out after its failed write: {st}"
+        st.get(1).map(|c| c.failed),
+        Some(true),
+        "the mirror is left out after its failed write: {st:?}"
     );
     // the SSD takes a vote and acknowledged entries meanwhile
     log.set_kv("vote", b"term 9").unwrap();
@@ -67,9 +68,10 @@ async fn r28_a_copy_that_failed_one_write_catches_up_without_a_restart() {
     }
     let st = log.status();
     assert_eq!(
-        st["copies"][1]["failed"], false,
+        st.get(1).map(|c| c.failed),
+        Some(false),
         "R28: the mirror is still left out 30 s after its one failed write, while its device \
-         works again: {st}"
+         works again: {st:?}"
     );
     assert_eq!(
         mirror_last(&m),

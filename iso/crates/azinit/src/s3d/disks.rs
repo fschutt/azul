@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::raft::{Locator, RaftRequest};
-use serde::Serialize;
 
 use super::Node;
 

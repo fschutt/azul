@@ -476,9 +476,13 @@ async fn a_slow_draining_disk_moves_strays_of_many_groups_at_once() {
         (held, 0),
         "every stray moved in one pass: {pushed:?}"
     );
-    let ios = s.store.faults().status()["disks"]["azlin-data3"]["ios"]
-        .as_u64()
-        .unwrap_or(0);
+    let ios = s
+        .store
+        .faults()
+        .status()
+        .disks
+        .get("azlin-data3")
+        .map_or(0, |d| d.ios);
     // one read per stray, and the dropped copies in shared writer batches (serial, each stray
     // cost a read and a write: 2 x held); the pass's own time says little on a busy machine
     assert!(

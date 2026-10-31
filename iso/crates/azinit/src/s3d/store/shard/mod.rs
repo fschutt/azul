@@ -40,7 +40,7 @@ use ed25519_dalek::SigningKey;
 use tokio::sync::{oneshot, Semaphore};
 
 use self::index::{Entry, Index, IndexConfig, VolumeRow};
-use self::reader::{range_plan, Check, ReadConfig, ReadError, ReadStats, Reader};
+use self::reader::{range_plan, Check, ReadConfig, ReadError, Reader};
 use self::writer::{DiskStatus, Job, WriterState};
 use crate::s3d::store::faults::Faults;
 use crate::util::ioclass::IoClass;

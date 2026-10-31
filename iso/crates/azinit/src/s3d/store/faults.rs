@@ -173,7 +173,7 @@ impl Live {
             }
         }
         if let Some(rule) = self.fault.write_eio.clone() {
-            if eio_hits(rule, path, offset, len64) || self.roll(rule.per_million) {
+            if eio_hits(&rule, path, offset, len64) || self.roll(rule.per_million) {
                 return WritePlan::Fail(eio());
             }
         }
@@ -485,7 +485,7 @@ impl Faults {
                 Some(eio())
             } else {
                 let rule = l.fault.read_eio.clone()?;
-                (eio_hits(rule, path, offset, len) || l.roll(rule.per_million)).then(eio)
+                (eio_hits(&rule, path, offset, len) || l.roll(rule.per_million)).then(eio)
             };
             if failed.is_some() {
                 l.failed_reads = l.failed_reads.saturating_add(1);

@@ -779,5 +779,8 @@ fn the_ios_a_disk_s_faults_failed_are_counted() {
     assert!(faults.write_at("d0", &path, &f, 8192, &[1u8; 10]).is_err());
     assert!(faults.write_at("d0", &path, &f, 0, &[1u8; 10]).is_ok());
     assert_eq!(faults.failed_ios("d0"), (1, 1));
-    assert_eq!(faults.status()["disks"]["d0"]["failed_writes"], 1);
+    assert_eq!(
+        faults.status().disks.get("d0").map(|d| d.failed_writes),
+        Some(1)
+    );
 }

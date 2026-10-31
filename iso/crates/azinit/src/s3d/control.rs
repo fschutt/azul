@@ -29,7 +29,6 @@ use azlin_proto::master::{self, AccessKeyFields, GenerationRow, Pin, Trust};
 use azlin_proto::outcome::Read;
 use azlin_proto::rowsig::{self, Sticky};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::util::http::ControlClient;
 use crate::util::now;
