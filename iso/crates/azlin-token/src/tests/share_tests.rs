@@ -306,3 +306,108 @@ fn a_cap_comes_off_the_quota_but_never_to_no_quota() {
     assert!(crate::shares::prefix_ok("a/b/").is_ok());
     assert!(crate::shares::prefix_ok("/abs/").is_err());
 }
+
+/// The fixture's drive `d_x` with its status set to `status`.
+fn me_as(status: &str) -> Answers {
+    let mut a = me(10_000);
+    for (needle, found) in a.iter_mut() {
+        if *needle == "from drives d" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "status" {
+                    *v = json!(status);
+                }
+            }
+        }
+    }
+    a
+}
+
+/// TESTREVIEW27 (share_tests.rs:248): every call came from the owner or the grantee. A drive
+/// outside the share can neither accept it, end it nor mint its credentials, and changes
+/// nothing; a share not live (pending, revoked) mints nothing; a read-only share, or a grantee
+/// whose own drive is read-only, gets read-only credentials.
+#[test]
+fn a_drive_outside_the_share_can_neither_accept_end_nor_mint_it() {
+    // d_y shared with d_z; d_x (the caller's drive) is neither
+    let other = grant("d_y", "d_z", true);
+    let outside = || {
+        let a = with(
+            me(10_000),
+            "from share_grants where id",
+            vec![grant_row(&other)],
+        );
+        scripted_sent(with(a, PEER, vec![peer()]))
+    };
+    for (method, path, status, error) in [
+        (
+            "POST",
+            "/v1/drives/d_x/shares/s_1/accept",
+            404,
+            "no_such_share",
+        ),
+        ("DELETE", "/v1/drives/d_x/shares/s_1", 404, "no_such_share"),
+        (
+            "POST",
+            "/v1/drives/d_x/shares/s_1/credentials",
+            403,
+            "share_not_live",
+        ),
+    ] {
+        let (svc, seen, sent) = outside();
+        let r = ready(svc.handle(call(method, path, "{}"), T));
+        assert_eq!(
+            (r.status, body_of(&r)["error"].as_str()),
+            (status, Some(error)),
+            "{method} {path}: {}",
+            body_of(&r)
+        );
+        let touched: Vec<String> = writes(&seen)
+            .into_iter()
+            .filter(|w| {
+                ["share_grants", "revocations", "lockdown_log", "buckets"]
+                    .iter()
+                    .any(|t| w.contains(t))
+            })
+            .collect();
+        assert!(touched.is_empty(), "{method} {path}: {touched:?}");
+        assert!(sent_stmt(&sent, "insert into revocations").is_none());
+        assert!(body_of(&r)["credentials"].is_null());
+    }
+    // the grantee's own share, pending or revoked: no credentials, and it is named
+    let mut revoked = grant("d_y", "d_x", true);
+    revoked.revoked_at = Some(T - 60);
+    for g in [grant("d_y", "d_x", false), revoked] {
+        let a = with(
+            me(10_000),
+            "from share_grants where id",
+            vec![grant_row(&g)],
+        );
+        let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+        let r = ready(svc.handle(
+            call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
+            T,
+        ));
+        assert_eq!(
+            (r.status, body_of(&r)["error"].as_str()),
+            (403, Some("share_not_live")),
+            "{g:?}"
+        );
+    }
+    // a read-only share, and a read-write share while the grantee's drive is read-only: Ro
+    let mut ro = grant("d_y", "d_x", true);
+    ro.perms = "ro".into();
+    for (g, mine) in [
+        (ro, me(10_000)),
+        (grant("d_y", "d_x", true), me_as("read_only")),
+    ] {
+        let a = with(mine, "from share_grants where id", vec![grant_row(&g)]);
+        let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+        let r = ready(svc.handle(
+            call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
+            T,
+        ));
+        let out = body_of(&r);
+        assert_eq!(r.status, 200, "{out}");
+        assert_eq!(principal_of(&out["credentials"]).perms, Perms::Ro, "{g:?}");
+    }
+}
