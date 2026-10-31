@@ -9,6 +9,7 @@ use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::node_toml::{Dev, Ports, Tls};
 use azlin_proto::s3req::S3Client;
+use azlin_proto::units::{ByteSize, PartPlan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -2185,9 +2186,22 @@ pub fn freeze_secs(env: &str) -> u64 {
     }
 }
 
-/// Objects up to this size are copied in one request; bigger ones as a multipart of such parts
-/// (the mover's memory).
-const MOVE_PART: u64 = 64 * 1024 * 1024;
+/// Objects up to this size are copied in one request; bigger ones as a multipart of parts of
+/// this size, larger ones past 625 GiB ([`part_plan`]). One part is the mover's memory.
+const MOVE_PART: ByteSize = ByteSize::mib(64);
+
+/// The parts a multipart copy of an object of `size` bytes is sent in: `preferred` bytes each
+/// while that keeps to S3's 10,000 parts, larger past it (ARCH27 K8-4: a fixed 64 MiB part made
+/// an object over 625 GiB need part 10,001, so its bucket could never move and an archive holding
+/// it could never be imported). An object past 5 TiB has none.
+pub fn part_plan(key: &str, size: ByteSize, preferred: ByteSize) -> anyhow::Result<PartPlan> {
+    PartPlan::s3(size, preferred).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{key:?}: {} is past the largest object S3 takes in parts (5 TiB)",
+            size.iec()
+        )
+    })
+}
 /// Copy passes while the source stays writable; a pass that changes at most
 /// [`MOVE_SMALL_DELTA`] objects lets the final, frozen pass begin.
 const MOVE_MAX_PASSES: usize = 6;
@@ -2302,7 +2316,7 @@ async fn copy_object(
 ) -> anyhow::Result<Copied> {
     use super::testing::{header, send};
     let now = azinit::util::now;
-    if o.size <= MOVE_PART {
+    if ByteSize::new(o.size) <= MOVE_PART {
         let (st, h, data) = send(http, src.get_object(now(), &o.key, None, vec![])).await?;
         if st == 404 {
             return Ok(Copied::Gone);
@@ -2332,7 +2346,8 @@ async fn copy_object(
         );
         return Ok(Copied::Bytes(len));
     }
-    // a big object: its headers, then 64 MiB ranges of this one version (If-Match) as parts
+    // a big object: its headers, then ranges of this one version (If-Match) as parts
+    let plan = part_plan(&o.key, ByteSize::new(o.size), MOVE_PART)?;
     let (hst, h, _) = send(http, src.head_object(now(), &o.key)).await?;
     if hst == 404 {
         return Ok(Copied::Gone);
@@ -2366,9 +2381,12 @@ async fn copy_object(
         .ok_or_else(|| anyhow::anyhow!("{}: no UploadId", o.key))?;
     let parts: anyhow::Result<Result<Vec<(u32, String)>, Copied>> = async {
         let mut parts = Vec::new();
-        let (mut off, mut n) = (0u64, 1u32);
-        while off < o.size {
-            let end = (off + MOVE_PART).min(o.size) - 1;
+        for i in 0..plan.parts {
+            let Some((start, len)) = plan.range(i) else {
+                break;
+            };
+            let (off, n) = (start.get(), i + 1);
+            let end = off.saturating_add(len.get()).saturating_sub(1);
             let same = vec![("if-match".to_string(), version.clone())];
             let get = src.get_object(now(), &o.key, Some((off, Some(end))), same);
             let (gst, _, data) = send(http, get).await?;
@@ -2403,8 +2421,6 @@ async fn copy_object(
                     .trim_matches('"')
                     .to_string(),
             ));
-            off = end + 1;
-            n += 1;
         }
         Ok(Ok(parts))
     }

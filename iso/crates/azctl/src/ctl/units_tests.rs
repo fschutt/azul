@@ -64,3 +64,35 @@ fn k8_6_a_day_count_past_100_years_is_refused_when_the_command_is_read() {
     let shown = format!("{:?}", cli.map(|c| c.cmd));
     assert!(shown.contains(&format!("{:?}", Days::new(14))), "{shown}");
 }
+
+/// K8-4: a bucket move and an archive import sent a big object in fixed 64 MiB parts, while S3
+/// takes at most 10,000: an object over 625 GiB needed part 10,001, so its bucket could never move
+/// and an archive holding it could never be imported. The part grows with the object now, and the
+/// parts still cover it exactly.
+#[test]
+fn k8_4_a_move_or_an_import_of_an_object_over_625_gib_keeps_to_10000_parts() {
+    let gib = 1u64 << 30;
+    let old_parts = |size: u64| size.div_ceil(64 << 20);
+    assert_eq!(old_parts(625 * gib + 1), 10_001, "the old loop's last part");
+    for size in [
+        (64 << 20) + 1,
+        625 * gib,
+        625 * gib + 1,
+        1024 * gib,
+        5 * 1024 * gib,
+    ] {
+        let plan = super::fleet::part_plan("k", ByteSize::new(size), super::archive::PART)
+            .unwrap_or_else(|e| panic!("{size}: {e}"));
+        assert!(plan.parts <= 10_000, "{size}: {plan:?}");
+        assert!(plan.part >= super::archive::PART, "{plan:?}");
+        let covered: u64 = (0..plan.parts)
+            .filter_map(|i| plan.range(i))
+            .map(|(_, len)| len.get())
+            .sum();
+        assert_eq!(covered, size, "{plan:?}");
+    }
+    assert!(
+        super::fleet::part_plan("k", ByteSize::new(5 * 1024 * gib + 1), super::archive::PART)
+            .is_err()
+    );
+}

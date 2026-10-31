@@ -34,6 +34,7 @@ use azlin_proto::hrana::Row;
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use azlin_proto::s3req::{parse_list_v2, xml_text, ListedObject, S3Client};
+use azlin_proto::units::{deadline_for, ByteSize, PartPlan, Secs, Throughput};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -51,9 +52,9 @@ pub const MANIFEST: &str = "manifest.json";
 pub const SUMMARY: &str = "summary.json";
 pub const CONTROL: &str = "control.json";
 pub const README: &str = "README.txt";
-/// Objects up to this size are copied in one request, bigger ones in parts of it: the memory
-/// one transfer holds.
-pub const PART: u64 = 64 * 1024 * 1024;
+/// Objects up to this size are copied in one request, bigger ones in ranges and parts of it
+/// (larger parts past 625 GiB, [`super::fleet::part_plan`]): the memory one transfer holds.
+pub const PART: ByteSize = ByteSize::mib(64);
 /// Operator credentials are made again after this long (they last longer).
 const CREDS_FOR_SECS: i64 = 3600;
 
@@ -808,9 +809,13 @@ pub fn review_text(d: &ReviewDoc) -> String {
 
 // ---- talking to the block ----------------------------------------------------------------------
 
-/// The HTTP client of a transfer: long enough for a part of [`PART`] on a slow line.
+/// The HTTP client of a transfer: long enough for the largest part a plan makes (an object of
+/// 5 TiB: 525 MiB parts, [`super::fleet::part_plan`]) on a line of 100 KiB/s, the rate the old
+/// limit of 600 s allowed a [`PART`].
 fn http() -> reqwest::Client {
-    azinit::util::http::build_client(Duration::from_secs(600))
+    let largest = PartPlan::s3(ByteSize::tib(5), PART).map_or(PART, |p| p.part);
+    let limit = deadline_for(largest, Throughput::kib_per_sec(100), Secs::mins(1));
+    azinit::util::http::build_client(limit.to_duration())
 }
 
 /// An operator's S3 client of the drive's bucket (the nodes serve a locked bucket to it alone),
@@ -890,7 +895,7 @@ async fn download(
     o: &ListedObject,
     w: &mut ObjectWriter,
 ) -> anyhow::Result<(String, Vec<(String, String)>)> {
-    if o.size <= PART {
+    if ByteSize::new(o.size) <= PART {
         let (st, h, data) = send(http, b.get()?.get_object(now(), &o.key, None, vec![])).await?;
         anyhow::ensure!(st == 200, "{:?}: GET answered {st}", o.key);
         w.write(&data)?;
@@ -901,7 +906,7 @@ async fn download(
     let version = header(&h, "etag").unwrap_or("").to_string();
     let mut off = 0u64;
     while off < o.size {
-        let end = (off + PART).min(o.size) - 1;
+        let end = off.saturating_add(PART.get()).min(o.size) - 1;
         let same = vec![("if-match".to_string(), version.clone())];
         let get = b
             .get()?
@@ -945,7 +950,7 @@ async fn upload(
     path: &Path,
 ) -> anyhow::Result<()> {
     let mut extra = o.headers.clone();
-    if o.size <= PART {
+    if ByteSize::new(o.size) <= PART {
         let data = read_range(path, 0, o.size)?;
         if data.is_empty() && !o.content_type.is_empty() {
             extra.push(("content-type".into(), o.content_type.clone()));
@@ -965,6 +970,7 @@ async fn upload(
         );
         return Ok(());
     }
+    let plan = super::fleet::part_plan(&o.key, ByteSize::new(o.size), PART)?;
     if !o.content_type.is_empty() {
         extra.push(("content-type".into(), o.content_type.clone()));
     }
@@ -990,16 +996,16 @@ async fn upload(
         .ok_or_else(|| anyhow::anyhow!("{:?}: no UploadId", o.key))?;
     let parts: anyhow::Result<Vec<(u32, String)>> = async {
         let mut parts = Vec::new();
-        let (mut off, mut n) = (0u64, 1u32);
-        while off < o.size {
-            let len = PART.min(o.size - off);
-            let data = read_range(path, off, len)?;
+        for i in 0..plan.parts {
+            let Some((off, len)) = plan.range(i) else {
+                break;
+            };
+            let n = i + 1;
+            let data = read_range(path, off.get(), len.get())?;
             let put = b.get()?.upload_part(now(), &o.key, &upload_id, n, data);
             let (st, h, _) = send(http, put).await?;
             anyhow::ensure!(st == 200, "{:?}: part {n} answered {st}", o.key);
             parts.push((n, header(&h, "etag").unwrap_or("").to_string()));
-            off += len;
-            n += 1;
         }
         Ok(parts)
     }
@@ -1033,7 +1039,8 @@ async fn read_back(
     let mut size = 0u64;
     let mut off = 0u64;
     while off < o.size || (o.size == 0 && off == 0) {
-        let range = (o.size > 0).then(|| (off, Some((off + PART).min(o.size) - 1)));
+        let range =
+            (o.size > 0).then(|| (off, Some(off.saturating_add(PART.get()).min(o.size) - 1)));
         let (st, _, data) = send(http, b.get()?.get_object(now(), &o.key, range, vec![])).await?;
         anyhow::ensure!(
             st == 200 || st == 206,
