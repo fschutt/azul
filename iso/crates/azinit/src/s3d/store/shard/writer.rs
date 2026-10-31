@@ -573,7 +573,7 @@ fn append(
             }
             // the server is short of file descriptors or memory: the disk is fine, the next
             // put tries again
-            Err(e) if super::short_of_resources(&e) => {
+            Err(e) if crate::util::ioclass::IoClass::of(&e).is_shortage() => {
                 return Err(Appended::Busy(format!("new volume v{number:08x}: {e}")))
             }
             Err(e) => return Err(Appended::Failed(format!("new volume v{number:08x}: {e}"))),

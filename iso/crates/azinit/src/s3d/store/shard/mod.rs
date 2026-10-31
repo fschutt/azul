@@ -43,6 +43,7 @@ use self::index::{Entry, Index, IndexConfig, VolumeRow};
 use self::reader::{range_plan, Check, ReadConfig, ReadError, ReadStats, Reader};
 use self::writer::{DiskStatus, Job, WriterState};
 use crate::s3d::store::faults::Faults;
+use crate::util::ioclass::IoClass;
 
 /// The file in a disk's shard directory that holds the disk's map id.
 pub const DISK_ID_FILE: &str = "DISK";
@@ -71,31 +72,13 @@ const PROBE_PAUSE: Duration = Duration::from_millis(500);
 /// with read errors is the disk monitor's to drain while it serves; a dead one fails every read,
 /// and a disk that is gone or hangs is failed at the first probe.
 pub const PROBE_STREAK: u32 = 3;
-/// A read error, the same number on Linux and macOS.
-const EIO: i32 = 5;
-/// The process (EMFILE) or the system (ENFILE) has no file descriptor left: the same numbers on
-/// Linux and macOS.
-const EMFILE: i32 = 24;
-const ENFILE: i32 = 23;
-
-/// Whether `e` says the server ran short (file descriptors, memory) or asks to try again, not
-/// that the disk is bad: a probe, a read or a new volume that meets it is tried again later, and
-/// the disk is neither failed nor counted against. A brief fd shortage under many connections
-/// once failed every disk of the server.
-pub(crate) fn short_of_resources(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(EMFILE | ENFILE))
-        || matches!(
-            e.kind(),
-            io::ErrorKind::OutOfMemory | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
-}
 
 /// How a liveness probe's reads failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Miss {
     /// Every failed read was a read error (EIO): counted toward [`PROBE_STREAK`].
     ReadErrors,
-    /// Every failed read met a shortage of the server's ([`short_of_resources`]): not the disk's
+    /// Every failed read met a shortage of the server's ([`IoClass::Shortage`]): not the disk's
     /// fault, nothing is counted.
     Short,
     /// Anything else (the disk is gone, its id file vanished, it did not answer): fails it.
@@ -484,9 +467,9 @@ impl ShardDisk {
                     }
                     Err(e) => {
                         // a shortage of the server's next to read errors counts as neither
-                        let lacking = short_of_resources(&e);
-                        read_errors &= lacking || e.raw_os_error() == Some(EIO);
-                        short &= lacking;
+                        let class = IoClass::of(&e);
+                        read_errors &= matches!(class, IoClass::Shortage | IoClass::Media);
+                        short &= class.is_shortage();
                         last = format!("{}: {e}", path.display());
                     }
                 }

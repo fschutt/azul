@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::disklife::health::{DiskHealth, TestKind, HEALTH_MAX_BYTES};
 
+use azlin_proto::outcome::Read;
+
 use super::platform::Platform;
 use super::repair::Smart;
 
@@ -195,10 +197,15 @@ impl HealthFiles {
         self.process_mode
     }
 
-    /// The newest reading of the disk mounted at `data_dir`: None while there is none yet (init
-    /// has not read it, or a process-mode directory without a fake). An unreadable, oversized or
-    /// broken file is an error the caller reports.
-    pub fn read(&self, data_dir: &Path) -> Result<Option<DiskHealth>, String> {
+    /// The newest reading of the disk mounted at `data_dir`: absent while there is none yet
+    /// (init has not read it, or a process-mode directory without a fake). An unreadable,
+    /// oversized or broken file is failed, never absent (K5-9: read as "no reading", a broken
+    /// file skipped the SMR, TRIM, self-test and predicted-failure refusals at admission).
+    pub fn read(&self, data_dir: &Path) -> Read<DiskHealth> {
+        Read::lookup(self.read_file(data_dir))
+    }
+
+    fn read_file(&self, data_dir: &Path) -> Result<Option<DiskHealth>, String> {
         let label = data_dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

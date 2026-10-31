@@ -39,6 +39,7 @@ use azlin_proto::disklife::burnin::{
 use azlin_proto::disklife::health::{DiskHealth, TestKind, TestOutcome};
 use azlin_proto::inventory::{BurnInRecord, BurnInResult};
 use azlin_proto::keys::Seed;
+use azlin_proto::outcome::Read;
 use serde::{Deserialize, Serialize};
 
 use super::health::{HealthFiles, HealthRequest};
@@ -575,7 +576,15 @@ impl Job {
     fn fresh_reading(&self) -> Option<DiskHealth> {
         let health = &self.owner.health;
         if health.process_mode() {
-            return health.read(&self.disk.dir).ok().flatten();
+            return match health.read(&self.disk.dir) {
+                Read::Found(h) => Some(h),
+                Read::Absent => None,
+                // no reading: the run fails or goes without, as for a reading that never came
+                Read::Failed(e) => {
+                    log::warn!(target: "azlin::burnin", "{}: {e}", self.disk.label);
+                    None
+                }
+            };
         }
         let asked = now();
         self.request(HealthRequest::ReadNow {
@@ -585,9 +594,9 @@ impl Job {
         let step = self.owner.cfg.poll.min(Duration::from_millis(500));
         loop {
             match health.read(&self.disk.dir) {
-                Ok(Some(h)) if h.at >= asked => return Some(h),
-                Ok(_) => {}
-                Err(e) => {
+                Read::Found(h) if h.at >= asked => return Some(h),
+                Read::Found(_) | Read::Absent => {}
+                Read::Failed(e) => {
                     log::warn!(target: "azlin::burnin", "{}: {e}", self.disk.label);
                 }
             }

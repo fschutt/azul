@@ -43,6 +43,7 @@ use azlin_proto::disklife::monitor::{
 use azlin_proto::disklife::{lifecycle, DiskRow, LifeFacts, Lifecycle, SignedRow};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::inventory::{BurnInResult, InvDisk};
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::{ClusterMap, DiskState};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -843,6 +844,23 @@ pub async fn start_burnin(
     }
 }
 
+/// The health reading a burn-in's admission judges the disk with (K5-9): none while init has not
+/// read it yet; a reading that does not read refuses the start (503). Read as "no reading", a
+/// broken file skipped the SMR, TRIM, self-test and predicted-failure refusals.
+pub(crate) fn admission_reading(
+    label: &str,
+    read: Read<DiskHealth>,
+) -> Result<Option<DiskHealth>, (u16, String)> {
+    match read {
+        Read::Found(h) => Ok(Some(h)),
+        Read::Absent => Ok(None),
+        Read::Failed(e) => Err((
+            503,
+            format!("{label}: the disk's health reading does not read ({e}); burn-in refused until it does"),
+        )),
+    }
+}
+
 /// The burn-in of the data disk `req` names (not a blank one).
 async fn burnin_data_disk(
     node: &Arc<Node>,
@@ -856,7 +874,7 @@ async fn burnin_data_disk(
         .ok_or((404, format!("no data disk {:?} on this node", req.disk)))?
         .clone();
     let map = in_map(node, &d.tag);
-    let health = HealthFiles::detect().read(&d.dir).ok().flatten();
+    let health = admission_reading(&d.label, HealthFiles::detect().read(&d.dir))?;
     let facts = StartFacts {
         map_state: map.map(|m| m.1),
         live: stored_bytes(&DiskSide::of(node), &d, map).await,
@@ -1014,8 +1032,10 @@ fn read_raw(
     store_reads: Option<ReadStats>,
 ) -> Raw {
     let health = match HealthFiles::detect().read(&d.dir) {
-        Ok(h) => h,
-        Err(e) => {
+        Read::Found(h) => Some(h),
+        Read::Absent => None,
+        // the monitor goes on with what else it reads; the reason is in the log
+        Read::Failed(e) => {
             log::warn!(target: "azlin::disk", "{}: {e}", d.label);
             None
         }

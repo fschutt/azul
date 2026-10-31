@@ -427,9 +427,23 @@ fn handle_requests_in(
 /// that shut down under a pulled or dead disk answers every access with EIO, and its mount stays
 /// until someone unmounts it.
 fn mount_answers(target: &str) -> bool {
-    match std::fs::read_dir(target) {
-        Ok(mut entries) => entries.next().is_none_or(|e| e.is_ok()),
-        Err(_) => false,
+    let listed = std::fs::read_dir(target)
+        .and_then(|mut entries| entries.next().transpose())
+        .map(|_| ());
+    listing_answers(listed)
+}
+
+/// Whether a listing's outcome says the file system answers (K5-8, [`IoClass`]): a listing that
+/// worked does; a media error (a shut-down XFS answers EIO) or anything that says the file system
+/// is gone does not. A shortage of PID 1's own (EMFILE, ENFILE, ENOMEM) says nothing about the
+/// disk: it answers, and the live disk stays mounted (read as "no longer answers", it was lazily
+/// unmounted under s3d).
+///
+/// [`IoClass`]: crate::util::ioclass::IoClass
+fn listing_answers(listed: std::io::Result<()>) -> bool {
+    match listed {
+        Ok(()) => true,
+        Err(e) => crate::util::ioclass::IoClass::of(&e).is_shortage(),
     }
 }
 
@@ -592,6 +606,31 @@ mod tests {
         assert_eq!(failed, None);
         let hung = mount_meta_at(at, &two[..1], 0, |_, _| None::<Result<(), String>>);
         assert_eq!(hung, None);
+    }
+
+    /// K5-8: a rescan lets go of a data mount only when its file system says it is gone. PID 1
+    /// out of file descriptors or memory (EMFILE, ENFILE, ENOMEM) is no answer about the disk:
+    /// before the fix any listing error read as "no longer answers" and the live disk was lazily
+    /// unmounted under s3d.
+    #[test]
+    fn k5_8_a_shortage_of_pid_1_is_no_dead_file_system() {
+        let os = std::io::Error::from_raw_os_error;
+        assert!(listing_answers(Ok(())), "setup: a listing that works");
+        for (errno, what) in [(24, "EMFILE"), (23, "ENFILE"), (12, "ENOMEM")] {
+            assert!(
+                listing_answers(Err(os(errno))),
+                "K5-8: {what} lets go of a live disk"
+            );
+        }
+        assert!(!listing_answers(Err(os(5))), "EIO: a shut-down XFS, let go");
+        assert!(
+            !listing_answers(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            "gone: let go"
+        );
+        // a real listing of a directory that is there answers
+        let d = tempfile::tempdir().unwrap();
+        assert!(mount_answers(&d.path().display().to_string()));
+        assert!(!mount_answers("/nonexistent-azlin-k5-8"));
     }
 
     fn slow(dev: &str) -> Option<String> {

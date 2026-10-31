@@ -550,7 +550,7 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
         }
         // the server short of file descriptors or memory: not the disk's error, and not
         // counted toward its health (the disk monitor's drain advice); the read is busy
-        Err(e) if super::short_of_resources(&e) => {
+        Err(e) if crate::util::ioclass::IoClass::of(&e).is_shortage() => {
             log::warn!(target: "azlin::disk", "{}: reads wait for the server: {e}", shared.label);
             for p in run {
                 // as below

@@ -87,22 +87,28 @@ fn the_reading_of_a_data_directory_is_inits_file_named_after_its_label() {
     let req = tempfile::tempdir().unwrap();
     let files = HealthFiles::at(health.path(), req.path());
     let data = Path::new("/data/azlin-data3");
-    assert_eq!(files.read(data), Ok(None), "init has not read it yet");
+    assert_eq!(files.read(data), Read::Absent, "init has not read it yet");
     let r = reading("azlin-data3");
     std::fs::write(
         health.path().join("azlin-data3.json"),
         serde_json::to_vec(&r).unwrap(),
     )
     .unwrap();
-    assert_eq!(files.read(data), Ok(Some(r)));
+    assert_eq!(files.read(data), Read::Found(r));
     std::fs::write(health.path().join("azlin-data3.json"), b"{broken").unwrap();
-    assert!(files.read(data).is_err());
+    assert!(
+        files.read(data).is_failed(),
+        "K5-9: a broken reading is no reading"
+    );
     std::fs::write(
         health.path().join("azlin-data3.json"),
         vec![b' '; HEALTH_MAX_BYTES + 1],
     )
     .unwrap();
-    assert!(files.read(data).is_err(), "an oversized file is not parsed");
+    assert!(
+        files.read(data).is_failed(),
+        "an oversized file is not parsed"
+    );
 }
 
 #[test]
@@ -123,10 +129,10 @@ fn a_request_is_a_file_in_inits_directory_and_process_mode_has_none() {
 fn a_process_mode_directory_reads_its_fake_reading() {
     let dir = tempfile::tempdir().unwrap();
     let files = HealthFiles::process();
-    assert_eq!(files.read(dir.path()), Ok(None));
+    assert_eq!(files.read(dir.path()), Read::Absent);
     let r = reading("whatever");
     std::fs::write(dir.path().join(FAKE_FILE), serde_json::to_vec(&r).unwrap()).unwrap();
-    let got = files.read(dir.path()).unwrap().unwrap();
+    let got = files.read(dir.path()).required("the fake").unwrap();
     assert_eq!(got.smart, r.smart);
     assert_eq!(
         got.label,

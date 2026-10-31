@@ -740,3 +740,31 @@ async fn round2_the_count_and_the_wipe_of_a_disk_holding_the_metadata_group() {
         stored_bytes(&no_map, &d0, None).await + 1
     );
 }
+
+/// K5-9: a health reading that exists but does not read refuses the burn-in's start. Before the
+/// fix `read(..).ok().flatten()` made it "no reading", and the admission skipped its SMR, TRIM,
+/// self-test and predicted-failure refusals.
+#[test]
+fn k5_9_a_broken_health_reading_refuses_the_burn_in_instead_of_skipping_its_checks() {
+    use crate::s3d::health::HealthFiles;
+    let health = tempfile::tempdir().unwrap();
+    let req = tempfile::tempdir().unwrap();
+    let files = HealthFiles::at(health.path(), req.path());
+    let data = std::path::Path::new("/data/azlin-data3");
+    assert_eq!(
+        admission_reading("azlin-data3", files.read(data)),
+        Ok(None),
+        "setup: no reading yet is no reading"
+    );
+    std::fs::write(health.path().join("azlin-data3.json"), b"{broken").unwrap();
+    let read = files.read(data);
+    assert!(
+        read.is_failed(),
+        "setup: the broken file fails (the fault fired)"
+    );
+    let r = admission_reading("azlin-data3", read);
+    assert!(
+        matches!(&r, Err((503, why)) if why.contains("does not read")),
+        "K5-9: a broken reading was taken as none: {r:?}"
+    );
+}

@@ -29,6 +29,8 @@ use azlin_proto::inventory::{
     MAX_INV_NICS,
 };
 
+use azlin_proto::outcome::Read;
+
 use super::Node;
 use crate::util::now;
 
@@ -91,8 +93,10 @@ pub(crate) fn is_raid_volume(model: &str) -> bool {
 fn smart_of(data_dir: Option<&Path>) -> Option<SmartSummary> {
     let dir = data_dir?;
     match super::health::HealthFiles::detect().read(dir) {
-        Ok(h) => h.map(|h| h.smart).filter(|s| s.readable),
-        Err(e) => {
+        Read::Found(h) => Some(h.smart).filter(|s| s.readable),
+        Read::Absent => None,
+        // the inventory's SMART summary: shown as unreadable, the reason in the log
+        Read::Failed(e) => {
             log::warn!(target: "azlin::inventory", "{e}");
             None
         }

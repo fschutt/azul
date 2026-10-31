@@ -1142,8 +1142,10 @@ pub struct Smart {
 pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
     // init reads the disk (s3d may not talk to its firmware) and leaves the reading for us
     match super::health::HealthFiles::detect().read(dir) {
-        Ok(h) => super::health::to_smart(h.as_ref()),
-        Err(e) => {
+        Read::Found(h) => super::health::to_smart(Some(&h)),
+        Read::Absent => super::health::to_smart(None),
+        // the heartbeat's disk row: shown as no reading, the reason in the log
+        Read::Failed(e) => {
             log::warn!(target: "azlin::disk_health", "{e}");
             super::health::to_smart(None)
         }
