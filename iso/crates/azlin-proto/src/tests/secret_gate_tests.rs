@@ -321,6 +321,7 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
         "secret_key",
     ),
     ("iso/crates/azctl/src/ctl/mod.rs", "NodeCmd::Add", "token"),
+    ("iso/crates/azctl/src/ctl/mod.rs", "NodeAdd", "token"),
     (
         "iso/crates/azctl/src/ctl/overflow.rs",
         "UpOpts",
